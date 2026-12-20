@@ -39,7 +39,9 @@ def test_web_search_duckduckgo_then_brave(searcher):
     s = searcher
     text, events = s.stream("any news on llama.cpp?", web_search=True)
     done = [x for x in searches(events) if x["status"] == "done"][0]
-    assert done["kind"] == "web" and done["query"] == "llama.cpp latest release"
+    import datetime as dt
+    month = dt.datetime.now().astimezone().strftime("%B %Y")  # "latest" -> month and year added
+    assert done["kind"] == "web" and done["query"] == f"llama.cpp latest release {month}"
     assert done["results"][0]["title"].startswith("DDG & result 1") and done["results"][0]["url"].endswith("/page1")
     assert text.count("<think>") == 2 and text.endswith("The answer is here [1].")  # one think block per round
     assert "release b9999" in tool_texts(s)[-1]        # the top pages were read
@@ -50,6 +52,20 @@ def test_web_search_duckduckgo_then_brave(searcher):
     _, events = s.stream("any news?", web_search=True)   # bad key -> DuckDuckGo fallback
     assert [x for x in searches(events) if x["status"] == "done"][0]["results"][0]["title"].startswith("DDG")
 
+
+
+def test_web_search_runs_two_queries(searcher):
+    """The model can send two queries: both are searched, results merged without repeats."""
+    s = searcher
+    _, events = s.stream('tool:web_search {"queries": ["Search for llama.cpp vulkan?", "two llama.cpp cuda"]}',
+                         web_search=True)
+    done = [x for x in searches(events) if x["status"] == "done"][0]
+    assert done["query"] == "llama.cpp vulkan · two llama.cpp cuda"
+    urls = [r["url"].rsplit("/", 1)[1] for r in done["results"]]
+    assert urls == ["page1", "page4", "page2", "page5", "page3", "page6"]
+    assert [r["n"] for r in done["results"]] == [1, 2, 3, 4, 5, 6]
+    told = tool_texts(s)[-1]
+    assert "[6] DDG & result 3: two llama.cpp cuda" in told and told.count("release b9999") == 3   # 3 pages read
 
 @pytest.fixture
 def private_site():

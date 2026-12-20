@@ -3,6 +3,7 @@
 import os
 import re
 import socket
+import time
 from typing import List, Optional
 
 from . import state as shared
@@ -22,12 +23,19 @@ WEB_TOOL = {
             "writing or chit-chat."),
         "parameters": {
             "type": "object",
-            "properties": {"query": {"type": "string",
-                                     "description": "A short search query, as typed into a search engine"}},
-            "required": ["query"],
+            "properties": {"queries": {
+                "type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 2,
+                "description": ("1 or 2 short search queries: keywords as typed into a search engine, not the "
+                                "user's whole message. Name the exact thing (full names, places, versions). "
+                                "For news or recent events add the month and year. Give a 2nd query only "
+                                "for a 2nd part of the question or another good wording.")}},
+            "required": ["queries"],
         },
     },
 }
+MAX_QUERIES = 2       # searches per web_search call
+MAX_RESULTS = 6       # results given to the model per call (both queries together)
+DDG_RETRY_PAUSE = float(os.environ.get("LLM_DDG_RETRY_PAUSE", 1.5))  # seconds before asking again after a bot check
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) llm-server/1.0"}
 
 
@@ -38,6 +46,78 @@ def html_to_text(html: str) -> str:
     text = htmllib.unescape(re.sub(r"<[^>]+>", " ", html))
     text = re.sub(r"[ \t\r\f\v]+", " ", text)
     return re.sub(r"\n\s*\n+", "\n", text).strip()
+
+
+# Words that ask for something recent. Such a query gets the month and year added when it has no
+# year, so the engine prefers recent pages (small models often leave the date out).
+_RECENT = re.compile(
+    r"\b(news|headlines?|latest|newest|today'?s?|tonight|yesterday|this (?:week|month|year)|right now|"
+    r"breaking|currently|current|recent|recently|upcoming|this weekend)\b"
+    r"|tin tức|mới nhất|hôm nay|hôm qua|tuần này|hiện nay|gần đây", re.I)
+_YEAR = re.compile(r"\b(?:19|20)\d\d\b")
+# Request words around a query ("search the web for ...", "can you look up ..."), not search terms.
+_FILLER = re.compile(
+    r"^(?:(?:please|hey|ok|okay)[, ]+)?(?:(?:can|could|would) you (?:please )?)?"
+    r"(?:(?:do a |run a )?(?:web )?search(?: the web| online| the internet)?(?: for| about)?|look up|google|"
+    r"find(?: me)?(?: out)?|tell me|show me)\s+", re.I)
+_SPACES = re.compile(r"\s+")
+MAX_QUERY_CHARS = 150
+
+
+def clean_query(q) -> str:
+    """One query as a search engine wants it: no request words, quotes around the whole thing,
+    trailing ? or ., extra spaces; at most MAX_QUERY_CHARS (cut at a word)."""
+    q = _SPACES.sub(" ", str(q or "")).strip()
+    for _ in range(2):  # "please search for ..." needs two passes at most
+        q = _FILLER.sub("", q).strip()
+    if len(q) > 1 and q[0] in "\"'\u201c" and q[-1] in "\"'\u201d" and q.count('"') <= 2:
+        q = q[1:-1].strip()
+    q = q.rstrip("?.!;,: ").strip()
+    if len(q) > MAX_QUERY_CHARS:
+        q = q[:MAX_QUERY_CHARS].rsplit(" ", 1)[0]
+    return q
+
+
+def _current_years(q: str, now, user_text: str = "") -> str:
+    """In a query about something recent, an older year the user didn't write is a slip of the
+    model (small models often use the year their training ended): it becomes this year. Last
+    year stays in January (December's news)."""
+    def fix(m):
+        y = int(m.group(0))
+        if y >= now.year or m.group(0) in user_text or (now.month == 1 and y == now.year - 1):
+            return m.group(0)
+        return str(now.year)
+    return _YEAR.sub(fix, q)
+
+
+def plan_queries(args: dict, now=None, user_text: str = "") -> List[dict]:
+    """The searches for one web_search call: [{"q": query to send, "plain": the same without an
+    added date}]. Takes `queries` (a list or a string) and/or `query`; cleans them, drops
+    repeats, keeps MAX_QUERIES. A query that asks for something recent gets "Month Year" when
+    it names no year, and this year in place of an older one the user didn't write."""
+    raw = args.get("queries")
+    raw = [raw] if isinstance(raw, str) else list(raw) if isinstance(raw, list) else []
+    if args.get("query"):
+        raw.insert(0, args["query"])
+    out, seen = [], set()
+    for x in raw:
+        q = clean_query(x) if isinstance(x, (str, int, float)) else ""
+        if q and q.lower() not in seen:
+            seen.add(q.lower())
+            dated = q
+            if now is not None and _RECENT.search(q):
+                if _YEAR.search(q):
+                    q = dated = _current_years(q, now, user_text)
+                else:
+                    dated = f"{q} {now.strftime('%B')} {now.year}"
+            out.append({"q": dated, "plain": q})
+        if len(out) >= MAX_QUERIES:
+            break
+    return out
+
+
+class SearchBlocked(Exception):
+    """The search engine answered with a bot check, not results (usually passes on a retry)."""
 
 
 def search_brave(query: str, key: str, n: int = 5) -> List[dict]:
@@ -55,6 +135,9 @@ def search_ddg(query: str, n: int = 5) -> List[dict]:
     from urllib.parse import parse_qs, unquote, urlparse
     r = httpx.post(DDG_ENDPOINT, data={"q": query}, headers=UA, timeout=10, follow_redirects=True)
     r.raise_for_status()
+    if r.status_code == 202 or "anomaly-modal" in r.text:
+        # Now and then DuckDuckGo answers with a "are you a bot" puzzle (HTTP 202) instead of results.
+        raise SearchBlocked("DuckDuckGo asked for a human check instead of giving results")
     out = []
     blocks = re.split(r'class="result results_links', r.text)[1:]
     for b in blocks:
@@ -187,9 +270,8 @@ def fetch_page_text(url: str, limit: int = 1500) -> str:
         return ""
 
 
-def web_search(query: str) -> List[dict]:
-    """Searches (Brave if a key is set, else DuckDuckGo) and reads the top pages."""
-    from concurrent.futures import ThreadPoolExecutor
+def search_one(query: str) -> List[dict]:
+    """Brave if a key is set (DuckDuckGo if Brave fails), else DuckDuckGo."""
     results, key = [], shared.SETTINGS.get("brave_api_key")
     if key:
         try:
@@ -197,7 +279,48 @@ def web_search(query: str) -> List[dict]:
         except Exception as e:
             print("Brave search failed, using DuckDuckGo:", e)
     if not results:
-        results = search_ddg(query)
+        try:
+            results = search_ddg(query)
+        except SearchBlocked:
+            time.sleep(DDG_RETRY_PAUSE)
+            results = search_ddg(query)
+    return results
+
+
+def web_search(queries) -> List[dict]:
+    """Runs one or two searches side by side, merges them (first result of each query, then the
+    second of each ..., no address twice, at most MAX_RESULTS) and reads the top pages.
+    `queries`: a string, or plan_queries() output. A dated query that finds nothing is tried
+    again without the date. Raises if every search failed."""
+    from concurrent.futures import ThreadPoolExecutor
+    plan = [{"q": queries, "plain": queries}] if isinstance(queries, str) else list(queries)
+    plan = [p for p in plan if p.get("q")]
+    if not plan:
+        return []
+
+    def run(i_p):
+        i, p = i_p
+        if i:
+            time.sleep(0.3 * i)  # two requests at the same instant look more like a bot
+        try:
+            found = search_one(p["q"])
+            if not found and p["plain"] != p["q"]:
+                found = search_one(p["plain"])
+            return found, None
+        except Exception as e:
+            return [], e
+
+    with ThreadPoolExecutor(len(plan)) as pool:
+        done = list(pool.map(run, enumerate(plan)))
+    errors = [e for _, e in done if e is not None]
+    if len(errors) == len(done):
+        raise errors[0]
+    results, seen = [], set()
+    for i in range(max(len(f) for f, _ in done)):
+        for f, _ in done:
+            if i < len(f) and f[i]["url"] not in seen and len(results) < MAX_RESULTS:
+                seen.add(f[i]["url"])
+                results.append(f[i])
     with ThreadPoolExecutor(3) as pool:
         texts = list(pool.map(fetch_page_text, [r["url"] for r in results[:3]]))
     for r, t in zip(results, texts):
