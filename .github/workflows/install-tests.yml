@@ -73,6 +73,9 @@ jobs:
         run: |
           sudo journalctl -u llm-server -u llm-caddy --no-pager | tail -200
           sudo sh -c 'tail -n 80 /var/lib/llm-server/logs/*.log' || true
+          echo "== Linux files in the newest llama.cpp releases (for engine-pick)"
+          curl -fsSL -H "Authorization: Bearer ${{ github.token }}" "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=3" \
+            | python3 -c 'import json,sys; [print(r["tag_name"], a["name"]) for r in json.load(sys.stdin) for a in r["assets"] if "ubuntu" in a["name"] or "linux" in a["name"]]' || true
 
   windows:
     name: Windows Server mode (services, Caddy)
@@ -112,6 +115,8 @@ jobs:
       - name: logs (on failure)
         if: failure()
         run: |
+          whoami /groups | Select-String "S-1-5-32-544|Mandatory Label"
+          icacls C:\LLMData; icacls C:\LLMData\config.json; icacls C:\LLMData\logs
           Get-Service LLMServer, LLMCaddy -ErrorAction SilentlyContinue | Format-Table Name, Status
           Get-ChildItem C:\LLMData\logs, C:\LLMServer -Filter *.log -Recurse -ErrorAction SilentlyContinue |
-            ForEach-Object { "===== $($_.FullName)"; Get-Content $_.FullName -Tail 80 }
+            ForEach-Object { "===== $($_.FullName)"; Get-Content $_.FullName -Tail 80 -ErrorAction Continue }
