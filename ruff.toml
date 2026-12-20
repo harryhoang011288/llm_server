@@ -1,0 +1,7 @@
+# Style check run by tools/check.py. Kept to real mistakes (pyflakes: unused or undefined
+# names, redefinitions; E9: syntax errors) so it never fights the existing code style.
+line-length = 120
+extend-exclude = ["dist", "static/vendor", "models"]
+
+[lint]
+select = ["F", "E9"]

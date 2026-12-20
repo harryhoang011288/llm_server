@@ -1,3 +1,4 @@
 # Tests: python -m pytest   (browser tests also need: python -m playwright install chromium)
 pytest>=8
 playwright>=1.45
+ruff>=0.6                 # style check in tools/check.py

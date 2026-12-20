@@ -3,6 +3,7 @@
     "allow": [
       "Bash(python -m pytest:*)",
       "Bash(python tools/check_ps.py:*)",
+      "Bash(python tools/check.py:*)",
       "Bash(python windows/build.py)",
       "Bash(python llm_server.py:*)",
       "Bash(python -m py_compile:*)",
