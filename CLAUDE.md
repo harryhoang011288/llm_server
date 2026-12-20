@@ -19,10 +19,10 @@ cleanup history §26, open work §27. User docs: README.md.
 
 ```bash
 pip install -r requirements.txt -r requirements-dev.txt
-python tools/check.py                            # THE check before calling work done (~3.5 min)
+python tools/check.py                            # THE check before calling work done (~1.5 min, tests side by side)
 python tools/check.py --fast                     # no slow/browser tests (~1 min)
 python -m pytest tests/test_units.py             # helper unit tests only (~1 s)
-python -m pytest tests/test_tools.py -k ollama   # any subset
+python -m pytest tests/test_tools.py -k ollama   # any subset (add -n auto to run it side by side)
 python -m playwright install chromium            # once, for browser tests (check.py --all)
 python llm_server.py serve --model echo --config ./dev/config.json   # dev server, no GPU
 # Real engine: --llama-server <llama.cpp build>/llama-server --model x.gguf [--device cpu]
@@ -108,6 +108,7 @@ tests/test_linux_cpu.py  CPU engine flags, CPU presets/fit labels, engine-pick (
 tools/check.py           One command for "done": ruff, PowerShell rules, both builds, bash/shellcheck, tests
 tools/check_ps.py        ASCII + bracket checks for .ps1 files
 ruff.toml                Style check config (pyflakes + syntax errors only)
+.github/workflows/check.yml  GitHub check on every pull request and push to main: tools/check.py + browser tests
 .claude/                 settings.json (allowed commands) + commands/ (check, test, build-installer, verify-*)
 README.md                User-facing docs for every feature
 ```
@@ -207,6 +208,8 @@ README.md                User-facing docs for every feature
   ANSI), CRLF (build.py enforces), no `?:`/`??`, native commands under
   `$ErrorActionPreference = "Continue"` (stderr otherwise becomes terminating errors),
   `ConvertTo-Json -Depth 10`, edit nested config.json via `python -c` rather than PowerShell.
+- **The code lives in the private GitHub repo `harryhoang011288/llm_server`.** Work on a branch and
+  open a pull request; the `check` workflow runs on it. Never push straight to `main` unless asked.
 - **Done means `python tools/check.py` ends with ALL CHECKS PASSED** (it also rebuilds both
   installers, which is required after any change in `windows/`, `linux/`, `static/` or `llm_server.py`).
 - Ollama endpoints parse JSON without requiring a Content-Type (clients omit it).
