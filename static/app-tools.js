@@ -1,7 +1,7 @@
 // Tools: the Tools button and the admin's tools panel.
 // The chat page loads these scripts in order (see index.html); they share one global scope.
 "use strict";
-let toolsOn = store.get("llm_tools", "on") === "on";
+let toolsOn = store.get("llm_tools", "off") === "on";  // off until the person switches it on
 let toolsOff = [];  // tools this person switched off for themselves
 try { toolsOff = JSON.parse(store.get("llm_tools_off", "[]")) || []; } catch { toolsOff = []; }
 let myTools = [];   // [{name, description}] the server lets this account use
@@ -10,6 +10,9 @@ function userZone() { try { return Intl.DateTimeFormat().resolvedOptions().timeZ
 function toolsPicked() {
   const on = myTools.filter(t => !toolsOff.includes(t.name)).map(t => t.name);
   return on.length === myTools.length ? true : on;
+}
+function tableToolOn() {  // analyze_table will be offered with the next message
+  return toolsOn && myTools.some(t => t.name === "analyze_table") && !toolsOff.includes("analyze_table");
 }
 function showTools() {
   const n = myTools.filter(t => !toolsOff.includes(t.name)).length;

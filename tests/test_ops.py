@@ -230,7 +230,8 @@ def test_tray_engine_update_and_rollback(tray, monkeypatch, tmp_path):
     (inst / "engine" / "bin").mkdir(parents=True)
     (inst / "engine" / "bin" / "llama-server.exe").write_text("OLD")
     (inst / "engine" / "VERSION.txt").write_text("b9000 cuda-12.4")
-    (inst / "config.json").write_text(json.dumps({"llama_server": str(inst / "engine" / "bin" / "llama-server.exe")}))
+    (inst / "config.json").write_text(json.dumps({"llama_server": str(inst / "engine" / "bin" / "llama-server.exe"),
+                                                  "password_hash": "keep-me"}))
     monkeypatch.setattr(tray, "GITHUB_API", base + "releases.json")
     monkeypatch.setattr(tray, "driver_major", lambda: 590)
     monkeypatch.setattr(tray, "stop_server", lambda wait=False: None)
@@ -248,6 +249,13 @@ def test_tray_engine_update_and_rollback(tray, monkeypatch, tmp_path):
     monkeypatch.setattr(tray, "health", lambda: {"status": "error"})
     msg = tray.install_update(tray.check_update())
     assert "previous version was restored" in msg and tray.installed_engine() == "b9500 cuda-13.4"
+    assert json.loads((inst / "config.json").read_text())["password_hash"] == "keep-me"
+    # a settings file that can't be read is never replaced by one holding only the engine path
+    good = (inst / "config.json").read_text()
+    (inst / "config.json").write_text(good[:20])
+    msg = tray.install_update(tray.check_update())
+    assert msg.startswith("Update failed: the settings file") and tray.installed_engine() == "b9500 cuda-13.4"
+    assert (inst / "config.json").read_text() == good[:20] and not (inst / "engine.new").exists()
     httpd.shutdown()
 
 

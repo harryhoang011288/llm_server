@@ -19,6 +19,8 @@ import re
 import statistics
 
 MAX_BYTES = 30_000_000
+MAX_UNZIPPED = 200 * 1024 * 1024  # an .xlsx is a zip: refuse ones that unpack to more (zip bombs)
+MAX_XML_PART = 50 * 1024 * 1024   # parts openpyxl reads whole (shared strings, styles); sheets are streamed
 MAX_ROWS = 500_000
 MAX_CELLS = 5_000_000
 TABLE_EXTS = ("xlsx", "xlsm", "csv", "tsv", "txt")
@@ -79,6 +81,24 @@ def _decode(data):
     return data.decode("cp1252", errors="replace")
 
 
+def _check_zip(name, data):
+    """Refuses a workbook that would unpack to more than MAX_UNZIPPED (checked before unpacking)."""
+    import zipfile
+    try:
+        infos = zipfile.ZipFile(io.BytesIO(data)).infolist()
+    except (zipfile.BadZipFile, ValueError) as e:
+        raise ValueError(f"Could not read {name}: {e}")
+    if (len(infos) > 10_000 or sum(i.file_size for i in infos) > MAX_UNZIPPED
+            or any(i.file_size > MAX_XML_PART and not i.filename.startswith("xl/worksheets/") for i in infos)):
+        raise ValueError(f"{name} unpacks to more than {MAX_UNZIPPED // 1048576} MB; it can't be analyzed here")
+
+
+# The note the server puts under the first rows of a big spreadsheet it kept for this tool.
+_PREVIEW_NOTE = re.compile(r"^\.\.\. \((at least )?[\d,]+ more rows not shown here")
+PREVIEW_ONLY = ("the original file is no longer kept and the chat holds only the first rows of this sheet, "
+                "so results cover those rows only; attach the file again for the whole sheet")
+
+
 def _sheets(name, data, text):
     """[(sheet name, rows, note)] from a file's bytes or its extracted text."""
     ext = _ext(name)
@@ -87,6 +107,7 @@ def _sheets(name, data, text):
             raise ValueError(f"{name} is larger than 30 MB")
         if ext in ("xlsx", "xlsm"):
             import openpyxl
+            _check_zip(name, data)
             wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
             out, cells = [], 0
             try:
@@ -119,12 +140,17 @@ def _sheets(name, data, text):
                     note = ("only the first 5,000 rows of this sheet were attached, so results cover those rows "
                             "only")
                     continue
+                if _PREVIEW_NOTE.match(line):
+                    note = PREVIEW_ONLY
+                    continue
                 if line.strip():
                     rows.append(line.split("\t"))
             out.append((title.strip(), rows, note))
         return out
-    rows, eu = _rows_from_csv(text)
-    return [("", rows, "eu" if eu else "")]
+    lines = text.split("\n")
+    preview = bool(lines) and _PREVIEW_NOTE.match(lines[-1])
+    rows, eu = _rows_from_csv("\n".join(lines[:-1]) if preview else text)
+    return [("", rows, ";".join(x for x in ("eu" if eu else "", PREVIEW_ONLY if preview else "") if x))]
 
 
 def _header(rows):
@@ -181,7 +207,8 @@ def load_table(ctx, file=None, sheet=None) -> Table:
         seen.add(name.lower())
         header.append(name)
     data = [[(r[i] if i < len(r) else None) for i in range(width)] for r in rows[h + 1:]]
-    hint, note = s[2] == "eu", ("" if s[2] == "eu" else s[2])
+    hint = s[2] == "eu" or s[2].startswith("eu;")  # "eu": decimal commas likely; anything else is a note
+    note = s[2][3:] if s[2].startswith("eu;") else "" if s[2] == "eu" else s[2]
     for i in range(width):  # text numbers -> numbers, with the column's own decimal style
         strs = [r[i].strip().strip("$€£¥₫₩₹ ").replace("đ", "").strip() for r in data
                 if isinstance(r[i], str) and r[i].strip()]

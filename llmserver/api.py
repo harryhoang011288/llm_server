@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, List, Optional
 
 from . import state as shared
 from .paths import HERE
-from .accounts import Auth, MIN_PASSWORD
+from .accounts import Auth, EXTRAS_FREE, EXTRAS_PER_MESSAGE, MIN_PASSWORD
 from .backends import Backend, stop_all_engines, text_only
 from .embeddings import EmbedHolder
 from .models import ModelManager
@@ -106,15 +106,20 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
     def rec(request, model, endpoint, *a, **k):
         usage_db.record(client_of(request), model, endpoint, *a, user_id=user_of(request)["id"], **k)
 
-    def enforce(request, counts_message: bool = True):
-        """Daily limits for members (the admin has none). Returns (user, limits)."""
+    def enforce(request, kind: Optional[str] = None):
+        """Daily limits for members (the admin has none). kind "message" counts against the message
+        limit; "extra" (tool results, summaries) is capped per message sent today. Returns (user, limits)."""
         u = user_of(request)
         if u["role"] == "admin":
             return u, {}
         lim, used = u["limits"], usage_db.today(u["id"])
-        if counts_message and lim.get("messages_per_day") and used["messages"] >= lim["messages_per_day"]:
+        per_day = lim.get("messages_per_day")
+        if kind == "message" and per_day and used["messages"] >= per_day:
             raise HTTPException(status_code=429, detail=f"You've reached today's limit of "
-                                f"{lim['messages_per_day']} messages. It resets at midnight.")
+                                f"{per_day} messages. It resets at midnight.")
+        if kind == "extra" and per_day and used["extras"] >= used["messages"] * EXTRAS_PER_MESSAGE + EXTRAS_FREE:
+            raise HTTPException(status_code=429, detail="Too many tool results or summaries for the messages "
+                                "sent today. Send a new message first; the limit resets at midnight.")
         if lim.get("tokens_per_day") and used["tokens"] >= lim["tokens_per_day"]:
             raise HTTPException(status_code=429, detail=f"You've reached today's limit of "
                                 f"{lim['tokens_per_day']:,} tokens. It resets at midnight.")
@@ -171,9 +176,9 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
                    any(p.get("type") == "image_url" for p in m["content"]))) for m in messages)
 
     # ---------------------------------------------------------- shared by the chat endpoints
-    def check_member(request, counts_message: bool, messages) -> tuple:
-        """Daily limits, and whether this member may send images. Returns (user, limits)."""
-        user, lim = enforce(request, counts_message=counts_message)
+    def check_member(request, kind: str, messages) -> tuple:
+        """Daily limits (kind as for enforce), and whether this member may send images. Returns (user, limits)."""
+        user, lim = enforce(request, kind)
         if lim and not lim["uploads"] and has_images(messages):
             raise HTTPException(status_code=403, detail="Your account can't send images")
         return user, lim
@@ -214,7 +219,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
     async def do_embed(texts: List[str], request, endpoint: str):
         if not embedder:
             raise HTTPException(status_code=501, detail="Embeddings are not enabled")
-        enforce(request, counts_message=False)
+        enforce(request)
         t0 = time.time()
         try:
             vecs = await asyncio.to_thread(embedder.embed, texts)

@@ -124,6 +124,41 @@ def test_extract_text_office_and_pdf(mod, tmp_path):
     assert text.startswith("[Page 1]\n") and "[Page 2]\nSecond page." in text
 
 
+def zip_with(base: bytes, name: str, size: int) -> bytes:
+    """base (an Office file) plus one extra part of size zero bytes, written in pieces (stays small)."""
+    import zipfile
+    buf = io.BytesIO(base)
+    with zipfile.ZipFile(buf, "a", zipfile.ZIP_DEFLATED) as z, z.open(name, "w", force_zip64=True) as f:
+        piece = b"\0" * (1 << 20)
+        for _ in range(size >> 20):
+            f.write(piece)
+    return buf.getvalue()
+
+
+def test_extract_text_refuses_zip_bombs(mod):
+    import docx
+    import openpyxl
+
+    buf = io.BytesIO()
+    docx.Document().save(buf)
+    bomb = zip_with(buf.getvalue(), "word/media/pad.bin", mod.MAX_UNZIPPED_BYTES + (1 << 20))
+    assert len(bomb) < 2 * 1024 * 1024  # small upload...
+    with pytest.raises(mod.FileError, match="unpacks to more than 200 MB"):  # ...refused before unpacking
+        mod.extract_text("bomb.docx", bomb)
+    with pytest.raises(mod.FileError, match="unpacks"):  # one huge part parsed whole
+        mod.extract_text("big.docx", zip_with(buf.getvalue(), "word/extra.xml", mod.MAX_XML_PART_BYTES + (1 << 20)))
+
+    buf = io.BytesIO()
+    wb = openpyxl.Workbook()
+    wb.active.append(["a", 1])
+    wb.save(buf)
+    with pytest.raises(mod.FileError, match="unpacks"):
+        mod.extract_text("bomb.xlsx", zip_with(buf.getvalue(), "xl/pad.bin", mod.MAX_UNZIPPED_BYTES + (1 << 20)))
+    # a big streamed sheet is fine
+    ok = zip_with(buf.getvalue(), "xl/worksheets/pad.xml", mod.MAX_XML_PART_BYTES + (1 << 20))
+    assert mod.extract_text("ok.xlsx", ok).startswith("## Sheet:")
+
+
 def test_chunk_text_keeps_pages_and_size(mod):
     text = "[Page 1]\n" + "\n\n".join(f"Sentence number {i} is here." for i in range(80)) + "\n[Page 2]\nShort tail paragraph."
     chunks = mod.chunk_text(text, size=300, overlap=50)

@@ -262,6 +262,40 @@ def test_tool_results_dont_count_as_messages(make_server):
     assert me["messages"] == 1 and me["tokens"] > 0
 
 
+def test_tool_results_and_summaries_cant_get_past_the_message_limit(make_server):
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
+    set_password(s, "admin-pass-12")
+    s.post("/api/users", json={"username": "bo", "password": "bo-password-12", "limits": {"messages_per_day": 1}})
+    m = s.login("bo", "bo-password-12")
+    summary = {"X-Purpose": "summary"}
+    follow = ask("x") + [{"role": "assistant", "tool_calls": [{"id": "c1", "type": "function", "function": {
+        "name": "get_weather", "arguments": "{}"}}]}, {"role": "tool", "tool_call_id": "c1", "content": "sunny"}]
+    # before any message: a couple are fine (a long chat's summary on a new day), then no more
+    codes = [m.post("/v1/chat/completions", headers=summary, json={"messages": ask("hi")}).status_code for _ in range(3)]
+    assert codes == [200, 200, 429]
+    assert m.post("/v1/chat/completions", json={"messages": ask("first")}).status_code == 200
+    # one message allows 8 more extras (tool results or summaries, OpenAI or Ollama)
+    for i in range(8):
+        r = (m.post("/v1/chat/completions", json={"tools": [WEATHER], "messages": follow}) if i % 2 else
+             m.post("/api/chat", content=json.dumps({"stream": False, "messages": follow})))
+        assert r.status_code == 200, (i, r.text)
+    r = m.post("/v1/chat/completions", headers=summary, json={"messages": ask("hi")})
+    assert r.status_code == 429 and "new message" in r.json()["detail"]
+    me = m.get("/api/me").json()["usage_today"]
+    assert me["messages"] == 1 and me["extras"] == 10
+
+
+def test_summary_requests_are_plain(srv):
+    s = srv
+    r = s.client.post("/v1/chat/completions", headers={"X-Purpose": "summary"}, json={
+        "messages": ask("summarize"), "tools": [WEATHER], "server_tools": True, "web_search": True,
+        "max_tokens": 5000, "chat_template_kwargs": {"enable_thinking": True}})
+    assert r.status_code == 200
+    req = s.engine_requests()[-1]
+    assert req["tools"] == [] and req["template_kwargs"]["enable_thinking"] is False
+    assert req["max_tokens"] <= 900
+
+
 def test_ollama_tools(srv):
     s = srv
     body = {"stream": False, "tools": [WEATHER], "messages": ask('tool:get_weather {"city": "Hue"}')}

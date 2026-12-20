@@ -94,6 +94,11 @@ DEFAULT_LIMITS = {"messages_per_day": 100, "tokens_per_day": 200000, "web": True
 # Requests that count as a message. "tool result" (an app sending back its tools' results) doesn't:
 # it continues the same question. Its tokens still count.
 MESSAGE_ENDPOINTS = ("chat", "web search chat", "documents chat", "tools chat", "ollama chat", "ollama generate")
+# Requests that belong to a message already counted (an app sending tool results back, the chat page
+# summarizing a long chat). They don't count as messages, but a member gets at most EXTRAS_PER_MESSAGE
+# of them per message sent today (+ EXTRAS_FREE), so they can't be used to get past the message limit.
+EXTRA_ENDPOINTS = ("tool result", "summary")
+EXTRAS_PER_MESSAGE, EXTRAS_FREE = 8, 2
 
 
 class Accounts:

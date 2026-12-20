@@ -34,6 +34,14 @@ def at():
 
 
 @pytest.fixture(scope="module")
+def mod_extract():
+    spec = importlib.util.spec_from_file_location("llmserver_extract", SERVER.parent / "llmserver" / "extract.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+@pytest.fixture(scope="module")
 def cv():
     return load("convert")
 
@@ -212,6 +220,31 @@ def test_analyze_errors_and_text_fallback(at, sales):
     assert f"| South | {south:,.2f} |" in out and "only the first 5,000 rows" in out
 
 
+def test_analyze_refuses_zip_bombs(at, sales):
+    import zipfile
+    data, _ = sales
+    buf = io.BytesIO(data)
+    with zipfile.ZipFile(buf, "a", zipfile.ZIP_DEFLATED) as z, z.open("xl/pad.bin", "w", force_zip64=True) as f:
+        for _ in range((at.MAX_UNZIPPED >> 20) + 1):
+            f.write(b"\0" * (1 << 20))
+    with pytest.raises(ValueError, match="unpacks to more than 200 MB"):
+        at.run({"operation": "describe"}, Files(("bomb.xlsx", buf.getvalue())))
+
+
+def test_analyze_preview_text_fallback(at, mod_extract):
+    # the original expired: only the server's first-rows preview is in the chat; results say so
+    csv_text = "Region,Units\n" + "\n".join(f"{'North' if i % 2 else 'South'},{i}" for i in range(1, 121))
+    preview = mod_extract.table_preview("u.csv", csv_text)
+    assert preview.endswith("attached: use the analyze_table tool for totals, averages, counts, filters and other exact answers.)")
+    out = at.run({"operation": "total", "column": "Units"}, Files(text=f'<file name="u.csv">\n{preview}\n</file>'))
+    assert f"{sum(range(1, 51)):,}" in out and "no longer kept" in out
+    xl = "## Sheet: S\nRegion\tUnits\n" + "\n".join(f"North\t{i}" for i in range(1, 121))
+    out = at.run({"operation": "total", "column": "Units"},
+                 Files(text=f'<file name="u.xlsx">\n{mod_extract.table_preview("u.xlsx", xl)}\n</file>'))
+    assert f"{sum(range(1, 51)):,}" in out and "no longer kept" in out
+    assert mod_extract.table_preview("short.csv", "a,b\n1,2") == "" and mod_extract.table_preview("a.txt", xl) == ""
+
+
 def test_analyze_number_styles(at):
     cases = [("a.csv", "Name;Dept;Salary\nAn;IT;1.200\nBinh;HR;900\nChi;IT;1.500,50\n", "3,600.50"),
              ("b.csv", 'Name,Dept,Salary\nAn,IT,"1,200"\nBinh,HR,900\nChi,IT,1500.5\n', "3,600.50"),
@@ -308,6 +341,12 @@ def test_files_through_the_server(make_server, sales):
     r = s.post("/v1/files/extract", files={"file": ("sales.xlsx", data)}, data={"keep": "true"})
     j = r.json()
     assert r.status_code == 200 and j["id"] and "## Sheet: Sales" in j["text"]
+    # the model gets the first rows of a big sheet; analyze_table reads the whole kept file
+    lines = j["preview"].split("\n")
+    assert lines[0] == "## Sheet: Sales" and len([x for x in lines if x.startswith("2026-")]) == 49
+    assert "191 more rows not shown here" in j["preview"] and j["preview"].endswith("## Sheet: Notes\nn")
+    assert j["preview_tokens"] < j["tokens_estimate"] / 3
+    assert "preview" not in s.post("/v1/files/extract", files={"file": ("sales.xlsx", data)}).json()  # not kept
     assert "id" not in s.post("/v1/files/extract", files={"file": ("a.txt", b"hi")}).json()  # not kept by default
     args = json.dumps({"operation": "total", "column": "Units", "where": "Region = South"})
     s.chat(f"tool:analyze_table {args}", server_tools=["analyze_table"], file_ids=[j["id"], "nope"])

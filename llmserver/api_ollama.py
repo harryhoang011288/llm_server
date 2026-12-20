@@ -67,7 +67,7 @@ def register(app, deps):
         follow_up = bool(msgs) and msgs[-1].get("role") == "tool"
         if follow_up:
             endpoint = "tool result"
-        _, lim = check_member(request, not follow_up, body.get("messages") or [body])
+        _, lim = check_member(request, "extra" if follow_up else "message", body.get("messages") or [body])
         if lim and not lim["thinking"]:
             body["think"] = False
         o = body.get("options") or {}
