@@ -1,0 +1,560 @@
+"""Passwords, accounts, sessions, API keys and the Auth checks."""
+
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from typing import List, Optional
+
+from .paths import HERE
+
+
+SESSION_DAYS = 30
+MIN_PASSWORD = 12            # characters, for every new password
+LOCKOUT_FAILURES, LOCKOUT_SECONDS = 10, 900   # wrong passwords per address -> locked this long
+
+
+def hash_password(password: str, salt: Optional[str] = None) -> str:
+    salt = salt or secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), 240_000)
+    return f"pbkdf2${salt}${dk.hex()}"
+
+
+def verify_password(password: str, stored: str) -> bool:
+    try:
+        _, salt, digest = stored.split("$")
+    except ValueError:
+        return False
+    return hmac.compare_digest(hash_password(password, salt).split("$")[2], digest)
+
+
+def read_json(path: Optional[str]) -> dict:
+    if not path:
+        return {}
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def write_json(path: str, data: dict):
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+
+
+DEFAULT_LIMITS = {"messages_per_day": 100, "tokens_per_day": 200000, "web": True, "docs": True,
+                  "collections": None, "uploads": True, "thinking": True, "tools": None}
+# Requests that count as a message. "tool result" (an app sending back its tools' results) doesn't:
+# it continues the same question. Its tokens still count.
+MESSAGE_ENDPOINTS = ("chat", "web search chat", "documents chat", "tools chat", "ollama chat", "ollama generate")
+
+
+class Accounts:
+    """User accounts (one admin + members) and each user's saved chats, in SQLite."""
+
+    def __init__(self, path: str, config_path: Optional[str] = None):
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        self.config_path = config_path
+        self.db = sqlite3.connect(path, check_same_thread=False)
+        self.lock = threading.RLock()
+        with self.lock:
+            self.db.executescript("""
+                CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, username TEXT UNIQUE COLLATE NOCASE,
+                    role TEXT, pw_hash TEXT, created REAL, disabled INTEGER DEFAULT 0,
+                    limits TEXT, token_version INTEGER DEFAULT 0);
+                CREATE TABLE IF NOT EXISTS chats (id TEXT, user_id TEXT, title TEXT, updated REAL,
+                    data TEXT, PRIMARY KEY (user_id, id));
+                CREATE INDEX IF NOT EXISTS idx_chats_user ON chats(user_id, updated);
+                CREATE TABLE IF NOT EXISTS login_failures (ip TEXT, t REAL);
+                CREATE INDEX IF NOT EXISTS idx_login_failures ON login_failures(ip, t);
+            """)
+            cols = [r[1] for r in self.db.execute("PRAGMA table_info(users)")]
+            if "must_change" not in cols:  # added for public servers (short old passwords)
+                self.db.execute("ALTER TABLE users ADD COLUMN must_change INTEGER DEFAULT 0")
+            if not self.db.execute("SELECT 1 FROM users").fetchone():
+                # First start: the admin account takes over the existing password, if any.
+                old = read_json(config_path).get("password_hash") if config_path else None
+                self.db.execute("INSERT INTO users (id, username, role, pw_hash, created, limits) "
+                                "VALUES (?, 'admin', 'admin', ?, ?, '{}')", (uuid.uuid4().hex[:10], old, time.time()))
+            self.db.commit()
+
+    # ---- users
+    COLS = ["id", "username", "role", "pw_hash", "created", "disabled", "limits", "token_version", "must_change"]
+
+    def _row(self, r) -> Optional[dict]:
+        if not r:
+            return None
+        u = dict(zip(self.COLS, r))
+        u["limits"] = {**DEFAULT_LIMITS, **json.loads(u["limits"] or "{}")} if u["role"] != "admin" else {}
+        u["disabled"] = bool(u["disabled"])
+        u["must_change"] = bool(u["must_change"])
+        return u
+
+    def get(self, uid: Optional[str]) -> Optional[dict]:
+        with self.lock:
+            return self._row(self.db.execute(f"SELECT {','.join(self.COLS)} FROM users WHERE id = ?", (uid,)).fetchone())
+
+    def by_name(self, name: str) -> Optional[dict]:
+        with self.lock:
+            return self._row(self.db.execute(f"SELECT {','.join(self.COLS)} FROM users WHERE username = ?",
+                                             (name.strip(),)).fetchone())
+
+    def admin(self) -> dict:
+        with self.lock:
+            return self._row(self.db.execute(f"SELECT {','.join(self.COLS)} FROM users WHERE role = 'admin' "
+                                             "ORDER BY created LIMIT 1").fetchone())
+
+    def all(self) -> List[dict]:
+        with self.lock:
+            return [self._row(r) for r in self.db.execute(
+                f"SELECT {','.join(self.COLS)} FROM users ORDER BY role, username COLLATE NOCASE").fetchall()]
+
+    @staticmethod
+    def public(u: dict) -> dict:
+        return {k: u[k] for k in ("id", "username", "role", "created", "disabled", "limits")} | \
+               {"has_password": bool(u.get("pw_hash")), "must_change": bool(u.get("must_change"))}
+
+    @staticmethod
+    def check_username(name: str) -> str:
+        name = str(name or "").strip()
+        if not re.fullmatch(r"[\w.\-@]{2,32}", name):
+            raise ValueError("Usernames are 2-32 letters, digits, dots, dashes, @ or _")
+        return name
+
+    @staticmethod
+    def clean_limits(lim: dict) -> dict:
+        out = {}
+        for k in ("messages_per_day", "tokens_per_day"):
+            v = lim.get(k, DEFAULT_LIMITS[k])
+            out[k] = None if v in (None, "", 0) else max(1, int(v))
+        for k in ("web", "docs", "uploads", "thinking"):
+            out[k] = bool(lim.get(k, DEFAULT_LIMITS[k]))
+        c = lim.get("collections")
+        out["collections"] = [str(x) for x in c] if isinstance(c, list) else None
+        t = lim.get("tools")  # server tools this person may use: None = all the admin has switched on
+        out["tools"] = [str(x) for x in t] if isinstance(t, list) else None
+        return out
+
+    def create(self, username: str, password: str, role: str = "member", limits: Optional[dict] = None) -> dict:
+        username = self.check_username(username)
+        if len(password or "") < MIN_PASSWORD:
+            raise ValueError(f"Passwords need at least {MIN_PASSWORD} characters")
+        if role not in ("admin", "member"):
+            raise ValueError("Role must be admin or member")
+        if self.by_name(username):
+            raise ValueError("That username is taken")
+        uid = uuid.uuid4().hex[:10]
+        with self.lock:
+            self.db.execute("INSERT INTO users (id, username, role, pw_hash, created, limits) VALUES (?, ?, ?, ?, ?, ?)",
+                            (uid, username, role, hash_password(password), time.time(),
+                             json.dumps(self.clean_limits(limits or {}))))
+            self.db.commit()
+        return self.get(uid)
+
+    def update(self, uid: str, **f) -> dict:
+        u = self.get(uid)
+        if not u:
+            raise ValueError("User not found")
+        sets, args = [], []
+        if "username" in f:
+            name = self.check_username(f["username"])
+            other = self.by_name(name)
+            if other and other["id"] != uid:
+                raise ValueError("That username is taken")
+            sets.append("username = ?"); args.append(name)
+        if "limits" in f:
+            sets.append("limits = ?"); args.append(json.dumps(self.clean_limits(f["limits"] or {})))
+        if "role" in f or "disabled" in f:
+            role = f.get("role", u["role"])
+            disabled = bool(f.get("disabled", u["disabled"]))
+            if u["role"] == "admin" and (role != "admin" or disabled):
+                admins = [x for x in self.all() if x["role"] == "admin" and not x["disabled"]]
+                if len(admins) <= 1:
+                    raise ValueError("You can't remove or disable the last admin")
+            if role not in ("admin", "member"):
+                raise ValueError("Role must be admin or member")
+            sets += ["role = ?", "disabled = ?"]; args += [role, int(disabled)]
+            if disabled:
+                sets.append("token_version = token_version + 1")  # signs them out
+        if sets:
+            with self.lock:
+                self.db.execute(f"UPDATE users SET {', '.join(sets)} WHERE id = ?", (*args, uid))
+                self.db.commit()
+        return self.get(uid)
+
+    def set_password(self, uid: str, password: Optional[str]):
+        if password is not None and len(password) < MIN_PASSWORD:
+            raise ValueError(f"Passwords need at least {MIN_PASSWORD} characters")
+        h = hash_password(password) if password else None
+        with self.lock:
+            self.db.execute("UPDATE users SET pw_hash = ?, must_change = 0, token_version = token_version + 1 "
+                            "WHERE id = ?", (h, uid))
+            self.db.commit()
+        u = self.get(uid)
+        if u and u["id"] == self.admin()["id"] and self.config_path:
+            cfg = read_json(self.config_path)  # setup scripts look here to see if a password exists
+            if h:
+                cfg["password_hash"] = h
+            else:
+                cfg.pop("password_hash", None)
+            write_json(self.config_path, cfg)
+
+    def delete(self, uid: str):
+        u = self.get(uid)
+        if not u:
+            raise ValueError("User not found")
+        if u["role"] == "admin" and len([x for x in self.all() if x["role"] == "admin"]) <= 1:
+            raise ValueError("You can't delete the last admin")
+        with self.lock:
+            self.db.execute("DELETE FROM chats WHERE user_id = ?", (uid,))
+            self.db.execute("DELETE FROM users WHERE id = ?", (uid,))
+            self.db.commit()
+
+    def require_change(self, uid: str):
+        """This user must choose a new password before doing anything else."""
+        with self.lock:
+            self.db.execute("UPDATE users SET must_change = 1 WHERE id = ?", (uid,))
+            self.db.commit()
+
+    # ---- wrong-password counts per address (kept in the database, so a restart doesn't reset them)
+    def add_failure(self, ip: str):
+        with self.lock:
+            now = time.time()
+            self.db.execute("INSERT INTO login_failures (ip, t) VALUES (?, ?)", (ip, now))
+            self.db.execute("DELETE FROM login_failures WHERE t < ?", (now - 86400,))
+            self.db.commit()
+
+    def failures_since(self, ip: str, since: float) -> int:
+        with self.lock:
+            return self.db.execute("SELECT COUNT(*) FROM login_failures WHERE ip = ? AND t >= ?",
+                                   (ip, since)).fetchone()[0]
+
+    def clear_failures(self, ip: str):
+        with self.lock:
+            self.db.execute("DELETE FROM login_failures WHERE ip = ?", (ip,))
+            self.db.commit()
+
+    # ---- chats (each user only ever sees their own)
+    def list_chats(self, uid: str, q: Optional[str] = None) -> List[dict]:
+        sql, args = "SELECT id, title, updated, data FROM chats WHERE user_id = ?", [uid]
+        if q:
+            sql += " AND (title LIKE ? OR data LIKE ?)"
+            args += [f"%{q}%", f"%{q}%"]
+        with self.lock:
+            rows = self.db.execute(sql + " ORDER BY updated DESC LIMIT 500", args).fetchall()
+        out = []
+        for cid, title, updated, data in rows:
+            try:
+                aid = json.loads(data).get("assistantId")
+            except ValueError:
+                aid = None
+            out.append({"id": cid, "title": title, "updated": updated, "assistantId": aid})
+        return out
+
+    def chat_count(self, uid: str) -> int:
+        with self.lock:
+            return self.db.execute("SELECT COUNT(*) FROM chats WHERE user_id = ?", (uid,)).fetchone()[0]
+
+    def get_chat(self, uid: str, cid: str) -> Optional[dict]:
+        with self.lock:
+            r = self.db.execute("SELECT data FROM chats WHERE user_id = ? AND id = ?", (uid, cid)).fetchone()
+        return json.loads(r[0]) if r else None
+
+    def put_chat(self, uid: str, cid: str, chat: dict):
+        data = json.dumps(chat)
+        if len(data) > 40 * 1024 * 1024:
+            raise ValueError("This chat is too large to save (over 40 MB)")
+        with self.lock:
+            self.db.execute("INSERT OR REPLACE INTO chats (id, user_id, title, updated, data) VALUES (?, ?, ?, ?, ?)",
+                            (cid, uid, str(chat.get("title", ""))[:200], float(chat.get("updated") or time.time()), data))
+            self.db.commit()
+
+    def delete_chat(self, uid: str, cid: str):
+        with self.lock:
+            self.db.execute("DELETE FROM chats WHERE user_id = ? AND id = ?", (uid, cid))
+            self.db.commit()
+
+
+def split_host_port(value: str):
+    """'localhost:8000' -> ('localhost', 8000); '[::1]:8000' -> ('::1', 8000); port None if absent."""
+    value = (value or "").strip().lower()
+    host, port = value, None
+    if value.startswith("["):
+        end = value.find("]")
+        host, rest = (value[1:end], value[end + 1:]) if end > 0 else (value, "")
+        if rest.startswith(":"):
+            port = rest[1:]
+    elif value.count(":") == 1:
+        host, port = value.split(":")
+    try:
+        port = int(port) if port else None
+    except ValueError:
+        port = -1  # malformed: never matches an origin
+    return host.rstrip("."), port
+
+
+def is_loopback_name(host: str) -> bool:
+    """localhost, or a loopback IP literal (127.0.0.0/8, ::1)."""
+    import ipaddress
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+class Auth:
+    """Who is calling, and may they?
+
+    * This PC itself is the admin, without signing in.
+    * Other devices sign in with a username and password (a session cookie),
+      or call the API with a key; each key belongs to a user.
+    * Until some account has a password or a key exists, only this PC is allowed.
+    """
+
+    proxy_port: Optional[int] = None  # requests arriving on this port came through the HTTPS proxy (Caddy)
+
+    def __init__(self, config_path: Optional[str], api_key: Optional[str], password: Optional[str],
+                 accounts: Optional[Accounts] = None):
+        self.config_path = config_path
+        self.api_key = api_key
+        self.accounts = accounts or Accounts(os.path.join(HERE, "..", "data", "accounts.db"), config_path)
+        if password:  # --password / LLM_PASSWORD sets the admin's password
+            self.accounts.set_password(self.accounts.admin()["id"], password)
+        self._mtime = None
+        self.secret = secrets.token_bytes(32)
+        self._reload()
+
+    def _reload(self):
+        if not self.config_path:
+            return
+        try:
+            mtime = os.path.getmtime(self.config_path)
+        except OSError:
+            return
+        if mtime == self._mtime:
+            return
+        self._mtime = mtime
+        cfg = read_json(self.config_path)
+        if not cfg.get("session_secret"):  # keeps sessions valid across restarts
+            cfg["session_secret"] = secrets.token_hex(32)
+            write_json(self.config_path, cfg)
+            self._mtime = os.path.getmtime(self.config_path)
+        self.secret = bytes.fromhex(cfg["session_secret"])
+
+    @property
+    def has_password(self) -> bool:
+        return any(u.get("pw_hash") for u in self.accounts.all())
+
+
+    @property
+    def public(self) -> bool:
+        """Served on the internet through the HTTPS proxy (server mode)."""
+        return bool(Auth.proxy_port)
+
+    @staticmethod
+    def proxied(request) -> bool:
+        """Arrived on the proxy's own port. Decided by the socket the request came in on, never by
+        headers, so a proxy that forgot or rewrote a header still can't make a request look local."""
+        server = request.scope.get("server") or (None, None)
+        return bool(Auth.proxy_port) and server[1] == Auth.proxy_port
+
+    @staticmethod
+    def client_ip(request) -> str:
+        """The caller's address. Forwarding headers are believed only from the HTTPS proxy (its own
+        port) or, on the normal port, from a program on this PC such as Tailscale Serve."""
+        peer = request.client.host if request.client else "?"
+        fwd = [x.strip() for x in request.headers.get("x-forwarded-for", "").split(",") if x.strip()]
+        if Auth.proxied(request):
+            return fwd[-1] if fwd else peer  # the proxy sets this itself; the last entry is its own
+        if fwd and peer in ("127.0.0.1", "::1") and not Auth.proxy_port:
+            return fwd[0]
+        return peer
+
+    @staticmethod
+    def is_https(request) -> bool:
+        """Whether the browser reached us over HTTPS (so cookies can be Secure)."""
+        return Auth.proxied(request) or request.url.scheme == "https" or "x-forwarded-for" in request.headers
+
+    @staticmethod
+    def from_this_pc(request) -> bool:
+        """Came in over loopback, and not forwarded by a proxy such as Tailscale Serve or Caddy."""
+        if Auth.proxied(request):
+            return False  # internet traffic through Caddy: never this PC, whatever the headers say
+        host = request.client.host if request.client else ""
+        forwarded = any(h in request.headers for h in
+                        ("x-forwarded-for", "forwarded", "tailscale-user-login", "x-real-ip"))
+        return host in ("127.0.0.1", "::1", "localhost") and not forwarded
+
+    @staticmethod
+    def cross_site_reason(request) -> Optional[str]:
+        """Why a request from this PC must not get the PC's admin trust, or None.
+
+        Any web page open in a browser on this PC can send requests to 127.0.0.1, so the
+        loopback address alone doesn't prove the request is the owner's. Admin trust is only
+        given when nothing shows the request was made by another website:
+        * Host must be a loopback name (localhost, 127.x.x.x, ::1). A page on another
+          domain that re-points its DNS at 127.0.0.1 (DNS rebinding) still sends its own name.
+        * Origin, when sent (browsers send it on cross-origin fetches and on every POST),
+          must be this server's own origin. "null" (sandboxed frames, files) never is.
+        * Sec-Fetch-Site cross-site/same-site is refused, except for a plain GET/HEAD page
+          navigation (a link or bookmark), which can't read or change anything on its own.
+        Apps that aren't browsers (curl, Python, Ollama/OpenAI clients) send none of these
+        headers except Host, so they keep working. Browser apps on other sites use a key.
+        """
+        h = request.headers
+        host, port = split_host_port(h.get("host", ""))
+        if not is_loopback_name(host):
+            return "host"
+        origin = h.get("origin")
+        if origin is not None:
+            from urllib.parse import urlsplit
+            try:
+                o = urlsplit(origin.strip())
+                o_port = o.port or {"http": 80, "https": 443}.get(o.scheme)
+            except ValueError:
+                return "origin"
+            own_scheme = request.url.scheme
+            own_port = port or {"http": 80, "https": 443}.get(own_scheme)
+            if (o.scheme != own_scheme or (o.hostname or "").lower().rstrip(".") != host
+                    or o_port != own_port):
+                return "origin"
+        site = h.get("sec-fetch-site", "").lower()
+        if site in ("cross-site", "same-site"):
+            navigation = request.method in ("GET", "HEAD") and h.get("sec-fetch-mode", "").lower() == "navigate"
+            if not navigation:
+                return "site"
+        return None
+
+    @staticmethod
+    def is_local(request) -> bool:
+        """This PC itself (the admin): loopback, not forwarded, and not sent by another website."""
+        return Auth.from_this_pc(request) and Auth.cross_site_reason(request) is None
+
+    def _sig(self, msg: str) -> str:
+        return hmac.new(self.secret, msg.encode(), hashlib.sha256).hexdigest()
+
+    def make_token(self, user: Optional[dict] = None) -> str:
+        user = user or self.accounts.admin()
+        msg = f"{user['id']}.{user['token_version']}.{int(time.time()) + SESSION_DAYS * 86400}"
+        return f"{msg}.{self._sig(msg)}"
+
+    def token_user(self, token: Optional[str]) -> Optional[dict]:
+        try:
+            uid, ver, exp, sig = (token or "").split(".")
+        except ValueError:
+            return None
+        if not hmac.compare_digest(sig, self._sig(f"{uid}.{ver}.{exp}")) or int(exp) < time.time():
+            return None
+        u = self.accounts.get(uid)
+        if not u or u["disabled"] or str(u["token_version"]) != ver:
+            return None
+        return u
+
+
+    @property
+    def keys(self) -> List[dict]:
+        return read_json(self.config_path).get("api_keys", []) if self.config_path else []
+
+    def find_key(self, key: str) -> Optional[dict]:
+        digest = hashlib.sha256(key.encode()).hexdigest()
+        return next((k for k in self.keys if hmac.compare_digest(k.get("hash", ""), digest)), None)
+
+    @staticmethod
+    def request_key(request) -> Optional[str]:
+        a = request.headers.get("authorization", "")
+        if a.lower().startswith("bearer "):
+            return a[7:].strip()
+        return request.headers.get("x-api-key")
+
+    def _key_user(self, key: str):
+        """(user, client name) for an API key, or (None, None)."""
+        if self.api_key and hmac.compare_digest(key, self.api_key):
+            return self.accounts.admin(), "API key"
+        k = self.find_key(key)
+        if k:
+            u = self.accounts.get(k.get("user")) or self.accounts.admin()
+            return (None, None) if u["disabled"] else (u, k["name"])
+        return None, None
+
+    def allowed(self, request) -> bool:
+        """Checks access; notes the user and app in request.state (for limits and stats)."""
+        self._reload()
+        st = request.state
+        st.user, st.client, st.via = None, "web chat", "open"
+        key = self.request_key(request)
+        if self.is_local(request):
+            u, name = self._key_user(key) if key else (None, None)
+            st.user, st.client, st.via = u or self.accounts.admin(), name or "this PC", "local"
+            return True
+        if key:
+            u, name = self._key_user(key)
+            if u:
+                st.user, st.client, st.via = u, name, "key"
+                return True
+        u = self.token_user(request.cookies.get("llm_session"))
+        if u:
+            st.user, st.client, st.via = u, "web chat", "session"
+            return True
+        return False
+
+    # ---- brute-force protection (counts are stored in accounts.db and survive restarts)
+    def locked(self, ip: str) -> bool:
+        return self.accounts.failures_since(ip, time.time() - LOCKOUT_SECONDS) >= LOCKOUT_FAILURES
+
+    def failed(self, ip: str):
+        self.accounts.add_failure(ip)
+
+    def cleared(self, ip: str):
+        self.accounts.clear_failures(ip)
+
+
+def tailscale_exe() -> Optional[str]:
+    import shutil
+    if os.environ.get("LLM_TAILSCALE"):  # override (tests use a fake)
+        return os.environ["LLM_TAILSCALE"]
+    exe = shutil.which("tailscale")
+    if not exe and os.name == "nt":
+        p = os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "Tailscale", "tailscale.exe")
+        exe = p if os.path.exists(p) else None
+    return exe
+
+
+def remote_info(port: int) -> dict:
+    """Is this server shared over Tailscale Serve, and at which address?"""
+    exe = tailscale_exe()
+    if not exe:
+        return {"installed": False, "enabled": False, "url": None}
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+
+    launcher = [sys.executable, exe] if exe.lower().endswith(".py") else [exe]
+
+    def run(*a):
+        r = subprocess.run([*launcher, *a], capture_output=True, text=True, timeout=8, creationflags=flags)
+        return json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else {}
+    try:
+        serve = run("serve", "status", "--json")
+        status = run("status", "--json")
+    except Exception:
+        return {"installed": True, "enabled": False, "url": None}
+    url = None
+    for hostport, web in (serve.get("Web") or {}).items():
+        for handler in (web.get("Handlers") or {}).values():
+            proxy = str(handler.get("Proxy", ""))
+            if re.search(rf"(127\.0\.0\.1|localhost):{port}/?$", proxy):
+                host, _, p = hostport.rpartition(":")
+                url = f"https://{host}" + ("" if p == "443" else f":{p}")
+    if not url and (status.get("Self") or {}).get("DNSName"):
+        pass  # Tailscale is installed but this server isn't shared
+    return {"installed": True, "enabled": bool(url), "url": url,
+            "logged_in": status.get("BackendState") == "Running"}

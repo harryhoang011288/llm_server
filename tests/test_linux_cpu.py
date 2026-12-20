@@ -205,6 +205,8 @@ def test_linux_installer_payload():
                  "run.sh", "stop.sh", "set-password.sh", "uninstall.sh", "README.md"):
         assert need in members, need
     assert members["app/llm_server.py"][1] == SERVER.read_bytes().replace(b"\r\n", b"\n")
+    for f in sorted((ROOT / "llmserver").glob("*.py")):              # the whole application package
+        assert members[f"app/llmserver/{f.name}"][1] == f.read_bytes().replace(b"\r\n", b"\n"), f.name
     for sh in ("run.sh", "stop.sh", "set-password.sh", "uninstall.sh"):
         assert members[sh][0].mode & stat.S_IXUSR and b"\r\n" not in members[sh][1]
     text = INSTALL_SH.read_text()
@@ -301,6 +303,8 @@ def test_supervisor_cleans_up_engines_of_a_crashed_server(tmp_path):
     (d / "app").mkdir(parents=True)
     shutil.copy(SERVER, d / "app")
     shutil.copytree(ROOT / "static", d / "app" / "static")
+    shutil.copytree(ROOT / "llmserver", d / "app" / "llmserver",   # the application package, as installed
+                    ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copy(ROOT / "windows" / "supervise.py", d / "app")
     port = free_port()
     (d / "config.json").write_text(json.dumps({"port": port, "model": "m.gguf", "llama_server": str(FAKE_ENGINE),

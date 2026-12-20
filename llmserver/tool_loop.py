@@ -1,0 +1,202 @@
+"""stream_with_tools: the tool-calling loop around a backend (server and app tools)."""
+
+import json
+import threading
+import uuid
+from typing import List, Optional
+
+from . import state as shared
+from .backends import Backend
+from .knowledge import docs_tool
+from .tool_registry import ToolRegistry
+from .tools import TOOL_ROUNDS, Tool, ToolContext
+from .websearch import WEB_TOOL, web_search
+
+
+def _arg_summary(name: str, args: dict) -> str:
+    """A short line for the UI: what a tool call was about."""
+    for k in ("query", "expression", "url", "timezone"):
+        if args.get(k):
+            return str(args[k])[:160]
+    if args.get("title") or args.get("file_name"):  # make_file: its name, not its whole content
+        return str(args.get("file_name") or args["title"])[:160] + (f" ({args['format']})" if args.get("format") else "")
+    vals = [str(v) for v in args.values() if isinstance(v, (str, int, float)) and len(str(v)) <= 80]
+    return ", ".join(vals)[:160]
+
+
+def _add_usage(total: dict, st: dict):
+    u = (st or {}).get("usage") or {}
+    for k in ("prompt_tokens", "completion_tokens", "total_tokens"):
+        if isinstance(u.get(k), int):
+            total[k] = total.get(k, 0) + u[k]
+
+
+def stream_with_tools(backend: Backend, messages: List[dict], cancel: threading.Event,
+                      web: bool = False, kb_collections: Optional[List[str]] = None,
+                      server_tools: Optional[List[Tool]] = None, client_tools: Optional[List[dict]] = None,
+                      tool_choice=None, parallel_tool_calls: Optional[bool] = None,
+                      tool_ctx: Optional[ToolContext] = None, **opts):
+    """Runs the tool loop, then streams the answer.
+
+    Server tools (web_search, search_documents, plugin tools) run here, up to TOOL_ROUNDS
+    rounds; besides text this yields {"search": {...}} so clients can show what was searched or
+    used and cite sources. Client tools (an app's OpenAI `tools`) are offered too: when the model
+    calls one, this yields {"tool_calls": [...]} (only the client calls of that round) and ends
+    with finish_reason "tool_calls"; the app runs them and sends the results in a new request.
+    A client tool with the same name as a server tool replaces it."""
+    ctx = tool_ctx or ToolContext()
+    client_tools = [t for t in (client_tools or []) if isinstance(t, dict)
+                    and isinstance(t.get("function"), dict) and t["function"].get("name")]
+    if tool_choice == "none":
+        client_tools = []
+    names = {t["function"]["name"] for t in client_tools}
+    if client_tools and (tool_choice == "required" or isinstance(tool_choice, dict)):
+        # The app wants one of its own tools called now: offer only those.
+        web, kb_collections, server_tools = False, None, []
+        if isinstance(tool_choice, dict):  # one named tool (llama-server takes only "required")
+            want = (tool_choice.get("function") or {}).get("name")
+            client_tools = [t for t in client_tools if t["function"]["name"] == want] or client_tools
+            tool_choice = "required"
+    plugins = {t.name: t for t in (server_tools or []) if t.name not in names}
+    web = web and "web_search" not in names
+    kb_collections = kb_collections if kb_collections and "search_documents" not in names else None
+    own = ([WEB_TOOL] if web else []) + ([docs_tool(kb_collections)] if kb_collections else []) + \
+        [t.spec() for t in plugins.values()]
+
+    msgs = [dict(m) for m in messages]
+    if own:  # only when the server offers tools: a pure pass-through leaves the messages alone
+        now = ctx.now()
+        lines = [f"Today is {now.strftime('%A, %B')} {now.day}, {now.year}."]
+        if web:
+            lines.append("You can call web_search when a question needs current or specific facts from the internet.")
+        if kb_collections:
+            lines.append("You can call search_documents to look things up in the user's own documents "
+                         f"(collections: {', '.join(kb_collections)}). Prefer it for questions about their "
+                         "files, work or organization.")
+        if web or kb_collections:
+            lines.append("When you use results, cite them inline like [1] or [2] using the numbers given. "
+                         "If the results don't contain the answer, say so.")
+        if plugins:
+            lines.append("Call a tool when it gives a more reliable answer than you could on your own; "
+                         "otherwise just answer.")
+        note = " ".join(lines)
+        if msgs and msgs[0].get("role") == "system" and isinstance(msgs[0].get("content"), str):
+            msgs[0]["content"] += "\n\n" + note
+        else:
+            msgs.insert(0, {"role": "system", "content": note})
+
+    # With thinking on, llama-server's "required" made Qwen3.5 4B loop until max_tokens (repeating
+    # an emoji), so it's only sent with thinking off; the instruction below asks for the call either way.
+    thinking = bool((opts.get("template_kwargs") or {}).get("enable_thinking"))
+    if tool_choice == "required" and (client_tools or own):
+        # llama-server (b13528) doesn't strictly force a call with every model's template (Qwen3.5
+        # often answers in text first), so say it too.
+        offered = [t["function"]["name"] for t in client_tools + own]
+        say = (f"Reply by calling the {offered[0]} tool now" if len(offered) == 1 else
+               f"Reply by calling one of these tools now: {', '.join(offered)}") + ", without writing an answer first."
+        if msgs and msgs[0].get("role") == "system" and isinstance(msgs[0].get("content"), str):
+            msgs[0] = {**msgs[0], "content": msgs[0]["content"] + "\n\n" + say}
+        else:
+            msgs.insert(0, {"role": "system", "content": say})
+
+    n, total, stats, web_failed = 0, {}, {}, False
+    for rnd in range(TOOL_ROUNDS + 1):
+        offer = [] if rnd == TOOL_ROUNDS else [s for s in own if not (web_failed and s is WEB_TOOL)]
+        offer += client_tools
+        kw = {}
+        if offer:
+            kw["tools"] = offer
+            if rnd == 0 and tool_choice is not None and not (tool_choice == "required" and thinking):
+                kw["tool_choice"] = tool_choice
+            if parallel_tool_calls is not None:
+                kw["parallel_tool_calls"] = bool(parallel_tool_calls)
+        calls, stats = None, {}
+        for piece in backend.stream(msgs, cancel, **kw, **opts):
+            if isinstance(piece, dict):
+                if piece.get("tool_calls"):
+                    calls = piece["tool_calls"]
+                else:
+                    stats = piece
+                continue
+            yield piece
+        _add_usage(total, stats)
+        if not calls or cancel.is_set():
+            break
+        mine = [c for c in calls if c["function"].get("name") in names]
+        if mine:  # the app's own tools: hand the calls back
+            for c in mine:
+                c["id"] = c.get("id") or f"call_{uuid.uuid4().hex[:12]}"
+            yield {"tool_calls": mine}
+            stats = {**stats, "finish_reason": "tool_calls"}
+            break
+        if rnd == TOOL_ROUNDS:  # no more server rounds
+            break
+        msgs.append({"role": "assistant", "content": "", "tool_calls": calls})
+        for c in calls:
+            name = c["function"].get("name", "")
+            try:
+                args = json.loads(c["function"].get("arguments") or "{}")
+                bad_args = not isinstance(args, dict)
+            except ValueError:
+                args, bad_args = {}, True
+            args = args if isinstance(args, dict) else {}
+            query = str(args.get("query", "")).strip()
+            kind = "docs" if name == "search_documents" else "web" if name == "web_search" else "tool"
+            ev = {"query": query, "kind": kind} if kind != "tool" else \
+                {"query": _arg_summary(name, args), "kind": "tool", "tool": name}
+            known = (name == "web_search" and web) or (name == "search_documents" and kb_collections) or name in plugins
+            if known:
+                yield {"search": {**ev, "status": "searching"}}
+            try:
+                if not known:
+                    raise LookupError(f"there is no tool named {name!r}")
+                if bad_args:
+                    raise ValueError("the arguments weren't a valid JSON object")
+                if kind == "docs":
+                    colls = kb_collections or []
+                    if args.get("collection") in colls:
+                        colls = [args["collection"]]
+                    found = shared.KB.search(query, colls) if (shared.KB and query and colls) else []
+                    results, parts = [], []
+                    for r in found:
+                        n += 1
+                        page = f", page {r['page']}" if r["page"] else ""
+                        parts.append(f"[{n}] {r['name']} ({r['collection']}{page})\n{r['text']}")
+                        results.append({"n": n, "title": r["name"] + (f" · p. {r['page']}" if r["page"] else ""),
+                                        "url": f"/api/kb/file/{r['doc_id']}" + (f"#page={r['page']}" if r["page"] else ""),
+                                        "collection": r["collection"]})
+                    content = "\n\n".join(parts) or "Nothing relevant was found in the documents."
+                elif kind == "web":
+                    found = web_search(query) if query else []
+                    results, parts = [], []
+                    for r in found:
+                        n += 1
+                        body = r["snippet"] + ("\n" + r["text"] if r.get("text") else "")
+                        parts.append(f"[{n}] {r['title']}\nURL: {r['url']}\n{body}")
+                        results.append({"n": n, "title": r["title"], "url": r["url"]})
+                    content = "\n\n".join(parts) or "No results found."
+                else:
+                    content = ToolRegistry.run(plugins[name], args, ctx)
+                    results = []
+                made = ctx.take_made() if hasattr(ctx, "take_made") else []
+                yield {"search": {**ev, "status": "done", "results": results, **({"files": made} if made else {})}}
+            except Exception as e:
+                if kind == "tool":
+                    content = (f"The {name} tool failed: {e}. Don't call it again with the same input; "
+                               "answer without it and tell the user if that matters.")
+                else:
+                    # Small models tend to fill a failed search with made-up "current" facts; say plainly what to do.
+                    content = (f"Search failed: {e}. The search isn't working right now, so don't search again. "
+                               "Tell the user you couldn't search, and don't present guesses as current facts.")
+                    if kind == "web":
+                        web_failed = True
+                if known:
+                    yield {"search": {**ev, "status": "error", "error": str(e)[:300]}}
+            msgs.append({"role": "tool", "tool_call_id": c.get("id", ""), "content": content})
+    if stats or total:
+        if total:
+            stats = {**stats, "usage": {**(stats.get("usage") or {}), **total}}
+        yield stats
+
+
+stream_with_search = stream_with_tools  # older name

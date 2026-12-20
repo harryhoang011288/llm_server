@@ -9,5 +9,5 @@ Run the tests: `python -m pytest $ARGUMENTS` (no arguments = everything, about 2
 - For each failure, find out whether the code or the test is wrong (the fakes in tests/fakes/
   only imitate the real llama.cpp / Hugging Face / search / tailscale). Fix it, re-run just that
   test, then re-run the whole suite once at the end.
-- If you changed anything under windows/, static/ or llm_server.py, finish with /build-installer.
+- If you changed anything under windows/, linux/, static/, llmserver/ or llm_server.py, finish with /build-installer.
 - Report: passed/failed/skipped counts and what you changed, briefly.

@@ -1,0 +1,422 @@
+"""Engines: the Backend interface, the echo backend for tests, the llama.cpp
+llama-server backend, and ModelHolder (background load + engine watchdog)."""
+
+import atexit
+import json
+import os
+import shlex
+import socket
+import subprocess
+import sys
+import threading
+import time
+from typing import Iterator, List, Optional
+
+from .paths import HERE
+from .models import system_memory
+
+
+class Backend:
+    """A backend turns a chat (list of messages) into streamed text."""
+
+    name = "base"
+    parallel_ok = False     # may run several replies at the same time
+    vision = False          # accepts images in messages
+    ctx: Optional[int] = None  # context length, if known
+
+    def stream(self, messages: List[dict], cancel: threading.Event,
+               max_tokens: int = 512, temperature: float = 0.7,
+               top_p: float = 0.9, template_kwargs: Optional[dict] = None) -> Iterator[str]:
+        raise NotImplementedError
+
+
+def text_only(messages: List[dict]) -> List[dict]:
+    """Turns OpenAI-style content lists (text + images) into plain text."""
+    out = []
+    for m in messages:
+        c = m.get("content")
+        if isinstance(c, list):
+            c = "\n".join(p.get("text", "") for p in c if p.get("type") == "text")
+        out.append({**m, "content": c})
+    return out
+
+
+class EchoBackend(Backend):
+    """Fake model for testing the server and UI without a GPU."""
+
+    name = "echo"
+    parallel_ok = True
+    vision = True
+    ctx = 8192
+
+    def stream(self, messages, cancel, max_tokens=512, template_kwargs=None, tools=None, **_):
+        names = [t["function"]["name"] for t in tools or []]
+        if "search_documents" in names and messages[-1]["role"] == "user" and "docs" in str(messages[-1]["content"]).lower():
+            q = text_only(messages[-1:])[0]["content"].lower().replace("docs", "").strip(" ?")
+            yield {"tool_calls": [{"id": "call_d", "type": "function",
+                                   "function": {"name": "search_documents", "arguments": json.dumps({"query": q})}}]}
+            return
+        if "web_search" in names and messages[-1]["role"] == "user" and "search" in str(messages[-1]["content"]).lower():
+            q = text_only(messages[-1:])[0]["content"].lower().replace("search", "").strip()
+            yield {"tool_calls": [{"id": "call_1", "type": "function",
+                                   "function": {"name": "web_search", "arguments": json.dumps({"query": q})}}]}
+            return
+        if messages and messages[-1]["role"] == "tool":
+            for w in ("According to the search results [1], here is the answer.").split(" "):
+                time.sleep(0.03)
+                yield w + " "
+            yield {"finish_reason": "stop"}
+            return
+        raw = messages[-1]["content"] if messages else ""
+        n_img = sum(1 for p in raw if p.get("type") == "image_url") if isinstance(raw, list) else 0
+        last = text_only(messages[-1:])[0]["content"] if messages else ""
+        if n_img:
+            last += f" (plus {n_img} image{'s' if n_img > 1 else ''})"
+        if messages and messages[-1]["role"] == "assistant":  # continuing a cut-off reply
+            last = "... and that is the rest of the echo."
+        t0, n, finish = time.time(), 0, "stop"
+        # Pretend reasoning (when thinking is on) to test the reasoning panel.
+        if (template_kwargs or {}).get("enable_thinking"):
+            yield "<think>"
+            for w in "The user wants an echo. I will repeat their message.".split(" "):
+                time.sleep(0.02)
+                yield w + " "
+            yield "</think>"
+        words = f"You said: {last}".split(" ")
+        if messages and messages[-1]["role"] == "assistant":
+            words = last.split(" ")
+        if len(words) > max_tokens:
+            finish = "length"
+        for i, w in enumerate(words[:max_tokens]):
+            if cancel.is_set():
+                return
+            time.sleep(0.05)
+            n += 1
+            yield w if i == 0 else " " + w
+        prompt = sum(len(str(m["content"]).split()) for m in text_only(messages))
+        yield {"usage": {"prompt_tokens": prompt, "completion_tokens": n,
+                         "total_tokens": prompt + n}, "finish_reason": finish,
+               "tokens_per_second": round(n / max(time.time() - t0, 1e-6), 1)}
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+_ENGINES = set()  # every llama-server process we started and haven't stopped yet
+
+
+def stop_all_engines():
+    for e in list(_ENGINES):
+        e.close()
+
+
+class LlamaServerBackend(Backend):
+    """Runs the official llama.cpp server (llama-server) privately and streams from it.
+
+    Reasoning that llama-server returns separately (reasoning_content) is wrapped
+    in <think>...</think> so clients and the web page see one consistent format.
+    """
+
+    def __init__(self, exe: str, model: str, n_ctx: int, gpu_layers: int,
+                 extra_args: str = "", log_dir: Optional[str] = None,
+                 mmproj: Optional[str] = None, chat: bool = True,
+                 log_name: str = "llama-server.log", parallel: int = 1, threads: int = 0,
+                 cache_ram_mb: Optional[int] = None):
+        import httpx
+
+        self.parallel_ok = True
+        self.parallel = max(1, int(parallel or 1))
+        self.name = os.path.basename(model)
+        self.ctx = n_ctx
+        self.vision = bool(mmproj)
+        port = _free_port()
+        self.base = f"http://127.0.0.1:{port}"
+        launcher = [sys.executable, exe] if exe.lower().endswith(".py") else [exe]  # .py = test fake
+        cmd = launcher + ["-m", model, "-c", str(n_ctx),
+               "-ngl", str(999 if gpu_layers < 0 else gpu_layers),
+               "--host", "127.0.0.1", "--port", str(port)]
+        self.device = "cpu" if gpu_layers == 0 else "gpu"
+        if threads and threads > 0:  # 0 = llama.cpp's own choice (the physical cores)
+            cmd += ["-t", str(threads)]
+        if cache_ram_mb is not None:  # llama-server keeps old prompts in RAM, up to 8 GB by default
+            cmd += ["--cache-ram", str(int(cache_ram_mb))]
+        if chat:
+            cmd.append("--jinja")
+            # Slots for replies at the same time. With more than one, the context is a
+            # shared pool (unified KV cache), so a single conversation can still use all of it.
+            cmd += ["-np", str(self.parallel)] + (["--kv-unified"] if self.parallel > 1 else [])
+        if mmproj and chat:  # vision projector: lets the model read images
+            cmd += ["--mmproj", mmproj]
+        cmd += shlex.split(extra_args, posix=(os.name != "nt"))
+
+        log_dir = log_dir or os.path.join(HERE, "..", "logs")
+        os.makedirs(log_dir, exist_ok=True)
+        self.log_path = os.path.join(log_dir, log_name)
+        log = open(self.log_path, "w", encoding="utf-8", errors="replace")
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+        print("Starting engine:", " ".join(cmd))
+        self.proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT,
+                                     creationflags=flags)
+        _ENGINES.add(self)  # tracked even while still loading, so shutdown can stop it
+        atexit.register(self.close)
+        self.client = httpx.Client(timeout=httpx.Timeout(None, connect=10))
+
+        # Wait for the model to load (llama-server answers 503 while loading).
+        deadline = time.time() + 900
+        while True:
+            if self.proc.poll() is not None:
+                raise RuntimeError("llama-server exited while loading:\n" + self._log_tail())
+            try:
+                if self.client.get(self.base + "/health", timeout=2).status_code == 200:
+                    break
+            except httpx.HTTPError:
+                pass
+            if time.time() > deadline:
+                self.close()
+                raise RuntimeError("llama-server did not become ready in 15 minutes")
+            time.sleep(1)
+
+    def embed(self, texts: List[str]) -> List[List[float]]:
+        r = self.client.post(self.base + "/v1/embeddings", json={"input": texts}, timeout=120)
+        if r.status_code != 200:
+            raise RuntimeError(f"embedding engine error {r.status_code}: {r.text[:300]}")
+        data = sorted(r.json()["data"], key=lambda d: d.get("index", 0))
+        return [d["embedding"] for d in data]
+
+    def _log_tail(self, n=25) -> str:
+        try:
+            with open(self.log_path, encoding="utf-8", errors="replace") as f:
+                return "".join(f.readlines()[-n:])
+        except OSError:
+            return "(no log)"
+
+    def close(self):
+        _ENGINES.discard(self)
+        if getattr(self, "proc", None) and self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()  # e.g. a frozen engine
+                try:
+                    self.proc.wait(5)
+                except subprocess.TimeoutExpired:
+                    pass
+
+    def stream(self, messages, cancel, max_tokens=512, temperature=0.7, top_p=0.9,
+               template_kwargs=None, tools=None, tool_choice=None, parallel_tool_calls=None):
+        if not self.vision:
+            messages = text_only(messages)
+        body = {"messages": messages, "stream": True, "max_tokens": max_tokens,
+                "temperature": temperature, "top_p": top_p,
+                "stream_options": {"include_usage": True}}
+        stats, calls = {}, {}
+        if template_kwargs:  # e.g. {"enable_thinking": false} for Qwen3.5
+            body["chat_template_kwargs"] = template_kwargs
+        if tools:
+            body["tools"] = tools
+            if tool_choice is not None:
+                body["tool_choice"] = tool_choice
+            if parallel_tool_calls is not None:
+                body["parallel_tool_calls"] = parallel_tool_calls
+        in_think = False
+        # Leaving this block closes the connection, which stops llama-server generating.
+        with self.client.stream("POST", self.base + "/v1/chat/completions", json=body) as r:
+            if r.status_code != 200:
+                raise RuntimeError(f"engine error {r.status_code}: {r.read().decode()[:300]}")
+            for line in r.iter_lines():
+                if cancel.is_set():
+                    return
+                if not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    break
+                j = json.loads(data)
+                if "error" in j:
+                    raise RuntimeError(str(j["error"]))
+                if j.get("usage"):
+                    stats["usage"] = j["usage"]
+                tps = (j.get("timings") or {}).get("predicted_per_second")
+                if tps:
+                    stats["tokens_per_second"] = round(tps, 1)
+                choices = j.get("choices") or []
+                if not choices:
+                    continue
+                if choices[0].get("finish_reason"):
+                    stats["finish_reason"] = choices[0]["finish_reason"]  # "length" = hit max tokens
+                delta = choices[0].get("delta") or {}
+                for tc in delta.get("tool_calls") or []:  # streamed in fragments
+                    c = calls.setdefault(tc.get("index", 0), {"id": "", "type": "function",
+                                                              "function": {"name": "", "arguments": ""}})
+                    c["id"] = tc.get("id") or c["id"]
+                    fn = tc.get("function") or {}
+                    c["function"]["name"] += fn.get("name") or ""
+                    c["function"]["arguments"] += fn.get("arguments") or ""
+                reasoning, content = delta.get("reasoning_content"), delta.get("content")
+                if reasoning:
+                    if not in_think:
+                        in_think = True
+                        yield "<think>"
+                    yield reasoning
+                if content:
+                    if in_think:
+                        in_think = False
+                        yield "</think>"
+                    yield content
+        if in_think:
+            yield "</think>"
+        if calls:
+            yield {"tool_calls": [calls[i] for i in sorted(calls)]}
+        if stats:
+            yield stats  # usage + speed, sent to the client at the end
+
+
+WATCHDOG_INTERVAL = float(os.environ.get("LLM_WATCHDOG_INTERVAL", 10))   # seconds between checks
+WATCHDOG_MISSES = int(os.environ.get("LLM_WATCHDOG_MISSES", 6))          # failed checks = hung
+WATCHDOG_BACKOFF = [float(x) for x in os.environ.get("LLM_WATCHDOG_BACKOFF", "5,15,30,60,120").split(",")]
+WATCHDOG_MAX, WATCHDOG_WINDOW = 5, 600  # at most 5 restarts in 10 minutes, then give up
+
+
+class ModelHolder(Backend):
+    """Loads a backend in the background so the web server can start right away, and
+    (with the llama.cpp engine) watches it: if the engine exits, stops answering or
+    fails to load, it is restarted, at most 5 times in 10 minutes."""
+
+    def __init__(self, args):
+        self.args = args
+        self.backend: Optional[Backend] = None
+        self.error: Optional[str] = None
+        self.watch = {"restarts": 0, "last": None, "gave_up": False}
+        self._recent = []  # times of recent automatic restarts
+        threading.Thread(target=self._load, daemon=True).start()
+        if getattr(args, "llama_server", None):
+            threading.Thread(target=self._watchdog, daemon=True).start()
+
+    def _watchdog(self):
+        misses = 0
+        while True:
+            time.sleep(WATCHDOG_INTERVAL)
+            if self.watch["gave_up"] or self.status == "loading":
+                misses = 0
+                continue
+            problem = None
+            b = self.backend
+            if self.status == "error":
+                problem = "the model failed to load"
+            elif isinstance(b, LlamaServerBackend):
+                if b.proc.poll() is not None:
+                    problem = f"the engine exited unexpectedly (code {b.proc.returncode})"
+                else:
+                    try:
+                        b.client.get(b.base + "/health", timeout=10)
+                        misses = 0  # any answer (even "busy") means it's alive
+                    except Exception:
+                        misses += 1
+                        if misses >= WATCHDOG_MISSES:
+                            problem = "the engine stopped responding"
+            if problem:
+                misses = 0
+                self._auto_restart(problem)
+
+    def _auto_restart(self, reason: str):
+        now = time.time()
+        self._recent = [t for t in self._recent if now - t < WATCHDOG_WINDOW]
+        detail = self.error or ""
+        if len(self._recent) >= WATCHDOG_MAX:
+            self.watch["gave_up"] = True
+            self.close()
+            self.backend = None
+            self.error = (f"The engine keeps failing ({reason}). The watchdog stopped after "
+                          f"{WATCHDOG_MAX} restarts in 10 minutes. Check "
+                          f"{os.path.join('logs', 'llama-server.log')}, then restart the server "
+                          "(tray menu on a PC, Restart-Service LLMServer or systemctl restart llm-server on a server).")
+            print("Watchdog: giving up:", reason)
+            return
+        delay = WATCHDOG_BACKOFF[min(len(self._recent), len(WATCHDOG_BACKOFF) - 1)]
+        self._recent.append(now)
+        self.watch["restarts"] += 1
+        self.watch["last"] = {"time": now, "reason": reason, "detail": detail[:300]}
+        print(f"Watchdog: {reason}; restarting the engine in {delay:.0f} s")
+        time.sleep(delay)
+        self._respawn()
+
+    def _respawn(self):
+        old, self.backend, self.error = self.backend, None, None  # status becomes "loading" at once
+        if old and hasattr(old, "close"):
+            old.close()
+        threading.Thread(target=self._load, daemon=True).start()
+
+    def _load(self):
+        try:
+            self.backend = load_backend(self.args)
+            print(f"Model ready: {self.backend.name}")
+        except Exception as e:
+            self.error = str(e)
+            print("Model failed to load:", e)
+
+    @property
+    def status(self) -> str:
+        return "ok" if self.backend else ("error" if self.error else "loading")
+
+    @property
+    def vision(self) -> bool:
+        return bool(self.backend and self.backend.vision)
+
+    @property
+    def ctx(self):
+        return self.backend.ctx if self.backend else None
+
+    @property
+    def parallel_ok(self) -> bool:
+        return bool(self.backend and self.backend.parallel_ok)
+
+    @property
+    def name(self) -> str:
+        if self.backend:
+            return self.backend.name
+        return os.path.basename(self.args.model)
+
+    def close(self):
+        if self.backend and hasattr(self.backend, "close"):
+            self.backend.close()
+
+    def switch(self, model: str, mmproj: Optional[str]):
+        """Unloads the current model and loads another one in the background."""
+        self.watch["gave_up"], self._recent = False, []  # a deliberate change gets a fresh start
+        self.args.model, self.args.mmproj = model, mmproj
+        self._respawn()
+
+    def stream(self, messages, cancel, **opts):
+        if not self.backend:
+            raise RuntimeError(self.error or "Model is still loading")
+        return self.backend.stream(messages, cancel, **opts)
+
+
+def prompt_cache_mb(device: str, ram_gb: Optional[float]) -> int:
+    """RAM for llama-server's prompt cache (reused conversation prefixes). Its default, 8 GB, can
+    use up a CPU-only machine's memory next to the model: there it gets an eighth of RAM (at most
+    2 GB); with a GPU a quarter of RAM (at most the default 8 GB)."""
+    if not ram_gb:
+        return 1024 if device == "cpu" else 4096
+    if device == "cpu":
+        return max(256, min(2048, int(ram_gb * 1024 / 8)))
+    return max(512, min(8192, int(ram_gb * 1024 / 4)))
+
+
+def load_backend(args) -> Backend:
+    if args.model == "echo":
+        return EchoBackend()
+    if args.llama_server:
+        print(f"Loading {args.model} with llama-server (GPU layers: {args.gpu_layers}) ...")
+        return LlamaServerBackend(args.llama_server, args.model, args.ctx,
+                                  args.gpu_layers, args.llama_args, args.log_dir,
+                                  args.mmproj, parallel=getattr(args, "parallel", 1),
+                                  threads=getattr(args, "threads", 0),
+                                  cache_ram_mb=prompt_cache_mb("cpu" if args.gpu_layers == 0 else "gpu",
+                                                               system_memory()))
+    raise ValueError(f"--model {args.model}: models run on the llama.cpp engine; pass "
+                     "--llama-server path/to/llama-server (or --model echo for testing)")
