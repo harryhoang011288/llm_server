@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """One command for "is it done?": style check, script checks, both installer builds and the tests.
 
-    python tools/check.py            # everything except the browser tests (~3.5 min)
+    python tools/check.py            # everything except the browser tests (~1.5 min on 4 CPUs)
     python tools/check.py --fast     # unit tests + fast API tests, no slow/browser (~1 min)
     python tools/check.py --all      # also the browser tests (needs Playwright + Chromium)
+    python tools/check.py --serial   # tests one at a time (default: side by side with pytest-xdist)
     python tools/check.py -- -k ollama   # extra arguments after -- go to pytest
 
 Run it from anywhere; it works in the folder above tools/. Exit code 0 only if every step passed.
@@ -38,6 +39,7 @@ def main() -> int:
     g.add_argument("--fast", action="store_true", help="skip slow and browser tests")
     g.add_argument("--all", action="store_true", help="include the browser tests")
     p.add_argument("--no-tests", action="store_true", help="only style, scripts and builds")
+    p.add_argument("--serial", action="store_true", help="run tests one at a time, not side by side")
     p.add_argument("pytest_args", nargs="*", help="after --: passed to pytest")
     args = p.parse_args()
 
@@ -68,8 +70,15 @@ def main() -> int:
             marker = ["-m", "not browser and not slow"]
         else:
             marker = ["-m", "not browser"]
-        run("tests (pytest " + (" ".join(marker) or "all") + ")",
-            [py, "-m", "pytest", "-q", *marker, *args.pytest_args], results)
+        workers = []
+        if not args.serial:
+            try:
+                import xdist  # noqa: F401  (pytest-xdist: tests side by side, one process per CPU)
+                workers = ["-n", "auto"]
+            except ImportError:
+                print("\n(pytest-xdist not installed: tests run one at a time; pip install -r requirements-dev.txt)")
+        run("tests (pytest " + " ".join(marker + workers or ["all"]) + ")",
+            [py, "-m", "pytest", "-q", *workers, *marker, *args.pytest_args], results)
 
     print("\n" + "=" * 72)
     width = max(len(n) for n, _, _ in results)

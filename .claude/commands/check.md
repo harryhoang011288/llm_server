@@ -2,7 +2,7 @@
 description: Run every check (style, scripts, both installer builds, tests) before calling work done
 argument-hint: [--fast | --all] [-- pytest args]
 ---
-Run `python tools/check.py $ARGUMENTS` (no arguments: everything except browser tests, about 3.5 minutes;
+Run `python tools/check.py $ARGUMENTS` (no arguments: everything except browser tests, about 1.5 minutes with tests side by side;
 `--fast`: no slow or browser tests, about a minute; `--all`: browser tests too).
 
 - Work is done only when it ends with ALL CHECKS PASSED. Skipped steps (shellcheck or bash not

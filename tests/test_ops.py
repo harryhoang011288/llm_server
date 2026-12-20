@@ -81,24 +81,29 @@ def test_frozen_engine_is_replaced(make_server):
     assert not pid_alive(pid)
 
 
-def fake_engines_running() -> int:
+def fake_engines_running(model: str) -> int:
+    """Fake engines started with this model name (unique per test, so tests running
+    side by side with pytest -n don't count each other's engines)."""
     if IS_WIN:
         cmd = ["powershell", "-NoProfile", "-Command",
-               "(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*fake_llama_server*' }).Count"]
+               "(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*fake_llama_server*' "
+               f"-and $_.CommandLine -like '*{model}*' }}).Count"]
         out = subprocess.run(cmd, capture_output=True, text=True).stdout.strip()
         return int(out or 0)
-    out = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True).stdout
-    return sum(1 for l in out.splitlines() if "fake_llama_server.py" in l and " -m " in l)
+    out = subprocess.run(["ps", "-ww", "-eo", "args"], capture_output=True, text=True).stdout
+    return sum(1 for l in out.splitlines() if "fake_llama_server.py" in l and " -m " in l and model in l)
 
 
 def test_no_engines_left_after_shutdown(make_server):
-    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", env=FAST)
+    model = f"shutdown-{os.getpid()}-{time.time_ns()}.gguf"
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", model, env=FAST)
     pid = s.get("/health").json()["engine_pid"]
+    assert fake_engines_running(model) == 1              # the count sees this test's engine
     os.kill(pid, signal.SIGTERM)                        # make the watchdog start a replacement...
     time.sleep(0.6)
     s.stop()                                            # ...and shut down while it's starting
     time.sleep(1.5)
-    assert fake_engines_running() == 0
+    assert fake_engines_running(model) == 0
 
 
 # ---------------------------------------------------------------- supervisor (outer watchdog)
