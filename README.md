@@ -16,7 +16,7 @@ and installs from a single script: `install.ps1` on Windows, `install.sh` on Lin
   - edit, retry, copy and **Continue** buttons
   - a speed and context meter
   - **file attachments**: PDF, Word (.docx), Excel (.xlsx), text and code; the text goes into the chat
-  - **Web** toggle: the model decides when to search the web (Brave Search API if a key is set in Settings, otherwise DuckDuckGo), reads the top pages, and cites them as [1], [2] with a source list
+  - **Web** toggle: the model decides when to search the web (Brave Search API if a key is set in Settings, otherwise DuckDuckGo), writes one or two short queries (the server adds the month and year for news), reads the top pages, and cites them as [1], [2] with a source list
   - **Docs** toggle and **Knowledge base** panel: upload documents into collections; the model searches them when needed and cites file and page
   - **Assistants**: saved presets (Coder, Translator, Researcher, or your own) with their own instructions, temperature and Thinking/Web defaults
   - **Long-chat memory**: when the context is about 75% full, older messages are summarized for the model, and you still see the whole chat
@@ -423,6 +423,8 @@ Every request is logged in `logs/stats.db` (SQLite) with its time, app (key name
 ## Web search API
 
 Send `"web_search": true` with a chat request. The model gets a `web_search` tool and may call it up to 3 times. While streaming, the server sends extra events, `{"choices": [], "search": {"query", "status", "results": [{"n","title","url"}]}}`, so clients can show what was searched.
+
+Each call can carry one or two short queries (`{"queries": [...]}`; the older `{"query": "..."}` also works). The server tidies them (drops request words such as "search the web for", outer quotes and a trailing question mark), adds the month and year to a query that asks for something recent (news, latest, today, current, tin tức, mới nhất, ...) but names no year, runs both queries side by side and merges the results (at most 6, no address twice). If a dated query finds nothing, it is tried once without the date. The event's `query` shows the queries as searched, joined by ` · `.
 
 The search provider is set with `POST /api/settings {"brave_api_key": "..."}` (an empty value means DuckDuckGo), or with the `BRAVE_API_KEY` environment variable.
 

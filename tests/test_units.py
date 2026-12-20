@@ -144,7 +144,7 @@ def test_search_ddg_parses_results(mod, monkeypatch):
             '<div class="result results_links"><a class="result__a" href="https://second.org/">Second</a></div>')
 
     class Resp:
-        text = page
+        text, status_code = page, 200
 
         def raise_for_status(self):
             pass
@@ -156,6 +156,109 @@ def test_search_ddg_parses_results(mod, monkeypatch):
     ]
     assert len(mod.search_ddg("q", n=1)) == 1
 
+
+
+# ---------------------------------------------------------------- web search queries
+
+@pytest.mark.parametrize("raw, want", [
+    ("  llama.cpp   latest release ", "llama.cpp latest release"),
+    ("Can you search the web for Hanoi weather tomorrow?", "Hanoi weather tomorrow"),
+    ("please look up RTX 5090 price", "RTX 5090 price"),
+    ('"exact phrase here"', "exact phrase here"),
+    ('"a" or "b"', '"a" or "b"'),                      # quotes inside a query are kept
+    ("what is the capital of Peru?", "what is the capital of Peru"),
+    ("search", "search"),                              # a bare word isn't filler
+    ("x " * 200, ("x " * 75).strip()),                 # long: cut at a word
+])
+def test_clean_query(mod, raw, want):
+    assert mod.clean_query(raw) == want
+
+
+def test_plan_queries_dates_recent_questions(mod):
+    import datetime as dt
+    now = dt.datetime(2026, 12, 20, 9, 0)
+    plan = mod.plan_queries({"queries": ["Vietnam news", "llama.cpp latest release 2026", "Python 3.13 changes"]}, now)
+    assert plan == [{"q": "Vietnam news December 2026", "plain": "Vietnam news"},
+                    {"q": "llama.cpp latest release 2026", "plain": "llama.cpp latest release 2026"}]  # has a year; max 2
+    assert mod.plan_queries({"queries": "tin tức hôm nay"}, now)[0]["q"] == "tin tức hôm nay December 2026"
+    assert [p["q"] for p in mod.plan_queries({"query": "Peru capital", "queries": ["peru capital", " "]}, now)] == \
+        ["Peru capital"]                                 # old `query` argument, repeats and blanks dropped
+    assert mod.plan_queries({"queries": [{"x": 1}, None]}, now) == []
+    assert mod.plan_queries({}, now) == []
+    assert mod.plan_queries({"queries": ["latest news"]})[0]["q"] == "latest news"   # no clock, no date
+
+
+
+def test_plan_queries_fixes_old_years_in_recent_questions(mod):
+    import datetime as dt
+    now = dt.datetime(2026, 12, 20)
+    plan = mod.plan_queries({"queries": ["SpaceX Starship recent test flights December 2024"]}, now)
+    assert plan == [{"q": "SpaceX Starship recent test flights December 2026",
+                     "plain": "SpaceX Starship recent test flights December 2026"}]
+    assert mod.plan_queries({"queries": ["latest news 2024 election"]}, now, "Any latest news on the 2024 election?")[0][
+        "q"] == "latest news 2024 election"            # the user wrote that year
+    assert mod.plan_queries({"queries": ["Hanoi population 2024"]}, now)[0]["q"] == "Hanoi population 2024"   # not recent
+    jan = dt.datetime(2027, 1, 2)
+    assert mod.plan_queries({"queries": ["news December 2026"]}, jan)[0]["q"] == "news December 2026"  # last year in January
+    assert mod.plan_queries({"queries": ["news 2025"]}, jan)[0]["q"] == "news 2027"
+
+
+def test_duckduckgo_bot_check_is_retried(mod, monkeypatch):
+    import httpx
+    ws = sys.modules["llmserver.websearch"]
+    ok = '<div class="result results_links"><a class="result__a" href="https://ok.test/">OK</a></div>'
+    pages = ['<div class="modal anomaly-modal">Select all squares containing a duck</div>', ok]
+
+    class Resp:
+        def __init__(self, text):
+            self.text, self.status_code = text, 202 if "anomaly" in text else 200
+
+        def raise_for_status(self):
+            pass
+    monkeypatch.setattr(httpx, "post", lambda *a, **k: Resp(pages.pop(0)))
+    monkeypatch.setattr(ws, "DDG_RETRY_PAUSE", 0)
+    monkeypatch.setitem(ws.shared.SETTINGS, "brave_api_key", "")
+    assert [r["url"] for r in ws.search_one("q")] == ["https://ok.test/"]
+    calls = []
+
+    def flaky(*a, **k):
+        calls.append(1)
+        if len(calls) == 1:
+            raise httpx.ConnectTimeout("handshake timed out")
+        return Resp(ok)
+    monkeypatch.setattr(httpx, "post", flaky)
+    assert ws.search_one("q")[0]["url"] == "https://ok.test/" and len(calls) == 2   # connection retried once
+    monkeypatch.setattr(httpx, "post", lambda *a, **k: Resp(pages.pop(0)))
+    pages[:] = [pages_bot := '<div class="anomaly-modal"></div>', pages_bot]
+    with pytest.raises(ws.SearchBlocked):               # blocked twice: an error, not "no results"
+        ws.search_one("q")
+
+def test_web_search_merges_two_queries(mod, monkeypatch):
+    calls = []
+
+    def one(q):
+        calls.append(q)
+        if q == "a":
+            return [{"title": f"A{i}", "url": f"https://a.test/{i}", "snippet": ""} for i in range(4)]
+        if q == "b dated":
+            return []                                   # nothing with the date: tried again without it
+        if q == "b":
+            return [{"title": "B0", "url": "https://a.test/0", "snippet": ""}] + \
+                   [{"title": f"B{i}", "url": f"https://b.test/{i}", "snippet": ""} for i in range(1, 5)]
+        raise RuntimeError("down")
+    ws = sys.modules["llmserver.websearch"]
+    monkeypatch.setattr(ws, "search_one", one)
+    monkeypatch.setattr(ws, "fetch_page_text", lambda url: "page " + url)
+    found = ws.web_search([{"q": "a", "plain": "a"}, {"q": "b dated", "plain": "b"}])
+    assert [r["title"] for r in found] == ["A0", "A1", "B1", "A2", "B2", "A3"]   # interleaved, no repeats, max 6
+    assert [r.get("text", "") for r in found][:4] == ["page https://a.test/0", "page https://a.test/1",
+                                                      "page https://b.test/1", ""]   # top 3 pages read
+    assert sorted(calls) == ["a", "b", "b dated"]
+    assert [r["title"] for r in ws.web_search([{"q": "a", "plain": "a"}, {"q": "x", "plain": "x"}])][:2] == \
+        ["A0", "A1"]                                    # one search failed: the other's results
+    with pytest.raises(RuntimeError):
+        ws.web_search([{"q": "x", "plain": "x"}])      # every search failed: the caller reports it
+    assert ws.web_search("a")[0]["title"] == "A0"      # a plain string still works
 
 # ---------------------------------------------------------------- host and origin checks
 

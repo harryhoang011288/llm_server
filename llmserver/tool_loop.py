@@ -10,7 +10,7 @@ from .backends import Backend
 from .knowledge import docs_tool
 from .tool_registry import ToolRegistry
 from .tools import TOOL_ROUNDS, Tool, ToolContext
-from .websearch import WEB_TOOL, web_search
+from .websearch import WEB_TOOL, plan_queries, web_search
 
 
 def _arg_summary(name: str, args: dict) -> str:
@@ -142,6 +142,9 @@ def stream_with_tools(backend: Backend, messages: List[dict], cancel: threading.
             args = args if isinstance(args, dict) else {}
             query = str(args.get("query", "")).strip()
             kind = "docs" if name == "search_documents" else "web" if name == "web_search" else "tool"
+            if kind == "web":  # one or two cleaned queries, dated when they ask for something recent
+                plan = plan_queries(args, ctx.now(), ctx.user_text)
+                query = " · ".join(p["q"] for p in plan)
             ev = {"query": query, "kind": kind} if kind != "tool" else \
                 {"query": _arg_summary(name, args), "kind": "tool", "tool": name}
             known = (name == "web_search" and web) or (name == "search_documents" and kb_collections) or name in plugins
@@ -167,7 +170,7 @@ def stream_with_tools(backend: Backend, messages: List[dict], cancel: threading.
                                         "collection": r["collection"]})
                     content = "\n\n".join(parts) or "Nothing relevant was found in the documents."
                 elif kind == "web":
-                    found = web_search(query) if query else []
+                    found = web_search(plan) if plan else []
                     results, parts = [], []
                     for r in found:
                         n += 1

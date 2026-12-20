@@ -51,11 +51,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         n = int(self.headers.get("Content-Length", 0))
         q = urllib.parse.parse_qs(self.rfile.read(n).decode())["q"][0]
+        first = 4 if q.startswith("two ") else 1  # a query starting "two " lists other pages (/page4-6)
         rows = "".join(
             f'<div class="result results_links results_links_deep web-result"><h2><a rel="nofollow" class="result__a" '
-            f'href="//duckduckgo.com/l/?uddg={urllib.parse.quote(f"http://127.0.0.1:{PORT}/page{i}")}&amp;rut=x">'
-            f'DDG &amp; result {i}: {q}</a></h2><a class="result__snippet" href="#">ddg <b>snippet</b> {i}</a></div>'
-            for i in (1, 2, 3))
+            f'href="//duckduckgo.com/l/?uddg={urllib.parse.quote(f"http://127.0.0.1:{PORT}/page{first + i - 1}")}'
+            f'&amp;rut=x">DDG &amp; result {i}: {q}</a></h2><a class="result__snippet" href="#">ddg <b>snippet</b> {i}</a>'
+            '</div>' for i in (1, 2, 3))
         self.send(f"<html><body>{rows}</body></html>")
 
 
