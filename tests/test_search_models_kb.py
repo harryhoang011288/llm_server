@@ -253,6 +253,24 @@ def test_knowledge_base(make_server, docs):
     assert [c["name"] for c in s.get("/api/kb").json()["collections"]] == ["Work"]
 
 
+def test_kb_files_never_open_as_pages_on_this_site(make_server, docs, tmp_path):
+    """A source link opens the document on the server's own address: an .html document from the
+    web must show as text there, or its scripts would run with the reader's sign-in."""
+    s = make_server("--model", "echo")
+    s.post("/api/kb/collections", json={"name": "Web"})
+    page = tmp_path / "saved page.html"
+    page.write_text("<script>fetch('/api/keys', {method: 'POST'})</script><p>Opening hours are 9 to 5.</p>")
+    upload(s, "Web", page, docs["report.pdf"], docs["plan.docx"])
+    files = {d["name"]: d["id"] for d in wait_indexed(s)}
+    html = s.get(f"/api/kb/file/{files['saved page.html']}")
+    assert html.headers["content-type"].startswith("text/plain") and html.headers["x-content-type-options"] == "nosniff"
+    assert html.headers["content-disposition"].startswith("inline")
+    pdf = s.get(f"/api/kb/file/{files['report.pdf']}")
+    assert pdf.headers["content-type"] == "application/pdf" and pdf.headers["content-disposition"].startswith("inline")
+    word = s.get(f"/api/kb/file/{files['plan.docx']}")
+    assert word.headers["content-disposition"].startswith("attachment")
+
+
 def test_kb_upgrades_to_embeddings(make_server, docs, tmp_path):
     kb_dir = tmp_path / "shared-kb"
     a = make_server("--model", "echo", "--kb-dir", kb_dir, name="a")
