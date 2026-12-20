@@ -399,6 +399,9 @@ function Install-ServerParts {
         try { $up = (Invoke-WebRequest "$url/health" -UseBasicParsing -TimeoutSec 2).StatusCode -eq 200 } catch { Start-Sleep -Seconds 1 }
     }
     if (-not $up) { Warn "The server didn't answer yet; see $(Join-Path $DataDir 'logs') (server.err.log, llmserver-service*.log)." }
+    if ((Get-Service -Name "LLMCaddy").Status -ne "Running") {
+        Warn "HTTPS (the LLMCaddy service) stopped. Is port 80 or 443 used by another program, such as IIS? See $(Join-Path $caddyData 'logs')."
+    }
 
     Write-Host ""
     Write-Host "Done! Chat at https://$Domain  (sign in as 'admin')" -ForegroundColor Green

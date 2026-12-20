@@ -88,6 +88,14 @@ jobs:
       - uses: actions/checkout@v4
       - name: test domain points at this machine
         run: Add-Content -Path "$env:SystemRoot\System32\drivers\etc\hosts" -Value "127.0.0.1 llm.localhost"
+      - name: free port 80 for Caddy (the runner image has a web server on it)
+        run: |
+          netsh http show servicestate view=requestq | Select-String "Process IDs|Registered URLs|HTTP://\*:80/|HTTP://\+:80/" -Context 0,2
+          foreach ($s in "W3SVC", "WAS", "WMSVC") {
+            if (Get-Service $s -ErrorAction SilentlyContinue) { Stop-Service $s -Force; Set-Service $s -StartupType Disabled; "stopped $s" }
+          }
+          $busy = Get-NetTCPConnection -LocalPort 80 -State Listen -ErrorAction SilentlyContinue
+          if ($busy) { "port 80 is still in use by process $($busy[0].OwningProcess)"; netsh http show servicestate view=requestq }
       - name: install (server mode, CPU) with Windows PowerShell 5.1
         shell: powershell
         run: |
@@ -118,5 +126,5 @@ jobs:
           whoami /groups | Select-String "S-1-5-32-544|Mandatory Label"
           icacls C:\LLMData; icacls C:\LLMData\config.json; icacls C:\LLMData\logs
           Get-Service LLMServer, LLMCaddy -ErrorAction SilentlyContinue | Format-Table Name, Status
-          Get-ChildItem C:\LLMData\logs, C:\LLMServer -Filter *.log -Recurse -ErrorAction SilentlyContinue |
+          Get-ChildItem C:\LLMData\logs, C:\LLMData\caddy\logs, C:\LLMServer -Filter *.log -Recurse -ErrorAction SilentlyContinue |
             ForEach-Object { "===== $($_.FullName)"; Get-Content $_.FullName -Tail 80 -ErrorAction Continue }
