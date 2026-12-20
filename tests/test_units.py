@@ -247,3 +247,60 @@ def test_load_backend_needs_the_engine(mod):
     assert mod.load_backend(SimpleNamespace(model="echo", llama_server=None)).name == "echo"
     with pytest.raises(ValueError, match="--llama-server"):
         mod.load_backend(SimpleNamespace(model="model.gguf", llama_server=None))
+
+
+# ---------------------------------------------------------------- settings file writes
+
+def test_settings_file_is_never_seen_half_written(mod, tmp_path):
+    import threading
+    path = str(tmp_path / "config.json")
+    cfg = {"session_secret": "ab" * 32, "api_keys": [{"id": str(i), "hash": "x" * 64} for i in range(30)]}
+    mod.write_json(path, cfg)
+    stop, bad = threading.Event(), []
+
+    def writer():
+        while not stop.is_set():
+            mod.write_json(path, cfg)
+    t = threading.Thread(target=writer)
+    t.start()
+    try:
+        for _ in range(3000):
+            if mod.read_json(path) != cfg:
+                bad.append(1)
+    finally:
+        stop.set()
+        t.join()
+    assert not bad
+    assert [p.name for p in tmp_path.iterdir()] == ["config.json"]  # no temporary files left
+
+
+def test_settings_changes_at_the_same_time_all_land(mod, tmp_path):
+    import threading
+    path = str(tmp_path / "config.json")
+    mod.write_json(path, {"keep": 1})
+    ts = [threading.Thread(target=mod.update_json, args=(path, lambda c, i=i: c.setdefault("keys", []).append(i)))
+          for i in range(20)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    cfg = mod.read_json(path)
+    assert cfg["keep"] == 1 and sorted(cfg["keys"]) == list(range(20))
+
+
+def test_unreadable_settings_file_is_never_overwritten(mod, tmp_path):
+    path = tmp_path / "config.json"
+    path.write_text('{"model": "m.gguf", "api_ke')  # damaged by hand
+    with pytest.raises(ValueError):
+        mod.update_json(str(path), lambda c: c.update(x=1))
+    assert path.read_text() == '{"model": "m.gguf", "api_ke'
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
+def test_settings_file_stays_private(mod, tmp_path):
+    import os
+    path = tmp_path / "config.json"
+    path.write_text("{}")
+    os.chmod(path, 0o600)
+    mod.write_json(str(path), {"session_secret": "x"})
+    assert os.stat(path).st_mode & 0o777 == 0o600

@@ -47,8 +47,46 @@ def read_json(path: Optional[str]) -> dict:
 
 
 def write_json(path: str, data: dict):
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
+    """Writes the file in one step (a temporary file, then a rename), so a reader sees the old or
+    the new content, never a half-written file. Keeps the file's permissions (config.json is private)."""
+    tmp = f"{path}.{os.getpid()}-{threading.get_ident()}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+        try:
+            os.chmod(tmp, os.stat(path).st_mode & 0o777)
+        except OSError:
+            pass  # new file: the folder's default
+        for _ in range(40):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:  # Windows: another program is reading the file this moment
+                time.sleep(0.05)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
+_JSON_LOCK = threading.Lock()
+
+
+def update_json(path: str, change) -> dict:
+    """Changes a settings file: reads it, calls change(cfg) and writes it back, all under one lock,
+    so two changes at the same time both land. Raises (and writes nothing) if the file exists but
+    can't be read: it is never replaced by a nearly empty one."""
+    with _JSON_LOCK:
+        try:
+            with open(path, encoding="utf-8-sig") as f:
+                cfg = json.load(f)
+        except FileNotFoundError:
+            cfg = {}
+        if not isinstance(cfg, dict):
+            raise ValueError(f"{path} is not a JSON object")
+        change(cfg)
+        write_json(path, cfg)
+        return cfg
 
 
 DEFAULT_LIMITS = {"messages_per_day": 100, "tokens_per_day": 200000, "web": True, "docs": True,
@@ -201,12 +239,12 @@ class Accounts:
             self.db.commit()
         u = self.get(uid)
         if u and u["id"] == self.admin()["id"] and self.config_path:
-            cfg = read_json(self.config_path)  # setup scripts look here to see if a password exists
-            if h:
-                cfg["password_hash"] = h
-            else:
-                cfg.pop("password_hash", None)
-            write_json(self.config_path, cfg)
+            def change(cfg):  # setup scripts look here to see if a password exists
+                if h:
+                    cfg["password_hash"] = h
+                else:
+                    cfg.pop("password_hash", None)
+            update_json(self.config_path, change)
 
     def delete(self, uid: str):
         u = self.get(uid)
@@ -345,12 +383,16 @@ class Auth:
         if mtime == self._mtime:
             return
         self._mtime = mtime
-        cfg = read_json(self.config_path)
-        if not cfg.get("session_secret"):  # keeps sessions valid across restarts
-            cfg["session_secret"] = secrets.token_hex(32)
-            write_json(self.config_path, cfg)
-            self._mtime = os.path.getmtime(self.config_path)
-        self.secret = bytes.fromhex(cfg["session_secret"])
+        secret = read_json(self.config_path).get("session_secret")
+        if not secret:  # keeps sessions valid across restarts
+            try:
+                secret = update_json(self.config_path,
+                                     lambda cfg: cfg.setdefault("session_secret", secrets.token_hex(32)))["session_secret"]
+                self._mtime = os.path.getmtime(self.config_path)
+            except (OSError, ValueError) as e:
+                print(f"Can't save the session secret in {self.config_path}: {e}")
+                return  # keep the current secret; try again when the file changes
+        self.secret = bytes.fromhex(secret)
 
     @property
     def has_password(self) -> bool:
