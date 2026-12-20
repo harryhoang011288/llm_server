@@ -63,7 +63,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
             response = await call_next(request)
             if path.startswith("/static/") and not path.startswith("/static/vendor/"):
                 # The page's own CSS/JS: check for a newer copy every time (cheap, by ETag), so after
-                # an update the browser never mixes the new index.html with yesterday's app.js.
+                # an update the browser never mixes the new index.html with yesterday's scripts.
                 response.headers["Cache-Control"] = "no-cache"
             return response
         if auth.allowed(request):

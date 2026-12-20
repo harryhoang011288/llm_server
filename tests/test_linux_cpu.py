@@ -202,7 +202,7 @@ def test_linux_installer_payload():
     build_linux()
     members = payload_members()
     for need in ("app/llm_server.py", "app/supervise.py", "app/static/index.html", "app/static/vendor/marked.min.js",
-                 "app/static/app.css", "app/static/app.js",
+                 "app/static/app.css", "app/static/app-core.js", "app/static/app-main.js",
                  "run.sh", "stop.sh", "set-password.sh", "uninstall.sh", "README.md"):
         assert need in members, need
     assert members["app/llm_server.py"][1] == SERVER.read_bytes().replace(b"\r\n", b"\n")

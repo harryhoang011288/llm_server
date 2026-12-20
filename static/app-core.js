@@ -1,0 +1,189 @@
+// Shared basics: storage, page state, helpers (headers, Markdown, api()), server info.
+// The chat page loads these scripts in order (see index.html); they share one global scope.
+"use strict";
+const $ = id => document.getElementById(id);
+const store = {
+  get(k, d) { try { return localStorage.getItem(k) ?? d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch {} },
+};
+const uid = () => (crypto.randomUUID ? crypto.randomUUID()
+                   : Date.now().toString(36) + Math.random().toString(36).slice(2));
+const MAX_IMAGES = 4;
+
+// Chats are saved on the server under the signed-in account.
+const serialize = c => JSON.stringify(c, (k, v) => (k.startsWith("_") ? undefined : v));
+const Chats = {
+  async list(q) { return (await api("/api/chats" + (q ? "?q=" + encodeURIComponent(q) : ""))).chats; },
+  async get(id) { return await api("/api/chats/" + encodeURIComponent(id)); },
+  put(c) {  // saves in order, even when several saves overlap
+    c._saving = (c._saving || Promise.resolve()).catch(() => {}).then(() =>
+      api("/api/chats/" + encodeURIComponent(c.id), { method: "PUT", body: serialize(c) }));
+    return c._saving;
+  },
+  async del(id) { await api("/api/chats/" + encodeURIComponent(id), { method: "DELETE" }); },
+};
+
+// Chats from before accounts lived in this browser: move them into this account once.
+async function importBrowserChats() {
+  if (!window.indexedDB) return 0;
+  const old = await new Promise(res => {
+    try {
+      const r = indexedDB.open("llm-chat", 1);
+      r.onupgradeneeded = () => r.result.createObjectStore("chats", { keyPath: "id" });
+      r.onsuccess = () => {
+        try {
+          const q = r.result.transaction("chats", "readonly").objectStore("chats").getAll();
+          q.onsuccess = () => { r.result.close(); res(q.result || []); };
+          q.onerror = () => { r.result.close(); res([]); };
+        } catch { r.result.close(); res([]); }
+      };
+      r.onerror = () => res([]);
+    } catch { res([]); }
+  });
+  let n = 0;
+  for (const c of old) { try { await Chats.put(c); n++; } catch {} }
+  if (n === old.length) { try { indexedDB.deleteDatabase("llm-chat"); } catch {} }
+  return n;
+}
+
+let chats = [];          // this account's chats: {id, title, updated, assistantId}
+const loadedChats = new Map();  // full chats fetched so far
+let searchHits = null;   // server search results while searching
+let me = null;           // {user: {username, role, limits}, local, usage_today}
+const isAdmin = () => !!(me && me.user.role === "admin");
+const lim = () => (me && me.user.role !== "admin" && me.user.limits) || {};
+let current = null;      // the open chat {id, title, updated, messages}
+let controller = null;   // AbortController while generating
+let pendingImages = [];  // data URLs waiting to be sent
+let pendingFiles = [];   // {name, text, tokens} documents waiting to be sent
+let info = { vision: false, ctx: null, model: "" };
+let thinking = store.get("llm_thinking", "off") === "on";
+let web = store.get("llm_web", "off") === "on";
+let summarizing = false;
+
+const DEFAULT_ASSISTANTS = [
+  { id: "default", name: "Default", system: "", temp: 0.7, thinking: false, web: false, builtin: true },
+  { id: "coder", name: "Coder", temp: 0.2, thinking: true, web: false,
+    system: "You are an expert programmer. Give correct, complete, runnable code with short explanations. Point out bugs and edge cases. Ask for details only when they are really needed." },
+  { id: "translator", name: "Translator", temp: 0.2, thinking: false, web: false,
+    system: "You are a professional translator. Translate the user's text. If no target language is given, translate into English, or into the user's language if the text is already English. Keep the tone and formatting. Output only the translation." },
+  { id: "researcher", name: "Researcher", temp: 0.4, thinking: false, web: true,
+    system: "You answer questions accurately and concisely. Search the web for anything current or specific, compare sources, and cite them. Say clearly when you are not sure." },
+];
+let assistants;
+try { assistants = JSON.parse(store.get("llm_assistants", "")); } catch { assistants = null; }
+if (!Array.isArray(assistants) || !assistants.length) assistants = DEFAULT_ASSISTANTS.map(a => ({ ...a }));
+const getAssistant = id => assistants.find(a => a.id === id) || assistants.find(a => a.id === "default") || DEFAULT_ASSISTANTS[0];
+const saveAssistants = () => store.set("llm_assistants", JSON.stringify(assistants));
+
+for (const id of ["system", "temperature", "maxTokens", "apiKey", "reasoning"]) {
+  $(id).value = store.get("llm_" + id, $(id).value);
+  $(id).addEventListener("change", () => { store.set("llm_" + id, $(id).value); if (id === "reasoning") renderMessages(); });
+}
+
+function headers() {
+  const h = { "Content-Type": "application/json" };
+  if ($("apiKey").value) h["Authorization"] = "Bearer " + $("apiKey").value;
+  return h;
+}
+
+function splitThink(text) {
+  let t = text.replace(/^\s+/, ""), reasoning = null;
+  const add = r => { reasoning = reasoning ? (r ? reasoning + "\n\n" + r : reasoning) : r; };
+  while (t.startsWith("<think>")) {  // with web search there can be one block per round
+    const end = t.indexOf("</think>");
+    if (end === -1) { add(t.slice(7)); return { reasoning, answer: "", thinking: true }; }
+    add(t.slice(7, end).trim());
+    t = t.slice(end + 8).replace(/^\s+/, "");
+  }
+  return { reasoning, answer: reasoning === null ? text : t, thinking: false };
+}
+
+const hasMd = () => window.marked && window.DOMPurify;
+function renderMarkdown(el, text) {
+  if (!hasMd()) { el.textContent = text; el.style.whiteSpace = "pre-wrap"; return; }
+  el.innerHTML = DOMPurify.sanitize(marked.parse(text, { gfm: true, breaks: true }));
+  el.querySelectorAll("a").forEach(a => { a.target = "_blank"; a.rel = "noopener noreferrer"; });
+  el.querySelectorAll("pre code").forEach(code => {
+    if (window.hljs) { try { hljs.highlightElement(code); } catch {} }
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "copy-code"; b.textContent = "Copy";
+    b.onclick = () => copyText(code.innerText, b);
+    code.parentElement.appendChild(b);
+  });
+}
+
+async function copyText(text, btn) {
+  try { await navigator.clipboard.writeText(text); }
+  catch {  // http on a LAN address has no clipboard API
+    const ta = document.createElement("textarea");
+    ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta); ta.select();
+    try { document.execCommand("copy"); } catch {}
+    ta.remove();
+  }
+  if (btn) { const old = btn.textContent; btn.textContent = "Copied"; setTimeout(() => btn.textContent = old, 1200); }
+}
+
+const fmtK = n => n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, "") + "K" : String(n);
+function statsText(s) {
+  if (!s) return "";
+  const parts = [];
+  if (s.tps) parts.push(s.tps + " tok/s");
+  if (s.completion) parts.push(s.completion + " tokens");
+  return parts.join(" · ");
+}
+function updateMeter(s) {
+  const m = $("meter");
+  if (!s) { m.textContent = ""; m.classList.remove("warn"); return; }
+  const parts = [];
+  if (s.total && info.ctx) parts.push(`${fmtK(s.total)}/${fmtK(info.ctx)} context`);
+  if (s.tps) parts.push(s.tps + " tok/s");
+  m.textContent = parts.join(" · ");
+  m.classList.toggle("warn", !!(s.total && info.ctx && s.total / info.ctx > 0.8));
+  m.title = m.classList.contains("warn")
+    ? "Context is over 80% full: start a new chat soon, or older messages may be cut off"
+    : "Context used by the last reply, and generation speed";
+}
+function scrollDown() { $("chat").scrollTop = $("chat").scrollHeight; }
+function btn(label, fn, title) {
+  const b = document.createElement("button");
+  b.type = "button"; b.textContent = label; if (title) b.title = title;
+  b.onclick = () => fn(b); return b;
+}
+
+async function loadInfo() {
+  try {
+    const hr = await fetch("/health");
+    if (needSignIn(hr)) return;
+    const j = await hr.json();
+    info.local = j.local;
+    info = { ...info, vision: !!j.vision, ctx: j.ctx, model: j.model };
+    if (j.status === "loading") {
+      $("model").textContent = j.model + " (loading model, please wait…)";
+      setTimeout(loadInfo, 2000);
+    } else if (j.status === "error") {
+      $("model").textContent = j.model + " (failed to load, see logs)";
+      showError("Model failed to load: " + (j.error || "unknown error"));
+    } else {
+      $("model").textContent = j.model;
+    }
+  } catch {
+    $("model").textContent = "server not reachable, retrying…";
+    setTimeout(loadInfo, 3000);
+  }
+}
+
+function needSignIn(r) {
+  if (r.status === 401) { location.href = "/login"; return true; }
+  if (r.status === 403 && r.headers.get("x-password-change") === "1") { location.href = "/login?change=1"; return true; }
+  return false;
+}
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, { ...opts, headers: headers() });
+  needSignIn(r);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.detail || r.statusText);
+  return j;
+}
