@@ -193,7 +193,7 @@ def pick_engine(releases: list, system: str, device: str, driver_major: int = 0,
     ext = r"\.zip" if system == "windows" else r"\.tar\.gz"
     vkey = lambda v: tuple(int(x) for x in v.split("."))
     for rel in releases:
-        if rel.get("draft") or rel.get("prerelease"):
+        if rel.get("draft"):  # (llama.cpp marks every build as a pre-release, so those count)
             continue
         assets = {a.get("name", ""): a.get("browser_download_url", "") for a in rel.get("assets", [])}
         tag = rel.get("tag_name", "")

@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""Checks a real installed server from the outside, the way a user and an app would.
+Used by the install tests on GitHub (.github/workflows/install-tests.yml); works by hand too:
+
+    python tools/smoke_test.py --local http://127.0.0.1:8000 --public https://localhost \
+        --password "<admin password>" --insecure
+
+Standard library only, so it runs with any Python 3.8+, before or after the app's venv exists.
+--local   the server on the machine itself (admin without sign-in)
+--public  the HTTPS address through Caddy (needs sign-in); --insecure accepts Caddy's local
+          certificate authority (tls internal / localhost)
+Exit code 0 only if every check passed.
+"""
+import argparse
+import http.cookiejar
+import json
+import ssl
+import sys
+import time
+import urllib.error
+import urllib.request
+
+FAILED = []
+
+
+def check(name, ok, detail=""):
+    print(("ok    " if ok else "FAIL  ") + name + (f"  ({detail})" if detail and not ok else ""), flush=True)
+    if not ok:
+        FAILED.append(name)
+    return ok
+
+
+def opener(insecure=False):
+    ctx = ssl.create_default_context()
+    if insecure:
+        ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a, **k):
+            return None
+
+    jar = http.cookiejar.CookieJar()
+    return urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx), NoRedirect(),
+                                       urllib.request.HTTPCookieProcessor(jar))
+
+
+def call(op, url, body=None, timeout=180):
+    """(status, headers, text); never raises for HTTP errors."""
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"} if data else {})
+    try:
+        with op.open(req, timeout=timeout) as r:
+            return r.status, r.headers, r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        return e.code, e.headers, e.read().decode("utf-8", "replace")
+
+
+def wait_ready(op, base, minutes):
+    end, last = time.time() + minutes * 60, ""
+    while time.time() < end:
+        try:
+            s, _, t = call(op, base + "/health", timeout=10)
+            if s == 200:
+                last = t
+                if json.loads(t).get("status") == "ok":
+                    return json.loads(t)
+        except (OSError, ValueError) as e:
+            last = str(e)
+        time.sleep(3)
+    check(f"{base}/health says ok within {minutes} min", False, last[:300])
+    return None
+
+
+def chat_checks(op, base, label):
+    body = {"messages": [{"role": "user", "content": "Say hello."}], "max_tokens": 12, "temperature": 0}
+    s, _, t = call(op, base + "/v1/chat/completions", body)
+    ok = s == 200
+    try:
+        j = json.loads(t)
+        ok = ok and j["choices"][0]["message"]["role"] == "assistant" and j.get("usage", {}).get("completion_tokens", 0) > 0
+    except (ValueError, KeyError, IndexError, TypeError):
+        ok = False
+    check(f"{label}: chat reply", ok, f"HTTP {s} {t[:200]}")
+    s, h, t = call(op, base + "/v1/chat/completions", dict(body, stream=True))
+    check(f"{label}: streamed chat reply", s == 200 and "event-stream" in h.get("Content-Type", "")
+          and '"content"' in t and t.rstrip().endswith("data: [DONE]"), f"HTTP {s} {t[-200:]}")
+    s, _, t = call(op, base + "/api/chat", {"messages": [{"role": "user", "content": "hi"}], "stream": False,
+                                            "options": {"num_predict": 8}})
+    check(f"{label}: Ollama-style chat", s == 200 and json.loads(t).get("done") is True if s == 200 else False,
+          f"HTTP {s} {t[:200]}")
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--local", default="http://127.0.0.1:8000")
+    p.add_argument("--public", default="")
+    p.add_argument("--password", default="")
+    p.add_argument("--insecure", action="store_true")
+    p.add_argument("--wait", type=float, default=10, help="minutes to wait for the model to load")
+    p.add_argument("--embeddings", action="store_true", help="also expect /v1/embeddings to work")
+    a = p.parse_args()
+
+    local = opener()
+    h = wait_ready(local, a.local, a.wait)
+    if h:
+        check("engine runs (/health engine_pid)", bool(h.get("engine_pid")), json.dumps(h)[:300])
+        chat_checks(local, a.local, "this machine")
+        s, _, t = call(local, a.local + "/api/me")
+        check("this machine is admin without sign-in", s == 200 and json.loads(t)["user"]["role"] == "admin", t[:200])
+        if a.embeddings:
+            s, _, t = call(local, a.local + "/v1/embeddings", {"input": ["hello world", "good morning"]})
+            ok = s == 200 and len(json.loads(t)["data"]) == 2 and len(json.loads(t)["data"][0]["embedding"]) > 16
+            check("embeddings", ok, f"HTTP {s} {t[:200]}")
+        s, _, t = call(local, a.local + "/api/tools")
+        check("tools list", s == 200 and "calculator" in t, f"HTTP {s} {t[:200]}")
+
+    if a.public:
+        pub = opener(a.insecure)
+        s, hd, _ = call(pub, a.public + "/")
+        check("public address: page asks for sign-in", s in (302, 303, 307) and "/login" in (hd.get("Location") or ""),
+              f"HTTP {s} {hd.get('Location')}")
+        s, hd, _ = call(pub, a.public + "/api/me")
+        check("public address: API refuses without sign-in", s == 401, f"HTTP {s}")
+        s, hd, t = call(pub, a.public + "/login", {"username": "admin", "password": a.password})
+        check("public address: admin can sign in", s == 200, f"HTTP {s} {t[:200]}")
+        hsts = (hd.get("Strict-Transport-Security") or "") if hd else ""
+        check("public address: HTTPS sets HSTS", "max-age" in hsts, hsts)
+        if s == 200:
+            chat_checks(pub, a.public, "public address, signed in")
+
+    print()
+    print("ALL SMOKE CHECKS PASSED" if not FAILED else f"{len(FAILED)} check(s) failed: " + "; ".join(FAILED))
+    return 1 if FAILED else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

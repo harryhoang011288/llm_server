@@ -52,6 +52,8 @@
     -AcmeEmail <email>   optional: for Let's Encrypt expiry notices
     -ProxyPort <n>       internal port Caddy forwards to, default 8001 (127.0.0.1 only)
     -WinSWSha256 <hash>  optional: expected SHA-256 of the WinSW service wrapper download
+    -NoPause             don't wait for Enter at the end (scripts, automated tests); a failed
+                         install then exits with code 1
 
   Running it again updates the server and the engine, and keeps your model and data.
 #>
@@ -80,7 +82,8 @@ param(
     [string]$AcmeEmail = "",
     [int]$ProxyPort = 8001,
     [string]$WinSWVersion = "v2.12.0",
-    [string]$WinSWSha256 = ""
+    [string]$WinSWSha256 = "",
+    [switch]$NoPause
 )
 
 $ErrorActionPreference = "Stop"
@@ -185,6 +188,18 @@ function Test-Admin {
 function Set-Acl2 {
     param([string]$Path, [string[]]$ArgList)
     Invoke-Native "icacls.exe" (@($Path) + $ArgList + @("/Q"))
+}
+
+# Makes a folder private to the given accounts: the folder itself gets exactly these grants
+# (inheritance from its parent removed), and everything inside is reset to inherit them.
+# Don't use "/grant:r ...(OI)(CI)... /T" for this: on files, icacls drops (OI)(CI) grants after
+# removing inheritance, which leaves the files with an empty access list (nobody can read them).
+function Set-PrivateFolder {
+    param([string]$Path, [string[]]$Grants)
+    Set-Acl2 $Path (@("/inheritance:r", "/grant:r") + $Grants)
+    if (Get-ChildItem -LiteralPath $Path -Force | Select-Object -First 1) {
+        Set-Acl2 (Join-Path $Path "*") @("/reset", "/T", "/C")
+    }
 }
 
 # "huggingface.co/<owner>/<repo>/resolve/..." -> "<owner>__<repo>" (the model manager's folder names)
@@ -347,15 +362,15 @@ function Install-ServerParts {
     # --- Permissions: the program folder read-only to the services; the data private to them ---
     Step "Setting folder permissions"
     $admins = "*S-1-5-32-544"; $system = "*S-1-5-18"; $users = "*S-1-5-32-545"
-    Set-Acl2 $InstallDir @("/inheritance:r", "/grant:r", "${admins}:(OI)(CI)F", "${system}:(OI)(CI)F",
-        "${users}:(OI)(CI)RX", "NT SERVICE\LLMServer:(OI)(CI)RX", "NT SERVICE\LLMCaddy:(OI)(CI)RX", "/T")
-    Set-Acl2 $DataDir @("/inheritance:r", "/grant:r", "${admins}:(OI)(CI)F", "${system}:(OI)(CI)F",
-        "NT SERVICE\LLMServer:(OI)(CI)M", "/T")
-    Set-Acl2 $caddyData @("/grant", "NT SERVICE\LLMCaddy:(OI)(CI)M", "/T")
+    Set-PrivateFolder $InstallDir @("${admins}:(OI)(CI)F", "${system}:(OI)(CI)F",
+        "${users}:(OI)(CI)RX", "NT SERVICE\LLMServer:(OI)(CI)RX", "NT SERVICE\LLMCaddy:(OI)(CI)RX")
+    Set-PrivateFolder $DataDir @("${admins}:(OI)(CI)F", "${system}:(OI)(CI)F", "NT SERVICE\LLMServer:(OI)(CI)M")
+    # Caddy's certificates: also its service account (added on the folder, inherited by what's inside)
+    Set-Acl2 $caddyData @("/grant", "NT SERVICE\LLMCaddy:(OI)(CI)M")
     $cfgObj = Get-Content (Join-Path $DataDir "config.json") -Raw | ConvertFrom-Json
     if ($cfgObj.backup_dir -and -not ([string]$cfgObj.backup_dir).StartsWith($DataDir, [StringComparison]::OrdinalIgnoreCase)) {
-        Set-Acl2 ([string]$cfgObj.backup_dir) @("/inheritance:r", "/grant:r", "${admins}:(OI)(CI)F", "${system}:(OI)(CI)F",
-            "NT SERVICE\LLMServer:(OI)(CI)M", "/T")
+        Set-PrivateFolder ([string]$cfgObj.backup_dir) @("${admins}:(OI)(CI)F", "${system}:(OI)(CI)F",
+            "NT SERVICE\LLMServer:(OI)(CI)M")
     }
 
     # --- Windows Firewall: HTTPS (443) and the certificate check (80), nothing else ---
@@ -384,6 +399,9 @@ function Install-ServerParts {
         try { $up = (Invoke-WebRequest "$url/health" -UseBasicParsing -TimeoutSec 2).StatusCode -eq 200 } catch { Start-Sleep -Seconds 1 }
     }
     if (-not $up) { Warn "The server didn't answer yet; see $(Join-Path $DataDir 'logs') (server.err.log, llmserver-service*.log)." }
+    if ((Get-Service -Name "LLMCaddy").Status -ne "Running") {
+        Warn "HTTPS (the LLMCaddy service) stopped. Is port 80 or 443 used by another program, such as IIS? See $(Join-Path $caddyData 'logs')."
+    }
 
     Write-Host ""
     Write-Host "Done! Chat at https://$Domain  (sign in as 'admin')" -ForegroundColor Green
@@ -874,12 +892,15 @@ function Install-LLMServer {
     Info "To keep it running after reboots without logging in: tray menu > Start before login."
 }
 
+$failed = $false
 try {
     Install-LLMServer
 } catch {
+    $failed = $true
     Write-Host ""
     Write-Host "Installation failed: $($_.Exception.Message)" -ForegroundColor Red
     Write-Host "Fix the problem above and run the installer again; finished steps are skipped." -ForegroundColor Red
 }
 Write-Host ""
-Read-Host "Press Enter to close"
+if (-not $NoPause) { Read-Host "Press Enter to close" }
+if ($failed) { exit 1 }

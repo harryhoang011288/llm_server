@@ -1,0 +1,174 @@
+# Real installs on GitHub's machines: the Linux installer with real systemd, and the Windows
+# installer in server mode (Windows services via WinSW + Caddy) on Windows Server. Both use the
+# real llama.cpp CPU engine and a tiny real model (stories15M, 19 MB), then check the server from
+# the outside with tools/smoke_test.py. Not covered: a GPU, Let's Encrypt (needs a real domain;
+# these use Caddy's local CA for llm.localhost), the Windows tray.
+#
+# Runs on demand (Actions > install tests > Run workflow), every Monday, and on pull requests
+# that change the installers or the scripts they install. Windows minutes count double on the
+# free plan, so it deliberately doesn't run on every pull request.
+name: install tests
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 2 * * 1"
+  pull_request:
+    paths:
+      - "windows/**"
+      - "linux/**"
+      - "tools/smoke_test.py"
+      - ".github/workflows/install-tests.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: install-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # A throwaway admin password for the test machine only (it's deleted after the run).
+  TEST_PASSWORD: ci-test-password-123
+  # The test models come from Hugging Face once, are kept in GitHub's cache, and are served to the
+  # installers from this machine (Hugging Face turns busy GitHub machines away with "429 Too Many
+  # Requests"). The installers still download them over HTTP, as they would from Hugging Face.
+  TEST_MODEL: https://huggingface.co/ggml-org/models/resolve/main/tinyllamas/stories15M-q4_0.gguf
+  TEST_EMBED: https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/main/nomic-embed-text-v1.5.Q8_0.gguf
+  LOCAL_MODEL: http://127.0.0.1:8765/stories15M-q4_0.gguf
+  LOCAL_EMBED: http://127.0.0.1:8765/nomic-embed-text-v1.5.Q8_0.gguf
+
+jobs:
+  linux:
+    name: Linux server mode (systemd, Caddy)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: test domain points at this machine
+        run: echo "127.0.0.1 llm.localhost" | sudo tee -a /etc/hosts
+      - name: test models from the cache
+        uses: actions/cache@v4
+        with:
+          path: test-models
+          key: test-models-${{ runner.os }}-v1
+      - name: download the test models if they aren't cached
+        shell: bash
+        run: |
+          mkdir -p test-models
+          for u in "$TEST_MODEL" "$TEST_EMBED"; do
+            f="test-models/${u##*/}"
+            [ -s "$f" ] || curl -fL --retry 8 --retry-all-errors --retry-delay 30 -o "$f" "$u"
+          done
+          ls -l test-models
+      - name: serve the test models on this machine
+        run: |
+          (cd test-models && nohup python3 -m http.server 8765 --bind 127.0.0.1 > /dev/null 2>&1 &)
+          for i in $(seq 1 20); do curl -fsI "$LOCAL_MODEL" > /dev/null && break; sleep 1; done
+          curl -fsI "$LOCAL_MODEL"
+      - name: install (server mode, CPU)
+        run: |
+          sudo bash dist/install.sh --server-mode --domain llm.localhost --tls-internal --cpu \
+            --model-url "$LOCAL_MODEL" --embed-url "$LOCAL_EMBED" --no-vision --password "$TEST_PASSWORD"
+      - name: services are running under systemd
+        run: systemctl is-active llm-server llm-caddy
+      - name: smoke test (this machine + public HTTPS)
+        run: python3 tools/smoke_test.py --public https://llm.localhost --password "$TEST_PASSWORD" --insecure --embeddings
+      - name: systemd restarts the server after a crash
+        run: |
+          before=$(systemctl show -p MainPID --value llm-server)
+          sudo kill -9 "$before"
+          for i in $(seq 1 60); do
+            now=$(systemctl show -p MainPID --value llm-server)
+            [ "$now" != 0 ] && [ "$now" != "$before" ] && break; sleep 2
+          done
+          echo "main process $before -> $now"; [ "$now" != 0 ] && [ "$now" != "$before" ]
+          python3 tools/smoke_test.py
+      - name: re-running the installer updates in place and keeps settings
+        run: |
+          sudo bash dist/install.sh --server-mode --domain llm.localhost --tls-internal --cpu --no-vision
+          python3 tools/smoke_test.py --public https://llm.localhost --password "$TEST_PASSWORD" --insecure
+      - name: uninstall keeps the data
+        run: |
+          sudo /opt/llm-server/uninstall.sh < /dev/null
+          ! systemctl is-active --quiet llm-server
+          [ ! -e /opt/llm-server ] && sudo test -f /var/lib/llm-server/config.json
+      - name: logs (on failure)
+        if: failure()
+        run: |
+          sudo journalctl -u llm-server -u llm-caddy --no-pager | tail -200
+          sudo sh -c 'tail -n 80 /var/lib/llm-server/logs/*.log' || true
+          echo "== Linux files in the newest llama.cpp releases (for engine-pick)"
+          curl -fsSL -H "Authorization: Bearer ${{ github.token }}" "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=3" \
+            | python3 -c 'import json,sys; [print(r["tag_name"], a["name"]) for r in json.load(sys.stdin) for a in r["assets"] if "ubuntu" in a["name"] or "linux" in a["name"]]' || true
+
+  windows:
+    name: Windows Server mode (services, Caddy)
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - name: test domain points at this machine
+        run: Add-Content -Path "$env:SystemRoot\System32\drivers\etc\hosts" -Value "127.0.0.1 llm.localhost"
+      - name: test models from the cache
+        uses: actions/cache@v4
+        with:
+          path: test-models
+          key: test-models-${{ runner.os }}-v1
+      - name: download the test models if they aren't cached
+        shell: bash
+        run: |
+          mkdir -p test-models
+          for u in "$TEST_MODEL" "$TEST_EMBED"; do
+            f="test-models/${u##*/}"
+            [ -s "$f" ] || curl -fL --retry 8 --retry-all-errors --retry-delay 30 -o "$f" "$u"
+          done
+          ls -l test-models
+      - name: serve the test models on this machine
+        run: |
+          Start-Process python -ArgumentList "-m", "http.server", "8765", "--bind", "127.0.0.1" -WorkingDirectory test-models -WindowStyle Hidden
+          for ($i = 0; $i -lt 20; $i++) { try { Invoke-WebRequest $env:LOCAL_MODEL -Method Head -UseBasicParsing | Out-Null; break } catch { Start-Sleep 1 } }
+          Invoke-WebRequest $env:LOCAL_MODEL -Method Head -UseBasicParsing | Select-Object StatusCode
+      - name: free port 80 for Caddy (the runner image has a web server on it)
+        run: |
+          netsh http show servicestate view=requestq | Select-String "Process IDs|Registered URLs|HTTP://\*:80/|HTTP://\+:80/" -Context 0,2
+          foreach ($s in "W3SVC", "WAS", "WMSVC") {
+            if (Get-Service $s -ErrorAction SilentlyContinue) { Stop-Service $s -Force; Set-Service $s -StartupType Disabled; "stopped $s" }
+          }
+          $busy = Get-NetTCPConnection -LocalPort 80 -State Listen -ErrorAction SilentlyContinue
+          if ($busy) { "port 80 is still in use by process $($busy[0].OwningProcess)"; netsh http show servicestate view=requestq }
+      - name: install (server mode, CPU) with Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File dist\install.ps1 -ServerMode -Domain llm.localhost -Cpu `
+            -ModelUrl $env:LOCAL_MODEL -EmbedUrl $env:LOCAL_EMBED -NoVision -Password $env:TEST_PASSWORD -NoPause
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: services are running
+        run: |
+          Get-Service LLMServer, LLMCaddy | Format-Table Name, Status, StartType
+          if ((Get-Service LLMServer).Status -ne "Running" -or (Get-Service LLMCaddy).Status -ne "Running") { exit 1 }
+      - name: smoke test (this machine + public HTTPS)
+        run: python tools/smoke_test.py --public https://llm.localhost --password $env:TEST_PASSWORD --insecure --embeddings
+      - name: the services restart cleanly
+        run: |
+          Restart-Service LLMServer
+          python tools/smoke_test.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: re-running the installer updates in place and keeps settings
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File dist\install.ps1 -ServerMode -Domain llm.localhost -Cpu -NoVision -NoPause
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/smoke_test.py --public https://llm.localhost --password $env:TEST_PASSWORD --insecure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: logs (on failure)
+        if: failure()
+        run: |
+          whoami /groups | Select-String "S-1-5-32-544|Mandatory Label"
+          icacls C:\LLMData; icacls C:\LLMData\config.json; icacls C:\LLMData\logs
+          Get-Service LLMServer, LLMCaddy -ErrorAction SilentlyContinue | Format-Table Name, Status
+          Get-ChildItem C:\LLMData\logs, C:\LLMData\caddy\logs, C:\LLMServer -Filter *.log -Recurse -ErrorAction SilentlyContinue |
+            ForEach-Object { "===== $($_.FullName)"; Get-Content $_.FullName -Tail 80 -ErrorAction Continue }
