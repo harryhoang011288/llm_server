@@ -10,8 +10,8 @@ ROOT = os.path.dirname(HERE)
 FILES = {  # path inside the install folder -> source
     "app/llm_server.py": os.path.join(ROOT, "llm_server.py"),
     "app/supervise.py": os.path.join(ROOT, "windows", "supervise.py"),   # shared by both systems
-    "app/static/index.html": os.path.join(ROOT, "static", "index.html"),
-    "app/static/login.html": os.path.join(ROOT, "static", "login.html"),
+    **{f"app/static/{n}": os.path.join(ROOT, "static", n)   # index.html, login.html, app.css, app.js
+       for n in sorted(os.listdir(os.path.join(ROOT, "static"))) if os.path.isfile(os.path.join(ROOT, "static", n))},
     **{f"app/static/vendor/{n}": os.path.join(ROOT, "static", "vendor", n)
        for n in sorted(os.listdir(os.path.join(ROOT, "static", "vendor")))},
     **{f"app/llmserver/{n}": os.path.join(ROOT, "llmserver", n)   # the application package

@@ -7,8 +7,8 @@ ROOT = os.path.dirname(HERE)
 
 FILES = {  # path inside install folder -> source
     "app/llm_server.py": os.path.join(ROOT, "llm_server.py"),
-    "app/static/index.html": os.path.join(ROOT, "static", "index.html"),
-    "app/static/login.html": os.path.join(ROOT, "static", "login.html"),
+    **{f"app/static/{n}": os.path.join(ROOT, "static", n)   # index.html, login.html, app.css, app.js
+       for n in sorted(os.listdir(os.path.join(ROOT, "static"))) if os.path.isfile(os.path.join(ROOT, "static", n))},
     "enable-phone.ps1": os.path.join(HERE, "enable-phone.ps1"),
     "set-password.ps1": os.path.join(HERE, "set-password.ps1"),
     "enable-lan.ps1": os.path.join(HERE, "enable-lan.ps1"),

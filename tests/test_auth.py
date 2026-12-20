@@ -40,6 +40,18 @@ def test_session_cookie_and_sign_out(make_server):
     assert "no-store" in s.get("/").headers.get("cache-control", "")
 
 
+def test_page_files_are_served_and_revalidated(make_server):
+    s = make_server("--model", "echo")
+    page = s.get("/").text
+    assert '<link rel="stylesheet" href="/static/app.css">' in page and '<script src="/static/app.js"></script>' in page
+    for path, kind in (("/static/app.js", "javascript"), ("/static/app.css", "css")):
+        r = s.remote().get(path)                       # needs no sign-in, like every static file
+        assert r.status_code == 200 and kind in r.headers["content-type"], path
+        assert r.headers.get("cache-control") == "no-cache", path   # updates never mix old and new files
+    assert "function sendMessage()" in s.get("/static/app.js").text
+    assert s.get("/static/vendor/marked.min.js").headers.get("cache-control") != "no-cache"
+
+
 @pytest.mark.slow
 def test_login_lockout(make_server):
     s = make_server("--model", "echo")

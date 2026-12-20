@@ -85,7 +85,9 @@ llmserver/               The application, one module per area:
                            always `from . import state as shared` and `shared.KB`, never `from .state import KB`
   paths.py                 HERE = the app folder (static/, office_tools/, default data paths)
 office_tools/*.py        Bundled server tools in plugin format, loaded as built-ins (make_file, analyze_table, convert)
-static/index.html        Chat UI with all panels (Settings, Models, Knowledge, Users, Connect, Usage, Assistants)
+static/index.html        Chat page markup with all panels (Settings, Models, Knowledge, Users, Connect, Usage, Assistants)
+static/app.css, app.js   The chat page's styles and script (one classic script: shared globals, keep it one file
+                         unless you check load order); served with Cache-Control: no-cache
 static/login.html        Username/password sign-in
 static/vendor/           Bundled JS/CSS (replace from npm, don't edit)
 windows/install.template.ps1  Installer source (payload placeholder); PC mode + server mode (Install-ServerParts: Caddy, WinSW, ACLs, firewall)
@@ -239,8 +241,8 @@ README.md                User-facing docs for every feature
 
 1. Real-world verification: Windows Server GPU VM (`/verify-server`), the Windows PC
    (`/verify-windows`), systemd + GPU + Let's Encrypt on Linux (`/verify-linux`).
-2. Tech debt: `index.html` (~2.3k lines) into CSS/JS files; `llmserver/api.py` could become
-   FastAPI routers per area; chats stored as whole JSON blobs; no KB similarity floor;
+2. Tech debt: `static/app.js` (~1.8k lines) could be split per panel; `llmserver/api.py` could
+   become FastAPI routers per area; chats stored as whole JSON blobs; no KB similarity floor;
    no backup UI/restore command.
 3. Tools later: MCP client connections, `reasoning_content` field, tool-use count in Usage.
    Office tools next: .ics invites, long-document summarize/translate, OCR of scans; live currency
