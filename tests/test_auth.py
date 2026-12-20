@@ -1,8 +1,8 @@
 """Sign-in, API keys, members, limits, private chats, admin-only areas, usage stats."""
 import json
+import re
 
 import httpx
-
 import pytest
 
 from conftest import FAKE_ENGINE, set_password
@@ -45,12 +45,14 @@ def test_session_cookie_and_sign_out(make_server):
 def test_page_files_are_served_and_revalidated(make_server):
     s = make_server("--model", "echo")
     page = s.get("/").text
-    assert '<link rel="stylesheet" href="/static/app.css">' in page and '<script src="/static/app.js"></script>' in page
-    for path, kind in (("/static/app.js", "javascript"), ("/static/app.css", "css")):
+    scripts = re.findall(r'<script src="(/static/app-[\w-]+\.js)"></script>', page)
+    assert '<link rel="stylesheet" href="/static/app.css">' in page
+    assert scripts[0] == "/static/app-core.js" and scripts[-1] == "/static/app-main.js" and len(scripts) > 5
+    for path, kind in [(p, "javascript") for p in scripts] + [("/static/app.css", "css")]:
         r = s.remote().get(path)                       # needs no sign-in, like every static file
         assert r.status_code == 200 and kind in r.headers["content-type"], path
         assert r.headers.get("cache-control") == "no-cache", path   # updates never mix old and new files
-    assert "function sendMessage()" in s.get("/static/app.js").text
+    assert "function sendMessage()" in s.get("/static/app-send.js").text
     assert s.get("/static/vendor/marked.min.js").headers.get("cache-control") != "no-cache"
 
 

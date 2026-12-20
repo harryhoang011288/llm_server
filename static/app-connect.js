@@ -1,0 +1,112 @@
+// Connect an app: addresses, API keys and code samples.
+// The chat page loads these scripts in order (see index.html); they share one global scope.
+"use strict";
+let conn = null, newKey = null, codeTab = "python";
+function kvRow(box, k, v, copy = true, hint = "") {
+  const a = document.createElement("span"); a.className = "k"; a.textContent = k;
+  const b = document.createElement("span");
+  if (v) { const c = document.createElement("code"); c.textContent = v; b.appendChild(c); }
+  else { b.className = "hint"; b.style.margin = "0"; b.textContent = hint; }
+  box.append(a, b, v && copy ? btn("Copy", el => copyText(v, el)) : document.createElement("span"));
+}
+async function openConnect() {
+  $("connect").classList.add("open");
+  newKey = null; $("cNewKey").innerHTML = "";
+  try { conn = await api("/api/connect"); } catch (e) { $("cAddr").textContent = e.message; return; }
+  const a = $("cAddr"); a.innerHTML = "";
+  if (conn.public_url) kvRow(a, "Internet (HTTPS)", conn.public_url);
+  kvRow(a, "This PC", conn.local_url);
+  kvRow(a, "Home network", conn.lan_url, true, "Off. On the PC: Start menu > LLM Server > Allow home network access.");
+  kvRow(a, "Tailscale", conn.tailscale_url, true, "Off. On the PC: Start menu > LLM Server > Enable phone access.");
+  renderConnectSettings();
+  loadKeys();
+}
+function baseUrl() { return (conn && (conn.public_url || conn.lan_url || conn.tailscale_url || conn.local_url)) || location.origin; }
+function renderConnectSettings() {
+  const b = baseUrl(), box = $("cSettings"); box.innerHTML = "";
+  kvRow(box, "OpenAI-compatible base URL", b + "/v1");
+  kvRow(box, "Ollama-compatible URL", b);
+  kvRow(box, "API key", newKey || "", true, "Create one below (not needed for apps on this PC).");
+  kvRow(box, "Model name", conn ? conn.model : "", true, "");
+  kvRow(box, "Embeddings", conn && conn.embeddings === "ok" ? b + "/v1/embeddings" : "", true,
+        conn && conn.embeddings === "loading" ? "Embedding model is loading…" : "Not available (no embedding model).");
+  renderCode();
+}
+async function loadKeys() {
+  const box = $("cKeys"); box.innerHTML = "";
+  let j; try { j = await api("/api/keys"); } catch (e) { box.textContent = e.message; return; }
+  const us = $("cKeyUser"), keep = us.value; us.innerHTML = "";
+  for (const u of j.users) us.appendChild(new Option("for " + u.username, u.id));
+  if (keep) us.value = keep;
+  us.hidden = j.users.length < 2;
+  if (!j.keys.length) box.innerHTML = '<div class="hint">No keys yet.</div>';
+  for (const k of j.keys) {
+    const row = document.createElement("div"); row.className = "mrow";
+    const n = document.createElement("span"); n.className = "n"; n.textContent = k.name;
+    const d = document.createElement("span"); d.className = "sz";
+    d.textContent = `${k.user} · ${k.prefix} · ${k.last_used ? "used " + new Date(k.last_used * 1000).toLocaleString() : "never used"}`;
+    row.append(n, d, btn("Revoke", async () => {
+      if (!confirm(`Revoke the key for "${k.name}"? Apps using it stop working.`)) return;
+      await api("/api/keys/" + k.id, { method: "DELETE" }); loadKeys(); }));
+    box.appendChild(row);
+  }
+}
+$("cKeyForm").onsubmit = async e => {
+  e.preventDefault();
+  const name = $("cKeyName").value.trim(); if (!name) return;
+  try {
+    const j = await api("/api/keys", { method: "POST", body: JSON.stringify({ name, user: $("cKeyUser").value || undefined }) });
+    newKey = j.key; $("cKeyName").value = "";
+    const box = $("cNewKey"); box.innerHTML = "";
+    const d = document.createElement("div"); d.className = "newkey";
+    d.innerHTML = `<strong></strong><br>Copy it now: it is shown only once.<br>`;
+    d.querySelector("strong").textContent = `Key for ${j.name}:`;
+    const c = document.createElement("code"); c.textContent = j.key; c.style.display = "inline-block"; c.style.margin = "6px 8px 0 0";
+    d.append(c, btn("Copy", el => copyText(j.key, el)));
+    box.appendChild(d);
+    renderConnectSettings(); loadKeys();
+  } catch (err) { alert(err.message); }
+};
+const CODE = {
+  python: (b, k, m) => `# pip install openai
+from openai import OpenAI
+
+client = OpenAI(base_url="${b}/v1", api_key="${k}")
+reply = client.chat.completions.create(
+    model="${m}",
+    messages=[{"role": "user", "content": "Hello!"}],
+)
+print(reply.choices[0].message.content)`,
+  javascript: (b, k, m) => `const r = await fetch("${b}/v1/chat/completions", {
+  method: "POST",
+  headers: { "Content-Type": "application/json", "Authorization": "Bearer ${k}" },
+  body: JSON.stringify({ model: "${m}", messages: [{ role: "user", content: "Hello!" }] }),
+});
+console.log((await r.json()).choices[0].message.content);`,
+  curl: (b, k, m) => `curl ${b}/v1/chat/completions \\
+  -H "Content-Type: application/json" \\
+  -H "Authorization: Bearer ${k}" \\
+  -d '{"model": "${m}", "messages": [{"role": "user", "content": "Hello!"}]}'`,
+  ollama: (b, k, m) => `# Apps that speak the Ollama API: set the Ollama URL to
+#   ${b}
+# (from another device the app must also send the header "Authorization: Bearer ${k}")
+curl ${b}/api/chat -H "Authorization: Bearer ${k}" \\
+  -d '{"model": "${m}", "messages": [{"role": "user", "content": "Hello!"}], "stream": false}'`,
+  embeddings: (b, k, m) => `curl ${b}/v1/embeddings \\
+  -H "Content-Type: application/json" \\
+  -H "Authorization: Bearer ${k}" \\
+  -d '{"input": ["first text", "second text"]}'`,
+};
+function renderCode() {
+  const tabs = $("cTabs"); tabs.innerHTML = "";
+  for (const t of Object.keys(CODE)) {
+    const b = btn(t === "javascript" ? "JavaScript" : t[0].toUpperCase() + t.slice(1), () => { codeTab = t; renderCode(); });
+    if (t === codeTab) b.className = "on";
+    tabs.appendChild(b);
+  }
+  $("cCode").textContent = CODE[codeTab](baseUrl(), newKey || "YOUR_API_KEY", conn ? conn.model : "local");
+}
+$("cCopyCode").onclick = e => copyText($("cCode").textContent, e.target);
+$("connectBtn").onclick = () => { $("settings").classList.remove("open"); openConnect(); };
+$("connectClose").onclick = () => $("connect").classList.remove("open");
+$("connect").onclick = e => { if (e.target.id === "connect") $("connect").classList.remove("open"); };

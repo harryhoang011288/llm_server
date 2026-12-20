@@ -214,6 +214,18 @@
   </div>
 </div>
 
-<script src="/static/app.js"></script>
+<!-- The page's script, one file per area. They share one global scope: code that runs while a file
+     loads may only use names from files above it (tools/check_page.js checks this). -->
+<script src="/static/app-core.js"></script>
+<script src="/static/app-messages.js"></script>
+<script src="/static/app-send.js"></script>
+<script src="/static/app-settings.js"></script>
+<script src="/static/app-knowledge.js"></script>
+<script src="/static/app-tools.js"></script>
+<script src="/static/app-connect.js"></script>
+<script src="/static/app-usage.js"></script>
+<script src="/static/app-models.js"></script>
+<script src="/static/app-accounts.js"></script>
+<script src="/static/app-main.js"></script>
 </body>
 </html>

@@ -1,0 +1,329 @@
+// Sending: generating replies, attachments, the message box and the chat's toggles.
+// The chat page loads these scripts in order (see index.html); they share one global scope.
+"use strict";
+// cont: an assistant message to continue (it was cut off at max tokens).
+async function generate(cont = null, maxOverride = null) {
+  const chat = current;  // the reply belongs to this chat even if you switch away
+  const messages = apiMessages();  // when continuing, ends with the partial answer
+  const m = cont || { role: "assistant", answer: "", reasoning: null, stats: null };
+  const base = cont ? { answer: m.answer, completion: (m.stats && m.stats.completion) || 0 } : null;
+  if (!cont) chat.messages.push(m);
+  controller = new AbortController();
+  setBusy(true);
+  renderMessages();
+  const el = $("messages").lastElementChild;
+  let raw = "", t0 = 0, pieces = 0, usage = null, tps = null, failed = null, timer = null, finish = null;
+  const apply = () => {
+    const p = splitThink(raw);
+    if (base) m.answer = base.answer + p.answer;  // any new reasoning is dropped
+    else { m.reasoning = p.reasoning; m.answer = p.answer; }
+    return p;
+  };
+  const paint = () => {
+    timer = null;
+    const p = apply();
+    if (chat === current) { el._update(true, p.thinking); scrollDown(); }
+  };
+  paint();
+  try {
+    const r = await fetch("/v1/chat/completions", {
+      method: "POST", headers: headers(), signal: controller.signal,
+      body: JSON.stringify({
+        messages, stream: true,
+        temperature: chatTemp(chat),
+        web_search: web && !cont,
+        knowledge_base: docsOn && !cont ? (docsCols && docsCols.length ? docsCols : true) : false,
+        server_tools: toolsOn && !cont && myTools.length ? toolsPicked() : false,
+        timezone: userZone(),
+        file_ids: chatFileIds(chat),
+        max_tokens: maxOverride || parseInt($("maxTokens").value) || 4096,
+        chat_template_kwargs: { enable_thinking: cont ? false : thinking },
+      }),
+    });
+    if (needSignIn(r)) return;
+    if (!r.ok) {
+      let msg = r.status + " " + r.statusText;
+      try { msg = (await r.json()).detail || msg; } catch {}
+      throw new Error(msg);
+    }
+    const reader = r.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = "";
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const lines = buf.split("\n");
+      buf = lines.pop();
+      for (const line of lines) {
+        if (!line.startsWith("data: ")) continue;
+        const data = line.slice(6).trim();
+        if (data === "[DONE]") continue;
+        const j = JSON.parse(data);
+        if (j.error) throw new Error(j.error.message);
+        if (j.usage) usage = j.usage;
+        if (j.tokens_per_second) tps = j.tokens_per_second;
+        if (j.choices?.[0]?.finish_reason) finish = j.choices[0].finish_reason;
+        if (j.search) {  // the model is searching the web
+          m.searches = m.searches || [];
+          const sIdx = m.searches.findIndex(x => x.query === j.search.query && x.tool === j.search.tool && x.status === "searching");
+          if (sIdx >= 0) m.searches[sIdx] = j.search; else m.searches.push(j.search);
+          if (!timer) timer = setTimeout(paint, 30);
+        }
+        const piece = j.choices?.[0]?.delta?.content;
+        if (piece) {
+          if (!t0) t0 = performance.now();
+          pieces++; raw += piece;
+          if (!timer) timer = setTimeout(paint, 60);
+        }
+      }
+    }
+  } catch (e) {
+    if (e.name !== "AbortError") failed = e.message;
+  } finally {
+    clearTimeout(timer);
+    apply();
+    const secs = t0 ? (performance.now() - t0) / 1000 : 0;
+    if (raw) {
+      m.finish = finish || (failed ? "error" : "stop");
+      m.stats = {
+        tps: tps || (secs > 0.3 ? +(pieces / secs).toFixed(1) : null),
+        completion: ((usage && usage.completion_tokens) || pieces || 0) + (base ? base.completion : 0) || null,
+        total: (usage && usage.total_tokens) || null,
+      };
+    }
+    if (!raw && !base) chat.messages.splice(chat.messages.indexOf(m), 1);  // drop an empty reply
+    controller = null;
+    // Draw the finished reply before Send comes back, so the button never says "done"
+    // while the last pieces are still unformatted (saving can take a moment).
+    if (chat === current) {
+      renderMessages();
+      if (raw) updateMeter(m.stats);
+      if (raw && !failed && $("autoRead").checked && m.answer) toggleRead(m, null);
+      if (failed) showError(failed, true);
+      $("input").focus();
+    }
+    setBusy(false);
+    await save(chat);
+  }
+}
+
+function sendMessage() {
+  const text = $("input").value.trim();
+  if (!text && !pendingImages.length && !pendingFiles.length) return;
+  if (!current) newChat();
+  current.messages.push({ role: "user", text, images: pendingImages.slice(), files: pendingFiles.slice() });
+  if (current.title === "New chat")
+    current.title = (text || (pendingFiles[0] && pendingFiles[0].name) || "Image").replace(/\s+/g, " ").slice(0, 48);
+  pendingImages = []; pendingFiles = []; renderAttachments();
+  $("input").value = ""; autoGrow();
+  renderMessages();
+  save();
+  summarizing = true; setBusy(true); $("send").disabled = true;
+  ensureMemory(current).finally(() => {
+    summarizing = false; $("send").disabled = false;
+    generate();
+  });
+}
+
+function continueLast(m) {
+  if (controller) return;
+  if (!m.answer) {
+    // Cut off while still thinking: there's no answer to continue, so try again with more room.
+    const more = Math.min((parseInt($("maxTokens").value) || 4096) * 2, 32768);
+    current.messages.pop();
+    generate(null, more);
+    return;
+  }
+  generate(m);
+}
+
+function retry() {
+  if (controller) return;
+  if (current.messages.length && current.messages[current.messages.length - 1].role === "assistant") current.messages.pop();
+  generate();
+}
+
+function editLast() {
+  if (controller) return;
+  const i = lastIndex("user");
+  if (i < 0) return;
+  const m = current.messages[i];
+  current.messages.splice(i);
+  if (current.memory && current.memory.upto >= i) delete current.memory;  // summary covered edited part
+  $("input").value = m.text; autoGrow();
+  pendingImages = (m.images || []).slice(); pendingFiles = (m.files || []).slice(); renderAttachments();
+  renderMessages(); save();
+  $("input").focus();
+}
+
+function resizeImage(file, max = 1280) {
+  return new Promise((res, rej) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const s = Math.min(1, max / Math.max(img.width, img.height));
+      const c = document.createElement("canvas");
+      c.width = Math.round(img.width * s); c.height = Math.round(img.height * s);
+      c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      res(c.toDataURL("image/jpeg", 0.85));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); rej(new Error("Could not read image")); };
+    img.src = url;
+  });
+}
+
+async function addFiles(files) {
+  const imgs = files.filter(f => f.type.startsWith("image/"));
+  const docs = files.filter(f => !f.type.startsWith("image/"));
+  if (imgs.length) await addImages(imgs);
+  for (const f of docs) await addDocument(f);
+}
+
+async function addDocument(f) {
+  const chip = { name: f.name, text: null, tokens: 0, loading: true };
+  pendingFiles.push(chip); renderAttachments();
+  try {
+    const fd = new FormData();
+    fd.append("file", f);
+    fd.append("keep", "true");  // the server keeps the original a few days, for tools (analyze_table)
+    const h = headers(); delete h["Content-Type"];
+    const r = await fetch("/v1/files/extract", { method: "POST", headers: h, body: fd });
+    if (needSignIn(r)) return;
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.detail || r.statusText);
+    const limit = info.ctx || 8192;
+    if (j.tokens_estimate > limit * 0.9) {
+      throw new Error(`${f.name} is about ${fmtK(j.tokens_estimate)} tokens, more than the model's ` +
+                      `${fmtK(limit)} context. Try a shorter file or a section of it.`);
+    }
+    Object.assign(chip, { text: j.text, tokens: j.tokens_estimate, truncated: j.truncated, loading: false });
+    if (j.id) chip.id = j.id;
+  } catch (e) {
+    pendingFiles = pendingFiles.filter(x => x !== chip);
+    showError("Couldn't read " + f.name + ": " + e.message);
+  }
+  renderAttachments();
+}
+
+function fileChip(f, onRemove) {
+  const c = document.createElement("span");
+  c.className = "chip";
+  const n = document.createElement("span"); n.className = "n"; n.textContent = "📄 " + f.name; n.title = f.name;
+  const k = document.createElement("span"); k.className = "k";
+  k.textContent = f.loading ? "reading…" : "~" + fmtK(f.tokens) + " tokens";
+  c.append(n, k);
+  if (onRemove) c.appendChild(btn("×", onRemove, "Remove"));
+  return c;
+}
+
+async function addImages(files) {
+  if (!info.vision) { showError("This model can't read images (no vision file loaded)."); return; }
+  for (const f of files) {
+    if (!f.type.startsWith("image/")) continue;
+    if (pendingImages.length >= MAX_IMAGES) { showError(`Up to ${MAX_IMAGES} images per message.`); break; }
+    try { pendingImages.push(await resizeImage(f)); } catch (e) { showError(e.message); }
+  }
+  renderAttachments();
+}
+
+function renderAttachments() {
+  const box = $("attachments");
+  box.innerHTML = "";
+  pendingImages.forEach((src, i) => {
+    const d = document.createElement("div");
+    d.className = "att";
+    const im = document.createElement("img");
+    im.src = src; im.alt = "image to send";
+    d.append(im, btn("×", () => { pendingImages.splice(i, 1); renderAttachments(); }, "Remove"));
+    box.appendChild(d);
+  });
+  pendingFiles.forEach(f => box.appendChild(fileChip(f, () => {
+    pendingFiles = pendingFiles.filter(x => x !== f); renderAttachments(); })));
+  const tok = pendingFiles.reduce((a, f) => a + (f.tokens || 0), 0);
+  if (info.ctx && tok > info.ctx * 0.6) {
+    const n = document.createElement("div"); n.className = "att-note";
+    n.textContent = `Attached files use about ${fmtK(tok)} of ${fmtK(info.ctx)} context tokens; long chats may get cut off.`;
+    box.appendChild(n);
+  }
+  box.classList.toggle("has", pendingImages.length + pendingFiles.length > 0);
+  $("send").disabled = pendingFiles.some(f => f.loading);
+}
+
+function view(src) { $("viewer").querySelector("img").src = src; $("viewer").classList.add("open"); }
+
+function autoGrow() {
+  const t = $("input");
+  t.style.height = "46px";
+  t.style.height = Math.min(t.scrollHeight + 2, 220) + "px";
+}
+
+$("form").addEventListener("submit", e => {
+  e.preventDefault();
+  if (summarizing) return;
+  if (controller) { controller.abort(); return; }
+  sendMessage();
+});
+$("input").addEventListener("keydown", e => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("form").requestSubmit(); }
+});
+$("input").addEventListener("input", autoGrow);
+$("input").addEventListener("paste", e => {
+  const files = [...(e.clipboardData?.files || [])];
+  if (files.length) { e.preventDefault(); addFiles(files); }
+});
+$("attachBtn").onclick = () => $("fileInput").click();
+$("fileInput").onchange = () => { addFiles([...$("fileInput").files]); $("fileInput").value = ""; };
+const chatEl = $("chat");
+chatEl.addEventListener("dragover", e => { e.preventDefault(); chatEl.classList.add("drag"); });
+chatEl.addEventListener("dragleave", () => chatEl.classList.remove("drag"));
+chatEl.addEventListener("drop", e => {
+  chatEl.classList.remove("drag");
+  e.preventDefault(); addFiles([...e.dataTransfer.files]);
+});
+$("viewer").onclick = () => $("viewer").classList.remove("open");
+$("newChat").onclick = newChat;
+$("search").oninput = onSearch;
+$("menuBtn").onclick = () => { $("sidebar").classList.add("open"); $("scrim").classList.add("open"); };
+$("scrim").onclick = closeSidebar;
+$("toggleSettings").onclick = () => {
+  $("settings").classList.toggle("open");
+  if ($("settings").classList.contains("open")) { loadMe().then(renderAccount); loadPhone(); if (isAdmin()) loadSearchSettings(); }
+};
+
+function showWeb() {
+  $("web").innerHTML = 'Web<span class="st">: ' + (web ? "On" : "Off") + "</span>";
+  $("web").setAttribute("aria-pressed", String(web));
+}
+$("web").onclick = () => { web = !web; store.set("llm_web", web ? "on" : "off"); showWeb(); };
+
+function showAssistant() {
+  const sel = $("assistant");
+  sel.innerHTML = "";
+  for (const a of assistants) sel.appendChild(new Option(a.name, a.id));
+  sel.appendChild(new Option("Manage assistants…", "__manage"));
+  sel.value = getAssistant(current && current.assistantId).id;
+}
+$("assistant").onchange = () => {
+  const v = $("assistant").value;
+  if (v === "__manage") { showAssistant(); openAssistants(); return; }
+  const a = getAssistant(v);
+  current.assistantId = a.id;
+  store.set("llm_assistant", a.id);
+  thinking = !!a.thinking; web = !!a.web;            // the assistant's defaults
+  if (me && !isAdmin()) { thinking = thinking && lim().thinking; web = web && lim().web; }
+  store.set("llm_thinking", thinking ? "on" : "off"); store.set("llm_web", web ? "on" : "off");
+  showThinking(); showWeb();
+  if (current.messages.length) save();
+};
+
+function showThinking() {
+  $("thinking").innerHTML = 'Thinking<span class="st">: ' + (thinking ? "On" : "Off") + "</span>";
+  $("thinking").setAttribute("aria-pressed", String(thinking));
+}
+$("thinking").onclick = () => {
+  thinking = !thinking;
+  store.set("llm_thinking", thinking ? "on" : "off");
+  showThinking();
+};

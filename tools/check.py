@@ -59,6 +59,7 @@ def main() -> int:
     run("PowerShell 5.1 rules", [py, "tools/check_ps.py"], results)
     run("build dist/install.ps1", [py, "windows/build.py"], results)
     run("build dist/install.sh", [py, "linux/build.py"], results)
+    run("page scripts load in order", ["node", "tools/check_page.js"], results, optional_tool="node")
     run("bash syntax of dist/install.sh", ["bash", "-n", "dist/install.sh"], results, optional_tool="bash")
     sh = sorted(os.path.join("linux", f) for f in os.listdir(os.path.join(ROOT, "linux")) if f.endswith(".sh"))
     run("shellcheck linux/*.sh", ["shellcheck", "-S", "warning", *sh], results, optional_tool="shellcheck")

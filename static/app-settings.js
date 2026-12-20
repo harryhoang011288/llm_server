@@ -1,0 +1,140 @@
+// The Settings panel: phone access, assistants, performance, web search key, voices.
+// The chat page loads these scripts in order (see index.html); they share one global scope.
+"use strict";
+async function loadPhone() {
+  const box = $("phone");
+  box.innerHTML = '<div class="txt">Checking phone access…</div>';
+  let j;
+  if (!isAdmin()) { box.innerHTML = ""; return; }
+  try { j = await api("/api/remote"); } catch { box.innerHTML = ""; return; }
+  box.innerHTML = "";
+  const txt = document.createElement("div"); txt.className = "txt";
+  const line = (html) => { const d = document.createElement("div"); d.innerHTML = html; txt.appendChild(d); };
+  if (!j.this_device_local) { box.innerHTML = ""; return; }
+  line("<strong>Phone access</strong>");
+  if (j.enabled && j.url) {
+    if (window.qrcode) {
+      const qr = qrcode(0, "M"); qr.addData(j.url); qr.make();
+      const q = document.createElement("div"); q.className = "qr"; q.innerHTML = qr.createSvgTag({ cellSize: 4, margin: 2 });
+      box.appendChild(q);
+    }
+    const a = document.createElement("a"); a.href = j.url; a.textContent = j.url; a.target = "_blank";
+    txt.appendChild(a);
+    line("1. Install <strong>Tailscale</strong> on your phone and sign in with the same account as this PC.");
+    line("2. Scan the code or open the link, then sign in (as <code>admin</code>, or with a member account from Users).");
+    if (!j.password_set) line('<span style="color:var(--warn)">No password is set yet: use <code>Set password</code> in the Start menu.</span>');
+  } else if (!j.installed) {
+    line("Not set up. On this PC, run <code>Enable phone access</code> from the Start menu (LLM Server folder).");
+  } else {
+    line("Tailscale is installed but this server isn't shared yet. Run <code>Enable phone access</code> from the Start menu.");
+  }
+  box.appendChild(txt);
+}
+
+let editing = null;
+function openAssistants() { $("assistants").classList.add("open"); renderAssistants(); $("aform").hidden = true; }
+function renderAssistants() {
+  const box = $("alist"); box.innerHTML = "";
+  for (const a of assistants) {
+    const row = document.createElement("div"); row.className = "mrow";
+    const n = document.createElement("span"); n.className = "n"; n.textContent = a.name;
+    const d = document.createElement("span"); d.className = "sz";
+    d.textContent = a.builtin ? "uses Settings" : [a.thinking && "Thinking", a.web && "Web", "temp " + a.temp].filter(Boolean).join(" · ");
+    row.append(n, d);
+    if (!a.builtin) row.appendChild(btn("Edit", () => editAssistant(a)));
+    box.appendChild(row);
+  }
+}
+function editAssistant(a) {
+  editing = a;
+  $("aform").hidden = false;
+  $("aName").value = a ? a.name : ""; $("aSystem").value = a ? a.system : "";
+  $("aTemp").value = a ? a.temp : 0.7; $("aThink").checked = !!(a && a.thinking); $("aWeb").checked = !!(a && a.web);
+  $("aDelete").hidden = !a;
+  $("aName").focus();
+}
+$("aNew").onclick = () => editAssistant(null);
+$("aform").onsubmit = e => {
+  e.preventDefault();
+  const data = { name: $("aName").value.trim() || "Assistant", system: $("aSystem").value.trim(),
+                 temp: Math.min(2, Math.max(0, parseFloat($("aTemp").value) || 0)),
+                 thinking: $("aThink").checked, web: $("aWeb").checked };
+  if (editing) Object.assign(editing, data); else assistants.push({ id: uid(), ...data });
+  saveAssistants(); renderAssistants(); showAssistant(); $("aform").hidden = true;
+};
+$("aDelete").onclick = () => {
+  if (!editing || !confirm(`Delete the assistant "${editing.name}"? Chats using it switch to Default.`)) return;
+  assistants = assistants.filter(a => a !== editing);
+  saveAssistants(); renderAssistants(); showAssistant(); $("aform").hidden = true;
+};
+$("assistantsClose").onclick = () => $("assistants").classList.remove("open");
+$("assistants").onclick = e => { if (e.target.id === "assistants") $("assistants").classList.remove("open"); };
+
+function perfHint() {
+  const n = +$("perfParallel").value, ctx = +$("perfCtx").value, k = Math.round(ctx / 1024) + "K";
+  let t = n === 1
+    ? `One reply at a time: each answer is as fast as possible; others wait in line. Each conversation can use up to ${k} tokens.`
+    : `Up to ${n} replies at once: nobody waits for someone else's answer to finish, but each reply streams somewhat slower. ` +
+      `The ${k} context becomes one shared pool: a single conversation can still use all of it, but ` +
+      `${n === 2 ? "two" : "several"} long conversations (or big documents) at the same time can run out, and then a reply fails and can be retried. ` +
+      `Raising the context helps.`;
+  if (ctx > 16384) t += " More context uses more GPU memory; if the model fails to load afterwards, pick a lower value.";
+  $("perfHint").textContent = t + " Applying restarts the model (about 30 seconds).";
+}
+$("perfParallel").onchange = perfHint;
+$("perfCtx").onchange = perfHint;
+$("perfApply").onclick = async () => {
+  const body = { parallel: +$("perfParallel").value, ctx: +$("perfCtx").value };
+  $("perfApply").disabled = true;
+  try {
+    await api("/api/settings", { method: "POST", body: JSON.stringify(body) });
+    $("model").textContent = (info.model || "Model") + " (restarting with new settings…)";
+    setTimeout(loadInfo, 1500);
+  } catch (e) { alert(e.message); }
+  $("perfApply").disabled = false;
+};
+
+async function loadSearchSettings() {
+  try {
+    const j = await api("/api/settings");
+    $("perf").hidden = !j.can_parallel;
+    if (j.can_parallel) {
+      $("perfParallel").value = String(j.parallel);
+      const sel = $("perfCtx");
+      if (j.ctx && ![...sel.options].some(o => +o.value === j.ctx)) sel.appendChild(new Option(Math.round(j.ctx / 1024) + "K", j.ctx));
+      if (j.ctx) sel.value = String(j.ctx);
+      perfHint();
+    }
+    $("braveKey").value = "";
+    $("braveKey").placeholder = j.brave_key_set ? "Key saved: using Brave (type to replace, clear + Enter to remove)"
+                                                : "optional: without it, DuckDuckGo is used";
+  } catch {}
+}
+$("braveKey").addEventListener("change", async () => {
+  await api("/api/settings", { method: "POST", body: JSON.stringify({ brave_api_key: $("braveKey").value }) });
+  loadSearchSettings();
+});
+$("braveKey").addEventListener("keydown", async e => {
+  if (e.key === "Enter" && !$("braveKey").value) {
+    await api("/api/settings", { method: "POST", body: JSON.stringify({ brave_api_key: "" }) });
+    loadSearchSettings();
+  }
+});
+
+function loadVoices() {
+  const synth = window.speechSynthesis;
+  if (!synth) { $("voice").closest("label").hidden = true; return; }
+  const sel = $("voice"), want = store.get("llm_voice", "");
+  const voices = synth.getVoices().slice().sort((a, b) => a.lang.localeCompare(b.lang) || a.name.localeCompare(b.name));
+  sel.innerHTML = '<option value="">Device default</option>';
+  for (const v of voices) sel.appendChild(new Option(`${v.name} (${v.lang})`, v.voiceURI));
+  sel.value = voices.some(v => v.voiceURI === want) ? want : "";
+}
+if (window.speechSynthesis) speechSynthesis.onvoiceschanged = loadVoices;
+loadVoices();
+$("voice").onchange = () => store.set("llm_voice", $("voice").value);
+for (const id of ["rate", "autoRead"]) {
+  const el = $(id), key = "llm_" + id;
+  if (el.type === "checkbox") { el.checked = store.get(key, "0") === "1"; el.onchange = () => store.set(key, el.checked ? "1" : "0"); }
+  else { el.value = store.get(key, el.value); el.onchange = () => store.set(key, el.value); }
+}

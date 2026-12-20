@@ -92,8 +92,11 @@ llmserver/               The application, one module per area:
   paths.py                 HERE = the app folder (static/, office_tools/, default data paths)
 office_tools/*.py        Bundled server tools in plugin format, loaded as built-ins (make_file, analyze_table, convert)
 static/index.html        Chat page markup with all panels (Settings, Models, Knowledge, Users, Connect, Usage, Assistants)
-static/app.css, app.js   The chat page's styles and script (one classic script: shared globals, keep it one file
-                         unless you check load order); served with Cache-Control: no-cache
+static/app.css           The chat page's styles; it and the scripts are served with Cache-Control: no-cache
+static/app-*.js          The chat page's script, one classic script per area, loaded in the order index.html lists:
+                         core (storage, state, helpers, api()), messages, send, settings, knowledge, tools,
+                         connect, usage, models, accounts, main (start-up). One global scope: code that runs
+                         while a file loads may only use names from files above it (tools/check_page.js checks)
 static/login.html        Username/password sign-in
 static/vendor/           Bundled JS/CSS (replace from npm, don't edit)
 windows/install.template.ps1  Installer source (payload placeholder); PC mode + server mode (Install-ServerParts: Caddy, WinSW, ACLs, firewall)
@@ -129,7 +132,9 @@ tests/test_units.py      Fast unit tests for helpers (no servers): think splitti
 tests/test_linux_cpu.py  CPU engine flags, CPU presets/fit labels, engine-pick (release names), tray CPU build,
                          install.sh payload + shellcheck, full desktop install/update/uninstall with a fake engine (slow),
                          supervisor kills a crashed server's engines
-tools/check.py           One command for "done": ruff, PowerShell rules, both builds, bash/shellcheck, tests
+tools/check.py           One command for "done": ruff, PowerShell rules, both builds, page script load order
+                         (node), bash/shellcheck, tests
+tools/check_page.js      Loads the page scripts in index.html's order with a stub DOM; fails on load errors
 tools/check_ps.py        ASCII + bracket checks for .ps1 files
 ruff.toml                Style check config (pyflakes + syntax errors only)
 .github/workflows/check.yml  GitHub check on every pull request and push to main: tools/check.py + browser tests
@@ -251,7 +256,7 @@ README.md                User-facing docs for every feature
 
 1. Real-world verification: Windows Server GPU VM (`/verify-server`), the Windows PC
    (`/verify-windows`), systemd + GPU + Let's Encrypt on Linux (`/verify-linux`).
-2. Tech debt: `static/app.js` (~1.8k lines) could be split per panel; chats stored as whole JSON blobs; no KB similarity floor;
+2. Tech debt: chats stored as whole JSON blobs; no KB similarity floor;
    no backup UI/restore command.
 3. Tools later: MCP client connections, `reasoning_content` field, tool-use count in Usage.
    Office tools next: .ics invites, long-document summarize/translate, OCR of scans; live currency

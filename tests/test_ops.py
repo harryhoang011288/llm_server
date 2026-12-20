@@ -249,7 +249,7 @@ def test_build_installer_embeds_current_files(tmp_path):
     z = zipfile.ZipFile(io.BytesIO(base64.b64decode(re.sub(rb"\s", b"", payload))))
     names = set(z.namelist())
     for need in ("app/llm_server.py", "app/static/index.html", "app/static/login.html", "app/tray.py",
-                 "app/static/app.css", "app/static/app.js",
+                 "app/static/app.css", "app/static/app-core.js", "app/static/app-main.js",
                  "app/supervise.py", "run.ps1", "stop.ps1", "uninstall.ps1", "enable-boot.ps1",
                  "enable-phone.ps1", "enable-lan.ps1", "set-password.ps1", "app/static/vendor/marked.min.js"):
         assert need in names, need
