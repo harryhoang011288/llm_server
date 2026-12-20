@@ -348,7 +348,10 @@ main() {
         pick=$("$VENV_PY" "$APP" engine-pick --releases "$tmp/releases.json" --os linux --device "$DEVICE" --driver-major "$DRIVER_MAJOR" --arch "$ARCH") \
             || die "could not find a Linux $DEVICE build in the latest llama.cpp releases (try --engine-tag)."
     else
-        local tag; tag=$(latest_tag ggml-org/llama.cpp)
+        # The API is rate-limited (60 calls an hour per address). llama.cpp marks its bNNNN builds as
+        # pre-releases, so its "latest" release is not one of them: take the newest bNNNN from the releases page.
+        local tag; tag=$(curl -fsSL -H "User-Agent: llm-server-installer" "https://github.com/ggml-org/llama.cpp/releases" 2>/dev/null \
+            | "$SYS_PY" -c 'import re,sys; m=re.search(r"/releases/tag/(b[0-9]+)\b", sys.stdin.read()); print(m.group(1) if m else "")') || tag=""
         [ -n "$tag" ] || die "could not reach GitHub to find the latest llama.cpp release. Pass --engine-tag bNNNN."
         pick=$("$VENV_PY" "$APP" engine-pick --tag "$tag" --os linux --device "$DEVICE" --driver-major "$DRIVER_MAJOR" --arch "$ARCH")
     fi
