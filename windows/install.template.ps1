@@ -190,6 +190,18 @@ function Set-Acl2 {
     Invoke-Native "icacls.exe" (@($Path) + $ArgList + @("/Q"))
 }
 
+# Makes a folder private to the given accounts: the folder itself gets exactly these grants
+# (inheritance from its parent removed), and everything inside is reset to inherit them.
+# Don't use "/grant:r ...(OI)(CI)... /T" for this: on files, icacls drops (OI)(CI) grants after
+# removing inheritance, which leaves the files with an empty access list (nobody can read them).
+function Set-PrivateFolder {
+    param([string]$Path, [string[]]$Grants)
+    Set-Acl2 $Path (@("/inheritance:r", "/grant:r") + $Grants)
+    if (Get-ChildItem -LiteralPath $Path -Force | Select-Object -First 1) {
+        Set-Acl2 (Join-Path $Path "*") @("/reset", "/T", "/C")
+    }
+}
+
 # "huggingface.co/<owner>/<repo>/resolve/..." -> "<owner>__<repo>" (the model manager's folder names)
 function Get-RepoFolder([string]$Url) {
     if ($Url -match '^https://huggingface\.co/([^/]+)/([^/]+)/resolve/') { return "$($Matches[1])__$($Matches[2])" }
@@ -350,15 +362,15 @@ function Install-ServerParts {
     # --- Permissions: the program folder read-only to the services; the data private to them ---
     Step "Setting folder permissions"
     $admins = "*S-1-5-32-544"; $system = "*S-1-5-18"; $users = "*S-1-5-32-545"
-    Set-Acl2 $InstallDir @("/inheritance:r", "/grant:r", "${admins}:(OI)(CI)F", "${system}:(OI)(CI)F",
-        "${users}:(OI)(CI)RX", "NT SERVICE\LLMServer:(OI)(CI)RX", "NT SERVICE\LLMCaddy:(OI)(CI)RX", "/T")
-    Set-Acl2 $DataDir @("/inheritance:r", "/grant:r", "${admins}:(OI)(CI)F", "${system}:(OI)(CI)F",
-        "NT SERVICE\LLMServer:(OI)(CI)M", "/T")
-    Set-Acl2 $caddyData @("/grant", "NT SERVICE\LLMCaddy:(OI)(CI)M", "/T")
+    Set-PrivateFolder $InstallDir @("${admins}:(OI)(CI)F", "${system}:(OI)(CI)F",
+        "${users}:(OI)(CI)RX", "NT SERVICE\LLMServer:(OI)(CI)RX", "NT SERVICE\LLMCaddy:(OI)(CI)RX")
+    Set-PrivateFolder $DataDir @("${admins}:(OI)(CI)F", "${system}:(OI)(CI)F", "NT SERVICE\LLMServer:(OI)(CI)M")
+    # Caddy's certificates: also its service account (added on the folder, inherited by what's inside)
+    Set-Acl2 $caddyData @("/grant", "NT SERVICE\LLMCaddy:(OI)(CI)M")
     $cfgObj = Get-Content (Join-Path $DataDir "config.json") -Raw | ConvertFrom-Json
     if ($cfgObj.backup_dir -and -not ([string]$cfgObj.backup_dir).StartsWith($DataDir, [StringComparison]::OrdinalIgnoreCase)) {
-        Set-Acl2 ([string]$cfgObj.backup_dir) @("/inheritance:r", "/grant:r", "${admins}:(OI)(CI)F", "${system}:(OI)(CI)F",
-            "NT SERVICE\LLMServer:(OI)(CI)M", "/T")
+        Set-PrivateFolder ([string]$cfgObj.backup_dir) @("${admins}:(OI)(CI)F", "${system}:(OI)(CI)F",
+            "NT SERVICE\LLMServer:(OI)(CI)M")
     }
 
     # --- Windows Firewall: HTTPS (443) and the certificate check (80), nothing else ---

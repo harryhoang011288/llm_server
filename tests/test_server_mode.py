@@ -305,3 +305,10 @@ def test_installer_has_server_mode():
                    'NT SERVICE\\$Id', "InstallAllUsers=1", "Get-AuthenticodeSignature", "recommend --vram-mb"):
         assert needle in text, needle
     assert "winget" not in text.split("function Install-ServerParts")[1].split("function Install-LLMServer")[0]
+    # Folder permissions: icacls "/grant:r ...(OI)(CI)... /T" leaves files with an empty access list
+    # (found by the Windows Server install test), so private folders go through Set-PrivateFolder.
+    for line in text.splitlines():
+        if line.lstrip().startswith("Set-Acl2 ") and "/grant" in line:
+            assert '"/T"' not in line, line
+    assert text.count("Set-PrivateFolder $") >= 2 and '"/reset", "/T", "/C"' in text
+    assert "[switch]$NoPause" in text and "if ($failed) { exit 1 }" in text

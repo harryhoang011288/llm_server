@@ -119,8 +119,8 @@ def test_supervisor_passes_device_and_threads(monkeypatch, tmp_path):
 
 # ---------------------------------------------------------------- llama.cpp releases
 
-def _release(tag, names, draft=False):
-    return {"tag_name": tag, "draft": draft,
+def _release(tag, names, draft=False, prerelease=True):  # llama.cpp marks every build as a pre-release
+    return {"tag_name": tag, "draft": draft, "prerelease": prerelease,
             "assets": [{"name": n, "browser_download_url": f"https://dl/{tag}/{n}"} for n in names]}
 
 
