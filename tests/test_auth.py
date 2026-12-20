@@ -108,6 +108,16 @@ def test_settings_survive_changes_while_requests_arrive(make_server):
     assert len(after["api_keys"]) == 41
 
 
+def test_sign_in_page_takes_only_small_requests(make_server):
+    s = make_server("--model", "echo")
+    set_password(s, "admin-pass-12")
+    r = s.remote().post("/login", content=b'{"password": "' + b"x" * 2_000_000 + b'"}')
+    assert r.status_code == 413
+    assert s.remote().post("/login", content=b"[1, 2]").status_code == 401   # not an object: just a wrong sign-in
+    bad = {"Cookie": "llm_session=a.b.c.\xe9".encode("latin-1"), "Authorization": "Bearer \xe9".encode("latin-1")}
+    assert s.remote(headers=bad).get("/api/me").status_code == 401         # odd characters: not signed in
+
+
 def test_other_websites_never_get_this_pcs_admin_access(make_server):
     """A web page open in a browser on this PC can send requests to 127.0.0.1. Only the
     server's own pages (and apps that aren't browsers) get the PC's admin trust."""
@@ -253,3 +263,16 @@ def test_disable_and_password_change(family):
     assert s.remote().post("/login", json={"username": "maria", "password": "maria-pass-1"}).status_code == 401
     admin_id = s.get("/api/me").json()["user"]["id"]
     assert s.client.delete(f"/api/users/{admin_id}").status_code == 400  # not yourself / last admin
+
+
+def test_deleted_accounts_keys_stop_working(family):
+    s = family
+    tid = [u for u in s.get("/api/users").json()["users"] if u["username"] == "tom"][0]["id"]
+    key = s.post("/api/keys", json={"name": "Tom phone", "user": tid}).json()["key"]
+    s.client.put("/api/chats/mine", content=json.dumps({"title": "admin only", "updated": 1}))
+    tk = s.remote(headers={"Authorization": f"Bearer {key}"})
+    assert tk.get("/api/me").json()["user"]["username"] == "tom"
+    assert s.client.delete(f"/api/users/{tid}").status_code == 200
+    assert tk.get("/api/me").status_code == 401 and tk.get("/api/chats").status_code == 401   # never the admin
+    listed = [k for k in s.get("/api/keys").json()["keys"] if k["name"] == "Tom phone"]
+    assert listed[0]["user"] == "(deleted account)"

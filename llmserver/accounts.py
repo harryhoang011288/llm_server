@@ -496,7 +496,7 @@ class Auth:
             uid, ver, exp, sig = (token or "").split(".")
         except ValueError:
             return None
-        if not hmac.compare_digest(sig, self._sig(f"{uid}.{ver}.{exp}")) or int(exp) < time.time():
+        if not hmac.compare_digest(sig.encode(), self._sig(f"{uid}.{ver}.{exp}").encode()) or int(exp) < time.time():
             return None
         u = self.accounts.get(uid)
         if not u or u["disabled"] or str(u["token_version"]) != ver:
@@ -521,12 +521,14 @@ class Auth:
 
     def _key_user(self, key: str):
         """(user, client name) for an API key, or (None, None)."""
-        if self.api_key and hmac.compare_digest(key, self.api_key):
+        if self.api_key and hmac.compare_digest(key.encode(), self.api_key.encode()):
             return self.accounts.admin(), "API key"
         k = self.find_key(key)
         if k:
-            u = self.accounts.get(k.get("user")) or self.accounts.admin()
-            return (None, None) if u["disabled"] else (u, k["name"])
+            # Keys made before accounts existed have no owner and act as the admin. A key whose
+            # owner was deleted stops working (it must never fall back to the admin).
+            u = self.accounts.get(k["user"]) if k.get("user") else self.accounts.admin()
+            return (None, None) if not u or u["disabled"] else (u, k["name"])
         return None, None
 
     def allowed(self, request) -> bool:

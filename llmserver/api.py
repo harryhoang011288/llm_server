@@ -15,7 +15,7 @@ from .paths import HERE
 from .accounts import Accounts, Auth, DEFAULT_LIMITS, MIN_PASSWORD, SESSION_DAYS, remote_info, update_json, verify_password
 from .backends import Backend, stop_all_engines, text_only
 from .embeddings import EmbedHolder
-from .extract import FileError, MAX_FILE_CHARS, extract_text
+from .extract import FileError, MAX_FILE_CHARS, TEXT_EXTS, extract_text
 from .models import ModelManager
 from .ollama import ThinkSplitter, lan_ip, ollama_messages, ollama_time, ollama_tool_calls
 from .scheduler import QueueFull, Scheduler
@@ -348,7 +348,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
         admin = auth.accounts.admin()
         return {"keys": [{"id": k["id"], "name": k["name"], "prefix": k.get("prefix", ""),
                           "created": k.get("created"), "last_used": used.get(k["name"]),
-                          "user": names.get(k.get("user"), admin["username"])}
+                          "user": names.get(k["user"], "(deleted account)") if k.get("user") else admin["username"]}
                          for k in auth.keys],
                 "users": [{"id": x["id"], "username": x["username"]} for x in auth.accounts.all()]}
 
@@ -449,7 +449,13 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
         coll = next((d["collection"] for d in kb().docs() if d["id"] == did), None)
         if coll not in allowed_collections(request):
             raise HTTPException(status_code=403, detail="You don't have access to this document")
-        return FileResponse(path, filename=name, content_disposition_type="inline")
+        # Opened from a chat's sources, on this site: a PDF opens in the browser, text files show as
+        # plain text (an .html or .xml document must never run as a page here), the rest downloads.
+        ext = name.rsplit(".", 1)[-1].lower()
+        media = "application/pdf" if ext == "pdf" else "text/plain; charset=utf-8" if ext in TEXT_EXTS else None
+        return FileResponse(path, filename=name, media_type=media or "application/octet-stream",
+                            content_disposition_type="inline" if media else "attachment",
+                            headers={"X-Content-Type-Options": "nosniff"})
 
     @app.post("/v1/kb/search")
     async def kb_search(body: dict, request: Request):
@@ -752,9 +758,17 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
                                 "On the PC, use 'Set password' in the Start menu.")
         if auth.locked(ip):
             raise HTTPException(status_code=429, detail="Too many attempts. Wait 15 minutes.")
+        # Anyone can reach this, so read only a small body (a huge one would fill the memory).
+        raw = b""
+        async for part in request.stream():
+            raw += part
+            if len(raw) > 16384:
+                raise HTTPException(status_code=413, detail="Request too large")
         try:
-            body = await request.json()
+            body = json.loads(raw or b"{}")
         except ValueError:
+            body = {}
+        if not isinstance(body, dict):
             body = {}
         name = str(body.get("username") or "").strip() or auth.accounts.admin()["username"]
         u = auth.accounts.by_name(name)
