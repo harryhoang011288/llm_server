@@ -3,3 +3,4 @@ pytest>=8
 playwright>=1.45
 ruff>=0.6                 # style check in tools/check.py
 pytest-xdist>=3.5         # tests side by side: python -m pytest -n auto (tools/check.py does this)
+openai>=1.40              # tests/test_tools.py checks the OpenAI Python SDK against the server

@@ -1087,8 +1087,8 @@ async function generate(cont = null, maxOverride = null) {
     }
     if (!raw && !base) chat.messages.splice(chat.messages.indexOf(m), 1);  // drop an empty reply
     controller = null;
-    setBusy(false);
-    await save(chat);
+    // Draw the finished reply before Send comes back, so the button never says "done"
+    // while the last pieces are still unformatted (saving can take a moment).
     if (chat === current) {
       renderMessages();
       if (raw) updateMeter(m.stats);
@@ -1096,6 +1096,8 @@ async function generate(cont = null, maxOverride = null) {
       if (failed) showError(failed, true);
       $("input").focus();
     }
+    setBusy(false);
+    await save(chat);
   }
 }
 
