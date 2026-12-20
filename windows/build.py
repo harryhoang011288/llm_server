@@ -14,6 +14,8 @@ FILES = {  # path inside install folder -> source
     "enable-lan.ps1": os.path.join(HERE, "enable-lan.ps1"),
     **{f"app/static/vendor/{n}": os.path.join(ROOT, "static", "vendor", n)
        for n in sorted(os.listdir(os.path.join(ROOT, "static", "vendor")))},
+    **{f"app/office_tools/{n}": os.path.join(ROOT, "office_tools", n)   # bundled office tools
+       for n in sorted(os.listdir(os.path.join(ROOT, "office_tools"))) if n.endswith(".py")},
     "app/tray.py": os.path.join(HERE, "tray.py"),
     "app/supervise.py": os.path.join(HERE, "supervise.py"),
     "enable-boot.ps1": os.path.join(HERE, "enable-boot.ps1"),

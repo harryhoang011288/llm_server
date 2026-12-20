@@ -108,6 +108,10 @@
                       border-left: 3px solid var(--border); padding-left: 10px; }
   details.reasoning summary { cursor: pointer; user-select: none; }
   details.reasoning div { white-space: pre-wrap; margin-top: 6px; }
+  .downloads { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+  .downloads a.dl { border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; font-size: 13px;
+    text-decoration: none; color: inherit; background: var(--panel, transparent); }
+  .downloads a.dl:hover { border-color: var(--accent, #4a8); }
   .searches { font-size: 12px; color: var(--muted); margin-bottom: 8px; display: flex; flex-direction: column; gap: 2px; }
   .sources { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); font-size: 13px;
              display: flex; flex-direction: column; gap: 3px; }
@@ -803,7 +807,8 @@ function assistantBubble(m, i) {
   ans.className = "md";
   const srch = document.createElement("div"); srch.className = "searches";
   const srcs = document.createElement("div"); srcs.className = "sources";
-  b.append(det, srch, ans, srcs);
+  const dls = document.createElement("div"); dls.className = "downloads";
+  b.append(det, srch, ans, dls, srcs);
   const acts = document.createElement("div");
   acts.className = "actions";
   const stats = document.createElement("span");
@@ -840,6 +845,14 @@ function assistantBubble(m, i) {
       srch.appendChild(d);
     }
     srch.hidden = !srch.childElementCount;
+    const made = (m.searches || []).flatMap(x => x.files || []);
+    dls.innerHTML = ""; dls.hidden = !made.length;
+    for (const f of made) {  // files a tool made (Word, Excel, PowerPoint...): kept a few days
+      const a = document.createElement("a");
+      a.href = f.url; a.download = f.name; a.className = "dl";
+      a.textContent = `⬇ ${f.name}`; a.title = `Download ${f.name} (${fmtBytes(f.size)})`;
+      dls.appendChild(a);
+    }
     srcs.innerHTML = ""; srcs.hidden = !found.length || streaming;
     for (const r of found) {
       const a = document.createElement("a");
@@ -860,6 +873,15 @@ function assistantBubble(m, i) {
   };
   wrap._update(false, false);
   return wrap;
+}
+
+function fmtBytes(n) {
+  return n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB";
+}
+
+function chatFileIds(chat) {  // attachments the server kept, newest last (tools may read them)
+  const ids = chat.messages.flatMap(m => (m.files || []).map(f => f.id)).filter(Boolean);
+  return [...new Set(ids)].slice(-20);
 }
 
 function memoryNote(mem) {
@@ -1006,6 +1028,7 @@ async function generate(cont = null, maxOverride = null) {
         knowledge_base: docsOn && !cont ? (docsCols && docsCols.length ? docsCols : true) : false,
         server_tools: toolsOn && !cont && myTools.length ? toolsPicked() : false,
         timezone: userZone(),
+        file_ids: chatFileIds(chat),
         max_tokens: maxOverride || parseInt($("maxTokens").value) || 4096,
         chat_template_kwargs: { enable_thinking: cont ? false : thinking },
       }),
@@ -1156,6 +1179,7 @@ async function addDocument(f) {
   try {
     const fd = new FormData();
     fd.append("file", f);
+    fd.append("keep", "true");  // the server keeps the original a few days, for tools (analyze_table)
     const h = headers(); delete h["Content-Type"];
     const r = await fetch("/v1/files/extract", { method: "POST", headers: h, body: fd });
     if (needSignIn(r)) return;
@@ -1167,6 +1191,7 @@ async function addDocument(f) {
                       `${fmtK(limit)} context. Try a shorter file or a section of it.`);
     }
     Object.assign(chip, { text: j.text, tokens: j.tokens_estimate, truncated: j.truncated, loading: false });
+    if (j.id) chip.id = j.id;
   } catch (e) {
     pendingFiles = pendingFiles.filter(x => x !== chip);
     showError("Couldn't read " + f.name + ": " + e.message);

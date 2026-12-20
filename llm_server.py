@@ -1043,9 +1043,14 @@ def zone(name: str):
 class ToolContext:
     """The second argument of a tool's run(args, ctx): who is asking, and a few safe helpers."""
 
-    def __init__(self, user: Optional[dict] = None, timezone: Optional[str] = None, user_text: str = ""):
+    def __init__(self, user: Optional[dict] = None, timezone: Optional[str] = None, user_text: str = "",
+                 files: Optional[List[dict]] = None):
         self.user = (user or {}).get("username", "")   # who is chatting
         self.role = (user or {}).get("role", "")
+        self._user_id = (user or {}).get("id")
+        self.files = [AttachedFile(f) for f in (files or [])]   # originals attached in this chat
+        self.made: List[dict] = []                      # files this request's tools saved
+        self._made_lock = threading.Lock()
         self.timezone = None                            # their time zone (from their browser), if known
         if timezone:
             try:
@@ -1065,6 +1070,183 @@ class ToolContext:
     def fetch(url: str, timeout: float = 10, max_bytes: int = 3_000_000):
         """GET a public web address (never this machine or the local network); an httpx.Response."""
         return safe_get(url, headers=UA, timeout=timeout, max_bytes=max_bytes)
+
+    def save_file(self, name: str, data: bytes, mime: str = "application/octet-stream") -> dict:
+        """Keeps a file for the user to download (shown as a download button under the reply).
+        Returns {id, name, size, url}. Files expire (FileStore.keep_days)."""
+        if FILES is None or self._user_id is None:
+            raise RuntimeError("file downloads aren't available on this server")
+        meta = FILES.save(self._user_id, name, data, mime, kind="made")
+        info = FileStore.public(meta)
+        with self._made_lock:
+            self.made.append(info)
+        return info
+
+    def take_made(self) -> List[dict]:
+        with self._made_lock:
+            out, self.made = self.made, []
+        return out
+
+
+class AttachedFile:
+    """A file the user attached in this chat, as tools see it: .name, .size, .mime, .read()."""
+
+    def __init__(self, meta: dict):
+        self.id, self.name, self.size, self.mime = meta["id"], meta["name"], meta["size"], meta.get("mime", "")
+        self._path = meta["path"]
+
+    def read(self) -> bytes:
+        with open(self._path, "rb") as f:
+            return f.read()
+
+    def __repr__(self):
+        return f"<AttachedFile {self.name} {self.size} bytes>"
+
+
+# ---------------------------------------------------------- files for tools (in and out)
+
+FILES = None  # the server's FileStore, set at startup
+
+
+class FileStore:
+    """Per-user files for tools: originals of attachments (kind "upload", so tools such as
+    analyze_table can read them) and files tools made (kind "made", downloaded by the user).
+    Layout: <root>/<sha256(user id)[:16]>/<id>.bin + <id>.json. Files are deleted after
+    keep_days; each user keeps at most quota_mb (oldest files go first)."""
+
+    MAX_NAME = 120
+
+    def __init__(self, root: str, keep_days: float = 7, quota_mb: float = 200):
+        self.root = root
+        self.keep = max(0.01, float(keep_days)) * 86400
+        self.quota = max(1, float(quota_mb)) * 1024 * 1024
+        self.lock = threading.Lock()
+        os.makedirs(root, exist_ok=True)
+        self.purge()
+
+    def _dir(self, user_id) -> str:
+        import hashlib
+        return os.path.join(self.root, hashlib.sha256(str(user_id).encode()).hexdigest()[:16])
+
+    @staticmethod
+    def clean_name(name: str) -> str:
+        name = os.path.basename(str(name or "").replace("\\", "/")).strip()
+        name = re.sub(r'[\x00-\x1f<>:"/\\|?*]', "_", name).strip(" .")
+        if len(name) > FileStore.MAX_NAME:
+            stem, dot, ext = name.rpartition(".")
+            name = (stem[:FileStore.MAX_NAME - len(ext) - 1] + "." + ext) if dot and len(ext) <= 8 \
+                else name[:FileStore.MAX_NAME]
+        return name or "file"
+
+    @staticmethod
+    def public(meta: dict) -> dict:
+        return {"id": meta["id"], "name": meta["name"], "size": meta["size"], "kind": meta.get("kind"),
+                "created": meta.get("created"), "url": f"/api/files/{meta['id']}"}
+
+    def _metas(self, folder: str) -> List[dict]:
+        out = []
+        try:
+            names = os.listdir(folder)
+        except OSError:
+            return out
+        for n in names:
+            if n.endswith(".json"):
+                try:
+                    m = read_json(os.path.join(folder, n))
+                    if m.get("id"):
+                        m["path"] = os.path.join(folder, m["id"] + ".bin")
+                        out.append(m)
+                except Exception:
+                    pass
+        return sorted(out, key=lambda m: m.get("created", 0))
+
+    def _remove(self, meta: dict):
+        for p in (meta["path"], meta["path"][:-4] + ".json"):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+
+    def purge(self):
+        """Deletes expired files (all users)."""
+        cutoff = time.time() - self.keep
+        with self.lock:
+            try:
+                folders = [os.path.join(self.root, d) for d in os.listdir(self.root)]
+            except OSError:
+                return
+            for d in folders:
+                if not os.path.isdir(d):
+                    continue
+                for m in self._metas(d):
+                    if m.get("created", 0) < cutoff or not os.path.exists(m["path"]):
+                        self._remove(m)
+                # a .bin without its .json (a crash between the two writes)
+                for n in os.listdir(d):
+                    if n.endswith(".bin") and not os.path.exists(os.path.join(d, n[:-4] + ".json")):
+                        try:
+                            if os.path.getmtime(os.path.join(d, n)) < time.time() - 3600:
+                                os.remove(os.path.join(d, n))
+                        except OSError:
+                            pass
+
+    def save(self, user_id, name: str, data: bytes, mime: str = "application/octet-stream",
+             kind: str = "made") -> dict:
+        if not isinstance(data, (bytes, bytearray)):
+            raise ValueError("a file must be bytes")
+        if len(data) > MAX_FILE_BYTES:
+            raise ValueError("files can be at most 30 MB")
+        if len(data) > self.quota:
+            raise ValueError("the file is larger than this account's file space")
+        folder = self._dir(user_id)
+        fid = secrets_token()
+        meta = {"id": fid, "name": self.clean_name(name), "size": len(data), "kind": kind,
+                "mime": str(mime or "application/octet-stream")[:100], "created": time.time()}
+        with self.lock:
+            os.makedirs(folder, exist_ok=True)
+            mine = [m for m in self._metas(folder) if m.get("created", 0) >= time.time() - self.keep]
+            used = sum(m.get("size", 0) for m in mine)
+            while mine and used + len(data) > self.quota:  # oldest go first
+                old = mine.pop(0)
+                used -= old.get("size", 0)
+                self._remove(old)
+            with open(os.path.join(folder, fid + ".bin"), "wb") as f:
+                f.write(data)
+            write_json(os.path.join(folder, fid + ".json"), meta)
+        meta["path"] = os.path.join(folder, fid + ".bin")
+        return meta
+
+    def get(self, user_id, fid: str) -> Optional[dict]:
+        """A file's meta (with its path) if it belongs to this user and hasn't expired."""
+        if not isinstance(fid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", fid):
+            return None
+        folder = self._dir(user_id)
+        jp = os.path.join(folder, fid + ".json")
+        try:
+            m = read_json(jp)
+        except Exception:
+            return None
+        if not m or m.get("id") != fid or m.get("created", 0) < time.time() - self.keep:
+            return None
+        m["path"] = os.path.join(folder, fid + ".bin")
+        return m if os.path.exists(m["path"]) else None
+
+    def list(self, user_id) -> List[dict]:
+        cutoff = time.time() - self.keep
+        return [m for m in self._metas(self._dir(user_id)) if m.get("created", 0) >= cutoff]
+
+    def delete(self, user_id, fid: str) -> bool:
+        m = self.get(user_id, fid)
+        if not m:
+            return False
+        with self.lock:
+            self._remove(m)
+        return True
+
+
+def secrets_token() -> str:
+    import secrets
+    return secrets.token_urlsafe(16)
 
 
 # ---------------------------------------------------------- starter tools
@@ -1325,6 +1507,17 @@ class ToolRegistry:
 
     def load(self) -> dict:
         tools, problems = {t.name: t for t in builtin_tools()}, []
+        bundled = os.path.join(HERE, "office_tools")   # tools that ship with the app
+        if os.path.isdir(bundled):
+            for fn in sorted(os.listdir(bundled)):
+                if not fn.endswith(".py") or fn.startswith(("_", ".")):
+                    continue
+                try:
+                    for t in load_plugin(os.path.join(bundled, fn)):
+                        t.source = "built-in"
+                        tools.setdefault(t.name, t)
+                except BaseException as e:
+                    problems.append({"file": "office_tools/" + fn, "error": f"{type(e).__name__}: {e}"[:500]})
         if self.folder:
             try:
                 os.makedirs(self.folder, exist_ok=True)
@@ -1420,7 +1613,9 @@ def _arg_summary(name: str, args: dict) -> str:
     for k in ("query", "expression", "url", "timezone"):
         if args.get(k):
             return str(args[k])[:160]
-    vals = [str(v) for v in args.values() if isinstance(v, (str, int, float))]
+    if args.get("title") or args.get("file_name"):  # make_file: its name, not its whole content
+        return str(args.get("file_name") or args["title"])[:160] + (f" ({args['format']})" if args.get("format") else "")
+    vals = [str(v) for v in args.values() if isinstance(v, (str, int, float)) and len(str(v)) <= 80]
     return ", ".join(vals)[:160]
 
 
@@ -1578,7 +1773,8 @@ def stream_with_tools(backend: Backend, messages: List[dict], cancel: threading.
                 else:
                     content = ToolRegistry.run(plugins[name], args, ctx)
                     results = []
-                yield {"search": {**ev, "status": "done", "results": results}}
+                made = ctx.take_made() if hasattr(ctx, "take_made") else []
+                yield {"search": {**ev, "status": "done", "results": results, **({"files": made} if made else {})}}
             except Exception as e:
                 if kind == "tool":
                     content = (f"The {name} tool failed: {e}. Don't call it again with the same input; "
@@ -3222,6 +3418,8 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
         max_completion_tokens: Optional[int] = None  # newer OpenAI name for max_tokens
         server_tools: Union[bool, List[str]] = False  # our extension: True = all the user may use, or names
         timezone: Optional[str] = None  # our extension: the user's IANA time zone (for get_datetime)
+        file_ids: Optional[List[str]] = None  # our extension: files kept by /v1/files/extract (keep=true)
+                                              # that server tools may read (e.g. analyze_table)
 
     from contextlib import asynccontextmanager
 
@@ -3321,6 +3519,17 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
             return []
         mine = TOOLS.for_user(user_of(request))
         return mine if wanted is True else [t for t in mine if t.name in wanted]
+
+    def attached_files(user, ids) -> List[dict]:
+        """The kept files a request names (only this user's, at most 20)."""
+        if not ids or not FILES:
+            return []
+        out = []
+        for fid in list(dict.fromkeys(i for i in ids if isinstance(i, str)))[-20:]:
+            m = FILES.get(user["id"], fid)
+            if m and m.get("kind") == "upload":
+                out.append(m)
+        return out
 
     def user_text(messages) -> str:
         return "\n".join(str(m.get("content") or "") for m in text_only(
@@ -4004,9 +4213,10 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
 
     # ---------------------------------------------------------- files
     @app.post("/v1/files/extract")
-    async def extract(request: Request, file: UploadFile = File(...)):
-        """Returns the text of an uploaded document, for putting into a chat."""
-        _, lim = enforce(request, counts_message=False)
+    async def extract(request: Request, file: UploadFile = File(...), keep: bool = Form(False)):
+        """Returns the text of an uploaded document, for putting into a chat. With keep=true the
+        original is also kept for a few days so server tools can read it (send its id in file_ids)."""
+        user, lim = enforce(request, counts_message=False)
         if lim and not lim["uploads"]:
             raise HTTPException(status_code=403, detail="Your account can't upload files")
         data = await file.read()
@@ -4016,8 +4226,50 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
             raise HTTPException(status_code=400, detail=str(e))
         truncated = len(text) > MAX_FILE_CHARS
         text = text[:MAX_FILE_CHARS].strip()
-        return {"name": file.filename, "text": text, "chars": len(text),
-                "tokens_estimate": len(text) // 4 + 1, "truncated": truncated}
+        out = {"name": file.filename, "text": text, "chars": len(text),
+               "tokens_estimate": len(text) // 4 + 1, "truncated": truncated}
+        if keep and FILES:
+            try:
+                meta = await asyncio.to_thread(FILES.save, user["id"], file.filename or "file", data,
+                                               file.content_type or "application/octet-stream", "upload")
+                out["id"] = meta["id"]
+            except (ValueError, OSError) as e:
+                out["keep_error"] = str(e)
+        return out
+
+    def files_on():
+        if not FILES:
+            raise HTTPException(status_code=404, detail="File storage is off on this server")
+        return FILES
+
+    @app.get("/api/files")
+    def my_files(request: Request):
+        """Files this account has: attachments kept for tools and files tools made."""
+        store = files_on()
+        return {"files": [FileStore.public(m) for m in store.list(user_of(request)["id"])],
+                "keep_days": round(store.keep / 86400, 2), "quota_mb": round(store.quota / 1048576)}
+
+    @app.get("/api/files/{fid}")
+    def get_file(fid: str, request: Request):
+        """Downloads one of this account's files (never someone else's). Always as an attachment,
+        so a file is never opened as a web page on this site."""
+        m = files_on().get(user_of(request)["id"], fid)
+        if not m:
+            raise HTTPException(status_code=404, detail="No such file (files are kept for a few days)")
+        safe_types = {"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                      "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                      "application/pdf", "text/csv", "text/calendar", "message/rfc822"}
+        mime = m.get("mime") if m.get("mime") in safe_types else "application/octet-stream"
+        return FileResponse(m["path"], media_type=mime, filename=m["name"],
+                            headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store",
+                                     "Content-Security-Policy": "sandbox; default-src 'none'"})
+
+    @app.delete("/api/files/{fid}")
+    def delete_file(fid: str, request: Request):
+        if not files_on().delete(user_of(request)["id"], fid):
+            raise HTTPException(status_code=404, detail="No such file")
+        return {"ok": True}
 
     # ---------------------------------------------------------- model manager
     def mgr():
@@ -4120,7 +4372,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
                     temperature=req.temperature, top_p=req.top_p,
                     server_tools=srv_tools or None, client_tools=client_tools,
                     tool_choice=req.tool_choice, parallel_tool_calls=req.parallel_tool_calls,
-                    tool_ctx=ToolContext(user, req.timezone, user_text(msgs)))
+                    tool_ctx=ToolContext(user, req.timezone, user_text(msgs), attached_files(user, req.file_ids)))
         cid = f"chatcmpl-{uuid.uuid4().hex[:12]}"
         created = int(time.time())
         endpoint = ("summary" if purpose == "summary" else "tool result" if follow_up
@@ -4192,6 +4444,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
             return JSONResponse(status_code=500, content={"error": {"message": str(e)}})
         record(stats, len(text))
         message = {"role": "assistant", "content": text}
+        made = [f for p in parts if isinstance(p, dict) and "search" in p for f in p["search"].get("files") or []]
         if calls:
             message = {"role": "assistant", "content": text if text.strip() else None,
                        "tool_calls": openai_calls(calls)}
@@ -4200,7 +4453,8 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
                 "choices": [{"index": 0, "message": message,
                              "finish_reason": stats.get("finish_reason", "stop")}],
                 "usage": stats.get("usage"),
-                "tokens_per_second": stats.get("tokens_per_second")}
+                "tokens_per_second": stats.get("tokens_per_second"),
+                **({"files": made} if made else {})}
 
     return app
 
@@ -4287,6 +4541,14 @@ def tools_dir(args) -> str:
         return args.tools_dir
     base = os.path.dirname(os.path.abspath(args.config)) if args.config else os.path.join(HERE, "..")
     return os.path.join(base, "tools")
+
+
+def files_dir(args) -> str:
+    """Files for tools (kept attachments, files tools made): files\\ in the data folder."""
+    if os.environ.get("LLM_FILES_DIR"):
+        return os.environ["LLM_FILES_DIR"]
+    base = os.path.dirname(os.path.abspath(args.config)) if args.config else os.path.join(HERE, "..")
+    return os.path.join(base, "files")
 
 
 def main():
@@ -4441,6 +4703,12 @@ def main():
     global KB, TOOLS, READ_URL_ANY
     KB = KnowledgeBase(args.kb_dir or os.path.join(HERE, "..", "knowledge"), embedder)
     TOOLS = ToolRegistry(tools_dir(args), args.config)
+    global FILES
+    cfg = read_json(args.config) if args.config else {}
+    try:
+        FILES = FileStore(files_dir(args), cfg.get("files_keep_days", 7), cfg.get("files_quota_mb", 200))
+    except OSError as e:
+        print(f"File storage for tools is off: {e}")
     READ_URL_ANY = bool(read_json(args.config).get("read_url_any_link"))
     parallel = args.parallel if (args.llama_server or args.model == "echo") else 1
     backups = make_backups()

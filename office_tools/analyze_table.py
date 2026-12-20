@@ -1,0 +1,598 @@
+"""analyze_table: exact totals, averages, group-by, top N and filters over an attached Excel or CSV file.
+
+The server does the arithmetic, so the numbers are exact even for sheets far bigger than the
+model's context. Read-only: the file is never changed.
+
+Where the file comes from:
+- ctx.files, the originals attached in this chat (servers with file support for tools), or
+- the text of files the web client put into the chat (<file name="...">...</file>), which works
+  on any server; Excel files sent that way hold at most their first 5,000 rows per sheet.
+
+Needs: openpyxl (already used by llm_server).
+"""
+import csv
+import datetime as _dt
+import difflib
+import io
+import math
+import re
+import statistics
+
+MAX_BYTES = 30_000_000
+MAX_ROWS = 500_000
+MAX_CELLS = 5_000_000
+TABLE_EXTS = ("xlsx", "xlsm", "csv", "tsv", "txt")
+FUNCS = ("sum", "average", "count", "min", "max", "median", "count_distinct")
+PERIODS = ("day", "week", "month", "quarter", "year")
+
+# ------------------------------------------------------------------ reading files
+
+
+class Table:
+    def __init__(self, file, sheet, header, rows, note=""):
+        self.file, self.sheet, self.header, self.rows, self.note = file, sheet, header, rows, note
+
+
+def _ext(name):
+    return name.rsplit(".", 1)[-1].lower() if "." in name else ""
+
+
+def _attached(ctx):
+    """[(name, bytes or None, text or None)], oldest first."""
+    out = []
+    for f in getattr(ctx, "files", None) or []:
+        if isinstance(f, dict):
+            name, data = f.get("name") or "", f.get("data")
+            if data is None and callable(f.get("read")):
+                data = f["read"]()
+        else:
+            name = getattr(f, "name", "") or ""
+            data = f.read() if callable(getattr(f, "read", None)) else getattr(f, "data", None)
+        if data is not None:
+            out.append((name, data, None))
+    if out:
+        return out
+    text = getattr(ctx, "user_text", "") or ""
+    for m in re.finditer(r'<file name="([^"]*)">\n?(.*?)\n?</file>', text, re.S):
+        out.append((m.group(1), None, m.group(2)))
+    return out
+
+
+def _rows_from_csv(text):
+    """(rows, decimal comma likely): a ';' separator usually means numbers like 1.234,56."""
+    lines = text.splitlines()
+    sample = "\n".join(lines[:20])
+    try:
+        dialect = csv.Sniffer().sniff(sample, delimiters=",;\t|")
+        delim = dialect.delimiter
+    except csv.Error:
+        delim = "\t" if "\t" in sample else ("," if "," in sample else ";")
+    return [r for r in csv.reader(lines, delimiter=delim)], delim == ";"
+
+
+def _decode(data):
+    for enc in ("utf-8-sig", "utf-16"):
+        try:
+            return data.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return data.decode("cp1252", errors="replace")
+
+
+def _sheets(name, data, text):
+    """[(sheet name, rows, note)] from a file's bytes or its extracted text."""
+    ext = _ext(name)
+    if data is not None:
+        if len(data) > MAX_BYTES:
+            raise ValueError(f"{name} is larger than 30 MB")
+        if ext in ("xlsx", "xlsm"):
+            import openpyxl
+            wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+            out, cells = [], 0
+            try:
+                for ws in wb.worksheets:
+                    rows = []
+                    for row in ws.iter_rows(values_only=True):
+                        if any(v is not None and str(v).strip() != "" for v in row):
+                            rows.append(list(row))
+                            cells += len(row)
+                            if len(rows) > MAX_ROWS or cells > MAX_CELLS:
+                                raise ValueError(f"{name} is too big to analyze here (over {MAX_ROWS:,} rows "
+                                                 f"or {MAX_CELLS:,} cells)")
+                    out.append((ws.title, rows, ""))
+            finally:
+                wb.close()
+            return out
+        rows, eu = _rows_from_csv(_decode(data))
+        return [("", rows, "eu" if eu else "")]
+    # extracted text, as the web client attaches it
+    if ext in ("xlsx", "xlsm") or text.startswith("## Sheet: "):
+        out = []
+        for part in re.split(r"(?m)^## Sheet: ", text):
+            if not part.strip():
+                continue
+            title, _, body = part.partition("\n")
+            note = ""
+            rows = []
+            for line in body.split("\n"):
+                if line.startswith("... (more rows not included)"):
+                    note = ("only the first 5,000 rows of this sheet were attached, so results cover those rows "
+                            "only")
+                    continue
+                if line.strip():
+                    rows.append(line.split("\t"))
+            out.append((title.strip(), rows, note))
+        return out
+    rows, eu = _rows_from_csv(text)
+    return [("", rows, "eu" if eu else "")]
+
+
+def _header(rows):
+    """Index of the header row: the first row in the top 10 with mostly text cells."""
+    for i, row in enumerate(rows[:10]):
+        vals = [v for v in row if v is not None and str(v).strip() != ""]
+        if vals and sum(1 for v in vals if isinstance(v, str) and _num(v) is None) * 2 >= len(vals) \
+                and len(vals) >= max(1, len([v for v in (rows[i + 1] if i + 1 < len(rows) else []) if v not in (None, "")]) // 2):
+            return i
+    return 0
+
+
+def load_table(ctx, file=None, sheet=None) -> Table:
+    files = _attached(ctx)
+    tables = [f for f in files if _ext(f[0]) in TABLE_EXTS or (f[2] or "").startswith("## Sheet: ")]
+    if not tables:
+        names = ", ".join(f[0] for f in files) or "none"
+        raise ValueError("no Excel or CSV file is attached to this chat (attached: " + names + "). "
+                         "Ask the user to attach the spreadsheet.")
+    if file:
+        names = [f[0] for f in tables]
+        low = {n.lower(): n for n in names}
+        pick = low.get(str(file).lower()) or next((n for n in names if str(file).lower() in n.lower()), None)
+        if not pick:
+            close = difflib.get_close_matches(str(file), names, n=1, cutoff=0.4)
+            if not close:
+                raise ValueError(f"no attached file called {file!r}; attached: {', '.join(names)}")
+            pick = close[0]
+        chosen = [f for f in tables if f[0] == pick][-1]
+    else:
+        chosen = tables[-1]
+    sheets = [s for s in _sheets(*chosen) if s[1]]
+    if not sheets:
+        raise ValueError(f"{chosen[0]} has no data")
+    if sheet:
+        match = [s for s in sheets if s[0].lower() == str(sheet).lower()] or \
+                [s for s in sheets if str(sheet).lower() in s[0].lower()]
+        if not match:
+            raise ValueError(f"no sheet {sheet!r} in {chosen[0]}; sheets: {', '.join(s[0] for s in sheets)}")
+        s = match[0]
+    else:
+        s = sheets[0]
+    rows = s[1]
+    h = _header(rows)
+    raw_header = rows[h]
+    width = max(len(r) for r in rows[h:])
+    header, seen = [], set()
+    for i in range(width):
+        v = raw_header[i] if i < len(raw_header) else None
+        name = str(v).strip() if v is not None and str(v).strip() else f"Column {i + 1}"
+        base, k = name, 2
+        while name.lower() in seen:
+            name, k = f"{base} ({k})", k + 1
+        seen.add(name.lower())
+        header.append(name)
+    data = [[(r[i] if i < len(r) else None) for i in range(width)] for r in rows[h + 1:]]
+    hint, note = s[2] == "eu", ("" if s[2] == "eu" else s[2])
+    for i in range(width):  # text numbers -> numbers, with the column's own decimal style
+        strs = [r[i].strip().strip("$€£¥₫₩₹ ").replace("đ", "").strip() for r in data
+                if isinstance(r[i], str) and r[i].strip()]
+        if not strs:
+            continue
+        eu = hint or any(_EU_SURE.match(x.rstrip("%").strip()) for x in strs[:5000])
+        for r in data:
+            if isinstance(r[i], str):
+                x = _num(r[i], eu)
+                if x is not None:
+                    r[i] = x
+    if len(sheets) > 1 and not sheet:
+        note = (note + "; " if note else "") + "other sheets: " + ", ".join(x[0] for x in sheets[1:])
+    return Table(chosen[0], s[0], header, data, note)
+
+
+# ------------------------------------------------------------------ values
+
+_NUMRE = re.compile(r"^[-+]?(\d{1,3}([,\s]\d{3})+|\d+)(\.\d+)?$")
+_NUMRE_EU = re.compile(r"^[-+]?(\d{1,3}([.\s]\d{3})+|\d+)(,\d+)?$")
+_EU_SURE = re.compile(r"^[-+]?(\d{1,3}(\.\d{3}){2,}(,\d+)?|\d{1,3}(\.\d{3})+,\d+|\d+,\d{1,2})$")
+_ISO = re.compile(r"^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?)?")
+
+
+def _num(v, eu=False):
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        return None if isinstance(v, float) and math.isnan(v) else v
+    if not isinstance(v, str):
+        return None
+    t = v.strip().replace("\u00a0", "")
+    if not t:
+        return None
+    neg = t.startswith("(") and t.endswith(")")
+    if neg:
+        t = t[1:-1]
+    t = t.strip("$€£¥₫₩₹ ").replace("đ", "").strip()
+    pct = t.endswith("%")
+    if pct:
+        t = t[:-1]
+    if eu:  # 1.234.567,89
+        if not _NUMRE_EU.match(t):
+            return None
+        t = t.replace(".", "").replace(" ", "").replace(",", ".")
+    elif not _NUMRE.match(t):
+        return None
+    x = float(t.replace(",", "").replace(" ", ""))
+    x = x / 100 if pct else x
+    return -x if neg else x
+
+
+def _date(v):
+    if isinstance(v, _dt.datetime):
+        return v
+    if isinstance(v, _dt.date):
+        return _dt.datetime(v.year, v.month, v.day)
+    if isinstance(v, str):
+        m = _ISO.match(v.strip())
+        if m:
+            y, mo, d, hh, mi, ss = m.groups()
+            try:
+                return _dt.datetime(int(y), int(mo), int(d), int(hh or 0), int(mi or 0), int(ss or 0))
+            except ValueError:
+                return None
+    return None
+
+
+def _text(v):
+    if v is None:
+        return ""
+    d = _date(v)
+    if d is not None and not isinstance(v, (int, float)):
+        return d.strftime("%Y-%m-%d") if (d.hour, d.minute, d.second) == (0, 0, 0) else d.strftime("%Y-%m-%d %H:%M")
+    if isinstance(v, float) and v == int(v) and abs(v) < 1e15:
+        return str(int(v))
+    return str(v).strip()
+
+
+def _fmt(x):
+    if x is None:
+        return ""
+    if isinstance(x, float):
+        if math.isnan(x):
+            return ""
+        if x == int(x) and abs(x) < 1e15:
+            return f"{int(x):,}"
+        return f"{x:,.2f}" if abs(x) >= 1 else f"{x:.4g}"
+    if isinstance(x, int):
+        return f"{x:,}"
+    return str(x)
+
+
+def _col_type(values):
+    vals = [v for v in values if v is not None and str(v).strip() != ""]
+    if not vals:
+        return "empty"
+    n = sum(1 for v in vals[:2000] if _num(v) is not None)
+    d = sum(1 for v in vals[:2000] if _date(v) is not None and not isinstance(v, (int, float)))
+    k = len(vals[:2000])
+    return "number" if n * 10 >= k * 8 else "date" if d * 10 >= k * 8 else "text"
+
+
+# ------------------------------------------------------------------ columns and filters
+
+def _norm(s):
+    return re.sub(r"[\W_]+", "", str(s).lower(), flags=re.UNICODE)
+
+
+def find_col(t: Table, name, what="column"):
+    if name is None or str(name).strip() == "":
+        raise ValueError(f"{what} is missing; columns: {', '.join(t.header)}")
+    name = str(name).strip()
+    for i, h in enumerate(t.header):
+        if h.lower() == name.lower():
+            return i
+    for i, h in enumerate(t.header):
+        if _norm(h) == _norm(name):
+            return i
+    # "Amount" for "Amount (USD)": the header without its bracketed part, or the only header
+    # that starts with / contains the name
+    bare = [_norm(re.sub(r"\(.*?\)|\[.*?\]", "", h)) for h in t.header]
+    hits = [i for i, b in enumerate(bare) if b == _norm(name)]
+    if len(hits) == 1:
+        return hits[0]
+    for test in (lambda h: h.startswith(_norm(name)), lambda h: _norm(name) in h):
+        hits = [i for i, h in enumerate(t.header) if _norm(name) and test(_norm(h))]
+        if len(hits) == 1:
+            return hits[0]
+    close = difflib.get_close_matches(name.lower(), [h.lower() for h in t.header], n=1, cutoff=0.75)
+    if close:
+        return [h.lower() for h in t.header].index(close[0])
+    m = re.fullmatch(r"(?i)column\s*([a-z]{1,2}|\d+)", name)
+    if m:
+        g = m.group(1)
+        idx = int(g) - 1 if g.isdigit() else (ord(g[-1].upper()) - 65 + (26 * (ord(g[0].upper()) - 64) if len(g) == 2 else 0))
+        if 0 <= idx < len(t.header):
+            return idx
+    raise ValueError(f"no column {name!r}; columns are: {', '.join(t.header)}")
+
+
+_OPS = [("is not empty", "notempty"), ("is empty", "empty"), ("not contains", "ncontains"),
+        ("contains", "contains"), ("starts with", "starts"), (" not in ", "nin"), (" in ", "in"),
+        (">=", ">="), ("<=", "<="), ("!=", "!="), ("<>", "!="), ("==", "="), ("=", "="), (">", ">"), ("<", "<")]
+
+
+def parse_where(t: Table, where):
+    """'Region = North and Amount > 1000' -> [(col, op, value)]."""
+    if not where:
+        return []
+    if isinstance(where, list):
+        parts = [str(p) for p in where]
+    else:
+        parts = re.split(r"(?i)\s+and\s+|;|&&", str(where))
+    conds = []
+    for part in parts:
+        p = part.strip()
+        if not p:
+            continue
+        if re.search(r"(?i)\s+or\s+", p) and not re.search(r"(?i)\s+in\s+", p):
+            raise ValueError("'or' isn't supported in where; use 'Column in A, B' or call the tool twice")
+        found = None
+        low = p.lower()
+        for text, op in _OPS:
+            k = low.find(text)
+            if k > 0:
+                found = (k, text, op)
+                break
+        if not found:
+            raise ValueError(f"can't read the condition {p!r}; write it like 'Region = North' or 'Amount > 1000'")
+        k, text, op = found
+        col = find_col(t, p[:k].strip().strip("'\"`[]"), "the column in where")
+        val = p[k + len(text):].strip().strip("'\"`")
+        conds.append((col, op, val))
+    return conds
+
+
+def _match(cell, op, val, ctype):
+    s = _text(cell)
+    if op == "empty":
+        return s == ""
+    if op == "notempty":
+        return s != ""
+    if op in ("in", "nin"):
+        opts = {x.strip().strip("'\"").lower() for x in val.split(",")}
+        return (s.lower() in opts) == (op == "in")
+    if op == "contains":
+        return val.lower() in s.lower()
+    if op == "ncontains":
+        return val.lower() not in s.lower()
+    if op == "starts":
+        return s.lower().startswith(val.lower())
+    a, b = _num(cell), _num(val)
+    if ctype == "number" and a is not None and b is not None:
+        return {"=": a == b, "!=": a != b, ">": a > b, "<": a < b, ">=": a >= b, "<=": a <= b}[op]
+    if ctype == "date" and _date(cell) is not None:
+        v = re.sub(r"[/.]", "-", val)
+        if op == "=":
+            return s.startswith(v)
+        if op == "!=":
+            return not s.startswith(v)
+        # '> 2026-03' means after March 2026; '<= 2026-03' includes March
+        if op in (">", "<="):
+            v = v + "\uffff" if len(v) < 10 else v
+        return {">": s > v, "<": s < v, ">=": s >= v, "<=": s <= v}[op]
+    sl, vl = s.lower(), val.lower()
+    return {"=": sl == vl, "!=": sl != vl, ">": sl > vl, "<": sl < vl, ">=": sl >= vl, "<=": sl <= vl}[op]
+
+
+def apply_where(t: Table, conds):
+    if not conds:
+        return t.rows
+    types = {c: _col_type([r[c] for r in t.rows]) for c, _, _ in conds}
+    return [r for r in t.rows if all(_match(r[c], op, v, types[c]) for c, op, v in conds)]
+
+
+def _period(v, period):
+    d = _date(v)
+    if d is None:
+        return _text(v) or "(empty)"
+    if period == "day":
+        return d.strftime("%Y-%m-%d")
+    if period == "week":
+        y, w, _ = d.isocalendar()
+        return f"{y}-W{w:02d}"
+    if period == "month":
+        return d.strftime("%Y-%m")
+    if period == "quarter":
+        return f"{d.year}-Q{(d.month - 1) // 3 + 1}"
+    return str(d.year)
+
+
+def aggregate(values, func):
+    if func == "count":
+        return sum(1 for v in values if _text(v) != "")
+    if func == "count_distinct":
+        return len({_text(v).lower() for v in values if _text(v) != ""})
+    nums = [x for x in (_num(v) for v in values) if x is not None]
+    if not nums:
+        return None
+    if func == "sum":
+        return math.fsum(nums)
+    if func == "average":
+        return math.fsum(nums) / len(nums)
+    if func == "min":
+        return min(nums)
+    if func == "max":
+        return max(nums)
+    if func == "median":
+        return statistics.median(nums)
+    raise ValueError(f"function must be one of {', '.join(FUNCS)}")
+
+
+def md_table(header, rows):
+    esc = lambda s: str(s).replace("|", "\\|").replace("\n", " ")
+    out = ["| " + " | ".join(esc(h) for h in header) + " |", "|" + "---|" * len(header)]
+    out += ["| " + " | ".join(esc(c) for c in r) + " |" for r in rows]
+    return "\n".join(out)
+
+
+# ------------------------------------------------------------------ operations
+
+def analyze(args, ctx):
+    op = str(args.get("operation") or "describe").lower().strip()
+    t = load_table(ctx, args.get("file"), args.get("sheet"))
+    conds = parse_where(t, args.get("where"))
+    rows = apply_where(t, conds)
+    limit = max(1, min(int(args.get("limit") or (20 if op != "rows" else 30)), 100))
+    desc = str(args.get("order") or "desc").lower() != "asc"
+    where_txt = f" where {args.get('where')}" if conds else ""
+    head = f"{t.file}" + (f", sheet {t.sheet}" if t.sheet else "") + \
+           f": {len(t.rows):,} rows" + (f", {len(rows):,} match{where_txt}" if conds else "")
+    notes = [t.note] if t.note else []
+
+    if op == "describe":
+        out = []
+        for i, h in enumerate(t.header):
+            vals = [r[i] for r in rows]
+            ct = _col_type(vals)
+            filled = sum(1 for v in vals if _text(v) != "")
+            if ct == "number":
+                nums = [x for x in (_num(v) for v in vals) if x is not None]
+                info = f"min {_fmt(min(nums))}, max {_fmt(max(nums))}, sum {_fmt(math.fsum(nums))}"
+            elif ct == "date":
+                ds = sorted(_text(v) for v in vals if _date(v) is not None)
+                info = f"{ds[0]} to {ds[-1]}" if ds else ""
+            else:
+                distinct = {}
+                for v in vals:
+                    s = _text(v)
+                    if s:
+                        distinct[s] = distinct.get(s, 0) + 1
+                top = sorted(distinct.items(), key=lambda x: -x[1])[:5]
+                info = f"{len(distinct):,} different; most common: " + ", ".join(f"{k} ({n})" for k, n in top)
+            out.append([h, ct, f"{filled:,}", info])
+        sample = [[_text(c) for c in r] for r in rows[:3]]
+        text = head + "\n\n" + md_table(["Column", "Type", "Filled", "Values"], out)
+        if sample:
+            text += "\n\nFirst rows:\n" + md_table(t.header, sample)
+    elif op == "total":
+        func = str(args.get("function") or "sum").lower()
+        col = find_col(t, args.get("column")) if func != "count" or args.get("column") else None
+        vals = [r[col] for r in rows] if col is not None else [1 for _ in rows]
+        res = aggregate(vals, func) if col is not None else len(rows)
+        label = f"{func} of {t.header[col]}" if col is not None else "number of rows"
+        text = f"{head}\n\n{label}{where_txt}: **{_fmt(res) if res is not None else 'no numbers in that column'}**"
+        if col is not None and func not in ("count", "count_distinct"):
+            used = sum(1 for v in vals if _num(v) is not None)
+            if used < len(vals):
+                notes.append(f"{len(vals) - used:,} rows had no number in {t.header[col]} and were skipped")
+    elif op == "group":
+        func = str(args.get("function") or "sum").lower()
+        by = find_col(t, args.get("by"), "by")
+        period = str(args.get("period") or "").lower() or None
+        if period and period not in PERIODS:
+            raise ValueError(f"period must be one of {', '.join(PERIODS)}")
+        col = find_col(t, args.get("column")) if args.get("column") else None
+        if col is None and func not in ("count",):
+            raise ValueError(f"column is missing: which column to {func}? Columns: {', '.join(t.header)}")
+        across = find_col(t, args.get("across"), "across") if args.get("across") else None
+        key = (lambda r: _period(r[by], period)) if period else (lambda r: _text(r[by]) or "(empty)")
+        groups = {}
+        for r in rows:
+            k = key(r)
+            groups.setdefault(k, []).append(r)
+        if across is None:
+            res = [(k, aggregate([r[col] for r in g] if col is not None else [1] * len(g), func), len(g))
+                   for k, g in groups.items()]
+            if period:
+                res.sort(key=lambda x: x[0], reverse=False if not args.get("order") else desc)
+            else:
+                res.sort(key=lambda x: (x[1] is None, -(x[1] or 0) if desc else (x[1] or 0)))
+            shown = res[:limit] if not period else res[-limit:] if len(res) > limit and not args.get("order") else res[:limit]
+            vname = f"{func} of {t.header[col]}" if col is not None else "rows"
+            text = head + "\n\n" + md_table([t.header[by] + (f" ({period})" if period else ""), vname, "rows"],
+                                            [[k, _fmt(v), f"{n:,}"] for k, v, n in shown])
+            if len(res) > len(shown):
+                notes.append(f"showing {len(shown)} of {len(res):,} groups")
+            if func in ("sum", "count"):
+                total = aggregate([r[col] for r in rows] if col is not None else [1] * len(rows), func)
+                text += f"\n\nAll groups together: {_fmt(total)}"
+        else:
+            cols = sorted({_text(r[across]) or "(empty)" for r in rows})
+            if len(cols) > 12:
+                raise ValueError(f"{t.header[across]} has {len(cols)} different values; pivot needs 12 or fewer")
+            body = []
+            for k, g in groups.items():
+                cells = []
+                for c in cols:
+                    sub = [r for r in g if (_text(r[across]) or "(empty)") == c]
+                    v = aggregate([r[col] for r in sub] if col is not None else [1] * len(sub), func) if sub else None
+                    cells.append(v)
+                tot = aggregate([r[col] for r in g] if col is not None else [1] * len(g), func)
+                body.append((k, cells, tot))
+            body.sort(key=lambda x: x[0] if period else (-(x[2] or 0) if desc else (x[2] or 0)))
+            shown = body[:limit]
+            text = head + "\n\n" + md_table([t.header[by]] + cols + ["All"],
+                                            [[k] + [_fmt(v) for v in cells] + [_fmt(tot)] for k, cells, tot in shown])
+            text += f"\n\n(values: {func} of {t.header[col] if col is not None else 'rows'})"
+            if len(body) > len(shown):
+                notes.append(f"showing {len(shown)} of {len(body):,} rows of the pivot")
+    elif op in ("top", "rows"):
+        cols = [find_col(t, c) for c in (args.get("columns") or [])] or list(range(len(t.header)))[:8]
+        sel = rows
+        if op == "top" or args.get("column"):
+            col = find_col(t, args.get("column"), "column to sort by")
+            if col not in cols:
+                cols = [col] + cols[:7]
+            ct = _col_type([r[col] for r in rows])
+            if ct == "number":
+                sel = sorted([r for r in rows if _num(r[col]) is not None], key=lambda r: _num(r[col]), reverse=desc)
+            else:
+                sel = sorted(rows, key=lambda r: _text(r[col]).lower(), reverse=desc)
+        shown = sel[:limit]
+        text = head + "\n\n" + md_table([t.header[c] for c in cols], [[_fmt(_num(r[c])) if isinstance(r[c], (int, float)) else _text(r[c]) for c in cols] for r in shown])
+        if len(sel) > len(shown):
+            notes.append(f"showing {len(shown)} of {len(sel):,} rows")
+        if len(t.header) > len(cols) and not args.get("columns"):
+            notes.append("more columns: " + ", ".join(h for i, h in enumerate(t.header) if i not in cols))
+    else:
+        raise ValueError("operation must be describe, total, group, top or rows")
+    text += "\n\nComputed by the server over the file's rows, so these numbers are exact; use them as they are."
+    if notes:
+        text += "\nNote: " + "; ".join(notes) + "."
+    return text
+
+
+NAME = "analyze_table"
+DESCRIPTION = ("Calculate exact answers from an Excel or CSV file the user attached: totals, averages, counts, "
+               "min/max, group-by (also by month or year), pivots, top N and filtered rows. Use it for any "
+               "number taken from an attached spreadsheet instead of adding up rows yourself. "
+               "operation: describe (columns and types: start here if unsure of column names), total, group, "
+               "top, rows.")
+PARAMETERS = {"type": "object", "properties": {
+    "operation": {"type": "string", "enum": ["describe", "total", "group", "top", "rows"]},
+    "column": {"type": "string", "description": "Column to calculate on (or to sort by for top)"},
+    "function": {"type": "string", "enum": list(FUNCS), "description": "Default sum"},
+    "by": {"type": "string", "description": "group: the column to group by"},
+    "period": {"type": "string", "enum": list(PERIODS), "description": "group: when 'by' is a date column"},
+    "across": {"type": "string", "description": "group: second column for a pivot table (optional)"},
+    "where": {"type": "string", "description": "Optional filter, e.g. Region = North and Amount > 1000; "
+                                               "also contains, in (A, B), is empty"},
+    "order": {"type": "string", "enum": ["desc", "asc"]},
+    "limit": {"type": "integer", "description": "Rows or groups to show, default 20"},
+    "columns": {"type": "array", "items": {"type": "string"}, "description": "rows/top: columns to show"},
+    "file": {"type": "string", "description": "File name, if several are attached"},
+    "sheet": {"type": "string", "description": "Sheet name; default the first"}},
+    "required": ["operation"]}
+TIMEOUT = 60
+MAX_OUTPUT = 8000
+
+
+def run(args, ctx):
+    return analyze(args, ctx)

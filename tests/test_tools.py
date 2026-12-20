@@ -159,7 +159,8 @@ def test_client_and_server_tools_together(srv):
     j = s.chat('tool:calculator {"expression": "2+2"}', tools=[WEATHER], server_tools=True).json()
     assert j["choices"][0]["finish_reason"] == "stop"
     assert "2+2 = 4" in s.engine_requests()[-1]["tool_text"]
-    assert set(s.engine_requests()[-1]["tools"]) == {"calculator", "get_datetime", "read_url", "get_weather"}
+    assert set(s.engine_requests()[-1]["tools"]) == {"calculator", "get_datetime", "read_url", "get_weather",
+                                                     "make_file", "analyze_table", "convert_units", "convert_currency"}
     # Both in one round: only the app's call is returned (the server's is dropped).
     j = s.chat('tool:calculator {"expression": "1"} tool:get_weather {"city": "Hue"}',
                tools=[WEATHER], server_tools=True).json()

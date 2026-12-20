@@ -567,7 +567,7 @@ function Install-LLMServer {
     Invoke-Native $venvPy @("-m", "pip", "install", "--quiet", "--upgrade",
         "fastapi>=0.110", "uvicorn>=0.29", "httpx>=0.27", "pydantic>=2", "python-multipart",
         "pypdf>=4", "python-docx>=1.1", "openpyxl>=3.1", "pystray>=0.19", "pillow>=10", "numpy>=1.26",
-        "tzdata")
+        "tzdata", "python-pptx>=1.0", "pint>=0.24")
 
     # --- 5. llama.cpp engine -----------------------------------------------
     if ($device -eq "cpu") { Step "Getting the latest llama.cpp CPU engine" }

@@ -9,6 +9,8 @@ python-docx>=1.1          # Word text
 openpyxl>=3.1             # Excel text
 numpy>=1.26               # knowledge base vector search
 tzdata                    # time zones for the get_datetime tool (Windows has no zone database)
+python-pptx>=1.0          # PowerPoint files (make_file tool)
+pint>=0.24                # unit conversion (convert_units tool)
 pystray>=0.19             # Windows tray icon (windows/tray.py)
 pillow>=10                # tray icon image
 

@@ -1,0 +1,344 @@
+"""Office tools: make_file (Word/Excel/PowerPoint), analyze_table (attached Excel/CSV),
+convert_units / convert_currency, and the file store behind them (attachments kept for tools,
+files tools make, downloads only for their owner)."""
+import datetime as dt
+import importlib.util
+import io
+import json
+import random
+import time
+from pathlib import Path
+
+import pytest
+
+from conftest import FAKE_ENGINE, SERVER, set_password
+
+OFFICE = Path(SERVER).parent / "office_tools"
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location("office_" + name, OFFICE / f"{name}.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+@pytest.fixture(scope="module")
+def mf():
+    return load("make_file")
+
+
+@pytest.fixture(scope="module")
+def at():
+    return load("analyze_table")
+
+
+@pytest.fixture(scope="module")
+def cv():
+    return load("convert")
+
+
+class Saver:
+    def __init__(self):
+        self.saved = {}
+
+    def save_file(self, name, data, mime):
+        self.saved[name] = (data, mime)
+        return {"name": name}
+
+
+REPORT = """# Quarterly report
+
+Sales grew **12%** in Q3, led by the *North* region.
+
+## Highlights
+- New customers: 48
+- Churn down to 2%
+    - Mostly small accounts
+1. Hire two reps
+2. Open Da Nang office
+
+## Numbers by region
+
+| Region | Q2 | Q3 | Share |
+|---|---|---|---|
+| North | 1,200 | 1,450 | 20.5% |
+| South | $980.50 | 1010 | 3% |
+| Note | =HYPERLINK("http://evil.example") | -5 | |
+
+Notes: mention the hiring plan
+"""
+
+
+# ---------------------------------------------------------------- make_file
+
+def test_make_docx(mf):
+    import docx
+    s = Saver()
+    out = mf.run({"format": "word", "title": "Quarterly report", "content": REPORT, "file_name": "Q3: final/v2"}, s)
+    assert "Saved Q3 final v2.docx" in out and "download button" in out
+    data, mime = s.saved["Q3 final v2.docx"]
+    assert mime.endswith("wordprocessingml.document")
+    d = docx.Document(io.BytesIO(data))
+    styles = [(p.style.name, p.text) for p in d.paragraphs if p.text]
+    assert styles[0] == ("Title", "Quarterly report")  # the H1 that repeats the title becomes the title
+    assert ("Heading 2", "Highlights") in styles and ("List Number", "Hire two reps") in styles
+    assert ("List Bullet 2", "Mostly small accounts") in styles
+    bold = [r.text for p in d.paragraphs for r in p.runs if r.bold]
+    assert "12%" in bold
+    assert [c.text for c in d.tables[0].rows[0].cells] == ["Region", "Q2", "Q3", "Share"]
+
+
+def test_make_xlsx_values_not_formulas(mf):
+    import openpyxl
+    s = Saver()
+    mf.run({"format": "xlsx", "title": "Report", "content": REPORT, "totals": True}, s)
+    wb = openpyxl.load_workbook(io.BytesIO(s.saved["Report.xlsx"][0]))
+    ws = wb["Numbers by region"]
+    rows = [[c.value for c in r] for r in ws.iter_rows()]
+    assert rows[0] == ["Region", "Q2", "Q3", "Share"]
+    assert rows[1][1:3] == [1200, 1450] and abs(rows[1][3] - 0.205) < 1e-9
+    assert rows[2][1] == 980.5 and rows[2][2] == 1010
+    # text that looks like a formula stays text
+    assert ws["B4"].value.startswith("=HYPERLINK") and ws["B4"].data_type == "s"
+    # the Total row is the only formula: numbers columns only, not the percent column
+    assert rows[4][0] == "Total" and rows[4][2] == "=SUM(C2:C4)" and rows[4][3] is None
+    assert ws.freeze_panes == "A2" and ws.auto_filter.ref == "A1:D4"
+    # CSV text without a Markdown table works too
+    s2 = Saver()
+    mf.run({"format": "xlsx", "content": "name,amount\nAn,10\nBinh,\"1,500\""}, s2)
+    ws = openpyxl.load_workbook(io.BytesIO(s2.saved["document.xlsx"][0])).active
+    assert [c.value for c in ws["B"]] == ["amount", 10, 1500]
+
+
+def test_make_pptx(mf):
+    from pptx import Presentation
+    s = Saver()
+    md = REPORT + "\n## Slide 4: Many points\n" + "\n".join(f"- point {i}" for i in range(20))
+    mf.run({"format": "pptx", "title": "Quarterly report", "content": md}, s)
+    p = Presentation(io.BytesIO(s.saved["Quarterly report.pptx"][0]))
+    titles = [sl.shapes.title.text for sl in p.slides]
+    assert titles[0] == "Quarterly report"
+    assert "Highlights" in titles and "Numbers by region" in titles
+    assert titles.count("Many points") == 1 and "Many points (cont.)" in titles  # 20 bullets -> 2 slides
+    table_slide = p.slides[titles.index("Numbers by region")]
+    assert any(sh.has_table for sh in table_slide.shapes)
+    assert table_slide.notes_slide.notes_text_frame.text == "mention the hiring plan"
+
+
+def test_make_file_errors(mf):
+    with pytest.raises(ValueError):
+        mf.run({"format": "pdf", "content": "x"}, Saver())
+    with pytest.raises(ValueError):
+        mf.run({"format": "docx", "content": "  "}, Saver())
+    with pytest.raises(ValueError, match="no table found"):
+        mf.build_xlsx("", "")
+    with pytest.raises(RuntimeError):  # a server without file downloads
+        mf.run({"format": "docx", "content": "hi"}, object())
+    assert mf.file_name("../../etc/passwd", "", "docx") == "etc passwd.docx"
+    assert mf.file_name("Báo cáo tháng 12", "", "xlsx") == "Báo cáo tháng 12.xlsx"
+
+
+# ---------------------------------------------------------------- analyze_table
+
+@pytest.fixture(scope="module")
+def sales():
+    import openpyxl
+    random.seed(7)
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Sales"
+    ws.append(["Monthly sales"])
+    ws.append([])
+    ws.append(["Date", "Region", "Product", "Units", "Amount (USD)"])
+    rows = []
+    for i in range(240):
+        r = (dt.date(2026, 1, 1) + dt.timedelta(days=i), random.choice(["North", "South", "Central"]),
+             random.choice(["A", "B"]), random.randint(1, 20), round(random.uniform(10, 900), 2))
+        ws.append(list(r))
+        rows.append(r)
+    wb.create_sheet("Notes").append(["n"])
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue(), rows
+
+
+class Files:
+    def __init__(self, *files, text=""):
+        self.files = [{"name": n, "data": d} for n, d in files]
+        self.user_text = text
+
+
+def test_analyze_totals_groups_filters(at, sales):
+    data, rows = sales
+    c = Files(("sales.xlsx", data))
+    out = at.run({"operation": "total", "column": "amount", "where": "Region = North and Units >= 10"}, c)
+    want = sum(r[4] for r in rows if r[1] == "North" and r[3] >= 10)
+    assert f"**{want:,.2f}**" in out and "exact" in out
+    out = at.run({"operation": "group", "column": "Amount", "by": "Date", "period": "month"}, c)
+    jan = sum(r[4] for r in rows if r[0].month == 1)
+    assert f"| 2026-01 | {jan:,.2f} | 31 |" in out
+    out = at.run({"operation": "group", "column": "Units", "by": "Region", "across": "Product"}, c)
+    north = [r for r in rows if r[1] == "North"]
+    assert f"| North | {sum(r[3] for r in north if r[2] == 'A'):,} | {sum(r[3] for r in north if r[2] == 'B'):,} | " \
+           f"{sum(r[3] for r in north):,} |" in out
+    out = at.run({"operation": "top", "column": "Amount", "limit": 2, "columns": ["Date", "Amount"]}, c)
+    best = max(rows, key=lambda r: r[4])
+    assert f"| {best[0]} | {best[4]:,.2f} |" in out
+    out = at.run({"operation": "rows", "where": "Date >= 2026-08 and Region in North, South", "limit": 5}, c)
+    n = sum(1 for r in rows if r[0] >= dt.date(2026, 8, 1) and r[1] in ("North", "South"))
+    assert f"{n:,} match" in out
+    out = at.run({"operation": "total", "function": "count", "where": "Product = b"}, c)
+    assert f"**{sum(1 for r in rows if r[2] == 'B')}**" in out
+    out = at.run({"operation": "describe"}, c)
+    assert "| Date | date |" in out and "| Units | number |" in out and "other sheets: Notes" in out
+
+
+def test_analyze_errors_and_text_fallback(at, sales):
+    data, rows = sales
+    c = Files(("sales.xlsx", data))
+    with pytest.raises(ValueError, match="columns are: Date, Region"):
+        at.run({"operation": "total", "column": "Revenue"}, c)
+    with pytest.raises(ValueError, match="'or' isn't supported"):
+        at.run({"operation": "total", "column": "Units", "where": "Region = North or Region = South"}, c)
+    with pytest.raises(ValueError, match="no Excel or CSV file is attached"):
+        at.run({"operation": "describe"}, Files(text="hello"))
+    # what the web client puts in the chat when the server can't keep files
+    text = ('<file name="sales.xlsx">\n## Sheet: Sales\nDate\tRegion\tProduct\tUnits\tAmount (USD)\n' +
+            "\n".join(f"{d} 00:00:00\t{r}\t{p}\t{u}\t{a}" for d, r, p, u, a in rows) +
+            "\n... (more rows not included)\n</file>")
+    out = at.run({"operation": "group", "column": "Amount", "by": "Region"}, Files(text="sum it\n" + text))
+    south = sum(r[4] for r in rows if r[1] == "South")
+    assert f"| South | {south:,.2f} |" in out and "only the first 5,000 rows" in out
+
+
+def test_analyze_number_styles(at):
+    cases = [("a.csv", "Name;Dept;Salary\nAn;IT;1.200\nBinh;HR;900\nChi;IT;1.500,50\n", "3,600.50"),
+             ("b.csv", 'Name,Dept,Salary\nAn,IT,"1,200"\nBinh,HR,900\nChi,IT,1500.5\n', "3,600.50"),
+             ("c.tsv", "Ten\tLuong\nAn\t12.500.000\nBinh\t9.800.000 đ\n", "22,300,000"),
+             ("d.csv", "Item,Price\nX,2.5\nY,3.75\n", "6.25")]
+    for name, text, want in cases:
+        col = text.split("\n")[0].replace("\t", ",").replace(";", ",").split(",")[-1]
+        out = at.run({"operation": "total", "column": col}, Files((name, text.encode())))
+        assert f"**{want}**" in out, (name, out)
+
+
+# ---------------------------------------------------------------- convert
+
+def test_convert_units(cv):
+    u = lambda v, a, b: cv.convert_units({"value": v, "from_unit": a, "to_unit": b}, None)
+    assert u(100, "km", "mile") == "100 km = 62.13712 mile"
+    assert u(37, "°C", "°F") == "37 °C = 98.6 °F"
+    assert u(1200, "sq ft", "m2") == "1,200 sq ft = 111.4836 m2"
+    assert u(6.5, "L/100km", "mpg").startswith("6.5 L/100km = 36.18")
+    assert u(1, "GB", "MB") == "1 GB = 1,000 MB"
+    with pytest.raises(ValueError, match="different things"):
+        u(5, "km", "kg")
+    with pytest.raises(ValueError, match="unknown unit"):
+        u(5, "blorp", "kg")
+
+
+def test_convert_currency_cached(cv):
+    class R:
+        status_code = 200
+
+        def __init__(self, d):
+            self.d = d
+
+        def json(self):
+            return self.d
+
+    class Ctx:
+        calls = []
+
+        def fetch(self, url, **k):
+            self.calls.append(url)
+            if "er-api" in url:
+                raise OSError("down")  # the first feed is down: the second one is used
+            return R({"date": "2026-12-20", "usd": {"vnd": 26250.5, "eur": 0.91}})
+
+    cv._rates.clear()
+    c = Ctx()
+    out = cv.convert_currency({"amount": 250, "from_currency": "usd", "to_currency": "dong"}, c)
+    assert out.startswith("250 USD = 6,562,625 VND") and "2026-12-20" in out and "margin" in out
+    cv.convert_currency({"amount": 1, "from_currency": "USD", "to_currency": "EUR"}, c)
+    assert len(c.calls) == 2  # one failed feed + one good one; the second question used the cache
+    with pytest.raises(ValueError, match="3-letter"):
+        cv.convert_currency({"amount": 1, "from_currency": "dollarz", "to_currency": "EUR"}, c)
+    # no feed answers: the model is told not to guess
+    cv._rates.clear()
+
+    class Down:
+        def fetch(self, url, **k):
+            raise OSError("no network")
+    with pytest.raises(RuntimeError, match="Don't give a rate"):
+        cv.convert_currency({"amount": 1, "from_currency": "USD", "to_currency": "EUR"}, Down())
+
+
+# ---------------------------------------------------------------- file store
+
+def test_file_store(tmp_path):
+    spec = importlib.util.spec_from_file_location("llm_server_files_mod", SERVER)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    st = mod.FileStore(str(tmp_path / "files"), keep_days=7, quota_mb=1)
+    a = st.save(1, "../x/Report.docx", b"abc", "application/x", "made")
+    assert a["name"] == "Report.docx" and st.get(1, a["id"])["size"] == 3
+    assert st.get(2, a["id"]) is None and st.get(1, "../../etc") is None  # someone else's / not an id
+    big = st.save(1, "big.bin", b"x" * 700_000)
+    st.save(1, "big2.bin", b"y" * 700_000)  # over 1 MB: the oldest files go
+    assert [m["name"] for m in st.list(1)] == ["big2.bin"] and st.get(1, big["id"]) is None
+    assert st.delete(1, st.list(1)[0]["id"]) and st.list(1) == []
+    old = st.save(1, "old.txt", b"o")
+    meta_path = Path(old["path"][:-4] + ".json")
+    meta = json.loads(meta_path.read_text())
+    meta["created"] = time.time() - 8 * 86400
+    meta_path.write_text(json.dumps(meta))
+    assert st.get(1, old["id"]) is None
+    st.purge()
+    assert not Path(old["path"]).exists()
+
+
+# ---------------------------------------------------------------- server end to end
+
+def test_files_through_the_server(make_server, sales):
+    data, rows = sales
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
+    # the web client keeps the original of an attachment
+    r = s.post("/v1/files/extract", files={"file": ("sales.xlsx", data)}, data={"keep": "true"})
+    j = r.json()
+    assert r.status_code == 200 and j["id"] and "## Sheet: Sales" in j["text"]
+    assert "id" not in s.post("/v1/files/extract", files={"file": ("a.txt", b"hi")}).json()  # not kept by default
+    args = json.dumps({"operation": "total", "column": "Units", "where": "Region = South"})
+    s.chat(f"tool:analyze_table {args}", server_tools=["analyze_table"], file_ids=[j["id"], "nope"])
+    want = sum(r[3] for r in rows if r[1] == "South")
+    assert f"**{want:,}**" in s.engine_requests()[-1]["tool_text"]
+    # a tool makes a file; the event and the reply list it; only its owner can download it
+    args = json.dumps({"format": "docx", "title": "Memo", "content": "# Memo\\n\\nHello **team**."})
+    text, events = s.stream(f"tool:make_file {args}", server_tools=["make_file"])
+    done = [e["search"] for e in events if e.get("search", {}).get("status") == "done"]
+    f = done[0]["files"][0]
+    assert f["name"] == "Memo.docx" and f["url"] == f"/api/files/{f['id']}"
+    assert "download button" in s.engine_requests()[-1]["tool_text"]
+    d = s.get(f["url"])
+    assert d.status_code == 200 and d.content[:2] == b"PK"
+    assert "attachment" in d.headers["content-disposition"] and d.headers["x-content-type-options"] == "nosniff"
+    assert d.headers["content-type"].endswith("wordprocessingml.document")
+    j2 = s.chat(f"tool:make_file {args}", server_tools=["make_file"]).json()
+    assert j2["files"][0]["name"] == "Memo.docx"
+    mine = s.get("/api/files").json()
+    assert {x["kind"] for x in mine["files"]} == {"upload", "made"} and mine["keep_days"] == 7
+    # members: another account can't see, download or use these files
+    set_password(s, "admin-pass-12")
+    s.post("/api/users", json={"username": "ana", "password": "ana-password-1"})
+    m = s.login("ana", "ana-password-1")
+    assert m.get(f["url"]).status_code == 404 and m.get("/api/files").json()["files"] == []
+    args = json.dumps({"operation": "describe"})
+    s.chat(f"tool:analyze_table {args}", client=m, server_tools=["analyze_table"], file_ids=[j["id"]])
+    assert "no Excel or CSV file is attached" in s.engine_requests()[-1]["tool_text"]
+    assert s.remote().get(f["url"]).status_code in (401, 403)
+    assert m.delete(f"/api/files/{f['id']}").status_code == 404
+    assert s.client.delete(f"/api/files/{f['id']}").status_code == 200 and s.get(f["url"]).status_code == 404
+    # folder layout: under the data folder, one folder per user (no user names in paths)
+    files_dir = Path(s.config).parent / "files"
+    assert files_dir.is_dir() and all(len(p.name) == 16 for p in files_dir.iterdir())

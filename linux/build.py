@@ -14,6 +14,8 @@ FILES = {  # path inside the install folder -> source
     "app/static/login.html": os.path.join(ROOT, "static", "login.html"),
     **{f"app/static/vendor/{n}": os.path.join(ROOT, "static", "vendor", n)
        for n in sorted(os.listdir(os.path.join(ROOT, "static", "vendor")))},
+    **{f"app/office_tools/{n}": os.path.join(ROOT, "office_tools", n)   # bundled office tools
+       for n in sorted(os.listdir(os.path.join(ROOT, "office_tools"))) if n.endswith(".py")},
     "README.md": os.path.join(ROOT, "README.md"),
     "run.sh": os.path.join(HERE, "run.sh"),
     "stop.sh": os.path.join(HERE, "stop.sh"),
