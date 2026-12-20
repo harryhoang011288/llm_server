@@ -1,0 +1,232 @@
+"""Sign-in, your account and chats, users and API keys, usage stats."""
+
+import asyncio
+import hashlib
+import json
+import os
+import re
+import secrets
+import time
+import uuid
+from typing import Optional
+
+from fastapi import HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse
+
+from . import state as shared
+from .accounts import Accounts, Auth, DEFAULT_LIMITS, MIN_PASSWORD, SESSION_DAYS, update_json, verify_password
+from .paths import HERE
+
+
+def register(app, deps):
+    """Adds these endpoints to app; deps holds the shared objects and helpers (see api.build_app)."""
+    auth, usage_db, user_of, owner_only = deps.auth, deps.usage_db, deps.user_of, deps.owner_only
+
+    # ---------------------------------------------------------- me, chats, users
+    @app.get("/api/me")
+    def me(request: Request):
+        u = user_of(request)
+        return {"user": Accounts.public(u), "local": Auth.is_local(request),
+                "via": getattr(request.state, "via", ""), "usage_today": usage_db.today(u["id"]),
+                "min_password": MIN_PASSWORD}
+
+    @app.post("/api/me/password")
+    def change_my_password(body: dict, request: Request):
+        u = user_of(request)
+        if request.state.via == "key":
+            raise HTTPException(status_code=403, detail="Not with an API key")
+        if not Auth.is_local(request) and u.get("pw_hash") and \
+                not verify_password(str(body.get("current", "")), u["pw_hash"]):
+            raise HTTPException(status_code=400, detail="Your current password is wrong")
+        try:
+            auth.accounts.set_password(u["id"], str(body.get("new", "")))
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        resp = JSONResponse({"ok": True})
+        if request.state.via == "session":  # stay signed in on this device
+            secure = Auth.is_https(request)
+            resp.set_cookie("llm_session", auth.make_token(auth.accounts.get(u["id"])),
+                            max_age=SESSION_DAYS * 86400, httponly=True, samesite="lax", secure=secure)
+        return resp
+
+    @app.get("/api/chats")
+    def list_chats(request: Request, q: Optional[str] = None):
+        return {"chats": auth.accounts.list_chats(user_of(request)["id"], q)}
+
+    @app.get("/api/chats/{cid}")
+    def get_chat(cid: str, request: Request):
+        c = auth.accounts.get_chat(user_of(request)["id"], cid)
+        if c is None:
+            raise HTTPException(status_code=404, detail="Chat not found")
+        return c
+
+    @app.put("/api/chats/{cid}")
+    async def put_chat(cid: str, request: Request):
+        try:
+            chat = json.loads(await request.body())
+            if not isinstance(chat, dict):
+                raise ValueError("expected an object")
+            chat["id"] = cid
+            await asyncio.to_thread(auth.accounts.put_chat, user_of(request)["id"], cid, chat)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        return {"ok": True}
+
+    @app.delete("/api/chats/{cid}")
+    def delete_chat(cid: str, request: Request):
+        auth.accounts.delete_chat(user_of(request)["id"], cid)
+        return {"ok": True}
+
+    @app.get("/api/users")
+    def list_users():
+        out = []
+        for u in auth.accounts.all():
+            x = Accounts.public(u)
+            x["usage_today"] = usage_db.today(u["id"])
+            x["chats"] = auth.accounts.chat_count(u["id"])
+            out.append(x)
+        return {"users": out, "default_limits": DEFAULT_LIMITS,
+                "collections": [c["name"] for c in shared.KB.collections()] if shared.KB else [],
+                "tools": [t["name"] for t in shared.TOOLS.listing()] if shared.TOOLS else []}
+
+    @app.post("/api/users")
+    def create_user(body: dict):
+        try:
+            u = auth.accounts.create(body.get("username", ""), body.get("password", ""),
+                                     body.get("role", "member"), body.get("limits"))
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        return Accounts.public(u)
+
+    @app.patch("/api/users/{uid}")
+    def update_user(uid: str, body: dict):
+        try:
+            fields = {k: body[k] for k in ("username", "limits", "role", "disabled") if k in body}
+            auth.accounts.update(uid, **fields)
+            if body.get("password"):
+                auth.accounts.set_password(uid, body["password"])
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        return Accounts.public(auth.accounts.get(uid))
+
+    @app.delete("/api/users/{uid}")
+    def delete_user(uid: str, request: Request):
+        if uid == user_of(request)["id"]:
+            raise HTTPException(status_code=400, detail="You can't delete your own account")
+        try:
+            auth.accounts.delete(uid)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        return {"ok": True}
+
+    # ---------------------------------------------------------- API keys
+    @app.get("/api/keys")
+    def list_keys(request: Request):
+        owner_only(request)
+        used = usage_db.last_used()
+        names = {x["id"]: x["username"] for x in auth.accounts.all()}
+        admin = auth.accounts.admin()
+        return {"keys": [{"id": k["id"], "name": k["name"], "prefix": k.get("prefix", ""),
+                          "created": k.get("created"), "last_used": used.get(k["name"]),
+                          "user": names.get(k["user"], "(deleted account)") if k.get("user") else admin["username"]}
+                         for k in auth.keys],
+                "users": [{"id": x["id"], "username": x["username"]} for x in auth.accounts.all()]}
+
+    @app.post("/api/keys")
+    def create_key(body: dict, request: Request):
+        owner_only(request)
+        if not auth.config_path:
+            raise HTTPException(status_code=400, detail="Start the server with --config to store keys")
+        name = re.sub(r"\s+", " ", str(body.get("name") or "")).strip()[:40]
+        if not name:
+            raise HTTPException(status_code=400, detail="Give the key a name, e.g. the app's name")
+        owner = auth.accounts.get(body.get("user")) or auth.accounts.admin()
+        key = "sk-local-" + secrets.token_urlsafe(24)
+
+        def add(cfg):
+            keys = cfg.setdefault("api_keys", [])
+            if any(k["name"].lower() == name.lower() for k in keys):
+                raise HTTPException(status_code=400, detail="A key with that name already exists")
+            keys.append({"id": uuid.uuid4().hex[:8], "name": name, "prefix": key[:13] + "…", "user": owner["id"],
+                         "hash": hashlib.sha256(key.encode()).hexdigest(), "created": time.time()})
+        update_json(auth.config_path, add)
+        return {"key": key, "name": name}
+
+    @app.delete("/api/keys/{kid}")
+    def delete_key(kid: str, request: Request):
+        owner_only(request)
+        update_json(auth.config_path,
+                    lambda cfg: cfg.update(api_keys=[k for k in cfg.get("api_keys", []) if k["id"] != kid]))
+        return {"ok": True}
+
+    @app.get("/api/stats")
+    def get_stats(request: Request, days: int = 30):
+        u = user_of(request)
+        mine = u["role"] != "admin"
+        out = usage_db.summary(max(1, min(days, 365)), u["id"] if mine else None)
+        names = {x["id"]: x["username"] for x in auth.accounts.all()}
+        for r in out["by_user"]:
+            r["user"] = names.get(r.pop("user_id"), "(before accounts)")
+        out["mine"] = mine
+        if mine:
+            out["limits"] = u["limits"]
+            out["usage_today"] = usage_db.today(u["id"])
+        return out
+
+    NO_STORE = {"Cache-Control": "no-store"}  # so sign-in state is always checked
+
+    @app.get("/login")
+    def login_page():
+        return FileResponse(os.path.join(HERE, "static", "login.html"), headers=NO_STORE)
+
+    @app.post("/login")
+    async def login(request: Request):
+        ip = Auth.client_ip(request)
+        if not auth.has_password:
+            raise HTTPException(status_code=400, detail="No password is set on the server. "
+                                "On the PC, use 'Set password' in the Start menu.")
+        if auth.locked(ip):
+            raise HTTPException(status_code=429, detail="Too many attempts. Wait 15 minutes.")
+        # Anyone can reach this, so read only a small body (a huge one would fill the memory).
+        raw = b""
+        async for part in request.stream():
+            raw += part
+            if len(raw) > 16384:
+                raise HTTPException(status_code=413, detail="Request too large")
+        try:
+            body = json.loads(raw or b"{}")
+        except ValueError:
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        name = str(body.get("username") or "").strip() or auth.accounts.admin()["username"]
+        u = auth.accounts.by_name(name)
+        password = str(body.get("password", ""))
+        if not u or not u.get("pw_hash") or u["disabled"] or not verify_password(password, u["pw_hash"]):
+            auth.failed(ip)
+            await asyncio.sleep(1)  # slows down guessing
+            raise HTTPException(status_code=401, detail="Wrong username or password")
+        auth.cleared(ip)
+        must_change = u.get("must_change", False)
+        if auth.public and len(password) < MIN_PASSWORD and not must_change:
+            # An older, shorter password still signs in on a public server, but its owner has
+            # to choose a new one before using anything else.
+            auth.accounts.require_change(u["id"])
+            must_change = True
+        resp = JSONResponse({"ok": True, "must_change": must_change, "min_password": MIN_PASSWORD})
+        secure = Auth.is_https(request)
+        resp.set_cookie("llm_session", auth.make_token(u), max_age=SESSION_DAYS * 86400,
+                        httponly=True, samesite="lax", secure=secure)
+        return resp
+
+    @app.post("/logout")
+    def logout(request: Request):
+        resp = JSONResponse({"ok": True})
+        # Must match the cookie's flags, or browsers ignore the deletion.
+        secure = Auth.is_https(request)
+        resp.delete_cookie("llm_session", httponly=True, samesite="lax", secure=secure)
+        return resp
+
+    @app.get("/")
+    def index():
+        return FileResponse(os.path.join(HERE, "static", "index.html"), headers=NO_STORE)

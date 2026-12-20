@@ -1,0 +1,175 @@
+"""The OpenAI-compatible API: chat completions, models, embeddings."""
+
+import json
+import time
+import uuid
+from typing import List, Optional, Union
+
+from fastapi import HTTPException, Request
+from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel
+
+from . import state as shared
+from .scheduler import QueueFull
+from .tools import ToolContext
+
+
+def register(app, deps):
+    """Adds these endpoints to app; deps holds the shared objects and helpers (see api.build_app)."""
+    backend, embedder, default_max_tokens = deps.backend, deps.embedder, deps.default_max_tokens
+    allowed_collections, server_tools_for = deps.allowed_collections, deps.server_tools_for
+    attached_files, user_text, clean_client_tools = deps.attached_files, deps.user_text, deps.clean_client_tools
+    check_member, require_model, reserve_queue = deps.check_member, deps.require_model, deps.reserve_queue
+    usage_recorder, do_embed = deps.usage_recorder, deps.do_embed
+
+    class Message(BaseModel):
+        model_config = {"extra": "allow"}  # e.g. tool_calls, tool_call_id
+        role: str
+        content: Optional[Union[str, List[dict]]] = None  # text, or parts with images
+
+    class ChatRequest(BaseModel):
+        messages: List[Message]
+        model: Optional[str] = None
+        max_tokens: Optional[int] = None
+        temperature: float = 0.7
+        top_p: float = 0.9
+        stream: bool = False
+        chat_template_kwargs: Optional[dict] = None  # e.g. {"enable_thinking": true}
+        web_search: bool = False  # let the model search the web (our extension)
+        knowledge_base: Union[bool, List[str]] = False  # True = all collections, or a list of names
+        tools: Optional[List[dict]] = None  # the app's own tools (OpenAI format): calls go back to the app
+        tool_choice: Optional[Union[str, dict]] = None  # auto | none | required | {"type": "function", ...}
+        parallel_tool_calls: Optional[bool] = None
+        max_completion_tokens: Optional[int] = None  # newer OpenAI name for max_tokens
+        server_tools: Union[bool, List[str]] = False  # our extension: True = all the user may use, or names
+        timezone: Optional[str] = None  # our extension: the user's IANA time zone (for get_datetime)
+        file_ids: Optional[List[str]] = None  # our extension: files kept by /v1/files/extract (keep=true)
+                                              # that server tools may read (e.g. analyze_table)
+
+    @app.post("/v1/embeddings")
+    async def embeddings(body: dict, request: Request):
+        inp = body.get("input")
+        texts = [inp] if isinstance(inp, str) else [str(x) for x in (inp or [])]
+        if not texts:
+            raise HTTPException(status_code=400, detail="'input' is required")
+        vecs, toks = await do_embed(texts, request, "embeddings")
+        return {"object": "list", "model": embedder.name,
+                "data": [{"object": "embedding", "index": i, "embedding": v} for i, v in enumerate(vecs)],
+                "usage": {"prompt_tokens": toks, "total_tokens": toks}}
+
+    @app.get("/v1/models")
+    def models():
+        return {"object": "list",
+                "data": [{"id": backend.name, "object": "model", "owned_by": "local"}]}
+
+    @app.post("/v1/chat/completions")
+    async def chat(req: ChatRequest, request: Request):
+        purpose = request.headers.get("x-purpose", "")
+        follow_up = bool(req.messages) and req.messages[-1].role == "tool"  # an app's tool results
+        user, lim = check_member(request, purpose != "summary" and not follow_up,
+                                 [m.model_dump() for m in req.messages])
+        if lim:  # what this member may use
+            if not lim["web"]:
+                req.web_search = False
+            if not lim["thinking"]:
+                req.chat_template_kwargs = {**(req.chat_template_kwargs or {}), "enable_thinking": False}
+        require_model()
+        sched = reserve_queue()
+
+        msgs = [m.model_dump(exclude_none=True) for m in req.messages]
+        kb_colls = None
+        if req.knowledge_base and shared.KB:
+            names = allowed_collections(request)
+            kb_colls = names if req.knowledge_base is True else [c for c in req.knowledge_base if c in names]
+        srv_tools = server_tools_for(request, req.server_tools)
+        client_tools = clean_client_tools(req.tools)
+        opts = dict(template_kwargs=req.chat_template_kwargs, web=req.web_search, kb_collections=kb_colls or None,
+                    max_tokens=req.max_tokens or req.max_completion_tokens or default_max_tokens,
+                    temperature=req.temperature, top_p=req.top_p,
+                    server_tools=srv_tools or None, client_tools=client_tools,
+                    tool_choice=req.tool_choice, parallel_tool_calls=req.parallel_tool_calls,
+                    tool_ctx=ToolContext(user, req.timezone, user_text(msgs), attached_files(user, req.file_ids)))
+        cid = f"chatcmpl-{uuid.uuid4().hex[:12]}"
+        created = int(time.time())
+        endpoint = ("summary" if purpose == "summary" else "tool result" if follow_up
+                    else "documents chat" if req.knowledge_base
+                    else "web search chat" if req.web_search else "tools chat" if srv_tools else "chat")
+
+        def openai_calls(calls, stream=False):
+            out = []
+            for i, c in enumerate(calls):
+                fn = c.get("function") or {}
+                x = {"id": c.get("id") or f"call_{uuid.uuid4().hex[:12]}", "type": "function",
+                     "function": {"name": fn.get("name", ""), "arguments": fn.get("arguments") or "{}"}}
+                out.append({"index": i, **x} if stream else x)
+            return out
+
+        record = usage_recorder(request, endpoint, msgs)
+
+        def frame(**fields) -> str:
+            """One server-sent event in OpenAI's chunk format."""
+            return "data: " + json.dumps({"id": cid, "object": "chat.completion.chunk", "created": created,
+                                          "model": backend.name, **fields}) + "\n\n"
+
+        def chunk(delta, finish=None) -> str:
+            return frame(choices=[{"index": 0, "delta": delta, "finish_reason": finish}])
+
+        if req.stream:
+            async def events():
+                stats, n_chars, ok = {}, 0, True
+                try:
+                    yield chunk({"role": "assistant"})
+                    async for piece in sched.stream(msgs, **opts):
+                        if isinstance(piece, dict):
+                            if "search" in piece:  # tell the client what's being searched
+                                yield frame(choices=[], search=piece["search"])
+                            elif "tool_calls" in piece:  # calls to the app's own tools
+                                yield chunk({"tool_calls": openai_calls(piece["tool_calls"], True)})
+                            else:
+                                stats = piece
+                            continue
+                        n_chars += len(piece)
+                        yield chunk({"content": piece})
+                    yield chunk({}, stats.get("finish_reason", "stop"))
+                    if stats:  # OpenAI-style usage chunk (+ our speed figure)
+                        yield frame(choices=[], usage=stats.get("usage"),
+                                    tokens_per_second=stats.get("tokens_per_second"))
+                except QueueFull:
+                    ok = False
+                    yield f"data: {json.dumps({'error': {'message': 'Server busy'}})}\n\n"
+                except Exception as e:
+                    ok = False
+                    yield f"data: {json.dumps({'error': {'message': str(e)}})}\n\n"
+                finally:
+                    record(stats, n_chars, ok)
+                yield "data: [DONE]\n\n"
+            return StreamingResponse(events(), media_type="text/event-stream",
+                                     headers={"Cache-Control": "no-cache",
+                                              "X-Accel-Buffering": "no"})
+
+        try:
+            parts = [p async for p in sched.stream(msgs, **opts)]
+            text = "".join(p for p in parts if isinstance(p, str))
+            stats = next((p for p in reversed(parts) if isinstance(p, dict)
+                          and "search" not in p and "tool_calls" not in p), {})
+            calls = next((p["tool_calls"] for p in parts if isinstance(p, dict) and "tool_calls" in p), None)
+        except QueueFull:
+            raise HTTPException(status_code=503, detail="Server busy, try again shortly")
+        except Exception as e:
+            record({}, 0, False)
+            return JSONResponse(status_code=500, content={"error": {"message": str(e)}})
+        record(stats, len(text))
+        message = {"role": "assistant", "content": text}
+        made = [f for p in parts if isinstance(p, dict) and "search" in p for f in p["search"].get("files") or []]
+        if calls:
+            message = {"role": "assistant", "content": text if text.strip() else None,
+                       "tool_calls": openai_calls(calls)}
+        return {"id": cid, "object": "chat.completion", "created": created,
+                "model": backend.name,
+                "choices": [{"index": 0, "message": message,
+                             "finish_reason": stats.get("finish_reason", "stop")}],
+                "usage": stats.get("usage"),
+                "tokens_per_second": stats.get("tokens_per_second"),
+                **({"files": made} if made else {})}
+
+    return app

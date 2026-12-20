@@ -79,7 +79,13 @@ llmserver/               The application, one module per area:
   models.py                hardware, VRAM/CPU presets, engine release picking, ModelManager (HF)
   accounts.py              passwords, Accounts, Auth (sessions, keys, cross-site/proxy checks)
   backups.py, stats.py, embeddings.py (EmbedHolder), ollama.py (format helpers)
-  api.py                   build_app(): middleware + every endpoint (~1.1k lines, closures over shared state)
+  api.py                   build_app(): the app, the access check (guard), helpers the endpoints share, /health
+  api_accounts.py          sign-in, /api/me, chats, users, API keys, stats, the page itself
+  api_kb.py, api_files.py  knowledge base endpoints; /v1/files/extract and each account's files
+  api_chat.py              OpenAI-compatible /v1/chat/completions, /v1/models, /v1/embeddings
+  api_ollama.py            Ollama-compatible /api/*
+  api_admin.py             admin areas: tools, settings, connect/remote, backups, model manager
+                           (each api_*.py has register(app, deps); deps = the shared objects and helpers)
   cli.py                   terminal chat, set-password, main() and the CLI modes
   state.py                 objects set at start (KB, TOOLS, FILES, SETTINGS, READ_URL_ANY):
                            always `from . import state as shared` and `shared.KB`, never `from .state import KB`
@@ -245,8 +251,7 @@ README.md                User-facing docs for every feature
 
 1. Real-world verification: Windows Server GPU VM (`/verify-server`), the Windows PC
    (`/verify-windows`), systemd + GPU + Let's Encrypt on Linux (`/verify-linux`).
-2. Tech debt: `static/app.js` (~1.8k lines) could be split per panel; `llmserver/api.py` could
-   become FastAPI routers per area; chats stored as whole JSON blobs; no KB similarity floor;
+2. Tech debt: `static/app.js` (~1.8k lines) could be split per panel; chats stored as whole JSON blobs; no KB similarity floor;
    no backup UI/restore command.
 3. Tools later: MCP client connections, `reasoning_content` field, tool-use count in Usage.
    Office tools next: .ics invites, long-document summarize/translate, OCR of scans; live currency
