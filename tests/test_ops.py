@@ -52,6 +52,18 @@ def wait_for(fn, timeout=30, step=0.2):
 
 # ---------------------------------------------------------------- engine watchdog
 
+def test_failed_reply_is_an_error_on_both_apis(make_server):
+    """When the engine fails mid-request, a non-streaming reply is HTTP 500 with the error, on
+    Ollama's /api/chat (as Ollama itself answers) as on /v1/chat/completions."""
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", env={"LLM_WATCHDOG_INTERVAL": "600"})
+    proc = s.get("/health").json()["engine_pid"]
+    os.kill(proc, signal.SIGTERM)
+    time.sleep(1)
+    r = s.post("/api/chat", json={"stream": False, "messages": [{"role": "user", "content": "hi"}]})
+    assert r.status_code == 500 and r.json()["error"]
+    assert s.chat("hi").status_code == 500
+
+
 def test_engine_crash_is_restarted_and_crash_loop_gives_up(make_server, tmp_path):
     crash = tmp_path / "crash"
     s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", env={**FAST, "FAKE_CRASH_FILE": str(crash)})

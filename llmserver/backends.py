@@ -20,7 +20,6 @@ class Backend:
     """A backend turns a chat (list of messages) into streamed text."""
 
     name = "base"
-    parallel_ok = False     # may run several replies at the same time
     vision = False          # accepts images in messages
     ctx: Optional[int] = None  # context length, if known
 
@@ -45,7 +44,6 @@ class EchoBackend(Backend):
     """Fake model for testing the server and UI without a GPU."""
 
     name = "echo"
-    parallel_ok = True
     vision = True
     ctx = 8192
 
@@ -127,7 +125,6 @@ class LlamaServerBackend(Backend):
                  cache_ram_mb: Optional[int] = None):
         import httpx
 
-        self.parallel_ok = True
         self.parallel = max(1, int(parallel or 1))
         self.name = os.path.basename(model)
         self.ctx = n_ctx
@@ -155,10 +152,10 @@ class LlamaServerBackend(Backend):
         log_dir = log_dir or os.path.join(HERE, "..", "logs")
         os.makedirs(log_dir, exist_ok=True)
         self.log_path = os.path.join(log_dir, log_name)
-        log = open(self.log_path, "w", encoding="utf-8", errors="replace")
+        self._log = open(self.log_path, "w", encoding="utf-8", errors="replace")
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
         print("Starting engine:", " ".join(cmd))
-        self.proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT,
+        self.proc = subprocess.Popen(cmd, stdout=self._log, stderr=subprocess.STDOUT,
                                      creationflags=flags)
         _ENGINES.add(self)  # tracked even while still loading, so shutdown can stop it
         atexit.register(self.close)
@@ -205,6 +202,8 @@ class LlamaServerBackend(Backend):
                     self.proc.wait(5)
                 except subprocess.TimeoutExpired:
                     pass
+        if getattr(self, "_log", None):
+            self._log.close()  # the engine's output file (a new one per engine start)
 
     def stream(self, messages, cancel, max_tokens=512, temperature=0.7, top_p=0.9,
                template_kwargs=None, tools=None, tool_choice=None, parallel_tool_calls=None):
@@ -369,10 +368,6 @@ class ModelHolder(Backend):
     @property
     def ctx(self):
         return self.backend.ctx if self.backend else None
-
-    @property
-    def parallel_ok(self) -> bool:
-        return bool(self.backend and self.backend.parallel_ok)
 
     @property
     def name(self) -> str:

@@ -250,8 +250,9 @@ class Accounts:
         u = self.get(uid)
         if not u:
             raise ValueError("User not found")
-        if u["role"] == "admin" and len([x for x in self.all() if x["role"] == "admin"]) <= 1:
-            raise ValueError("You can't delete the last admin")
+        if u["role"] == "admin" and not [x for x in self.all() if x["role"] == "admin" and not x["disabled"]
+                                         and x["id"] != uid]:
+            raise ValueError("You can't delete the last admin")  # (a disabled admin can't sign in)
         with self.lock:
             self.db.execute("DELETE FROM chats WHERE user_id = ?", (uid,))
             self.db.execute("DELETE FROM users WHERE id = ?", (uid,))
@@ -598,7 +599,5 @@ def remote_info(port: int) -> dict:
             if re.search(rf"(127\.0\.0\.1|localhost):{port}/?$", proxy):
                 host, _, p = hostport.rpartition(":")
                 url = f"https://{host}" + ("" if p == "443" else f":{p}")
-    if not url and (status.get("Self") or {}).get("DNSName"):
-        pass  # Tailscale is installed but this server isn't shared
     return {"installed": True, "enabled": bool(url), "url": url,
             "logged_in": status.get("BackendState") == "Running"}

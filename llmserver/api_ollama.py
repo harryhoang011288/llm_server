@@ -126,7 +126,8 @@ def register(app, deps):
         last = None
         async for line in gen():
             last = line
-        return JSONResponse(json.loads(last))
+        reply = json.loads(last)
+        return JSONResponse(reply, status_code=500 if "error" in reply else 200)  # as Ollama does
 
     @app.post("/api/chat")
     async def ollama_chat(request: Request):
