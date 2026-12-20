@@ -2,20 +2,15 @@
 """
 llm_server.py - a small self-hosted LLM server.
 
-Backends (picked from --model / --llama-server):
+Engines (picked from --model / --llama-server):
   * llama-server       --llama-server ./engine/llama-server.exe --model ./models/model.gguf
                        (runs the official llama.cpp server as the engine; used by the
                         Windows and Linux installers; --device cpu runs it without a GPU)
-  * GGUF (llama.cpp)   --model ./models/qwen2.5-7b-instruct-q4_k_m.gguf
-                       --model Qwen/Qwen2.5-7B-Instruct-GGUF --gguf-file "*q4_k_m.gguf"
-  * Hugging Face       --model Qwen/Qwen2.5-1.5B-Instruct   [--4bit]
   * Echo (testing)     --model echo   (no model, repeats your message)
 
-Features:
-  * OpenAI-compatible API: /v1/chat/completions (streaming), /v1/models
-  * Built-in web chat page at /
-  * Request queue so several users can share one GPU
-  * Optional API key, /health endpoint
+Features: chat web app at /, OpenAI- and Ollama-compatible APIs, web search and knowledge
+base tools, accounts with per-member limits, API keys, request queue with parallel replies,
+model manager, usage stats, backups. See README.md and CLAUDE.md.
 
 Run:
   python llm_server.py serve --model echo
@@ -302,106 +297,6 @@ class LlamaServerBackend(Backend):
             yield stats  # usage + speed, sent to the client at the end
 
 
-class GGUFBackend(Backend):
-    """llama.cpp via llama-cpp-python. Best for quantized models on modest GPUs."""
-
-    def __init__(self, model: str, gguf_file: Optional[str], n_ctx: int, gpu_layers: int):
-        from llama_cpp import Llama
-
-        common = dict(n_ctx=n_ctx, n_gpu_layers=gpu_layers, verbose=False)
-        if gguf_file:  # download from a Hugging Face repo
-            self.llm = Llama.from_pretrained(repo_id=model, filename=gguf_file, **common)
-            self.name = f"{model}/{gguf_file}"
-        else:          # local file
-            self.llm = Llama(model_path=model, **common)
-            self.name = os.path.basename(model)
-
-    def stream(self, messages, cancel, max_tokens=512, temperature=0.7, top_p=0.9,
-               template_kwargs=None, tools=None, **_):
-        messages = text_only(messages)
-        chunks = self.llm.create_chat_completion(
-            messages=messages, max_tokens=max_tokens,
-            temperature=temperature, top_p=top_p, stream=True,
-        )
-        finish = None
-        try:
-            for chunk in chunks:
-                if cancel.is_set():
-                    return
-                if chunk["choices"][0].get("finish_reason"):
-                    finish = chunk["choices"][0]["finish_reason"]
-                piece = chunk["choices"][0]["delta"].get("content")
-                if piece:
-                    yield piece
-            if finish:
-                yield {"finish_reason": finish}
-        finally:
-            chunks.close()  # stops llama.cpp generating
-
-
-class HFBackend(Backend):
-    """Hugging Face transformers. Runs any HF chat model; --4bit saves VRAM."""
-
-    def __init__(self, model: str, load_4bit: bool):
-        import torch
-        from transformers import AutoModelForCausalLM, AutoTokenizer
-
-        self.name = model
-        if torch.cuda.is_available():
-            device, dtype = "cuda", torch.float16
-        elif torch.backends.mps.is_available():
-            device, dtype = "mps", torch.float16
-        else:
-            device, dtype = "cpu", torch.float32
-
-        self.tokenizer = AutoTokenizer.from_pretrained(model)
-        kwargs = {"torch_dtype": dtype}
-        if load_4bit:
-            from transformers import BitsAndBytesConfig
-            kwargs["quantization_config"] = BitsAndBytesConfig(
-                load_in_4bit=True, bnb_4bit_compute_dtype=torch.float16)
-            kwargs["device_map"] = "auto"
-        self.model = AutoModelForCausalLM.from_pretrained(model, **kwargs)
-        if not load_4bit:
-            self.model.to(device)
-        self.model.eval()
-
-    def stream(self, messages, cancel, max_tokens=512, temperature=0.7, top_p=0.9,
-               template_kwargs=None, tools=None, **_):
-        from transformers import StoppingCriteria, StoppingCriteriaList, TextIteratorStreamer
-
-        messages = text_only(messages)
-
-        class StopOnCancel(StoppingCriteria):
-            def __call__(self, input_ids, scores, **kwargs):
-                return cancel.is_set()
-
-        prompt = self.tokenizer.apply_chat_template(
-            messages, tokenize=False, add_generation_prompt=True,
-            **(template_kwargs or {}))
-        inputs = self.tokenizer(prompt, return_tensors="pt").to(self.model.device)
-        streamer = TextIteratorStreamer(
-            self.tokenizer, skip_prompt=True, skip_special_tokens=True)
-        gen = dict(
-            **inputs, streamer=streamer, max_new_tokens=max_tokens,
-            do_sample=temperature > 0,
-            pad_token_id=self.tokenizer.eos_token_id,
-            stopping_criteria=StoppingCriteriaList([StopOnCancel()]),
-        )
-        if temperature > 0:
-            gen.update(temperature=temperature, top_p=top_p)
-
-        thread = threading.Thread(target=self.model.generate, kwargs=gen, daemon=True)
-        thread.start()
-        try:
-            for piece in streamer:
-                if piece:
-                    yield piece
-        finally:
-            cancel.set()
-            thread.join()
-
-
 WATCHDOG_INTERVAL = float(os.environ.get("LLM_WATCHDOG_INTERVAL", 10))   # seconds between checks
 WATCHDOG_MISSES = int(os.environ.get("LLM_WATCHDOG_MISSES", 6))          # failed checks = hung
 WATCHDOG_BACKOFF = [float(x) for x in os.environ.get("LLM_WATCHDOG_BACKOFF", "5,15,30,60,120").split(",")]
@@ -424,7 +319,6 @@ class ModelHolder(Backend):
             threading.Thread(target=self._watchdog, daemon=True).start()
 
     def _watchdog(self):
-        import httpx
         misses = 0
         while True:
             time.sleep(WATCHDOG_INTERVAL)
@@ -546,11 +440,8 @@ def load_backend(args) -> Backend:
                                   threads=getattr(args, "threads", 0),
                                   cache_ram_mb=prompt_cache_mb("cpu" if args.gpu_layers == 0 else "gpu",
                                                                system_memory()))
-    if args.model.lower().endswith(".gguf") or args.gguf_file:
-        print(f"Loading GGUF model {args.model} (GPU layers: {args.gpu_layers}) ...")
-        return GGUFBackend(args.model, args.gguf_file, args.ctx, args.gpu_layers)
-    print(f"Loading Hugging Face model {args.model} ...")
-    return HFBackend(args.model, args.load_4bit)
+    raise ValueError(f"--model {args.model}: models run on the llama.cpp engine; pass "
+                     "--llama-server path/to/llama-server (or --model echo for testing)")
 
 
 # =============================================================== web search
@@ -2686,9 +2577,6 @@ class Auth:
     def has_password(self) -> bool:
         return any(u.get("pw_hash") for u in self.accounts.all())
 
-    @property
-    def password_hash(self):  # the admin's (kept for older callers)
-        return self.accounts.admin().get("pw_hash")
 
     @property
     def public(self) -> bool:
@@ -2794,8 +2682,6 @@ class Auth:
             return None
         return u
 
-    def token_ok(self, token: Optional[str]) -> bool:
-        return self.token_user(token) is not None
 
     @property
     def keys(self) -> List[dict]:
@@ -3055,8 +2941,6 @@ class Backups:
 
 # =============================================================== usage stats
 
-import sqlite3
-
 
 class Stats:
     """Requests, tokens and speed, kept in a small SQLite file."""
@@ -3311,7 +3195,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
               stats: Optional[Stats] = None, embedder: Optional[EmbedHolder] = None,
               host: str = "127.0.0.1", cors: bool = True, public_url: Optional[str] = None,
               backups: Optional["Backups"] = None):
-    from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
+    from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
     from fastapi.responses import (FileResponse, JSONResponse, RedirectResponse,
                                    StreamingResponse)
     from fastapi.staticfiles import StaticFiles
@@ -3356,8 +3240,6 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
 
     auth = auth or Auth(None, api_key, None)
 
-    def check_key(authorization: Optional[str]):
-        pass  # access is checked for every request by the middleware below
 
     ADMIN_PATHS = ("/api/models", "/api/downloads", "/api/hf/", "/api/settings", "/api/remote",
                    "/api/connect", "/api/keys", "/api/users", "/api/backups", "/api/tools/")
@@ -3462,6 +3344,43 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
         return any(isinstance(m, dict) and (m.get("images") or (isinstance(m.get("content"), list) and
                    any(p.get("type") == "image_url" for p in m["content"]))) for m in messages)
 
+    # ---------------------------------------------------------- shared by the chat endpoints
+    def check_member(request, counts_message: bool, messages) -> tuple:
+        """Daily limits, and whether this member may send images. Returns (user, limits)."""
+        user, lim = enforce(request, counts_message=counts_message)
+        if lim and not lim["uploads"] and has_images(messages):
+            raise HTTPException(status_code=403, detail="Your account can't send images")
+        return user, lim
+
+    def require_model():
+        status = getattr(backend, "status", "ok")
+        if status != "ok":
+            raise HTTPException(status_code=503, detail=(
+                "Model is still loading, try again shortly" if status == "loading"
+                else f"Model failed to load: {backend.error}"))
+
+    def reserve_queue() -> Scheduler:
+        """The scheduler, if it can take one more request (else 503)."""
+        sched: Scheduler = state["sched"]
+        try:
+            sched.check_capacity()
+        except QueueFull:
+            raise HTTPException(status_code=503, detail="Server busy, try again shortly")
+        return sched
+
+    def usage_recorder(request, endpoint: str, msgs: List[dict]):
+        """record(stats, reply_chars, ok) logs one reply; token counts are estimated
+        (4 characters per token) when the engine didn't report them."""
+        t0 = time.time()
+
+        def record(st: dict, text_len: int, ok: bool = True):
+            u = st.get("usage") or {}
+            rec(request, backend.name, endpoint,
+                u.get("prompt_tokens") or sum(len(str(m.get("content"))) for m in msgs) // 4,
+                u.get("completion_tokens") or text_len // 4,
+                int((time.time() - t0) * 1000), st.get("tokens_per_second"), ok)
+        return record
+
     # ---------------------------------------------------------- me, chats, users
     @app.get("/api/me")
     def me(request: Request):
@@ -3542,7 +3461,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
     def update_user(uid: str, body: dict):
         try:
             fields = {k: body[k] for k in ("username", "limits", "role", "disabled") if k in body}
-            u = auth.accounts.update(uid, **fields)
+            auth.accounts.update(uid, **fields)
             if body.get("password"):
                 auth.accounts.set_password(uid, body["password"])
         except ValueError as e:
@@ -3839,16 +3758,13 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
                 "capabilities": caps, "modified_at": e["modified_at"]}
 
     async def ollama_run(msgs, body, request, endpoint, make_chunk, make_final):
-        if getattr(backend, "status", "ok") != "ok":
-            raise HTTPException(status_code=503, detail="Model is still loading")
+        require_model()
         follow_up = bool(msgs) and msgs[-1].get("role") == "tool"
         if follow_up:
             endpoint = "tool result"
-        _, lim = enforce(request, counts_message=not follow_up)
+        _, lim = check_member(request, not follow_up, body.get("messages") or [body])
         if lim and not lim["thinking"]:
             body["think"] = False
-        if lim and not lim["uploads"] and has_images(body.get("messages") or [body]):
-            raise HTTPException(status_code=403, detail="Your account can't send images")
         o = body.get("options") or {}
         max_t = o.get("num_predict")
         opts = dict(max_tokens=max_t if isinstance(max_t, int) and max_t > 0 else default_max_tokens,
@@ -3856,11 +3772,8 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
                     template_kwargs={"enable_thinking": bool(body.get("think"))} if "think" in body else None)
         if body.get("tools"):  # the app's own tools (/api/chat)
             opts["client_tools"] = clean_client_tools(body["tools"])
-        sched: Scheduler = state["sched"]
-        try:
-            sched.check_capacity()
-        except QueueFull:
-            raise HTTPException(status_code=503, detail="Server busy")
+        sched = reserve_queue()
+        record = usage_recorder(request, endpoint, msgs)
         t0, split = time.time(), ThinkSplitter()
         stream = body.get("stream", True)
         holder = {"stats": {}, "think": "", "text": "", "ok": True}
@@ -3894,12 +3807,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
                 yield json.dumps({"error": str(e)}) + "\n"
                 return
             finally:
-                u = holder["stats"].get("usage") or {}
-                rec(request, backend.name, endpoint,
-                             u.get("prompt_tokens") or sum(len(str(m.get("content"))) for m in msgs) // 4,
-                             u.get("completion_tokens") or len(holder["text"]) // 4,
-                             int((time.time() - t0) * 1000), holder["stats"].get("tokens_per_second"),
-                             holder["ok"])
+                record(holder["stats"], len(holder["text"]), holder["ok"])
             st, ns = holder["stats"], int((time.time() - t0) * 1e9)
             u = st.get("usage") or {}
             final = {"done": True, "done_reason": "length" if st.get("finish_reason") == "length" else "stop",
@@ -4096,9 +4004,8 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
 
     # ---------------------------------------------------------- files
     @app.post("/v1/files/extract")
-    async def extract(request: Request, file: UploadFile = File(...), authorization: Optional[str] = Header(None)):
+    async def extract(request: Request, file: UploadFile = File(...)):
         """Returns the text of an uploaded document, for putting into a chat."""
-        check_key(authorization)
         _, lim = enforce(request, counts_message=False)
         if lim and not lim["uploads"]:
             raise HTTPException(status_code=403, detail="Your account can't upload files")
@@ -4125,8 +4032,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
         return p
 
     @app.get("/api/models")
-    def list_models(authorization: Optional[str] = Header(None)):
-        check_key(authorization)
+    def list_models():
         m = mgr()
         return {"models": m.local_models(), "downloads": m.download_list(),
                 "vram_gb": None if m.device == "cpu" else m.vram_total, "device": m.device,
@@ -4134,8 +4040,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
                 "status": getattr(backend, "status", "ok"), "folder": m.dir}
 
     @app.post("/api/models/activate")
-    def activate(body: dict, authorization: Optional[str] = Header(None)):
-        check_key(authorization)
+    def activate(body: dict):
         if state["sched"].active or state["sched"].waiting:
             raise HTTPException(status_code=409, detail="A reply is being generated; try again when it's done")
         try:
@@ -4145,8 +4050,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
         return {"ok": True}
 
     @app.post("/api/models/delete")
-    def delete_model(body: dict, authorization: Optional[str] = Header(None)):
-        check_key(authorization)
+    def delete_model(body: dict):
         try:
             mgr().delete(body_path(body))
         except (ValueError, OSError) as e:
@@ -4154,8 +4058,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
         return {"ok": True}
 
     @app.post("/api/downloads")
-    def start_download(body: dict, authorization: Optional[str] = Header(None)):
-        check_key(authorization)
+    def start_download(body: dict):
         m = mgr()
         try:
             ids = [m.start_download(body.get("repo", ""), body.get("file", ""))]
@@ -4166,22 +4069,19 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
         return {"ids": ids}
 
     @app.post("/api/downloads/{did}/cancel")
-    def cancel_download(did: str, authorization: Optional[str] = Header(None)):
-        check_key(authorization)
+    def cancel_download(did: str):
         mgr().cancel(did)
         return {"ok": True}
 
     @app.get("/api/hf/search")
-    async def hf_search(q: str, authorization: Optional[str] = Header(None)):
-        check_key(authorization)
+    async def hf_search(q: str):
         try:
             return {"results": await mgr().hf_search(q)}
         except Exception as e:
             raise HTTPException(status_code=502, detail=f"Hugging Face search failed: {e}")
 
     @app.get("/api/hf/files")
-    async def hf_files(repo: str, authorization: Optional[str] = Header(None)):
-        check_key(authorization)
+    async def hf_files(repo: str):
         try:
             return await mgr().hf_files(repo)
         except ValueError as e:
@@ -4190,34 +4090,23 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
             raise HTTPException(status_code=502, detail=f"Could not list files: {e}")
 
     @app.get("/v1/models")
-    def models(authorization: Optional[str] = Header(None)):
-        check_key(authorization)
+    def models():
         return {"object": "list",
                 "data": [{"id": backend.name, "object": "model", "owned_by": "local"}]}
 
     @app.post("/v1/chat/completions")
-    async def chat(req: ChatRequest, request: Request, authorization: Optional[str] = Header(None)):
-        check_key(authorization)
+    async def chat(req: ChatRequest, request: Request):
         purpose = request.headers.get("x-purpose", "")
         follow_up = bool(req.messages) and req.messages[-1].role == "tool"  # an app's tool results
-        user, lim = enforce(request, counts_message=purpose != "summary" and not follow_up)
+        user, lim = check_member(request, purpose != "summary" and not follow_up,
+                                 [m.model_dump() for m in req.messages])
         if lim:  # what this member may use
             if not lim["web"]:
                 req.web_search = False
             if not lim["thinking"]:
                 req.chat_template_kwargs = {**(req.chat_template_kwargs or {}), "enable_thinking": False}
-            if not lim["uploads"] and has_images([m.model_dump() for m in req.messages]):
-                raise HTTPException(status_code=403, detail="Your account can't send images")
-        status = getattr(backend, "status", "ok")
-        if status != "ok":
-            raise HTTPException(status_code=503, detail=(
-                "Model is still loading, try again shortly" if status == "loading"
-                else f"Model failed to load: {backend.error}"))
-        sched: Scheduler = state["sched"]
-        try:
-            sched.check_capacity()
-        except QueueFull:
-            raise HTTPException(status_code=503, detail="Server busy, try again shortly")
+        require_model()
+        sched = reserve_queue()
 
         msgs = [m.model_dump(exclude_none=True) for m in req.messages]
         kb_colls = None
@@ -4234,7 +4123,6 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
                     tool_ctx=ToolContext(user, req.timezone, user_text(msgs)))
         cid = f"chatcmpl-{uuid.uuid4().hex[:12]}"
         created = int(time.time())
-        t0 = time.time()
         endpoint = ("summary" if purpose == "summary" else "tool result" if follow_up
                     else "documents chat" if req.knowledge_base
                     else "web search chat" if req.web_search else "tools chat" if srv_tools else "chat")
@@ -4248,43 +4136,36 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
                 out.append({"index": i, **x} if stream else x)
             return out
 
-        def record(st, text_len, ok=True):
-            u = st.get("usage") or {}
-            rec(request, backend.name, endpoint,
-                         u.get("prompt_tokens") or sum(len(str(m.get("content"))) for m in msgs) // 4,
-                         u.get("completion_tokens") or text_len // 4,
-                         int((time.time() - t0) * 1000), st.get("tokens_per_second"), ok)
+        record = usage_recorder(request, endpoint, msgs)
 
-        def chunk(delta, finish=None):
-            return {"id": cid, "object": "chat.completion.chunk", "created": created,
-                    "model": backend.name,
-                    "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+        def frame(**fields) -> str:
+            """One server-sent event in OpenAI's chunk format."""
+            return "data: " + json.dumps({"id": cid, "object": "chat.completion.chunk", "created": created,
+                                          "model": backend.name, **fields}) + "\n\n"
+
+        def chunk(delta, finish=None) -> str:
+            return frame(choices=[{"index": 0, "delta": delta, "finish_reason": finish}])
 
         if req.stream:
             async def events():
                 stats, n_chars, ok = {}, 0, True
                 try:
-                    yield f"data: {json.dumps(chunk({'role': 'assistant'}))}\n\n"
+                    yield chunk({"role": "assistant"})
                     async for piece in sched.stream(msgs, **opts):
                         if isinstance(piece, dict):
                             if "search" in piece:  # tell the client what's being searched
-                                ev = {"id": cid, "object": "chat.completion.chunk", "created": created,
-                                      "model": backend.name, "choices": [], "search": piece["search"]}
-                                yield f"data: {json.dumps(ev)}\n\n"
+                                yield frame(choices=[], search=piece["search"])
                             elif "tool_calls" in piece:  # calls to the app's own tools
-                                yield f"data: {json.dumps(chunk({'tool_calls': openai_calls(piece['tool_calls'], True)}))}\n\n"
+                                yield chunk({"tool_calls": openai_calls(piece["tool_calls"], True)})
                             else:
                                 stats = piece
                             continue
                         n_chars += len(piece)
-                        yield f"data: {json.dumps(chunk({'content': piece}))}\n\n"
-                    yield f"data: {json.dumps(chunk({}, stats.get('finish_reason', 'stop')))}\n\n"
+                        yield chunk({"content": piece})
+                    yield chunk({}, stats.get("finish_reason", "stop"))
                     if stats:  # OpenAI-style usage chunk (+ our speed figure)
-                        final = {"id": cid, "object": "chat.completion.chunk",
-                                 "created": created, "model": backend.name, "choices": [],
-                                 "usage": stats.get("usage"),
-                                 "tokens_per_second": stats.get("tokens_per_second")}
-                        yield f"data: {json.dumps(final)}\n\n"
+                        yield frame(choices=[], usage=stats.get("usage"),
+                                    tokens_per_second=stats.get("tokens_per_second"))
                 except QueueFull:
                     ok = False
                     yield f"data: {json.dumps({'error': {'message': 'Server busy'}})}\n\n"
@@ -4414,20 +4295,15 @@ def main():
                                     "engine-pick"], nargs="?",
                    default="serve")
     p.add_argument("--model", default=env("MODEL", "echo"),
-                   help="Path to .gguf, HF repo id, or 'echo' for testing")
-    p.add_argument("--gguf-file", default=env("GGUF_FILE", None),
-                   help="With an HF repo id: which .gguf file to download (wildcards ok)")
+                   help="Path to a .gguf file (with --llama-server), or 'echo' for testing")
     p.add_argument("--ctx", type=int, default=int(env("CTX", 16384)),
-                   help="Context length for GGUF models")
+                   help="Context length")
     p.add_argument("--gpu-layers", type=int, default=int(env("GPU_LAYERS", -1)),
-                   help="GGUF layers to put on the GPU (-1 = all)")
+                   help="Model layers to put on the GPU (-1 = all)")
     p.add_argument("--device", choices=["gpu", "cpu"], default=env("DEVICE", "gpu"),
                    help="cpu = no GPU: the engine runs on the processor (same as --gpu-layers 0)")
     p.add_argument("--threads", type=int, default=int(env("THREADS", 0)),
                    help="CPU threads for the engine (0 = llama.cpp's default: the physical cores)")
-    p.add_argument("--4bit", dest="load_4bit", action="store_true",
-                   default=env("4BIT", "") == "1",
-                   help="Load HF models in 4-bit (needs bitsandbytes)")
     p.add_argument("--host", default=env("HOST", "127.0.0.1"))
     p.add_argument("--port", type=int, default=int(env("PORT", 8000)))
     p.add_argument("--api-key", default=env("API_KEY", None) or None)

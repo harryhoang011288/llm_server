@@ -220,7 +220,7 @@ To run against a real llama.cpp build:
 `python llm_server.py serve --llama-server path/to/llama-server.exe --model path/to/model.gguf [--mmproj vision.gguf] [--embed-model embed.gguf] --config ./dev/config.json`
 (add `--device cpu` for a CPU-only build or machine).
 
-`llm_server.py` also still contains two optional backends that the installer doesn't use: `--model x.gguf` without `--llama-server`, which needs `llama-cpp-python`, and a Hugging Face model id, which needs `torch` and `transformers`. They don't support tools, vision, parallel replies or embeddings.
+Models always run on the llama.cpp engine: `--model x.gguf` needs `--llama-server` (only `--model echo` works without it).
 
 ## Options
 

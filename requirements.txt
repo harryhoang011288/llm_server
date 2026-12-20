@@ -12,6 +12,3 @@ tzdata                    # time zones for the get_datetime tool (Windows has no
 pystray>=0.19             # Windows tray icon (windows/tray.py)
 pillow>=10                # tray icon image
 
-# Optional legacy backends (not used by the installer):
-#   CMAKE_ARGS="-DGGML_CUDA=on" pip install llama-cpp-python      # --model x.gguf without --llama-server
-#   pip install torch transformers accelerate bitsandbytes          # Hugging Face model ids

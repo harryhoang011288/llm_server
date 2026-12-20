@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from conftest import FAKE_ENGINE, REMOTE, set_password
+from conftest import FAKE_ENGINE, set_password
 
 
 def test_only_this_pc_until_something_is_set_up(make_server):

@@ -22,6 +22,7 @@ pip install -r requirements.txt -r requirements-dev.txt
 python -m playwright install chromium            # once, for browser tests
 python -m pytest                                 # everything (~3.5 min): 89 API + 5 browser tests
 python -m pytest -m "not browser and not slow"   # fast subset
+python -m pytest tests/test_units.py             # helper unit tests only (~1 s)
 python windows/build.py                          # REQUIRED after any change -> dist/install.ps1
 python linux/build.py                            # REQUIRED after any change -> dist/install.sh
 python tools/check_ps.py                         # PowerShell 5.1 static checks
@@ -91,14 +92,15 @@ Always use a separate `--config` per dev/test server: `accounts.db` lives next t
 - **Windows glue**: PowerShell 5.1, Task Scheduler (S4U), WScript.Shell shortcuts, winget /
   python.org for Python, curl.exe downloads.
 - **Linux glue**: bash, systemd, setpriv (no-systemd fallback), the system Python 3.10+ + venv, curl.
-- Legacy optional backends still in `llm_server.py`: `GGUFBackend` (llama-cpp-python) and
-  `HFBackend` (transformers). Not used by the installer; no tools/vision/parallel/embeddings.
+- Only the llama.cpp engine (plus `echo` for tests) is supported. The old llama-cpp-python and
+  transformers backends were removed in the Dec 2026 cleanup; `--model x.gguf` without
+  `--llama-server` now fails to load with a message that says so.
 
 ## File structure
 
 ```
-llm_server.py            The whole server (~4.3k lines). Sections, in order:
-                           backends (Echo, LlamaServer + _ENGINES, GGUF, HF) · ModelHolder (bg load + engine watchdog)
+llm_server.py            The whole server (~4.4k lines). Sections, in order:
+                           backends (Echo, LlamaServer + _ENGINES) · ModelHolder (bg load + engine watchdog)
                            web search + safe_get · knowledge base · tools (Tool, starter tools, ToolRegistry, stream_with_tools)
                            Scheduler (slots/queue) · file extraction · VRAM presets + model manager (HF) · Backups · Stats · EmbedHolder · Ollama helpers · Accounts + Auth
                            build_app() (middleware + all endpoints) · terminal chat · main()/CLI
@@ -132,6 +134,8 @@ tests/test_ops.py        Watchdogs, supervisor, tray logic + engine updater, ins
 tests/test_ui.py         Playwright smoke tests (marker: browser)
 tests/test_server_mode.py  Proxy port, password rules, lockout persistence, VRAM presets, backups/restore, service supervisor
 tests/test_tools.py      App tools pass-through (OpenAI, Ollama, OpenAI SDK), server tools, plugins, permissions, calculator, read_url
+tests/test_units.py      Fast unit tests for helpers (no servers): think splitting, file extraction, chunking,
+                         DuckDuckGo parsing, host/origin checks, sessions, passwords (~1 s)
 tests/test_linux_cpu.py  CPU engine flags, CPU presets/fit labels, engine-pick (release names), tray CPU build,
                          install.sh payload + shellcheck, full desktop install/update/uninstall with a fake engine (slow),
                          supervisor kills a crashed server's engines
@@ -308,13 +312,12 @@ install, all-users Python, 27B/35B-A3B GGUF file names and VRAM fit, WinSW SHA-2
   session-0 server, Tailscale Serve flow, firewall/UAC flows, live DuckDuckGo HTML, real HF API.
 
 **2. Known gaps / tech debt**
-- `llm_server.py` (~3.1k lines) and `index.html` (~2.1k) are big single files; split once the
-  Windows behaviour is confirmed.
+- `llm_server.py` (~4.4k lines) and `index.html` (~2.2k) are big single files; split once the
+  Windows behaviour is confirmed (cleanup item 3: package split, item 5: page into CSS/JS files).
 - Ollama-only apps on other devices must send a key header (many can't).
 - No UI for backups yet (API + CLI only); no restore command (manual copy, see README).
 - No similarity floor in KB search (always returns top-k).
 - Chats stored as whole JSON blobs (fine at home scale; images inflate them).
-- Legacy GGUF/HF backends are untested and could be removed.
 - Windows: a server that crashes hard (killed) can leave its engines running until the next stop
   (stop.ps1 / service stop cleans them); POSIX kills them through the process group.
 

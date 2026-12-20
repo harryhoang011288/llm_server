@@ -1,0 +1,249 @@
+"""Fast unit tests for small helpers in llm_server.py (no server processes, no network).
+
+These pin down behaviour that the end-to-end tests only reach indirectly, so refactors of
+the helpers can be checked in a second instead of a full server run.
+"""
+import importlib.util
+import io
+import sys
+
+import pytest
+
+from conftest import SERVER, make_pdf
+
+
+@pytest.fixture(scope="module")
+def mod():
+    spec = importlib.util.spec_from_file_location("llm_server_units", SERVER)
+    m = importlib.util.module_from_spec(spec)
+    argv, sys.argv = sys.argv, ["x"]
+    try:
+        spec.loader.exec_module(m)
+    finally:
+        sys.argv = argv
+    return m
+
+
+# ---------------------------------------------------------------- think splitting
+
+def split_all(mod, pieces):
+    s, think, answer = mod.ThinkSplitter(), "", ""
+    for p in pieces:
+        t, a = s.feed(p)
+        think, answer = think + t, answer + a
+    t, a = s.flush()
+    return think + t, answer + a
+
+
+@pytest.mark.parametrize("pieces", [
+    ["<think>plan</think>Answer"],
+    ["<thi", "nk>pl", "an</th", "ink>Ans", "wer"],
+    list("<think>plan</think>Answer"),
+])
+def test_think_splitter_any_chunking(mod, pieces):
+    assert split_all(mod, pieces) == ("plan", "Answer")
+
+
+def test_think_splitter_plain_and_unclosed(mod):
+    assert split_all(mod, ["Just ", "text < 5"]) == ("", "Just text < 5")
+    assert split_all(mod, ["<think>still thinking"]) == ("still thinking", "")
+    assert split_all(mod, ["a<think>x</think>b<think>y</think>c"]) == ("xy", "abc")
+
+
+# ---------------------------------------------------------------- message shapes
+
+def test_text_only_flattens_parts(mod):
+    msgs = [{"role": "user", "content": [{"type": "text", "text": "a"},
+                                         {"type": "image_url", "image_url": {"url": "data:x"}},
+                                         {"type": "text", "text": "b"}]},
+            {"role": "assistant", "content": "plain", "extra": 1}]
+    assert mod.text_only(msgs) == [{"role": "user", "content": "a\nb"},
+                                   {"role": "assistant", "content": "plain", "extra": 1}]
+
+
+def test_ollama_messages_images(mod):
+    out = mod.ollama_messages([
+        {"role": "user", "content": "what is this", "images": ["QUJD", "data:image/png;base64,REVG"]},
+        {"content": None},
+    ])
+    assert out[0]["content"][0] == {"type": "text", "text": "what is this"}
+    assert out[0]["content"][1]["image_url"]["url"] == "data:image/jpeg;base64,QUJD"
+    assert out[0]["content"][2]["image_url"]["url"] == "data:image/png;base64,REVG"
+    assert out[1] == {"role": "user", "content": ""}
+
+
+# ---------------------------------------------------------------- file extraction
+
+def test_extract_text_encodings(mod):
+    assert mod.extract_text("a.txt", "héllo".encode("utf-8-sig")) == "héllo"
+    assert mod.extract_text("a.txt", "héllo".encode("utf-16")) == "héllo"
+    assert mod.extract_text("a.txt", "héllo".encode("cp1252")) == "héllo"
+    assert mod.extract_text("noext", b"just text") == "just text"
+
+
+def test_extract_text_refuses(mod):
+    for name, data, words in [("a.exe", b"MZ", "aren't supported"),
+                              ("blob", b"\x00\x01\x02", "doesn't look like a text file"),
+                              ("a.pdf", b"not a pdf", "Could not read PDF"),
+                              ("a.docx", b"nope", "Could not read Word"),
+                              ("a.xlsx", b"nope", "Could not read Excel")]:
+        with pytest.raises(mod.FileError, match=words):
+            mod.extract_text(name, data)
+    with pytest.raises(mod.FileError, match="30 MB"):
+        mod.extract_text("big.txt", b"x" * (mod.MAX_FILE_BYTES + 1))
+
+
+def test_extract_text_office_and_pdf(mod, tmp_path):
+    import docx
+    import openpyxl
+
+    d = docx.Document()
+    d.add_paragraph("Intro line")
+    t = d.add_table(rows=1, cols=2)
+    t.rows[0].cells[0].text, t.rows[0].cells[1].text = "k", "v"
+    buf = io.BytesIO()
+    d.save(buf)
+    assert mod.extract_text("a.docx", buf.getvalue()) == "Intro line\n\nk | v"
+
+    wb = openpyxl.Workbook()
+    wb.active.title = "Costs"
+    wb.active.append(["item", 3])
+    wb.active.append([None, None])
+    buf = io.BytesIO()
+    wb.save(buf)
+    assert mod.extract_text("a.xlsx", buf.getvalue()) == "## Sheet: Costs\nitem\t3"
+
+    empty = openpyxl.Workbook()
+    buf = io.BytesIO()
+    empty.save(buf)
+    with pytest.raises(mod.FileError, match="empty"):
+        mod.extract_text("e.xlsx", buf.getvalue())
+
+    make_pdf(tmp_path / "r.pdf", ["First page.", "Second page."])
+    text = mod.extract_text("r.pdf", (tmp_path / "r.pdf").read_bytes())
+    assert text.startswith("[Page 1]\n") and "[Page 2]\nSecond page." in text
+
+
+def test_chunk_text_keeps_pages_and_size(mod):
+    text = "[Page 1]\n" + "\n\n".join(f"Sentence number {i} is here." for i in range(80)) + "\n[Page 2]\nShort tail paragraph."
+    chunks = mod.chunk_text(text, size=300, overlap=50)
+    assert {p for p, _ in chunks} == {1, 2}
+    assert all(len(t) <= 300 for _, t in chunks)
+    assert chunks[-1] == (2, "Short tail paragraph.")
+
+
+# ---------------------------------------------------------------- web search parsing
+
+def test_search_ddg_parses_results(mod, monkeypatch):
+    import httpx
+
+    page = ('<div class="result results_links"><a class="result__a" href="//duckduckgo.com/l/?uddg='
+            'https%3A%2F%2Fexample.com%2Fa&amp;rut=1">Example &amp; Co</a>'
+            '<a class="result__snippet" href="x">Some <b>snippet</b></a></div>'
+            '<div class="result results_links"><a class="result__a" href="https://duckduckgo.com/y.js?ad=1">Ad</a></div>'
+            '<div class="result results_links"><a class="result__a" href="https://second.org/">Second</a></div>')
+
+    class Resp:
+        text = page
+
+        def raise_for_status(self):
+            pass
+
+    monkeypatch.setattr(httpx, "post", lambda *a, **k: Resp())
+    assert mod.search_ddg("q") == [
+        {"title": "Example & Co", "url": "https://example.com/a", "snippet": "Some snippet"},
+        {"title": "Second", "url": "https://second.org/", "snippet": ""},
+    ]
+    assert len(mod.search_ddg("q", n=1)) == 1
+
+
+# ---------------------------------------------------------------- host and origin checks
+
+@pytest.mark.parametrize("value,expected", [
+    ("localhost:8000", ("localhost", 8000)),
+    ("LOCALHOST.", ("localhost", None)),
+    ("[::1]:8000", ("::1", 8000)),
+    ("[::1]", ("::1", None)),
+    ("127.0.0.1:abc", ("127.0.0.1", -1)),
+    ("", ("", None)),
+])
+def test_split_host_port(mod, value, expected):
+    assert mod.split_host_port(value) == expected
+
+
+def test_is_loopback_name(mod):
+    assert all(mod.is_loopback_name(h) for h in ("localhost", "127.0.0.1", "127.8.9.10", "::1"))
+    assert not any(mod.is_loopback_name(h) for h in ("example.com", "192.168.1.5", "localhost.evil.com", ""))
+
+
+def make_request(headers=None, client="127.0.0.1", method="GET", port=8000, scheme="http"):
+    from starlette.requests import Request
+    return Request({"type": "http", "method": method, "scheme": scheme, "path": "/", "query_string": b"",
+                    "headers": [(k.lower().encode(), v.encode()) for k, v in (headers or {}).items()],
+                    "client": (client, 50000), "server": ("127.0.0.1", port)})
+
+
+@pytest.mark.parametrize("headers,method,reason", [
+    ({"host": "127.0.0.1:8000"}, "POST", None),
+    ({"host": "localhost:8000", "origin": "http://localhost:8000"}, "POST", None),
+    ({"host": "evil.com:8000"}, "GET", "host"),
+    ({"host": "localhost:8000", "origin": "null"}, "POST", "origin"),
+    ({"host": "localhost:8000", "origin": "http://localhost:9999"}, "POST", "origin"),
+    ({"host": "localhost:8000", "origin": "https://localhost:8000"}, "POST", "origin"),
+    ({"host": "localhost:8000", "sec-fetch-site": "cross-site"}, "POST", "site"),
+    ({"host": "localhost:8000", "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate"}, "GET", None),
+    ({"host": "localhost:8000", "sec-fetch-site": "same-site", "sec-fetch-mode": "cors"}, "GET", "site"),
+])
+def test_cross_site_reason(mod, headers, method, reason):
+    assert mod.Auth.cross_site_reason(make_request(headers, method=method)) == reason
+
+
+def test_from_this_pc_and_client_ip(mod, monkeypatch):
+    monkeypatch.setattr(mod.Auth, "proxy_port", None)
+    local = make_request({"host": "localhost:8000"})
+    assert mod.Auth.from_this_pc(local) and mod.Auth.is_local(local)
+    fwd = make_request({"host": "localhost:8000", "x-forwarded-for": "100.1.2.3, 10.0.0.1"})
+    assert not mod.Auth.from_this_pc(fwd)
+    assert mod.Auth.client_ip(fwd) == "100.1.2.3"  # first entry, from a program on this PC
+    lan = make_request({"x-forwarded-for": "1.2.3.4"}, client="192.168.1.9")
+    assert mod.Auth.client_ip(lan) == "192.168.1.9"  # never believed from another device
+
+    monkeypatch.setattr(mod.Auth, "proxy_port", 8001)
+    via_proxy = make_request({"host": "localhost:8001", "x-forwarded-for": "6.6.6.6, 5.5.5.5"}, port=8001)
+    assert mod.Auth.proxied(via_proxy) and not mod.Auth.from_this_pc(via_proxy)
+    assert mod.Auth.client_ip(via_proxy) == "5.5.5.5"  # last entry, set by the proxy itself
+    assert mod.Auth.is_https(via_proxy)
+    direct = make_request({"host": "localhost:8000", "x-forwarded-for": "9.9.9.9"})
+    assert mod.Auth.client_ip(direct) == "127.0.0.1"  # server mode: headers on the normal port ignored
+
+
+# ---------------------------------------------------------------- sessions and passwords
+
+def test_session_tokens(mod, tmp_path):
+    cfg = tmp_path / "config.json"
+    cfg.write_text("{}")
+    accounts = mod.Accounts(str(tmp_path / "accounts.db"), str(cfg))
+    auth = mod.Auth(str(cfg), None, None, accounts)
+    admin = accounts.admin()
+    tok = auth.make_token(admin)
+    assert auth.token_user(tok)["id"] == admin["id"]
+    assert auth.token_user(tok[:-1] + ("0" if tok[-1] != "0" else "1")) is None  # bad signature
+    assert auth.token_user("garbage") is None and auth.token_user(None) is None
+    uid, ver, exp, _ = tok.split(".")
+    expired = f"{uid}.{ver}.1"
+    assert auth.token_user(f"{expired}.{auth._sig(expired)}") is None
+    assert mod.Auth(str(cfg), None, None, accounts).token_user(tok)  # secret kept in config.json
+
+
+def test_password_hashing(mod):
+    h = mod.hash_password("correct horse battery")
+    assert mod.verify_password("correct horse battery", h)
+    assert not mod.verify_password("wrong", h)
+    assert mod.hash_password("same") != mod.hash_password("same")  # salted
+
+
+def test_load_backend_needs_the_engine(mod):
+    from types import SimpleNamespace
+    assert mod.load_backend(SimpleNamespace(model="echo", llama_server=None)).name == "echo"
+    with pytest.raises(ValueError, match="--llama-server"):
+        mod.load_backend(SimpleNamespace(model="model.gguf", llama_server=None))
