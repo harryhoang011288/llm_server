@@ -1,6 +1,8 @@
 """Sign-in, API keys, members, limits, private chats, admin-only areas, usage stats."""
 import json
 
+import httpx
+
 import pytest
 
 from conftest import FAKE_ENGINE, set_password
@@ -76,6 +78,34 @@ def test_api_keys(make_server):
     kid = s.get("/api/keys").json()["keys"][0]["id"]
     s.client.delete(f"/api/keys/{kid}")
     assert app.get("/v1/models").status_code == 401
+
+
+def test_settings_survive_changes_while_requests_arrive(make_server):
+    """Every request re-reads config.json; a write must never let one see it half-written
+    (that once replaced the whole file with a new session secret)."""
+    import threading
+    s = make_server()
+    s.post("/api/keys", json={"name": "first"})
+    before = json.loads(s.config.read_text())
+    stop = threading.Event()
+
+    def poll():
+        with httpx.Client(base_url=s.url) as c:
+            while not stop.is_set():
+                c.get("/health")
+    pollers = [threading.Thread(target=poll) for _ in range(4)]
+    for t in pollers:
+        t.start()
+    try:
+        for i in range(40):
+            assert s.post("/api/keys", json={"name": f"app {i}"}).status_code == 200
+    finally:
+        stop.set()
+        for t in pollers:
+            t.join()
+    after = json.loads(s.config.read_text())
+    assert after["session_secret"] == before["session_secret"] and after["port"] == s.port
+    assert len(after["api_keys"]) == 41
 
 
 def test_other_websites_never_get_this_pcs_admin_access(make_server):

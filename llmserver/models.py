@@ -1,6 +1,5 @@
 """Hardware detection, VRAM/CPU presets, llama.cpp release picking, ModelManager."""
 
-import json
 import os
 import re
 import subprocess
@@ -8,6 +7,8 @@ import threading
 import time
 import uuid
 from typing import TYPE_CHECKING, List, Optional
+
+from .accounts import update_json
 
 
 if TYPE_CHECKING:  # only named in a quoted type hint
@@ -313,15 +314,8 @@ class ModelManager:
     def save_config(self):
         if not self.config_path:
             return
-        try:
-            with open(self.config_path, encoding="utf-8-sig") as f:
-                cfg = json.load(f)
-        except (OSError, ValueError):
-            cfg = {}
-        cfg["model"] = os.path.abspath(self.holder.args.model)
-        cfg["mmproj"] = self.holder.args.mmproj or ""
-        with open(self.config_path, "w", encoding="utf-8") as f:
-            json.dump(cfg, f, indent=2)
+        update_json(self.config_path, lambda cfg: cfg.update(model=os.path.abspath(self.holder.args.model),
+                                                             mmproj=self.holder.args.mmproj or ""))
 
     def activate(self, path: str):
         if not self.can_switch:

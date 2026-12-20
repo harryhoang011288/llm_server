@@ -8,7 +8,7 @@ import threading
 from typing import List, Optional
 
 from .paths import HERE
-from .accounts import read_json, write_json
+from .accounts import read_json, update_json
 from .builtin_tools import builtin_tools
 from .tools import RESERVED_TOOLS, TOOL_OUTPUT, TOOL_TIMEOUT, Tool, ToolContext
 
@@ -140,9 +140,7 @@ class ToolRegistry:
         with self.lock:
             self._settings[name] = {**(self._settings.get(name) or {}), "enabled": bool(on)}
             if self.config_path:
-                cfg = read_json(self.config_path)
-                cfg["tool_settings"] = self._settings
-                write_json(self.config_path, cfg)
+                update_json(self.config_path, lambda cfg: cfg.update(tool_settings=self._settings))
 
     def listing(self) -> List[dict]:
         return [{"name": t.name, "description": t.description, "source": t.source, "enabled": self.enabled(t),

@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, List, Optional, Union
 
 from . import state as shared
 from .paths import HERE
-from .accounts import Accounts, Auth, DEFAULT_LIMITS, MIN_PASSWORD, SESSION_DAYS, read_json, remote_info, verify_password, write_json
+from .accounts import Accounts, Auth, DEFAULT_LIMITS, MIN_PASSWORD, SESSION_DAYS, remote_info, update_json, verify_password
 from .backends import Backend, stop_all_engines, text_only
 from .embeddings import EmbedHolder
 from .extract import FileError, MAX_FILE_CHARS, extract_text
@@ -360,24 +360,23 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
         name = re.sub(r"\s+", " ", str(body.get("name") or "")).strip()[:40]
         if not name:
             raise HTTPException(status_code=400, detail="Give the key a name, e.g. the app's name")
-        cfg = read_json(auth.config_path)
-        keys = cfg.get("api_keys", [])
-        if any(k["name"].lower() == name.lower() for k in keys):
-            raise HTTPException(status_code=400, detail="A key with that name already exists")
         owner = auth.accounts.get(body.get("user")) or auth.accounts.admin()
         key = "sk-local-" + secrets.token_urlsafe(24)
-        keys.append({"id": uuid.uuid4().hex[:8], "name": name, "prefix": key[:13] + "…", "user": owner["id"],
-                     "hash": hashlib.sha256(key.encode()).hexdigest(), "created": time.time()})
-        cfg["api_keys"] = keys
-        write_json(auth.config_path, cfg)
+
+        def add(cfg):
+            keys = cfg.setdefault("api_keys", [])
+            if any(k["name"].lower() == name.lower() for k in keys):
+                raise HTTPException(status_code=400, detail="A key with that name already exists")
+            keys.append({"id": uuid.uuid4().hex[:8], "name": name, "prefix": key[:13] + "…", "user": owner["id"],
+                         "hash": hashlib.sha256(key.encode()).hexdigest(), "created": time.time()})
+        update_json(auth.config_path, add)
         return {"key": key, "name": name}
 
     @app.delete("/api/keys/{kid}")
     def delete_key(kid: str, request: Request):
         owner_only(request)
-        cfg = read_json(auth.config_path)
-        cfg["api_keys"] = [k for k in cfg.get("api_keys", []) if k["id"] != kid]
-        write_json(auth.config_path, cfg)
+        update_json(auth.config_path,
+                    lambda cfg: cfg.update(api_keys=[k for k in cfg.get("api_keys", []) if k["id"] != kid]))
         return {"ok": True}
 
     # ---------------------------------------------------------- knowledge base
@@ -801,9 +800,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
         if "brave_api_key" in body:
             shared.SETTINGS["brave_api_key"] = str(body["brave_api_key"] or "").strip()
             if auth.config_path:
-                cfg = read_json(auth.config_path)
-                cfg["brave_api_key"] = shared.SETTINGS["brave_api_key"]
-                write_json(auth.config_path, cfg)
+                update_json(auth.config_path, lambda cfg: cfg.update(brave_api_key=shared.SETTINGS["brave_api_key"]))
         return get_settings()
 
     def apply_performance(body: dict):
@@ -827,9 +824,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
         sched.resize(n)
         backend.switch(args.model, args.mmproj)  # restarts the engine with the new settings
         if auth.config_path:
-            cfg = read_json(auth.config_path)
-            cfg["parallel"], cfg["ctx"] = n, ctx
-            write_json(auth.config_path, cfg)
+            update_json(auth.config_path, lambda cfg: cfg.update(parallel=n, ctx=ctx))
 
     @app.get("/api/remote")
     async def remote(request: Request):
