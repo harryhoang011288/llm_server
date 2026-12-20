@@ -52,6 +52,8 @@
     -AcmeEmail <email>   optional: for Let's Encrypt expiry notices
     -ProxyPort <n>       internal port Caddy forwards to, default 8001 (127.0.0.1 only)
     -WinSWSha256 <hash>  optional: expected SHA-256 of the WinSW service wrapper download
+    -NoPause             don't wait for Enter at the end (scripts, automated tests); a failed
+                         install then exits with code 1
 
   Running it again updates the server and the engine, and keeps your model and data.
 #>
@@ -80,7 +82,8 @@ param(
     [string]$AcmeEmail = "",
     [int]$ProxyPort = 8001,
     [string]$WinSWVersion = "v2.12.0",
-    [string]$WinSWSha256 = ""
+    [string]$WinSWSha256 = "",
+    [switch]$NoPause
 )
 
 $ErrorActionPreference = "Stop"
@@ -874,12 +877,15 @@ function Install-LLMServer {
     Info "To keep it running after reboots without logging in: tray menu > Start before login."
 }
 
+$failed = $false
 try {
     Install-LLMServer
 } catch {
+    $failed = $true
     Write-Host ""
     Write-Host "Installation failed: $($_.Exception.Message)" -ForegroundColor Red
     Write-Host "Fix the problem above and run the installer again; finished steps are skipped." -ForegroundColor Red
 }
 Write-Host ""
-Read-Host "Press Enter to close"
+if (-not $NoPause) { Read-Host "Press Enter to close" }
+if ($failed) { exit 1 }

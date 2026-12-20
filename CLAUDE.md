@@ -127,6 +127,10 @@ tools/check.py           One command for "done": ruff, PowerShell rules, both bu
 tools/check_ps.py        ASCII + bracket checks for .ps1 files
 ruff.toml                Style check config (pyflakes + syntax errors only)
 .github/workflows/check.yml  GitHub check on every pull request and push to main: tools/check.py + browser tests
+.github/workflows/install-tests.yml  Real installs on GitHub: Linux server mode under systemd and Windows Server
+                         mode (services + Caddy), CPU engine + tiny model, then tools/smoke_test.py. Manual,
+                         weekly, and on pull requests that touch windows/, linux/ or the smoke test
+tools/smoke_test.py      Checks an installed server from outside (health, chat, stream, Ollama, sign-in over HTTPS)
 .claude/                 settings.json (allowed commands) + commands/ (check, test, build-installer, verify-*)
 README.md                User-facing docs for every feature
 ```
