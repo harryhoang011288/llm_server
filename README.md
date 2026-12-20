@@ -1,0 +1,463 @@
+# llm_server
+
+A self-hosted LLM server for a machine with an NVIDIA GPU, or just a CPU. The main target is a
+**cloud GPU VM running Windows Server**, reached by everyone at a public HTTPS address; it also
+installs on a **Windows 10/11 PC** (built and tuned for an 8 GB RTX 3070) and on **Linux**
+(Ubuntu 22.04/24.04, as a server with systemd services or for one user). Without an NVIDIA GPU it
+runs on the processor (**CPU mode**, slower). It runs the official llama.cpp server as its engine
+and installs from a single script: `install.ps1` on Windows, `install.sh` on Linux.
+
+- **OpenAI- and Ollama-compatible API** with streaming, images, embeddings, per-app keys
+- **Web chat page** at `/`, with:
+  - Markdown and code highlighting (works offline)
+  - saved chats per account, with search
+  - image input
+  - a Thinking switch
+  - edit, retry, copy and **Continue** buttons
+  - a speed and context meter
+  - **file attachments**: PDF, Word (.docx), Excel (.xlsx), text and code; the text goes into the chat
+  - **Web** toggle: the model decides when to search the web (Brave Search API if a key is set in Settings, otherwise DuckDuckGo), reads the top pages, and cites them as [1], [2] with a source list
+  - **Docs** toggle and **Knowledge base** panel: upload documents into collections; the model searches them when needed and cites file and page
+  - **Assistants**: saved presets (Coder, Translator, Researcher, or your own) with their own instructions, temperature and Thinking/Web defaults
+  - **Long-chat memory**: when the context is about 75% full, older messages are summarized for the model, and you still see the whole chat
+  - **Read aloud**: a Read button on answers (device voices, choosable voice and speed, optional auto-read)
+  - **Models**, **Users**, **Connect an app** and **Usage** panels for the admin
+- **Accounts**: an admin plus members with their own logins, private history and daily limits
+- **Parallel replies** (default 2 at once, 16K shared context) with a request queue
+- **Watchdog**, optional **start before login**, a **tray icon**, and engine updates (PC)
+- **Server mode**: Windows services or Linux systemd services, HTTPS through Caddy with automatic
+  certificates, a separate data disk, daily backups, and model settings picked from the GPU's memory
+  (or, in CPU mode, from RAM and cores)
+
+> **Status:** feature-complete. On Linux, the installer, the real llama.cpp CPU engine, Caddy HTTPS,
+> the real Qwen3.5 4B with its vision file and the real embedding model, accounts, knowledge base,
+> tool calls, backups and restore have been run end to end (in a container without systemd or a GPU). Not yet run on a real Windows PC, a Windows Server VM or any machine with a GPU.
+> Report problems with the files in the `logs` folder (`%LOCALAPPDATA%\LLMServer\logs` on a PC,
+> `<data folder>\logs` on a server).
+
+## Cloud server (Windows Server VM)
+
+Server mode installs the server as a Windows service behind **Caddy**, which serves it at
+`https://your-domain` and gets and renews the certificate by itself. The server itself only
+listens on the VM (127.0.0.1), and requests that come through Caddy never get the machine's
+no-login admin access.
+
+1. **The VM.** Windows Server 2019/2022/2025 with an NVIDIA GPU and its driver installed
+   (`nvidia-smi` works). Attach a separate **data disk** (for example `D:`). On Azure, `D:` is
+   often the temporary disk that's wiped on resize, so use the attached data disk instead.
+2. **The domain.** Point a DNS `A` record such as `chat.example.com` at the VM's static public IP.
+3. **The cloud firewall** (security group / NSG): allow inbound **TCP 443** and **TCP 80** (80 is
+   for certificate checks and the redirect to HTTPS), and **Remote Desktop (3389) only from your
+   own IP**. Nothing else is needed; don't open 8000 or 8001. The installer doesn't change the
+   cloud firewall.
+4. **Install.** Copy `install.ps1` to the VM, open PowerShell **as administrator**, and run:
+   `powershell -ExecutionPolicy Bypass -File install.ps1 -ServerMode -Domain chat.example.com -DataDir D:\LLMData`
+   It asks you to choose the **admin password** (at least 12 characters).
+5. **First sign-in.** Open `https://chat.example.com` and sign in as **admin**. The first visit
+   can take a minute while the certificate is issued. Add people under **Settings > Users** and
+   app keys under **Settings > Connect an app**.
+
+What the installer sets up on the VM:
+
+- Python 3.12 for all users and the Microsoft C++ runtime from their official installers
+  (Windows Server has no winget), the llama.cpp engine, Caddy and the WinSW service wrapper.
+- Two services that start at boot and restart after a crash: **LLMServer** (the server and its
+  watchdog) and **LLMCaddy** (HTTPS). Each runs under its own limited account.
+- A Windows Firewall rule for ports 80 and 443 (Caddy only).
+- A model, context size and replies at once picked from the GPU's memory (see below).
+- Daily backups at 03:00 into `<data folder>\backups`, keeping 14. Copy them off the VM too, or
+  snapshot the data disk.
+
+The data folder can only be opened by the service and by administrators (an elevated
+PowerShell or Explorer window). Running the same command again updates everything and keeps
+your data (`-Domain` can be left out). Day to day: `Get-Service LLMServer, LLMCaddy`, and `Restart-Service LLMServer` after
+editing `config.json` in the data folder. GPU VMs are billed while they run, so stop the VM when
+nobody needs it; the services start again with it.
+
+### Settings picked from GPU memory
+
+| GPU memory | Example GPUs | Model | Context | Replies at once |
+|---|---|---|---|---|
+| 8 GB | RTX 3070 | Qwen3.5 9B (Q4_K_M) | 16K | 2 |
+| 12 GB | RTX 3060 12 GB | Qwen3.5 9B (Q4_K_M) | 32K | 2 |
+| 16 GB | T4, V100 | Qwen3.5 9B (Q8_0) | 32K | 4 |
+| 24 GB | L4, A10G, A10 | Qwen3.5 27B (Q4_K_M) | 32K | 4 |
+| 40 GB or more | A100, L40S | Qwen3.5 35B-A3B (Q4_K_M) | 64K | 4 |
+
+`-ModelUrl`, `-Ctx` and `-Parallel` always win, and an update keeps the model and settings you
+already have. If the preset's model can't be downloaded, the installer falls back to the 8 GB
+model.
+
+## CPU mode (no NVIDIA GPU)
+
+When `nvidia-smi` isn't found (or with `-Cpu` / `--cpu`), both installers install llama.cpp's CPU
+build instead of the CUDA build, and the engine runs with no GPU layers (`-ngl 0`). Everything
+works the same, just slower: a reply comes at roughly the speed you read, not faster. The model,
+context and replies at once are picked from RAM and CPU cores:
+
+| Machine | Model | Context | Replies at once |
+|---|---|---|---|
+| Less than 6 GB RAM | Qwen3.5 2B (Q4_K_M) | 8K | 1 |
+| 6 GB+ RAM | Qwen3.5 4B (Q4_K_M) | 8K | 1 |
+| 12 GB+ RAM | Qwen3.5 4B (Q4_K_M) | 16K | 2 |
+| 24 GB+ RAM and 12+ cores | Qwen3.5 9B (Q4_K_M) | 16K | 2 |
+
+Measured with the real Qwen3.5 4B (Q4_K_M, 2.7 GB) on a 4-core 2.3 GHz Xeon cloud VM, through the
+server and Caddy: about **8 tokens (word pieces) per second** for one reply, about 5.4 each with two
+at once, and about 100 tokens per second reading the prompt. With Thinking on, a simple question can
+take a minute or more of thinking at this speed, so Thinking stays off by default. The 9B model gives
+about 4.5 tokens per second (3.1 each with two at once). Reading a long chat is slow on a CPU: the
+long-chat summary of a ~6,500-token chat took about 100 seconds. llama-server's memory for reusing
+earlier prompts is capped at an eighth of RAM on a CPU (at most 2 GB) and a quarter with a GPU. Speed grows with memory bandwidth and cores; a
+9B model is roughly half as fast. Threads default to llama.cpp's choice (the physical cores);
+`-Threads n` / `--threads n` or `"threads"` in `config.json` changes it. On a CPU-only machine the
+Models panel shows RAM instead of GPU memory, and "fits" means "fits in RAM".
+
+## Linux (Ubuntu 22.04 / 24.04)
+
+`dist/install.sh` is the Linux installer: one file, like `install.ps1`. It uses the system's
+Python (3.10+; it installs `python3-venv` itself in server mode), the official llama.cpp build
+for Linux (the CUDA 12 or 13 build with an NVIDIA driver, chosen by the driver version, else the
+CPU build), and the same model presets. There's no tray icon on Linux.
+
+**For your own account** (no root needed):
+
+```bash
+bash install.sh                       # installs to ~/.local/share/llm-server, chat at http://127.0.0.1:8000
+```
+
+It creates a systemd **user** service `llm-server` that starts when you log in (to keep it running
+without a login: `sudo loginctl enable-linger $USER`). Without systemd it starts the server in the
+background; `run.sh`, `stop.sh`, `set-password.sh` and `uninstall.sh` are in the install folder.
+
+**Cloud server** (public HTTPS, like the Windows server mode):
+
+1. A VM with Ubuntu 22.04 or 24.04. For a GPU: install the NVIDIA driver first
+   (`sudo ubuntu-drivers install`, reboot, check `nvidia-smi`). Attach a data disk if you can.
+2. Point a DNS `A` record such as `chat.example.com` at the VM's public IP.
+3. Cloud firewall: allow inbound **TCP 80 and 443**, and **SSH (22) only from your own IP**.
+   The installer opens 80/443 in `ufw` if ufw is on.
+4. Install:
+   `sudo bash install.sh --server-mode --domain chat.example.com --data-dir /srv/llm-data`
+   It asks for the **admin password** (12+ characters; or pass `--password`, or set `LLM_PASSWORD`).
+5. Open `https://chat.example.com` and sign in as **admin**.
+
+What it sets up: program in `/opt/llm-server` (owned by root, read-only to the services), data in
+`--data-dir` (default `/var/lib/llm-server`), two system users and two systemd services:
+**llm-server** (user `llmserver`: the server and its watchdog) and **llm-caddy** (user `llmcaddy`,
+allowed to use ports 80/443 and nothing else: HTTPS with automatic certificates). Both start at
+boot and restart after a crash (10 s, then up to 5 min apart, never giving up). The data folder can
+only be read by `llmserver` (and root); Caddy's certificates live in `<data>/caddy`, readable only by
+`llmcaddy`. Daily backups go to `<data>/backups` at 03:00, keeping 14.
+
+Day to day: `systemctl status llm-server llm-caddy`, `sudo systemctl restart llm-server` after
+editing `config.json`, logs in `journalctl -u llm-server -u llm-caddy` and `<data>/logs`. Running the
+same command again updates everything and keeps your data (`--domain` can be left out). The server
+on the VM itself is `http://127.0.0.1:8000` (admin without a password; from your PC:
+`ssh -L 8000:127.0.0.1:8000 you@vm`).
+
+Linux installer options: `--install-dir`, `--data-dir`, `--port`, `--ctx`, `--parallel`, `--cpu`,
+`--threads`, `--model-url`, `--model-file <your.gguf>`, `--vision-url`, `--embed-url`,
+`--embed-file`, `--no-model`, `--no-vision`, `--no-embeddings`, `--api-key`, `--password`,
+`--listen-all` (desktop), `--no-service` (desktop), `--backup-dir`, `--backup-keep`,
+`--engine-tag bNNNN`, `--engine-file <llama.cpp .tar.gz>`; server mode: `--server-mode`, `--domain`,
+`--acme-email`, `--tls-internal` (Caddy's own certificate authority, for testing or a private network),
+`--proxy-port`, `--caddy-version`, `--caddy-file`, `--no-systemd`. `bash install.sh --help` lists them.
+The installer finds the latest llama.cpp and Caddy releases through GitHub's API; if that is rate
+limited it uses the "latest release" redirect, and `--engine-tag` / `--caddy-version` pin a version.
+
+In a container without systemd, server mode writes the units but starts the same commands with
+`run.sh` (as the same users), without restart after a crash of the supervisor or a reboot.
+
+## Windows one-file installer (NVIDIA GPU)
+
+This is PC mode. `dist/install.ps1` installs everything: Python (only if needed), the server, the latest official llama.cpp CUDA engine, and a model picked for your GPU (Qwen3.5 9B on 8 GB). It also adds shortcuts, starts the server at login, and includes an uninstaller. It doesn't need admin rights.
+
+1. Right-click `install.ps1` and choose **Run with PowerShell**. From a terminal, you can instead run `powershell -ExecutionPolicy Bypass -File install.ps1`.
+2. Wait for the downloads: about 0.4 GB for the engine and 5–6 GB for the model.
+3. The chat page opens at http://127.0.0.1:8000. Later, open it with the **LLM Chat** desktop shortcut.
+
+Installer options:
+
+- `-Port 8000`
+- `-Ctx 16384` (default from GPU memory; kept from an earlier install unless given)
+- `-Parallel 2` (replies at once: 1, 2 or 4; default from GPU memory; kept unless given)
+- `-ApiKey <key>`
+- `-ListenAll`: makes the server reachable from other devices on your network. Use it together with an API key.
+- `-NoStartup`
+- `-NoModel`
+- `-Password <pw>`: sign-in password for other devices (at least 12 characters)
+- `-NoEmbeddings`: skips the embedding model
+- `-NoVision`: skips the ~0.9 GB vision file, which turns off image input and saves VRAM
+- `-ModelUrl <url-to-.gguf>` (default: picked from GPU memory)
+- `-InstallDir <path>`
+- `-DataDir <path>`: keep settings, accounts, models, the knowledge base and logs in another folder or disk
+- `-BackupDir <path>`, `-BackupKeep 14`: daily backups (on by default only in server mode)
+- Server mode: `-ServerMode`, `-Domain <name>`, `-AcmeEmail <email>`, `-ProxyPort 8001`, `-WinSWSha256 <hash>`
+
+Running the installer again updates the server and the engine and keeps your model. Settings are stored in `%LOCALAPPDATA%\LLMServer\config.json`, and logs in the `logs` folder next to it. The Start menu has **LLM Chat**, **Stop LLM Server** and **Uninstall LLM Server**.
+
+To rebuild the installer after changing the code, run `python windows/build.py`.
+
+## Developing
+
+No GPU or model is needed for development or tests: the `echo` model fakes answers, and
+`tests/fakes/` stands in for the llama.cpp engine, Hugging Face, Brave and DuckDuckGo, and Tailscale.
+
+```bash
+pip install -r requirements.txt -r requirements-dev.txt
+python -m playwright install chromium        # once, for the browser tests
+python llm_server.py serve --model echo --config ./dev/config.json    # open http://127.0.0.1:8000
+python -m pytest                              # all tests (~2.5 min)
+python -m pytest -m "not browser and not slow"   # quicker
+python windows/build.py                       # rebuild dist/install.ps1 after any change
+python linux/build.py                         # rebuild dist/install.sh after any change
+python tools/check_ps.py                      # PowerShell 5.1 checks (ASCII, brackets)
+shellcheck linux/*.sh                         # Linux script checks (if installed)
+```
+
+To run against a real llama.cpp build:
+`python llm_server.py serve --llama-server path/to/llama-server.exe --model path/to/model.gguf [--mmproj vision.gguf] [--embed-model embed.gguf] --config ./dev/config.json`
+(add `--device cpu` for a CPU-only build or machine).
+
+`llm_server.py` also still contains two optional backends that the installer doesn't use: `--model x.gguf` without `--llama-server`, which needs `llama-cpp-python`, and a Hugging Face model id, which needs `torch` and `transformers`. They don't support tools, vision, parallel replies or embeddings.
+
+## Options
+
+Each flag can also be set with an environment variable (`LLM_` plus the name in capitals). The installer passes them from `config.json` through `app/supervise.py`.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--model` | `echo` | .gguf path (or `echo` for testing) |
+| `--llama-server` | | Path to `llama-server(.exe)`; this is the engine the installer uses |
+| `--mmproj` | | Vision file for image input |
+| `--embed-model` | | Embedding .gguf for `/v1/embeddings` and the knowledge base |
+| `--ctx` | 16384 | Context size, shared by all parallel replies |
+| `--parallel` | 2 | Replies generated at once (1, 2 or 4) |
+| `--gpu-layers` | -1 | Layers on the GPU (-1 = all) |
+| `--device` | gpu | `cpu`: no GPU, the engine runs on the processor (`-ngl 0`); config.json `"device"` |
+| `--threads` | 0 | CPU threads for the engine (0 = llama.cpp's choice); config.json `"threads"` |
+| `--host` / `--port` | 127.0.0.1 / 8000 | Where to listen |
+| `--config` | | Settings file. `accounts.db` is stored next to it |
+| `--kb-dir`, `--models-dir`, `--log-dir`, `--stats-db` | | Data folders |
+| `--api-key` | none | Legacy shared key (prefer per-app keys) |
+| `--max-queue` | 16 | Waiting requests before HTTP 503 |
+| `--max-tokens` | 1024 | Default reply length limit (the installer sets 4096) |
+| `--no-cors` | | Don't allow browser apps on other sites |
+
+The CLI has other modes: `set-password --config config.json [--user NAME] [--remove]`, `chat --model ...`
+(chats in the terminal), `backup --config ... --backup-dir ...`, and three the installers use:
+`hardware` (GPU or CPU, memory, cores as JSON), `recommend --vram-mb N` / `recommend --device cpu
+[--ram-mb N --cores N]` (model, context and replies at once) and `engine-pick` (which llama.cpp
+files to download for `--os linux|windows`, `--device`, `--driver-major`, from `--releases <json>`
+or `--tag bNNNN`).
+
+## Use from code
+
+Any OpenAI client works:
+
+```python
+from openai import OpenAI
+client = OpenAI(base_url="http://localhost:8000/v1", api_key="your-key-or-anything")
+for chunk in client.chat.completions.create(
+        model="local", stream=True,
+        messages=[{"role": "user", "content": "Hello!"}]):
+    print(chunk.choices[0].delta.content or "", end="")
+```
+
+## Security
+
+- The server listens only on the PC by default, and requests from the PC itself are the admin.
+- Other devices need a password session or an API key. Until one exists, only the PC can use the server.
+- For access away from home, use **Enable phone access**, which goes through Tailscale with HTTPS. Never forward a router port to the server.
+- Passwords need at least 12 characters and are stored as PBKDF2 hashes; API keys are stored as SHA-256 hashes.
+- After 10 wrong passwords, sign-in from that address is locked for 15 minutes. The count is kept in `accounts.db`, so restarting doesn't reset it.
+- On a public server, an account whose older password is shorter than 12 characters can still sign in, but has to choose a new password before anything else. On a PC those passwords keep working.
+- On a server, the server listens only on 127.0.0.1 and Caddy is the only way in. Requests through Caddy arrive on their own port and never get the machine's no-login admin access, whatever headers they carry.
+
+## How it works
+
+See `CLAUDE.md` for the architecture: the request path, the engine lifecycle, the watchdogs, and the main design decisions.
+
+## API for other apps
+
+| Kind | Address | Notes |
+|---|---|---|
+| OpenAI-compatible | `http://<pc>:8000/v1` | `/chat/completions` (streaming, images, `tools`, `web_search`, `server_tools`), `/models`, `/embeddings` |
+| Ollama-compatible | `http://<pc>:8000` | `/api/chat` (with `tools`), `/api/generate`, `/api/tags`, `/api/show`, `/api/ps`, `/api/embed`, `/api/embeddings`, `/api/version` |
+
+- Apps on the PC itself need no key (browser apps from other websites do, see below).
+- Apps on other devices need a key, sent as `Authorization: Bearer <key>` or `X-API-Key`. Create a key for each app in the chat page under **Settings > Connect an app**, which also shows ready-to-copy settings and examples. Keys are stored only as hashes and can be revoked. A key can't be used to create other keys.
+- Until a password or key exists, only the PC itself can use the server.
+- Browser apps on other sites can call the API with a key (CORS is on and cookies are never sent). Turn this off with `--no-cors`. This holds on the PC too: a web page or app from another site never gets the PC's no-login admin access, so it needs a key.
+- **Embeddings** are served by a second, small llama-server running `nomic-embed-text-v1.5` (Q8, about 140 MB) from `models/embeddings/`. Nomic models work best with the prefixes `search_document: ` and `search_query: `.
+- **Home network:** Start menu > LLM Server > **Allow home network access**. This sets the server to listen on all addresses, adds a Windows Firewall rule for private networks, and makes sure a password is set. **Turn off home network access** undoes it.
+
+## Watchdog and start before login
+
+- **Watchdog, inside the server:** every 10 seconds the server checks the llama.cpp engine. It restarts the engine if it exited, if it hasn't answered for about a minute, or if the model failed to load (for example because the GPU driver wasn't ready yet just after boot). The embedding engine is restarted if it exits.
+- **Watchdog, around the server:** `app/supervise.py` starts `llm_server.py` with the settings in `config.json` and restarts it if the process crashes. `run.ps1`, the tray and the boot task all start the server through it, and a lock file allows only one copy.
+- **Limits:** both watchdogs restart at most 5 times in 10 minutes, waiting 5 s, 15 s, 30 s, 1 min, then 2 min. After that they give up and the tray shows a warning, so a broken setup doesn't restart forever. A deliberate change, like switching model or applying settings, starts the count fresh.
+- **Logs and notifications:** restarts are logged in `logs/watchdog.log`, and the outer watchdog keeps its current state in `logs/watchdog-state.json`. `/health` reports engine restarts under `watchdog`, and the tray shows a notification for each restart.
+- **Start before login:** use the tray menu checkmark, or Start menu > LLM Server > *Start before login - on/off*. This registers a scheduled task, "LLM Server (start before login)", that runs the watchdog at boot, 30 seconds after Windows starts. It runs as your Windows account without storing your password (S4U), and Windows asks for admin approval once. When you log in later, the tray icon connects to the server that's already running and can stop and restart it as usual.
+
+## Replies at once
+
+By default, **2 replies are generated at once** with a **16K** shared context. That's the recommended setting for an 8 GB GPU like the RTX 3070. Further requests wait in a queue (up to 16, then "Server busy"). In the chat page, the admin can set **Settings > Replies at once** to 2 or 4, and change the **Context size**. The command-line equivalents are `--parallel` and `--ctx`, stored in `config.json` as `parallel` and `ctx`.
+
+- With more than one, llama-server runs that many slots with a **unified KV cache** (`-np N --kv-unified`). The context becomes one shared pool: a single conversation can still use all of it, but several long conversations at the same time can run out.
+- Each reply streams somewhat slower, but nobody waits for another person's answer to finish.
+- Raising the context uses more GPU memory. If the model fails to load afterwards, pick a lower value.
+- Applying the change restarts the engine, which takes about 30 seconds.
+
+## Users and limits
+
+- **Admin:** the PC itself is always the admin, with no sign-in. Elsewhere, sign in as `admin`. An existing password becomes the admin's password. **Set password** in the Start menu changes it.
+- **Members:** the admin adds them in the chat page under **Settings > Users…**. Each member gets a username and password, and can change their password under Settings.
+- **Limits** are set per member: messages per day, tokens per day, and which features they can use (Web search, Docs and which collections, Tools and which ones, uploading files and images, Thinking). Limits reset at midnight. Memory summaries don't count as messages, and neither does an app sending back its tools' results (the tokens still count). The admin has no limits.
+- **Private chats:** each person's chats are stored on the server under their account (`accounts.db` next to `config.json`). They follow that person to every device and nobody else can see them. Chats that were saved in a browser before accounts existed move into the first account that signs in there.
+- **Admin only:** models, downloads, the knowledge base (members can search the collections they're allowed), app keys, users, search settings, and phone and home-network setup. Disabling a member, or changing their password, signs them out everywhere.
+- **App keys** belong to a user. When an app uses a key, it gets that user's limits and is counted in their usage stats. The Usage panel shows a **By user** table to the admin. Members see only their own usage.
+- The queue is first come, first served.
+- **API:**
+  - `GET /api/me`, `POST /api/me/password`
+  - `GET/PUT/DELETE /api/chats/{id}`, `GET /api/chats?q=`
+  - admin only: `GET/POST /api/users`, `PATCH/DELETE /api/users/{id}`
+
+## Knowledge base
+
+The server owner keeps a knowledge base in the chat page under **Settings > Knowledge base…**. The owner is anyone on the PC itself, or signed in with the password.
+
+- Create **collections** (for example "Work" or "Manuals") and drop files into them: PDF, Word (.docx), Excel (.xlsx), text, Markdown, CSV or code, up to 50 MB each. Files and their index are stored on the server in `knowledge/`.
+- Each file is split into passages of about 900 characters, keeping PDF page numbers. Passages are indexed by meaning, using the embedding model, and by keywords, using SQLite's full-text search. Search combines both. Without an embedding model it uses keywords only, and documents are upgraded automatically once one is available.
+- In a chat, turn on **Docs** and pick the collections to use. The model calls `search_documents` when a question needs your files, and its answer cites them as [1], [2]. The citation links open the file at the right page. Docs works together with Web.
+- **API:** add `"knowledge_base": true` (all collections) or `"knowledge_base": ["Work"]` to a chat request, or call `POST /v1/kb/search {"query", "collections"?, "k"?}` to get matching passages with their file, page and collection. App keys can search but can't upload or delete.
+- Management endpoints, for the owner only:
+  - `GET /api/kb`
+  - `POST /api/kb/collections`
+  - `DELETE /api/kb/collections/{name}`
+  - `POST /api/kb/upload` (multipart: `collection`, `files`)
+  - `DELETE /api/kb/docs/{id}`
+  - `POST /api/kb/docs/{id}/reindex`
+  - `GET /api/kb/file/{id}`
+
+## Tools
+
+The model can call tools: the server's own (they run on the server), and an app's own (the call goes back to the app).
+
+**In the chat page**, the **Tools** button (on by default) lets the model use the server's tools. Its menu shows each tool with a checkbox. When the model uses one, the reply shows it, for example "🛠 Used calculator: 48213 * 3917". Three tools come with the server:
+
+- **calculator**: exact arithmetic, percentages, powers, square roots, logarithms and trigonometry. It never runs code: anything that isn't plain math is refused.
+- **get_datetime**: the date and time in your time zone (your browser sends it), or in a city's zone ("what time is it in Tokyo?").
+- **read_url**: reads a web page or online PDF **at a link you paste** and gives the model its text. It only opens links and sites that someone wrote in the chat, never a link found inside a page, and never addresses on this PC or the home network. Only for people allowed to use Web search.
+
+**Manage tools** (admin, Tools menu > Manage tools…, or Settings > Tools…): switch each tool on or off for everyone, see tools that failed to load, and reload the tools folder. In **Users**, choose which tools each member may use. Only switched-on tools that someone may use are offered to the model. Small models (4B, 9B) choose better from a short list.
+
+**Your own tools**: put a Python file in the `tools` folder in the data folder (next to `config.json`: `%LOCALAPPDATA%\LLMServer\tools`, `C:\LLMData\tools` on a server, `/var/lib/llm-server/tools` or `~/.local/share/llm-server/tools` on Linux), then press **Reload** in Manage tools. `README.txt` in that folder shows the format:
+
+```python
+NAME = "roll_dice"
+DESCRIPTION = "Roll dice. Use it when the user asks for a random dice roll."
+PARAMETERS = {"type": "object", "properties": {"sides": {"type": "integer"}}, "required": ["sides"]}
+
+def run(args, ctx):          # ctx.user, ctx.timezone, ctx.now(), ctx.fetch(url)
+    import random
+    return random.randint(1, int(args["sides"]))
+```
+
+A tool runs inside the server with the server's rights, so only the admin should put files there, and only files they trust. Each call has a time limit (15 s by default, `TIMEOUT`) and the model sees at most 6,000 characters of its result (`MAX_OUTPUT`). There is no tool to run commands or code, on purpose: on a public server a tool acts for everyone allowed to use it.
+
+**Apps with their own tools** (agents, n8n, Home Assistant, Open WebUI, the OpenAI SDK): send `tools` the usual OpenAI way. When the model calls one, the answer has `finish_reason: "tool_calls"` and the calls, and the app sends the results back in its next request. Ollama apps can send `tools` to `/api/chat`. Apps can also ask for the server's tools with `"server_tools": true` (or a list of names), and send `"timezone": "Asia/Ho_Chi_Minh"`. Example with the OpenAI Python SDK:
+
+```python
+from openai import OpenAI
+client = OpenAI(base_url="https://your-server/v1", api_key="<key>")
+weather = {"type": "function", "function": {"name": "get_weather", "description": "Weather for a city",
+           "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}
+msgs = [{"role": "user", "content": "Is it raining in Hanoi?"}]
+r = client.chat.completions.create(model="local", messages=msgs, tools=[weather])
+call = r.choices[0].message.tool_calls[0]           # get_weather {"city": "Hanoi"}
+msgs += [r.choices[0].message, {"role": "tool", "tool_call_id": call.id, "content": "31 C, sunny"}]
+print(client.chat.completions.create(model="local", messages=msgs, tools=[weather]).choices[0].message.content)
+```
+
+If an app defines a tool with the same name as a server tool, the app's tool is used. If the model calls a server tool and an app tool in the same step, only the app's call is returned. `tool_choice` works: `"none"`, `"required"` or one named tool (the server then offers only the app's tools).
+
+- **API:** `GET /api/tools` (the tools you may use; the admin sees all of them with their state), admin only: `POST /api/tools/reload`, `PATCH /api/tools/{name}` `{"enabled": false}`.
+- `config.json` `"read_url_any_link": true` lets read_url open any public link, not only pasted ones.
+
+## Backups
+
+With a backup folder set (server mode sets `<data folder>\backups`; on a PC use `-BackupDir`),
+the server makes one backup a day at 03:00 and keeps the newest 14. Each backup is one zip file
+with `config.json`, `accounts.db` (users and chats), `stats.db`, the knowledge base and your
+tools folder (`tools/*.py`). Databases
+are copied with SQLite's backup function, so backups taken while people are chatting are
+consistent. Models aren't included, since they can be downloaded again.
+
+- Back up now: `POST /api/backups` (admin), or
+  `python llm_server.py backup --config <data>\config.json --backup-dir <folder>`.
+- List: `GET /api/backups`. Results are logged in `logs\backup.log`.
+- Restore: stop the server (`Stop-Service LLMServer` on a Windows server, `sudo systemctl stop
+  llm-server` on Linux), copy `config.json` and `accounts.db` into the data folder, `stats.db` into
+  its `logs` folder and the zip's `knowledge` folder over the data folder's, then start it again.
+  On a Linux server, give the files back to the service: `sudo chown -R llmserver:llmserver <data>`
+  (then `sudo chown -R llmcaddy:llmcaddy <data>/caddy`).
+- The command-line backup finds `logs` and `knowledge` next to `config.json` (the data folder);
+  on a Linux server run it as the service user:
+  `sudo -u llmserver /opt/llm-server/venv/bin/python /opt/llm-server/app/llm_server.py backup --config <data>/config.json --backup-dir <data>/backups`.
+
+## Usage stats
+
+Every request is logged in `logs/stats.db` (SQLite) with its time, app (key name, web chat or this PC), model, type, tokens, duration and speed. The **Usage** panel shows the last 7, 30 or 90 days. The raw data is available from `GET /api/stats?days=30`.
+
+## Web search API
+
+Send `"web_search": true` with a chat request. The model gets a `web_search` tool and may call it up to 3 times. While streaming, the server sends extra events, `{"choices": [], "search": {"query", "status", "results": [{"n","title","url"}]}}`, so clients can show what was searched.
+
+The search provider is set with `POST /api/settings {"brave_api_key": "..."}` (an empty value means DuckDuckGo), or with the `BRAVE_API_KEY` environment variable.
+
+## Phone access (Tailscale + password)
+
+1. Start menu > LLM Server > **Enable phone access**. This sets a password, installs Tailscale if needed, signs you in, and runs `tailscale serve --bg <port>`.
+2. Install the Tailscale app on your phone and sign in with the same account.
+3. Open the `https://<pc-name>.<tailnet>.ts.net` link, or scan the QR code shown in Settings on the PC, then sign in with your password. Sessions last 30 days.
+
+The server still listens only on 127.0.0.1. Tailscale forwards traffic to it over HTTPS, inside your private Tailscale network, so nothing is opened to the internet and you don't need to change your router.
+
+- Requests from the PC itself never need a password.
+- Requests forwarded from other devices need the password session or the API key (`Authorization: Bearer <key>`).
+- After 10 wrong passwords from one address, sign-in from that address is locked for 15 minutes.
+- **Set password** changes the password right away and signs every device out.
+- **Turn off phone access** stops sharing.
+
+## Tray icon (Windows)
+
+The tray icon starts at login and starts the server. Left-click it to open the chat. Hovering shows the server status and GPU memory.
+The icon is green when ready, amber while loading, red on error and grey when stopped. Its right-click menu has Start, Stop, Restart, Open logs, and two exit options: one that also stops the server and one that leaves it running.
+
+Once a day, the tray checks GitHub for a newer llama.cpp CUDA build and shows a notification. **Update engine** in the menu installs it and restarts the server. If the new engine can't load your model, the previous one is restored automatically.
+
+## Model manager API
+
+- `GET /api/models`: your models and downloads
+- `POST /api/models/activate {"path"}`
+- `POST /api/models/delete {"path"}`
+- `POST /api/downloads {"repo","file","mmproj"?}`
+- `POST /api/downloads/{id}/cancel`
+- `GET /api/hf/search?q=`
+- `GET /api/hf/files?repo=`
+
+Downloads go into `models/<owner>__<repo>/`. A vision file (`mmproj*.gguf`) in the same folder is used automatically. Set `HF_TOKEN` for gated models, and `HF_ENDPOINT` to use a mirror.
+
+## Image input
+
+When llama-server is started with `--mmproj <vision file>`, the API accepts OpenAI-style image messages:
+`{"role":"user","content":[{"type":"text","text":"What is this?"},{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,..."}}]}`.
+In the web page, use the **+ Image** button, or paste or drop images. Pictures are shrunk to at most 1280 px before sending.
+
+Chats are saved in your browser's storage (IndexedDB), so each browser keeps its own history.
+
+## What's next
+
+See "What's left to do" in `CLAUDE.md`. The first priority is verifying everything on a real Windows PC with the GPU. The `/verify-windows` command in Claude Code walks through it.

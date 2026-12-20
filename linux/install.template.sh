@@ -1,0 +1,831 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2155
+#
+# LLM Server - one-file installer for Linux (Ubuntu 22.04 / 24.04; other distros with
+# Python 3.10+, systemd and glibc should work too). NVIDIA GPU or CPU only.
+#
+# Two ways to install:
+#   * Desktop mode (default): for your own user, no root needed. The server runs as a
+#     systemd user service (or with run.sh when there is no systemd). No tray icon on Linux.
+#   * Server mode (--server-mode --domain chat.example.com): a cloud VM reached at a public
+#     HTTPS address. Run as root (sudo). Installs two systemd services: llm-server (the
+#     server and its watchdog) and llm-caddy (HTTPS with automatic certificates).
+#
+# Installs:
+#   * A Python virtual environment with the server's packages (Python 3.10+ from the system)
+#   * The latest official llama.cpp engine: the CUDA build with an NVIDIA GPU (CUDA 13 with
+#     an R580+ driver, else CUDA 12), the CPU build without one (or with --cpu)
+#   * A model picked for the GPU's memory, or for the RAM and cores without a GPU
+#     (CPU: Qwen3.5 4B; 2B with little RAM; 9B with 12+ cores and 24 GB+), its vision file
+#     and a small embedding model (~140 MB)
+#   * Server mode: Caddy (from its GitHub releases, SHA-512 checked), systemd services,
+#     system users llmserver / llmcaddy, daily backups, ufw rules for 80/443 if ufw is on
+#
+# Run it:
+#   bash install.sh                                            # desktop mode
+#   sudo bash install.sh --server-mode --domain chat.example.com --data-dir /srv/llm-data
+#
+# Options (all optional):
+#   --install-dir <path>   default: ~/.local/share/llm-server (desktop) or /opt/llm-server (server)
+#   --data-dir <path>      settings, accounts, models, knowledge base, logs, backups. Default: the
+#                          install folder (desktop) or /var/lib/llm-server (server)
+#   --port <n>             default 8000 (on a server only reachable from the VM itself)
+#   --ctx <n>              context length (default: from GPU memory / RAM; kept on updates)
+#   --parallel <1|2|4>     replies at once (default: from GPU memory / RAM; kept on updates)
+#   --cpu                  run the engine on the processor even if there is an NVIDIA GPU
+#   --threads <n>          CPU threads for the engine (default: llama.cpp's choice)
+#   --model-url <url>      a different .gguf to download
+#   --model-file <path>    use a .gguf you already have (copied into the models folder)
+#   --vision-url <url>     vision file to download (repeat for fallbacks)
+#   --embed-url <url>      embedding model to download
+#   --embed-file <path>    use an embedding .gguf you already have
+#   --no-model / --no-vision / --no-embeddings
+#   --api-key <key>        require this key for the API from other devices
+#   --password <pw>        admin sign-in password (12+ characters; or set LLM_PASSWORD).
+#                          Server mode asks if none is set.
+#   --listen-all           desktop only: allow other devices on your network (set --api-key too!)
+#   --no-service           desktop only: don't create the systemd user service (use run.sh)
+#   --backup-dir <path>    daily backups (server default: <data>/backups; desktop: off unless set)
+#   --backup-keep <n>      backups to keep, default 14
+#   --engine-tag <bNNNN>   a llama.cpp release tag (default: the latest release)
+#   --engine-file <tgz>    use a llama.cpp Linux build you already downloaded (no GitHub needed)
+#   Server mode:
+#   --server-mode          systemd services behind Caddy (HTTPS on ports 80/443)
+#   --domain <name>        the public name, e.g. chat.example.com (its DNS A record -> this VM)
+#   --acme-email <email>   optional: for Let's Encrypt expiry notices
+#   --tls-internal         use Caddy's own local certificate authority instead of Let's Encrypt
+#                          (testing, or a private network; browsers won't trust it by default)
+#   --proxy-port <n>       internal port Caddy forwards to, default 8001 (127.0.0.1 only)
+#   --caddy-version <vX>   a Caddy release (default: the latest)
+#   --caddy-file <path>    use a caddy binary you already have (no GitHub needed)
+#   --no-systemd           don't use systemd even if it is running (start with run.sh)
+#
+# Running it again updates the server and the engine, and keeps your model and data.
+
+set -euo pipefail
+umask 022
+
+# ------------------------------------------------------------------ options
+
+SERVER_MODE=0; DOMAIN=""; ACME_EMAIL=""; TLS_INTERNAL=0; PROXY_PORT=8001
+INSTALL_DIR=""; DATA_DIR=""; PORT=8000; CTX=""; PARALLEL=""; FORCE_CPU=0; THREADS=""
+MODEL_URL=""; MODEL_FILE=""; VISION_URLS=(); EMBED_FILE=""
+EMBED_URL="https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/main/nomic-embed-text-v1.5.Q8_0.gguf"
+EMBED_URL_SET=0; NO_MODEL=0; NO_VISION=0; NO_EMBEDDINGS=0; API_KEY=""; API_KEY_SET=0; PASSWORD="${LLM_PASSWORD:-}"
+LISTEN_ALL=0; NO_SERVICE=0; BACKUP_DIR=""; BACKUP_KEEP=14; BACKUP_KEEP_SET=0; PORT_SET=0
+ENGINE_TAG=""; ENGINE_FILE=""; CADDY_VERSION=""; CADDY_FILE=""; NO_SYSTEMD=0
+
+usage() { sed -n '2,62p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; }
+
+need_value() { [ $# -ge 2 ] && [ -n "$2" ] || { echo "Option $1 needs a value." >&2; exit 2; }; }
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --server-mode) SERVER_MODE=1 ;;
+        --domain) need_value "$@"; DOMAIN="$2"; shift ;;
+        --acme-email) need_value "$@"; ACME_EMAIL="$2"; shift ;;
+        --tls-internal) TLS_INTERNAL=1 ;;
+        --proxy-port) need_value "$@"; PROXY_PORT="$2"; shift ;;
+        --install-dir) need_value "$@"; INSTALL_DIR="$2"; shift ;;
+        --data-dir) need_value "$@"; DATA_DIR="$2"; shift ;;
+        --port) need_value "$@"; PORT="$2"; PORT_SET=1; shift ;;
+        --ctx) need_value "$@"; CTX="$2"; shift ;;
+        --parallel) need_value "$@"; PARALLEL="$2"; shift ;;
+        --cpu) FORCE_CPU=1 ;;
+        --threads) need_value "$@"; THREADS="$2"; shift ;;
+        --model-url) need_value "$@"; MODEL_URL="$2"; shift ;;
+        --model-file) need_value "$@"; MODEL_FILE="$2"; shift ;;
+        --vision-url) need_value "$@"; VISION_URLS+=("$2"); shift ;;
+        --embed-url) need_value "$@"; EMBED_URL="$2"; EMBED_URL_SET=1; shift ;;
+        --embed-file) need_value "$@"; EMBED_FILE="$2"; shift ;;
+        --no-model) NO_MODEL=1 ;;
+        --no-vision) NO_VISION=1 ;;
+        --no-embeddings) NO_EMBEDDINGS=1 ;;
+        --api-key) need_value "$@"; API_KEY="$2"; API_KEY_SET=1; shift ;;
+        --password) need_value "$@"; PASSWORD="$2"; shift ;;
+        --listen-all) LISTEN_ALL=1 ;;
+        --no-service) NO_SERVICE=1 ;;
+        --backup-dir) need_value "$@"; BACKUP_DIR="$2"; shift ;;
+        --backup-keep) need_value "$@"; BACKUP_KEEP="$2"; BACKUP_KEEP_SET=1; shift ;;
+        --engine-tag) need_value "$@"; ENGINE_TAG="$2"; shift ;;
+        --caddy-version) need_value "$@"; CADDY_VERSION="$2"; shift ;;
+        --engine-file) need_value "$@"; ENGINE_FILE="$2"; shift ;;
+        --caddy-file) need_value "$@"; CADDY_FILE="$2"; shift ;;
+        --no-systemd) NO_SYSTEMD=1 ;;
+        -h|--help) usage; exit 0 ;;
+        *) echo "Unknown option: $1 (see --help)" >&2; exit 2 ;;
+    esac
+    shift
+done
+
+# ------------------------------------------------------------------ helpers
+
+if [ -t 1 ]; then C_STEP=$'\e[36m'; C_WARN=$'\e[33m'; C_OK=$'\e[32m'; C_ERR=$'\e[31m'; C_OFF=$'\e[0m'
+else C_STEP=""; C_WARN=""; C_OK=""; C_ERR=""; C_OFF=""; fi
+step() { echo; echo "${C_STEP}==> $*${C_OFF}"; }
+info() { echo "    $*"; }
+warn() { echo "${C_WARN}    WARNING: $*${C_OFF}"; }
+die() { echo; echo "${C_ERR}Installation failed: $*${C_OFF}" >&2
+        echo "${C_ERR}Fix the problem above and run the installer again; finished steps are skipped.${C_OFF}" >&2; exit 1; }
+trap 'die "a command failed (line $LINENO)"' ERR
+
+is_int() { [[ "$1" =~ ^[0-9]+$ ]]; }
+abspath() { case "$1" in /*) printf '%s\n' "$1" ;; *) printf '%s/%s\n' "$(pwd)" "$1" ;; esac; }
+
+# Downloads with resume support; fails if the server says no.
+get_file() {
+    local url="$1" out="$2" part="$2.part" show="-sS"
+    [ -t 1 ] && show="--progress-bar"
+    if ! curl -L --fail --retry 3 --retry-delay 2 $show -C - -o "$part" "$url"; then
+        [ -s "$part" ] || { rm -f "$part"; return 1; }   # nothing came: not available
+        info "Download interrupted, retrying from the start..."
+        rm -f "$part"
+        curl -L --fail --retry 3 --retry-delay 2 $show -o "$part" "$url" || { rm -f "$part"; return 1; }
+    fi
+    mv -f "$part" "$out"
+}
+
+# GitHub: the latest release's tag, from the API or (if the API is rate-limited) the web redirect.
+latest_tag() {
+    local repo="$1" tag=""
+    tag=$(curl -fsSL -H "Accept: application/vnd.github+json" -H "User-Agent: llm-server-installer" \
+          "https://api.github.com/repos/$repo/releases/latest" 2>/dev/null \
+          | "$SYS_PY" -c 'import json,sys; print(json.load(sys.stdin).get("tag_name",""))' 2>/dev/null) || tag=""
+    if [ -z "$tag" ]; then
+        tag=$(curl -fsSI "https://github.com/$repo/releases/latest" 2>/dev/null \
+              | tr -d '\r' | sed -n 's#^[Ll]ocation: .*/releases/tag/\(.*\)$#\1#p' | tail -n1) || tag=""
+    fi
+    printf '%s' "$tag"
+}
+
+gguf_ok() { [ "$(head -c 4 "$1" 2>/dev/null)" = "GGUF" ]; }
+
+# "https://huggingface.co/<owner>/<repo>/resolve/..." -> "<owner>__<repo>" (the model manager's folders)
+repo_folder() {
+    if [[ "$1" =~ ^https://huggingface\.co/([^/]+)/([^/]+)/resolve/ ]]; then
+        printf '%s__%s' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+    fi
+}
+
+url_file() { local u="${1%%\?*}"; printf '%s' "${u##*/}"; }
+
+have_systemd() { [ "$NO_SYSTEMD" = 0 ] && [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; }
+
+json_get() {  # json_get <file> <key>  -> value (empty if missing)
+    "$SYS_PY" - "$1" "$2" <<'PY' 2>/dev/null || true
+import json, sys
+try:
+    v = json.load(open(sys.argv[1], encoding="utf-8-sig")).get(sys.argv[2])
+except Exception:
+    v = None
+print("" if v is None else (str(v).lower() if isinstance(v, bool) else v))
+PY
+}
+
+# ------------------------------------------------------------------ install
+
+main() {
+    echo "${C_OK}LLM Server installer (Linux)${C_OFF}"
+    [ "$(uname -s)" = "Linux" ] || die "this installer is for Linux (use install.ps1 on Windows)."
+    case "$(uname -m)" in
+        x86_64|amd64) ARCH=x64; CADDY_ARCH=amd64 ;;
+        aarch64|arm64) ARCH=arm64; CADDY_ARCH=arm64 ;;
+        *) die "unsupported processor $(uname -m) (x86_64 or arm64 needed)." ;;
+    esac
+    for tool in curl tar base64 sha512sum; do
+        command -v "$tool" >/dev/null 2>&1 || die "'$tool' is missing (sudo apt-get install -y curl tar coreutils)."
+    done
+    if [ -r /etc/os-release ]; then
+        # shellcheck disable=SC1091
+        . /etc/os-release
+        case "${ID:-}:${VERSION_ID:-}" in
+            ubuntu:22.04|ubuntu:24.04) ;;
+            *) warn "Tested on Ubuntu 22.04 and 24.04; this is ${PRETTY_NAME:-unknown}. Continuing." ;;
+        esac
+    fi
+
+    # Validate numbers early
+    is_int "$PORT" && is_int "$PROXY_PORT" && is_int "$BACKUP_KEEP" || die "--port, --proxy-port and --backup-keep take numbers."
+    [ -z "$CTX" ] || is_int "$CTX" || die "--ctx takes a number."
+    [ -z "$THREADS" ] || is_int "$THREADS" || die "--threads takes a number."
+    case "$PARALLEL" in ""|1|2|4) ;; *) die "--parallel must be 1, 2 or 4." ;; esac
+
+    # Folders
+    if [ -z "$INSTALL_DIR" ]; then
+        if [ "$SERVER_MODE" = 1 ]; then INSTALL_DIR=/opt/llm-server
+        else INSTALL_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/llm-server"; fi
+    fi
+    INSTALL_DIR=$(abspath "$INSTALL_DIR")
+    if [ -z "$DATA_DIR" ] && [ -s "$INSTALL_DIR/data-dir.txt" ]; then DATA_DIR=$(tr -d '\r\n' < "$INSTALL_DIR/data-dir.txt"); fi
+    if [ -z "$DATA_DIR" ]; then
+        if [ "$SERVER_MODE" = 1 ]; then DATA_DIR=/var/lib/llm-server; else DATA_DIR="$INSTALL_DIR"; fi
+    fi
+    DATA_DIR=$(abspath "$DATA_DIR")
+    INSTALL_DIR=${INSTALL_DIR%/}; DATA_DIR=${DATA_DIR%/}
+
+    SYS_PY=""
+    # The system's own Python first (a venv or a Python in someone's home isn't usable by the services).
+    for c in /usr/bin/python3 /usr/bin/python3.13 /usr/bin/python3.12 /usr/bin/python3.11 /usr/bin/python3.10 \
+             python3 python3.13 python3.12 python3.11 python3.10; do
+        if command -v "$c" >/dev/null 2>&1 && "$c" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' 2>/dev/null; then
+            SYS_PY=$(command -v "$c"); break
+        fi
+    done
+
+    local cfg_path="$DATA_DIR/config.json" earlier_server="" earlier_domain=""
+    if [ -f "$cfg_path" ] && [ -n "$SYS_PY" ]; then
+        earlier_server=$(json_get "$cfg_path" server_mode); earlier_domain=$(json_get "$cfg_path" domain)
+        # An update keeps the earlier HTTPS choices unless given again.
+        [ "$TLS_INTERNAL" = 1 ] || [ "$(json_get "$cfg_path" tls_internal)" != "true" ] || TLS_INTERNAL=1
+        [ -n "$ACME_EMAIL" ] || ACME_EMAIL=$(json_get "$cfg_path" acme_email)
+    fi
+    if [ "$earlier_server" = "true" ] && [ "$SERVER_MODE" = 0 ]; then
+        die "this is a server install. To update it, run the installer again with --server-mode (as root)."
+    fi
+    if [ "$SERVER_MODE" = 1 ] && [ -z "$DOMAIN" ]; then DOMAIN="$earlier_domain"; fi
+
+    if [ "$SERVER_MODE" = 1 ]; then
+        echo "${C_OK}Server mode: systemd services + HTTPS with Caddy at https://$DOMAIN${C_OFF}"
+        [ "$(id -u)" = 0 ] || die "server mode installs system services: run it with sudo."
+        [ -n "$DOMAIN" ] || die "server mode needs --domain, e.g. --domain chat.example.com (its DNS must point at this VM)."
+        [[ "$DOMAIN" =~ ^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$ ]] && [ ${#DOMAIN} -ge 4 ] && [ ${#DOMAIN} -le 253 ] \
+            || die "--domain must be a plain host name like chat.example.com (no https://, no port, no path)."
+        [ "$LISTEN_ALL" = 0 ] || die "--listen-all isn't used in server mode: Caddy is the only way in from the internet."
+        [ "$PROXY_PORT" != "$PORT" ] || die "--proxy-port must differ from --port."
+        case "$DATA_DIR/" in "$INSTALL_DIR/"*) die "in server mode the data folder must be outside the install folder." ;; esac
+    elif [ "$(id -u)" = 0 ]; then
+        warn "Desktop mode as root installs for root only. For a server use --server-mode; for your own account run without sudo."
+    fi
+    info "Install folder: $INSTALL_DIR"
+    info "Data folder:    $DATA_DIR"
+
+    # --- 1. GPU or CPU -------------------------------------------------------------------
+    step "Checking for an NVIDIA GPU"
+    DEVICE=gpu; VRAM_MB=0; DRIVER_MAJOR=0
+    RAM_MB=$(awk '/^MemTotal:/ {print int($2/1024)}' /proc/meminfo)
+    CORES=$( (awk -F: '/^physical id/ {p=$2} /^core id/ {print p":"$2}' /proc/cpuinfo | sort -u | wc -l) 2>/dev/null || echo 0)
+    [ "${CORES:-0}" -ge 1 ] || CORES=$(nproc)
+    if [ "$FORCE_CPU" = 1 ]; then
+        DEVICE=cpu; info "--cpu: the engine will run on the processor."
+    elif ! command -v nvidia-smi >/dev/null 2>&1 || ! nvidia-smi -L >/dev/null 2>&1; then
+        DEVICE=cpu
+        warn "No NVIDIA GPU found (nvidia-smi missing or not working): installing the CPU engine. Replies are much slower."
+        warn "If this machine has an NVIDIA GPU, install its driver (sudo ubuntu-drivers install) and run this again."
+    else
+        local gpu; gpu=$(nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader,nounits | head -n1)
+        local gpu_name driver
+        gpu_name=$(echo "$gpu" | cut -d, -f1 | xargs); driver=$(echo "$gpu" | cut -d, -f2 | xargs)
+        VRAM_MB=$(echo "$gpu" | cut -d, -f3 | xargs | cut -d. -f1); DRIVER_MAJOR=${driver%%.*}
+        info "$gpu_name, driver $driver, $VRAM_MB MB VRAM"
+        [ "$DRIVER_MAJOR" -ge 525 ] || die "your NVIDIA driver ($driver) is too old for CUDA 12. Update it (sudo ubuntu-drivers install), or use --cpu."
+        if [ "$VRAM_MB" -lt 7500 ] && [ "$NO_MODEL" = 0 ]; then warn "Less than 8 GB VRAM. The 9B model may not fully fit; it still runs, slower."; fi
+    fi
+    [ "$DEVICE" = gpu ] || info "CPU: $CORES cores, $RAM_MB MB RAM"
+
+    # --- 2. Stop a running copy (when updating) ---------------------------------------------
+    if [ "$SERVER_MODE" = 1 ] && have_systemd; then
+        for svc in llm-server llm-caddy; do
+            if systemctl is-active --quiet "$svc" 2>/dev/null; then step "Stopping the $svc service (updating)"; systemctl stop "$svc" || true; fi
+        done
+    fi
+    if [ -x "$INSTALL_DIR/stop.sh" ]; then
+        step "Stopping the running server (updating)"
+        "$INSTALL_DIR/stop.sh" --all >/dev/null 2>&1 || true
+    fi
+
+    # --- 3. Python ---------------------------------------------------------------------
+    step "Checking Python"
+    if [ -z "$SYS_PY" ] || ! "$SYS_PY" -c 'import venv, ensurepip' >/dev/null 2>&1; then
+        if [ "$(id -u)" = 0 ] && command -v apt-get >/dev/null 2>&1; then
+            info "Installing Python's venv support from the Ubuntu archive..."
+            DEBIAN_FRONTEND=noninteractive apt-get update -q >/dev/null
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -q python3 python3-venv >/dev/null
+            SYS_PY=$(command -v python3)
+            local pv; pv=$("$SYS_PY" -c 'import sys; print("%d.%d" % sys.version_info[:2])')
+            "$SYS_PY" -c 'import ensurepip' 2>/dev/null || DEBIAN_FRONTEND=noninteractive apt-get install -y -q "python$pv-venv" >/dev/null
+        else
+            die "Python 3.10+ with venv is needed: sudo apt-get install -y python3 python3-venv"
+        fi
+    fi
+    "$SYS_PY" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' || die "Python 3.10 or newer is needed (found $("$SYS_PY" -V))."
+    info "Using $SYS_PY ($("$SYS_PY" -V 2>&1))"
+
+    # --- 4. Server files -----------------------------------------------------------------
+    step "Installing the server files"
+    mkdir -p "$INSTALL_DIR/app" "$INSTALL_DIR/engine" "$DATA_DIR/models" "$DATA_DIR/logs" "$DATA_DIR/knowledge"
+    rm -rf "$INSTALL_DIR/app"
+    mkdir -p "$INSTALL_DIR/app"
+    payload | tar -xz -C "$INSTALL_DIR"
+    chmod 755 "$INSTALL_DIR"/*.sh
+    if [ "$DATA_DIR" != "$INSTALL_DIR" ]; then printf '%s\n' "$DATA_DIR" > "$INSTALL_DIR/data-dir.txt"
+    else rm -f "$INSTALL_DIR/data-dir.txt"; fi
+    [ "$SERVER_MODE" = 1 ] && touch "$INSTALL_DIR/server-mode" || rm -f "$INSTALL_DIR/server-mode"
+
+    VENV_PY="$INSTALL_DIR/venv/bin/python"
+    if [ ! -x "$VENV_PY" ] || ! "$VENV_PY" -c 'import sys' >/dev/null 2>&1; then
+        info "Creating the Python environment..."
+        rm -rf "$INSTALL_DIR/venv"
+        "$SYS_PY" -m venv "$INSTALL_DIR/venv"
+    fi
+    info "Installing Python packages..."
+    "$VENV_PY" -m pip install --quiet --disable-pip-version-check --upgrade pip
+    "$VENV_PY" -m pip install --quiet --disable-pip-version-check --upgrade \
+        "fastapi>=0.110" "uvicorn>=0.29" "httpx>=0.27" "pydantic>=2" python-multipart \
+        "pypdf>=4" "python-docx>=1.1" "openpyxl>=3.1" "numpy>=1.26" tzdata
+    "$VENV_PY" -m compileall -q "$INSTALL_DIR/app" >/dev/null || true
+    APP="$INSTALL_DIR/app/llm_server.py"
+
+    # --- 5. llama.cpp engine ---------------------------------------------------------------
+    if [ "$DEVICE" = cpu ]; then step "Getting the llama.cpp CPU engine"; else step "Getting the llama.cpp CUDA engine"; fi
+    local tmp; tmp=$(mktemp -d /tmp/llmserver-install.XXXXXX)
+    local pick=""
+    if [ -n "$ENGINE_FILE" ]; then
+        [ -f "$ENGINE_FILE" ] || die "--engine-file $ENGINE_FILE doesn't exist."
+        pick="{\"label\": \"file $(basename "$ENGINE_FILE")\", \"main\": \"file://$(abspath "$ENGINE_FILE")\", \"cudart\": null}"
+    elif [ -n "$ENGINE_TAG" ]; then
+        pick=$("$VENV_PY" "$APP" engine-pick --tag "$ENGINE_TAG" --os linux --device "$DEVICE" --driver-major "$DRIVER_MAJOR" --arch "$ARCH")
+    elif curl -fsSL -H "Accept: application/vnd.github+json" -H "User-Agent: llm-server-installer" \
+            -o "$tmp/releases.json" "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=15" 2>/dev/null; then
+        pick=$("$VENV_PY" "$APP" engine-pick --releases "$tmp/releases.json" --os linux --device "$DEVICE" --driver-major "$DRIVER_MAJOR" --arch "$ARCH") \
+            || die "could not find a Linux $DEVICE build in the latest llama.cpp releases (try --engine-tag)."
+    else
+        local tag; tag=$(latest_tag ggml-org/llama.cpp)
+        [ -n "$tag" ] || die "could not reach GitHub to find the latest llama.cpp release. Pass --engine-tag bNNNN."
+        pick=$("$VENV_PY" "$APP" engine-pick --tag "$tag" --os linux --device "$DEVICE" --driver-major "$DRIVER_MAJOR" --arch "$ARCH")
+    fi
+    local wanted main_url cudart_url
+    wanted=$(printf '%s' "$pick" | "$SYS_PY" -c 'import json,sys; print(json.load(sys.stdin)["label"])')
+    main_url=$(printf '%s' "$pick" | "$SYS_PY" -c 'import json,sys; print(json.load(sys.stdin)["main"])')
+    cudart_url=$(printf '%s' "$pick" | "$SYS_PY" -c 'import json,sys; print(json.load(sys.stdin)["cudart"] or "")')
+    local engine_dir="$INSTALL_DIR/engine"
+    LLAMA_SERVER=$(find "$engine_dir" -name llama-server -type f -perm -u+x 2>/dev/null | head -n1 || true)
+    if [ -n "$LLAMA_SERVER" ] && [ "$(cat "$engine_dir/VERSION.txt" 2>/dev/null)" = "$wanted" ]; then
+        info "Engine $wanted is already installed."
+    else
+        info "Downloading llama.cpp $wanted..."
+        if [ -n "$ENGINE_FILE" ]; then cp -f "$ENGINE_FILE" "$tmp/engine.tar.gz"
+        else get_file "$main_url" "$tmp/engine.tar.gz" || die "engine download failed: $main_url"; fi
+        [ -z "$cudart_url" ] || get_file "$cudart_url" "$tmp/cudart.tar.gz" || die "CUDA runtime download failed: $cudart_url"
+        rm -rf "$engine_dir.new"; mkdir -p "$engine_dir.new"
+        tar -xzf "$tmp/engine.tar.gz" -C "$engine_dir.new" --strip-components=1
+        # CUDA runtime libraries go next to llama-server (it finds them through $ORIGIN)
+        [ -z "$cudart_url" ] || tar -xzf "$tmp/cudart.tar.gz" -C "$engine_dir.new" --strip-components=1
+        [ -x "$engine_dir.new/llama-server" ] || die "llama-server was not found in the downloaded engine."
+        printf '%s\n' "$wanted" > "$engine_dir.new/VERSION.txt"
+        rm -rf "$engine_dir"; mv "$engine_dir.new" "$engine_dir"
+        LLAMA_SERVER="$engine_dir/llama-server"
+    fi
+    "$LLAMA_SERVER" --version >"$tmp/engine-version.txt" 2>&1 || { cat "$tmp/engine-version.txt"; die "the engine doesn't start on this machine."; }
+    info "Engine: $LLAMA_SERVER ($(grep -m1 '^version' "$tmp/engine-version.txt" || echo "$wanted"))"
+
+    # --- 6. Model (picked from GPU memory / RAM unless given) --------------------------------
+    local rec models_dir="$DATA_DIR/models"
+    if [ "$DEVICE" = cpu ]; then
+        rec=$("$VENV_PY" "$APP" recommend --device cpu --ram-mb "$RAM_MB" --cores "$CORES") || die "could not work out settings (llm_server.py recommend failed)."
+    else
+        rec=$("$VENV_PY" "$APP" recommend --vram-mb "$VRAM_MB") || die "could not work out settings (llm_server.py recommend failed)."
+    fi
+    rec_get() { printf '%s' "$rec" | "$SYS_PY" -c "import json,sys; v=json.load(sys.stdin)$1; print(v if not isinstance(v, list) else chr(10).join(v))"; }
+    if [ "$DEVICE" = cpu ]; then info "Settings for $(rec_get '["label"]'): context $(rec_get '["ctx"]'), $(rec_get '["parallel"]') replies at once"
+    else info "Settings for a $(rec_get '["label"]') GPU: context $(rec_get '["ctx"]'), $(rec_get '["parallel"]') replies at once"; fi
+
+    local old_model="" old_mmproj="" old_embed=""
+    if [ -f "$cfg_path" ]; then
+        old_model=$(json_get "$cfg_path" model); old_mmproj=$(json_get "$cfg_path" mmproj); old_embed=$(json_get "$cfg_path" embed_model)
+    fi
+    MODEL_PATH=""; MMPROJ_PATH=""
+    local model_url_now="$MODEL_URL"; [ -n "$model_url_now" ] || model_url_now=$(rec_get '["model_url"]')
+    if [ "$NO_MODEL" = 1 ]; then
+        step "Skipping model download (--no-model)"
+        MODEL_PATH=$(find "$models_dir" -maxdepth 2 -name '*.gguf' ! -name 'mmproj*' ! -path '*/embeddings/*' -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -n1 | cut -d' ' -f2-)
+        [ -n "$MODEL_PATH" ] || die "no .gguf model in $models_dir. Copy one there (or use --model-file) and run this again."
+    elif [ -n "$MODEL_FILE" ]; then
+        step "Using your model file"
+        [ -f "$MODEL_FILE" ] && gguf_ok "$MODEL_FILE" || die "--model-file $MODEL_FILE is not a GGUF file."
+        MODEL_PATH="$models_dir/$(basename "$MODEL_FILE")"
+        [ "$(abspath "$MODEL_FILE")" = "$MODEL_PATH" ] || cp -f "$MODEL_FILE" "$MODEL_PATH"
+    elif [ -z "$MODEL_URL" ] && [ -n "$old_model" ] && [ -f "$old_model" ]; then
+        step "Keeping your current model"
+        MODEL_PATH="$old_model"
+        [ -n "$old_mmproj" ] && [ -f "$old_mmproj" ] && MMPROJ_PATH="$old_mmproj"
+    else
+        local tries=("$model_url_now") fb; fb=$(rec_get '["fallback_url"]')
+        if [ -z "$MODEL_URL" ] && [ "$fb" != "$model_url_now" ]; then tries+=("$fb"); fi
+        local u folder dest
+        for u in "${tries[@]}"; do
+            folder="$models_dir"; [ -z "$(repo_folder "$u")" ] || folder="$models_dir/$(repo_folder "$u")"
+            mkdir -p "$folder"; dest="$folder/$(url_file "$u")"
+            step "Getting the model $(url_file "$u")"
+            if [ -f "$dest" ]; then info "Already downloaded."
+            else
+                info "Downloading (several GB; re-run the installer to resume if it stops)..."
+                if ! get_file "$u" "$dest"; then
+                    rmdir "$folder" 2>/dev/null || true   # don't leave an empty model folder behind
+                    if [ "$u" != "${tries[-1]}" ]; then warn "Could not download $u; trying the smaller default model instead."; continue; fi
+                    die "model download failed: $u"
+                fi
+            fi
+            gguf_ok "$dest" || { rm -f "$dest"; die "the downloaded model file is not a valid GGUF file. Check --model-url."; }
+            MODEL_PATH="$dest"; model_url_now="$u"; break
+        done
+        [ -n "$MODEL_PATH" ] || die "no model could be downloaded."
+    fi
+    info "Model: $MODEL_PATH"
+
+    # --- 6b. Vision file, in the model's folder -------------------------------------------------
+    if [ "$NO_VISION" = 1 ]; then
+        step "Skipping the vision file (--no-vision)"; MMPROJ_PATH=""
+    elif [ -z "$MMPROJ_PATH" ]; then
+        step "Getting the vision file (lets the model read images)"
+        local mfolder existing; mfolder=$(dirname "$MODEL_PATH")
+        existing=$(find "$mfolder" -maxdepth 1 -name 'mmproj*.gguf' 2>/dev/null | head -n1 || true)
+        local urls=("${VISION_URLS[@]+"${VISION_URLS[@]}"}")
+        if [ ${#urls[@]} -eq 0 ] && [[ "$model_url_now" =~ ^(https://huggingface\.co/[^/]+/[^/]+/resolve/[^/]+/) ]]; then
+            urls=("${BASH_REMATCH[1]}mmproj-BF16.gguf" "${BASH_REMATCH[1]}mmproj-F16.gguf")
+        fi
+        if [ -n "$existing" ]; then MMPROJ_PATH="$existing"; info "Already downloaded."
+        else
+            local v
+            for v in "${urls[@]+"${urls[@]}"}"; do
+                if get_file "$v" "$mfolder/$(url_file "$v")" 2>/dev/null; then MMPROJ_PATH="$mfolder/$(url_file "$v")"; break
+                else info "Not available: $v"; fi
+            done
+            [ -n "$MMPROJ_PATH" ] || warn "Could not get a vision file; image input will be off. Everything else works."
+        fi
+    fi
+    [ -z "$MMPROJ_PATH" ] || info "Vision: $MMPROJ_PATH"
+
+    # --- 6c. Embedding model ----------------------------------------------------------------
+    EMBED_PATH=""
+    if [ "$NO_EMBEDDINGS" = 1 ]; then
+        step "Skipping the embedding model (--no-embeddings)"
+    else
+        step "Getting the embedding model (for the knowledge base and apps)"
+        mkdir -p "$models_dir/embeddings"
+        if [ -z "$EMBED_FILE" ] && [ "$EMBED_URL_SET" = 0 ] && [ -n "$old_embed" ] && [ -f "$old_embed" ]; then
+            EMBED_PATH="$old_embed"; info "Keeping your current embedding model."
+        elif [ -n "$EMBED_FILE" ]; then
+            [ -f "$EMBED_FILE" ] && gguf_ok "$EMBED_FILE" || die "--embed-file $EMBED_FILE is not a GGUF file."
+            EMBED_PATH="$models_dir/embeddings/$(basename "$EMBED_FILE")"
+            [ "$(abspath "$EMBED_FILE")" = "$EMBED_PATH" ] || cp -f "$EMBED_FILE" "$EMBED_PATH"
+        else
+            EMBED_PATH="$models_dir/embeddings/$(url_file "$EMBED_URL")"
+            if [ -f "$EMBED_PATH" ]; then info "Already downloaded."
+            elif ! get_file "$EMBED_URL" "$EMBED_PATH"; then
+                warn "Could not download the embedding model; the knowledge base and /v1/embeddings will be off."; EMBED_PATH=""
+            fi
+        fi
+    fi
+
+    # --- 7. Settings ---------------------------------------------------------------------
+    step "Writing settings"
+    [ -z "$BACKUP_DIR" ] && [ "$SERVER_MODE" = 1 ] && BACKUP_DIR="$DATA_DIR/backups"
+    [ -z "$BACKUP_DIR" ] || { BACKUP_DIR=$(abspath "$BACKUP_DIR"); mkdir -p "$BACKUP_DIR"; }
+    if [ "$LISTEN_ALL" = 1 ] && [ -z "$API_KEY" ]; then warn "--listen-all without --api-key: anyone on your network can use the server."; fi
+    # Keeps everything from an earlier install (password, app keys, search key, chosen model,
+    # Settings changes...) and only updates what the installer manages.
+    CFG="$cfg_path" REC="$rec" DEVICE="$DEVICE" LLAMA_SERVER="$LLAMA_SERVER" MODEL_PATH="$MODEL_PATH" \
+    MMPROJ_PATH="$MMPROJ_PATH" EMBED_PATH="$EMBED_PATH" PORT="$PORT" PORT_SET="$PORT_SET" CTX="$CTX" \
+    PARALLEL="$PARALLEL" THREADS="$THREADS" API_KEY="$API_KEY" API_KEY_SET="$API_KEY_SET" \
+    TLS_INTERNAL="$TLS_INTERNAL" ACME_EMAIL="$ACME_EMAIL" \
+    LISTEN_ALL="$LISTEN_ALL" SERVER_MODE="$SERVER_MODE" PROXY_PORT="$PROXY_PORT" DOMAIN="$DOMAIN" \
+    BACKUP_DIR="$BACKUP_DIR" BACKUP_KEEP="$BACKUP_KEEP" BACKUP_KEEP_SET="$BACKUP_KEEP_SET" \
+    "$VENV_PY" - <<'PY'
+import json, os
+e = os.environ
+path = e["CFG"]
+try:
+    with open(path, encoding="utf-8-sig") as f:
+        cfg = json.load(f)
+except (OSError, ValueError):
+    cfg = {}
+rec = json.loads(e["REC"])
+server = e["SERVER_MODE"] == "1"
+host = "0.0.0.0" if e["LISTEN_ALL"] == "1" else cfg.get("host", "127.0.0.1")
+cfg["host"] = "127.0.0.1" if server else host  # behind Caddy the server is never reachable directly
+if e["PORT_SET"] == "1" or "port" not in cfg:
+    cfg["port"] = int(e["PORT"])
+# Context and replies-at-once: keep what was chosen before unless given now; new installs use the preset.
+if e["CTX"]:
+    cfg["ctx"] = int(e["CTX"])
+elif "ctx" not in cfg or cfg.get("device", "gpu") != e["DEVICE"]:
+    cfg["ctx"] = rec["ctx"]
+if e["PARALLEL"]:
+    cfg["parallel"] = int(e["PARALLEL"])
+elif "parallel" not in cfg or cfg.get("device", "gpu") != e["DEVICE"]:
+    cfg["parallel"] = rec["parallel"]
+cfg.setdefault("max_tokens", 4096)
+cfg["device"] = e["DEVICE"]
+if e["THREADS"]:
+    cfg["threads"] = int(e["THREADS"])
+cfg["llama_server"] = e["LLAMA_SERVER"]
+cfg["model"], cfg["mmproj"], cfg["embed_model"] = e["MODEL_PATH"], e["MMPROJ_PATH"], e["EMBED_PATH"]
+if e["API_KEY_SET"] == "1" or "api_key" not in cfg:
+    cfg["api_key"] = e["API_KEY"]
+if e["BACKUP_DIR"]:
+    cfg["backup_dir"] = e["BACKUP_DIR"]
+    if e["BACKUP_KEEP_SET"] == "1" or "backup_keep" not in cfg:
+        cfg["backup_keep"] = int(e["BACKUP_KEEP"])
+    cfg.setdefault("backup_hour", 3)
+if server:
+    cfg.update(server_mode=True, proxy_port=int(e["PROXY_PORT"]), public_url="https://" + e["DOMAIN"],
+               domain=e["DOMAIN"], start_at_boot=True, tls_internal=e["TLS_INTERNAL"] == "1")
+    if e["ACME_EMAIL"]:
+        cfg["acme_email"] = e["ACME_EMAIL"]
+else:
+    for k in ("server_mode", "proxy_port", "public_url", "domain", "tls_internal", "acme_email"):
+        cfg.pop(k, None)
+tmp = path + ".tmp"
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump(cfg, f, indent=2)
+os.chmod(tmp, 0o600)
+os.replace(tmp, path)
+PY
+    PORT=$(json_get "$cfg_path" port)
+    if [ -n "$PASSWORD" ]; then
+        [ ${#PASSWORD} -ge 12 ] || die "--password needs at least 12 characters."
+        LLM_NEW_PASSWORD="$PASSWORD" "$VENV_PY" "$APP" set-password --config "$cfg_path" >/dev/null
+        info "Admin password set."
+    elif [ "$SERVER_MODE" = 1 ] && [ -z "$(json_get "$cfg_path" password_hash)" ]; then
+        step "Choose the admin password (you sign in as 'admin' with it)"
+        info "At least 12 characters. It isn't shown while you type."
+        if [ -t 0 ]; then "$VENV_PY" "$APP" set-password --config "$cfg_path"
+        elif [ -r /dev/tty ]; then "$VENV_PY" "$APP" set-password --config "$cfg_path" < /dev/tty
+        else die "no terminal to ask for the admin password: pass --password or set LLM_PASSWORD."; fi
+    fi
+    info "Saved $cfg_path (edit it to change settings, then restart the server)"
+    rm -rf "$tmp"
+
+    if [ "$SERVER_MODE" = 1 ]; then install_server_parts; else install_desktop_parts; fi
+}
+
+# ------------------------------------------------------------------ server mode
+
+systemd_major() { systemctl --version 2>/dev/null | awk 'NR==1 {print $2+0}'; }
+
+install_server_parts() {
+    # --- Accounts: the services run as their own system users -----------------------------
+    step "Creating the service accounts (llmserver, llmcaddy)"
+    local nologin; nologin=$(command -v nologin || echo /usr/sbin/nologin)
+    id llmserver >/dev/null 2>&1 || useradd --system --home-dir "$DATA_DIR" --no-create-home --shell "$nologin" --user-group llmserver
+    usermod --home "$DATA_DIR" llmserver >/dev/null 2>&1 || true
+    id llmcaddy >/dev/null 2>&1 || useradd --system --home-dir "$DATA_DIR/caddy" --no-create-home --shell "$nologin" --user-group llmcaddy
+    local gpu_groups=""
+    for g in video render; do getent group "$g" >/dev/null && gpu_groups="$gpu_groups $g"; done
+    for g in $gpu_groups; do usermod -aG "$g" llmserver >/dev/null 2>&1 || true; done
+
+    # --- Caddy (HTTPS with automatic certificates) -------------------------------------------
+    step "Getting Caddy (HTTPS with automatic certificates)"
+    local caddy_dir="$INSTALL_DIR/caddy" tmp; tmp=$(mktemp -d /tmp/llmserver-caddy.XXXXXX)
+    mkdir -p "$caddy_dir"
+    local ver="$CADDY_VERSION"
+    if [ -z "$CADDY_FILE" ]; then
+        [ -n "$ver" ] || ver=$(latest_tag caddyserver/caddy)
+        [ -n "$ver" ] || die "could not reach GitHub to find Caddy's latest release. Pass --caddy-version vX.Y.Z."
+        case "$ver" in v*) ;; *) ver="v$ver" ;; esac
+    fi
+    local caddy_bin="$caddy_dir/caddy"
+    if [ -n "$CADDY_FILE" ]; then
+        "$CADDY_FILE" version >/dev/null 2>&1 || die "--caddy-file $CADDY_FILE is not a working caddy binary."
+        install -m 755 "$CADDY_FILE" "$caddy_bin"
+        "$caddy_bin" version | awk '{print $1}' > "$caddy_dir/VERSION.txt"
+        info "Caddy $(cat "$caddy_dir/VERSION.txt") (from --caddy-file)"
+    elif [ -x "$caddy_bin" ] && [ "$(cat "$caddy_dir/VERSION.txt" 2>/dev/null)" = "$ver" ]; then
+        info "Caddy $ver is already installed."
+    else
+        local n="${ver#v}" base="https://github.com/caddyserver/caddy/releases/download/$ver"
+        local tgz="caddy_${n}_linux_${CADDY_ARCH}.tar.gz" sums="caddy_${n}_checksums.txt"
+        get_file "$base/$tgz" "$tmp/$tgz" || die "Caddy download failed: $base/$tgz"
+        get_file "$base/$sums" "$tmp/sums.txt" || die "Caddy checksum download failed."
+        local want got
+        want=$(awk -v f="$tgz" '$2 == f {print $1}' "$tmp/sums.txt"); got=$(sha512sum "$tmp/$tgz" | cut -d' ' -f1)
+        [ -n "$want" ] && [ "$want" = "$got" ] || die "Caddy download failed its checksum; not installing it."
+        tar -xzf "$tmp/$tgz" -C "$tmp" caddy
+        install -m 755 "$tmp/caddy" "$caddy_bin"
+        printf '%s\n' "$ver" > "$caddy_dir/VERSION.txt"
+        info "Caddy $ver (checksum ok)"
+    fi
+    rm -rf "$tmp"
+
+    # Caddyfile: one site, HTTPS only, the server's proxy port behind it.
+    local caddyfile="$caddy_dir/Caddyfile"
+    {
+        printf '{\n\tadmin off\n'
+        [ -z "$ACME_EMAIL" ] || printf '\temail %s\n' "$ACME_EMAIL"
+        printf '\tservers {\n\t\tprotocols h1 h2\n\t}\n}\n\n'
+        printf '%s {\n' "$DOMAIN"
+        [ "$TLS_INTERNAL" = 0 ] || printf '\ttls internal\n'
+        printf '\tencode zstd gzip\n'
+        printf '\theader {\n\t\tStrict-Transport-Security "max-age=31536000"\n\t\tX-Content-Type-Options nosniff\n'
+        printf '\t\tReferrer-Policy strict-origin-when-cross-origin\n\t\t-Server\n\t}\n'
+        printf '\treverse_proxy 127.0.0.1:%s {\n\t\theader_up X-Forwarded-For {remote_host}\n\t\tflush_interval -1\n\t}\n}\n' "$PROXY_PORT"
+    } > "$caddyfile"
+    local caddy_data="$DATA_DIR/caddy"
+    mkdir -p "$caddy_data/data" "$caddy_data/config"
+    XDG_DATA_HOME="$caddy_data/data" XDG_CONFIG_HOME="$caddy_data/config" \
+        "$caddy_bin" validate --config "$caddyfile" --adapter caddyfile >/dev/null 2>&1 \
+        || { "$caddy_bin" validate --config "$caddyfile" --adapter caddyfile; die "the Caddyfile is not valid."; }
+
+    # --- Permissions: the program read-only to the services, the data private to them -------
+    step "Setting folder permissions"
+    chown -R root:root "$INSTALL_DIR"; chmod -R go-w "$INSTALL_DIR"
+    chown -R llmserver:llmserver "$DATA_DIR"
+    chmod 711 "$DATA_DIR"      # others may pass through to caddy/, but not list or read anything
+    find "$DATA_DIR" -mindepth 1 -maxdepth 1 ! -name caddy -exec chmod -R go-rwx {} +
+    chown -R llmcaddy:llmcaddy "$caddy_data"; chmod -R go-rwx "$caddy_data"
+    if [ -n "$BACKUP_DIR" ]; then case "$BACKUP_DIR/" in "$DATA_DIR/"*) ;; *)
+        chown -R llmserver:llmserver "$BACKUP_DIR"; chmod 700 "$BACKUP_DIR" ;; esac; fi
+
+    # --- systemd services ------------------------------------------------------------------
+    step "Writing the systemd services (llm-server, llm-caddy)"
+    local rw="$DATA_DIR" protect_home="ProtectHome=yes" restart_steps=""
+    if [ -n "$BACKUP_DIR" ]; then case "$BACKUP_DIR/" in "$DATA_DIR/"*) ;; *) rw="$rw $BACKUP_DIR" ;; esac; fi
+    case "$DATA_DIR/ $INSTALL_DIR/ ${BACKUP_DIR:-/x}/" in */home/*|*/root/*) protect_home="ProtectHome=no" ;; esac
+    # Same restart policy as the Windows services: after 10 s, then up to 5 min apart; never give up.
+    if [ "$(systemd_major)" -ge 254 ] 2>/dev/null; then restart_steps=$'RestartSteps=3\nRestartMaxDelaySec=5min'; fi
+    local sup_groups=""; [ -z "$gpu_groups" ] || sup_groups="SupplementaryGroups=${gpu_groups# }"
+    cat > /etc/systemd/system/llm-server.service <<UNIT
+[Unit]
+Description=LLM Server (chat + API) with its llama.cpp engine; watchdog included
+Documentation=file://$INSTALL_DIR/README.md
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=llmserver
+Group=llmserver
+$sup_groups
+Environment=LLM_SERVICE=1
+Environment=LLM_DATA_DIR=$DATA_DIR
+Environment=HOME=$DATA_DIR
+Environment=PYTHONUNBUFFERED=1
+WorkingDirectory=$DATA_DIR
+ExecStart=$INSTALL_DIR/venv/bin/python $INSTALL_DIR/app/supervise.py
+Restart=on-failure
+RestartSec=10s
+$restart_steps
+# The supervisor gets SIGTERM, stops the server cleanly (which stops its engines); anything left is killed.
+KillMode=mixed
+KillSignal=SIGTERM
+TimeoutStopSec=45s
+UMask=0077
+LimitNOFILE=65536
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=$rw
+$protect_home
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    cat > /etc/systemd/system/llm-caddy.service <<UNIT
+[Unit]
+Description=LLM Server HTTPS (Caddy) for https://$DOMAIN
+Documentation=https://caddyserver.com/docs/
+After=network-online.target llm-server.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=llmcaddy
+Group=llmcaddy
+Environment=XDG_DATA_HOME=$caddy_data/data
+Environment=XDG_CONFIG_HOME=$caddy_data/config
+Environment=HOME=$caddy_data
+WorkingDirectory=$caddy_data
+ExecStart=$caddy_bin run --config $caddyfile --adapter caddyfile
+Restart=on-failure
+RestartSec=10s
+$restart_steps
+TimeoutStopSec=10s
+LimitNOFILE=1048576
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=$caddy_data
+$protect_home
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    sed -i '/^$/N;/^\n$/D' /etc/systemd/system/llm-server.service /etc/systemd/system/llm-caddy.service
+
+    # --- Firewall: HTTPS (443) and the certificate check (80), nothing else -------------------
+    if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then
+        step "Opening ports 80 and 443 in ufw (for Caddy)"
+        ufw allow 80/tcp comment 'LLM Server (Caddy)' >/dev/null
+        ufw allow 443/tcp comment 'LLM Server (Caddy)' >/dev/null
+    fi
+    info "Also allow TCP 80 and 443 in your cloud provider's firewall, and limit SSH to your own IP."
+    local p busy
+    for p in 80 443; do
+        busy=$(ss -Hltnp "sport = :$p" 2>/dev/null | grep -v caddy | head -n1 || true)
+        [ -z "$busy" ] || warn "Port $p is already used by another program (e.g. nginx or apache): $busy. Caddy needs it."
+    done
+    if [ "$TLS_INTERNAL" = 0 ]; then
+        local ips; ips=$(getent ahostsv4 "$DOMAIN" 2>/dev/null | awk '{print $1}' | sort -u | tr '\n' ' ' || true)
+        if [ -n "$ips" ]; then info "$DOMAIN points at: $ips"
+        else warn "$DOMAIN doesn't resolve yet. Point its DNS A record at this VM's public IP; Caddy keeps retrying the certificate."; fi
+    fi
+
+    # --- Start ---------------------------------------------------------------------------
+    step "Starting the services"
+    if have_systemd; then
+        systemctl daemon-reload
+        systemctl enable --now llm-server.service llm-caddy.service >/dev/null 2>&1 || systemctl enable --now llm-server.service llm-caddy.service
+        systemctl restart llm-caddy.service
+    else
+        warn "systemd isn't running here (a container?). The services are written to /etc/systemd/system but"
+        warn "not used: starting the same commands with run.sh instead (no restart after a crash or reboot)."
+        "$INSTALL_DIR/run.sh" >/dev/null
+    fi
+    wait_up
+    echo
+    echo "${C_OK}Done! Chat at https://$DOMAIN  (sign in as 'admin')${C_OFF}"
+    info "The first visit can take a minute while Caddy gets the HTTPS certificate."
+    [ "$TLS_INTERNAL" = 0 ] || info "--tls-internal: Caddy's own certificate; its root is $caddy_data/data/caddy/pki/authorities/local/root.crt"
+    info "The model takes about 1-3 minutes to load after each start (longer on a CPU)."
+    info "On this VM itself (SSH): curl http://127.0.0.1:$PORT/health  (admin without signing in, e.g. ssh -L $PORT:127.0.0.1:$PORT)"
+    info "API for apps: https://$DOMAIN/v1  (create a key: Settings > Connect an app)"
+    info "Data: $DATA_DIR   Backups: $BACKUP_DIR (daily at 03:00, keeps $(json_get "$DATA_DIR/config.json" backup_keep))"
+    info "Services: systemctl status llm-server llm-caddy   (sudo systemctl restart llm-server after editing config.json)"
+    info "Logs: journalctl -u llm-server -u llm-caddy, and $DATA_DIR/logs"
+}
+
+# ------------------------------------------------------------------ desktop mode
+
+install_desktop_parts() {
+    if [ -n "$BACKUP_DIR" ]; then chmod 700 "$BACKUP_DIR"; fi
+    chmod 700 "$DATA_DIR/logs" "$DATA_DIR/knowledge" 2>/dev/null || true
+    local unit_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user" use_unit=0
+    if [ "$NO_SERVICE" = 0 ] && have_systemd && systemctl --user show-environment >/dev/null 2>&1; then use_unit=1; fi
+    if [ "$use_unit" = 1 ]; then
+        step "Creating the systemd user service (starts the server when you log in)"
+        mkdir -p "$unit_dir"
+        cat > "$unit_dir/llm-server.service" <<UNIT
+[Unit]
+Description=LLM Server (chat + API) with its llama.cpp engine; watchdog included
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+Environment=LLM_DATA_DIR=$DATA_DIR
+Environment=PYTHONUNBUFFERED=1
+WorkingDirectory=$DATA_DIR
+ExecStart=$INSTALL_DIR/venv/bin/python $INSTALL_DIR/app/supervise.py
+Restart=on-failure
+RestartSec=10s
+KillMode=mixed
+TimeoutStopSec=45s
+
+[Install]
+WantedBy=default.target
+UNIT
+        systemctl --user daemon-reload
+        systemctl --user enable llm-server.service >/dev/null 2>&1 || true
+        info "To keep it running after you log out or before you log in: sudo loginctl enable-linger $USER"
+    else
+        rm -f "$unit_dir/llm-server.service" 2>/dev/null || true
+        [ "$NO_SERVICE" = 1 ] || info "No systemd user session here: start the server with $INSTALL_DIR/run.sh"
+    fi
+    step "Starting the server"
+    "$INSTALL_DIR/run.sh" >/dev/null
+    wait_up
+    local host; host=$(json_get "$DATA_DIR/config.json" host)
+    echo
+    echo "${C_OK}Done! Chat at http://127.0.0.1:$PORT${C_OFF}"
+    info "The model takes about 10-60 seconds to load (longer on a CPU); the page shows when it's ready."
+    info "API for apps: http://127.0.0.1:$PORT/v1  (OpenAI-compatible)"
+    [ "$host" != "0.0.0.0" ] || info "Other devices on your network: http://$(hostname -I 2>/dev/null | awk '{print $1}'):$PORT (they need a password or key)"
+    info "Start / stop: $INSTALL_DIR/run.sh, $INSTALL_DIR/stop.sh   Password: $INSTALL_DIR/set-password.sh"
+    info "Logs: $DATA_DIR/logs   Uninstall: $INSTALL_DIR/uninstall.sh"
+}
+
+wait_up() {
+    for _ in $(seq 1 60); do
+        if curl -fsS -o /dev/null "http://127.0.0.1:$PORT/health" 2>/dev/null; then info "The server is answering on 127.0.0.1:$PORT."; return 0; fi
+        sleep 1
+    done
+    warn "The server didn't answer yet; see $DATA_DIR/logs (server.err.log, watchdog.log)."
+}
+
+# The app files (generated by linux/build.py: a gzip'd tar, base64)
+payload() {
+    base64 -d <<'__LLM_PAYLOAD__'
+__PAYLOAD__
+__LLM_PAYLOAD__
+}
+
+main

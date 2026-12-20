@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+"""Builds dist/install.ps1: the installer template with all app files embedded."""
+import base64, io, os, textwrap, zipfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+
+FILES = {  # path inside install folder -> source
+    "app/llm_server.py": os.path.join(ROOT, "llm_server.py"),
+    "app/static/index.html": os.path.join(ROOT, "static", "index.html"),
+    "app/static/login.html": os.path.join(ROOT, "static", "login.html"),
+    "enable-phone.ps1": os.path.join(HERE, "enable-phone.ps1"),
+    "set-password.ps1": os.path.join(HERE, "set-password.ps1"),
+    "enable-lan.ps1": os.path.join(HERE, "enable-lan.ps1"),
+    **{f"app/static/vendor/{n}": os.path.join(ROOT, "static", "vendor", n)
+       for n in sorted(os.listdir(os.path.join(ROOT, "static", "vendor")))},
+    "app/tray.py": os.path.join(HERE, "tray.py"),
+    "app/supervise.py": os.path.join(HERE, "supervise.py"),
+    "enable-boot.ps1": os.path.join(HERE, "enable-boot.ps1"),
+    "run.ps1": os.path.join(HERE, "run.ps1"),
+    "stop.ps1": os.path.join(HERE, "stop.ps1"),
+    "uninstall.ps1": os.path.join(HERE, "uninstall.ps1"),
+}
+
+buf = io.BytesIO()
+with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+    for arc, src in FILES.items():
+        data = open(src, "rb").read()
+        if arc.endswith(".ps1"):  # Windows line endings for PowerShell scripts
+            data = data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+        z.writestr(arc, data)
+
+b64 = "\n".join(textwrap.wrap(base64.b64encode(buf.getvalue()).decode(), 100))
+template = open(os.path.join(HERE, "install.template.ps1"), encoding="ascii").read()
+out = template.replace("__PAYLOAD__", b64).replace("\r\n", "\n").replace("\n", "\r\n")
+
+os.makedirs(os.path.join(ROOT, "dist"), exist_ok=True)
+dest = os.path.join(ROOT, "dist", "install.ps1")
+with open(dest, "w", encoding="ascii", newline="") as f:
+    f.write(out)
+print(f"Wrote {dest} ({len(out) // 1024} KB)")

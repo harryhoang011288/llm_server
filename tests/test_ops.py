@@ -1,0 +1,269 @@
+"""Watchdog (engine + supervisor), tray logic, engine updater, installer/scripts checks."""
+import base64
+import importlib.util
+import io
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+import zipfile
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+from conftest import FAKE_ENGINE, IS_WIN, ROOT, SERVER, free_port, wait_http
+
+FAST = {"LLM_WATCHDOG_INTERVAL": "0.5", "LLM_WATCHDOG_MISSES": "2", "LLM_WATCHDOG_BACKOFF": "0.3"}
+
+
+def pid_alive(pid: int) -> bool:
+    if IS_WIN:
+        import ctypes
+        h = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return False
+        code = ctypes.c_ulong()
+        ctypes.windll.kernel32.GetExitCodeProcess(h, ctypes.byref(code))
+        ctypes.windll.kernel32.CloseHandle(h)
+        return code.value == 259  # STILL_ACTIVE
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def wait_for(fn, timeout=30, step=0.2):
+    end = time.time() + timeout
+    while time.time() < end:
+        v = fn()
+        if v:
+            return v
+        time.sleep(step)
+    raise TimeoutError
+
+
+# ---------------------------------------------------------------- engine watchdog
+
+def test_engine_crash_is_restarted_and_crash_loop_gives_up(make_server, tmp_path):
+    crash = tmp_path / "crash"
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", env={**FAST, "FAKE_CRASH_FILE": str(crash)})
+    pid = s.get("/health").json()["engine_pid"]
+    os.kill(pid, signal.SIGTERM)
+    h = wait_for(lambda: (lambda j: j if j["status"] == "ok" and j["engine_pid"] != pid else None)(s.get("/health").json()))
+    assert h["watchdog"]["restarts"] == 1 and "exited unexpectedly" in h["watchdog"]["last"]["reason"]
+    assert "Hello" in s.chat("still there?").json()["choices"][0]["message"]["content"]
+    crash.write_text("x")                               # every restart now fails
+    os.kill(h["engine_pid"], signal.SIGTERM)
+    h = wait_for(lambda: (lambda j: j if j["watchdog"]["gave_up"] else None)(s.get("/health").json()))
+    assert h["status"] == "error" and "watchdog stopped after 5 restarts" in h["error"]
+    crash.unlink()
+    assert s.post("/api/settings", json={"parallel": 1}).status_code == 200   # deliberate change = fresh start
+    assert not wait_http(s.url + "/health")["watchdog"]["gave_up"]
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(IS_WIN, reason="freezing a process (SIGSTOP) is POSIX-only")
+def test_frozen_engine_is_replaced(make_server):
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", env=FAST)
+    pid = s.get("/health").json()["engine_pid"]
+    os.kill(pid, signal.SIGSTOP)
+    h = wait_for(lambda: (lambda j: j if j["status"] == "ok" and j["engine_pid"] != pid else None)(s.get("/health").json()),
+                 timeout=60, step=1)
+    assert h["watchdog"]["last"]["reason"] == "the engine stopped responding"
+    assert not pid_alive(pid)
+
+
+def fake_engines_running() -> int:
+    if IS_WIN:
+        cmd = ["powershell", "-NoProfile", "-Command",
+               "(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*fake_llama_server*' }).Count"]
+        out = subprocess.run(cmd, capture_output=True, text=True).stdout.strip()
+        return int(out or 0)
+    out = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True).stdout
+    return sum(1 for l in out.splitlines() if "fake_llama_server.py" in l and " -m " in l)
+
+
+def test_no_engines_left_after_shutdown(make_server):
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", env=FAST)
+    pid = s.get("/health").json()["engine_pid"]
+    os.kill(pid, signal.SIGTERM)                        # make the watchdog start a replacement...
+    time.sleep(0.6)
+    s.stop()                                            # ...and shut down while it's starting
+    time.sleep(1.5)
+    assert fake_engines_running() == 0
+
+
+# ---------------------------------------------------------------- supervisor (outer watchdog)
+
+@pytest.fixture
+def install_dir(tmp_path):
+    d = tmp_path / "install"
+    (d / "app").mkdir(parents=True)
+    shutil.copy(SERVER, d / "app")
+    shutil.copytree(ROOT / "static", d / "app" / "static")
+    shutil.copy(ROOT / "windows" / "supervise.py", d / "app")
+    port = free_port()
+    (d / "config.json").write_text(json.dumps({"port": port, "model": "echo", "ctx": 8192, "parallel": 2}))
+    return d, port
+
+
+def run_supervisor(d, **env):
+    return subprocess.Popen([sys.executable, str(d / "app" / "supervise.py")],
+                            env={**os.environ, "LLM_WATCHDOG_BACKOFF": "0.3", **env},
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def state(d):
+    return json.loads((d / "logs" / "watchdog-state.json").read_text())
+
+
+def test_supervisor_restarts_and_gives_up(install_dir):
+    d, port = install_dir
+    sup = run_supervisor(d)
+    try:
+        wait_http(f"http://127.0.0.1:{port}/health")
+        second = run_supervisor(d)
+        assert second.wait(10) == 0                     # only one supervisor at a time
+        assert "already running" in (d / "logs" / "watchdog.log").read_text()
+        os.kill(state(d)["server_pid"], signal.SIGTERM if IS_WIN else signal.SIGKILL)
+        wait_for(lambda: state(d)["server_restarts"] == 1)
+        wait_http(f"http://127.0.0.1:{port}/health")
+        cfg = json.loads((d / "config.json").read_text())
+        cfg["ctx"] = "oops"                             # server now dies at once on every start
+        (d / "config.json").write_text(json.dumps(cfg))
+        os.kill(state(d)["server_pid"], signal.SIGTERM if IS_WIN else signal.SIGKILL)
+        assert sup.wait(30) == 0                        # exit 0: Task Scheduler won't loop it
+        st = state(d)
+        assert st["gave_up"] and st["server_restarts"] == 5  # 1 + 4 more, then it gives up
+    finally:
+        sup.kill()
+
+
+@pytest.mark.skipif(IS_WIN, reason="a polite SIGTERM stop is POSIX-only (stop.ps1 kills the supervisor first on Windows)")
+def test_supervisor_exits_on_normal_stop(install_dir):
+    d, port = install_dir
+    sup = run_supervisor(d)
+    try:
+        wait_http(f"http://127.0.0.1:{port}/health")
+        os.kill(state(d)["server_pid"], signal.SIGTERM)
+        assert sup.wait(15) == 0
+        assert "stopped normally" in (d / "logs" / "watchdog.log").read_text()
+    finally:
+        sup.kill()
+
+
+# ---------------------------------------------------------------- tray logic
+
+@pytest.fixture
+def tray(monkeypatch, tmp_path):
+    sys.path.insert(0, str(ROOT / "windows"))
+    sys.argv = ["tray"]
+    import tray as t
+    importlib.reload(t)
+    monkeypatch.setattr(t, "INSTALL_DIR", str(tmp_path / "inst"))
+    monkeypatch.setattr(t, "LOGS", str(tmp_path / "inst" / "logs"))
+    return t
+
+
+def test_tray_watchdog_notifications(tray):
+    prev = {}
+    H = lambda r=0, g=False: {"status": "ok", "watchdog": {"restarts": r, "gave_up": g, "last": {"reason": "the engine exited unexpectedly (code 3)"}}}
+    S = lambda st=1, n=0, g=False: {"started": st, "server_restarts": n, "gave_up": g, "last": {"reason": "the server exited unexpectedly (code 1)"}}
+    assert tray.watchdog_news(prev, H(2), S(1, 1)) == []                 # first look: baseline only
+    assert tray.watchdog_news(prev, H(2), S(1, 1)) == []
+    assert "engine exited" in tray.watchdog_news(prev, H(3), S(1, 1))[0]
+    assert "server exited" in tray.watchdog_news(prev, None, S(1, 2))[0]
+    assert tray.watchdog_news(prev, H(0), S(1, 2)) == []                 # new server, counter reset
+    assert len(tray.watchdog_news(prev, H(1, True), S(1, 2))) == 2       # restart + gave up
+    assert tray.watchdog_news(prev, H(1, True), S(1, 2)) == []           # no repeats
+    assert any("gave up" in m for m in tray.watchdog_news(prev, None, S(1, 3, True)))
+    assert tray.watchdog_news(prev, H(0), S(2, 0)) == []                 # restarted by hand
+
+
+def test_tray_engine_update_and_rollback(tray, monkeypatch, tmp_path):
+    site = tmp_path / "site"
+    site.mkdir()
+
+    def z(name, files):
+        with zipfile.ZipFile(site / name, "w") as f:
+            for n, data in files.items():
+                f.writestr(n, data)
+    z("llama-b9999-bin-win-cuda-13.4-x64.zip", {"llama-server.exe": "NEW13"})
+    z("cudart-llama-bin-win-cuda-13.4-x64.zip", {"cudart64_13.dll": "rt"})
+    z("llama-b9999-bin-win-cuda-12.4-x64.zip", {"llama-server.exe": "NEW12"})
+    z("cudart-llama-bin-win-cuda-12.4-x64.zip", {"cudart64_12.dll": "rt"})
+    port = free_port()
+    httpd = ThreadingHTTPServer(("127.0.0.1", port), partial(SimpleHTTPRequestHandler, directory=str(site)))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{port}/"
+    names = [p.name for p in site.iterdir()] + ["llama-b9999-bin-win-cpu-x64.zip"]
+    (site / "releases.json").write_text(json.dumps([{"tag_name": "b9999", "draft": False, "assets": [
+        {"name": n, "browser_download_url": base + n} for n in names]}]))
+    inst = Path(tray.INSTALL_DIR)
+    (inst / "engine" / "bin").mkdir(parents=True)
+    (inst / "engine" / "bin" / "llama-server.exe").write_text("OLD")
+    (inst / "engine" / "VERSION.txt").write_text("b9000 cuda-12.4")
+    (inst / "config.json").write_text(json.dumps({"llama_server": str(inst / "engine" / "bin" / "llama-server.exe")}))
+    monkeypatch.setattr(tray, "GITHUB_API", base + "releases.json")
+    monkeypatch.setattr(tray, "driver_major", lambda: 590)
+    monkeypatch.setattr(tray, "stop_server", lambda wait=False: None)
+    monkeypatch.setattr(tray, "start_server", lambda wait=False: None)
+    monkeypatch.setattr(tray.time, "sleep", lambda s: None)
+    rels = json.loads((site / "releases.json").read_text())
+    assert tray.pick_release(rels, 13)["label"] == "b9999 cuda-13.4"
+    assert tray.pick_release(rels, 12)["label"] == "b9999 cuda-12.4"
+    monkeypatch.setattr(tray, "health", lambda: {"status": "ok"})
+    msg = tray.install_update(tray.check_update())
+    assert msg.startswith("Engine updated")
+    cfg = json.loads((inst / "config.json").read_text())
+    assert Path(cfg["llama_server"]).read_text() == "NEW13" and tray.check_update() is None
+    (inst / "engine" / "VERSION.txt").write_text("b9500 cuda-13.4")
+    monkeypatch.setattr(tray, "health", lambda: {"status": "error"})
+    msg = tray.install_update(tray.check_update())
+    assert "previous version was restored" in msg and tray.installed_engine() == "b9500 cuda-13.4"
+    httpd.shutdown()
+
+
+# ---------------------------------------------------------------- installer + PowerShell scripts
+
+def test_build_installer_embeds_current_files(tmp_path):
+    subprocess.run([sys.executable, str(ROOT / "windows" / "build.py")], check=True, capture_output=True)
+    raw = (ROOT / "dist" / "install.ps1").read_bytes()
+    assert raw.count(b"\r\n") == raw.count(b"\n") and max(raw) < 128     # CRLF + ASCII for PowerShell 5.1
+    payload = re.search(rb'\$PAYLOAD = @"\r\n(.*?)\r\n"@', raw, re.S).group(1)
+    z = zipfile.ZipFile(io.BytesIO(base64.b64decode(re.sub(rb"\s", b"", payload))))
+    names = set(z.namelist())
+    for need in ("app/llm_server.py", "app/static/index.html", "app/static/login.html", "app/tray.py",
+                 "app/supervise.py", "run.ps1", "stop.ps1", "uninstall.ps1", "enable-boot.ps1",
+                 "enable-phone.ps1", "enable-lan.ps1", "set-password.ps1", "app/static/vendor/marked.min.js"):
+        assert need in names, need
+    assert z.read("app/llm_server.py") == SERVER.read_bytes()
+
+
+def test_powershell_static_checks():
+    r = subprocess.run([sys.executable, str(ROOT / "tools" / "check_ps.py")], capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout
+
+
+@pytest.mark.skipif(not (shutil.which("powershell") or shutil.which("pwsh")), reason="PowerShell not installed")
+def test_powershell_parser_accepts_scripts(tmp_path):
+    """On Windows: the real PowerShell parser checks every script for syntax errors."""
+    exe = shutil.which("powershell") or shutil.which("pwsh")
+    files = sorted((ROOT / "windows").glob("*.ps1")) + [ROOT / "dist" / "install.ps1"]
+    checker = tmp_path / "parse.ps1"
+    checker.write_text(
+        "$bad = 0\r\nforeach ($f in $args) {\r\n  $e = $null\r\n"
+        "  [void][System.Management.Automation.Language.Parser]::ParseFile($f, [ref]$null, [ref]$e)\r\n"
+        "  foreach ($x in $e) { Write-Output \"$f line $($x.Extent.StartLineNumber): $($x.Message)\"; $bad++ }\r\n"
+        "}\r\nexit $bad\r\n")
+    r = subprocess.run([exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(checker), *map(str, files)],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr

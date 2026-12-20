@@ -1,0 +1,121 @@
+"""Browser smoke tests for the chat page (Playwright + Chromium).
+
+Setup once:  pip install playwright && python -m playwright install chromium
+Use another Chromium/Chrome with:  set PLAYWRIGHT_CHROMIUM=C:\\path\\to\\chrome.exe
+"""
+import os
+
+import pytest
+
+from conftest import REMOTE, set_password
+
+pytestmark = pytest.mark.browser
+sync_api = pytest.importorskip("playwright.sync_api")
+
+
+@pytest.fixture(scope="module")
+def browser():
+    with sync_api.sync_playwright() as p:
+        try:
+            b = p.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM") or None,
+                                  args=["--no-sandbox"])
+        except Exception as e:  # browser not installed
+            pytest.skip(f"Chromium not available: {e}")
+        yield b
+        b.close()
+
+
+def page(browser, s, width=1100, remote=False):
+    ctx = browser.new_context(viewport={"width": width, "height": 800},
+                              extra_http_headers=REMOTE if remote else None)
+    pg = ctx.new_page()
+    pg.errors = []
+    pg.on("pageerror", lambda e: pg.errors.append(str(e)))
+    pg.on("dialog", lambda d: d.accept())
+    pg.goto(s.url + "/")
+    return pg
+
+
+def ready(pg, model="echo"):
+    pg.wait_for_function(f"document.querySelector('#model').textContent.startsWith('{model}')", timeout=20000)
+
+
+def send(pg, text):
+    pg.fill("#input", text)
+    pg.keyboard.press("Enter")
+    pg.wait_for_function("document.querySelector('#send').textContent==='Send' && !document.querySelector('#send').disabled",
+                         timeout=30000)
+
+
+def test_chat_page_renders_markdown_and_reasoning(browser, make_server):
+    s = make_server("--model", "echo")
+    pg = page(browser, s)
+    ready(pg)
+    assert pg.evaluate("!!(window.marked && window.DOMPurify && window.hljs)"), "bundled libraries load offline"
+    pg.click("#thinking")
+    send(pg, "Here is **bold**\n```python\nprint('hi')\n```")
+    a = pg.locator(".msg.assistant").last
+    assert a.locator(".md strong").count() == 1 and a.locator("pre code.hljs").count() == 1
+    assert a.locator("details.reasoning").is_visible()
+    assert a.locator(".stats").inner_text()                    # speed / tokens shown
+    import time
+    end = time.time() + 10                                     # saved on the server...
+    while time.time() < end and not s.get("/api/chats").json()["chats"]:
+        time.sleep(0.2)
+    assert len(s.get("/api/chats").json()["chats"]) == 1
+    pg.reload()
+    ready(pg)
+    pg.wait_for_selector(".chat-item")                         # ...and listed again after a reload
+    assert pg.locator(".chat-item").count() == 1
+    assert pg.errors == []
+
+
+def test_member_sees_limited_page(browser, make_server):
+    s = make_server("--model", "echo")
+    set_password(s, "admin-pass-1")
+    s.post("/api/users", json={"username": "maria", "password": "maria-pass-1", "limits": {
+        "messages_per_day": 1, "web": False, "uploads": False, "thinking": False, "docs": True}})
+    pg = page(browser, s, width=390, remote=True)
+    pg.fill("#user", "maria")
+    pg.fill("#pw", "maria-pass-1")
+    pg.click("#go")
+    pg.wait_for_url(s.url + "/")
+    ready(pg)
+    vis = {i: pg.is_visible("#" + i) for i in ("web", "thinking", "attachBtn", "docs")}
+    assert vis == {"web": False, "thinking": False, "attachBtn": False, "docs": True}
+    pg.click("#toggleSettings")
+    pg.wait_for_selector("#account:has-text('Signed in as maria')")  # filled in after Settings opens
+    assert not pg.is_visible("#connectBtn") and not pg.is_visible("#kbBtn") and not pg.is_visible("#perf")
+    pg.click("#toggleSettings")
+    send(pg, "first")
+    send(pg, "second")
+    assert "limit of 1 messages" in pg.locator(".error").last.inner_text()
+    assert pg.errors == []
+
+
+def test_document_answer_has_citations(browser, make_server, docs):
+    s = make_server("--model", "echo", "--embed-model", "echo")
+    s.post("/api/kb/collections", json={"name": "Work"})
+    with open(docs["handbook.txt"], "rb") as f:
+        s.post("/api/kb/upload", data={"collection": "Work"}, files={"files": ("handbook.txt", f)})
+    pg = page(browser, s)
+    ready(pg)
+    pg.click("#docs")
+    pg.wait_for_selector("#docsPop:not([hidden])")
+    pg.locator("#docsPop > label input").check()
+    pg.mouse.click(600, 500)
+    send(pg, "docs vacation days")
+    a = pg.locator(".msg.assistant").last
+    assert "Searched your documents" in a.locator(".searches").inner_text()
+    assert a.locator(".sources a").first.inner_text().startswith("[1] handbook.txt")
+    assert pg.errors == []
+
+
+@pytest.mark.parametrize("width", [360, 390])
+def test_phone_header_fits(browser, make_server, width):
+    s = make_server("--model", "echo")
+    pg = page(browser, s, width=width)
+    ready(pg)
+    right = pg.evaluate("Math.max(...[...document.querySelectorAll('header > *')].filter(e=>e.offsetWidth)"
+                        ".map(e=>e.getBoundingClientRect().right))")
+    assert right <= width

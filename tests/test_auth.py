@@ -1,0 +1,213 @@
+"""Sign-in, API keys, members, limits, private chats, admin-only areas, usage stats."""
+import json
+
+import pytest
+
+from conftest import FAKE_ENGINE, REMOTE, set_password
+
+
+def test_only_this_pc_until_something_is_set_up(make_server):
+    s = make_server("--model", "echo")
+    assert s.get("/v1/models").status_code == 200           # this PC
+    r = s.remote().get("/v1/models")
+    assert r.status_code == 401 and "Only this PC" in r.json()["detail"]
+    assert s.remote().get("/").status_code in (302, 307)    # web page -> sign-in
+
+
+def test_existing_password_becomes_admin(make_server):
+    import importlib.util, sys
+    from conftest import SERVER
+    spec = importlib.util.spec_from_file_location("llm_server_mod", SERVER)
+    mod = importlib.util.module_from_spec(spec)
+    sys.argv = ["x"]
+    spec.loader.exec_module(mod)
+    s = make_server("--model", "echo", config={"password_hash": mod.hash_password("old-pass-123")})
+    assert s.remote().post("/login", json={"password": "old-pass-123"}).status_code == 200  # blank = admin
+    assert s.remote().post("/login", json={"username": "admin", "password": "old-pass-123"}).status_code == 200
+    assert s.remote().post("/login", json={"username": "admin", "password": "nope"}).status_code == 401
+
+
+def test_session_cookie_and_sign_out(make_server):
+    s = make_server("--model", "echo")
+    set_password(s, "admin-pass-1")
+    c = s.login("admin", "admin-pass-1")
+    assert c.get("/api/me").json()["user"]["role"] == "admin"
+    assert s.remote(cookies={"llm_session": "x.0.9999999999.deadbeef"}).get("/api/me").status_code == 401
+    r = c.post("/logout")
+    assert 'llm_session=""' in r.headers["set-cookie"] and "Secure" in r.headers["set-cookie"]  # flags must match
+    c.cookies.clear()
+    assert c.get("/api/me").status_code == 401
+    assert "no-store" in s.get("/").headers.get("cache-control", "")
+
+
+@pytest.mark.slow
+def test_login_lockout(make_server):
+    s = make_server("--model", "echo")
+    set_password(s, "admin-pass-1")
+    bad = s.remote(headers={"X-Forwarded-For": "10.9.9.9"})
+    for _ in range(10):
+        bad.post("/login", json={"username": "admin", "password": "wrong"})
+    assert bad.post("/login", json={"username": "admin", "password": "admin-pass-1"}).status_code == 429
+    assert s.remote(headers={"X-Forwarded-For": "10.9.9.8"}).post(
+        "/login", json={"username": "admin", "password": "admin-pass-1"}).status_code == 200
+
+
+def test_api_keys(make_server):
+    s = make_server("--model", "echo")
+    key = s.post("/api/keys", json={"name": "VS Code"}).json()["key"]
+    assert key not in s.config.read_text()                    # stored hashed
+    app = s.remote(headers={"Authorization": f"Bearer {key}"})
+    assert app.get("/v1/models").status_code == 200
+    assert s.remote(headers={"X-API-Key": key}).get("/api/tags").status_code == 200
+    assert app.post("/api/keys", json={"name": "evil"}).status_code == 403   # keys can't manage keys
+    assert app.get("/api/users").status_code == 403
+    kid = s.get("/api/keys").json()["keys"][0]["id"]
+    s.client.delete(f"/api/keys/{kid}")
+    assert app.get("/v1/models").status_code == 401
+
+
+def test_other_websites_never_get_this_pcs_admin_access(make_server):
+    """A web page open in a browser on this PC can send requests to 127.0.0.1. Only the
+    server's own pages (and apps that aren't browsers) get the PC's admin trust."""
+    s = make_server("--model", "echo")
+    own, lh = s.url, f"http://localhost:{s.port}"
+    # the chat page on this PC (same origin), and plain apps (no Origin)
+    assert s.get("/api/users", headers={"Origin": own, "Sec-Fetch-Site": "same-origin"}).status_code == 200
+    assert s.post("/api/keys", json={"name": "ui"}, headers={"Origin": own}).status_code == 200
+    assert s.get("/api/users", headers={"Host": f"localhost:{s.port}", "Origin": lh}).status_code == 200
+    assert s.get("/api/me", headers={"Host": f"[::1]:{s.port}"}).json()["local"] is True
+    assert s.get("/api/me").json()["local"] is True
+    # a page on another site: by Origin, by Sec-Fetch-Site, or by DNS rebinding (its own Host name)
+    attacks = [{"Origin": "https://evil.example"}, {"Origin": "null"},
+               {"Origin": lh},                                  # not the origin it was sent to
+               {"Origin": f"http://127.0.0.1:{s.port + 1}"},    # another local web app
+               {"Origin": f"https://127.0.0.1:{s.port}"},
+               {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "cors"},
+               {"Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "no-cors"},
+               {"Host": f"evil.example:{s.port}"},
+               {"Host": f"evil.example:{s.port}", "Origin": f"http://evil.example:{s.port}"}]
+    for h in attacks:
+        r = s.post("/api/users", json={"username": "evil", "password": "evil-pass-123"}, headers=h)
+        assert r.status_code == 403 and "other websites" in r.json()["detail"], (h, r.text)
+        assert s.get("/api/users", headers=h).status_code == 403, h
+        assert s.get("/v1/models", headers=h).status_code == 403, h
+    assert "evil" not in [u["username"] for u in s.get("/api/users").json()["users"]]
+    # a link or bookmark from another site may still open the chat page; rebinding gets sign-in
+    nav = {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}
+    assert s.get("/", headers=nav).status_code == 200
+    assert s.post("/api/keys", json={"name": "x"}, headers=nav).status_code == 403  # not a GET
+    assert s.get("/", headers={"Host": f"evil.example:{s.port}"}).status_code in (302, 307)
+
+
+def test_key_apps_on_other_websites_still_work(make_server):
+    """CORS stays open for browser apps that send their own API key (no cookies)."""
+    s = make_server("--model", "echo")
+    key = s.post("/api/keys", json={"name": "Web app"}).json()["key"]
+    h = {"Origin": "https://app.example", "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "cors"}
+    pre = s.client.options("/v1/chat/completions", headers={**h, "Access-Control-Request-Method": "POST",
+                                                            "Access-Control-Request-Headers": "authorization"})
+    assert pre.status_code == 200 and pre.headers["access-control-allow-origin"] == "*"
+    r = s.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": "hi"}]},
+               headers={**h, "Authorization": f"Bearer {key}"})
+    assert r.status_code == 200 and r.headers["access-control-allow-origin"] == "*"
+    me = s.get("/api/me", headers={**h, "Authorization": f"Bearer {key}"}).json()
+    assert me["local"] is False and me["via"] == "key"
+    # a key never opens the admin areas, from this PC's browser or anywhere
+    assert s.get("/api/users", headers={**h, "Authorization": f"Bearer {key}"}).status_code == 403
+    assert s.remote(headers={"Authorization": f"Bearer {key}", "Origin": "https://app.example"}).get(
+        "/v1/models").status_code == 200
+
+
+@pytest.fixture
+def family(make_server, docs):
+    """A server with admin + member maria (2 msgs/day, no web/uploads/thinking, Family only) + tom."""
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", "--embed-model", "echo")
+    set_password(s, "admin-pass-1")
+    for c in ("Family", "Work"):
+        s.post("/api/kb/collections", json={"name": c})
+    with open(docs["recipe.md"], "rb") as f:
+        s.post("/api/kb/upload", data={"collection": "Family"}, files={"files": ("recipe.md", f)})
+    with open(docs["handbook.txt"], "rb") as f:
+        s.post("/api/kb/upload", data={"collection": "Work"}, files={"files": ("handbook.txt", f)})
+    r = s.post("/api/users", json={"username": "maria", "password": "maria-pass-1", "limits": {
+        "messages_per_day": 2, "tokens_per_day": 100000, "web": False, "docs": True,
+        "collections": ["Family"], "uploads": False, "thinking": False}})
+    assert r.status_code == 200, r.text
+    s.post("/api/users", json={"username": "tom", "password": "tom-pass-123"})
+    return s
+
+
+def test_member_permissions_and_limits(family, docs):
+    s = family
+    m = s.login("maria", "maria-pass-1")
+    me = m.get("/api/me").json()
+    assert me["user"]["role"] == "member" and me["usage_today"]["messages"] == 0
+    for path in ("/api/models", "/api/keys", "/api/users", "/api/settings", "/api/connect"):
+        assert m.get(path).status_code == 403, path
+    with open(docs["handbook.txt"], "rb") as f:
+        assert m.post("/api/kb/upload", data={"collection": "Family"}, files={"files": ("x.txt", f)}).status_code == 403
+    kb = m.get("/api/kb").json()
+    assert [c["name"] for c in kb["collections"]] == ["Family"] and not kb["can_edit"]
+    # thinking forced off, web ignored
+    s.stream("hi", client=m, web_search=True, chat_template_kwargs={"enable_thinking": True})
+    req = s.engine_requests()[-1]
+    assert req["template_kwargs"] == {"enable_thinking": False} and req["tools"] == []
+    img = [{"type": "text", "text": "x"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}]
+    assert m.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": img}]}).status_code == 403
+    with open(docs["handbook.txt"], "rb") as f:
+        assert m.post("/v1/files/extract", files={"file": ("h.txt", f)}).status_code == 403
+    # summaries don't count; 2 messages/day
+    assert m.post("/v1/chat/completions", headers={"X-Purpose": "summary"},
+                  json={"messages": [{"role": "user", "content": "s"}]}).status_code == 200
+    assert s.chat("two", client=m).status_code == 200
+    r = s.chat("three", client=m)
+    assert r.status_code == 429 and "limit of 2 messages" in r.json()["detail"]
+    assert m.post("/api/chat", json={"stream": False, "messages": [{"role": "user", "content": "x"}]}).status_code == 429
+    # admin sees usage per user; maria sees only hers
+    by_user = {r["user"]: r["requests"] for r in s.get("/api/stats?days=1").json()["by_user"]}
+    assert by_user.get("maria", 0) >= 3
+    mine = m.get("/api/stats?days=1").json()
+    assert mine["mine"] and {r["user"] for r in mine["by_user"]} == {"maria"}
+
+
+def test_member_docs_limited_to_allowed_collections(family):
+    s = family
+    m = s.login("maria", "maria-pass-1")
+    res = m.post("/v1/kb/search", json={"query": "vacation days"}).json()["results"]
+    assert {r["collection"] for r in res} <= {"Family"}
+    work_id = [d for d in s.get("/api/kb?collection=Work").json()["docs"]][0]["id"]
+    assert m.get(f"/api/kb/file/{work_id}").status_code == 403
+    _, events = s.stream("what is the vacation policy?", client=m, knowledge_base=True)
+    req = s.engine_requests()[-1]
+    assert "Family" in (req["system"] or "") and "Work" not in (req["system"] or "")
+
+
+def test_private_chats(family):
+    s = family
+    m, t = s.login("maria", "maria-pass-1"), s.login("tom", "tom-pass-123")
+    m.put("/api/chats/c1", content=json.dumps({"title": "Maria secret", "updated": 1, "messages": [{"role": "user", "text": "banana"}]}))
+    assert [c["title"] for c in m.get("/api/chats?q=banana").json()["chats"]] == ["Maria secret"]
+    assert t.get("/api/chats").json()["chats"] == [] and t.get("/api/chats/c1").status_code == 404
+    assert s.get("/api/chats").json()["chats"] == []          # admin doesn't see members' chats either
+
+
+def test_disable_and_password_change(family):
+    s = family
+    t = s.login("tom", "tom-pass-123")
+    tid = [u for u in s.get("/api/users").json()["users"] if u["username"] == "tom"][0]["id"]
+    key = s.post("/api/keys", json={"name": "Tom laptop", "user": tid}).json()["key"]
+    tk = s.remote(headers={"Authorization": f"Bearer {key}"})
+    assert tk.get("/api/me").json()["user"]["username"] == "tom"   # key acts as its owner
+    s.client.patch(f"/api/users/{tid}", json={"disabled": True})
+    assert t.get("/api/me").status_code == 401 and tk.get("/api/me").status_code == 401
+    m = s.login("maria", "maria-pass-1")
+    other = s.login("maria", "maria-pass-1")
+    r = m.post("/api/me/password", json={"current": "maria-pass-1", "new": "maria-pass-2"})
+    assert r.status_code == 200
+    m.cookies.clear()
+    m.cookies.set("llm_session", r.cookies.get("llm_session"))  # fresh cookie for this device
+    assert m.get("/api/me").status_code == 200        # this device stays signed in
+    assert other.get("/api/me").status_code == 401    # other devices are signed out
+    assert s.remote().post("/login", json={"username": "maria", "password": "maria-pass-1"}).status_code == 401
+    admin_id = s.get("/api/me").json()["user"]["id"]
+    assert s.client.delete(f"/api/users/{admin_id}").status_code == 400  # not yourself / last admin

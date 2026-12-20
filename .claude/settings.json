@@ -1,0 +1,27 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -m pytest:*)",
+      "Bash(python tools/check_ps.py:*)",
+      "Bash(python windows/build.py)",
+      "Bash(python llm_server.py:*)",
+      "Bash(python -m py_compile:*)",
+      "Bash(pip install -r requirements.txt:*)",
+      "Bash(pip install -r requirements-dev.txt:*)",
+      "Bash(python -m playwright install chromium)",
+      "Bash(git status:*)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)",
+      "Bash(git add:*)",
+      "Bash(nvidia-smi:*)",
+      "Bash(python linux/build.py)",
+      "Bash(shellcheck:*)",
+      "Bash(bash -n:*)",
+      "Bash(systemd-analyze verify:*)"
+    ],
+    "deny": [
+      "Read(./**/config.json)",
+      "Read(./**/accounts.db)"
+    ]
+  }
+}

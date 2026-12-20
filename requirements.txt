@@ -1,0 +1,17 @@
+# Runtime dependencies (the Windows installer installs these into its own venv).
+fastapi>=0.110
+uvicorn[standard]>=0.29
+httpx>=0.27
+pydantic>=2
+python-multipart          # file uploads (attachments, knowledge base)
+pypdf>=4                  # PDF text
+python-docx>=1.1          # Word text
+openpyxl>=3.1             # Excel text
+numpy>=1.26               # knowledge base vector search
+tzdata                    # time zones for the get_datetime tool (Windows has no zone database)
+pystray>=0.19             # Windows tray icon (windows/tray.py)
+pillow>=10                # tray icon image
+
+# Optional legacy backends (not used by the installer):
+#   CMAKE_ARGS="-DGGML_CUDA=on" pip install llama-cpp-python      # --model x.gguf without --llama-server
+#   pip install torch transformers accelerate bitsandbytes          # Hugging Face model ids

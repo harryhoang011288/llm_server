@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in · LLM Chat</title>
+<style>
+  :root { --bg: #f7f7f5; --panel: #fff; --text: #1d1d1b; --muted: #6b6b66; --border: #e3e3de;
+          --accent: #2f6f5e; --err: #a33; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161615; --panel: #1f1f1d; --text: #ececea; --muted: #9a9a94; --border: #33332f;
+            --accent: #6fb7a1; --err: #e77; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100dvh; display: flex; align-items: center; justify-content: center;
+         font: 16px/1.5 system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); padding: 16px; }
+  form { width: min(360px, 100%); background: var(--panel); border: 1px solid var(--border);
+         border-radius: 14px; padding: 26px 24px; display: flex; flex-direction: column; gap: 14px; }
+  h1 { font-size: 20px; margin: 0; }
+  p { margin: 0; color: var(--muted); font-size: 14px; }
+  input { font: inherit; padding: 11px 12px; border-radius: 10px; border: 1px solid var(--border);
+          background: var(--bg); color: var(--text); }
+  button { font: inherit; padding: 11px; border-radius: 10px; border: none; background: var(--accent);
+           color: #fff; cursor: pointer; }
+  button:disabled { opacity: .6; }
+  #err { color: var(--err); font-size: 14px; min-height: 1.2em; }
+</style>
+</head>
+<body>
+<form id="f">
+  <h1>LLM Chat</h1>
+  <p>Sign in with the username and password you were given.</p>
+  <input id="user" autocomplete="username" placeholder="Username" autocapitalize="none" autocorrect="off" spellcheck="false" autofocus>
+  <input id="pw" type="password" autocomplete="current-password" placeholder="Password" required>
+  <button id="go" type="submit">Sign in</button>
+  <div id="err" role="alert"></div>
+</form>
+<form id="c" hidden>
+  <h1>Choose a new password</h1>
+  <p>This server is on the internet, so passwords need at least 12 characters. Please choose a new one.</p>
+  <input id="cur" type="password" autocomplete="current-password" placeholder="Current password" required>
+  <input id="new1" type="password" autocomplete="new-password" placeholder="New password (12+ characters)" minlength="12" required>
+  <input id="new2" type="password" autocomplete="new-password" placeholder="New password again" minlength="12" required>
+  <button id="cgo" type="submit">Save and continue</button>
+  <div id="cerr" role="alert"></div>
+</form>
+<script>
+const $ = id => document.getElementById(id);
+function showChange(current) {
+  $("f").hidden = true; $("c").hidden = false;
+  if (current) { $("cur").value = current; $("cur").hidden = true; $("new1").focus(); } else { $("cur").focus(); }
+}
+if (new URLSearchParams(location.search).get("change") === "1") showChange("");
+$("c").addEventListener("submit", async e => {
+  e.preventDefault();
+  const go = $("cgo"), err = $("cerr");
+  err.textContent = "";
+  if ($("new1").value !== $("new2").value) { err.textContent = "The new passwords don't match"; return; }
+  go.disabled = true;
+  try {
+    const r = await fetch("/api/me/password", { method: "POST", headers: { "Content-Type": "application/json" },
+                                                body: JSON.stringify({ current: $("cur").value, new: $("new1").value }) });
+    if (r.ok) { location.href = "/"; return; }
+    if (r.status === 401) { location.href = "/login"; return; }
+    const j = await r.json().catch(() => ({}));
+    err.textContent = j.detail || "Couldn't change the password";
+  } catch { err.textContent = "Can't reach the server"; }
+  go.disabled = false;
+});
+document.getElementById("f").addEventListener("submit", async e => {
+  e.preventDefault();
+  const go = document.getElementById("go"), err = document.getElementById("err");
+  go.disabled = true; err.textContent = "";
+  try {
+    const r = await fetch("/login", { method: "POST", headers: { "Content-Type": "application/json" },
+                                      body: JSON.stringify({ username: document.getElementById("user").value.trim(),
+                                                            password: document.getElementById("pw").value }) });
+    const j = await r.json().catch(() => ({}));
+    if (r.ok && j.must_change) { showChange(document.getElementById("pw").value); go.disabled = false; return; }
+    if (r.ok) { location.href = "/"; return; }
+    err.textContent = j.detail || "Sign-in failed";
+  } catch { err.textContent = "Can't reach the server"; }
+  go.disabled = false;
+  document.getElementById("pw").select();
+});
+</script>
+</body>
+</html>

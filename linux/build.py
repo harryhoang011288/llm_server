@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""Builds dist/install.sh: the Linux installer template with all app files embedded
+(a gzip'd tar, base64, in a here-document). Run after any change to llm_server.py, static/,
+windows/supervise.py or linux/."""
+import base64, gzip, io, os, tarfile, textwrap
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+
+FILES = {  # path inside the install folder -> source
+    "app/llm_server.py": os.path.join(ROOT, "llm_server.py"),
+    "app/supervise.py": os.path.join(ROOT, "windows", "supervise.py"),   # shared by both systems
+    "app/static/index.html": os.path.join(ROOT, "static", "index.html"),
+    "app/static/login.html": os.path.join(ROOT, "static", "login.html"),
+    **{f"app/static/vendor/{n}": os.path.join(ROOT, "static", "vendor", n)
+       for n in sorted(os.listdir(os.path.join(ROOT, "static", "vendor")))},
+    "README.md": os.path.join(ROOT, "README.md"),
+    "run.sh": os.path.join(HERE, "run.sh"),
+    "stop.sh": os.path.join(HERE, "stop.sh"),
+    "set-password.sh": os.path.join(HERE, "set-password.sh"),
+    "uninstall.sh": os.path.join(HERE, "uninstall.sh"),
+}
+
+
+def build() -> str:
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w", format=tarfile.PAX_FORMAT) as tar:
+        for arc, src in FILES.items():
+            data = open(src, "rb").read().replace(b"\r\n", b"\n")
+            info = tarfile.TarInfo(arc)
+            info.size, info.mtime, info.uid, info.gid = len(data), 0, 0, 0
+            info.mode = 0o755 if arc.endswith(".sh") else 0o644
+            tar.addfile(info, io.BytesIO(data))
+    gz = gzip.compress(raw.getvalue(), 9, mtime=0)
+    b64 = "\n".join(textwrap.wrap(base64.b64encode(gz).decode(), 100))
+    template = open(os.path.join(HERE, "install.template.sh"), encoding="utf-8").read()
+    assert template.count("__PAYLOAD__") == 1
+    out = template.replace("__PAYLOAD__", b64).replace("\r\n", "\n")
+    os.makedirs(os.path.join(ROOT, "dist"), exist_ok=True)
+    dest = os.path.join(ROOT, "dist", "install.sh")
+    with open(dest, "w", encoding="utf-8", newline="\n") as f:
+        f.write(out)
+    os.chmod(dest, 0o755)
+    return dest
+
+
+if __name__ == "__main__":
+    d = build()
+    print(f"Wrote {d} ({os.path.getsize(d) // 1024} KB)")

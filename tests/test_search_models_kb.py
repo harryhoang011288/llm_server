@@ -1,0 +1,280 @@
+"""Web search tool loop, model manager (Hugging Face), knowledge base."""
+import importlib.util
+import json
+import sys
+import time
+
+import pytest
+
+from conftest import FAKE_ENGINE, SERVER, FakeService, wait_http
+
+
+def load_module():
+    spec = importlib.util.spec_from_file_location("llm_server_mod", SERVER)
+    mod = importlib.util.module_from_spec(spec)
+    sys.argv = ["x"]
+    spec.loader.exec_module(mod)
+    return mod
+
+
+# ---------------------------------------------------------------- web search
+
+@pytest.fixture
+def searcher(make_server, fake_search):
+    # The fake result pages are on 127.0.0.1, which page fetching refuses; let this one port through.
+    return make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf",
+                       env={"BRAVE_ENDPOINT": fake_search.url + "/brave", "DDG_ENDPOINT": fake_search.url + "/ddg",
+                            "LLM_FETCH_ALLOW_PRIVATE": f"127.0.0.1:{fake_search.port}"})
+
+
+def tool_texts(server):
+    return [r["tool_text"] for r in server.engine_requests() if r.get("tool_text")]
+
+
+def searches(events):
+    return [e["search"] for e in events if "search" in e]
+
+
+def test_web_search_duckduckgo_then_brave(searcher):
+    s = searcher
+    text, events = s.stream("any news on llama.cpp?", web_search=True)
+    done = [x for x in searches(events) if x["status"] == "done"][0]
+    assert done["kind"] == "web" and done["query"] == "llama.cpp latest release"
+    assert done["results"][0]["title"].startswith("DDG & result 1") and done["results"][0]["url"].endswith("/page1")
+    assert text.count("<think>") == 2 and text.endswith("The answer is here [1].")  # one think block per round
+    assert "release b9999" in tool_texts(s)[-1]        # the top pages were read
+    assert s.post("/api/settings", json={"brave_api_key": "good-key"}).json()["search_provider"] == "brave"
+    _, events = s.stream("any news?", web_search=True)
+    assert [x for x in searches(events) if x["status"] == "done"][0]["results"][0]["title"].startswith("Brave result 1")
+    s.post("/api/settings", json={"brave_api_key": "wrong"})
+    _, events = s.stream("any news?", web_search=True)   # bad key -> DuckDuckGo fallback
+    assert [x for x in searches(events) if x["status"] == "done"][0]["results"][0]["title"].startswith("DDG")
+
+
+@pytest.fixture
+def private_site():
+    """Another web server on this PC that web search must never read (stands for the admin
+    pages, a router, a NAS ...). Not in LLM_FETCH_ALLOW_PRIVATE."""
+    s = FakeService("fake_search.py")
+    yield s
+    s.stop()
+
+
+def test_web_search_never_reads_private_addresses(searcher, fake_search, private_site):
+    from urllib.parse import quote
+    s = searcher
+    urls = [private_site.url + "/page1",                                                # direct
+            fake_search.url + "/redirect?to=" + quote(private_site.url + "/page2"),      # via a redirect
+            fake_search.url + "/page3"]                                                  # allowed (test port)
+    s.post("/api/settings", json={"brave_api_key": "urls|" + "|".join(urls)})
+    _, events = s.stream("any news?", web_search=True)
+    done = [x for x in searches(events) if x["status"] == "done"][0]
+    assert [r["url"] for r in done["results"]] == urls          # still listed as sources
+    told = tool_texts(s)[-1]
+    assert "Page /page3" in told
+    assert "Page /page1" not in told and "Page /page2" not in told
+
+
+def test_page_fetching_checks_every_address(fake_search, private_site, monkeypatch):
+    mod = load_module()
+    page = fake_search.url + "/page1"
+    monkeypatch.delenv("LLM_FETCH_ALLOW_PRIVATE", raising=False)
+    assert mod.fetch_page_text(page) == ""                       # 127.0.0.1 is refused by default
+    monkeypatch.setenv("LLM_FETCH_ALLOW_PRIVATE", f"127.0.0.1:{fake_search.port}")
+    assert "b9999" in mod.fetch_page_text(page)
+    hop = fake_search.url + "/redirect?to="
+    assert "Page /page2" in mod.fetch_page_text(hop + fake_search.url + "/page2")   # allowed -> allowed
+    assert mod.fetch_page_text(hop + private_site.url + "/page2") == ""            # allowed -> private
+    assert mod.fetch_page_text(f"http://localhost:{private_site.port}/page1") == ""
+    with pytest.raises(mod.BlockedAddress):
+        mod.safe_get(hop + private_site.url + "/page2")
+    for bad in ("file:///etc/passwd", "ftp://example.com/x", "http://[::1]:1/", "http://0.0.0.0:1/"):
+        assert mod.fetch_page_text(bad) == ""
+    # names: every answer must be public, and the connection goes to the checked address
+    real = mod.socket.getaddrinfo
+    fake_dns = {"pages.test": ["127.0.0.1"], "internal.test": ["10.0.0.5"], "tailnet.test": ["100.101.1.2"],
+                "rebind.test": ["93.184.216.34", "127.0.0.1"], "public.test": ["93.184.216.34"],
+                "mapped.test": ["::ffff:192.168.1.1"]}
+
+    def getaddrinfo(host, port, *a, **k):
+        if host in fake_dns:
+            return [(mod.socket.AF_INET6 if ":" in ip else mod.socket.AF_INET, mod.socket.SOCK_STREAM, 6, "",
+                     (ip, port)) for ip in fake_dns[host]]
+        return real(host, port, *a, **k)
+    monkeypatch.setattr(mod.socket, "getaddrinfo", getaddrinfo)
+    for name in ("internal.test", "tailnet.test", "rebind.test", "mapped.test"):
+        with pytest.raises(mod.BlockedAddress):
+            mod.resolve_public(name, 80)
+    assert mod.resolve_public("public.test", 443) == "93.184.216.34"
+    text = mod.fetch_page_text(f"http://pages.test:{fake_search.port}/page1")
+    assert "b9999" in text and f"Host pages.test:{fake_search.port}" in text   # pinned, name kept
+
+
+def test_public_ip():
+    mod = load_module()
+    for ip in ("8.8.8.8", "93.184.216.34", "2606:4700::1111", "::ffff:8.8.8.8"):
+        assert mod.public_ip(ip), ip
+    for ip in ("127.0.0.1", "127.5.5.5", "10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.169.254",
+               "100.64.0.1", "100.100.100.100", "0.0.0.0", "224.0.0.1", "255.255.255.255", "240.0.0.1",
+               "::1", "::", "fe80::1", "fd7a:115c:a1e0::1", "fc00::1", "::ffff:127.0.0.1",
+               "64:ff9b::a00:1", "2002:c0a8:101::1", "2001:db8::1", "not an ip"):
+        assert not mod.public_ip(ip), ip
+
+
+def test_web_off_means_no_tools(searcher):
+    s = searcher
+    s.stream("any news?", web_search=False)
+    assert s.engine_requests()[-1]["tools"] == []
+
+
+def test_html_to_text_strips_noise():
+    mod = load_module()
+    t = mod.html_to_text("<html><head><style>x{}</style></head><body><nav>menu</nav><p>Hi &amp; bye</p>"
+                         "<script>bad()</script></body></html>")
+    assert t == "Hi & bye"
+
+
+# ---------------------------------------------------------------- model manager
+
+@pytest.fixture
+def manager(make_server, fake_hf, tmp_path):
+    models = tmp_path / "models"
+    models.mkdir()
+    (models / "Start-Q4.gguf").write_bytes(b"GGUF")
+    (models / "mmproj-BF16.gguf").write_bytes(b"GGUF")
+    return make_server("--llama-server", FAKE_ENGINE, "--model", models / "Start-Q4.gguf",
+                       "--mmproj", models / "mmproj-BF16.gguf", "--models-dir", models,
+                       env={"HF_ENDPOINT": fake_hf.url}), models
+
+
+def wait_downloads(s, timeout=30):
+    end = time.time() + timeout
+    while time.time() < end:
+        d = s.get("/api/models").json()["downloads"]
+        if d and all(x["status"] not in ("queued", "downloading") for x in d):
+            return d
+        time.sleep(0.2)
+    raise TimeoutError(d)
+
+
+def test_model_manager_flow(manager):
+    s, models = manager
+    local = s.get("/api/models").json()["models"]
+    assert [(m["name"], m["active"], m["vision"]) for m in local] == [("Start-Q4.gguf", True, True)]
+    assert s.get("/api/hf/search?q=tiny").json()["results"][0]["id"] == "tester/Tiny-GGUF"
+    files = s.get("/api/hf/files?repo=tester/Tiny-GGUF").json()
+    assert [f["path"] for f in files["files"]] == ["Tiny-Q4_K_M.gguf", "Tiny-Q8_0.gguf"]  # split file hidden
+    assert files["mmproj"][0]["path"] == "mmproj-F16.gguf"
+    s.post("/api/downloads", json={"repo": "tester/Tiny-GGUF", "file": "Tiny-Q4_K_M.gguf", "mmproj": "mmproj-F16.gguf"})
+    q8 = s.post("/api/downloads", json={"repo": "tester/Tiny-GGUF", "file": "Tiny-Q8_0.gguf"}).json()["ids"][0]
+    time.sleep(0.5)
+    s.post(f"/api/downloads/{q8}/cancel")
+    wait_downloads(s)
+    folder = models / "tester__Tiny-GGUF"
+    assert sorted(p.name for p in folder.iterdir() if not p.name.endswith(".part")) == ["Tiny-Q4_K_M.gguf", "mmproj-F16.gguf"]
+    # safety
+    assert s.post("/api/models/delete", json={"path": "../config.json"}).status_code == 400
+    assert s.post("/api/models/delete", json={"path": "Start-Q4.gguf"}).status_code == 400   # in use
+    # switch: engine restarts with the new model + its vision file; config remembers it
+    assert s.post("/api/models/activate", json={"path": "tester__Tiny-GGUF/Tiny-Q4_K_M.gguf"}).status_code == 200
+    h = wait_http(s.url + "/health")
+    assert h["model"] == "Tiny-Q4_K_M.gguf"
+    cfg = json.loads(s.config.read_text())
+    assert cfg["model"].endswith("Tiny-Q4_K_M.gguf") and cfg["mmproj"].endswith("mmproj-F16.gguf")
+    assert s.post("/api/models/delete", json={"path": "Start-Q4.gguf"}).status_code == 200
+
+
+def test_download_resumes(manager):
+    s, models = manager
+    folder = models / "tester__Tiny-GGUF"
+    folder.mkdir()
+    (folder / "Tiny-Q8_0.gguf.part").write_bytes(b"GGUF" + bytes(1_000_000 - 4))
+    s.post("/api/downloads", json={"repo": "tester/Tiny-GGUF", "file": "Tiny-Q8_0.gguf"})
+    time.sleep(0.3)
+    d = s.get("/api/models").json()["downloads"][0]
+    assert d["done"] >= 1_000_000                       # continued from the partial file
+    wait_downloads(s)
+    assert (folder / "Tiny-Q8_0.gguf").stat().st_size == 3_000_000
+
+
+# ---------------------------------------------------------------- knowledge base
+
+def test_chunking_keeps_pages_and_overlap():
+    mod = load_module()
+    paras = [f"Paragraph {i}: " + " ".join(f"word{i}_{j}" for j in range(40)) + "." for i in range(30)]
+    text = "[Page 1]\n" + "\n\n".join(paras[:15]) + "\n\n[Page 2]\n" + "\n\n".join(paras[15:]) + "\n\n" + "x" * 2500
+    ch = mod.chunk_text(text)
+    assert max(len(t) for _, t in ch) <= 900 and {p for p, _ in ch} == {1, 2}
+    assert all(any(f"Paragraph {i}:" in t for _, t in ch) for i in range(30))
+    assert ch[0][1][-40:].split()[-1] in ch[1][1]       # overlap between neighbours
+
+
+def wait_indexed(s, timeout=30):
+    end = time.time() + timeout
+    while time.time() < end:
+        docs = s.get("/api/kb").json()["docs"]
+        if docs and all(d["status"] in ("ready", "error") for d in docs):
+            return docs
+        time.sleep(0.2)
+    raise TimeoutError(docs)
+
+
+def upload(s, coll, *paths, client=None):
+    files = [("files", (p.name, open(p, "rb"))) for p in paths]
+    try:
+        return (client or s.client).post("/api/kb/upload", data={"collection": coll}, files=files)
+    finally:
+        for _, (_, f) in files:
+            f.close()
+
+
+def test_knowledge_base(make_server, docs):
+    s = make_server("--model", "echo")
+    assert s.post("/api/kb/collections", json={"name": "Work"}).status_code == 200
+    assert s.post("/api/kb/collections", json={"name": "work"}).status_code == 400
+    s.post("/api/kb/collections", json={"name": "Recipes"})
+    r = upload(s, "Work", docs["handbook.txt"], docs["plan.docx"], docs["report.pdf"], docs["app.exe"]).json()
+    assert len(r["added"]) == 3 and "aren't supported" in r["errors"][0]
+    upload(s, "Recipes", docs["recipe.md"])
+    d = wait_indexed(s)
+    assert all(x["status"] == "ready" and x["search"] == "keywords only" for x in d)
+    hits = s.post("/v1/kb/search", json={"query": "how many vacation days?"}).json()["results"]
+    assert hits[0]["name"] == "handbook.txt"
+    pdf = s.post("/v1/kb/search", json={"query": "revenue Q3", "collections": ["Work"]}).json()["results"][0]
+    assert pdf["name"] == "report.pdf" and pdf["page"] == 1
+    assert s.post("/v1/kb/search", json={"query": "bananas", "collections": ["Work"]}).json()["results"] == []
+    # the model's document search cites a file the user can open
+    text, events = s.stream("docs vacation", knowledge_base=True)
+    done = [e["search"] for e in events if "search" in e and e["search"]["status"] == "done"][0]
+    assert done["kind"] == "docs" and s.get(done["results"][0]["url"].split("#")[0]).status_code == 200
+    # replace + delete collection
+    upload(s, "Recipes", docs["recipe.md"])
+    s.client.delete("/api/kb/collections/Recipes")
+    assert [c["name"] for c in s.get("/api/kb").json()["collections"]] == ["Work"]
+
+
+def test_kb_upgrades_to_embeddings(make_server, docs, tmp_path):
+    kb_dir = tmp_path / "shared-kb"
+    a = make_server("--model", "echo", "--kb-dir", kb_dir, name="a")
+    a.post("/api/kb/collections", json={"name": "Work"})
+    upload(a, "Work", docs["handbook.txt"])
+    assert wait_indexed(a)[0]["search"] == "keywords only"
+    a.stop()
+    b = make_server("--model", "echo", "--embed-model", "echo", "--kb-dir", kb_dir, name="b")
+    end = time.time() + 20
+    while time.time() < end and wait_indexed(b)[0]["search"] != "meaning + keywords":
+        time.sleep(0.3)
+    assert wait_indexed(b)[0]["search"] == "meaning + keywords"
+
+
+def test_failed_web_search_isnt_retried(make_server):
+    """When the search service can't be reached, the model is told so and gets no web tool next round."""
+    from conftest import free_port
+    dead = f"http://127.0.0.1:{free_port()}"
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf",
+                    env={"DDG_ENDPOINT": dead + "/ddg", "BRAVE_ENDPOINT": dead + "/brave"})
+    text, events = s.stream("any news?", web_search=True)
+    assert [e["status"] for e in searches(events)] == ["searching", "error"]
+    reqs = s.engine_requests()
+    assert reqs[-2]["tools"] == ["web_search"] and reqs[-1]["tools"] == []
+    assert "don't present guesses" in tool_texts(s)[-1]

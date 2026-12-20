@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""
+Fake llama.cpp server for tests (no GPU or model needed). Started by llm_server.py exactly
+like the real llama-server (same arguments); the server runs .py "executables" with Python.
+
+Behaviour:
+  * GET /health: 503 for FAKE_LOAD_SECONDS (default 0.5) after start ("loading"), then 200.
+  * POST /v1/chat/completions (always streams SSE):
+      - reasoning_content first, then content, then a usage chunk with timings
+      - if tools are offered and the last user message contains "news": streams a fragmented
+        web_search tool call; if it contains "policy": a search_documents tool call
+      - if tools are offered and the last user message contains "tool:NAME {json args}" (NAME
+        offered): a call to NAME with those arguments; several such parts = parallel calls
+      - if the last message is a tool result: an answer citing [1]
+      - every request is logged as one JSON line to stdout (the server's engine log)
+  * POST /v1/embeddings: tiny deterministic vectors.
+If the file named by FAKE_CRASH_FILE exists at start, exits at once with code 3 (to test the
+watchdog's crash-loop handling). Exits by itself after FAKE_MAX_LIFETIME seconds (default 600) so test crashes can't leave
+orphans behind forever.
+"""
+import json
+import os
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+if os.environ.get("FAKE_CRASH_FILE") and os.path.exists(os.environ["FAKE_CRASH_FILE"]):
+    print("fake llama-server: crashing on purpose", flush=True)
+    sys.exit(3)
+ARGS = sys.argv[1:]
+PORT = int(ARGS[ARGS.index("--port") + 1])
+LOAD = float(os.environ.get("FAKE_LOAD_SECONDS", "0.5"))
+T0 = time.time()
+print("fake llama-server args:", json.dumps(ARGS), flush=True)
+
+
+def log(kind, **kw):
+    print(json.dumps({"event": kind, **kw}), flush=True)
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        ready = time.time() - T0 > LOAD
+        self.send_response(200 if ready else 503)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps({"status": "ok" if ready else "loading model"}).encode())
+
+    def _json(self, obj):
+        b = json.dumps(obj).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(b)
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/v1/embeddings":
+            inp = body["input"] if isinstance(body["input"], list) else [body["input"]]
+            return self._json({"data": [{"index": i, "embedding": [float(len(t)), 0.5, -0.5]}
+                                        for i, t in enumerate(inp)]})
+        last = body["messages"][-1]
+        content = last.get("content")
+        log("chat", role=last["role"], content_type=type(content).__name__,
+            parts=[p.get("type") for p in content] if isinstance(content, list) else None,
+            tools=[t["function"]["name"] for t in body.get("tools") or []],
+            tool_choice=body.get("tool_choice"), parallel_tool_calls=body.get("parallel_tool_calls"),
+            roles=[m["role"] for m in body["messages"]],
+            call_ids=[c.get("id") for m in body["messages"] for c in m.get("tool_calls") or []],
+            call_args=[c["function"].get("arguments") for m in body["messages"] for c in m.get("tool_calls") or []],
+            result_ids=[m.get("tool_call_id") for m in body["messages"] if m["role"] == "tool"],
+            template_kwargs=body.get("chat_template_kwargs"),
+            system=body["messages"][0].get("content") if body["messages"][0]["role"] == "system" else None,
+            stream_options=body.get("stream_options"),
+            tool_text=content if last["role"] == "tool" else None)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+
+        def send(delta=None, finish=None, extra=None):
+            chunk = {"choices": [{"delta": delta or {}, "finish_reason": finish}]} if extra is None else extra
+            self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+            self.wfile.flush()
+            time.sleep(0.02)
+
+        def tool_call(name, args):
+            send({"reasoning_content": "I should search."})
+            send({"tool_calls": [{"index": 0, "id": "call_1", "type": "function",
+                                  "function": {"name": name, "arguments": ""}}]})
+            text = json.dumps(args)
+            for i in range(0, len(text), 7):  # arguments arrive in fragments
+                send({"tool_calls": [{"index": 0, "function": {"arguments": text[i:i + 7]}}]})
+            send(finish="tool_calls")
+            self.wfile.write(b"data: [DONE]\n\n")
+
+        def tool_calls(calls):
+            for i, (name, args) in enumerate(calls):
+                send({"tool_calls": [{"index": i, "id": f"call_{i}x", "type": "function",
+                                      "function": {"name": name, "arguments": ""}}]})
+                text = json.dumps(args)
+                for k in range(0, len(text), 5):
+                    send({"tool_calls": [{"index": i, "function": {"arguments": text[k:k + 5]}}]})
+            send(finish="tool_calls")
+            send(extra={"choices": [], "usage": {"prompt_tokens": 50, "completion_tokens": 10, "total_tokens": 60},
+                        "timings": {"predicted_per_second": 30.0}})
+            self.wfile.write(b"data: [DONE]\n\n")
+
+        try:
+            tools = [t["function"]["name"] for t in body.get("tools") or []]
+            text = str(content).lower()
+            if last["role"] == "user" and tools and "tool:" in str(content):
+                import re
+                calls = []
+                for m in re.finditer(r"tool:([\w-]+)\s*(\{[^{}]*\})?", str(content)):
+                    if m.group(1) in tools:
+                        calls.append((m.group(1), json.loads(m.group(2) or "{}")))
+                if calls:
+                    return tool_calls(calls)
+            if last["role"] == "user" and "web_search" in tools and "news" in text:
+                return tool_call("web_search", {"query": "llama.cpp latest release"})
+            if last["role"] == "user" and "search_documents" in tools and "policy" in text:
+                return tool_call("search_documents", {"query": "vacation policy"})
+            if last["role"] == "tool":
+                send({"reasoning_content": "The results answer it."})
+                for w in ["The ", "answer ", "is ", "here ", "[1]."]:
+                    send({"content": w})
+            else:
+                for w in ["Let ", "me ", "think."]:
+                    send({"reasoning_content": w})
+                n = body.get("max_tokens") or 99
+                words = ["Hello ", "from ", "the ", "engine."][:n]
+                for w in words:
+                    send({"content": w})
+            send(finish="length" if (body.get("max_tokens") or 99) < 4 else "stop")
+            send(extra={"choices": [], "usage": {"prompt_tokens": 120, "completion_tokens": 8, "total_tokens": 128},
+                        "timings": {"predicted_per_second": 41.3}})
+            self.wfile.write(b"data: [DONE]\n\n")
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+
+def lifetime_guard():
+    time.sleep(float(os.environ.get("FAKE_MAX_LIFETIME", "600")))
+    os._exit(0)
+
+
+threading.Thread(target=lifetime_guard, daemon=True).start()
+ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
