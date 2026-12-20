@@ -75,7 +75,7 @@ class Handler(BaseHTTPRequestHandler):
             result_ids=[m.get("tool_call_id") for m in body["messages"] if m["role"] == "tool"],
             template_kwargs=body.get("chat_template_kwargs"),
             system=body["messages"][0].get("content") if body["messages"][0]["role"] == "system" else None,
-            stream_options=body.get("stream_options"),
+            stream_options=body.get("stream_options"), max_tokens=body.get("max_tokens"),
             tool_text=content if last["role"] == "tool" else None)
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")

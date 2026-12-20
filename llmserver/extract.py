@@ -10,6 +10,15 @@ TEXT_EXTS = {
 }
 MAX_FILE_BYTES = 30 * 1024 * 1024
 MAX_FILE_CHARS = 1_000_000
+# Word and Excel files are zip archives: a small upload can unpack to gigabytes (a "zip bomb").
+# Checked from the archive's directory before anything is unpacked.
+MAX_UNZIPPED_BYTES = 200 * 1024 * 1024
+MAX_XML_PART_BYTES = 50 * 1024 * 1024  # parts parsed whole into memory (sheets are streamed, so exempt)
+MAX_ZIP_ENTRIES = 10_000
+
+
+PREVIEW_ROWS = 50  # rows per sheet the model sees of a spreadsheet kept for analyze_table
+TABLE_EXTS = ("xlsx", "xlsm", "csv", "tsv")
 
 
 class FileError(Exception):
@@ -23,6 +32,22 @@ def _decode_text(data: bytes) -> str:
         except UnicodeDecodeError:
             pass
     return data.decode("cp1252", errors="replace")
+
+
+def check_zip_size(data: bytes, what: str = "file"):
+    """Refuses an Office file (a zip) that would unpack to more than the limits above."""
+    import io
+    import zipfile
+    try:
+        infos = zipfile.ZipFile(io.BytesIO(data)).infolist()
+    except (zipfile.BadZipFile, ValueError) as e:
+        raise FileError(f"Could not read {what}: {e}")
+    total = sum(i.file_size for i in infos)
+    big_part = any(i.file_size > MAX_XML_PART_BYTES and not i.filename.startswith("xl/worksheets/")
+                   for i in infos)
+    if len(infos) > MAX_ZIP_ENTRIES or total > MAX_UNZIPPED_BYTES or big_part:
+        raise FileError(f"This {what} unpacks to more than {MAX_UNZIPPED_BYTES // 1048576} MB "
+                        "(or has a part too big to read); it can't be read here")
 
 
 def extract_text(filename: str, data: bytes) -> str:
@@ -51,6 +76,7 @@ def extract_text(filename: str, data: bytes) -> str:
             import docx
         except ImportError:
             raise FileError("Word support needs: pip install python-docx")
+        check_zip_size(data, "Word file")
         try:
             d = docx.Document(io.BytesIO(data))
         except Exception as e:
@@ -66,6 +92,7 @@ def extract_text(filename: str, data: bytes) -> str:
             import openpyxl
         except ImportError:
             raise FileError("Excel support needs: pip install openpyxl")
+        check_zip_size(data, "Excel file")
         try:
             wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
         except Exception as e:
@@ -91,3 +118,34 @@ def extract_text(filename: str, data: bytes) -> str:
     if ext in TEXT_EXTS or b"\x00" not in data[:4096]:
         return _decode_text(data)
     raise FileError("This doesn't look like a text file")
+
+
+def table_preview(filename: str, text: str, rows: int = PREVIEW_ROWS) -> str:
+    """The first rows of each sheet of a spreadsheet's text (as extract_text wrote it), with a note
+    saying how many were left out, or "" for other files and sheets that are short already.
+    Used when the original is kept for analyze_table, which reads the whole file itself."""
+    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    if ext not in TABLE_EXTS:
+        return ""
+    if ext in ("xlsx", "xlsm"):
+        sheets = [("## Sheet: " + part).rstrip("\n") for part in text.split("## Sheet: ")[1:]]
+    else:
+        sheets = [text]
+    out, cut = [], False
+    for sheet in sheets:
+        lines = sheet.split("\n")
+        head = 1 if ext in ("xlsx", "xlsm") else 0  # the "## Sheet:" line
+        body = lines[head:]
+        capped = bool(body) and body[-1].startswith("... (more rows")
+        if capped:
+            body = body[:-1]
+        keep = rows + 1  # the column names, then `rows` rows
+        if len(body) <= keep and not capped:
+            out.append(sheet)
+            continue
+        cut = True
+        more = len(body) - keep
+        out.append("\n".join(lines[:head] + body[:keep]) +
+                   f"\n... ({'at least ' if capped else ''}{more:,} more rows not shown here. The whole file is "
+                   "attached: use the analyze_table tool for totals, averages, counts, filters and other exact answers.)")
+    return "\n\n".join(out) if cut else ""

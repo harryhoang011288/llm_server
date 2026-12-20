@@ -6,7 +6,7 @@ from fastapi import File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 
 from . import state as shared
-from .extract import extract_text, FileError, MAX_FILE_CHARS
+from .extract import extract_text, FileError, MAX_FILE_CHARS, table_preview
 from .tool_files import FileStore
 
 
@@ -19,7 +19,7 @@ def register(app, deps):
     async def extract(request: Request, file: UploadFile = File(...), keep: bool = Form(False)):
         """Returns the text of an uploaded document, for putting into a chat. With keep=true the
         original is also kept for a few days so server tools can read it (send its id in file_ids)."""
-        user, lim = enforce(request, counts_message=False)
+        user, lim = enforce(request)
         if lim and not lim["uploads"]:
             raise HTTPException(status_code=403, detail="Your account can't upload files")
         data = await file.read()
@@ -36,6 +36,10 @@ def register(app, deps):
                 meta = await asyncio.to_thread(shared.FILES.save, user["id"], file.filename or "file", data,
                                                file.content_type or "application/octet-stream", "upload")
                 out["id"] = meta["id"]
+                # Big spreadsheets: the model gets their first rows, analyze_table reads the whole file.
+                preview = table_preview(file.filename or "file", text)
+                if preview:
+                    out.update(preview=preview, preview_tokens=len(preview) // 4 + 1)
             except (ValueError, OSError) as e:
                 out["keep_error"] = str(e)
         return out

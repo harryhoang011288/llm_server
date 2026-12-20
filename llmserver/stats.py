@@ -6,7 +6,7 @@ import threading
 import time
 from typing import Optional
 
-from .accounts import MESSAGE_ENDPOINTS
+from .accounts import EXTRA_ENDPOINTS, MESSAGE_ENDPOINTS
 
 
 class Stats:
@@ -42,14 +42,16 @@ class Stats:
             print("stats error:", e)
 
     def today(self, user_id: str) -> dict:
-        """Messages and tokens a user has used today (for daily limits)."""
-        marks = ",".join("?" * len(MESSAGE_ENDPOINTS))
+        """Messages, tokens and extras (tool results, summaries) a user has used today (for daily limits)."""
+        m_marks, x_marks = ",".join("?" * len(MESSAGE_ENDPOINTS)), ",".join("?" * len(EXTRA_ENDPOINTS))
         with self.lock:
-            m, t = self.db.execute(
-                f"SELECT SUM(CASE WHEN endpoint IN ({marks}) THEN 1 ELSE 0 END), "
-                "SUM(prompt_tokens + completion_tokens) FROM requests WHERE day = ? AND user_id = ?",
-                (*MESSAGE_ENDPOINTS, time.strftime("%Y-%m-%d"), user_id)).fetchone()
-        return {"messages": m or 0, "tokens": t or 0}
+            m, t, x = self.db.execute(
+                f"SELECT SUM(CASE WHEN endpoint IN ({m_marks}) THEN 1 ELSE 0 END), "
+                "SUM(prompt_tokens + completion_tokens), "
+                f"SUM(CASE WHEN endpoint IN ({x_marks}) THEN 1 ELSE 0 END) "
+                "FROM requests WHERE day = ? AND user_id = ?",
+                (*MESSAGE_ENDPOINTS, *EXTRA_ENDPOINTS, time.strftime("%Y-%m-%d"), user_id)).fetchone()
+        return {"messages": m or 0, "tokens": t or 0, "extras": x or 0}
 
     def summary(self, days: int = 30, user_id: Optional[str] = None) -> dict:
         since = time.strftime("%Y-%m-%d", time.localtime(time.time() - (days - 1) * 86400))

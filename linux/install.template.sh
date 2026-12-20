@@ -483,7 +483,8 @@ main() {
     step "Writing settings"
     [ -z "$BACKUP_DIR" ] && [ "$SERVER_MODE" = 1 ] && BACKUP_DIR="$DATA_DIR/backups"
     [ -z "$BACKUP_DIR" ] || { BACKUP_DIR=$(abspath "$BACKUP_DIR"); mkdir -p "$BACKUP_DIR"; }
-    if [ "$LISTEN_ALL" = 1 ] && [ -z "$API_KEY" ]; then warn "--listen-all without --api-key: anyone on your network can use the server."; fi
+    # Other devices never get in without signing in (a password) or an app key: only this computer has free access.
+    if [ "$LISTEN_ALL" = 1 ] && [ -z "$API_KEY" ]; then info "--listen-all: other devices on your network can reach the server once you set a password or create an app key."; fi
     # Keeps everything from an earlier install (password, app keys, search key, chosen model,
     # Settings changes...) and only updates what the installer manages.
     CFG="$cfg_path" REC="$rec" DEVICE="$DEVICE" LLAMA_SERVER="$LLAMA_SERVER" MODEL_PATH="$MODEL_PATH" \

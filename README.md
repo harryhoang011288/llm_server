@@ -183,7 +183,7 @@ Installer options:
 - `-Ctx 16384` (default from GPU memory; kept from an earlier install unless given)
 - `-Parallel 2` (replies at once: 1, 2 or 4; default from GPU memory; kept unless given)
 - `-ApiKey <key>`
-- `-ListenAll`: makes the server reachable from other devices on your network. Use it together with an API key.
+- `-ListenAll`: makes the server reachable from other devices on your network. They still need a password (sign-in) or an API key; only this PC gets in without one.
 - `-NoStartup`
 - `-NoModel`
 - `-Password <pw>`: sign-in password for other devices (at least 12 characters)
@@ -314,7 +314,7 @@ By default, **2 replies are generated at once** with a **16K** shared context. T
 
 - **Admin:** the PC itself is always the admin, with no sign-in. Elsewhere, sign in as `admin`. An existing password becomes the admin's password. **Set password** in the Start menu changes it.
 - **Members:** the admin adds them in the chat page under **Settings > Users…**. Each member gets a username and password, and can change their password under Settings.
-- **Limits** are set per member: messages per day, tokens per day, and which features they can use (Web search, Docs and which collections, Tools and which ones, uploading files and images, Thinking). Limits reset at midnight. Memory summaries don't count as messages, and neither does an app sending back its tools' results (the tokens still count). The admin has no limits.
+- **Limits** are set per member: messages per day, tokens per day, and which features they can use (Web search, Docs and which collections, Tools and which ones, uploading files and images, Thinking). Limits reset at midnight. Memory summaries don't count as messages, and neither does an app sending back its tools' results (the tokens still count); a member gets at most 8 of these per message sent that day, so they can't be used to get past the message limit. The admin has no limits.
 - **Private chats:** each person's chats are stored on the server under their account (`accounts.db` next to `config.json`). They follow that person to every device and nobody else can see them. Chats that were saved in a browser before accounts existed move into the first account that signs in there.
 - **Admin only:** models, downloads, the knowledge base (members can search the collections they're allowed), app keys, users, search settings, and phone and home-network setup. Disabling a member, or changing their password, signs them out everywhere.
 - **App keys** belong to a user. When an app uses a key, it gets that user's limits and is counted in their usage stats. The Usage panel shows a **By user** table to the admin. Members see only their own usage.
@@ -345,7 +345,7 @@ The server owner keeps a knowledge base in the chat page under **Settings > Know
 
 The model can call tools: the server's own (they run on the server), and an app's own (the call goes back to the app).
 
-**In the chat page**, the **Tools** button (on by default) lets the model use the server's tools. Its menu shows each tool with a checkbox. When the model uses one, the reply shows it, for example "🛠 Used calculator: 48213 * 3917". These tools come with the server:
+**In the chat page**, the **Tools** button (off until you switch it on; the page remembers your choice) lets the model use the server's tools. Its menu shows each tool with a checkbox. When the model uses one, the reply shows it, for example "🛠 Used calculator: 48213 * 3917". These tools come with the server:
 
 - **calculator**: exact arithmetic, percentages, powers, square roots, logarithms and trigonometry. It never runs code: anything that isn't plain math is refused.
 - **get_datetime**: the date and time in your time zone (your browser sends it), or in a city's zone ("what time is it in Tokyo?").
@@ -354,7 +354,7 @@ The model can call tools: the server's own (they run on the server), and an app'
 **Office tools** also come with the server:
 
 - **make_file**: makes a **Word, Excel or PowerPoint** file from what the model wrote, with a download button under the reply. Ask for "a Word memo", "this table as an Excel file with a total row" or "5 slides on…". Excel cells hold values, never formulas copied from text; the only formulas are the Total row's sums.
-- **analyze_table**: exact totals, averages, counts, group-by (also by month or year), pivots, top N and filtered rows from an **Excel or CSV file you attach**. The server does the math, so the numbers are right even for sheets bigger than the model can read. It never changes the file.
+- **analyze_table**: exact totals, averages, counts, group-by (also by month or year), pivots, top N and filtered rows from an **Excel or CSV file you attach**. The server does the math, so the numbers are right even for sheets bigger than the model can read. It never changes the file. While this tool is on, the model sees only the first 50 rows of each sheet you attach (so it answers sooner), and the tool reads the whole file; sheets too big for the model's context can then be attached too.
 - **convert_units**: length, weight, area, volume, temperature, speed, fuel use, data size and more.
 - **convert_currency**: today's exchange rate from a free rates feed (only for people allowed to use Web search). If the feed can't be reached, the model says so instead of guessing a rate.
 

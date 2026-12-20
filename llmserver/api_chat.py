@@ -13,6 +13,8 @@ from . import state as shared
 from .scheduler import QueueFull
 from .tools import ToolContext
 
+SUMMARY_MAX_TOKENS = 900  # what the chat page asks for when it condenses a long chat (X-Purpose: summary)
+
 
 def register(app, deps):
     """Adds these endpoints to app; deps holds the shared objects and helpers (see api.build_app)."""
@@ -66,8 +68,14 @@ def register(app, deps):
     async def chat(req: ChatRequest, request: Request):
         purpose = request.headers.get("x-purpose", "")
         follow_up = bool(req.messages) and req.messages[-1].role == "tool"  # an app's tool results
-        user, lim = check_member(request, purpose != "summary" and not follow_up,
+        summary = purpose == "summary"
+        user, lim = check_member(request, "extra" if summary or follow_up else "message",
                                  [m.model_dump() for m in req.messages])
+        if summary:  # the chat page condensing a long chat: plain text in, plain summary out
+            req.web_search, req.knowledge_base, req.server_tools, req.tools = False, False, False, None
+            req.chat_template_kwargs = {**(req.chat_template_kwargs or {}), "enable_thinking": False}
+            req.max_tokens = min(req.max_tokens or req.max_completion_tokens or SUMMARY_MAX_TOKENS, SUMMARY_MAX_TOKENS)
+            req.max_completion_tokens = None
         if lim:  # what this member may use
             if not lim["web"]:
                 req.web_search = False
@@ -91,7 +99,7 @@ def register(app, deps):
                     tool_ctx=ToolContext(user, req.timezone, user_text(msgs), attached_files(user, req.file_ids)))
         cid = f"chatcmpl-{uuid.uuid4().hex[:12]}"
         created = int(time.time())
-        endpoint = ("summary" if purpose == "summary" else "tool result" if follow_up
+        endpoint = ("summary" if summary else "tool result" if follow_up
                     else "documents chat" if req.knowledge_base
                     else "web search chat" if req.web_search else "tools chat" if srv_tools else "chat")
 

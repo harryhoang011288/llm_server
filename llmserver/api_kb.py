@@ -105,7 +105,7 @@ def register(app, deps):
         colls = [c for c in colls if c in allowed] if isinstance(colls, list) else allowed
         if not colls:
             return {"query": q, "results": []}
-        enforce(request, counts_message=False)
+        enforce(request)
         k = max(1, min(int(body.get("k", 5) or 5), 20))
         t0 = time.time()
         res = await asyncio.to_thread(kb().search, q, colls, k)

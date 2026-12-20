@@ -11,9 +11,10 @@ and Linux (Ubuntu 22.04/24.04, server or desktop mode). Ships as single-file ins
 > Expect first-run issues in the PowerShell scripts, tray, scheduled task, systemd and anything
 > model-specific. Open work and the verification history: TECHNICAL.md §27.
 
-This file is the map and the rules. Details live in **TECHNICAL.md** (shipped next to the zip, not
-inside it): API reference §7, streaming §8, tools §9, layout §6.1, config keys §16, Linux §23,
-cleanup history §26, open work §27. User docs: README.md.
+This file is the map and the rules. Details live in **TECHNICAL.md** (repo root; the installers
+don't ship it): API reference §7, streaming §8, tools §9, layout §6.1, config keys §16, Linux §23,
+cleanup history §26, open work §27, GitHub history §29. Update it with the code it describes.
+User docs: README.md.
 
 ## Commands
 

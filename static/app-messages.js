@@ -312,6 +312,12 @@ function chatTemp(chat) {
   return a.id === "default" ? (parseFloat($("temperature").value) || 0) : (a.temp ?? 0.7);
 }
 
+// What the model gets of an attached file: a big spreadsheet's first rows (preview) while analyze_table
+// can read the whole file, else the whole text.
+function usesPreview(f) { return !!f.preview && (f.previewOnly || tableToolOn()); }
+function fileText(f) { return usesPreview(f) ? f.preview : f.text; }
+function fileTokens(f) { return usesPreview(f) ? f.previewTokens : f.tokens; }
+
 function apiMessages() {
   const out = [];
   let sys = chatSystem(current);
@@ -322,7 +328,7 @@ function apiMessages() {
   for (const [i, m] of current.messages.entries()) {
     if (mem && i < mem.upto) continue;
     if (m.role === "user") {
-      const text = (m.files || []).map(f => `<file name="${f.name}">\n${f.text}\n</file>`)
+      const text = (m.files || []).map(f => `<file name="${f.name}">\n${fileText(f)}\n</file>`)
                      .concat(m.text ? [m.text] : []).join("\n\n");
       if (m.images && m.images.length && info.vision) {
         out.push({ role: "user", content: [

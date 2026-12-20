@@ -119,3 +119,27 @@ def test_phone_header_fits(browser, make_server, width):
     right = pg.evaluate("Math.max(...[...document.querySelectorAll('header > *')].filter(e=>e.offsetWidth)"
                         ".map(e=>e.getBoundingClientRect().right))")
     assert right <= width
+
+
+def test_tools_off_by_default_and_big_sheets_send_first_rows(browser, make_server, tmp_path):
+    import openpyxl
+    s = make_server("--model", "echo")
+    wb = openpyxl.Workbook()
+    wb.active.append(["Region", "Units"])
+    for i in range(200):
+        wb.active.append(["North", i])
+    wb.save(tmp_path / "units.xlsx")
+    pg = page(browser, s)
+    ready(pg)
+    pg.wait_for_function("myTools.some(t => t.name === 'analyze_table')", timeout=20000)
+    assert pg.evaluate("toolsOn") is False                     # a new browser starts with Tools off
+    pg.set_input_files("#fileInput", str(tmp_path / "units.xlsx"))
+    pg.wait_for_function("pendingFiles.length === 1 && !pendingFiles[0].loading", timeout=20000)
+    f = "pendingFiles[0]"
+    assert pg.evaluate(f"{f}.id && {f}.preview.includes('more rows not shown here')")
+    assert pg.evaluate(f"fileText({f}) === {f}.text")           # Tools off: the model reads every row
+    pg.evaluate("toolsOn = true")
+    assert pg.evaluate(f"fileText({f}) === {f}.preview && fileTokens({f}) < {f}.tokens")
+    pg.evaluate("renderAttachments()")
+    assert pg.locator("#attachments .chip .k").first.inner_text().endswith("tokens, first rows")
+    assert pg.errors == []

@@ -226,12 +226,37 @@ def _download(url, dest):
         shutil.copyfileobj(r, f, 1024 * 1024)
 
 
+def _read_config_strict() -> dict:
+    """config.json, or an error: unlike config(), never {} for a file that is there but can't be read."""
+    with open(os.path.join(data_dir(), "config.json"), encoding="utf-8-sig") as f:
+        cfg = json.load(f)
+    if not isinstance(cfg, dict):
+        raise ValueError("config.json is not a JSON object")
+    return cfg
+
+
 def _set_engine_path(path):
+    """Changes only llama_server in config.json, written in one step (temporary file, then a rename,
+    as the server does), so the password, keys and other settings can't be lost."""
     cfg_path = os.path.join(data_dir(), "config.json")
-    cfg = config()
+    cfg = _read_config_strict()
     cfg["llama_server"] = path
-    with open(cfg_path, "w", encoding="utf-8") as f:
+    tmp = cfg_path + ".tray.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(cfg, f, indent=2)
+    try:
+        os.chmod(tmp, os.stat(cfg_path).st_mode & 0o777)
+    except OSError:
+        pass
+    for i in range(40):
+        try:
+            os.replace(tmp, cfg_path)
+            return
+        except PermissionError:  # Windows: another program is reading the file this moment
+            if i == 39:
+                os.remove(tmp)
+                raise
+            time.sleep(0.05)
 
 
 def _rename(src, dst, tries=10):
@@ -286,7 +311,11 @@ def install_update(pick) -> str:
         f.write(pick["label"])
     shutil.rmtree(tmp, ignore_errors=True)
 
-    old_path = config().get("llama_server", "")
+    try:  # checked before anything changes: the swap below has to write the new path into it
+        old_path = _read_config_strict().get("llama_server", "")
+    except (OSError, ValueError) as e:
+        shutil.rmtree(new, ignore_errors=True)
+        return f"Update failed: the settings file (config.json) couldn't be read ({e}). Nothing was changed."
     stop_server(wait=True)
     time.sleep(2)
     shutil.rmtree(old, ignore_errors=True)

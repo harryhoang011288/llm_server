@@ -782,7 +782,8 @@ function Install-LLMServer {
     $bindHost = "127.0.0.1"
     if ($ListenAll) {
         $bindHost = "0.0.0.0"
-        if (-not $ApiKey) { Warn "-ListenAll without -ApiKey: anyone on your network can use the server." }
+        # Other devices never get in without signing in (a password) or an app key: only this PC has free access.
+        if (-not $ApiKey) { Info "-ListenAll: other devices on your network can reach the server once you set a password or create an app key." }
     }
     # Keep everything from an earlier install (password, app keys, search key, chosen
     # model, home-network setting...) and only update what the installer manages.

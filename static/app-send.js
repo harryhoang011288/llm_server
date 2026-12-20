@@ -194,12 +194,16 @@ async function addDocument(f) {
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(j.detail || r.statusText);
     const limit = info.ctx || 8192;
-    if (j.tokens_estimate > limit * 0.9) {
+    // A big spreadsheet the server kept comes with a preview (its first rows): with analyze_table on,
+    // the model gets the preview and the tool reads the whole file. Too big for the context: preview always.
+    const big = j.tokens_estimate > limit * 0.9;
+    if (big && !j.preview) {
       throw new Error(`${f.name} is about ${fmtK(j.tokens_estimate)} tokens, more than the model's ` +
                       `${fmtK(limit)} context. Try a shorter file or a section of it.`);
     }
     Object.assign(chip, { text: j.text, tokens: j.tokens_estimate, truncated: j.truncated, loading: false });
     if (j.id) chip.id = j.id;
+    if (j.preview) Object.assign(chip, { preview: j.preview, previewTokens: j.preview_tokens, previewOnly: big });
   } catch (e) {
     pendingFiles = pendingFiles.filter(x => x !== chip);
     showError("Couldn't read " + f.name + ": " + e.message);
@@ -212,7 +216,7 @@ function fileChip(f, onRemove) {
   c.className = "chip";
   const n = document.createElement("span"); n.className = "n"; n.textContent = "📄 " + f.name; n.title = f.name;
   const k = document.createElement("span"); k.className = "k";
-  k.textContent = f.loading ? "reading…" : "~" + fmtK(f.tokens) + " tokens";
+  k.textContent = f.loading ? "reading…" : "~" + fmtK(fileTokens(f)) + " tokens" + (usesPreview(f) ? ", first rows" : "");
   c.append(n, k);
   if (onRemove) c.appendChild(btn("×", onRemove, "Remove"));
   return c;
@@ -241,7 +245,7 @@ function renderAttachments() {
   });
   pendingFiles.forEach(f => box.appendChild(fileChip(f, () => {
     pendingFiles = pendingFiles.filter(x => x !== f); renderAttachments(); })));
-  const tok = pendingFiles.reduce((a, f) => a + (f.tokens || 0), 0);
+  const tok = pendingFiles.reduce((a, f) => a + (fileTokens(f) || 0), 0);
   if (info.ctx && tok > info.ctx * 0.6) {
     const n = document.createElement("div"); n.className = "att-note";
     n.textContent = `Attached files use about ${fmtK(tok)} of ${fmtK(info.ctx)} context tokens; long chats may get cut off.`;
