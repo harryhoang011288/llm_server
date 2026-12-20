@@ -144,7 +144,7 @@ def test_search_ddg_parses_results(mod, monkeypatch):
             '<div class="result results_links"><a class="result__a" href="https://second.org/">Second</a></div>')
 
     class Resp:
-        text = page
+        text, status_code = page, 200
 
         def raise_for_status(self):
             pass
@@ -177,9 +177,9 @@ def test_clean_query(mod, raw, want):
 def test_plan_queries_dates_recent_questions(mod):
     import datetime as dt
     now = dt.datetime(2026, 12, 20, 9, 0)
-    plan = mod.plan_queries({"queries": ["Vietnam news", "llama.cpp latest release 2025", "Python 3.13 changes"]}, now)
+    plan = mod.plan_queries({"queries": ["Vietnam news", "llama.cpp latest release 2026", "Python 3.13 changes"]}, now)
     assert plan == [{"q": "Vietnam news December 2026", "plain": "Vietnam news"},
-                    {"q": "llama.cpp latest release 2025", "plain": "llama.cpp latest release 2025"}]  # has a year; max 2
+                    {"q": "llama.cpp latest release 2026", "plain": "llama.cpp latest release 2026"}]  # has a year; max 2
     assert mod.plan_queries({"queries": "tin tức hôm nay"}, now)[0]["q"] == "tin tức hôm nay December 2026"
     assert [p["q"] for p in mod.plan_queries({"query": "Peru capital", "queries": ["peru capital", " "]}, now)] == \
         ["Peru capital"]                                 # old `query` argument, repeats and blanks dropped
@@ -206,8 +206,8 @@ def test_plan_queries_fixes_old_years_in_recent_questions(mod):
 def test_duckduckgo_bot_check_is_retried(mod, monkeypatch):
     import httpx
     ws = sys.modules["llmserver.websearch"]
-    pages = ['<div class="modal anomaly-modal">Select all squares containing a duck</div>',
-             '<div class="result results_links"><a class="result__a" href="https://ok.test/">OK</a></div>']
+    ok = '<div class="result results_links"><a class="result__a" href="https://ok.test/">OK</a></div>'
+    pages = ['<div class="modal anomaly-modal">Select all squares containing a duck</div>', ok]
 
     class Resp:
         def __init__(self, text):
@@ -219,6 +219,16 @@ def test_duckduckgo_bot_check_is_retried(mod, monkeypatch):
     monkeypatch.setattr(ws, "DDG_RETRY_PAUSE", 0)
     monkeypatch.setitem(ws.shared.SETTINGS, "brave_api_key", "")
     assert [r["url"] for r in ws.search_one("q")] == ["https://ok.test/"]
+    calls = []
+
+    def flaky(*a, **k):
+        calls.append(1)
+        if len(calls) == 1:
+            raise httpx.ConnectTimeout("handshake timed out")
+        return Resp(ok)
+    monkeypatch.setattr(httpx, "post", flaky)
+    assert ws.search_one("q")[0]["url"] == "https://ok.test/" and len(calls) == 2   # connection retried once
+    monkeypatch.setattr(httpx, "post", lambda *a, **k: Resp(pages.pop(0)))
     pages[:] = [pages_bot := '<div class="anomaly-modal"></div>', pages_bot]
     with pytest.raises(ws.SearchBlocked):               # blocked twice: an error, not "no results"
         ws.search_one("q")

@@ -133,7 +133,8 @@ def search_brave(query: str, key: str, n: int = 5) -> List[dict]:
 def search_ddg(query: str, n: int = 5) -> List[dict]:
     import httpx
     from urllib.parse import parse_qs, unquote, urlparse
-    r = httpx.post(DDG_ENDPOINT, data={"q": query}, headers=UA, timeout=10, follow_redirects=True)
+    r = httpx.post(DDG_ENDPOINT, data={"q": query}, headers=UA, timeout=httpx.Timeout(10, connect=5),
+                   follow_redirects=True)
     r.raise_for_status()
     if r.status_code == 202 or "anomaly-modal" in r.text:
         # Now and then DuckDuckGo answers with a "are you a bot" puzzle (HTTP 202) instead of results.
@@ -279,9 +280,12 @@ def search_one(query: str) -> List[dict]:
         except Exception as e:
             print("Brave search failed, using DuckDuckGo:", e)
     if not results:
+        import httpx
         try:
             results = search_ddg(query)
-        except SearchBlocked:
+        except (SearchBlocked, httpx.ConnectError, httpx.ConnectTimeout):
+            # A bot check, or a connection that didn't open (about 1 in 7 in testing), usually works
+            # a moment later; anything else (a timeout mid-answer, an HTTP error) is reported as is.
             time.sleep(DDG_RETRY_PAUSE)
             results = search_ddg(query)
     return results
