@@ -38,7 +38,9 @@ server: `accounts.db` lives next to it.
   read-aloud, long-chat summary, assistants, usage meter.
 - **Tools**: server tools in-process (`calculator`, `get_datetime`, `read_url`, plugins in
   `<data>/tools/*.py`), admin on/off + per-member; **app tools** (OpenAI `tools`, Ollama `tools`) pass
-  through and come back as `tool_calls`.
+  through and come back as `tool_calls`. **Office tools** bundled in `office_tools/`: `make_file`
+  (docx/xlsx/pptx from Markdown, download button), `analyze_table` (exact sums/group/pivot over an
+  attached xlsx/csv), `convert_units` (pint), `convert_currency` (free rates feed, needs web).
 - **Web search** (Brave with a key, else DuckDuckGo) and **knowledge base** (embeddings + FTS5, RRF),
   both as tools the model chooses to call; cited as [n].
 - **Accounts**: the PC is admin without login; members with passwords, private chats, daily limits.
@@ -66,6 +68,7 @@ llm_server.py            The whole server (~4.4k lines). Sections, in order:
                            web search + safe_get · knowledge base · tools (Tool, starter tools, ToolRegistry, stream_with_tools)
                            Scheduler (slots/queue) · file extraction · VRAM presets + model manager (HF) · Backups · Stats · EmbedHolder · Ollama helpers · Accounts + Auth
                            build_app() (middleware + all endpoints) · terminal chat · main()/CLI
+office_tools/*.py        Bundled server tools in plugin format, loaded as built-ins (make_file, analyze_table, convert)
 static/index.html        Chat UI with all panels (Settings, Models, Knowledge, Users, Connect, Usage, Assistants)
 static/login.html        Username/password sign-in
 static/vendor/           Bundled JS/CSS (replace from npm, don't edit)
@@ -96,6 +99,7 @@ tests/test_ops.py        Watchdogs, supervisor, tray logic + engine updater, ins
 tests/test_ui.py         Playwright smoke tests (marker: browser)
 tests/test_server_mode.py  Proxy port, password rules, lockout persistence, VRAM presets, backups/restore, service supervisor
 tests/test_tools.py      App tools pass-through (OpenAI, Ollama, OpenAI SDK), server tools, plugins, permissions, calculator, read_url
+tests/test_office_tools.py  Office tools (files read back), FileStore, downloads owner-only end to end
 tests/test_units.py      Fast unit tests for helpers (no servers): think splitting, file extraction, chunking,
                          DuckDuckGo parsing, host/origin checks, sessions, passwords (~1 s)
 tests/test_linux_cpu.py  CPU engine flags, CPU presets/fit labels, engine-pick (release names), tray CPU build,
@@ -127,6 +131,13 @@ README.md                User-facing docs for every feature
 - **Plugins** (`ToolRegistry`): imported at start and on `POST /api/tools/reload`; any failure is a
   `problems` entry, never a crash; run in a daemon thread with `join(timeout)` (a stuck call keeps
   running), output capped; no `__pycache__` written into the data folder. No shell/code tool on purpose.
+- **Files for tools** (`FileStore`, `<data>/files/<sha256(user id)[:16]>/`): `/v1/files/extract`
+  with `keep=true` keeps the original (kind `upload`); chat requests name them in `file_ids` →
+  `ctx.files`. `ctx.save_file()` → kind `made`, listed in the tool's `done` event `files` (and the
+  non-streaming reply's `files`); download `GET /api/files/{id}` owner-only, always an attachment
+  with nosniff + sandbox CSP. Expiry `files_keep_days` (7), `files_quota_mb` (200, oldest go first).
+  Not in backups. Excel cells are values only (text that starts with `=` stays text); the only
+  formulas are the Total row's SUMs.
 - **Engines**: every llama-server process is in `_ENGINES` from Popen until close, and
   `stop_all_engines()` runs in the lifespan shutdown (uvicorn re-raises SIGTERM, so atexit is
   unreliable). `ModelHolder.switch()` = deliberate restart (resets watchdog); `_respawn()` =
@@ -212,6 +223,8 @@ README.md                User-facing docs for every feature
    CSS/JS files (cleanup items 3 and 5); chats stored as whole JSON blobs; no KB similarity floor;
    no backup UI/restore command.
 3. Tools later: MCP client connections, `reasoning_content` field, tool-use count in Usage.
+   Office tools next: .ics invites, long-document summarize/translate, OCR of scans; live currency
+   feed and the web client's download buttons not yet tried outside the sandbox.
 
 ## Working with the user
 

@@ -345,11 +345,20 @@ The server owner keeps a knowledge base in the chat page under **Settings > Know
 
 The model can call tools: the server's own (they run on the server), and an app's own (the call goes back to the app).
 
-**In the chat page**, the **Tools** button (on by default) lets the model use the server's tools. Its menu shows each tool with a checkbox. When the model uses one, the reply shows it, for example "🛠 Used calculator: 48213 * 3917". Three tools come with the server:
+**In the chat page**, the **Tools** button (on by default) lets the model use the server's tools. Its menu shows each tool with a checkbox. When the model uses one, the reply shows it, for example "🛠 Used calculator: 48213 * 3917". These tools come with the server:
 
 - **calculator**: exact arithmetic, percentages, powers, square roots, logarithms and trigonometry. It never runs code: anything that isn't plain math is refused.
 - **get_datetime**: the date and time in your time zone (your browser sends it), or in a city's zone ("what time is it in Tokyo?").
 - **read_url**: reads a web page or online PDF **at a link you paste** and gives the model its text. It only opens links and sites that someone wrote in the chat, never a link found inside a page, and never addresses on this PC or the home network. Only for people allowed to use Web search.
+
+**Office tools** also come with the server:
+
+- **make_file**: makes a **Word, Excel or PowerPoint** file from what the model wrote, with a download button under the reply. Ask for "a Word memo", "this table as an Excel file with a total row" or "5 slides on…". Excel cells hold values, never formulas copied from text; the only formulas are the Total row's sums.
+- **analyze_table**: exact totals, averages, counts, group-by (also by month or year), pivots, top N and filtered rows from an **Excel or CSV file you attach**. The server does the math, so the numbers are right even for sheets bigger than the model can read. It never changes the file.
+- **convert_units**: length, weight, area, volume, temperature, speed, fuel use, data size and more.
+- **convert_currency**: today's exchange rate from a free rates feed (only for people allowed to use Web search). If the feed can't be reached, the model says so instead of guessing a rate.
+
+Attachments and made files are kept on the server for 7 days, then deleted (`files_keep_days`), at most 200 MB per person (`files_quota_mb`; the oldest go first). Each person can download only their own files. In the API, send `"keep": "true"` with `/v1/files/extract` to get an `id`, put it in `"file_ids"` in the chat request, and read made files from the `files` list (`GET /api/files/{id}`).
 
 **Manage tools** (admin, Tools menu > Manage tools…, or Settings > Tools…): switch each tool on or off for everyone, see tools that failed to load, and reload the tools folder. In **Users**, choose which tools each member may use. Only switched-on tools that someone may use are offered to the model. Small models (4B, 9B) choose better from a short list.
 
