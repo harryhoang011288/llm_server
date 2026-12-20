@@ -1,0 +1,75 @@
+"""Files: text from uploads, and each account's kept and made files."""
+
+import asyncio
+
+from fastapi import File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse
+
+from . import state as shared
+from .extract import extract_text, FileError, MAX_FILE_CHARS
+from .tool_files import FileStore
+
+
+def register(app, deps):
+    """Adds these endpoints to app; deps holds the shared objects and helpers (see api.build_app)."""
+    user_of, enforce = deps.user_of, deps.enforce
+
+    # ---------------------------------------------------------- files
+    @app.post("/v1/files/extract")
+    async def extract(request: Request, file: UploadFile = File(...), keep: bool = Form(False)):
+        """Returns the text of an uploaded document, for putting into a chat. With keep=true the
+        original is also kept for a few days so server tools can read it (send its id in file_ids)."""
+        user, lim = enforce(request, counts_message=False)
+        if lim and not lim["uploads"]:
+            raise HTTPException(status_code=403, detail="Your account can't upload files")
+        data = await file.read()
+        try:
+            text = await asyncio.to_thread(extract_text, file.filename or "file", data)
+        except FileError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        truncated = len(text) > MAX_FILE_CHARS
+        text = text[:MAX_FILE_CHARS].strip()
+        out = {"name": file.filename, "text": text, "chars": len(text),
+               "tokens_estimate": len(text) // 4 + 1, "truncated": truncated}
+        if keep and shared.FILES:
+            try:
+                meta = await asyncio.to_thread(shared.FILES.save, user["id"], file.filename or "file", data,
+                                               file.content_type or "application/octet-stream", "upload")
+                out["id"] = meta["id"]
+            except (ValueError, OSError) as e:
+                out["keep_error"] = str(e)
+        return out
+
+    def files_on():
+        if not shared.FILES:
+            raise HTTPException(status_code=404, detail="File storage is off on this server")
+        return shared.FILES
+
+    @app.get("/api/files")
+    def my_files(request: Request):
+        """Files this account has: attachments kept for tools and files tools made."""
+        store = files_on()
+        return {"files": [FileStore.public(m) for m in store.list(user_of(request)["id"])],
+                "keep_days": round(store.keep / 86400, 2), "quota_mb": round(store.quota / 1048576)}
+
+    @app.get("/api/files/{fid}")
+    def get_file(fid: str, request: Request):
+        """Downloads one of this account's files (never someone else's). Always as an attachment,
+        so a file is never opened as a web page on this site."""
+        m = files_on().get(user_of(request)["id"], fid)
+        if not m:
+            raise HTTPException(status_code=404, detail="No such file (files are kept for a few days)")
+        safe_types = {"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                      "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                      "application/pdf", "text/csv", "text/calendar", "message/rfc822"}
+        mime = m.get("mime") if m.get("mime") in safe_types else "application/octet-stream"
+        return FileResponse(m["path"], media_type=mime, filename=m["name"],
+                            headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store",
+                                     "Content-Security-Policy": "sandbox; default-src 'none'"})
+
+    @app.delete("/api/files/{fid}")
+    def delete_file(fid: str, request: Request):
+        if not files_on().delete(user_of(request)["id"], fid):
+            raise HTTPException(status_code=404, detail="No such file")
+        return {"ok": True}
