@@ -1,0 +1,187 @@
+"""Starter tools: calculator, get_datetime, read_url."""
+
+import re
+from typing import List
+
+from . import state as shared
+from .extract import extract_text
+from .tools import Tool
+from .websearch import html_to_text
+
+
+# ---------------------------------------------------------- starter tools
+
+_CALC_FUNCS = {
+    "sqrt": "sqrt", "exp": "exp", "log": "log", "ln": "log", "log10": "log10", "log2": "log2",
+    "sin": "sin", "cos": "cos", "tan": "tan", "asin": "asin", "acos": "acos", "atan": "atan",
+    "atan2": "atan2", "sinh": "sinh", "cosh": "cosh", "tanh": "tanh", "degrees": "degrees",
+    "radians": "radians", "floor": "floor", "ceil": "ceil", "factorial": "factorial", "gcd": "gcd",
+    "lcm": "lcm", "hypot": "hypot",
+}
+_CALC_CONSTS = {"pi": "pi", "e": "e", "tau": "tau"}
+
+
+def calculate(expr: str):
+    """Evaluates arithmetic safely (no eval): numbers, + - * / // % ** (or ^), parentheses and a
+    few math functions. Refuses anything else, and numbers that would get huge."""
+    import ast
+    import math
+    import operator as op
+    text = str(expr or "").strip()
+    if not text:
+        raise ValueError("empty expression")
+    if len(text) > 500:
+        raise ValueError("expression too long (max 500 characters)")
+    text = text.replace("^", "**").replace("\u00d7", "*").replace("\u00f7", "/").replace("\u2212", "-")
+    text = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", text)  # 1,234,567 -> 1234567
+    text = re.sub(r"(\d+(?:\.\d+)?)\s*%(?!\s*[\d(a-z])", r"(\1/100)", text)  # 15% -> (15/100)
+    tree = ast.parse(text, mode="eval")
+    if sum(1 for _ in ast.walk(tree)) > 300:
+        raise ValueError("expression too complex")
+    bins = {ast.Add: op.add, ast.Sub: op.sub, ast.Mult: op.mul, ast.Div: op.truediv,
+            ast.FloorDiv: op.floordiv, ast.Mod: op.mod, ast.Pow: op.pow}
+
+    def check(v):
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            raise ValueError("only numbers are allowed")
+        if isinstance(v, int) and v.bit_length() > 3300:  # about 1000 digits
+            raise ValueError("the result is too large")
+        return v
+
+    def ev(n):
+        if isinstance(n, ast.Expression):
+            return ev(n.body)
+        if isinstance(n, ast.Constant):
+            return check(n.value)
+        if isinstance(n, ast.UnaryOp) and isinstance(n.op, (ast.UAdd, ast.USub)):
+            v = ev(n.operand)
+            return v if isinstance(n.op, ast.UAdd) else -v
+        if isinstance(n, ast.BinOp) and type(n.op) in bins:
+            a, b = ev(n.left), ev(n.right)
+            if isinstance(n.op, ast.Pow):
+                if abs(b) > 10000 or (abs(a) > 1 and abs(b) * math.log10(abs(a)) > 1000):
+                    raise ValueError("the result is too large")
+            return check(bins[type(n.op)](a, b))
+        if isinstance(n, ast.Name) and n.id in _CALC_CONSTS:
+            return getattr(math, _CALC_CONSTS[n.id])
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and not n.keywords:
+            name = n.func.id
+            args = [ev(a) for a in n.args]
+            if name in ("abs", "min", "max", "round") and args:
+                return check({"abs": abs, "min": min, "max": max, "round": round}[name](*args))
+            if name in _CALC_FUNCS:
+                if name == "factorial" and (len(args) != 1 or args[0] > 400):
+                    raise ValueError("factorial needs one whole number up to 400")
+                if name == "factorial" and float(args[0]).is_integer():
+                    args = [int(args[0])]
+                return check(getattr(math, _CALC_FUNCS[name])(*args))
+            raise ValueError(f"unknown function {name}")
+        raise ValueError("only numbers, + - * / // % ** ^, parentheses and math functions are allowed")
+
+    try:
+        v = ev(tree)
+    except ZeroDivisionError:
+        raise ValueError("division by zero")
+    except OverflowError:
+        raise ValueError("the result is too large")
+    if isinstance(v, float):
+        if v.is_integer() and abs(v) < 1e15:
+            return str(int(v))
+        return format(v, ".12g")
+    return str(v)
+
+
+def _tool_calculator(args, ctx):
+    expr = str(args.get("expression", "")).strip()
+    return f"{expr} = {calculate(expr)}"
+
+
+def _tool_datetime(args, ctx):
+    tz = str(args.get("timezone") or "").strip() or None
+    now = ctx.now(tz)
+    name = tz or ctx.timezone or (now.tzname() or "server time")
+    off = now.strftime("%z")
+    off = f"UTC{off[:3]}:{off[3:]}" if off else "UTC"
+    return (f"{now.strftime('%A')}, {now.day} {now.strftime('%B %Y')}, {now.strftime('%H:%M')} "
+            f"({name}, {off}). ISO 8601: {now.isoformat(timespec='seconds')}")
+
+
+def hosts_in(text: str) -> set:
+    """Host names mentioned in a text (links and bare domains like example.com)."""
+    out = {m.group(1).strip("[]").lower() for m in re.finditer(r"(?i)\bhttps?://(\[[0-9a-f:.]+\]|[^/\s:?#\[\]\"'<>]+)", text or "")}
+    for m in re.finditer(r"(?i)\b(?:https?://)?((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62})\b",
+                         text or ""):
+        out.add(m.group(1).lower())
+    return out
+
+
+def _same_site(host: str, mentioned: set) -> bool:
+    h = host.lower().rstrip(".")
+    h = h[4:] if h.startswith("www.") else h
+    for m in mentioned:
+        m = m[4:] if m.startswith("www.") else m
+        if h == m or h.endswith("." + m):
+            return True
+    return False
+
+
+def _tool_read_url(args, ctx):
+    import httpx
+    url = str(args.get("url", "")).strip().strip("<>\"'")
+    if not url:
+        raise ValueError("no url given")
+    if not re.match(r"(?i)https?://", url):
+        url = "https://" + url
+    host = httpx.URL(url).host
+    if not shared.READ_URL_ANY and not _same_site(host, hosts_in(ctx.user_text)):
+        return ("Not opened: this tool only reads links (or sites) the user wrote in the chat, and "
+                f"{host} isn't one of them. Ask the user to paste the link if they want it read.")
+    r = ctx.fetch(url, timeout=12, max_bytes=3_000_000)
+    final = getattr(r, "url_final", url)
+    if r.status_code != 200:
+        return f"Couldn't read {final}: the site answered HTTP {r.status_code}."
+    ctype = r.headers.get("content-type", "").split(";")[0].strip().lower()
+    path = httpx.URL(final).path.lower()
+    title = ""
+    if "html" in ctype or (not ctype and r.text.lstrip()[:1] == "<"):
+        m = re.search(r"(?is)<title[^>]*>(.*?)</title>", r.text[:200_000])
+        title = html_to_text(m.group(1))[:200] if m else ""
+        text = html_to_text(r.text[:1_500_000])
+    elif ctype == "application/pdf" or path.endswith(".pdf"):
+        text = extract_text("page.pdf", r.content)
+    elif ctype.startswith("text/") or ctype in ("application/json", "application/xml") or ctype.endswith(("+json", "+xml")):
+        text = r.text
+    else:
+        return f"Couldn't read {final}: it is a {ctype or 'binary'} file, not a page or document."
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    head = f"URL: {final}\n" + (f"Title: {title}\n" if title else "")
+    if getattr(r, "truncated", False):
+        head += "(Only the first part of this page was downloaded.)\n"
+    return head + "\n" + (text or "(The page has no readable text.)")
+
+
+def builtin_tools() -> List[Tool]:
+    return [
+        Tool("calculator",
+             "Evaluate a math expression exactly. Use it for any arithmetic instead of calculating in your head: "
+             "sums, percentages, unit conversions, compound interest. Supports + - * / // % ** ( ), "
+             "sqrt, log (natural), log10, sin/cos/tan (radians), pi, e, round, min, max, factorial.",
+             {"type": "object", "properties": {"expression": {
+                 "type": "string", "description": "The expression, e.g. (1250 * 0.07) / 12 or sqrt(2) * 3"}},
+              "required": ["expression"]},
+             _tool_calculator, timeout=5),
+        Tool("get_datetime",
+             "Get the current date and time. Use it when the user asks what time or day it is, here or in "
+             "another place, or for anything that depends on the current time.",
+             {"type": "object", "properties": {"timezone": {
+                 "type": "string", "description": "Optional IANA time zone such as Europe/London or "
+                 "Asia/Tokyo. Leave it out for the user's own time."}}},
+             _tool_datetime, timeout=5),
+        Tool("read_url",
+             "Read a web page or online document (HTML, text, PDF) at a link the user gave, and get its text. "
+             "Use it when the user pastes a link and asks about it, wants it summarized or checked.",
+             {"type": "object", "properties": {"url": {
+                 "type": "string", "description": "The full link, starting with http:// or https://"}},
+              "required": ["url"]},
+             _tool_read_url, timeout=20, max_output=6000, requires="web"),
+    ]

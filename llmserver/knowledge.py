@@ -1,0 +1,353 @@
+"""Knowledge base: collections, chunking, embeddings + full-text search."""
+
+import os
+import re
+import sqlite3
+import threading
+import time
+import uuid
+from typing import TYPE_CHECKING, List, Optional
+
+from .extract import FileError, TEXT_EXTS, extract_text
+
+if TYPE_CHECKING:  # only named in a quoted type hint
+    from .embeddings import EmbedHolder
+
+
+def chunk_text(text: str, size: int = 900, overlap: int = 150):
+    """Splits text into overlapping passages, keeping PDF page numbers: [(page, text)]."""
+    parts = re.split(r"\[Page (\d+)\]\n", text)
+    segments = [(None, parts[0])] + [(int(parts[i]), parts[i + 1]) for i in range(1, len(parts) - 1, 2)]
+    out = []
+    for page, seg in segments:
+        cur = ""
+        for para in re.split(r"\n\s*\n", seg):
+            para = para.strip()
+            if not para:
+                continue
+            while len(para) > size:  # very long paragraph: cut at a sentence or space
+                cut = max(para.rfind(". ", 0, size), para.rfind(" ", 0, size))
+                cut = cut + 1 if cut > size // 2 else size
+                piece, para = para[:cut].strip(), para[cut:].strip()
+                if cur:
+                    out.append((page, cur))
+                    cur = ""
+                out.append((page, piece))
+            if cur and len(cur) + len(para) + 2 > size:
+                out.append((page, cur))
+                tail = cur[-overlap:]
+                cur = tail[tail.find(" ") + 1:] + "\n\n" + para if " " in tail else para
+            else:
+                cur = (cur + "\n\n" + para) if cur else para
+        if cur.strip():
+            out.append((page, cur.strip()))
+    return [(p, t) for p, t in out if len(t) >= 20]
+
+
+class KnowledgeBase:
+    """Documents uploaded by the owner, split into passages and searched by meaning
+    (embeddings, if an embedding model runs) and by keywords (SQLite full-text search)."""
+
+    def __init__(self, folder: str, embedder: Optional["EmbedHolder"]):
+        import queue
+        self.dir = os.path.abspath(folder)
+        self.files = os.path.join(self.dir, "files")
+        os.makedirs(self.files, exist_ok=True)
+        self.embedder = embedder
+        self.db = sqlite3.connect(os.path.join(self.dir, "knowledge.db"), check_same_thread=False)
+        self.lock = threading.RLock()
+        with self.lock:
+            self.db.executescript("""
+                CREATE TABLE IF NOT EXISTS collections (name TEXT PRIMARY KEY, created REAL);
+                CREATE TABLE IF NOT EXISTS docs (id TEXT PRIMARY KEY, collection TEXT, name TEXT,
+                    path TEXT, size INTEGER, added REAL, status TEXT, error TEXT,
+                    chunks INTEGER DEFAULT 0, embed_model TEXT);
+                CREATE TABLE IF NOT EXISTS chunks (id INTEGER PRIMARY KEY AUTOINCREMENT, doc_id TEXT,
+                    collection TEXT, page INTEGER, text TEXT, emb BLOB);
+                CREATE INDEX IF NOT EXISTS idx_chunks_doc ON chunks(doc_id);
+                CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(text, content='chunks',
+                    content_rowid='id', tokenize='unicode61 remove_diacritics 2');
+                CREATE TRIGGER IF NOT EXISTS chunks_ai AFTER INSERT ON chunks BEGIN
+                    INSERT INTO chunks_fts(rowid, text) VALUES (new.id, new.text); END;
+                CREATE TRIGGER IF NOT EXISTS chunks_ad AFTER DELETE ON chunks BEGIN
+                    INSERT INTO chunks_fts(chunks_fts, rowid, text) VALUES ('delete', old.id, old.text); END;
+            """)
+            self.db.commit()
+        self.queue = queue.Queue()
+        self.progress = {}  # doc id -> [done, total]
+        self._vectors = {}  # collection -> (chunk ids, matrix) cache
+        with self.lock:
+            pending = [r[0] for r in self.db.execute(
+                "SELECT id FROM docs WHERE status IN ('queued', 'indexing')")]
+        for did in pending:
+            self.queue.put(did)
+        threading.Thread(target=self._worker, daemon=True).start()
+        threading.Thread(target=self._upgrade_embeddings, daemon=True).start()
+
+    # ---- embeddings
+    def _embed_ready(self, wait: float = 0) -> bool:
+        """True when the embedding model can be used (optionally waits while it loads)."""
+        end = time.time() + wait
+        while self.embedder and self.embedder.status == "loading" and time.time() < end:
+            time.sleep(1)
+        return bool(self.embedder and self.embedder.status == "ok")
+
+    def _prefix(self, kind: str) -> str:  # nomic models are trained with these
+        name = (self.embedder.name if self.embedder else "").lower()
+        return {"doc": "search_document: ", "query": "search_query: "}[kind] if "nomic" in name else ""
+
+    def _upgrade_embeddings(self):
+        """Re-indexes documents made without (or with a different) embedding model."""
+        if not self._embed_ready(wait=900):
+            return
+        with self.lock:
+            stale = [r[0] for r in self.db.execute(
+                "SELECT id FROM docs WHERE status = 'ready' AND IFNULL(embed_model, '') != ?",
+                (self.embedder.name,))]
+            for did in stale:
+                self.db.execute("UPDATE docs SET status = 'queued' WHERE id = ?", (did,))
+            self.db.commit()
+        for did in stale:
+            self.queue.put(did)
+
+    # ---- collections and documents
+    @staticmethod
+    def clean_name(name: str) -> str:
+        name = re.sub(r"[^\w .\-]+", "", str(name or "")).strip(" .")[:40]
+        if not name:
+            raise ValueError("Use letters, digits, spaces, dots or dashes in the name")
+        return name
+
+    def collections(self) -> List[dict]:
+        with self.lock:
+            rows = self.db.execute("""
+                SELECT c.name, COUNT(d.id), IFNULL(SUM(d.chunks), 0), IFNULL(SUM(d.size), 0)
+                FROM collections c LEFT JOIN docs d ON d.collection = c.name
+                GROUP BY c.name ORDER BY c.name COLLATE NOCASE""").fetchall()
+        return [{"name": r[0], "docs": r[1], "chunks": r[2], "size": r[3]} for r in rows]
+
+    def create_collection(self, name: str) -> str:
+        name = self.clean_name(name)
+        with self.lock:
+            if self.db.execute("SELECT 1 FROM collections WHERE name = ? COLLATE NOCASE", (name,)).fetchone():
+                raise ValueError("A collection with that name already exists")
+            self.db.execute("INSERT INTO collections VALUES (?, ?)", (name, time.time()))
+            self.db.commit()
+        os.makedirs(os.path.join(self.files, name), exist_ok=True)
+        return name
+
+    def delete_collection(self, name: str):
+        with self.lock:
+            for (did,) in self.db.execute("SELECT id FROM docs WHERE collection = ?", (name,)).fetchall():
+                self.delete_doc(did)
+            self.db.execute("DELETE FROM collections WHERE name = ?", (name,))
+            self.db.commit()
+        import shutil
+        shutil.rmtree(os.path.join(self.files, name), ignore_errors=True)
+        self._vectors.pop(name, None)
+
+    def docs(self, collection: Optional[str] = None) -> List[dict]:
+        sql = "SELECT id, collection, name, size, added, status, error, chunks, embed_model FROM docs"
+        args = ()
+        if collection:
+            sql, args = sql + " WHERE collection = ?", (collection,)
+        with self.lock:
+            rows = self.db.execute(sql + " ORDER BY name COLLATE NOCASE", args).fetchall()
+        keys = ["id", "collection", "name", "size", "added", "status", "error", "chunks", "embed_model"]
+        out = [dict(zip(keys, r)) for r in rows]
+        for d in out:
+            if d["id"] in self.progress:
+                d["progress"] = self.progress[d["id"]]
+            d["search"] = "meaning + keywords" if d["embed_model"] else "keywords only"
+        return out
+
+    def add_file(self, collection: str, filename: str, data: bytes) -> str:
+        filename = os.path.basename(filename or "file").strip() or "file"
+        ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+        if ext not in TEXT_EXTS | {"pdf", "docx", "xlsx", "xlsm"}:
+            raise ValueError(f"{filename}: .{ext or '?'} files aren't supported "
+                             "(use PDF, Word .docx, Excel .xlsx, or text/Markdown/CSV/code files)")
+        if len(data) > 50 * 1024 * 1024:
+            raise ValueError(f"{filename} is larger than 50 MB")
+        with self.lock:
+            if not self.db.execute("SELECT 1 FROM collections WHERE name = ?", (collection,)).fetchone():
+                raise ValueError("Unknown collection")
+            old = self.db.execute("SELECT id FROM docs WHERE collection = ? AND name = ?",
+                                  (collection, filename)).fetchone()
+        if old:  # same name again: replace it
+            self.delete_doc(old[0])
+        folder = os.path.join(self.files, collection)
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, filename)
+        with open(path, "wb") as f:
+            f.write(data)
+        did = uuid.uuid4().hex[:12]
+        with self.lock:
+            self.db.execute("INSERT INTO docs (id, collection, name, path, size, added, status) "
+                            "VALUES (?, ?, ?, ?, ?, ?, 'queued')",
+                            (did, collection, filename, path, len(data), time.time()))
+            self.db.commit()
+        self.queue.put(did)
+        return did
+
+    def _locate(self, path: str, collection: str, name: str) -> str:
+        """The stored file path, or where it is now if the data folder moved (or was restored)."""
+        if path and os.path.isfile(path):
+            return path
+        return os.path.join(self.files, collection, name)
+
+    def delete_doc(self, did: str):
+        with self.lock:
+            row = self.db.execute("SELECT path, collection, name FROM docs WHERE id = ?", (did,)).fetchone()
+            if not row:
+                raise ValueError("Document not found")
+            self.db.execute("DELETE FROM chunks WHERE doc_id = ?", (did,))
+            self.db.execute("DELETE FROM docs WHERE id = ?", (did,))
+            self.db.commit()
+        self.progress.pop(did, None)
+        self._vectors.pop(row[1], None)
+        try:
+            os.remove(self._locate(row[0], row[1], row[2]))
+        except OSError:
+            pass
+
+    def reindex(self, did: str):
+        with self.lock:
+            if not self.db.execute("UPDATE docs SET status = 'queued', error = NULL WHERE id = ?",
+                                   (did,)).rowcount:
+                raise ValueError("Document not found")
+            self.db.commit()
+        self.queue.put(did)
+
+    def doc_file(self, did: str):
+        with self.lock:
+            row = self.db.execute("SELECT path, name, collection FROM docs WHERE id = ?", (did,)).fetchone()
+        if not row:
+            raise ValueError("Document not found")
+        path = self._locate(*row[:1], row[2], row[1])
+        if not os.path.isfile(path):
+            raise ValueError("Document not found")
+        return path, row[1]
+
+    # ---- indexing (one document at a time, in the background)
+    def _worker(self):
+        import numpy as np
+        while True:
+            did = self.queue.get()
+            with self.lock:
+                row = self.db.execute("SELECT path, name, collection FROM docs WHERE id = ?", (did,)).fetchone()
+            if not row:
+                continue
+            path, name, coll = row
+            path = self._locate(path, coll, name)
+            try:
+                with self.lock:
+                    self.db.execute("UPDATE docs SET status = 'indexing', error = NULL WHERE id = ?", (did,))
+                    self.db.commit()
+                with open(path, "rb") as f:
+                    text = extract_text(name, f.read())
+                pieces = chunk_text(text)
+                if not pieces:
+                    raise FileError("No text found in this file")
+                self.progress[did] = [0, len(pieces)]
+                use_emb = self._embed_ready(wait=600)
+                embs = []
+                for i in range(0, len(pieces), 16):
+                    batch = pieces[i:i + 16]
+                    if use_emb:
+                        vecs = self.embedder.embed([self._prefix("doc") + t[:2000] for _, t in batch])
+                        embs += [np.asarray(v, dtype=np.float32).tobytes() for v in vecs]
+                    else:
+                        embs += [None] * len(batch)
+                    self.progress[did] = [min(i + 16, len(pieces)), len(pieces)]
+                with self.lock:
+                    if not self.db.execute("SELECT 1 FROM docs WHERE id = ?", (did,)).fetchone():
+                        continue  # deleted while indexing
+                    self.db.execute("DELETE FROM chunks WHERE doc_id = ?", (did,))
+                    self.db.executemany(
+                        "INSERT INTO chunks (doc_id, collection, page, text, emb) VALUES (?, ?, ?, ?, ?)",
+                        [(did, coll, p, t, e) for (p, t), e in zip(pieces, embs)])
+                    self.db.execute("UPDATE docs SET status = 'ready', chunks = ?, embed_model = ? WHERE id = ?",
+                                    (len(pieces), self.embedder.name if use_emb else None, did))
+                    self.db.commit()
+                self._vectors.pop(coll, None)
+            except Exception as e:
+                with self.lock:
+                    self.db.execute("UPDATE docs SET status = 'error', error = ? WHERE id = ?", (str(e)[:300], did))
+                    self.db.commit()
+            finally:
+                self.progress.pop(did, None)
+
+    # ---- search
+    def _matrix(self, coll: str):
+        import numpy as np
+        if coll not in self._vectors:
+            with self.lock:
+                rows = self.db.execute("SELECT id, emb FROM chunks WHERE collection = ? AND emb IS NOT NULL",
+                                       (coll,)).fetchall()
+            if rows:
+                mat = np.vstack([np.frombuffer(e, dtype=np.float32) for _, e in rows])
+                mat /= np.linalg.norm(mat, axis=1, keepdims=True) + 1e-9
+                self._vectors[coll] = ([r[0] for r in rows], mat)
+            else:
+                self._vectors[coll] = ([], None)
+        return self._vectors[coll]
+
+    def search(self, query: str, collections: Optional[List[str]] = None, k: int = 5) -> List[dict]:
+        import numpy as np
+        names = [c["name"] for c in self.collections()]
+        colls = [c for c in (collections or names) if c in names]
+        if not query.strip() or not colls:
+            return []
+        ranks = {}  # chunk id -> fused score (reciprocal rank fusion)
+        if self._embed_ready():
+            try:
+                q = np.asarray(self.embedder.embed([self._prefix("query") + query])[0], dtype=np.float32)
+                q /= np.linalg.norm(q) + 1e-9
+                scored = []
+                for c in colls:
+                    ids, mat = self._matrix(c)
+                    if mat is not None and mat.shape[1] == q.shape[0]:
+                        sims = mat @ q
+                        top = np.argsort(-sims)[:20]
+                        scored += [(float(sims[i]), ids[i]) for i in top]
+                for rank, (_, cid) in enumerate(sorted(scored, reverse=True)[:20]):
+                    ranks[cid] = ranks.get(cid, 0) + 1 / (60 + rank)
+            except Exception as e:
+                print("vector search failed:", e)
+        words = [w for w in re.findall(r"\w+", query.lower()) if len(w) > 1][:12]
+        if words:
+            fts = " OR ".join(f'"{w}"' for w in words)
+            marks = ",".join("?" * len(colls))
+            with self.lock:
+                rows = self.db.execute(
+                    f"SELECT c.id FROM chunks_fts f JOIN chunks c ON c.id = f.rowid "
+                    f"WHERE chunks_fts MATCH ? AND c.collection IN ({marks}) ORDER BY bm25(chunks_fts) LIMIT 20",
+                    (fts, *colls)).fetchall()
+            for rank, (cid,) in enumerate(rows):
+                ranks[cid] = ranks.get(cid, 0) + 1 / (60 + rank)
+        best = sorted(ranks, key=ranks.get, reverse=True)[:k]
+        if not best:
+            return []
+        with self.lock:
+            rows = self.db.execute(
+                f"SELECT c.id, c.doc_id, d.name, c.collection, c.page, c.text FROM chunks c "
+                f"JOIN docs d ON d.id = c.doc_id WHERE c.id IN ({','.join('?' * len(best))})", best).fetchall()
+        by_id = {r[0]: r for r in rows}
+        return [{"doc_id": by_id[c][1], "name": by_id[c][2], "collection": by_id[c][3],
+                 "page": by_id[c][4], "text": by_id[c][5], "score": round(ranks[c], 4)}
+                for c in best if c in by_id]
+
+
+def docs_tool(collections: List[str]) -> dict:
+    return {"type": "function", "function": {
+        "name": "search_documents",
+        "description": ("Search the user's own documents (knowledge base). Use it whenever the question "
+                        "might be answered by their files: policies, manuals, notes, contracts, reports, "
+                        "anything about their work or organization. Available collections: "
+                        + ", ".join(collections) + "."),
+        "parameters": {"type": "object", "properties": {
+            "query": {"type": "string", "description": "What to look for, in a few words"},
+            "collection": {"type": "string", "enum": collections,
+                           "description": "Optional: search only this collection"}},
+            "required": ["query"]}}}

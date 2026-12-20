@@ -1,0 +1,76 @@
+"""Usage statistics in SQLite."""
+
+import os
+import sqlite3
+import threading
+import time
+from typing import Optional
+
+from .accounts import MESSAGE_ENDPOINTS
+
+
+class Stats:
+    """Requests, tokens and speed, kept in a small SQLite file."""
+
+    def __init__(self, path: str):
+        self.path = path
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        self.db = sqlite3.connect(path, check_same_thread=False)
+        self.lock = threading.Lock()
+        with self.lock:
+            self.db.execute("""CREATE TABLE IF NOT EXISTS requests (
+                ts REAL, day TEXT, client TEXT, model TEXT, endpoint TEXT,
+                prompt_tokens INTEGER, completion_tokens INTEGER, ms INTEGER,
+                tps REAL, ok INTEGER)""")
+            self.db.execute("CREATE INDEX IF NOT EXISTS idx_day ON requests(day)")
+            try:  # added with user accounts
+                self.db.execute("ALTER TABLE requests ADD COLUMN user_id TEXT")
+            except sqlite3.OperationalError:
+                pass
+            self.db.commit()
+
+    def record(self, client, model, endpoint, prompt=0, completion=0, ms=0, tps=None, ok=True, user_id=None):
+        try:
+            with self.lock:
+                self.db.execute("INSERT INTO requests (ts, day, client, model, endpoint, prompt_tokens, "
+                                "completion_tokens, ms, tps, ok, user_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                                (time.time(), time.strftime("%Y-%m-%d"), client or "unknown",
+                                 model or "", endpoint, int(prompt or 0), int(completion or 0),
+                                 int(ms or 0), tps, 1 if ok else 0, user_id))
+                self.db.commit()
+        except sqlite3.Error as e:
+            print("stats error:", e)
+
+    def today(self, user_id: str) -> dict:
+        """Messages and tokens a user has used today (for daily limits)."""
+        marks = ",".join("?" * len(MESSAGE_ENDPOINTS))
+        with self.lock:
+            m, t = self.db.execute(
+                f"SELECT SUM(CASE WHEN endpoint IN ({marks}) THEN 1 ELSE 0 END), "
+                "SUM(prompt_tokens + completion_tokens) FROM requests WHERE day = ? AND user_id = ?",
+                (*MESSAGE_ENDPOINTS, time.strftime("%Y-%m-%d"), user_id)).fetchone()
+        return {"messages": m or 0, "tokens": t or 0}
+
+    def summary(self, days: int = 30, user_id: Optional[str] = None) -> dict:
+        since = time.strftime("%Y-%m-%d", time.localtime(time.time() - (days - 1) * 86400))
+        where = "day >= ?" + (" AND user_id = ?" if user_id else "")
+        params = (since, user_id) if user_id else (since,)
+        q = lambda sql: [dict(zip([c[0] for c in cur.description], row))
+                         for cur in [self.db.execute(sql.replace("day >= ?", where), params)] for row in cur.fetchall()]
+        agg = ("COUNT(*) AS requests, SUM(prompt_tokens) AS prompt_tokens, "
+               "SUM(completion_tokens) AS completion_tokens, ROUND(AVG(tps), 1) AS avg_tps, "
+               "SUM(1 - ok) AS errors, MAX(ts) AS last")
+        with self.lock:
+            return {
+                "days": days, "since": since,
+                "total": q(f"SELECT {agg} FROM requests WHERE day >= ?")[0],
+                "by_day": q(f"SELECT day, {agg} FROM requests WHERE day >= ? GROUP BY day ORDER BY day"),
+                "by_model": q(f"SELECT model, {agg} FROM requests WHERE day >= ? GROUP BY model ORDER BY requests DESC"),
+                "by_client": q(f"SELECT client, {agg} FROM requests WHERE day >= ? GROUP BY client ORDER BY requests DESC"),
+                "by_endpoint": q(f"SELECT endpoint, {agg} FROM requests WHERE day >= ? GROUP BY endpoint ORDER BY requests DESC"),
+                "by_user": q(f"SELECT user_id, {agg} FROM requests WHERE day >= ? GROUP BY user_id ORDER BY requests DESC"),
+            }
+
+    def last_used(self) -> dict:
+        with self.lock:
+            return dict(self.db.execute("SELECT client, MAX(ts) FROM requests GROUP BY client").fetchall())

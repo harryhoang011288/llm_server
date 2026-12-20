@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Builds dist/install.sh: the Linux installer template with all app files embedded
-(a gzip'd tar, base64, in a here-document). Run after any change to llm_server.py, static/,
+(a gzip'd tar, base64, in a here-document). Run after any change to llm_server.py, llmserver/, static/,
 windows/supervise.py or linux/."""
 import base64, gzip, io, os, tarfile, textwrap
 
@@ -14,6 +14,8 @@ FILES = {  # path inside the install folder -> source
     "app/static/login.html": os.path.join(ROOT, "static", "login.html"),
     **{f"app/static/vendor/{n}": os.path.join(ROOT, "static", "vendor", n)
        for n in sorted(os.listdir(os.path.join(ROOT, "static", "vendor")))},
+    **{f"app/llmserver/{n}": os.path.join(ROOT, "llmserver", n)   # the application package
+       for n in sorted(os.listdir(os.path.join(ROOT, "llmserver"))) if n.endswith(".py")},
     **{f"app/office_tools/{n}": os.path.join(ROOT, "office_tools", n)   # bundled office tools
        for n in sorted(os.listdir(os.path.join(ROOT, "office_tools"))) if n.endswith(".py")},
     "README.md": os.path.join(ROOT, "README.md"),

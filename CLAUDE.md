@@ -63,11 +63,27 @@ llama.cpp engine (and `echo` for tests) is supported.
 ## File structure
 
 ```
-llm_server.py            The whole server (~4.4k lines). Sections, in order:
-                           backends (Echo, LlamaServer + _ENGINES) · ModelHolder (bg load + engine watchdog)
-                           web search + safe_get · knowledge base · tools (Tool, starter tools, ToolRegistry, stream_with_tools)
-                           Scheduler (slots/queue) · file extraction · VRAM presets + model manager (HF) · Backups · Stats · EmbedHolder · Ollama helpers · Accounts + Auth
-                           build_app() (middleware + all endpoints) · terminal chat · main()/CLI
+llm_server.py            Entry point the installers run (serve, chat, set-password, ...). Imports llmserver/ and
+                         re-exports every name, so `llm_server.<name>` (tests, scripts) keeps working.
+llmserver/               The application, one module per area:
+  backends.py              Backend, Echo, LlamaServer + _ENGINES, ModelHolder (bg load + engine watchdog)
+  websearch.py             Brave/DuckDuckGo, safe_get + public_ip (SSRF guard), WEB_TOOL
+  knowledge.py             KnowledgeBase, chunk_text, docs_tool
+  tools.py                 Tool limits, Tool, ToolContext, AttachedFile
+  tool_files.py            FileStore (files tools read and write)
+  builtin_tools.py         calculator, get_datetime, read_url
+  tool_registry.py         plugin loading (data folder + office_tools/), ToolRegistry
+  tool_loop.py             stream_with_tools (server + app tool rounds)
+  scheduler.py             Scheduler (slots/queue)
+  extract.py               extract_text (PDF/DOCX/XLSX/text)
+  models.py                hardware, VRAM/CPU presets, engine release picking, ModelManager (HF)
+  accounts.py              passwords, Accounts, Auth (sessions, keys, cross-site/proxy checks)
+  backups.py, stats.py, embeddings.py (EmbedHolder), ollama.py (format helpers)
+  api.py                   build_app(): middleware + every endpoint (~1.1k lines, closures over shared state)
+  cli.py                   terminal chat, set-password, main() and the CLI modes
+  state.py                 objects set at start (KB, TOOLS, FILES, SETTINGS, READ_URL_ANY):
+                           always `from . import state as shared` and `shared.KB`, never `from .state import KB`
+  paths.py                 HERE = the app folder (static/, office_tools/, default data paths)
 office_tools/*.py        Bundled server tools in plugin format, loaded as built-ins (make_file, analyze_table, convert)
 static/index.html        Chat UI with all panels (Settings, Models, Knowledge, Users, Connect, Usage, Assistants)
 static/login.html        Username/password sign-in
@@ -211,7 +227,8 @@ README.md                User-facing docs for every feature
 - **The code lives in the private GitHub repo `harryhoang011288/llm_server`.** Work on a branch and
   open a pull request; the `check` workflow runs on it. Never push straight to `main` unless asked.
 - **Done means `python tools/check.py` ends with ALL CHECKS PASSED** (it also rebuilds both
-  installers, which is required after any change in `windows/`, `linux/`, `static/` or `llm_server.py`).
+  installers, which is required after any change in `windows/`, `linux/`, `static/`, `llmserver/` or
+  `llm_server.py`). A new module in `llmserver/` is picked up by both builds automatically.
 - Ollama endpoints parse JSON without requiring a Content-Type (clients omit it).
 - CSS needs `[hidden] { display:none !important }` (flex rules override `hidden`).
 - Phone header is two rows below 800 px; Models moves into Settings on mobile.
@@ -222,8 +239,8 @@ README.md                User-facing docs for every feature
 
 1. Real-world verification: Windows Server GPU VM (`/verify-server`), the Windows PC
    (`/verify-windows`), systemd + GPU + Let's Encrypt on Linux (`/verify-linux`).
-2. Tech debt: split `llm_server.py` (~4.4k lines) into a package and `index.html` (~2.2k) into
-   CSS/JS files (cleanup items 3 and 5); chats stored as whole JSON blobs; no KB similarity floor;
+2. Tech debt: `index.html` (~2.3k lines) into CSS/JS files; `llmserver/api.py` could become
+   FastAPI routers per area; chats stored as whole JSON blobs; no KB similarity floor;
    no backup UI/restore command.
 3. Tools later: MCP client connections, `reasoning_content` field, tool-use count in Usage.
    Office tools next: .ics invites, long-document summarize/translate, OCR of scans; live currency
