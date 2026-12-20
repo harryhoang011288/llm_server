@@ -278,3 +278,12 @@ def test_deleted_accounts_keys_stop_working(family):
     assert tk.get("/api/me").status_code == 401 and tk.get("/api/chats").status_code == 401   # never the admin
     listed = [k for k in s.get("/api/keys").json()["keys"] if k["name"] == "Tom phone"]
     assert listed[0]["user"] == "(deleted account)"
+
+
+def test_an_admin_who_can_sign_in_always_remains(family):
+    s = family
+    boss = s.post("/api/users", json={"username": "boss", "password": "boss-pass-123", "role": "admin"}).json()
+    admin_id = s.get("/api/me").json()["user"]["id"]
+    assert s.client.patch(f"/api/users/{admin_id}", json={"disabled": True}).status_code == 200
+    r = s.client.delete(f"/api/users/{boss['id']}")      # would leave only a disabled admin
+    assert r.status_code == 400 and "last admin" in r.json()["detail"]

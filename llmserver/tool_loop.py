@@ -197,6 +197,3 @@ def stream_with_tools(backend: Backend, messages: List[dict], cancel: threading.
         if total:
             stats = {**stats, "usage": {**(stats.get("usage") or {}), **total}}
         yield stats
-
-
-stream_with_search = stream_with_tools  # older name
