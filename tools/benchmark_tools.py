@@ -1,0 +1,149 @@
+"""Bilingual tool benchmark. Replay scripted calls offline or pass --port for model decisions."""
+import argparse
+import json
+import sys
+import threading
+from collections import Counter
+from pathlib import Path
+
+import httpx
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from llmserver.tool_loop import stream_with_tools
+from llmserver.tool_registry import ToolRegistry
+from llmserver.tools import Tool, ToolContext
+
+
+def cases():
+    for i in range(10):
+        f, s, col = f"Book{i}.xlsx", f"Q{i}", f"Cost{i}"
+        book = dict(file=f, sheet=s)
+        a, b = i + 21, i + 7
+        url = f"https://example.org/report/{i}"
+        total = ("analyze_table", dict(**book, operation="total", column=col))
+        inspect = ("inspect_workbook", dict(file=f))
+        tasks = [
+            (f"Calculate {a}*{b}", f"Tính {a}*{b}", [("calculator", dict(expression=f"{a}*{b}"))]),
+            (f"Convert {a} km to m", f"Đổi {a} km sang m", [("convert_units", dict(value=a, from_unit="km", to_unit="m"))]),
+            (f"Convert {b} USD to VND", f"Đổi {b} USD sang VND", [("convert_currency", dict(amount=b, from_currency="USD", to_currency="VND"))]),
+            (f"Read {url}", f"Đọc trang {url}", [("read_url", dict(url=url))]),
+            (f"Inspect the sheets in {f}", f"Liệt kê các trang tính trong {f}", [inspect]),
+            (f"Sum {col} on {f} sheet {s}", f"Tính tổng {col} trong {f} trang {s}", [total]),
+            (f"Audit formulas on {f} sheet {s}", f"Kiểm tra lỗi công thức trong {f} trang {s}", [("audit_formulas", book)]),
+            (f"List charts in {f}", f"Liệt kê biểu đồ trong {f}", [("workbook_charts", dict(file=f, action="inspect"))]),
+            (f"Profile column {col} in {f} sheet {s}", f"Thống kê mô tả cột {col} trong {f} trang {s}", [("table_insights", dict(**book, operation="profile", column=col))]),
+            (f"Create a blank invoice template for team {a}", f"Tạo mẫu hóa đơn trống cho nhóm {a}", [("excel_template", dict(kind="invoice"))]),
+            (f"Explain what an Excel formula like =A{a} means", f"Giải thích công thức Excel =A{a}", []),
+            (f"Rewrite politely: send report {b}", f"Viết lịch sự hơn: gửi báo cáo {b}", []),
+            (f"First inspect {f}, then sum {col} on {s}", f"Xem cấu trúc {f} trước, rồi tính tổng {col} trên {s}", [inspect, total]),
+            (f"Retry the failed total of {col} on {f} sheet {s}", f"Thử lại phép tính tổng {col} trên trang {s} của {f}", [total]),
+        ]
+        for j, (en, vi, steps) in enumerate(tasks):
+            for lang, prompt in (("en", en), ("vi", vi)):
+                yield dict(lang=lang, prompt=prompt, steps=steps, file=f if f in prompt else None,
+                           repair=j == 13, result=str(a*b if j == 0 else 83001 + i*100 + j))
+
+
+def call(name, args):
+    return dict(id="call_test", type="function", function=dict(name=name, arguments=json.dumps(args)))
+
+
+class Probe:
+    def __init__(self, case, client, thinking):
+        self.case, self.client, self.thinking = case, client, thinking
+        self.calls = []
+        self.rounds = 0
+
+    def stream(self, messages, cancel, tools=None, **kwargs):
+        steps = self.case["steps"]
+        i = self.rounds
+        self.rounds += 1
+        if self.client:
+            payload = dict(messages=messages, tools=tools or [], temperature=0, max_tokens=512,
+                           chat_template_kwargs={"enable_thinking": self.thinking})
+            msg = self.client.post("/v1/chat/completions", json=payload).raise_for_status().json()["choices"][0]["message"]
+        elif i < len(steps):
+            name, args = steps[i]
+            msg = dict(tool_calls=[dict(call(name, args), id=f"call_{i}")])
+        else:
+            msg = dict(content=self.case["result"] if steps else "ok")
+        if msg.get("tool_calls"):
+            for c in msg["tool_calls"]:
+                fn = c["function"]
+                self.calls.append((fn["name"], json.loads(fn["arguments"])))
+            yield {"tool_calls": msg["tool_calls"]}
+        elif msg.get("content"):
+            yield msg["content"]
+
+
+def evaluate(case, catalog, client=None, thinking=False):
+    steps = case["steps"]
+    done = []
+
+    def handler(name):
+        def run(args, ctx):
+            done.append(name)
+            return "Benchmark result code: " + case["result"]
+        return run
+
+    tools = [Tool(t.name, t.description, t.parameters, handler(t.name)) for t in catalog]
+    files = [dict(id="1", name=case["file"], size=0, path="")] if case["file"] else []
+    ctx = ToolContext(user_text=case["prompt"], files=files)
+    messages = [dict(role="system", content="For each successful tool task reply with just the last result code."),
+                dict(role="user", content=case["prompt"])]
+    if case["repair"]:
+        messages.extend([dict(role="assistant", content="", tool_calls=[call("analyze_table", {"operation": "sum"})]),
+                         dict(role="tool", tool_call_id="call_test", content="Invalid operation sum. Use total.")])
+    probe = Probe(case, client, thinking)
+    pieces = stream_with_tools(probe, messages, threading.Event(), server_tools=tools, tool_ctx=ctx,
+                               template_kwargs={"enable_thinking": thinking})
+    answer = "".join(p for p in pieces if isinstance(p, str)).strip()
+    names = [n for n, _ in steps]
+    selected = [n for n, _ in probe.calls] == names
+    matched = selected and all(isinstance(got, dict) and all(got.get(k) == v for k, v in expected.items())
+                               for (_, got), (_, expected) in zip(probe.calls, steps))
+    ok = matched and done == names and (answer == case["result"] if steps else bool(answer))
+    row = dict(success=ok, selected=selected)
+    if steps:
+        row.update(arguments=matched, answer=answer == case["result"])
+    else:
+        row["abstain"] = selected
+    if case["repair"]:
+        row["recovery"] = ok
+    if len(steps) > 1:
+        row["multi_step"] = ok
+    return row
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int)
+    parser.add_argument("--thinking", action="store_true")
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    registry = ToolRegistry(None, None)
+    names = {n for c in cases() for n, _ in c["steps"]}
+    catalog = [registry.tools[n] for n in sorted(names)]
+    rows, errors = [], 0
+    with httpx.Client(base_url=f"http://127.0.0.1:{args.port or 8000}", timeout=180, trust_env=False) as client:
+        model = client.get("/health").raise_for_status().json()["model"] if args.port else None
+        if model == "echo":
+            parser.error("Use an instruction model")
+        for c in cases():
+            try:
+                row = evaluate(c, catalog, client if args.port else None, args.thinking)
+            except (httpx.HTTPError, KeyError, TypeError, ValueError, IndexError) as exc:
+                row = dict(success=False, error=type(exc).__name__)
+                errors += 1
+            rows.append(dict(prompt=c["prompt"], lang=c["lang"], **row))
+    totals = Counter(k for r in rows for k in r if isinstance(r[k], bool))
+    scores = {k: [sum(bool(r.get(k)) for r in rows), n] for k, n in totals.items()}
+    report = dict(model=model, thinking=args.thinking, scores=scores, errors=errors, rows=rows)
+    args.output.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf8")
+    print(model or "scripted replay", scores, "errors", errors)
+    return int(errors > 0 or (not model and not all(r["success"] for r in rows)))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
