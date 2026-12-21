@@ -572,3 +572,22 @@ def test_memory_priority_and_bounds(browser, make_server):
     assert "8800" in str(records) and "protect data" in str(records)
     assert all(x not in str(records) for x in ("0000", "3333", "5555", "7777", "Private"))
     assert not pg.errors
+
+
+def test_citation_validation_after_stream(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    pg.wait_for_function("!!current")
+    pg.evaluate(r"""() => {
+      const answer = "Confirmed [2], missing [9]. [1](https://bogus.example/) `arr[2]`\n\n```js\nlet x = a[9];\n```";
+      const searches = [{kind:'docs',status:'done',results:[{n:1, url:'/api/kb/file/a#page=3'}]},
+                        {kind:'web',status:'done',results:[{n:2,url:'https://example.org/'}]}];
+      for (const m of [{answer, searches}, {answer:"Missing [1]",searches:[{kind:'docs',results:[]}]},
+                       {answer:"Array [1]"}]) $("messages").append(assistantBubble(m,0));
+    }""")
+    assert pg.locator(".md a.cite").first.get_attribute("href") == "https://example.org/"
+    assert pg.locator(".md a.cite").last.get_attribute("href") == "/api/kb/file/a#page=3"
+    assert pg.locator(".md .unverified").all_text_contents() == ["[9] (unverified)", "[1] (unverified)"]
+    assert "arr[2]" in pg.locator(".md code").first.text_content()
+    assert "a[9]" in pg.locator(".md pre code").first.text_content()
+    assert not pg.errors

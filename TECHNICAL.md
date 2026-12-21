@@ -161,6 +161,7 @@ working for tests and scripts.
 |---|---|---|
 | `backends.py` | `Backend`, `EchoBackend`, `LlamaServerBackend`, `_ENGINES`, `ModelHolder` | Turn a chat into a stream of text pieces + metadata dicts (`Echo` fakes everything for development); track every llama-server process; background loading, status, switch, engine watchdog. |
 | `websearch.py` | `web_search()`, `plan_queries()`, `search_many()`, `search_brave()`, `search_ddg()`, `safe_get()`, `WEB_TOOL` | Search providers, query planning (1–2 queries, dates for news), page reading behind the private-address guard. |
+| `grounding.py` | `rerank()`, `local_query()`, `select_evidence()` | Bounded evidence handling for document tools. |
 | `knowledge.py` | `KnowledgeBase`, `chunk_text()`, `docs_tool()` | Collections, upload, background indexing, hybrid search. |
 | `tools.py`, `tool_files.py`, `builtin_tools.py`, `tool_registry.py` | `Tool`, `ToolContext`, `AttachedFile`, `FileStore`, `ToolRegistry` | Tool limits and context, files tools read and write, calculator / get_datetime / read_url, plugin loading (data folder + `office_tools/`). |
 | `tool_loop.py` | `stream_with_tools()` | Multi-round tool calling: server tools in-process, app tools returned as `tool_calls`. |
@@ -899,7 +900,12 @@ decoded, ads skipped). Top 3 result pages fetched in parallel (6 s timeout, ≤4
 addresses only, see §5.7), HTML stripped of `script/style/nav/head/footer/form/svg`. A failed
 search tells the model not to retry or guess, and `web_search` is dropped for the next round.
 
-Citations: the web client turns `[n]` into links to the result URL; document results link to
+Before interleaving results, each web query favors exact technical identifiers in
+titles and snippets. The provider order breaks ties. No extra page fetches are made.
+
+After streaming, the browser resolves numeric citations against returned URLs in
+sanitized Markdown, skips code, and marks missing numbers as unverified. This checks
+the source number only. Raw response text stays unchanged. Document results link to
 `/api/kb/file/{id}#page=p`. Plugin results aren't numbered (no citations).
 
 ---
@@ -932,7 +938,23 @@ flowchart LR
   The cosine threshold is applied before rank fusion. By default only positive vector
   scores qualify. A keyword match can independently qualify, including an exact error
   code. Common English/Vietnamese question words are dropped when other terms remain.
-  A fused rank score is not a calibrated probability.
+  The final score boosts term coverage, matches in the title and opening text,
+  whole query phrases and exact identifiers. It is not a calibrated probability.
+- **Document tool**: a short ambiguous query may reuse a single technical name from
+  the preceding user turn or a labeled note. Web query planning does not use this
+  expansion. A single detected identifier requires a literal match in the passage
+  or file name. Direct KB search still returns ranked alternatives. An estimated
+  character budget accounts for context, prior messages and requested response
+  length. The target ranges from 320 to 4,500 characters. Long passages are clipped
+  near a query term, with space reserved for another source. This heuristic cannot
+  guarantee a tokenizer-specific fit. Assign source numbers after selection.
+- **Grounding evaluation**: `tools/benchmark_grounding.py` runs a fixed 250-case
+  suite with SQLite FTS5. It requires all source mappings, all 30 identifier matches
+  at rank one, at least 214 of 225 answerable cases and all 25 missing cases.
+  Baseline comparison checks evidence hits, top results, and, with a real model,
+  port value accuracy and matching source references. Model answers come from tool
+  result messages. The 20 unforced tool selection probes are reported separately.
+  This benchmark does not exercise live web providers or a vector model.
 - **Upgrade**: on startup, once the embedding model is ready, documents indexed without (or with a
   different) embedding model are re-queued automatically.
 - Supported types: PDF, DOCX, XLSX/XLSM (≤5,000 rows per sheet), and text-like extensions
