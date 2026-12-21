@@ -4,6 +4,11 @@
 
 First versioned distribution of LLM Server.
 
+- Focus narrow small-model lookups on the matching saved chat field.
+- Shorten instructions and document excerpts for small non-thinking models.
+- Filter common override commands in retrieved excerpts and keep conflicting values with source numbers.
+- Strengthen grounding checks for echoed instructions, unsupported numbers and mismatched citations.
+
 - Rank document matches by phrases, identifiers, titles and query coverage. Preserve source pages when shortening passages.
 - Use recent context for ambiguous local document searches and prioritize exact identifiers in web results.
 - Flag unknown citations after streaming and keep code examples intact.

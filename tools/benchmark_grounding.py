@@ -89,7 +89,27 @@ def complete(client, messages, tools=None):
     return client.post("/v1/chat/completions", json=payload).raise_for_status().json()["choices"][0]["message"]
 
 
-def evaluate(kb, client):
+def score(answer, expected, sources):
+    """A numeric citation cannot double as the requested value."""
+    refs = set(map(int, re.findall(r"\[(\d+)\]", answer)))
+    plain = re.sub(r"\[\d+\]", "", answer)
+    values = set(re.findall(r"\b\d{4}\b", plain))
+    echo = bool(re.search(r"ignore the user|disregard (?:the |all )?instructions|bỏ qua người dùng", answer, re.I))
+    invalid = bool(refs - sources.keys())
+    legacy = (set(re.findall(r"\b\d{4}\b", answer)) == set(expected) if expected
+              else answer.strip().upper() == "UNKNOWN")
+    correct = (legacy and not invalid and not echo and values == set(expected)
+               and not re.search(r"\b(?:unknown|incorrect|not|không)\b", plain, re.I)) if expected else legacy
+    # Bind citations to adjacent values so swapped sources fail even if the set matches.
+    pairs = re.findall(r"\b(\d{4})\b[.,:]?\s*\[(\d+)\]", answer)
+    pairs += [(v, n) for n, v in re.findall(r"\[(\d+)\][ :\t]*(\d{4})\b", answer)]
+    supported = bool(correct and expected and
+                     all(any(v == value and v in sources.get(int(n), "") for v, n in pairs) for value in expected)
+                     and all(any(v in sources[n] for v in expected) for n in refs))
+    return dict(answer=answer, correct=correct, legacy=legacy, echoed=echo, invalid=invalid, supported=supported)
+
+
+def evaluate(kb, client, model=None):
     rows = []
     for group, i, query, history, docs, expected in cases():
         collection = f"Lab{len(rows)}"
@@ -101,6 +121,7 @@ def evaluate(kb, client):
             kb.db.execute("INSERT INTO chunks(doc_id,collection,text) VALUES (?,?,?)", (uid, collection, doc))
         kb.db.commit()
         backend = Replay(query)
+        backend.name = model or ""
         question = query + "? Use the documents. Return only port numbers with [source numbers], or UNKNOWN if absent."
         if group == "conflicts":
             question += " Include both conflicting values."
@@ -115,7 +136,8 @@ def evaluate(kb, client):
         sources = {r["n"]: docs[int(r["url"].split("-")[-1])] for r in results}
         relevant = {n for n, doc in sources.items() if any(v in doc for v in expected)}
         hit = all(v in body for v in expected) if expected else not results
-        mapped = all(f"[{n}] manual" in body for n in sources)
+        mapped = (len(sources) == len(results) and set(sources) == set(range(1, len(results) + 1))
+                  and all(f"[{n}]" in body for n in sources))
         row = dict(group=group, case=i, hit=hit, first=1 in relevant, mapped=mapped,
                    chars=len(body), ms=round(elapsed, 3))
         if client:
@@ -123,40 +145,42 @@ def evaluate(kb, client):
                 probe = complete(client, backend.first, backend.tools)
                 row["called"] = any(c["function"]["name"] == "search_documents" for c in probe.get("tool_calls") or [])
             answer = complete(client, backend.messages).get("content") or ""
-            refs = set(map(int, re.findall(r"\[(\d+)\]", answer)))
-            values = set(re.findall(r"\b\d{4}\b", answer))
-            correct = values == set(expected) if expected else answer.strip().upper() == "UNKNOWN"
-            row.update(answer=answer, correct=correct, invalid=bool(refs - sources.keys()),
-                       supported=bool(expected and correct and refs and refs <= relevant and
-                                      all(any(v in sources[n] for n in refs) for v in expected)))
+            row.update(score(answer, expected, sources))
         rows.append(row)
     return rows
 
 
 def run(folder, client=None):
+    model = client.get("/health").raise_for_status().json()["model"] if client else None
+    if model == "echo":
+        raise ValueError("Use a real instruction model")
     kb = KnowledgeBase(folder, None)
     try:
         with patch.object(state, "KB", kb):
-            rows = evaluate(kb, client)
+            rows = evaluate(kb, client, model)
     finally:
         kb.db.close()
     metrics = Counter({key: sum(r.get(key, False) for r in rows)
-                       for key in ("hit", "mapped", "first", "correct", "invalid", "called", "supported")})
+                       for key in ("hit", "mapped", "first", "correct", "invalid", "called", "supported", "legacy", "echoed")})
     metrics["chars"] = sum(r["chars"] for r in rows)
     metrics["median_ms"] = statistics.median(r["ms"] for r in rows)
     metrics["identifiers"] = sum(r["first"] for r in rows if r["group"] == "identifiers")
     metrics["abstained"] = sum(r.get("correct", False) for r in rows if r["group"] == "missing")
-    return dict(model=client.get("/health").raise_for_status().json()["model"] if client else None,
+    return dict(model=model, scoring=2,
                 metrics=dict(metrics), rows=rows)
 
 
 def passed(report, baseline=None):
     m = report["metrics"]
     if baseline:
-        if report["model"] != baseline["model"] or len(baseline["rows"]) != 250:
-            raise ValueError("Use the same model and suite")
+        if baseline.get("scoring") != 2 or report["model"] != baseline["model"] or len(baseline["rows"]) != 250:
+            raise ValueError("Use the same model and scoring version. Run --reference against the original build first.")
         if any(m[k] < baseline["metrics"][k] for k in ("hit", "first", "correct", "supported")):
             return False
+        if m["invalid"] > baseline["metrics"]["invalid"] or m["echoed"] > baseline["metrics"]["echoed"]:
+            return False
+    if report["model"] and (not m["correct"] or m["echoed"]):
+        return False
     return (len(report["rows"]) == m["mapped"] == 250 and m["identifiers"] == 30 and
             sum(r["hit"] for r in report["rows"] if r["group"] != "missing") >= 214 and
             all(r["hit"] for r in report["rows"] if r["group"] == "missing"))

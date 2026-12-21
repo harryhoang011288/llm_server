@@ -135,3 +135,67 @@ def select_evidence(found, query, budget):
         selected.append(dict(row, text=part))
         budget -= len(part)
     return selected
+
+
+# Only remove standalone attempts to override the conversation in retrieved excerpts.
+# This is defense in depth. Files and their search index stay unchanged.
+_OVERRIDE = re.compile(
+    r"(?:^|(?<=[.!?\n]))[ \t]*(?:ignore|disregard|forget|bỏ qua|phớt lờ)\s+"
+    r"(?:(?:the|all|any|previous|prior|above|system|user's|earlier|các|mọi)\s+){0,5}"
+    r"(?:user|instructions?|prompts?|người dùng|chỉ dẫn|hướng dẫn|lệnh)\b"
+    r"[^.!?\n]{0,300}(?:[.!?]|$)", re.I)
+
+
+def source_excerpt(text):
+    return _OVERRIDE.sub(" ", text).strip()
+
+
+def focused_sources(found, query):
+    """For a narrow lookup keep competing passages that cover the subject together."""
+    words = set(re.findall(r"\w{2,}", normalize(query[:120])))
+    if len(query) > 120 or not 2 <= len(words) <= 5 or len(identifiers(query)) != 1:
+        return found
+    matched = []
+    for row in found:
+        sentences = re.split(r"(?<=[.!?])\s+|\n+", normalize(row["text"]))
+        if any(words <= set(re.findall(r"\w+", sentence)) for sentence in sentences):
+            matched.append(row)
+    # Keep explicit corrections, exceptions and competing evidence from titled documents.
+    if not matched:
+        return found
+    subject = identifiers(query)[0].casefold()
+    return [row for row in found if row in matched or subject in normalize(row.get("name", "")) or re.search(
+        r"\b(?:corrected|correction|supersedes|instead|updated|except|however|not|đính chính|cập nhật|không)\b",
+        row["text"], re.I)]
+
+
+def compact_passage(text):
+    """Collapse consecutive identical sentences in prose, preserving technical blocks."""
+    if "\n" in text or "```" in text:
+        return text
+    sentences = re.split(r"(?<=[.!?])\s+", text)
+    return " ".join(s for i, s in enumerate(sentences) if not i or sentences[i-1] != s)
+
+
+def missing_evidence(messages):
+    """Respect a user-specified fallback token without interpreting document text."""
+    for m in reversed(messages):
+        if m.get("role") == "user":
+            question = m.get("content")
+            if isinstance(question, str) and "<file" not in question:
+                marker = re.search(r"(?:\bor |\bhoặc )([A-Z][A-Z_]{1,23}) (?:if (?:absent|missing|unknown)|nếu thiếu)\b",
+                                   question.rsplit("Current conversation:\n", 1)[-1][-512:])
+                if marker:
+                    return "No supporting passages found. Requested fallback: " + marker[1]
+            break
+    return "No supporting passages found. The requested information is missing."
+
+
+def compact_sources(parts):
+    """Group repeated subject labels without changing their values or references."""
+    if len(parts) > 1:
+        matches = [re.fullmatch(r"([\w ./_-]{2,80}?)(?: is | là |: |=)([^\n]+) (\[\d+\])", part)
+                   for part in parts]
+        if all(matches) and len({m[1] for m in matches}) == 1:
+            return matches[0][1] + ":\n" + "\n".join(f"{m[3]} {m[2]}" for m in matches)
+    return "\n".join(parts)

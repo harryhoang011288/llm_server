@@ -75,7 +75,7 @@ llmserver/               The application, one module per area:
   selfcheck.py             The self-check's checks (engine, model, draft, embeddings, disk, backups, HTTPS)
   websearch.py             Brave/DuckDuckGo, safe_get + public_ip (SSRF guard), WEB_TOOL
   knowledge.py             KnowledgeBase, chunk_text, docs_tool
-  grounding.py             bounded document ranking, local follow-ups and evidence selection
+  grounding.py             bounded document ranking, local follow-ups, excerpt filtering and compact evidence
   tools.py                 Tool limits, Tool, ToolContext, AttachedFile
   tool_files.py            FileStore (files tools read and write)
   builtin_tools.py         calculator, get_datetime, read_url

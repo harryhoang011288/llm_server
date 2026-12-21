@@ -102,3 +102,19 @@ def test_memory_benchmark_requires_retention_and_valid_answers():
         assert not passed({**report, **change}, report)
     empty = dict(report, correct=0)
     assert not passed(empty, empty)
+
+
+def test_compact_profile_preserves_caller_and_thinking():
+    from llmserver.quality import compact_model
+    assert all(compact_model(m) for m in ("qwen2.5-0.5b-instruct.gguf", "Local_1.5B", "Tiny-3B"))
+    assert not any(compact_model(m) for m in ("Qwen2.5-7B", "Model-13B", "Local", "Thinking-1B", "DeepSeek-R1-1B"))
+    for role in ("system", "developer"):
+        msgs = [{"role": role, "content": "My instructions"}]
+        apply_profile(msgs, "balanced", "Model-1B", False, {})
+        assert msgs == [{"role": role, "content": "My instructions"}]
+    for thinking in (True, False):
+        messages, sampling = [], {"temperature": 0}
+        apply_profile(messages, "coding", "Model-1B", thinking, sampling)
+        assert ("exact format" in messages[0]["content"]) != thinking
+        assert "edge cases" in messages[0]["content"]
+        assert sampling["temperature"] == 0

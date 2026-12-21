@@ -701,6 +701,10 @@ Thinking use 0.6 in a profile. Other Qwen3 profiles suggest top_k 20 unless supp
 These heuristics depend on filenames and do not identify every fine-tune. Profile
 guidance is added only without system/developer messages, and never for summaries.
 Without a profile the API keeps its prior sampling defaults.
+A standalone parameter count such as `0.5B`, `1.5B` or `3B` in the filename selects
+shorter profile and document instructions. Larger, unidentified, thinking-enabled
+and recognized reasoning models retain their usual instructions. The change adds
+no extra generation pass or new sampler settings.
 
 The chat endpoint and Ollama options accept top_k (integer 0–100000), min_p (0–1)
 and repeat_penalty (0–10). Unset parameters are omitted from engine requests.
@@ -948,12 +952,26 @@ flowchart LR
   length. The target ranges from 320 to 4,500 characters. Long passages are clipped
   near a query term, with space reserved for another source. This heuristic cannot
   guarantee a tokenizer-specific fit. Assign source numbers after selection.
+- **Small models**: for short single-identifier lookups, prefer sources containing
+  the query terms in one sentence. Keep explicit corrections and title matches.
+  Collapse adjacent identical prose sentences, group repeated labels and place source
+  numbers next to passages. File and page metadata travel in search events. The
+  document tool can repeat an explicitly requested missing-value label. Compact
+  selection is heuristic and may omit relevant qualifications.
+- **Retrieved text**: a bounded English/Vietnamese pattern removes some standalone
+  attempts to override user instructions in tool excerpts. It can remove legitimate
+  examples and miss paraphrases. Treat it as a heuristic. Permissions, indexed text
+  and original files stay unchanged.
 - **Grounding evaluation**: `tools/benchmark_grounding.py` runs a fixed 250-case
   suite with SQLite FTS5. It requires all source mappings, all 30 identifier matches
   at rank one, at least 214 of 225 answerable cases and all 25 missing cases.
   Baseline comparison checks evidence hits, top results, and, with a real model,
   port value accuracy and matching source references. Model answers come from tool
   result messages. The 20 unforced tool selection probes are reported separately.
+  Scoring v2 keeps legacy values for comparison and checks instruction echoes,
+  missing or invalid evidence and adjacent citations separately. Baselines must
+  use the same model and scorer. Live runs fail for echoed override instructions
+  or zero correct answers. Invalid reference counts cannot increase over baseline.
   This benchmark does not exercise live web providers or a vector model.
 - **Upgrade**: on startup, once the embedding model is ready, documents indexed without (or with a
   different) embedding model are re-queued automatically.
@@ -1191,6 +1209,11 @@ The existing chat JSON keeps `memory.upto` and `memory.text`. Version 2 adds rec
 overview, timestamp and a fallback flag. Older text-only summaries still work. Notes
 are capped at 320–4,200 characters depending on context and prefixed to the first
 retained user turn. The system prompt stays separate. Full messages remain visible.
+
+For a model with an explicit size up to 3B, short English or Vietnamese requests
+for only a value, path, number or code can use a single exact field from saved
+notes. Multiple field matches, goals and decisions keep normal ranking. Saved
+notes and the recent unsummarized turns are unchanged.
 
 ### 14.4 Other client behaviour
 
