@@ -90,12 +90,13 @@ class ToolContext:
         """GET a public web address (never this machine or the local network); an httpx.Response."""
         return safe_get(url, headers=UA, timeout=timeout, max_bytes=max_bytes)
 
-    def save_file(self, name: str, data: bytes, mime: str = "application/octet-stream") -> dict:
+    def save_file(self, name: str, data: bytes, mime: str = "application/octet-stream", *,
+                  preserve_existing: bool = False) -> dict:
         """Keeps a file for the user to download (shown as a download button under the reply).
         Returns {id, name, size, url}. Files expire (FileStore.keep_days)."""
         if shared.FILES is None or self._user_id is None:
             raise RuntimeError("file downloads aren't available on this server")
-        meta = shared.FILES.save(self._user_id, name, data, mime, kind="made")
+        meta = shared.FILES.save(self._user_id, name, data, mime, kind="made", preserve_existing=preserve_existing)
         info = FileStore.public(meta)
         with self._made_lock:
             self.made.append(info)

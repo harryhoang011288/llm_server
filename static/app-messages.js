@@ -373,10 +373,17 @@ function chatTemp(chat) {
   return a.id === "default" ? (parseFloat($("temperature").value) || 0) : (a.temp ?? 0.7);
 }
 
-// What the model gets of an attached file: a big spreadsheet's first rows (preview) while analyze_table
+// What the model gets of an attached file: a big spreadsheet's first rows (preview) while a table tool
 // can read the whole file, else the whole text.
 function usesPreview(f) { return !!f.preview && (f.previewOnly || tableToolOn()); }
-function fileText(f) { return usesPreview(f) ? f.preview : f.text; }
+function fileText(f) {
+  if (!usesPreview(f)) return f.text;
+  const selected = myTools.map(t => t.name).filter(n => !toolsOff.includes(n));
+  if (!toolsOn || !selected.some(n => n === "transform_table" || n === "compare_tables")) return f.preview;
+  const operations = selected.filter(n => ["analyze_table", "transform_table", "compare_tables"].includes(n));
+  return f.preview.replaceAll("use the analyze_table tool for totals, averages, counts, filters and other exact answers.",
+    "Available spreadsheet tools: " + operations.join(", ") + ".");
+}
 function fileTokens(f) { return usesPreview(f) ? f.previewTokens : f.tokens; }
 
 function apiMessages() {

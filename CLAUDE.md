@@ -42,7 +42,8 @@ server: `accounts.db` lives next to it.
   `<data>/tools/*.py`), admin on/off + per-member; **app tools** (OpenAI `tools`, Ollama `tools`) pass
   through and come back as `tool_calls`. **Office tools** bundled in `office_tools/`: `make_file`
   (docx/xlsx/pptx from Markdown, download button), `analyze_table` (exact sums/group/pivot over an
-  attached xlsx/csv), `convert_units` (pint), `convert_currency` (free rates feed, needs web).
+  attached xlsx/csv), opt-in `transform_table` and `compare_tables` (full file exports),
+  `convert_units` (pint), `convert_currency` (free rates feed, needs web).
 - **Web search** (Brave with a key, else DuckDuckGo) and **knowledge base** (embeddings + FTS5, RRF),
   both as tools the model chooses to call; cited as [n].
 - **Accounts**: the PC is admin without login; members with passwords, private chats, daily limits.
@@ -97,7 +98,7 @@ llmserver/               The application, one module per area:
   state.py                 objects set at start (KB, TOOLS, FILES, SETTINGS, READ_URL_ANY):
                            always `from . import state as shared` and `shared.KB`, never `from .state import KB`
   paths.py                 HERE = the app folder (static/, office_tools/, default data paths)
-office_tools/*.py        Bundled server tools in plugin format, loaded as built-ins (make_file, analyze_table, convert)
+office_tools/*.py        Bundled server tools in plugin format, loaded as built-ins (make_file, analyze_table, spreadsheets, convert)
 static/index.html        Chat page markup with all panels (Settings, Models, Knowledge, Users, Connect, Usage, Assistants)
 static/app.css           The chat page's styles; it and the scripts are served with Cache-Control: no-cache
 static/app-*.js          The chat page's script, one classic script per area, loaded in the order index.html lists:
@@ -136,6 +137,8 @@ tests/test_ops.py        Watchdogs, supervisor, tray logic + engine updater, ins
 tests/test_ui.py         Playwright smoke tests (marker: browser)
 tests/test_server_mode.py  Proxy port, password rules, lockout persistence, VRAM presets, backups/restore, service supervisor
 tests/test_tools.py      App tools pass-through (OpenAI, Ollama, OpenAI SDK), server tools, plugins, permissions, calculator, read_url
+tests/test_spreadsheets.py  Retained file transforms, reconciliation, safety and API tests
+tools/benchmark_office.py  Deterministic exports and optional bilingual tool selection
 tests/test_office_tools.py  Office tools (files read back), FileStore, downloads owner-only end to end
 tests/test_draft_selfcheck.py  Draft model (when/why not, flags, Settings, fallback) and every self-check
 tests/test_units.py      Fast unit tests for helpers (no servers): think splitting, file extraction, chunking,

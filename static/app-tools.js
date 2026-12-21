@@ -11,8 +11,9 @@ function toolsPicked() {
   const on = myTools.filter(t => !toolsOff.includes(t.name)).map(t => t.name);
   return on.length === myTools.length ? true : on;
 }
-function tableToolOn() {  // analyze_table will be offered with the next message
-  return toolsOn && myTools.some(t => t.name === "analyze_table") && !toolsOff.includes("analyze_table");
+function tableToolOn() {
+  return toolsOn && myTools.some(t => ["analyze_table", "transform_table", "compare_tables"].includes(t.name)
+    && !toolsOff.includes(t.name));
 }
 function showTools() {
   const n = myTools.filter(t => !toolsOff.includes(t.name)).length;

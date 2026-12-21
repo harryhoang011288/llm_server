@@ -96,7 +96,7 @@ class FileStore:
                             pass
 
     def save(self, user_id, name: str, data: bytes, mime: str = "application/octet-stream",
-             kind: str = "made") -> dict:
+             kind: str = "made", *, preserve_existing: bool = False) -> dict:
         if not isinstance(data, (bytes, bytearray)):
             raise ValueError("a file must be bytes")
         if len(data) > MAX_FILE_BYTES:
@@ -111,6 +111,8 @@ class FileStore:
             os.makedirs(folder, exist_ok=True)
             mine = [m for m in self._metas(folder) if m.get("created", 0) >= time.time() - self.keep]
             used = sum(m.get("size", 0) for m in mine)
+            if preserve_existing and used + len(data) > self.quota:
+                raise ValueError("Not enough space for this export. Free file space and try again.")
             while mine and used + len(data) > self.quota:  # oldest go first
                 old = mine.pop(0)
                 used -= old.get("size", 0)

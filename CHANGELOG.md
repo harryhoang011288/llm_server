@@ -4,6 +4,10 @@
 
 First versioned distribution of LLM Server.
 
+- Add opt-in Excel and CSV cleaning, filtering, grouped summaries and complete table exports.
+- Reconcile two uploaded spreadsheets by key and report added, removed, changed and duplicate records.
+- Preserve private downloads and existing files when export space is insufficient. Add office benchmarks.
+
 - Focus narrow small-model lookups on the matching saved chat field.
 - Shorten instructions and document excerpts for small non-thinking models.
 - Filter common override commands in retrieved excerpts and keep conflicting values with source numbers.
