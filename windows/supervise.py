@@ -119,6 +119,8 @@ def server_command(cfg: dict) -> list:
         cmd += ["--device", "cpu"]
     elif cfg.get("gpu_layers") is not None:
         cmd += ["--gpu-layers", str(int(cfg["gpu_layers"]))]
+    if cfg.get("kv_cache"):  # f16 | q8_0 | q4_0 (the server's default is q8_0)
+        cmd += ["--kv-cache", str(cfg["kv_cache"])]
     if int(cfg.get("threads") or 0) > 0:
         cmd += ["--threads", str(int(cfg["threads"]))]
     if cfg.get("api_key"):

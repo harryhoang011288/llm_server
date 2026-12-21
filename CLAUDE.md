@@ -36,7 +36,8 @@ server: `accounts.db` lives next to it.
 ## What it does (one line each; details in README / TECHNICAL)
 
 - **Chat web app** (`/`): streaming, Markdown, `<think>` panel, images, file attachments, edit/retry,
-  read-aloud, long-chat summary, assistants, usage meter.
+  read-aloud, long-chat summary, assistants, usage meter. Installable on a phone's home screen
+  (manifest + a service worker that caches nothing, §14.5).
 - **Tools**: server tools in-process (`calculator`, `get_datetime`, `read_url`, plugins in
   `<data>/tools/*.py`), admin on/off + per-member; **app tools** (OpenAI `tools`, Ollama `tools`) pass
   through and come back as `tool_calls`. **Office tools** bundled in `office_tools/`: `make_file`
@@ -99,6 +100,8 @@ static/app-*.js          The chat page's script, one classic script per area, lo
                          connect, usage, models, accounts, main (start-up). One global scope: code that runs
                          while a file loads may only use names from files above it (tools/check_page.js checks)
 static/login.html        Username/password sign-in
+static/app.webmanifest, sw.js, icon-*.png, apple-touch-icon.png   Home-screen app; served as /manifest.webmanifest
+                         and /sw.js (public, no-cache); sw.js only answers page loads and caches nothing
 static/vendor/           Bundled JS/CSS (replace from npm, don't edit)
 windows/install.template.ps1  Installer source (payload placeholder); PC mode + server mode (Install-ServerParts: Caddy, WinSW, ACLs, firewall)
 windows/build.py         Embeds app files as base64 zip → dist/install.ps1 (ASCII + CRLF enforced)
@@ -175,7 +178,10 @@ README.md                User-facing docs for every feature
   formulas are the Total row's SUMs.
 - **Engines**: every llama-server process is in `_ENGINES` from Popen until close, and
   `stop_all_engines()` runs in the lifespan shutdown (uvicorn re-raises SIGTERM, so atexit is
-  unreliable). `ModelHolder.switch()` = deliberate restart (resets watchdog); `_respawn()` =
+  unreliable). On Windows every engine is also in a kill-on-close job object held only by the server
+  (`_tie_to_this_process`), so a killed server takes its engines with it (POSIX: the supervisor's
+  process group). Chat engine KV cache `q8_0` by default (`--kv-cache`, config `kv_cache`; no `-fa`
+  flag: llama.cpp's auto turns flash attention on); an engine that won't start with it is retried with `f16`. `ModelHolder.switch()` = deliberate restart (resets watchdog); `_respawn()` =
   watchdog restart (status flips to "loading" immediately). `/health` exposes `engine_pid`.
 - **Watchdogs** (engine in ModelHolder, process in supervise.py): max 5 restarts / 10 min,
   backoff 5,15,30,60,120 s, then give up (supervisor exits 0 so Task Scheduler won't loop).
@@ -230,7 +236,10 @@ README.md                User-facing docs for every feature
   updates keep the model. CPU presets favour small models (speed ≈ memory bandwidth / model size).
 - **The model decides when to search or call tools**; only enabled, permitted tools are offered
   (small models get confused by long lists). `read_url` only opens sites the user wrote.
-- **2 parallel replies, 16K unified KV**; FIFO queue; prompt cache capped (`prompt_cache_mb`).
+- **2 parallel replies, 16K unified KV at 8 bits** (`q8_0`: about half of f16's memory); FIFO queue;
+  prompt cache capped (`prompt_cache_mb`).
+- **The service worker caches nothing** (no stale app.js/app.css after an update, no private data on
+  phones); it only adds an offline page for page loads.
 - **Limits are enforced server-side**; knowledge-base edits are admin-only; keys never manage keys/users.
 - **Chats on the server per account**; offline-capable (vendored JS, DuckDuckGo needs no key).
 - **No Docker**; Linux CUDA uses the official prebuilt ubuntu-cuda tarballs + cudart.

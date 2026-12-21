@@ -54,6 +54,7 @@ def test_cpu_device_runs_both_engines_without_gpu_layers(make_server, tmp_path):
     eargs = engine_args(emb_log.read_text())
     assert eargs[eargs.index("-ngl") + 1] == "0" and eargs[eargs.index("-t") + 1] == "3" and "--embeddings" in eargs
     assert eargs[eargs.index("--cache-ram") + 1] == "0"
+    assert "-ctk" not in eargs  # the embedding engine's cache is tiny: left at f16
     text, _ = s.stream("hi")
     assert text.endswith("engine.")
 
@@ -124,6 +125,9 @@ def test_supervisor_passes_device_and_threads(monkeypatch, tmp_path):
     cmd = supervise.server_command({**base, "adaptive_gpu": True, "shutdown_grace": 8})
     assert "--adaptive-gpu" in cmd and cmd[cmd.index("--shutdown-grace") + 1] == "8"
     assert "--no-adaptive-gpu" in supervise.server_command({**base, "adaptive_gpu": False})
+    assert "--kv-cache" not in supervise.server_command(base)            # the server's default (q8_0)
+    cmd = supervise.server_command({**base, "kv_cache": "f16"})
+    assert cmd[cmd.index("--kv-cache") + 1] == "f16"
 
 
 # ---------------------------------------------------------------- llama.cpp releases
@@ -306,6 +310,31 @@ def test_linux_desktop_install_run_update_uninstall(tmp_path):
     assert not left, f"processes left behind: {left}"
     r = subprocess.run(["bash", str(inst / "uninstall.sh")], env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
     assert r.returncode == 0 and not inst.exists() and (data / "config.json").exists()
+
+
+@pytest.mark.skipif(not IS_WIN, reason="job objects are Windows-only (POSIX: the test below)")
+def test_windows_engines_end_with_a_killed_server(tmp_path):
+    """Windows: the engines are in a job object that closes when the server dies, however it dies."""
+    port = free_port()
+    (tmp_path / "e.gguf").write_bytes(b"GGUF")
+    srv = subprocess.Popen([sys.executable, str(SERVER), "serve", "--llama-server", str(FAKE_ENGINE),
+                            "--model", "m.gguf", "--port", str(port), "--embed-model", str(tmp_path / "e.gguf"),
+                            "--config", str(tmp_path / "config.json"), "--log-dir", str(tmp_path / "logs")],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        engine = wait_http(f"http://127.0.0.1:{port}/health")["engine_pid"]
+        srv.kill()  # TerminateProcess: no clean shutdown, no atexit
+        end = time.time() + 30
+        while time.time() < end:
+            r = subprocess.run(["tasklist", "/FI", f"PID eq {engine}", "/NH"], capture_output=True, text=True)
+            if str(engine) not in r.stdout:
+                break
+            time.sleep(0.5)
+        else:
+            pytest.fail("the killed server's engine is still running")
+    finally:
+        srv.kill()
+        srv.wait(30)
 
 
 @pytest.mark.skipif(IS_WIN, reason="process groups are POSIX-only")

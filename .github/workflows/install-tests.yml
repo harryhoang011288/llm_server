@@ -18,6 +18,7 @@ on:
       - "windows/**"
       - "linux/**"
       - "tools/smoke_test.py"
+      - "llmserver/backends.py"
       - ".github/workflows/install-tests.yml"
 
 permissions:
@@ -155,6 +156,27 @@ jobs:
       - name: the services restart cleanly
         run: |
           Restart-Service LLMServer
+          python tools/smoke_test.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: a server killed hard takes its engines with it
+        run: |
+          $deadline = (Get-Date).AddSeconds(120)
+          do {
+            Start-Sleep 2
+            $h = Invoke-RestMethod http://127.0.0.1:8000/health
+            $server = (Get-CimInstance Win32_Process -Filter "ProcessId = $($h.engine_pid)").ParentProcessId
+            $engines = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $server AND Name = 'llama-server.exe'" | ForEach-Object ProcessId)
+          } while ($engines.Count -lt 2 -and (Get-Date) -lt $deadline)
+          "server process $server, engines $($engines -join ', ')"
+          if ($engines.Count -lt 2) { "expected the chat and the embedding engine"; exit 1 }
+          Stop-Process -Id $server -Force
+          $deadline = (Get-Date).AddSeconds(30)
+          do {
+            Start-Sleep 1
+            $left = @($engines | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })
+          } while ($left.Count -gt 0 -and (Get-Date) -lt $deadline)
+          if ($left.Count -gt 0) { "engines still running after the server was killed: $($left -join ', ')"; exit 1 }
+          "engines stopped with the server; the supervisor starts it again"
           python tools/smoke_test.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: re-running the installer updates in place and keeps settings

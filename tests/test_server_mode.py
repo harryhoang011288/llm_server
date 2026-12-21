@@ -139,10 +139,10 @@ def test_lockout_uses_the_proxys_address_and_survives_a_restart(make_server):
 
 @pytest.mark.parametrize("mb,label,ctx,parallel,file", [
     (8192, "8 GB", 16384, 2, "Qwen3.5-9B-Q4_K_M.gguf"),
-    (12288, "12 GB", 32768, 2, "Qwen3.5-9B-Q4_K_M.gguf"),
-    (15360, "16 GB", 32768, 4, "Qwen3.5-9B-Q8_0.gguf"),        # Tesla T4 reports 15360 MiB
-    (23028, "24 GB", 32768, 4, "Qwen3.5-27B-Q4_K_M.gguf"),     # A10G / L4 report ~23 GB
-    (81920, "40 GB or more", 65536, 4, "Qwen3.5-35B-A3B-Q4_K_M.gguf"),
+    (12288, "12 GB", 65536, 2, "Qwen3.5-9B-Q4_K_M.gguf"),
+    (15360, "16 GB", 65536, 4, "Qwen3.5-9B-Q8_0.gguf"),        # Tesla T4 reports 15360 MiB
+    (23028, "24 GB", 65536, 4, "Qwen3.5-27B-Q4_K_M.gguf"),     # A10G / L4 report ~23 GB
+    (81920, "40 GB or more", 131072, 4, "Qwen3.5-35B-A3B-Q4_K_M.gguf"),
 ])
 def test_settings_from_gpu_memory(mb, label, ctx, parallel, file):
     out = subprocess.run([sys.executable, str(SERVER), "recommend", "--vram-mb", str(mb)],
