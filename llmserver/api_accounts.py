@@ -182,10 +182,10 @@ def register(app, deps):
     @app.post("/login")
     async def login(request: Request):
         ip = Auth.client_ip(request)
-        if not auth.has_password:
+        if not await asyncio.to_thread(lambda: auth.has_password):
             raise HTTPException(status_code=400, detail="No password is set on the server. "
                                 "On the PC, use 'Set password' in the Start menu.")
-        if auth.locked(ip):
+        if await asyncio.to_thread(auth.locked, ip):
             raise HTTPException(status_code=429, detail="Too many attempts. Wait 15 minutes.")
         # Anyone can reach this, so read only a small body (a huge one would fill the memory).
         raw = b""
@@ -199,20 +199,25 @@ def register(app, deps):
             body = {}
         if not isinstance(body, dict):
             body = {}
-        name = str(body.get("username") or "").strip() or auth.accounts.admin()["username"]
-        u = auth.accounts.by_name(name)
-        password = str(body.get("password", ""))
-        if not u or not u.get("pw_hash") or u["disabled"] or not verify_password(password, u["pw_hash"]):
-            auth.failed(ip)
-            await asyncio.sleep(1)  # slows down guessing
+
+        def authenticate():
+            name = str(body.get("username") or "").strip()
+            u = auth.accounts.by_name(name) if name else auth.accounts.admin()
+            password = str(body.get("password", ""))
+            if not u or not u.get("pw_hash") or u["disabled"] or not verify_password(password, u["pw_hash"]):
+                auth.failed(ip)
+                return None
+            auth.cleared(ip)
+            if auth.public and len(password) < MIN_PASSWORD and not u.get("must_change"):
+                auth.accounts.require_change(u["id"])
+                u["must_change"] = True
+            return u
+
+        u = await asyncio.to_thread(authenticate)
+        if not u:
+            await asyncio.sleep(1)
             raise HTTPException(status_code=401, detail="Wrong username or password")
-        auth.cleared(ip)
         must_change = u.get("must_change", False)
-        if auth.public and len(password) < MIN_PASSWORD and not must_change:
-            # An older, shorter password still signs in on a public server, but its owner has
-            # to choose a new one before using anything else.
-            auth.accounts.require_change(u["id"])
-            must_change = True
         resp = JSONResponse({"ok": True, "must_change": must_change, "min_password": MIN_PASSWORD})
         secure = Auth.is_https(request)
         resp.set_cookie("llm_session", auth.make_token(u), max_age=SESSION_DAYS * 86400,

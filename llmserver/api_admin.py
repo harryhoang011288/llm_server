@@ -118,7 +118,7 @@ def register(app, deps):
     @app.get("/api/remote")
     async def remote(request: Request):
         info = await asyncio.to_thread(remote_info, port)
-        info["password_set"] = auth.has_password
+        info["password_set"] = await asyncio.to_thread(lambda: auth.has_password)
         info["this_device_local"] = Auth.is_local(request)
         info["public_url"] = public_url
         return info

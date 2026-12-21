@@ -112,6 +112,10 @@ def stop_all_engines():
         e.close()
 
 
+class EmbeddingInputError(RuntimeError):
+    """The engine rejected the input and a combined batch may need splitting."""
+
+
 class LlamaServerBackend(Backend):
     """Runs the official llama.cpp server (llama-server) privately and streams from it.
 
@@ -141,6 +145,7 @@ class LlamaServerBackend(Backend):
         self.idle_timeout = idle_timeout or (120 if self.device == "cpu" else 60)
         if threads and threads > 0:  # 0 = llama.cpp's own choice (the physical cores)
             cmd += ["-t", str(threads)]
+        self.cache_prompt = chat and cache_ram_mb != 0
         if cache_ram_mb is not None:  # llama-server keeps old prompts in RAM, up to 8 GB by default
             cmd += ["--cache-ram", str(int(cache_ram_mb))]
         if chat:
@@ -182,8 +187,12 @@ class LlamaServerBackend(Backend):
     def embed(self, texts: List[str]) -> List[List[float]]:
         r = self.client.post(self.base + "/v1/embeddings", json={"input": texts}, timeout=120)
         if r.status_code != 200:
-            raise RuntimeError(f"embedding engine error {r.status_code}: {r.text[:300]}")
-        data = sorted(r.json()["data"], key=lambda d: d.get("index", 0))
+            error = EmbeddingInputError if r.status_code in (400, 413, 422) else RuntimeError
+            raise error(f"embedding engine error {r.status_code}: {r.text[:300]}")
+        # Never route vectors to callers using ambiguous or incomplete indices.
+        data = sorted(r.json()["data"], key=lambda d: d["index"])
+        if [d["index"] for d in data] != list(range(len(texts))):
+            raise RuntimeError("Embedding engine returned invalid indices")
         return [d["embedding"] for d in data]
 
     def _log_tail(self, n=25) -> str:
@@ -283,6 +292,7 @@ class LlamaServerBackend(Backend):
         if not self.vision:
             messages = text_only(messages)
         body = {"messages": messages, "stream": True, "max_tokens": max_tokens,
+                "cache_prompt": self.cache_prompt,
                 "temperature": temperature, "top_p": top_p,
                 "stream_options": {"include_usage": True}}
         stats, calls = {}, {}
@@ -466,13 +476,15 @@ def load_backend(args) -> Backend:
         return EchoBackend()
     if args.llama_server:
         print(f"Loading {args.model} with llama-server (GPU layers: {args.gpu_layers}) ...")
+        cache_mb = getattr(args, "prompt_cache_mb", None)
+        if cache_mb is None:
+            cache_mb = prompt_cache_mb("cpu" if args.gpu_layers == 0 else "gpu", system_memory())
         return LlamaServerBackend(args.llama_server, args.model, args.ctx,
                                   args.gpu_layers, args.llama_args, args.log_dir,
                                   args.mmproj, parallel=getattr(args, "parallel", 1),
                                   threads=getattr(args, "threads", 0),
                                   first_token_timeout=getattr(args, "first_token_timeout", None),
                                   idle_timeout=getattr(args, "idle_timeout", None),
-                                  cache_ram_mb=prompt_cache_mb("cpu" if args.gpu_layers == 0 else "gpu",
-                                                               system_memory()))
+                                  cache_ram_mb=cache_mb)
     raise ValueError(f"--model {args.model}: models run on the llama.cpp engine; pass "
                      "--llama-server path/to/llama-server (or --model echo for testing)")

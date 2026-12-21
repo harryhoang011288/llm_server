@@ -242,6 +242,8 @@ Each flag can also be set with an environment variable (`LLM_` plus the name in 
 | `--kb-dir`, `--models-dir`, `--log-dir`, `--stats-db` | | Data folders |
 | `--api-key` | none | Legacy shared key (prefer per-app keys) |
 | `--max-queue` | 16 | Waiting requests before HTTP 503 (0 allows only immediate starts) |
+| `--prompt-cache-mb` | automatic | Chat prompt cache RAM budget in MB. Set 0 to disable reuse. |
+| `--embed-batch-ms` | 4 | Window to combine small embedding requests (0 disables batching). |
 | `--first-token-timeout` | GPU 180, CPU 600 | Seconds to first model output per inference round |
 | `--idle-timeout` | GPU 60, CPU 120 | Seconds between model outputs |
 | `--max-tokens` | 1024 | Default reply length limit (the installer sets 4096) |
@@ -311,6 +313,30 @@ By default, **2 replies are generated at once** with a **16K** shared context. T
 - Each reply streams somewhat slower, but nobody waits for another person's answer to finish.
 - Raising the context uses more GPU memory. If the model fails to load afterwards, pick a lower value.
 - Applying the change restarts the engine, which takes about 30 seconds.
+
+## Tuning throughput
+
+Set `prompt_cache_mb` and `embed_batch_ms` in the installed server's `config.json` and restart.
+For direct launches, use the flags above or `LLM_PROMPT_CACHE_MB` and `LLM_EMBED_BATCH_MS`.
+
+- Chat requests ask llama.cpp to reuse matching prompt prefixes. Keep common instructions at the
+  beginning. The default cache budget uses one eighth of system RAM on CPU (256–2048 MB) or
+  one quarter on GPU (512–8192 MB). Reduce it if memory is tight. This controls system RAM,
+  separate from the GPU context size. The embedding engine has its own cache budget of zero.
+- Concurrent OpenAI and Ollama embedding requests share a short batching window. Set it to 0
+  for latency-sensitive single requests. The window accepts 0–1000 ms. Waiting behind other
+  work can add time beyond this window.
+
+To compare settings, use a **local test instance** with the same model and input sizes for each
+run. These calls count toward usage. Repeat the runs after the model has warmed up.
+
+```sh
+python tools/benchmark.py embeddings --clients 8 --requests 80
+python tools/benchmark.py chat --clients 4 --requests 20
+```
+
+Use `--port` for a server on a port other than 8000. The tool reports successful requests per
+second, errors, median and 95th percentile latency, and time to first chat content.
 
 ## Users and limits
 

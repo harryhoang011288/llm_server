@@ -12,7 +12,7 @@ from . import state as shared
 from .paths import HERE
 from .accounts import Auth, EXTRAS_FREE, EXTRAS_PER_MESSAGE, MIN_PASSWORD
 from .backends import Backend, stop_all_engines, text_only
-from .embeddings import EmbedHolder
+from .embeddings import EmbedHolder, EmbeddingBatcher
 from .models import ModelManager
 from .scheduler import Scheduler
 from .stats import Stats
@@ -28,19 +28,22 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
               auth: Optional[Auth] = None, port: int = 8000,
               stats: Optional[Stats] = None, embedder: Optional[EmbedHolder] = None,
               host: str = "127.0.0.1", cors: bool = True, public_url: Optional[str] = None,
-              backups: Optional["Backups"] = None):
+              backups: Optional["Backups"] = None, embed_batch_ms: float = 4):
     from fastapi import FastAPI, HTTPException, Request
     from fastapi.responses import JSONResponse, RedirectResponse
     from fastapi.staticfiles import StaticFiles
 
     from contextlib import asynccontextmanager
 
+    batches = EmbeddingBatcher(embedder, embed_batch_ms) if embedder else None
+
     @asynccontextmanager
     async def lifespan(_app):
         yield
         if hasattr(backend, "close"):  # stop the llama-server engines with us
             backend.close()
-        if embedder:
+        if batches:
+            await batches.close()
             embedder.close()
         stop_all_engines()  # including one that was still starting up
 
@@ -66,7 +69,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
                 # an update the browser never mixes the new index.html with yesterday's scripts.
                 response.headers["Cache-Control"] = "no-cache"
             return response
-        if auth.allowed(request):
+        if await asyncio.to_thread(auth.allowed, request):
             u = request.state.user
             if request.state.via == "session" and u.get("must_change") and path not in CHANGE_PATHS:
                 if request.method == "GET" and path == "/":
@@ -84,7 +87,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
             return JSONResponse(status_code=403, content={"detail":
                                 "Requests from other websites don't get this PC's admin access. "
                                 "Open the server at http://127.0.0.1 or http://localhost, or send an API key."})
-        has_any = auth.has_password or auth.api_key or auth.keys
+        has_any = await asyncio.to_thread(lambda: auth.has_password or auth.api_key or auth.keys)
         return JSONResponse(status_code=401, content={"detail": "Sign in or send an API key" if has_any else
                             "Only this PC can use the server until you set a password or create an API key"})
 
@@ -103,16 +106,18 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
     def user_of(request) -> dict:
         return getattr(request.state, "user", None) or auth.accounts.admin()
 
-    def rec(request, model, endpoint, *a, **k):
-        usage_db.record(client_of(request), model, endpoint, *a, user_id=user_of(request)["id"], **k)
+    async def rec(request, model, endpoint, *a, **k):
+        # Wait for the commit so the next request sees its usage immediately.
+        await asyncio.to_thread(usage_db.record, client_of(request), model, endpoint, *a,
+                                user_id=user_of(request)["id"], **k)
 
-    def enforce(request, kind: Optional[str] = None):
+    async def enforce(request, kind: Optional[str] = None):
         """Daily limits for members (the admin has none). kind "message" counts against the message
         limit; "extra" (tool results, summaries) is capped per message sent today. Returns (user, limits)."""
         u = user_of(request)
         if u["role"] == "admin":
             return u, {}
-        lim, used = u["limits"], usage_db.today(u["id"])
+        lim, used = u["limits"], await asyncio.to_thread(usage_db.today, u["id"])
         per_day = lim.get("messages_per_day")
         if kind == "message" and per_day and used["messages"] >= per_day:
             raise HTTPException(status_code=429, detail=f"You've reached today's limit of "
@@ -176,9 +181,9 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
                    any(p.get("type") == "image_url" for p in m["content"]))) for m in messages)
 
     # ---------------------------------------------------------- shared by the chat endpoints
-    def check_member(request, kind: str, messages) -> tuple:
+    async def check_member(request, kind: str, messages) -> tuple:
         """Daily limits (kind as for enforce), and whether this member may send images. Returns (user, limits)."""
-        user, lim = enforce(request, kind)
+        user, lim = await enforce(request, kind)
         if lim and not lim["uploads"] and has_images(messages):
             raise HTTPException(status_code=403, detail="Your account can't send images")
         return user, lim
@@ -195,12 +200,12 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
         (4 characters per token) when the engine didn't report them."""
         t0 = time.time()
 
-        def record(st: dict, text_len: int, ok: bool = True):
+        async def record(st: dict, text_len: int, ok: bool = True):
             u = st.get("usage") or {}
-            rec(request, backend.name, endpoint,
-                u.get("prompt_tokens") or sum(len(str(m.get("content"))) for m in msgs) // 4,
-                u.get("completion_tokens") or text_len // 4,
-                int((time.time() - t0) * 1000), st.get("tokens_per_second"), ok)
+            prompt = u.get("prompt_tokens") or sum(len(str(m.get("content"))) for m in msgs) // 4
+            completion = u.get("completion_tokens") or text_len // 4
+            await rec(request, backend.name, endpoint, prompt, completion,
+                      int((time.time() - t0) * 1000), st.get("tokens_per_second"), ok)
         return record
 
     def owner_only(request):
@@ -210,15 +215,15 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
     async def do_embed(texts: List[str], request, endpoint: str):
         if not embedder:
             raise HTTPException(status_code=501, detail="Embeddings are not enabled")
-        enforce(request)
+        await enforce(request)
         t0 = time.time()
         try:
-            vecs = await asyncio.to_thread(embedder.embed, texts)
+            vecs = await batches.embed(texts)
         except RuntimeError as e:
-            rec(request, embedder.name, endpoint, ok=False)
+            await rec(request, embedder.name, endpoint, ok=False)
             raise HTTPException(status_code=503, detail=str(e))
         toks = sum(len(t) // 4 + 1 for t in texts)
-        rec(request, embedder.name, endpoint, toks, 0, int((time.time() - t0) * 1000))
+        await rec(request, embedder.name, endpoint, toks, 0, int((time.time() - t0) * 1000))
         return vecs, toks
 
     @app.get("/health")

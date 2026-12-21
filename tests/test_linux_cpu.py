@@ -118,6 +118,9 @@ def test_supervisor_passes_device_and_threads(monkeypatch, tmp_path):
     cmd = supervise.server_command({**base, "first_token_timeout": 300, "idle_timeout": 45.5})
     assert cmd[cmd.index("--first-token-timeout") + 1] == "300"
     assert cmd[cmd.index("--idle-timeout") + 1] == "45.5"
+    cmd = supervise.server_command({**base, "prompt_cache_mb": 0, "embed_batch_ms": 2.5})
+    assert cmd[cmd.index("--prompt-cache-mb") + 1] == "0"
+    assert cmd[cmd.index("--embed-batch-ms") + 1] == "2.5"
 
 
 # ---------------------------------------------------------------- llama.cpp releases

@@ -156,6 +156,11 @@ class Accounts:
             return self._row(self.db.execute(f"SELECT {','.join(self.COLS)} FROM users WHERE role = 'admin' "
                                              "ORDER BY created LIMIT 1").fetchone())
 
+    def has_password(self) -> bool:
+        with self.lock:
+            row = self.db.execute("SELECT 1 FROM users WHERE pw_hash IS NOT NULL AND pw_hash != '' LIMIT 1").fetchone()
+            return row is not None
+
     def all(self) -> List[dict]:
         with self.lock:
             return [self._row(r) for r in self.db.execute(
@@ -375,11 +380,17 @@ class Auth:
         self.accounts = accounts or Accounts(os.path.join(HERE, "..", "data", "accounts.db"), config_path)
         if password:  # --password / LLM_PASSWORD sets the admin's password
             self.accounts.set_password(self.accounts.admin()["id"], password)
+        self._reload_lock = threading.Lock()
         self._mtime = None
         self.secret = secrets.token_bytes(32)
         self._reload()
 
     def _reload(self):
+        # Concurrent request workers must see the secret and mtime change together.
+        with self._reload_lock:
+            self._reload_config()
+
+    def _reload_config(self):
         if not self.config_path:
             return
         try:
@@ -402,7 +413,7 @@ class Auth:
 
     @property
     def has_password(self) -> bool:
-        return any(u.get("pw_hash") for u in self.accounts.all())
+        return self.accounts.has_password()
 
 
     @property

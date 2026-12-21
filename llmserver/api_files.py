@@ -19,7 +19,7 @@ def register(app, deps):
     async def extract(request: Request, file: UploadFile = File(...), keep: bool = Form(False)):
         """Returns the text of an uploaded document, for putting into a chat. With keep=true the
         original is also kept for a few days so server tools can read it (send its id in file_ids)."""
-        user, lim = enforce(request)
+        user, lim = await enforce(request)
         if lim and not lim["uploads"]:
             raise HTTPException(status_code=403, detail="Your account can't upload files")
         data = await file.read()
