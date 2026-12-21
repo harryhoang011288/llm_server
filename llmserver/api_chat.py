@@ -8,10 +8,11 @@ from typing import List, Optional, Union
 
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from . import state as shared
 from .api_generation import GenerationResponse, collect
+from .quality import PROFILES, Sampling, apply_profile
 from .tools import ToolContext
 
 SUMMARY_MAX_TOKENS = 900  # what the chat page asks for when it condenses a long chat (X-Purpose: summary)
@@ -30,7 +31,9 @@ def register(app, deps):
         role: str
         content: Optional[Union[str, List[dict]]] = None  # text, or parts with images
 
-    class ChatRequest(BaseModel):
+    class ChatRequest(Sampling):
+        quality_profile: Optional[str] = None
+        kb_min_similarity: Optional[float] = Field(None, ge=-1, le=1, strict=True)
         messages: List[Message]
         model: Optional[str] = None
         max_tokens: Optional[int] = None
@@ -68,6 +71,8 @@ def register(app, deps):
 
     @app.post("/v1/chat/completions")
     async def chat(req: ChatRequest, request: Request):
+        if req.quality_profile is not None and req.quality_profile not in PROFILES:
+            raise HTTPException(status_code=400, detail="Unknown quality profile")
         purpose = request.headers.get("x-purpose", "")
         follow_up = bool(req.messages) and req.messages[-1].role == "tool"  # an app's tool results
         summary = purpose == "summary"
@@ -86,6 +91,13 @@ def register(app, deps):
         require_model()
 
         msgs = [m.model_dump(exclude_none=True) for m in req.messages]
+        sampling = req.model_dump(include=set(Sampling.model_fields), exclude_none=True)
+        if "temperature" in req.model_fields_set:
+            sampling["temperature"] = req.temperature
+        if req.quality_profile and not summary:
+            apply_profile(msgs, req.quality_profile, backend.name,
+                          (req.chat_template_kwargs or {}).get("enable_thinking"), sampling)
+        sampling.setdefault("temperature", req.temperature)
         kb_colls = None
         if req.knowledge_base and shared.KB:
             names = await asyncio.to_thread(allowed_collections, request)
@@ -95,7 +107,7 @@ def register(app, deps):
         files = await asyncio.to_thread(attached_files, user, req.file_ids) if req.file_ids else []
         opts = dict(template_kwargs=req.chat_template_kwargs, web=req.web_search, kb_collections=kb_colls or None,
                     max_tokens=req.max_tokens or req.max_completion_tokens or default_max_tokens,
-                    temperature=req.temperature, top_p=req.top_p,
+                    **sampling, top_p=req.top_p, kb_min_similarity=req.kb_min_similarity,
                     server_tools=srv_tools or None, client_tools=client_tools,
                     tool_choice=req.tool_choice, parallel_tool_calls=req.parallel_tool_calls,
                     tool_ctx=ToolContext(user, req.timezone, user_text(msgs), files))

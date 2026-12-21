@@ -266,6 +266,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
         status = getattr(backend, "status", "ok")
         return {"app_version": VERSION, "status": "draining" if app.state.draining else status, "error": getattr(backend, "error", None),
                 "embeddings": embedder.status if embedder else "off",
+                "embedding_model": getattr(embedder, "name", None),
                 "engine_pid": getattr(getattr(getattr(backend, "backend", None), "proc", None), "pid", None),
                 "watchdog": dict(getattr(backend, "watch", {}) or {},
                                  embed_restarts=getattr(embedder, "restarts", 0) if embedder else 0),

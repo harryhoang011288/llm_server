@@ -369,13 +369,17 @@ class LlamaServerBackend(Backend):
                 loop.close()
 
     def stream(self, messages, cancel, max_tokens=512, temperature=0.7, top_p=0.9,
-               template_kwargs=None, tools=None, tool_choice=None, parallel_tool_calls=None):
+               template_kwargs=None, tools=None, tool_choice=None, parallel_tool_calls=None,
+               top_k=None, min_p=None, repeat_penalty=None):
         if not self.vision:
             messages = text_only(messages)
         body = {"messages": messages, "stream": True, "max_tokens": max_tokens,
                 "cache_prompt": self.cache_prompt,
                 "temperature": temperature, "top_p": top_p,
                 "stream_options": {"include_usage": True}}
+        for key, value in (("top_k", top_k), ("min_p", min_p), ("repeat_penalty", repeat_penalty)):
+            if value is not None:
+                body[key] = value
         stats, calls = {}, {}
         if template_kwargs:  # e.g. {"enable_thinking": false} for Qwen3.5
             body["chat_template_kwargs"] = template_kwargs

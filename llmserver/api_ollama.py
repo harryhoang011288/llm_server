@@ -9,6 +9,8 @@ import time
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 
+from pydantic import ValidationError
+from .quality import Sampling
 from .api_generation import GenerationResponse, collect
 from .ollama import ollama_messages, ollama_time, ollama_tool_calls, ThinkSplitter
 
@@ -72,9 +74,13 @@ def register(app, deps):
         if lim and not lim["thinking"]:
             body["think"] = False
         o = body.get("options") or {}
+        try:
+            sampling = Sampling.model_validate(o).model_dump(exclude_none=True)
+        except ValidationError:
+            raise HTTPException(status_code=400, detail="Invalid sampling options")
         max_t = o.get("num_predict")
         opts = dict(max_tokens=max_t if isinstance(max_t, int) and max_t > 0 else default_max_tokens,
-                    temperature=o.get("temperature", 0.7), top_p=o.get("top_p", 0.9),
+                    **sampling, temperature=o.get("temperature", 0.7), top_p=o.get("top_p", 0.9),
                     template_kwargs={"enable_thinking": bool(body.get("think"))} if "think" in body else None)
         if body.get("tools"):  # the app's own tools (/api/chat)
             opts["client_tools"] = clean_client_tools(body["tools"])

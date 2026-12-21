@@ -69,8 +69,27 @@
 
   <div id="settings">
     <label>System prompt <textarea id="system" placeholder="You are a helpful assistant."></textarea></label>
+    <label>Answer profile · Default assistant
+      <select id="qualityProfile">
+        <option value="">Manual (existing settings)</option>
+        <option value="balanced">Balanced</option><option value="precise">Precise</option>
+        <option value="coding">Coding</option><option value="research">Research</option>
+        <option value="creative">Creative</option>
+      </select>
+    </label>
     <label>Temperature <input id="temperature" type="number" min="0" max="2" step="0.1" value="0.7"></label>
     <label>Max tokens <input id="maxTokens" type="number" min="16" max="32768" step="16" value="4096"></label>
+    <details id="qualityOptions">
+      <summary>Sampling and document relevance</summary>
+      <p class="hint">Saved for this model on this device. Profiles set temperature and supply guidance when no system prompt is present. Custom assistants keep their own settings. Leave fields blank for defaults.</p>
+      <div class="tools">
+        <label>Top K<input id="top_k" type="number" min="0" max="100000" step="1" placeholder="Default"></label>
+        <label>Min P<input id="min_p" type="number" min="0" max="1" step="any" placeholder="Default"></label>
+        <label>Repeat penalty<input id="repeat_penalty" type="number" min="0" max="10" step="any" placeholder="Default"></label>
+        <label>Minimum document cosine<input id="kb_min_similarity" type="number" min="-1" max="1" step="any" placeholder="Positive only"></label>
+      </div>
+      <p class="hint">Higher cosine values filter more semantic hits. Tune with your embedding model. Keyword matches remain eligible.</p>
+    </details>
     <label>Theme
       <select id="theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select>
     </label>

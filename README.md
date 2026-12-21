@@ -52,6 +52,23 @@ from a partial answer.
   Drafts are separate by account and chat, with one shared new-chat draft per
   account in the tab. Sending clears the draft. Attachments are excluded.
 
+### Answer quality
+
+In **Settings → Answer profile**, choose **Balanced** for general use, **Precise** for
+short factual answers, **Coding**, **Research** or **Creative**. **Manual** keeps the
+previous behavior and is the default. Profiles add no verification pass. The model may
+still make mistakes. Check important claims against the cited passages.
+
+- The Default assistant remembers the profile and sampling overrides on this device for
+  each model filename. A custom system prompt takes precedence over profile guidance.
+  Saved assistants retain their own prompt and temperature.
+- **Sampling and document relevance** offers Top K, Min P and repeat penalty.
+  Clear a field to restore its default. Increase the document cosine floor only after
+  testing known matches and misses with your embedding model. The floor is stored for
+  the chat and embedding model pair. Exact keyword hits remain eligible.
+- In OpenAI chat requests, set `"quality_profile": "research"` to opt in. The optional
+  `top_k`, `min_p` and `repeat_penalty` fields also work inside Ollama `options`.
+
 ### Organize and find chats
 
 - Click the star beside a saved chat, then use **Favorites** in the sidebar to find it again.
@@ -307,6 +324,21 @@ To run against a real llama.cpp build:
 (add `--device cpu` for a CPU-only build or machine).
 
 Models always run on the llama.cpp engine: `--model x.gguf` needs `--llama-server` (only `--model echo` works without it).
+
+### Compare answer quality
+
+On an isolated local server with a real instruction model loaded, run
+`python tools/quality.py --port 8000 --output quality.json`. The tool sends 160 short
+English and Vietnamese tasks twice, once without a profile and once with Balanced.
+It fixes temperature at zero for both passes to isolate prompt changes. Use
+`--profile precise` to compare another profile. The requests count toward usage.
+The JSON file includes missed answers. The benchmark never uploads documents or
+searches your own knowledge base.
+
+The command fails on request errors, missing expected retrieval hits or a lower total
+exact-match score than the unprofiled run. Examine each category as well. A correct
+answer with extra explanation can miss an exact match. The benchmark does not certify
+open-ended quality or measure the profile's usual sampling temperature.
 
 ## Options
 

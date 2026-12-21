@@ -340,3 +340,8 @@ form { max-width: 800px; margin: 0 auto; display: flex; gap: 8px; align-items: f
 #findQuery { max-width: 38em; }
 .bubble.found { outline: 2px solid var(--accent); }
 ::highlight(chat-match) { background: #ffdf72; color: #201900; }
+
+#settings.open { max-height: 58dvh; overflow-y: auto; }
+#qualityOptions { flex-basis: 100%; min-width: 0; }
+#qualityOptions summary { cursor: pointer; font-size: 14px; }
+#qualityOptions input { width: 9em; }

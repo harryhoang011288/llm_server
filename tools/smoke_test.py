@@ -93,7 +93,7 @@ def chat_checks(op, base, label):
     except (ValueError, KeyError, IndexError, TypeError):
         ok = False
     check(f"{label}: chat reply", ok, f"HTTP {s} {t[:200]}")
-    s, h, t = call(op, base + "/v1/chat/completions", dict(body, stream=True))
+    s, h, t = call(op, base + "/v1/chat/completions", dict(body, stream=True, quality_profile="balanced", top_k=20, min_p=0.02, repeat_penalty=1.0))
     check(f"{label}: streamed chat reply", s == 200 and "event-stream" in h.get("Content-Type", "")
           and '"content"' in t and t.rstrip().endswith("data: [DONE]"), f"HTTP {s} {t[-200:]}")
     s, _, t = call(op, base + "/api/chat", {"messages": [{"role": "user", "content": "hi"}], "stream": False,
