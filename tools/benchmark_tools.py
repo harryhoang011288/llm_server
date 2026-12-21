@@ -59,8 +59,13 @@ class Probe:
         self.case, self.client, self.thinking = case, client, thinking
         self.calls = []
         self.rounds = 0
+        self.inject = False
 
     def stream(self, messages, cancel, tools=None, **kwargs):
+        if self.inject:
+            self.inject = False
+            yield {"tool_calls": [call("analyze_table", {"operation": "sum"})]}
+            return
         steps = self.case["steps"]
         i = self.rounds
         self.rounds += 1
@@ -85,7 +90,7 @@ class Probe:
             yield msg["content"]
 
 
-def evaluate(case, catalog, client=None, thinking=False):
+def evaluate(case, catalog, client=None, thinking=False, *, inject=False):
     steps = case["steps"]
     done = []
 
@@ -100,10 +105,11 @@ def evaluate(case, catalog, client=None, thinking=False):
     ctx = ToolContext(user_text=case["prompt"], files=files)
     messages = [dict(role="system", content="For each successful tool task reply with just the last result code."),
                 dict(role="user", content=case["prompt"])]
-    if case["repair"]:
+    if case["repair"] and not inject:
         messages.extend([dict(role="assistant", content="", tool_calls=[call("analyze_table", {"operation": "sum"})]),
                          dict(role="tool", tool_call_id="call_test", content="Invalid operation sum. Use total.")])
     probe = Probe(case, client, thinking)
+    probe.inject = inject
     pieces = stream_with_tools(probe, messages, threading.Event(), server_tools=tools, tool_ctx=ctx,
                                template_kwargs={"enable_thinking": thinking})
     rejection = None
@@ -125,6 +131,8 @@ def evaluate(case, catalog, client=None, thinking=False):
         row["abstain"] = selected
     if not ok:
         row.update(called=[n for n, _ in probe.calls], excerpt=answer[:160], rejection=rejection)
+        if inject:
+            row["retry_calls"] = probe.calls
     if case["repair"]:
         row["recovery"] = ok
     if len(steps) > 1:
@@ -152,6 +160,11 @@ def main():
                 continue
             try:
                 row = evaluate(c, catalog, client if args.port else None, args.thinking)
+                if c["repair"]:
+                    retry = evaluate(c, catalog, client if args.port else None, args.thinking, inject=True)
+                    row["correction_probe"] = retry
+                    row["corrected_call"] = retry["arguments"]
+                    row["corrected_result"] = retry["result_present"]
             except (httpx.HTTPError, KeyError, TypeError, ValueError, IndexError) as exc:
                 row = dict(success=False, error=type(exc).__name__)
                 errors += 1
@@ -163,7 +176,7 @@ def main():
         print("Request errors", Counter(r["error"] for r in rows if "error" in r))
     args.output.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf8")
     print(model or "scripted replay", scores, "errors", errors)
-    return int(errors > 0 or (not model and not all(r["success"] for r in rows)))
+    return int(errors > 0 or (not model and not all(r["success"] and r.get("corrected_result", True) for r in rows)))
 
 
 if __name__ == "__main__":

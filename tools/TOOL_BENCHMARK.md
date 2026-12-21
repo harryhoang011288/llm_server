@@ -29,3 +29,10 @@ Reports include short examples of synthetic misses.
 `answer` is strict exact output. `result_present` counts a standalone numeric
 code anywhere in the response only after the expected sequence, arguments and
 handler dispatch. It allows extra words and cannot detect a contradictory claim.
+
+Each of the 20 recovery prompts is also tested with an injected invalid operation
+inside the running server loop. The initial invalid call is scripted and excluded
+from scoring. The model receives the actual validation feedback. `corrected_call`
+requires the exact expected sequence and fields on retry. `corrected_result`
+also requires successful dispatch and the numeric result in the response.
+These additional probes leave the original history-based recovery score intact.

@@ -11,6 +11,7 @@ from .grounding import (compact_passage, compact_sources, evidence_budget, focus
 from .knowledge import docs_tool
 from .quality import compact_model
 from .tool_contract import ToolProtocolError, arguments, check_choice
+from .tool_recovery import Recovery
 from .tool_registry import ToolRegistry
 from .tool_routing import shortlist
 from .tools import TOOL_ROUNDS, Tool, ToolContext
@@ -121,9 +122,10 @@ def stream_with_tools(backend: Backend, messages: List[dict], cancel: threading.
         else:
             msgs.insert(0, {"role": "system", "content": say})
 
-    n, total, stats, web_failed = 0, {}, {}, False
+    n, total, stats = 0, {}, {}
+    recovery = Recovery()
     for rnd in range(TOOL_ROUNDS + 1):
-        offer = [] if rnd == TOOL_ROUNDS else [s for s in own if not (web_failed and s is WEB_TOOL)]
+        offer = [] if rnd == TOOL_ROUNDS else [s for s in own if s["function"]["name"] not in recovery.closed]
         offer += client_tools
         kw = {}
         if offer:
@@ -191,6 +193,15 @@ def stream_with_tools(backend: Backend, messages: List[dict], cancel: threading.
                 {"query": _arg_summary(name, args), "kind": "tool", "tool": name}
             yield {"search": {**ev, "status": "searching"}}
             try:
+                raw = c["function"].get("arguments")
+                if bad_args:
+                    # Preserve valid fields when a schema check failed. Only
+                    # sanitize data the next template cannot parse safely.
+                    try:
+                        args = arguments(raw, None)
+                    except ValueError:
+                        c["function"] = {**c["function"], "arguments": "{}"}
+                recovery.start(name, raw, args, bad_args, rnd)
                 if bad_args:
                     raise ValueError(bad_args)
                 if kind == "docs":
@@ -239,14 +250,12 @@ def stream_with_tools(backend: Backend, messages: List[dict], cancel: threading.
                 yield {"search": {**ev, "status": "done", "results": results, **({"files": made} if made else {})}}
             except Exception as e:
                 if kind == "tool":
-                    content = (f"The {name} tool failed: {e}. Don't call it again with the same input; "
-                               "answer without it and tell the user if that matters.")
+                    content = recovery.failure(name, plugins[name], e, rnd, args, messages, ctx)
                 else:
                     # Small models tend to fill a failed search with made-up "current" facts; say plainly what to do.
                     content = (f"Search failed: {e}. The search isn't working right now, so don't search again. "
                                "Tell the user you couldn't search, and don't present guesses as current facts.")
-                    if kind == "web":
-                        web_failed = True
+                    recovery.closed.add(name)
                 yield {"search": {**ev, "status": "error", "error": str(e)[:300]}}
             msgs.append({"role": "tool", "tool_call_id": c.get("id", ""), "content": content})
     if stats or total:
