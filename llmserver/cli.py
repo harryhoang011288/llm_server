@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import math
 import os
 import sys
 import threading
@@ -137,6 +138,10 @@ def main():
                    help="Replies generated at the same time (llama-server engine; context becomes a shared pool)")
     p.add_argument("--max-queue", type=int, default=int(env("MAX_QUEUE", 16)),
                    help="Max requests waiting before new ones get HTTP 503")
+    p.add_argument("--first-token-timeout", type=float, default=env("FIRST_TOKEN_TIMEOUT", None),
+                   help="Seconds to first engine output per round (GPU 180, CPU 600)")
+    p.add_argument("--idle-timeout", type=float, default=env("IDLE_TIMEOUT", None),
+                   help="Seconds between engine outputs (GPU 60, CPU 120)")
     p.add_argument("--max-tokens", type=int, default=int(env("MAX_TOKENS", 1024)),
                    help="Default reply length limit")
     p.add_argument("--system", default=None, help="System prompt (chat mode)")
@@ -184,6 +189,10 @@ def main():
     p.add_argument("--driver-major", type=int, default=0, help="With engine-pick: NVIDIA driver major version")
     p.add_argument("--arch", default="x64", help="With engine-pick: x64 or arm64")
     args = p.parse_args()
+    for name in ("first_token_timeout", "idle_timeout"):
+        value = getattr(args, name)
+        if value is not None and (not math.isfinite(value) or value <= 0):
+            p.error(f"--{name.replace('_', '-')} must be a finite positive number")
     if args.device == "cpu":
         args.gpu_layers = 0
 

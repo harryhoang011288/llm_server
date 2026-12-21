@@ -14,6 +14,18 @@ if TYPE_CHECKING:  # only named in a quoted type hint
     from .embeddings import EmbedHolder
 
 
+def _top_indices(scores, limit=20):
+    """Select candidates in linear time, breaking boundary ties by row order."""
+    import numpy as np
+    if len(scores) <= limit:
+        return np.argsort(-scores, kind="stable")
+    cutoff = np.partition(scores, -limit)[-limit]
+    better = np.flatnonzero(scores > cutoff)
+    tied = np.flatnonzero(scores == cutoff)[:limit - len(better)]
+    chosen = np.concatenate((better, tied))
+    return chosen[np.argsort(-scores[chosen], kind="stable")]
+
+
 def chunk_text(text: str, size: int = 900, overlap: int = 150):
     """Splits text into overlapping passages, keeping PDF page numbers: [(page, text)]."""
     parts = re.split(r"\[Page (\d+)\]\n", text)
@@ -309,7 +321,7 @@ class KnowledgeBase:
                     ids, mat = self._matrix(c)
                     if mat is not None and mat.shape[1] == q.shape[0]:
                         sims = mat @ q
-                        top = np.argsort(-sims)[:20]
+                        top = _top_indices(sims)
                         scored += [(float(sims[i]), ids[i]) for i in top]
                 for rank, (_, cid) in enumerate(sorted(scored, reverse=True)[:20]):
                     ranks[cid] = ranks.get(cid, 0) + 1 / (60 + rank)

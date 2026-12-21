@@ -77,6 +77,9 @@ class Handler(BaseHTTPRequestHandler):
             system=body["messages"][0].get("content") if body["messages"][0]["role"] == "system" else None,
             stream_options=body.get("stream_options"), max_tokens=body.get("max_tokens"),
             tool_text=content if last["role"] == "tool" else None)
+        if content == "stall before headers":
+            time.sleep(15)
+            return
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
@@ -110,6 +113,14 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(b"data: [DONE]\n\n")
 
         try:
+            if content in ("stall before token", "stall after token"):
+                if content == "stall after token":
+                    send({"content": "started"})
+                for _ in range(150):
+                    self.wfile.write(b': heartbeat\n\ndata: {"timings":{"prompt_n":1}}\n\n')
+                    self.wfile.flush()
+                    time.sleep(0.1)
+                return
             tools = [t["function"]["name"] for t in body.get("tools") or []]
             text = str(content).lower()
             if last["role"] == "user" and tools and "tool:" in str(content):

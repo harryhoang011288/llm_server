@@ -168,6 +168,7 @@ working for tests and scripts.
 | `accounts.py` | `Accounts`, `Auth`, `DEFAULT_LIMITS`, `write_json()`, `update_json()` | Users, roles, limits, passwords, chats; identity (local/key/session), sessions, lockout; atomic settings writes. |
 | `stats.py`, `embeddings.py`, `backups.py`, `ollama.py` | `Stats`, `EmbedHolder`, backups, `ollama_messages()`, `ThinkSplitter` | Usage log and daily usage; embeddings engine; daily backups; Ollama format conversion. |
 | `api.py` | `build_app()` | The app, the access check (`guard`), helpers the endpoints share (`enforce`, `check_member`, …), `/health`. |
+| `api_generation.py` | `GenerationResponse`, `collect` | Queue admission and disconnect handling for both APIs. |
 | `api_accounts.py`, `api_kb.py`, `api_files.py`, `api_chat.py`, `api_ollama.py`, `api_admin.py` | `register(app, deps)` each | Endpoints per area: sign-in, chats, users, keys, stats, the page; knowledge base; files; OpenAI API; Ollama API; admin areas. |
 | `cli.py` | `main()`, `set_password()` | `serve`, `chat`, `set-password` and the other CLI modes. |
 | `state.py`, `paths.py` | `KB`, `TOOLS`, `FILES`, `SETTINGS`; `HERE` | Objects set at start (always `from . import state as shared`); the app folder. |
@@ -229,6 +230,10 @@ sequenceDiagram
 
 Key properties:
 
+- **Deadlines** apply separately to each llama.cpp call, including tool follow-ups. The first
+  deadline includes connecting and reading headers. Text, reasoning and tool fragments count as
+  progress. Heartbeats and timing-only frames do not. Neither queue waits nor tool execution
+  consume the inference budget. HTTP 504 signals a timeout before a non-streamed reply.
 - **Cancellation**: if the client disconnects, the async generator's `finally` sets a cancel
   event; the worker stops reading and closes the engine connection, which makes llama-server
   stop generating.
@@ -501,6 +506,7 @@ CREATE TABLE requests (
   user_id TEXT          -- added with accounts (ALTER TABLE migration)
 );
 CREATE INDEX idx_day ON requests(day);
+CREATE INDEX idx_day_user ON requests(day, user_id);
 ```
 
 `client` = API key name, `this PC` or `web chat`; `endpoint` ∈ `chat`, `web search chat`,
@@ -1183,6 +1189,8 @@ Each option can also be set via environment variable `LLM_<NAME>` (e.g. `LLM_POR
 | `--api-key` | — | Legacy shared key (admin) |
 | `--password` | — | Sets the admin password at start |
 | `--max-queue` | 16 | Waiting requests before 503 |
+| `--first-token-timeout` | GPU 180, CPU 600 | Seconds to first model output per inference round |
+| `--idle-timeout` | GPU 60, CPU 120 | Seconds between model outputs |
 | `--max-tokens` | 1024 | Default reply limit (installer: 4096) |
 | `--no-cors` | off | Disable CORS |
 | `--proxy-port` | — | Second listener on `127.0.0.1:<port>` for the HTTPS proxy (§5.1); needs a loopback `--host` |

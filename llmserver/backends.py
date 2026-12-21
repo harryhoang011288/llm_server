@@ -1,6 +1,7 @@
 """Engines: the Backend interface, the echo backend for tests, the llama.cpp
 llama-server backend, and ModelHolder (background load + engine watchdog)."""
 
+import asyncio
 import atexit
 import json
 import os
@@ -122,7 +123,7 @@ class LlamaServerBackend(Backend):
                  extra_args: str = "", log_dir: Optional[str] = None,
                  mmproj: Optional[str] = None, chat: bool = True,
                  log_name: str = "llama-server.log", parallel: int = 1, threads: int = 0,
-                 cache_ram_mb: Optional[int] = None):
+                 cache_ram_mb: Optional[int] = None, first_token_timeout=None, idle_timeout=None):
         import httpx
 
         self.parallel = max(1, int(parallel or 1))
@@ -136,6 +137,8 @@ class LlamaServerBackend(Backend):
                "-ngl", str(999 if gpu_layers < 0 else gpu_layers),
                "--host", "127.0.0.1", "--port", str(port)]
         self.device = "cpu" if gpu_layers == 0 else "gpu"
+        self.first_token_timeout = first_token_timeout or (600 if self.device == "cpu" else 180)
+        self.idle_timeout = idle_timeout or (120 if self.device == "cpu" else 60)
         if threads and threads > 0:  # 0 = llama.cpp's own choice (the physical cores)
             cmd += ["-t", str(threads)]
         if cache_ram_mb is not None:  # llama-server keeps old prompts in RAM, up to 8 GB by default
@@ -159,7 +162,7 @@ class LlamaServerBackend(Backend):
                                      creationflags=flags)
         _ENGINES.add(self)  # tracked even while still loading, so shutdown can stop it
         atexit.register(self.close)
-        self.client = httpx.Client(timeout=httpx.Timeout(None, connect=10))
+        self.client = httpx.Client(timeout=120, trust_env=False)
 
         # Wait for the model to load (llama-server answers 503 while loading).
         deadline = time.time() + 900
@@ -205,6 +208,76 @@ class LlamaServerBackend(Backend):
         if getattr(self, "_log", None):
             self._log.close()  # the engine's output file (a new one per engine start)
 
+    async def _events(self, body):
+        """Only model output counts as progress, never SSE comments or empty deltas."""
+        import httpx
+
+        # This local connection belongs to one inference. Cancelling the pending
+        # read closes it without disturbing health checks or other requests.
+        async with httpx.AsyncClient(timeout=None, trust_env=False) as client:
+            async with client.stream("POST", self.base + "/v1/chat/completions", json=body) as response:
+                if response.status_code != 200:
+                    detail = (await response.aread()).decode(errors="replace")[:300]
+                    raise RuntimeError(f"engine error {response.status_code}: {detail}")
+                metadata = {}
+                async for line in response.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        break
+                    event = json.loads(data)
+                    if "error" in event:
+                        raise RuntimeError(str(event["error"]))
+                    choice = (event.get("choices") or [{}])[0]
+                    delta = choice.get("delta") or {}
+                    for key in ("usage", "timings"):
+                        if event.get(key):
+                            metadata[key] = event[key]
+                    if (delta.get("content") or delta.get("reasoning_content") or delta.get("tool_calls")
+                            or choice.get("finish_reason")):
+                        yield event
+                if metadata:
+                    yield metadata
+
+    def _chunks(self, body, cancel):
+        """Drive cancellable reads on the synchronous backend worker's own loop."""
+        loop = asyncio.new_event_loop()
+        events = self._events(body)
+        first = True
+
+        async def read():
+            pending = asyncio.create_task(anext(events))
+            try:
+                while not cancel.is_set():
+                    done, _ = await asyncio.wait([pending], timeout=0.1)
+                    if done:
+                        return pending.result()
+            finally:
+                if not pending.done():
+                    pending.cancel()
+                    await asyncio.gather(pending, return_exceptions=True)
+
+        try:
+            while not cancel.is_set():
+                seconds = self.first_token_timeout if first else self.idle_timeout
+                try:
+                    event = loop.run_until_complete(asyncio.wait_for(read(), seconds))
+                except StopAsyncIteration:
+                    return
+                except asyncio.TimeoutError as exc:
+                    phase = "first token" if first else "next token"
+                    raise TimeoutError(f"Engine timed out waiting for {phase} ({seconds:g}s)") from exc
+                if event is None or cancel.is_set():
+                    return
+                first = False
+                yield event
+        finally:
+            try:
+                loop.run_until_complete(events.aclose())
+            finally:
+                loop.close()
+
     def stream(self, messages, cancel, max_tokens=512, temperature=0.7, top_p=0.9,
                template_kwargs=None, tools=None, tool_choice=None, parallel_tool_calls=None):
         if not self.vision:
@@ -222,50 +295,36 @@ class LlamaServerBackend(Backend):
             if parallel_tool_calls is not None:
                 body["parallel_tool_calls"] = parallel_tool_calls
         in_think = False
-        # Leaving this block closes the connection, which stops llama-server generating.
-        with self.client.stream("POST", self.base + "/v1/chat/completions", json=body) as r:
-            if r.status_code != 200:
-                raise RuntimeError(f"engine error {r.status_code}: {r.read().decode()[:300]}")
-            for line in r.iter_lines():
-                if cancel.is_set():
-                    return
-                if not line.startswith("data:"):
-                    continue
-                data = line[5:].strip()
-                if data == "[DONE]":
-                    break
-                j = json.loads(data)
-                if "error" in j:
-                    raise RuntimeError(str(j["error"]))
-                if j.get("usage"):
-                    stats["usage"] = j["usage"]
-                tps = (j.get("timings") or {}).get("predicted_per_second")
-                if tps:
-                    stats["tokens_per_second"] = round(tps, 1)
-                choices = j.get("choices") or []
-                if not choices:
-                    continue
-                if choices[0].get("finish_reason"):
-                    stats["finish_reason"] = choices[0]["finish_reason"]  # "length" = hit max tokens
-                delta = choices[0].get("delta") or {}
-                for tc in delta.get("tool_calls") or []:  # streamed in fragments
-                    c = calls.setdefault(tc.get("index", 0), {"id": "", "type": "function",
-                                                              "function": {"name": "", "arguments": ""}})
-                    c["id"] = tc.get("id") or c["id"]
-                    fn = tc.get("function") or {}
-                    c["function"]["name"] += fn.get("name") or ""
-                    c["function"]["arguments"] += fn.get("arguments") or ""
-                reasoning, content = delta.get("reasoning_content"), delta.get("content")
-                if reasoning:
-                    if not in_think:
-                        in_think = True
-                        yield "<think>"
-                    yield reasoning
-                if content:
-                    if in_think:
-                        in_think = False
-                        yield "</think>"
-                    yield content
+        for j in self._chunks(body, cancel):
+            if j.get("usage"):
+                stats["usage"] = j["usage"]
+            tps = (j.get("timings") or {}).get("predicted_per_second")
+            if tps:
+                stats["tokens_per_second"] = round(tps, 1)
+            choices = j.get("choices") or []
+            if not choices:
+                continue
+            if choices[0].get("finish_reason"):
+                stats["finish_reason"] = choices[0]["finish_reason"]  # "length" = hit max tokens
+            delta = choices[0].get("delta") or {}
+            for tc in delta.get("tool_calls") or []:  # streamed in fragments
+                c = calls.setdefault(tc.get("index", 0), {"id": "", "type": "function",
+                                                          "function": {"name": "", "arguments": ""}})
+                c["id"] = tc.get("id") or c["id"]
+                fn = tc.get("function") or {}
+                c["function"]["name"] += fn.get("name") or ""
+                c["function"]["arguments"] += fn.get("arguments") or ""
+            reasoning, content = delta.get("reasoning_content"), delta.get("content")
+            if reasoning:
+                if not in_think:
+                    in_think = True
+                    yield "<think>"
+                yield reasoning
+            if content:
+                if in_think:
+                    in_think = False
+                    yield "</think>"
+                yield content
         if in_think:
             yield "</think>"
         if calls:
@@ -411,6 +470,8 @@ def load_backend(args) -> Backend:
                                   args.gpu_layers, args.llama_args, args.log_dir,
                                   args.mmproj, parallel=getattr(args, "parallel", 1),
                                   threads=getattr(args, "threads", 0),
+                                  first_token_timeout=getattr(args, "first_token_timeout", None),
+                                  idle_timeout=getattr(args, "idle_timeout", None),
                                   cache_ram_mb=prompt_cache_mb("cpu" if args.gpu_layers == 0 else "gpu",
                                                                system_memory()))
     raise ValueError(f"--model {args.model}: models run on the llama.cpp engine; pass "

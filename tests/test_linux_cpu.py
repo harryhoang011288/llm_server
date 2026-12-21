@@ -115,6 +115,9 @@ def test_supervisor_passes_device_and_threads(monkeypatch, tmp_path):
     cmd = supervise.server_command({**base, "device": "gpu", "gpu_layers": 20})
     assert "--device" not in cmd and cmd[cmd.index("--gpu-layers") + 1] == "20" and "--threads" not in cmd
     assert "--gpu-layers" not in supervise.server_command(base)
+    cmd = supervise.server_command({**base, "first_token_timeout": 300, "idle_timeout": 45.5})
+    assert cmd[cmd.index("--first-token-timeout") + 1] == "300"
+    assert cmd[cmd.index("--idle-timeout") + 1] == "45.5"
 
 
 # ---------------------------------------------------------------- llama.cpp releases
