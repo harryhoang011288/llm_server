@@ -5,6 +5,13 @@ const gb = b => b < 1024 ** 2 ? Math.max(1, Math.round(b / 1024)) + " KB"
                 : b < 1024 ** 3 ? Math.round(b / 1024 ** 2) + " MB"
                 : (b / 1024 ** 3).toFixed(b >= 10 * 1024 ** 3 ? 0 : 1) + " GB";
 let modelsTimer = null;
+function filterModels() {
+  const query = $("filterModels").value.trim().toLowerCase();
+  const rows = [...$("localModels").querySelectorAll(".mrow")];
+  for (const row of rows) row.hidden = !row.querySelector(".n").textContent.toLowerCase().includes(query);
+  $("noModelMatches").hidden = !rows.length || rows.some(row => !row.hidden);
+}
+$("filterModels").oninput = filterModels;
 
 function openModels() { $("models").classList.add("open"); refreshModels(); }
 function closeModels() { $("models").classList.remove("open"); clearTimeout(modelsTimer); }
@@ -42,6 +49,7 @@ async function refreshModels() {
     }
     box.appendChild(row);
   }
+  filterModels();
   $("dlSection").hidden = !j.downloads.length;
   const dbox = $("downloads"); dbox.innerHTML = "";
   let active = false;

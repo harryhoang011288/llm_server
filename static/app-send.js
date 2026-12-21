@@ -1,15 +1,29 @@
 // Sending: generating replies, attachments, the message box and the chat's toggles.
 // The chat page loads these scripts in order (see index.html); they share one global scope.
 "use strict";
+function needsReasoning(text) {
+  const prompt = text.slice(0, 2000).normalize("NFC").toLowerCase();
+  return /(?:^|[^\p{L}])(?:compare|debug|prove|step.by.step|trade.offs|root cause|so sánh|gỡ lỗi|chứng minh|từng bước|nguyên nhân gốc)(?!\p{L})/u.test(prompt);
+}
+$("autoReason").checked = store.get("llm_auto_reason", "off") === "on";
+$("autoReason").onchange = () => store.set("llm_auto_reason", $("autoReason").checked ? "on" : "off");
+function repeatedEnding(text) {
+  const lines = text.slice(-3000).trim().split(/\n+/).slice(-3).map(v => v.trim());
+  return lines.length === 3 && lines[0].length >= 24 && new Set(lines).size === 1;
+}
 // cont: an assistant message to continue (it was cut off at max tokens).
 async function generate(cont = null, maxOverride = null) {
   followLatest();
   const chat = current;  // the reply belongs to this chat even if you switch away
+  const auto = !cont && !thinking && $("autoReason").checked && (!me || isAdmin() || lim().thinking) &&
+    needsReasoning(chat.messages.at(-1)?.text || "");
   const messages = apiMessages();  // when continuing, ends with the partial answer
   const m = cont || { role: "assistant", createdAt: Date.now(), answer: "", reasoning: null, stats: null };
   const base = cont ? { answer: m.answer, completion: (m.stats && m.stats.completion) || 0 } : null;
   if (!cont) chat.messages.push(m);
   chat._generating = true;
+  let complete = false;
+  const started = performance.now();
   const active = controller = new AbortController();
   setBusy(true);
   renderMessages();
@@ -42,7 +56,7 @@ async function generate(cont = null, maxOverride = null) {
         timezone: userZone(),
         file_ids: chatFileIds(chat),
         max_tokens: maxOverride || parseInt($("maxTokens").value) || 4096,
-        chat_template_kwargs: { enable_thinking: cont ? false : thinking },
+        chat_template_kwargs: { enable_thinking: !cont && !!(thinking || auto) },
       }),
     });
     if (needSignIn(r)) return;
@@ -63,7 +77,7 @@ async function generate(cont = null, maxOverride = null) {
       for (const line of lines) {
         if (!line.startsWith("data: ")) continue;
         const data = line.slice(6).trim();
-        if (data === "[DONE]") continue;
+        if (data === "[DONE]") { complete = true; continue; }
         const j = JSON.parse(data);
         if (j.error) throw new Error(j.error.message);
         if (controller === active && j.queue_position) replyStatus("Queue position " + j.queue_position);
@@ -85,6 +99,7 @@ async function generate(cont = null, maxOverride = null) {
         }
       }
     }
+    if (!complete && !active.signal.aborted) failed = "Reply stream ended unexpectedly. Retry to get a complete response.";
   } catch (e) {
     if (e.name !== "AbortError") failed = e.message;
   } finally {
@@ -93,8 +108,13 @@ async function generate(cont = null, maxOverride = null) {
     apply();
     const secs = t0 ? (performance.now() - t0) / 1000 : 0;
     if (raw) {
-      m.finish = active.signal.aborted ? "stopped" : finish || (failed ? "error" : "stop");
+      m.finish = active.signal.aborted ? "stopped" : failed ? "error" : finish || "stop";
       m.stats = {
+        model: info.model || "",
+        elapsedMs: Math.round(performance.now() - started),
+        firstMs: t0 ? Math.round(t0 - started) : null,
+        repeated: repeatedEnding(m.answer),
+        autoReason: !!auto,
         tps: tps || (secs > 0.3 ? +(pieces / secs).toFixed(1) : null),
         completion: ((usage && usage.completion_tokens) || pieces || 0) + (base ? base.completion : 0) || null,
         total: (usage && usage.total_tokens) || null,

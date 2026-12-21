@@ -120,18 +120,34 @@ def select_evidence(found, query, budget):
         # Require literal evidence for one specific identifier. For comparisons
         # keep complementary hits and let the model identify any gaps.
         found = matches
+    elif exact:
+        # Give each compared identifier a chance before a second passage
+        # about the same subject consumes the remaining evidence budget.
+        uncovered = set(range(len(exact)))
+        first, rest = [], []
+        for row in found:
+            content = normalize(row["text"] + " " + row["name"])
+            covered = {i for i in uncovered if exact[i].search(content)}
+            (first if covered else rest).append(row)
+            uncovered -= covered
+        found = first + rest
     selected = []
+    seen = set()
     for i, row in enumerate(found):
-        budget -= len(row["name"]) + len(row.get("collection", "")) + 24
-        if budget < 100:
-            break
+        if row["text"] in seen:
+            continue
+        seen.add(row["text"])
+        overhead = len(row["name"]) + len(row.get("collection", "")) + 24
+        if budget - overhead < 100:
+            continue
         # Reserve room for a second source even if the first passage is very long.
-        allowance = budget // min(2, len(found) - i)
+        allowance = (budget - overhead) // min(2, len(found) - i)
         if allowance < 100:
-            allowance = budget
+            allowance = budget - overhead
         part = excerpt(row["text"], allowance, terms)
         if any(part == prev["text"] for prev in selected):
             continue
+        budget -= overhead
         selected.append(dict(row, text=part))
         budget -= len(part)
     return selected

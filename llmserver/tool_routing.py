@@ -1,5 +1,6 @@
 """Conservative English/Vietnamese shortlists for bundled tools only."""
 import re
+import unicodedata
 
 
 _SHEET = re.compile(r"\.(?:xlsx|xlsm|csv|tsv)\b", re.I)
@@ -41,7 +42,7 @@ def _latest(messages):
         body = body.rsplit("\nCurrent conversation:\n", 1)[-1].rsplit("</file>", 1)[-1]
         if len(body) > 8192 or "<file " in body.casefold():
             return ""
-        return " ".join(body.casefold().split())
+        return " ".join(unicodedata.normalize("NFC", body.casefold()).split())
     return ""
 
 
@@ -72,10 +73,10 @@ def shortlist(plugins, messages, ctx):
         wanted.add("excel_template")
     if re.search(r"https?://", text) and re.search(r"\b(read|open|summarize|đọc|tóm tắt)\b", text):
         wanted.add("read_url")
-    if re.search(r"\b(convert|đổi|quy đổi)\b.*\d", text):
+    if re.search(r"\b(convert|đổi|quy đổi|chuyển)\b.*\d", text):
         if re.search(r"\b(usd|eur|vnd|jpy|gbp|cny|aud|cad|sgd|thb|currency|đồng|đô la)\b", text):
             wanted.add("convert_currency")
-        if re.search(r"\b(km|kg|m|g|cm|mm|ft|lb|miles?|meters?|litres?|lít|mét)\b", text):
+        if re.search(r"\b(km|kg|m|g|cm|mm|ft|lb|miles?|met(?:er|re)s?|lit(?:er|re)s?|lít|mét)\b", text):
             wanted.add("convert_units")
     if re.search(r"\b(what time|current time|today's date|mấy giờ|hôm nay là ngày)\b", text):
         wanted.add("get_datetime")

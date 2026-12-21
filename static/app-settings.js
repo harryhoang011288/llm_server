@@ -93,12 +93,28 @@ function perfHint() {
     t += " Tuning may reload the engine after 60 seconds idle. New requests can be unavailable while it reloads.";
   $("perfHint").textContent = t + " Applying restarts the model (about 30 seconds).";
 }
-$("perfParallel").onchange = perfHint;
-$("perfCtx").onchange = perfHint;
+const performancePresets = { balanced: [16384, 2, "q8_0"], solo: [16384, 1, "q8_0"],
+  long: [32768, 1, "q4_0"], shared: [16384, 4, "q4_0"] };
+$("perfPreset").onchange = () => {
+  const values = performancePresets[$("perfPreset").value];
+  if (!values) return;
+  [$("perfCtx").value, $("perfParallel").value, $("perfKV").value] = values;
+  perfHint();
+};
+for (const id of ["perfParallel", "perfCtx", "perfKV"]) $(id).onchange = () => {
+  $("perfPreset").value = "";
+  perfHint();
+};
 $("autoCtx").onchange = perfHint;
 $("adaptiveDraft").onchange = perfHint;
 $("perfApply").onclick = async () => {
   const body = { parallel: +$("perfParallel").value, ctx: +$("perfCtx").value };
+  if (!$("cacheControls").hidden) {
+    const mb = $("promptMB");
+    if (!mb.reportValidity()) return;
+    body.prompt_cache_mb = mb.value === "" ? null : mb.valueAsNumber;
+    body.kv_cache = $("perfKV").value;
+  }
   if (!$("autoCtxLabel").hidden) body.auto_ctx = $("autoCtx").checked;
   if (!$("adaptiveDraftLabel").hidden) body.adaptive_draft = $("adaptiveDraft").checked;
   $("perfApply").disabled = true;
@@ -117,6 +133,10 @@ async function loadSearchSettings(keepInput = false) {
     $("settingsError").textContent = j.settings_error || "";
     $("perf").hidden = !j.can_parallel;
     if (j.can_parallel) {
+      $("cacheControls").hidden = !j.can_cache;
+      $("perfPreset").value = "";
+      $("perfKV").value = j.kv_cache || "q8_0";
+      $("promptMB").value = j.prompt_cache_mb ?? "";
       $("autoCtxLabel").hidden = !j.gpu_engine;
       $("autoCtx").checked = !!j.auto_ctx;
       $("adaptiveDraftLabel").hidden = !j.draft;

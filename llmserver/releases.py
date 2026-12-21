@@ -1,5 +1,6 @@
 """Application releases are independent of the Ollama compatibility version."""
 import os
+import hashlib
 import re
 from pathlib import Path
 
@@ -7,6 +8,21 @@ from .paths import HERE
 
 REPO = "harryhoang011288/llm_server"
 VERSION = (Path(HERE) / "VERSION").read_text(encoding="ascii").strip()
+
+
+def build_id(root=Path(HERE)):
+    """Compare the runnable payload independently of Git and Windows line endings."""
+    digest = hashlib.sha256()
+    files = [root / name for name in ("VERSION", "DATA_FORMAT", "llm_server.py")]
+    for folder in ("llmserver", "office_tools"):
+        files.extend((root / folder).glob("*.py"))
+    files.extend(p for p in (root / "static").rglob("*") if p.is_file())
+    for path in sorted(files, key=lambda p: p.relative_to(root).as_posix()):
+        data = path.read_bytes()
+        if path.suffix != ".png":
+            data = data.replace(b"\r\n", b"\n")
+        digest.update(path.relative_to(root).as_posix().encode() + b"\0" + hashlib.sha256(data).digest())
+    return digest.hexdigest()[:20]
 
 
 def version_tuple(value):

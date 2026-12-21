@@ -98,9 +98,12 @@ def fake_engines_running(model: str) -> int:
     side by side with pytest -n don't count each other's engines)."""
     if IS_WIN:
         cmd = ["powershell", "-NoProfile", "-Command",
-               "(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*fake_llama_server*' "
-               f"-and $_.CommandLine -like '*{model}*' }}).Count"]
-        out = subprocess.run(cmd, capture_output=True, text=True).stdout.strip()
+               "$engines = @(Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" -ErrorAction Stop | "
+               "Where-Object { $_.CommandLine -like '*fake_llama_server.py*' -and $_.CommandLine -like '* -m *' "
+               f"-and $_.CommandLine -like '*{model}*' }}); "
+               # A venv launcher and its child represent one engine.
+               "@($engines | Where-Object { $_.ProcessId -notin $engines.ParentProcessId }).Count"]
+        out = subprocess.run(cmd, capture_output=True, text=True, check=True).stdout.strip()
         return int(out or 0)
     out = subprocess.run(["ps", "-ww", "-eo", "args"], capture_output=True, text=True).stdout
     return sum(1 for l in out.splitlines() if "fake_llama_server.py" in l and " -m " in l and model in l)

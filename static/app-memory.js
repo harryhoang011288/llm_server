@@ -9,9 +9,10 @@ const memoryLimit = () => Math.max(320, Math.min(4200, Math.floor((info.ctx || 4
 function memoryStatement(line, source) {
   // Do not parse arbitrary log lines, URLs, code blocks or questions as assignments.
   if (!line || line.length > 300) return null;
+  line = line.normalize("NFC");
   const prefix = /^(?:correction|update|actually|đính chính|sửa lại|cập nhật)\s*[:,–-]\s*/iu;
   const corrected = prefix.test(line);
-  const clean = line.replace(prefix, "");
+  const clean = line.replace(prefix, "").replace(/^(?:remember that|hãy nhớ rằng)\s+/iu, "");
   const pair = clean.match(/^([\p{L}][\p{L}\p{N} ._/-]{0,55}?)\s*(?::(?!\/\/)|=(?!=)| is (?:now )?| (?:bây giờ )?là )\s*(.+)$/iu);
   const key = pair ? memoryKey(pair[1]) : "";
   const lower = memoryKey(clean);

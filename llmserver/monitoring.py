@@ -2,6 +2,7 @@
 
 import asyncio
 import math
+import os
 import subprocess
 import time
 from collections import deque
@@ -25,6 +26,45 @@ def gpu_sample():
     return None
 
 
+class WindowsResources:
+    """Sample host counters on demand. The first CPU reading needs a baseline."""
+
+    def __init__(self):
+        self.previous = None
+        self.last = None
+        self.sample = None
+
+    def read(self):
+        if os.name != "nt":
+            return None
+        now = time.monotonic()
+        if self.last is not None and now - self.last < 1:
+            return self.sample
+        import ctypes as c
+
+        class Memory(c.Structure):
+            _fields_ = [("size", c.c_uint32), ("load", c.c_uint32), ("total", c.c_uint64),
+                        ("available", c.c_uint64), ("rest", c.c_uint64 * 5)]
+
+        mem = Memory()
+        mem.size = c.sizeof(mem)
+        idle, kernel, user = c.c_uint64(), c.c_uint64(), c.c_uint64()
+        api = c.windll.kernel32
+        if not api.GlobalMemoryStatusEx(c.byref(mem)):
+            return None
+        cpu = None
+        if api.GetSystemTimes(c.byref(idle), c.byref(kernel), c.byref(user)):
+            total = kernel.value + user.value
+            if self.previous and total > self.previous[0]:
+                busy = 1 - (idle.value - self.previous[1]) / (total - self.previous[0])
+                cpu = round(100 * max(0, min(1, busy)))
+            self.previous = total, idle.value
+        self.last = now
+        self.sample = {"cpu_percent": cpu, "used_mib": (mem.total - mem.available) // 1048576,
+                       "total_mib": mem.total // 1048576}
+        return self.sample
+
+
 class ResourceMonitor:
     """Adjust admission only. Never resize the engine or evict an active request."""
 
@@ -32,6 +72,7 @@ class ResourceMonitor:
         self.scheduler = scheduler
         self.adaptive = adaptive
         self.gpu = None
+        self.host = WindowsResources()
         self.high = self.low = self.missing = 0
 
     def update(self, sample):
@@ -103,6 +144,7 @@ class Measurements:
             "uptime_seconds": int(time.monotonic() - self.started),
             "active": scheduler.active, "waiting": scheduler.waiting, "limit": scheduler.limit,
             "parallel": scheduler.parallel, "adaptive": monitor.adaptive, "gpu": monitor.gpu,
+            "host": monitor.host.read(),
             "embedding_waiting": len(batches.pending) if batches else 0,
             "engine_restarts": watch.get("restarts", 0), "embedding_restarts": getattr(embedder, "restarts", 0),
             "draft": draft, "ctx": getattr(engine, "ctx", None), "requested_ctx": getattr(args, "ctx", None),

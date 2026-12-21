@@ -25,9 +25,9 @@ def browser():
         b.close()
 
 
-def page(browser, s, width=1100, remote=False):
-    ctx = browser.new_context(viewport={"width": width, "height": 800},
-                              extra_http_headers=REMOTE if remote else None)
+def page(browser, s, width=1100, remote=False, ctx=None):
+    ctx = ctx or browser.new_context(viewport={"width": width, "height": 800},
+                                     extra_http_headers=REMOTE if remote else None)
     pg = ctx.new_page()
     pg.errors = []
     pg.on("pageerror", lambda e: pg.errors.append(str(e)))
@@ -45,6 +45,19 @@ def send(pg, text):
     pg.keyboard.press("Enter")
     pg.wait_for_function("document.querySelector('#send').textContent==='Send' && !document.querySelector('#send').disabled",
                          timeout=30000)
+
+
+def test_reasoning_choice_and_memory_normalization(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    assert not pg.is_checked("#autoReason")
+    assert pg.evaluate("needsReasoning('So sánh hai phương án') && !needsReasoning('Hello')")
+    assert pg.evaluate("memoryStatement('Hãy nhớ rằng Cổng: 1234'.normalize('NFD'), 1).key") == "cổng"
+    assert pg.evaluate("repeatedEnding(('This is an identical line of text.\\n').repeat(3))")
+    pg.eval_on_selector("#autoReason", "e => e.click()")
+    send(pg, "Compare two choices")
+    assert pg.evaluate("current.messages.at(-1).stats.autoReason")
+    assert not pg.errors
 
 
 def test_chat_page_renders_markdown_and_reasoning(browser, make_server):
@@ -151,6 +164,28 @@ def test_tools_off_by_default_and_big_sheets_send_first_rows(browser, make_serve
     assert pg.errors == []
 
 
+def test_answer_comparison_and_profile_controls(browser, make_server):
+    from conftest import FAKE_ENGINE
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    send(pg, "apple")
+    send(pg, "pear")
+    pg.get_by_role("button", name="Compare", exact=True).click()
+    panels = pg.locator(".answerCompare section")
+    assert panels.count() == 2
+    assert "apple" in panels.first.inner_text() and "pear" in panels.last.inner_text()
+    pg.keyboard.press("Escape")
+    assert pg.evaluate("current.messages.at(-1).stats.elapsedMs >= 0")
+    assert not pg.errors
+    pg = page(browser, make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf"))
+    pg.click("#toggleSettings")
+    pg.select_option("#perfPreset", "long")
+    assert pg.input_value("#perfKV") == "q4_0"
+    assert pg.input_value("#perfCtx") == "32768"
+    assert pg.input_value("#perfParallel") == "1"
+    assert not pg.errors
+
+
 def test_admin_performance_panel(browser, make_server):
     s = make_server("--model", "echo")
     pg = page(browser, s)
@@ -163,6 +198,8 @@ def test_admin_performance_panel(browser, make_server):
     assert "Time to first token" in pg.locator("#liveBody").inner_text()
     assert "Prefix cache" in pg.locator("#liveBody").inner_text()
     assert "P95" in pg.locator("#liveBody").inner_text()
+    if os.name == "nt":
+        assert "RAM · GiB" in pg.locator("#liveBody").inner_text()
     pg.click("#usageClose")
     assert not pg.is_visible("#liveMonitor")
     assert pg.errors == []
@@ -253,11 +290,15 @@ def test_manual_release_check(browser, make_server):
     assert not pg.errors
 
 
-def test_installable_as_an_app(browser, make_server):
+def test_installable_as_an_app(browser, make_server, tmp_path, request):
     """Chromium sees a valid, installable web app; the service worker answers page loads (and an
     offline page when the server can't be reached) without keeping anything in a cache."""
     s = make_server("--model", "echo")
-    pg = page(browser, s)
+    # Private contexts cannot install web apps in Edge.
+    ctx = browser.browser_type.launch_persistent_context(
+        tmp_path / "profile", executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM") or None)
+    request.addfinalizer(ctx.close)
+    pg = page(browser, s, ctx=ctx)
     ready(pg)
     pg.evaluate("navigator.serviceWorker.ready.then(() => true)")
     cdp = pg.context.new_cdp_session(pg)

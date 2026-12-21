@@ -9,7 +9,8 @@ import time
 from fastapi import HTTPException, Request
 
 from . import state as shared
-from .accounts import Auth, read_json, remote_info, update_json
+from .accounts import Auth, read_json, remote_info, update_json, settings_io
+from .releases import VERSION, build_id
 from . import selfcheck as sc
 from . import tuning
 from .ollama import lan_ip
@@ -95,6 +96,9 @@ def register(app, deps):
                 "search_provider": "brave" if shared.SETTINGS.get("brave_api_key") else "duckduckgo",
                 "parallel": state["sched"].parallel, "ctx": getattr(args, "ctx", None),
                 "effective_ctx": backend.ctx,
+                "can_cache": bool(getattr(args, "llama_server", None)),
+                "kv_cache": getattr(args, "kv_cache", None),
+                "prompt_cache_mb": getattr(args, "prompt_cache_mb", None),
                 "auto_ctx": bool(getattr(args, "auto_ctx", False)),
                 "gpu_engine": bool(getattr(args, "llama_server", None) and args.gpu_layers != 0),
                 "adaptive_draft": bool(getattr(args, "adaptive_draft", False)),
@@ -143,6 +147,19 @@ def register(app, deps):
             raise HTTPException(400, "Only available with the llama.cpp engine")
         candidate = copy.copy(args)
         changes = {}
+        if body.keys() & {"kv_cache", "prompt_cache_mb"}:
+            from .backends import KV_CACHE_TYPES
+            if not getattr(args, "llama_server", None):
+                raise HTTPException(400, "Cache controls require llama.cpp")
+            if "kv_cache" in body:
+                if body["kv_cache"] not in KV_CACHE_TYPES:
+                    raise HTTPException(400, "Unsupported KV cache type")
+                candidate.kv_cache = candidate.requested_kv_cache = changes["kv_cache"] = body["kv_cache"]
+            if "prompt_cache_mb" in body:
+                mb = body["prompt_cache_mb"]
+                if mb is not None and (type(mb) is not int or not 0 <= mb <= 8192):
+                    raise HTTPException(400, "Prompt cache must be automatic or 0–8192 MiB")
+                candidate.prompt_cache_mb = changes["prompt_cache_mb"] = mb
         for key in ("auto_ctx", "adaptive_draft"):
             if key not in body:
                 continue
@@ -201,7 +218,8 @@ def register(app, deps):
             changes = {}
             restart = False
             sched = state["sched"]
-            if body.keys() & {"parallel", "ctx", "draft", "draft_model", "adaptive_draft", "auto_ctx"}:
+            if body.keys() & {"parallel", "ctx", "draft", "draft_model", "adaptive_draft", "auto_ctx",
+                              "kv_cache", "prompt_cache_mb"}:
                 candidate, changes = engine_changes(body)
                 if backend.status == "loading" or sched.active or sched.waiting:
                     raise HTTPException(409, "Wait for loading and replies to finish")
@@ -212,7 +230,7 @@ def register(app, deps):
 
             def commit():
                 if changes and auth.config_path:
-                    update_json(auth.config_path, lambda cfg: cfg.update(changes))
+                    update_json(auth.config_path, lambda cfg: cfg.update(changes), snapshot=True)
                 if "brave_api_key" in changes:
                     shared.SETTINGS["brave_api_key"] = changes["brave_api_key"]
                 if "parallel" in changes and changes["parallel"] != sched.parallel:
@@ -241,7 +259,12 @@ def register(app, deps):
                  "Restart it (sudo systemctl restart llm-caddy) and read its log (journalctl -u llm-caddy).")
         folders = [("data folder", data), ("models", manager.dir if manager else None),
                    ("backups", backups.dest if backups else None)]
+        io = settings_io()
         checks = sc.run_all([
+            lambda: sc.item("build", "Application build", "ok", f"v{VERSION} · {build_id()}"),
+            lambda: sc.item("settings_io", "Settings access", "warn" if io["denied"] else "ok",
+                            f'{io["retries"]} retries, {io["recovered"]} recovered, {io["denied"]} denied since start.',
+                            "Check file permissions and other processes locking the settings file."),
             lambda: sc.check_engine(backend, restart),
             lambda: sc.check_model(backend),
             lambda: sc.check_draft(backend),
