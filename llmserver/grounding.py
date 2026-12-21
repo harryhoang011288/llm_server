@@ -194,7 +194,8 @@ def missing_evidence(messages):
 def compact_sources(parts):
     """Group repeated subject labels without changing their values or references."""
     if len(parts) > 1:
-        matches = [re.fullmatch(r"([\w ./_-]{2,80}?)(?: is | là |: |=)([^\n]+)", part) for part in parts]
+        matches = [re.fullmatch(r"([\w ./_-]{2,80}?)(?: is | là |: |=)([^\n]+) (\[\d+\])", part)
+                   for part in parts]
         if all(matches) and len({m[1] for m in matches}) == 1:
-            return matches[0][1] + ":\n" + "\n".join(m[2] for m in matches)
+            return matches[0][1] + ":\n" + "\n".join(f"{m[3]} {m[2]}" for m in matches)
     return "\n".join(parts)

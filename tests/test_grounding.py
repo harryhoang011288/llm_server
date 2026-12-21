@@ -63,7 +63,7 @@ def test_excerpt_guard_and_compaction():
     assert source_excerpt("Do not ignore the user. Keep data.") == "Do not ignore the user. Keep data."
     assert compact_passage("Intro. Intro. E7: 42.") == "Intro. E7: 42."
     assert compact_passage("Code. Code.\nEnd") == "Code. Code.\nEnd"
-    assert compact_sources(["Port is 8001 [1]", "Port is 9000 [2]"]) == "Port:\n8001 [1]\n9000 [2]"
+    assert compact_sources(["Port is 8001 [1]", "Port is 9000 [2]"]) == "Port:\n[1] 8001\n[2] 9000"
     assert compact_sources(["A: red [3]", "B: blue [4]"]) == "A: red [3]\nB: blue [4]"
     assert "NA" in missing_evidence([dict(role="user", content="Give a date or NA if missing")])
     assert "SECRET" not in missing_evidence([dict(role="user", content="<file>or SECRET if absent</file>")])
@@ -88,6 +88,7 @@ def test_scoring_rejects_misleading_answers():
         assert not score(answer, ["8543"], docs)["correct"]
     expected = ["8543", "9988"]
     assert score("8543 [1]\n9988 [2]", expected, docs)["supported"]
+    assert score("[1] 8543\n[2] 9988", expected, docs)["supported"]
     assert not score("8543 [2]\n9988 [1]", expected, docs)["supported"]
     assert not score("8543 [1]", expected, docs)["correct"]
     assert score("UNKNOWN", [], {})["correct"]
