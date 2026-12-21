@@ -43,6 +43,7 @@
                          (chosen automatically when nvidia-smi isn't found). Much slower than a GPU.
     -Threads <n>         CPU threads for the engine (default: llama.cpp's choice, the physical cores)
     -NoVision            don't download the vision file (no image input; saves ~1 GB VRAM)
+    -NoDraft             don't download the draft model (GPUs with 12 GB+ get a small one that speeds up replies)
     -NoEmbeddings        don't download the embedding model (no /v1/embeddings for apps)
     -BackupDir <path>    daily backups go here (server default: <DataDir>\backups; PC: off unless set)
     -BackupKeep <n>      backups to keep, default 14
@@ -72,6 +73,7 @@ param(
     [switch]$Cpu,
     [int]$Threads = 0,
     [switch]$NoVision,
+    [switch]$NoDraft,
     [switch]$NoEmbeddings,
     [string]$EmbedUrl = "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/main/nomic-embed-text-v1.5.Q8_0.gguf",
     [string[]]$VisionUrls = @(),
@@ -688,7 +690,8 @@ function Install-LLMServer {
     if ($NoModel) {
         Step "Skipping model download (-NoModel)"
         $model = Get-ChildItem $modelsDir -Filter "*.gguf" -Recurse -Depth 1 -ErrorAction SilentlyContinue |
-                 Where-Object { $_.Name -notlike "mmproj*" -and $_.DirectoryName -notlike "*\embeddings" } |
+                 Where-Object { $_.Name -notlike "mmproj*" -and $_.DirectoryName -notlike "*\embeddings" -and
+                                -not ($old -and $old.draft_model -and $_.FullName -eq [string]$old.draft_model) } |
                  Sort-Object LastWriteTime -Descending | Select-Object -First 1
         if (-not $model) { throw "No .gguf model in $modelsDir. Copy one there and run this again." }
         $modelPath = $model.FullName
@@ -762,6 +765,30 @@ function Install-LLMServer {
     }
     if ($mmprojPath) { Info "Vision: $mmprojPath" }
 
+    # --- 6b2. Draft model (GPU presets with room for it): a small model of the same family guesses a
+    # few words ahead and the main model checks them at once, so replies come faster. Only with the
+    # preset's own model, and never again once Settings has set or cleared it (draft_model in config).
+    $draftPath = ""
+    $draftKnown = $old -and ($old.PSObject.Properties.Name -contains "draft_model")
+    $presetFile = ""
+    if ($rec.model_url) { $presetFile = [IO.Path]::GetFileName(([uri][string]$rec.model_url).AbsolutePath) }
+    if (-not $NoDraft -and -not $draftKnown -and $rec.draft_url -and ((Split-Path $modelPath -Leaf) -eq $presetFile)) {
+        Step "Getting the draft model (makes replies faster on the GPU)"
+        $du = [string]$rec.draft_url
+        $dFolder = $modelsDir
+        $dRepo = Get-RepoFolder $du
+        if ($dRepo) { $dFolder = Join-Path $modelsDir $dRepo }
+        New-Item -ItemType Directory -Force $dFolder | Out-Null
+        $dDest = Join-Path $dFolder ([IO.Path]::GetFileName(([uri]$du).AbsolutePath))
+        try {
+            if (-not (Test-Path $dDest)) { Get-File $du $dDest }
+            $draftPath = $dDest
+            Info "Draft model: $draftPath"
+        } catch {
+            Warn "Could not download the draft model; replies work as before, just without the speed-up."
+        }
+    }
+
     # --- 6c. Embedding model (for apps that index documents) ----------------
     $embedPath = ""
     if ($NoEmbeddings) {
@@ -809,6 +836,7 @@ function Install-LLMServer {
     $cfg["device"] = $device
     if ($PSBoundParameters.ContainsKey("Threads")) { $cfg["threads"] = $Threads }
     $cfg["model"] = $modelPath; $cfg["mmproj"] = $mmprojPath; $cfg["embed_model"] = $embedPath
+    if ($draftPath) { $cfg["draft_model"] = $draftPath }
     if ($ApiKey -or -not $cfg.Contains("api_key")) { $cfg["api_key"] = $ApiKey }
     if (-not $BackupDir -and $ServerMode) { $BackupDir = Join-Path $DataDir "backups" }
     if ($BackupDir) {

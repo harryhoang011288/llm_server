@@ -71,7 +71,8 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
 
 
     ADMIN_PATHS = ("/api/monitor", "/metrics", "/api/models", "/api/downloads", "/api/hf/", "/api/settings", "/api/remote",
-                   "/api/connect", "/api/keys", "/api/users", "/api/backups", "/api/tools/")
+                   "/api/connect", "/api/keys", "/api/users", "/api/backups", "/api/tools/",
+                   "/api/selfcheck")
     # What a user who must choose a new password can still reach.
     CHANGE_PATHS = ("/api/me", "/api/me/password", "/health")
 

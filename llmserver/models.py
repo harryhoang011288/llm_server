@@ -9,6 +9,7 @@ import uuid
 from typing import TYPE_CHECKING, List, Optional
 
 from .accounts import update_json
+from .draft import DRAFT_FILE, DRAFT_REPO
 
 
 if TYPE_CHECKING:  # only named in a quoted type hint
@@ -114,16 +115,18 @@ def fit_label(size_bytes: int, vram_gb: Optional[float], vision: bool = False, d
 # (f16 per token: 9B 32 KiB, 27B 64 KiB, 35B-A3B 20 KiB), and it is kept at 8 bits (q8_0, about half),
 # so the presets above 8 GB hold twice the context they did with f16 in the same memory. 8 GB stays
 # at 16K: the 9B with its vision file was already tight there; q8_0 gives it some room instead.
+# "draft": the installer also fetches the draft model (draft.py, ~0.8 GB) where there is room for it:
+# not on 8 GB (the 9B model and its vision file nearly fill it) and not for the 35B-A3B MoE model.
 HF_RESOLVE = "https://huggingface.co/{repo}/resolve/main/{file}"
 VRAM_PRESETS = [  # (minimum VRAM in GB, preset); the first that fits wins
     (36, {"label": "40 GB or more", "repo": "unsloth/Qwen3.5-35B-A3B-GGUF",
           "file": "Qwen3.5-35B-A3B-Q4_K_M.gguf", "ctx": 131072, "parallel": 4}),
     (22, {"label": "24 GB", "repo": "unsloth/Qwen3.5-27B-GGUF",
-          "file": "Qwen3.5-27B-Q4_K_M.gguf", "ctx": 65536, "parallel": 4}),
+          "file": "Qwen3.5-27B-Q4_K_M.gguf", "ctx": 65536, "parallel": 4, "draft": True}),
     (15, {"label": "16 GB", "repo": "unsloth/Qwen3.5-9B-GGUF",
-          "file": "Qwen3.5-9B-Q8_0.gguf", "ctx": 65536, "parallel": 4}),
+          "file": "Qwen3.5-9B-Q8_0.gguf", "ctx": 65536, "parallel": 4, "draft": True}),
     (11, {"label": "12 GB", "repo": "unsloth/Qwen3.5-9B-GGUF",
-          "file": "Qwen3.5-9B-Q4_K_M.gguf", "ctx": 65536, "parallel": 2}),
+          "file": "Qwen3.5-9B-Q4_K_M.gguf", "ctx": 65536, "parallel": 2, "draft": True}),
     (0, {"label": "8 GB", "repo": "unsloth/Qwen3.5-9B-GGUF",
          "file": "Qwen3.5-9B-Q4_K_M.gguf", "ctx": 16384, "parallel": 2}),
 ]
@@ -151,7 +154,7 @@ def recommend_cpu_settings(ram_mb: int, cores: int) -> dict:
     repo = preset["repo"]
     return {"device": "cpu", "ram_gb": round(gb, 1), "cores": int(cores), "label": preset["label"],
             "ctx": preset["ctx"], "parallel": preset["parallel"], "gpu_layers": 0,
-            "model_url": HF_RESOLVE.format(repo=repo, file=preset["file"]),
+            "model_url": HF_RESOLVE.format(repo=repo, file=preset["file"]), "draft_url": "",
             "vision_urls": [HF_RESOLVE.format(repo=repo, file=f) for f in ("mmproj-BF16.gguf", "mmproj-F16.gguf")],
             "fallback_url": HF_RESOLVE.format(repo=CPU_FALLBACK[0], file=CPU_FALLBACK[1])}
 
@@ -163,6 +166,7 @@ def recommend_settings(vram_mb: int) -> dict:
     repo = preset["repo"]
     return {"device": "gpu", "vram_gb": round(gb, 1), "label": preset["label"], "ctx": preset["ctx"],
             "parallel": preset["parallel"], "model_url": HF_RESOLVE.format(repo=repo, file=preset["file"]),
+            "draft_url": HF_RESOLVE.format(repo=DRAFT_REPO, file=DRAFT_FILE) if preset.get("draft") else "",
             "vision_urls": [HF_RESOLVE.format(repo=repo, file=f) for f in ("mmproj-BF16.gguf", "mmproj-F16.gguf")],
             "fallback_url": HF_RESOLVE.format(repo="unsloth/Qwen3.5-9B-GGUF", file="Qwen3.5-9B-Q4_K_M.gguf")}
 
@@ -292,6 +296,8 @@ class ModelManager:
     # ---- local models
     def local_models(self) -> List[dict]:
         active = os.path.abspath(self.holder.args.model) if self.can_switch else None
+        dm = getattr(self.holder.args, "draft_model", None) if self.can_switch else None
+        draft = os.path.abspath(dm) if dm else None
         out = []
         for root, dirs, files in os.walk(self.dir):
             dirs[:] = [d for d in dirs if d.lower() != "embeddings"]  # not chat models
@@ -310,6 +316,7 @@ class ModelManager:
                     "folder": os.path.relpath(root, self.dir).replace(os.sep, "/"),
                     "size": os.path.getsize(full),
                     "active": full == active,
+                    "draft": full == draft,  # the draft model (draft.py), if set
                     "vision": bool(self.find_mmproj(root)),
                 })
         return sorted(out, key=lambda m: (not m["active"], m["name"].lower()))

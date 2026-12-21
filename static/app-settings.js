@@ -105,11 +105,32 @@ async function loadSearchSettings() {
       if (j.ctx) sel.value = String(j.ctx);
       perfHint();
     }
+    showDraft(j.draft);
     $("braveKey").value = "";
     $("braveKey").placeholder = j.brave_key_set ? "Key saved: using Brave (type to replace, clear + Enter to remove)"
                                                 : "optional: without it, DuckDuckGo is used";
   } catch {}
 }
+function showDraft(d) {
+  $("draftRow").hidden = !d;
+  if (!d) return;
+  $("draftOn").checked = !!d.enabled; $("draftOn").disabled = !d.model;
+  $("draftName").textContent = d.model ? `(${d.model})` : "(none)";
+  const kept = d.drafted ? ` The model kept ${Math.round(100 * d.accepted / d.drafted)}% of its guesses so far.` : "";
+  $("draftHint").textContent = !d.model
+    ? "A small model of the same family guesses a few words ahead and the model checks them at once: replies come faster, with the same text. Set one in Models (Use as draft)."
+    : d.use ? "In use: it guesses a few words ahead, the model checks them at once, so replies come faster." + kept + (d.note ? " " + d.note : "")
+    : (d.reason || "Not used.");
+}
+$("draftOn").onchange = async () => {
+  $("draftOn").disabled = true;
+  try {
+    await api("/api/settings", { method: "POST", body: JSON.stringify({ draft: $("draftOn").checked }) });
+    $("model").textContent = (info.model || "Model") + " (restarting with new settings…)";
+    setTimeout(loadInfo, 1500);
+  } catch (e) { alert(e.message); }
+  loadSearchSettings();
+};
 $("braveKey").addEventListener("change", async () => {
   await api("/api/settings", { method: "POST", body: JSON.stringify({ brave_api_key: $("braveKey").value }) });
   loadSearchSettings();

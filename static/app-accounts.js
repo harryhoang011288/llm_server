@@ -9,7 +9,7 @@ async function loadMe() {
 function applyPermissions() {
   const admin = isAdmin(), l = lim();
   const hide = (el, h) => { if (el) el.hidden = h; };
-  for (const id of ["modelsBtn", "modelsBtn2", "connectBtn", "kbBtn", "toolsBtn"]) hide($(id), !admin);
+  for (const id of ["modelsBtn", "modelsBtn2", "connectBtn", "kbBtn", "toolsBtn", "selfCheckBtn"]) hide($(id), !admin);
   hide($("braveKey").closest("label"), !admin);
   hide($("apiKey").closest("label"), !admin);
   hide($("phone"), !admin);

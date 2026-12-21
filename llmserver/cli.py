@@ -165,6 +165,10 @@ def main():
                    help="Extra arguments passed to llama-server")
     p.add_argument("--mmproj", default=env("MMPROJ", None),
                    help="Vision projector .gguf for llama-server (enables images)")
+    p.add_argument("--draft-model", default=env("DRAFT_MODEL", None),
+                   help="Small .gguf of the main model's family that guesses ahead (faster replies on a GPU)")
+    p.add_argument("--no-draft", dest="draft", action="store_false",
+                   help="Don't use the draft model (it stays set up; Settings can turn it on)")
     p.add_argument("--models-dir", default=env("MODELS_DIR", None),
                    help="Folder the model manager uses (default: the model's folder)")
     p.add_argument("--config", default=env("CONFIG", None),

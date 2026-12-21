@@ -18,6 +18,9 @@ async function refreshModels() {
     ? `No GPU: models run on the processor${j.ram_gb ? ` (RAM: ${j.ram_gb} GB)` : ""}. Small models (2B to 9B) are fastest.`
     : (j.vram_gb ? `GPU memory: ${j.vram_gb} GB` : "");
   const box = $("localModels"); box.innerHTML = "";
+  const inUse = j.models.find(m => m.active);
+  // A small model of the same family can draft for the one in use (the server checks the family).
+  const canDraft = m => j.can_switch && inUse && !m.active && m.size * 4 <= inUse.size;
   if (!j.models.length) box.innerHTML = '<div class="hint">No models yet. Search below to download one.</div>';
   for (const m of j.models) {
     const row = document.createElement("div"); row.className = "mrow";
@@ -30,7 +33,11 @@ async function refreshModels() {
       const a = document.createElement("span"); a.className = "badge active";
       a.textContent = j.status === "loading" ? "loading…" : "in use"; row.appendChild(a);
     } else {
+      if (m.draft) { const d = document.createElement("span"); d.className = "badge"; d.textContent = "draft"; row.appendChild(d); }
       if (j.can_switch) row.appendChild(btn("Use", () => useModel(m)));
+      if (m.draft) row.appendChild(btn("No draft", () => setDraftModel(""), "Stop using it as the draft model"));
+      else if (canDraft(m)) row.appendChild(btn("Use as draft", () => setDraftModel(m.path),
+        "Let this small model guess ahead for the model in use, so replies come faster (it must be the same family)"));
       row.appendChild(btn("Delete", () => deleteModel(m)));
     }
     box.appendChild(row);
@@ -142,3 +149,9 @@ $("modelsBtn2").onclick = () => { $("settings").classList.remove("open"); openMo
 $("modelsClose").onclick = closeModels;
 $("models").onclick = e => { if (e.target.id === "models") closeModels(); };
 $("hfForm").onsubmit = e => { e.preventDefault(); const q = $("hfQuery").value.trim(); if (q) hfSearch(q); };
+
+async function setDraftModel(path) {
+  try { await api("/api/settings", { method: "POST", body: JSON.stringify({ draft_model: path, draft: true }) }); }
+  catch (e) { alert(e.message); return; }
+  refreshModels(); setTimeout(loadInfo, 1500);
+}

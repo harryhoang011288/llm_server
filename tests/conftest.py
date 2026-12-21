@@ -202,6 +202,30 @@ def fake_search():
 
 # ---------------------------------------------------------------- sample documents
 
+def write_gguf(path: Path, arch: str = "qwen35", vocab: int = 300, experts: int = 0, size: int = 0,
+               tokenizer: str = "gpt2") -> Path:
+    """A header-only GGUF file (no tensors) with what draft.py reads; padded (sparse) to size bytes."""
+    import struct
+
+    def s(t: str) -> bytes:
+        b = t.encode()
+        return struct.pack("<Q", len(b)) + b
+    kv = [(s("general.architecture"), 8, s(arch)), (s("general.name"), 8, s(path.stem)),
+          (s("tokenizer.ggml.model"), 8, s(tokenizer)), (s("tokenizer.ggml.pre"), 8, s("qwen35")),
+          (s("tokenizer.ggml.eos_token_id"), 4, struct.pack("<I", vocab - 1)),
+          (s("tokenizer.ggml.tokens"), 9, struct.pack("<IQ", 8, vocab) + b"".join(s(f"t{i}") for i in range(vocab))),
+          (s(f"{arch}.block_count"), 4, struct.pack("<I", 2))]
+    if experts:
+        kv.append((s(f"{arch}.expert_count"), 4, struct.pack("<I", experts)))
+    with open(path, "wb") as f:
+        f.write(b"GGUF" + struct.pack("<IQQ", 3, 0, len(kv)))
+        for k, t, v in kv:
+            f.write(k + struct.pack("<I", t) + v)
+        if size and f.tell() < size:
+            f.truncate(size)
+    return path
+
+
 def make_pdf(path: Path, pages):
     """Writes a minimal valid PDF with one line of text per page (no extra libraries)."""
     objs = ["<< /Type /Catalog /Pages 2 0 R >>", None, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]

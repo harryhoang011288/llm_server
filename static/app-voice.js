@@ -1,0 +1,64 @@
+// Voice input: the browser's speech recognition types what you say into the message box (you still press Send).
+// Shown only where the browser has it and the page is secure (HTTPS or this PC); Firefox has none.
+// The chat page loads these scripts in order (see index.html); they share one global scope.
+"use strict";
+const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+let listening = null;  // the running recognition, if any
+
+function voiceInputOk() { return !!SpeechRec && window.isSecureContext; }
+function voiceLang() { return store.get("llm_voiceLang", "") || navigator.language || "en-US"; }
+
+function stopListening() { if (listening) listening.stop(); }
+function startListening() {
+  const rec = new SpeechRec();
+  rec.lang = voiceLang(); rec.interimResults = true; rec.continuous = true;
+  const input = $("input"), base = input.value && !/\s$/.test(input.value) ? input.value + " " : input.value;
+  rec.onresult = e => {
+    let text = "";
+    for (let i = 0; i < e.results.length; i++) text += e.results[i][0].transcript;
+    input.value = base + text.replace(/^\s+/, "");
+    autoGrow();
+  };
+  rec.onerror = e => {
+    const why = {
+      "not-allowed": "The microphone is blocked for this page. Allow it in the browser's site settings, then try again.",
+      "service-not-allowed": "This browser doesn't allow speech input here.",
+      "audio-capture": "No microphone was found.",
+      "network": "Speech input needs an internet connection in this browser.",
+      "language-not-supported": `Speech input doesn't support "${rec.lang}" here; pick another language in Settings.`,
+    }[e.error];
+    if (why) alert(why);  // "no-speech" and "aborted" need no message
+  };
+  rec.onend = () => {
+    listening = null;
+    $("micBtn").setAttribute("aria-pressed", "false"); $("micBtn").classList.remove("on");
+    input.focus();
+  };
+  try { rec.start(); } catch (e) { alert("Speech input couldn't start: " + e.message); return; }
+  listening = rec;
+  $("micBtn").setAttribute("aria-pressed", "true"); $("micBtn").classList.add("on");
+}
+
+function setupVoiceInput() {
+  const ok = voiceInputOk();
+  $("micBtn").hidden = !ok;
+  $("voiceLangLabel").hidden = !ok;
+  if (!ok) return;
+  $("micBtn").onclick = () => (listening ? stopListening() : startListening());
+  $("form").addEventListener("submit", () => {  // sending stops listening; late results mustn't refill the box
+    if (listening) { listening.onresult = null; listening.abort(); }
+  });
+  fillVoiceLangs();
+  if (window.speechSynthesis) speechSynthesis.addEventListener("voiceschanged", fillVoiceLangs);
+  $("voiceLang").onchange = () => store.set("llm_voiceLang", $("voiceLang").value);
+}
+// Languages to offer: the device's own, plus those it has read-aloud voices for (a good hint of what it supports).
+function fillVoiceLangs() {
+  const sel = $("voiceLang"), want = store.get("llm_voiceLang", "");
+  const langs = new Set([...(navigator.languages || []), ...(window.speechSynthesis ? speechSynthesis.getVoices().map(v => v.lang) : [])]);
+  if (want) langs.add(want);
+  sel.innerHTML = '<option value="">Device default</option>';
+  for (const l of [...langs].filter(Boolean).sort()) sel.appendChild(new Option(l, l));
+  sel.value = want;
+}
+setupVoiceInput();

@@ -107,7 +107,9 @@ Replies at once > Context size** if you like.
 
 `-ModelUrl`, `-Ctx` and `-Parallel` always win, and an update keeps the model and settings you
 already have. If the preset's model can't be downloaded, the installer falls back to the 8 GB
-model.
+model. With 12, 16 and 24 GB the installer also downloads a small **draft model** (Qwen3.5 0.8B,
+0.8 GB) that makes replies faster; see [Faster replies with a draft model](#faster-replies-with-a-draft-model).
+`-NoDraft` / `--no-draft` skips it.
 
 ## CPU mode (no NVIDIA GPU)
 
@@ -304,6 +306,7 @@ Each flag can also be set with an environment variable (`LLM_` plus the name in 
 | `--model` | `echo` | .gguf path (or `echo` for testing) |
 | `--llama-server` | | Path to `llama-server(.exe)`; this is the engine the installer uses |
 | `--mmproj` | | Vision file for image input |
+| `--draft-model` | | Small .gguf of the same family that guesses ahead (faster replies); `--no-draft` keeps it set up but unused |
 | `--embed-model` | | Embedding .gguf for `/v1/embeddings` and the knowledge base |
 | `--ctx` | 16384 | Context size, shared by all parallel replies |
 | `--parallel` | 2 | Replies generated at once (1, 2 or 4) |
@@ -539,6 +542,39 @@ If an app defines a tool with the same name as a server tool, the app's tool is 
 
 - **API:** `GET /api/tools` (the tools you may use; the admin sees all of them with their state), admin only: `POST /api/tools/reload`, `PATCH /api/tools/{name}` `{"enabled": false}`.
 - `config.json` `"read_url_any_link": true` lets read_url open any public link, not only pasted ones.
+
+## Faster replies with a draft model
+
+A small model of the same family (Qwen3.5 0.8B for the Qwen3.5 models) guesses the next few words,
+and the main model checks all of them in one step. The words it accepts come out together, so
+replies stream faster; the text is the same as without a draft. The installer sets one up on GPUs
+with 12 GB or more. Elsewhere: in **Models**, download `unsloth/Qwen3.5-0.8B-GGUF` →
+`Qwen3.5-0.8B-Q8_0.gguf` and press **Use as draft** on it.
+
+**Settings > Draft model** turns it on or off and says whether it's in use and how many of its
+guesses the model kept. It is not used (and Settings says why) when the draft isn't from the main
+model's family, when it's more than a quarter of the main model's size, or with a mixture-of-experts
+model like Qwen3.5 35B-A3B. If the engine can't start with it, the server starts it without the draft.
+
+Without a GPU it works too, but the installer doesn't add it there: on a 4-core processor it made the
+9B model 28% faster on average (code and lists up to twice as fast, plain prose about 5-15% slower) and
+the 4B model about as fast as without. Measurements: TECHNICAL.md §31.
+
+## Self-check
+
+**Settings > Self-check…** (admin) checks the engine, the model, the draft model, the embedding
+engine, free disk space, backups and, on a public server, the HTTPS certificate, and says what to do
+about anything that needs a look (for example "The newest backup is 3 days old: press Back up now").
+Apps can call it too: `GET /api/selfcheck` (admin).
+
+## Voice input and saving a chat
+
+- **🎤** next to Send types what you say into the message box; press it again to stop, then Send as
+  usual. It appears in browsers that support speech recognition (Chrome, Edge, Safari; not Firefox) and
+  only over HTTPS or on this PC. The browser turns speech into text: Chrome and Edge use Google's and
+  Microsoft's online speech services for that. Pick the language in Settings > Voice input language.
+- **⤓** next to a chat in the list saves it as **Markdown** (a .md file) or as **PDF** (the print
+  dialog opens: choose "Save as PDF").
 
 ## Backups
 
