@@ -4,6 +4,8 @@
 
 First versioned distribution of LLM Server.
 
+- Add inspect_workbook for Excel. maps XLSX regions, hidden rows and sheets, formulas, missing caches, tables, chart sources and protection. Ask for a worksheet and an exact range when several tables are present.
+
 - Add optional Excel dashboards with native charts, revenue, profit, growth, budget variance and cash flow reports.
 - Provide English and Vietnamese invoice, inventory, expense and attendance templates.
 
