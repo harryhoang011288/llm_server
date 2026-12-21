@@ -59,7 +59,7 @@ let pendingFiles = [];   // {name, text, tokens} documents waiting to be sent
 let info = { vision: false, ctx: null, model: "" };
 let thinking = store.get("llm_thinking", "off") === "on";
 let web = store.get("llm_web", "off") === "on";
-let summarizing = false;
+
 
 const DEFAULT_ASSISTANTS = [
   { id: "default", name: "Default", system: "", temp: 0.7, thinking: false, web: false, builtin: true },
@@ -100,16 +100,14 @@ function splitThink(text) {
 }
 
 const hasMd = () => window.marked && window.DOMPurify;
-function renderMarkdown(el, text) {
+function renderMarkdown(el, text, streaming = false) {
   if (!hasMd()) { el.textContent = text; el.style.whiteSpace = "pre-wrap"; return; }
   el.innerHTML = DOMPurify.sanitize(marked.parse(text, { gfm: true, breaks: true }));
   el.querySelectorAll("a").forEach(a => { a.target = "_blank"; a.rel = "noopener noreferrer"; });
-  el.querySelectorAll("pre code").forEach(code => {
+  if (streaming) return; // Highlight and attach actions only once the reply settles.
+  el.querySelectorAll("pre > code").forEach(code => {
     if (window.hljs) { try { hljs.highlightElement(code); } catch {} }
-    const b = document.createElement("button");
-    b.type = "button"; b.className = "copy-code"; b.textContent = "Copy";
-    b.onclick = () => copyText(code.innerText, b);
-    code.parentElement.appendChild(b);
+    codeActions(code);
   });
 }
 
@@ -145,7 +143,7 @@ function updateMeter(s) {
     ? "Context is over 80% full: start a new chat soon, or older messages may be cut off"
     : "Context used by the last reply, and generation speed";
 }
-function scrollDown() { $("chat").scrollTop = $("chat").scrollHeight; }
+function scrollDown() { if (followReply) $("chat").scrollTop = $("chat").scrollHeight; }
 function btn(label, fn, title) {
   const b = document.createElement("button");
   b.type = "button"; b.textContent = label; if (title) b.title = title;

@@ -32,23 +32,45 @@ async def _until_disconnect(receive, generate):
 
 
 class GenerationResponse(StreamingResponse):
-    """Acquire the slot before committing an HTTP 200, even under concurrent load."""
+    """Reject overload before sending headers. Web clients can opt into queued SSE updates."""
 
-    def __init__(self, scheduler, messages, opts, render, **kwargs):
+    def __init__(self, scheduler, messages, opts, render, queue_updates=False, **kwargs):
+        self.queue_updates = queue_updates
         self.scheduler = scheduler
         self.pieces = scheduler.generate(messages, opts)
         super().__init__(render(self.pieces), **kwargs)
 
     async def __call__(self, scope, receive, send):
+        started = False
+
+        async def forward(message):
+            nonlocal started
+            if message["type"] == "http.response.start":
+                if started:
+                    return
+                started = True
+            await send(message)
+
+        async def position(number):
+            if not started:
+                await forward({"type": "http.response.start", "status": 200, "headers": self.raw_headers})
+            data = 'data: {"queue_position":%d}\n\n' % number
+            await send({"type": "http.response.body", "body": data.encode(), "more_body": True})
+
         async def run():
-            async with self.scheduler.slot(), aclosing(self.pieces), aclosing(self.body_iterator):
-                await self.stream_response(send)
+            notify = position if self.queue_updates else None
+            async with self.scheduler.slot(notify), aclosing(self.pieces), aclosing(self.body_iterator):
+                await self.stream_response(forward)
 
         try:
             await _until_disconnect(receive, run)
         except QueueFull:
-            busy = JSONResponse({"detail": "Server busy, try again shortly"}, status_code=503)
-            await busy(scope, receive, send)
+            if started:  # the shutdown deadline expired while queued
+                await send({"type": "http.response.body",
+                            "body": b'data: {"error":{"message":"Server shutting down"}}\n\ndata: [DONE]\n\n'})
+            else:
+                busy = JSONResponse({"detail": "Server busy, try again shortly"}, status_code=503)
+                await busy(scope, receive, send)
         if self.background is not None:
             await self.background()
 

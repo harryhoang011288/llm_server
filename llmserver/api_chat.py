@@ -37,6 +37,7 @@ def register(app, deps):
         temperature: float = 0.7
         top_p: float = 0.9
         stream: bool = False
+        queue_updates: bool = False  # optional web chat SSE extension
         chat_template_kwargs: Optional[dict] = None  # e.g. {"enable_thinking": true}
         web_search: bool = False  # let the model search the web (our extension)
         knowledge_base: Union[bool, List[str]] = False  # True = all collections, or a list of names
@@ -151,6 +152,7 @@ def register(app, deps):
                     await record(stats, n_chars, ok)
                 yield "data: [DONE]\n\n"
             return GenerationResponse(deps.state["sched"], msgs, opts, events, media_type="text/event-stream",
+                                      queue_updates=req.queue_updates,
                                      headers={"Cache-Control": "no-cache",
                                               "X-Accel-Buffering": "no"})
 

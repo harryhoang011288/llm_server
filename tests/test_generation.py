@@ -75,3 +75,28 @@ def test_nonstream_disconnect_while_waiting_for_engine(make_server):
         assert time.monotonic() < deadline
         time.sleep(0.05)
     assert s.chat().status_code == 200
+
+
+def test_opt_in_queue_updates_and_cancellation(make_server):
+    s = make_server("--model", "echo", "--parallel", 1, "--max-queue", 2)
+    body = {"messages": [{"role": "user", "content": "slow " * 60}], "stream": True, "queue_updates": True}
+    url = "/v1/chat/completions"
+    with s.client.stream("POST", url, json=body) as active:
+        first = active.iter_lines()
+        assert '"assistant"' in next(first)
+        with s.client.stream("POST", url, json=body) as queued:
+            one = queued.iter_lines()
+            assert '"queue_position":1' in next(one)
+            with s.client.stream("POST", url, json=body) as second:
+                two = second.iter_lines()
+                assert '"queue_position":2' in next(two)
+                assert s.post(url, json=body).status_code == 503
+                queued.close()
+                assert any('"queue_position":1' in line for line in two)
+                active.close()
+                assert any('"assistant"' in line for line in two)
+    deadline = time.monotonic() + 5
+    while s.get("/health").json()["active"]:
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    assert "queue_position" not in s.chat("normal", stream=True).text

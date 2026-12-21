@@ -35,6 +35,23 @@ and installs from a single script: `install.ps1` on Windows, `install.sh` on Lin
 > Report problems with the files in the `logs` folder (`%LOCALAPPDATA%\LLMServer\logs` on a PC,
 > `<data folder>\logs` on a server).
 
+## Chat controls
+
+While waiting, you can see your queue position. Scroll up during a reply to pause
+automatic scrolling. Select **Latest** to follow the reply again. **Stop** or
+**Esc** cancels a waiting request or stops a reply. Use **Continue** to resume
+from a partial answer.
+
+- Press **/** outside a text field to focus the composer, **Ctrl+K** to search
+  chats or **Ctrl+Shift+O** to start a chat. On Mac, use **Cmd** for **Ctrl**.
+- Settings includes system, light and dark themes and reasoning visibility.
+  Expand or collapse reasoning on individual messages. New messages show local times.
+- After a reply finishes, copy a code block, download it as plain text or expand
+  long blocks. Highlighting waits until the reply finishes.
+- Unsent text survives a reload in the same tab when session storage is available.
+  Drafts are separate by account and chat, with one shared new-chat draft per
+  account in the tab. Sending clears the draft. Attachments are excluded.
+
 ## Cloud server (Windows Server VM)
 
 Server mode installs the server as a Windows service behind **Caddy**, which serves it at
