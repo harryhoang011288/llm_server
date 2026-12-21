@@ -136,6 +136,12 @@ def main():
               f"HTTP {s}")
         check("tools list", s == 200 and "calculator" in t, f"HTTP {s} {t[:200]}")
 
+        s, _, t = call(local, a.local + "/v1/chat/completions", {
+            "messages": [{"role": "user", "content": "tool contract probe"}],
+            "tools": [{"type": "function", "function": {"name": "offered"}}],
+            "tool_choice": {"type": "function", "function": {"name": "missing"}}})
+        check("reject unavailable named tool", s == 400 and "tool_choice" in t, f"HTTP {s} {t[:200]}")
+
     if a.public:
         pub = opener(a.insecure)
         s, hd, _ = call(pub, a.public + "/")

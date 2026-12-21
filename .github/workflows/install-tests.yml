@@ -19,6 +19,7 @@ on:
       - "linux/**"
       - "tools/smoke_test.py"
       - "llmserver/backends.py"
+      - "llmserver/tool_*.py"
       - ".github/workflows/install-tests.yml"
 
 permissions:
