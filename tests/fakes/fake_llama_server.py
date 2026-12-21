@@ -142,9 +142,15 @@ class Handler(BaseHTTPRequestHandler):
             if last["role"] == "user" and tools and "tool:" in str(content):
                 import re
                 calls = []
-                for m in re.finditer(r"tool:([\w-]+)\s*(\{[^{}]*\})?", str(content)):
+                marker = re.compile(r"tool:([\w-]+)\s*")
+                pos = 0
+                while (m := marker.search(str(content), pos)):
+                    pos = m.end()
+                    args = {}
+                    if str(content).startswith("{", pos):
+                        args, pos = json.JSONDecoder().raw_decode(str(content), pos)
                     if m.group(1) in tools:
-                        calls.append((m.group(1), json.loads(m.group(2) or "{}")))
+                        calls.append((m.group(1), args))
                 if calls:
                     return tool_calls(calls)
             if last["role"] == "user" and "web_search" in tools and "news" in text:

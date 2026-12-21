@@ -178,3 +178,183 @@ def test_quota_keeps_original(tmp_path):
     with pytest.raises(ValueError, match="space"):
         store.save("a", "out.xlsx", b"X" * 200_000, preserve_existing=True)
     assert store.get("a", upload["id"])["size"] == 900_000
+
+
+@pytest.mark.parametrize("mode,count", [("inner", 1), ("left", 2), ("full", 3)])
+def test_join(mode, count):
+    from office_tools import reports
+
+    ctx = Context(**{"a.csv": b"ID,Line,Price\n001,A,2\n002,A,3", "b.csv": b"Price,Line,ID\n4,A,001\n5,B,001"})
+    reports.merge(dict(mode=mode, sources=[dict(file="a.csv"), dict(file="b.csv")], keys=["ID", "Line"]), ctx)
+    assert (
+        list(ctx.book().active.values)
+        == [
+            ("ID", "Line", "Price", "Right.Price"),
+            ("001", "A", "2", "4"),
+            ("002", "A", "3", None),
+            ("001", "B", None, "5"),
+        ][: count + 1]
+    )
+
+
+def test_append_sheets():
+    from office_tools import reports
+
+    book = openpyxl.Workbook()
+    book.active.title = "Jan"
+    book.active.append(["Mã", "VND"])
+    book.active.append(["001", 90])
+    ws = book.create_sheet("Feb")
+    ws.append(["VND", "Mã"])
+    ws.append([125, "002"])
+    data = io.BytesIO()
+    book.save(data)
+    ctx = Context(**{"sales.xlsx": data.getvalue()})
+    sources = [dict(file="sales.xlsx", sheet=n) for n in ("Feb", "Jan")]
+    reports.merge(dict(mode="append", sources=sources), ctx)
+    assert list(ctx.book().active.values) == [("VND", "Mã"), (125, "002"), (90, "001")]
+
+
+@pytest.mark.parametrize("bad", [b"1,a\n1,b", b",missing"])
+@pytest.mark.parametrize("side", [0, 1])
+def test_reject_unsafe_keys(bad, side):
+    from office_tools import reports
+
+    files = {"a.csv": b"ID,X\n1,a", "b.csv": b"ID,X\n2,b"}
+    files[list(files)[side]] = b"ID,X\n" + bad
+    ctx = Context(**files)
+    with pytest.raises(ValueError, match="key"):
+        reports.merge(dict(mode="full", sources=[dict(file=f) for f in files], keys=["ID"]), ctx)
+    assert ctx.data is None
+
+
+def test_append_schema_and_source_guards():
+    from office_tools import reports
+
+    ctx = Context(**{"a.csv": b"ID,X\n1,a", "b.csv": b"ID,Y\n1,a"})
+    for files in [["a.csv", "a.csv"], ["a.csv", "b.csv"], ["a.csv", "other.csv"]]:
+        with pytest.raises(ValueError):
+            reports.merge(dict(mode="append", sources=[dict(file=f) for f in files]), ctx)
+    assert ctx.data is None
+
+
+def test_reconciliation_balances_and_variance():
+    ctx = Context(
+        **{
+            "a.csv": b"ID;Amount;Name\n01;0,10;A\n02;10,00;B\n03;7;C\n04;1;D\n04;2;E",
+            "b.csv": b"ID;Amount;Name\n01;0,11;Z\n02;9,98;B\n05;3;F\n04;3;E",
+        }
+    )
+    args = dict(before="a.csv", after="b.csv", keys=["ID"], amounts=["Amount"], tolerance="0.01", decimal_comma=True)
+    ss.compare(args, ctx)
+    book = ctx.book()
+    assert list(book["Balances"].values)[1] == ("Amount", 20.1, 16.09, -4.01, 0.01)
+    assert list(book["Variances"].values)[1:] == [
+        ("01", "Amount", "0,10", "0,11", 0.01, "Within"),
+        ("02", "Amount", "10,00", "9,98", -0.02, "Outside"),
+    ]
+    assert list(book["Changes"].values)[1:] == [("01", "Name", "A", "Z"), ("02", "Amount", "10,00", "9,98")]
+    assert len(list(book["Duplicates"].values)) == 4
+    assert list(book["Added"].values)[1][0] == "05"
+    assert list(book["Removed"].values)[1][0] == "03"
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        dict(tolerance="1"),
+        dict(amounts=["X"], tolerance="-1"),
+        dict(amounts=["ID"]),
+        dict(amounts=["X"], tolerance="NaN"),
+        dict(amounts=["X"]),
+    ],
+)
+def test_reconciliation_invalid(options):
+    ctx = Context(**{"a.csv": b"ID,X\n1,2", "b.csv": b"ID,X\n2,bad"})
+    with pytest.raises(ValueError):
+        ss.compare(dict(before="a.csv", after="b.csv", keys=["ID"], **options), ctx)
+    assert ctx.data is None
+
+
+def test_pivot_subtotals():
+    from office_tools import reports
+
+    ctx = Context(**{"a.csv": b"Region,City,Quarter,Amount\nB,C,Q1,0.1\nA,C,Q2,0.2\nB,D,Q2,0.3\nB,C,Q1,0.2"})
+    args = dict(rows=["Region", "City"], across="Quarter")
+    reports.pivot(dict(**args, function="sum", value="Amount"), ctx)
+    assert list(ctx.book().active.values) == [
+        ("Level", "Region", "City", "Q1", "Q2", "Total"),
+        ("Detail", "A", "C", 0, 0.2, 0.2),
+        ("Subtotal", "A", None, 0, 0.2, 0.2),
+        ("Detail", "B", "C", 0.3, 0, 0.3),
+        ("Detail", "B", "D", 0, 0.3, 0.3),
+        ("Subtotal", "B", None, 0.3, 0.3, 0.6),
+        ("Grand total", None, None, 0.3, 0.5, 0.8),
+    ]
+    reports.pivot(dict(**args, function="count", subtotals=False), ctx)
+    rows = list(ctx.book().active.values)
+    assert len(rows) == 5 and rows[-1] == ("Grand total", None, None, 2, 2, 4)
+
+
+def test_validation_issues():
+    from office_tools import reports
+
+    ctx = Context(
+        **{"a.csv": b"ID,Day,Net,Tax,Total\n001,2024-02-29,0.1,0.2,0.3\n001,2025-02-29,2,3,6\n,2025-02-28,=1+1,3,6"}
+    )
+    reports.validate(dict(keys=["ID"], dates=["Day"], total=dict(column="Total", parts=["Net", "Tax"])), ctx)
+    book = ctx.book()
+    assert list(book["Issues"].values)[1:] == [
+        (3, "ID", "Duplicate of row 2", None, None),
+        (3, "Day", "Invalid date", "%Y-%m-%d", "2025-02-29"),
+        (3, "Total", "Incorrect total", 5, "6"),
+        (4, "ID", "Missing", None, None),
+        (4, "Net", "Invalid number", None, "=1+1"),
+    ]
+    assert book["Issues"]["E6"].data_type == "s"
+    assert list(book["Summary"].values)[-1] == ("Rows with issues", 2)
+
+
+def test_bounds_and_no_preview(monkeypatch):
+    from office_tools import reports
+
+    ctx = Context()
+    ctx.user_text = '<file name="a.csv">ID,X\n1,1</file>'
+    with pytest.raises(ValueError):
+        reports.validate({}, ctx)
+    ctx = Context(**{"a.csv": b"A,B\n1,Q1\n2,Q2\n3,Q3"})
+    monkeypatch.setattr(ss, "MAX_COLUMNS", 5)
+    with pytest.raises(ValueError, match="pivot columns"):
+        reports.pivot(dict(rows=["A"], across="B", function="count"), ctx)
+    assert ctx.data is None
+
+
+def test_report_tools_end_to_end(make_server):
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
+    tools = {t["name"]: t for t in s.get("/api/tools").json()["tools"]}
+    files = ["a.csv", "b.csv"]
+    ids = [
+        s.post("/v1/files/extract", files={"file": (name, b"ID,Group,Amount\n001,A,2")}, data={"keep": "true"}).json()[
+            "id"
+        ]
+        for name in files
+    ]
+    for name, args in [
+        ("merge_tables", dict(sources=[dict(file=f) for f in files], mode="append")),
+        ("pivot_table", dict(file="a.csv", rows=["ID"], across="Group", value="Amount", function="sum")),
+        ("validate_table", dict(file="b.csv", keys=["ID"])),
+    ]:
+        assert not tools[name]["enabled"]
+        assert s.client.patch("/api/tools/" + name, json={"enabled": True}).status_code == 200
+        prompt = "tool:" + name + " " + json.dumps(args)
+        _, events = s.stream(prompt, server_tools=[name], file_ids=ids)
+        url = next(e["search"]["files"][0]["url"] for e in events if e.get("search", {}).get("files"))
+        assert s.get(url).content.startswith(b"PK")
+    set_password(s, "admin-pass-12")
+    s.post(
+        "/api/users", json={"username": "ana", "password": "ana-password-1", "limits": {"tools": ["validate_table"]}}
+    )
+    member = s.login("ana", "ana-password-1")
+    assert [t["name"] for t in member.get("/api/tools").json()["tools"]] == ["validate_table"]
+    assert member.get(url).status_code == 404
+    assert not s.chat(prompt, client=member, server_tools=True, file_ids=ids).json().get("files")

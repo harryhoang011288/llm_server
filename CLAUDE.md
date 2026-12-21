@@ -43,6 +43,7 @@ server: `accounts.db` lives next to it.
   through and come back as `tool_calls`. **Office tools** bundled in `office_tools/`: `make_file`
   (docx/xlsx/pptx from Markdown, download button), `analyze_table` (exact sums/group/pivot over an
   attached xlsx/csv), opt-in `transform_table` and `compare_tables` (full file exports),
+  opt-in `merge_tables`, `pivot_table` and `validate_table` (Excel reports),
   `convert_units` (pint), `convert_currency` (free rates feed, needs web).
 - **Web search** (Brave with a key, else DuckDuckGo) and **knowledge base** (embeddings + FTS5, RRF),
   both as tools the model chooses to call; cited as [n].
@@ -98,7 +99,7 @@ llmserver/               The application, one module per area:
   state.py                 objects set at start (KB, TOOLS, FILES, SETTINGS, READ_URL_ANY):
                            always `from . import state as shared` and `shared.KB`, never `from .state import KB`
   paths.py                 HERE = the app folder (static/, office_tools/, default data paths)
-office_tools/*.py        Bundled server tools in plugin format, loaded as built-ins (make_file, analyze_table, spreadsheets, convert)
+office_tools/*.py        Bundled server tools in plugin format, loaded as built-ins (make_file, analyze_table, spreadsheets, reports, convert)
 static/index.html        Chat page markup with all panels (Settings, Models, Knowledge, Users, Connect, Usage, Assistants)
 static/app.css           The chat page's styles; it and the scripts are served with Cache-Control: no-cache
 static/app-*.js          The chat page's script, one classic script per area, loaded in the order index.html lists:
