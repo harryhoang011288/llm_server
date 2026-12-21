@@ -1,0 +1,62 @@
+name: Tool benchmarks
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  cpu:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.head_ref, 'phase-9')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [tools, thinking, grounding, quality, memory, performance]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt -r requirements-dev.txt
+      - if: matrix.suite == 'memory'
+        run: python -m playwright install --with-deps chromium
+      - name: Run isolated CPU benchmark
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          set -euo pipefail
+          mkdir engine reports
+          curl -fsSL --retry 3 https://github.com/ggml-org/llama.cpp/releases/download/b13559/llama-b13559-bin-ubuntu-x64.tar.gz -o engine.tar.gz
+          tar -xzf engine.tar.gz -C engine --strip-components=1
+          curl -fsSL --retry 3 https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf -o qwen.gguf
+          python llm_server.py serve --device cpu --llama-server "$PWD/engine/llama-server" --model "$PWD/qwen.gguf" --embed-model echo --parallel 1 --ctx 4096 --config "$RUNNER_TEMP/config.json" >server.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" || true' EXIT
+          for attempt in {1..90}; do
+            if curl -fsS http://127.0.0.1:8000/health | grep -Eq '"status": *"ok"'; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8000/health || { tail server.log; exit 1; }
+          case "$SUITE" in
+            tools) python tools/benchmark_tools.py --port 8000 --output reports/tools.json ;;
+            thinking) python tools/benchmark_tools.py --port 8000 --thinking --output reports/thinking.json ;;
+            grounding) python tools/benchmark_grounding.py --port 8000 --output reports/grounding.json ;;
+            memory) python tools/benchmark_memory.py --port 8000 --reference --output reports/memory.json ;;
+            quality) python tools/quality.py --port 8000 --output reports/quality.json ;;
+            performance)
+              python tools/benchmark.py chat --clients 2 --requests 20 --warmup 2 | tee reports/chat.json
+              python tools/benchmark.py embeddings --clients 8 --requests 80 | tee reports/echo-embeddings.json ;;
+          esac
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: benchmark-${{ matrix.suite }}
+          path: reports/
+          retention-days: 7

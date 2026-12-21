@@ -1,0 +1,21 @@
+# Tool calling benchmark
+
+Run `python tools/benchmark_tools.py --output replay.json` for deterministic CI replay.
+The scripted backend supplies the expected calls and final response, exercising
+dispatch and scoring. This is a fixture check and cannot measure model accuracy.
+
+For natural-language decisions, start an isolated instruction model with at least
+4096 tokens of context. Run `python tools/benchmark_tools.py --port 8000 --output off.json`
+and repeat with `--thinking --output on.json`. These requests count toward usage.
+Use the same model, engine, settings and script when comparing builds.
+
+The local loop offers real schemas as client functions to the model endpoint.
+Handlers return synthetic result codes. Nothing is uploaded, fetched or written
+by a tool. Each language has 14 templates with ten variations. Selection measures
+exact tool order, arguments require the expected fields, and the final answer
+must exactly echo the last result code. Recovery starts with a failed call in
+history. Multi-step cases require inspection before a total. No-tool cases need
+a nonempty response without a call. Scores are [passes, evaluated cases].
+Inspect errors and individual misses before drawing conclusions. This measures
+instruction following on a small synthetic catalog, not spreadsheet math or
+overall model quality. Transport errors fail the run. Live scores are descriptive.
