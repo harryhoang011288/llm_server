@@ -50,8 +50,20 @@ def register(app, deps):
         return resp
 
     @app.get("/api/chats")
-    def list_chats(request: Request, q: Optional[str] = None):
-        return {"chats": auth.accounts.list_chats(user_of(request)["id"], q)}
+    def list_chats(request: Request, q: Optional[str] = None, folder: Optional[str] = None, favorites: bool = False):
+        uid = user_of(request)["id"]
+        return {"chats": auth.accounts.list_chats(uid, q, folder, favorites),
+                "folders": auth.accounts.chat_folders(uid)}
+
+    @app.patch("/api/chats")
+    def organize_chats(request: Request, body: dict):
+        try:
+            auth.accounts.organize_chats(user_of(request)["id"], body.pop("ids", None), body)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        except LookupError as e:
+            raise HTTPException(status_code=404, detail=str(e))
+        return {"ok": True}
 
     @app.get("/api/chats/{cid}")
     def get_chat(cid: str, request: Request):

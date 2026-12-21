@@ -72,6 +72,18 @@ def wait_ready(op, base, minutes):
 
 
 def chat_checks(op, base, label):
+    # Verify installed assets and metadata API locally and through the signed-in proxy.
+    # Do not log conversation names or create data on a live installation.
+    s, _, t = call(op, base + "/api/chats?favorites=true")
+    try:
+        listing = json.loads(t)
+        ok = (s == 200 and isinstance(listing["folders"], list) and isinstance(listing["chats"], list)
+              and all(c["favorite"] is True and "data" not in c for c in listing["chats"]))
+    except (ValueError, KeyError, TypeError):
+        ok = False
+    check(f"{label}: favorite chat metadata", ok, f"HTTP {s}")
+    s, _, t = call(op, base + "/static/app-organize.js")
+    check(f"{label}: chat organization script", s == 200 and "refreshChats" in t, f"HTTP {s}")
     body = {"messages": [{"role": "user", "content": "Say hello."}], "max_tokens": 12, "temperature": 0}
     s, _, t = call(op, base + "/v1/chat/completions", body)
     ok = s == 200

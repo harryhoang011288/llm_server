@@ -52,6 +52,17 @@ from a partial answer.
   Drafts are separate by account and chat, with one shared new-chat draft per
   account in the tab. Sending clears the draft. Attachments are excluded.
 
+### Organize and find chats
+
+- Click the star beside a saved chat, then use **Favorites** in the sidebar to find it again.
+- Choose **Select**, check one or more chats, then **Move to… → New folder** or choose an
+  existing folder. **Unfiled** removes the folder assignment. Empty folders disappear.
+  You can also favorite or unstar the selection. These changes follow your account across devices.
+- **Search chats** works within the selected filter. Results show the newest 500 matches.
+- **Find in this chat** searches displayed questions and answers locally. Use Enter or
+  Shift+Enter for the next or previous match and Escape to close. It skips reasoning and
+  attachment contents. Use the sidebar menu to access these controls on a phone.
+
 ## Cloud server (Windows Server VM)
 
 Server mode installs the server as a Windows service behind **Caddy**, which serves it at

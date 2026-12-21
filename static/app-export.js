@@ -3,7 +3,7 @@
 "use strict";
 async function chatFor(meta) {
   let c = loadedChats.get(meta.id);
-  if (!c) { c = await Chats.get(meta.id); c.messages = c.messages || []; loadedChats.set(c.id, c); }
+  if (!c) { c = await Chats.get(meta.id); c.messages = c.messages || []; }
   return c;
 }
 function exportFileName(chat, ext) {

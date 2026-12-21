@@ -5,10 +5,10 @@ function renderSidebar() {
   const q = $("search").value.trim();
   const list = $("chatList");
   list.innerHTML = "";
-  const shown = (q && searchHits ? searchHits : chats).slice().sort((a, b) => b.updated - a.updated);
+  const shown = (searchHits || chats).slice().sort((a, b) => b.updated - a.updated).slice(0, 500);
   if (!shown.length) {
     const d = document.createElement("div");
-    d.className = "no-chats"; d.textContent = q ? "No matching chats." : "No saved chats yet.";
+    d.className = "no-chats"; d.textContent = q || searchHits ? "No matching chats." : "No saved chats yet.";
     list.appendChild(d); return;
   }
   for (const c of shown) {
@@ -16,9 +16,27 @@ function renderSidebar() {
     row.className = "chat-item" + (current && c.id === current.id ? " active" : "");
     const t = document.createElement("span");
     t.className = "t"; t.textContent = c.title; t.title = c.title;
+    if (!$("bulkChats").hidden) {
+      const check = document.createElement("input");
+      check.type = "checkbox"; check.checked = selectedChats.has(c.id);
+      check.setAttribute("aria-label", "Select " + c.title);
+      check.onchange = () => {
+        if (check.checked) selectedChats.add(c.id); else selectedChats.delete(c.id);
+        updateSelection();
+      };
+      row.append(check, t);
+      row.onclick = e => { if (e.target !== check) check.click(); };
+      list.appendChild(row);
+      continue;
+    }
     const exp = btn("⤓", b => exportMenu(c, b), "Save as Markdown or PDF");
     exp.classList.add("export-btn");
-    row.append(t,
+    const star = btn(c.favorite ? "★" : "☆", () => organize([c.id], {favorite: !c.favorite}), "Favorite");
+    star.className = "star";
+    star.setAttribute("aria-label", "Favorite " + c.title);
+    star.setAttribute("aria-pressed", String(!!c.favorite));
+    if (c.folder) t.title += " · " + c.folder;
+    row.append(star, t,
       exp,
       btn("✎", () => renameChat(c), "Rename"),
       btn("✕", () => deleteChat(c), "Delete"));
@@ -26,26 +44,18 @@ function renderSidebar() {
     list.appendChild(row);
   }
 }
-let searchTimer = null;
-function onSearch() {
-  clearTimeout(searchTimer);
-  const q = $("search").value.trim();
-  if (!q) { searchHits = null; renderSidebar(); return; }
-  searchTimer = setTimeout(async () => {
-    try { searchHits = await Chats.list(q); } catch { searchHits = []; }
-    renderSidebar();
-  }, 250);
-}
-
 function closeSidebar() { $("sidebar").classList.remove("open"); $("scrim").classList.remove("open"); }
 
 async function save(chat = current) {
   if (!chat || chat._deleted || !chat.messages.length) return;
   chat.updated = Date.now();
-  loadedChats.set(chat.id, chat);
+  chat._dirty = true;
+  rememberChat(chat);
   const meta = { id: chat.id, title: chat.title, updated: chat.updated, assistantId: chat.assistantId };
   const i = chats.findIndex(c => c.id === chat.id);
-  if (i >= 0) chats[i] = meta; else chats.push(meta);
+  if (i >= 0) Object.assign(chats[i], meta); else chats.push(meta);
+  const hit = searchHits?.find(c => c.id === chat.id);
+  if (hit) Object.assign(hit, meta);
   if (chat === current) store.set("llm_open", chat.id);
   renderSidebar();
   try { await Chats.put(chat); }
@@ -56,6 +66,7 @@ async function save(chat = current) {
 let formatted = new WeakMap();
 let opening = 0;
 function leaveChat() {
+  closeFind();
   cancelListening();
   formatted = new WeakMap();
   saveDraft();
@@ -84,11 +95,10 @@ async function openChat(meta) {
     try { c = await Chats.get(meta.id); }
     catch (e) { showError("Couldn't open this chat: " + e.message); return; }
     c.messages = c.messages || [];
-    loadedChats.set(c.id, c);
   }
   if (token !== opening) return;
   leaveChat();
-  current = c; store.set("llm_open", c.id);
+  current = c; rememberChat(c); store.set("llm_open", c.id);
   restoreDraft();
   showAssistant();
   renderMessages(); renderSidebar(); closeSidebar();
@@ -101,9 +111,9 @@ async function renameChat(meta) {
   if (!t || !t.trim()) return;
   const c = loadedChats.get(meta.id) || await Chats.get(meta.id);
   c.title = meta.title = t.trim().slice(0, 80);
-  loadedChats.set(c.id, c);
+  c._dirty = true; rememberChat(c);
   const m = chats.find(x => x.id === c.id); if (m) m.title = c.title;
-  await Chats.put(c);
+  try { await Chats.put(c); } catch (e) { organizationError(e.message); }
   renderSidebar();
 }
 
@@ -120,6 +130,7 @@ async function deleteChat(meta) {
   if (searchHits) searchHits = searchHits.filter(x => x.id !== meta.id);
   loadedChats.delete(meta.id);
   if (current && current.id === meta.id) newChat(); else renderSidebar();
+  if (meta.folder || searchHits) refreshChats();
 }
 
 function lastIndex(role) {
@@ -129,6 +140,7 @@ function lastIndex(role) {
 
 function renderMessages() {
   const box = $("messages"), top = $("chat").scrollTop;
+  if (!$("findBar").hidden) scheduleFind();
   box.innerHTML = "";
   if (!current || !current.messages.length) {
     box.innerHTML = '<div class="empty">Send a message to start.</div>'; return;

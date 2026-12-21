@@ -325,3 +325,18 @@ form { max-width: 800px; margin: 0 auto; display: flex; gap: 8px; align-items: f
   #printView .pv-sources { font-size: 9pt; color: #333; word-break: break-all; }
   #printView table { border-collapse: collapse; } #printView td, #printView th { border: 1px solid #ccc; padding: 2pt 4pt; }
 }
+
+.organize, #findBar { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.organize select, #findQuery { min-width: 0; flex: 1; }
+.organize button, #findBar button { padding: 5px 8px; }
+#picked { flex: 1; }
+#moveChats { width: 100%; margin-top: 6px; }
+#organizeError { color: var(--err); font-size: 13px; overflow-wrap: anywhere; }
+.chat-item .star { visibility: visible; font-size: 17px; }
+.chat-item .star[aria-pressed="true"] { color: var(--accent); }
+.chat-item:focus-within button { visibility: visible; }
+@media (hover: none) { .chat-item button { visibility: visible; } }
+#findBar { padding: 6px 10px; border-bottom: 1px solid var(--border); }
+#findQuery { max-width: 38em; }
+.bubble.found { outline: 2px solid var(--accent); }
+::highlight(chat-match) { background: #ffdf72; color: #201900; }

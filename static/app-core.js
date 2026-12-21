@@ -13,12 +13,21 @@ const MAX_IMAGES = 4;
 // Chats are saved on the server under the signed-in account.
 const serialize = c => JSON.stringify(c, (k, v) => (k.startsWith("_") ? undefined : v));
 const Chats = {
-  async list(q) { return (await api("/api/chats" + (q ? "?q=" + encodeURIComponent(q) : ""))).chats; },
+  async list() {
+    const result = await api("/api/chats");
+    setChatFolders(result.folders || []);
+    return result.chats;
+  },
   async get(id) { return await api("/api/chats/" + encodeURIComponent(id)); },
   put(c) {  // saves in order, even when several saves overlap
     c._saving = (c._saving || Promise.resolve()).catch(() => {}).then(() =>
       api("/api/chats/" + encodeURIComponent(c.id), { method: "PUT", body: serialize(c) }));
-    return c._saving;
+    const pending = c._saving;
+    c._dirty = true;
+    return pending.then(result => {
+      if (pending === c._saving) { c._dirty = false; trimChats(); }
+      return result;
+    });
   },
   async del(id) { await api("/api/chats/" + encodeURIComponent(id), { method: "DELETE" }); },
 };
@@ -47,7 +56,19 @@ async function importBrowserChats() {
 }
 
 let chats = [];          // this account's chats: {id, title, updated, assistantId}
-const loadedChats = new Map();  // full chats fetched so far
+const loadedChats = new Map();
+function trimChats() {
+  // Keep the most recently used full chats. Failed writes stay recoverable.
+  for (const [id, chat] of loadedChats) {
+    if (loadedChats.size <= 6) break;
+    if (chat !== current && !chat._dirty && !chat._generating) loadedChats.delete(id);
+  }
+}
+function rememberChat(chat) {
+  loadedChats.delete(chat.id);
+  loadedChats.set(chat.id, chat);
+  trimChats();
+}
 let searchHits = null;   // server search results while searching
 let me = null;           // {user: {username, role, limits}, local, usage_today}
 const isAdmin = () => !!(me && me.user.role === "admin");

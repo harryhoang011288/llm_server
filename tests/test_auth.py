@@ -321,3 +321,53 @@ def test_an_admin_who_can_sign_in_always_remains(family):
     assert s.client.patch(f"/api/users/{admin_id}", json={"disabled": True}).status_code == 200
     r = s.client.delete(f"/api/users/{boss['id']}")      # would leave only a disabled admin
     assert r.status_code == 400 and "last admin" in r.json()["detail"]
+
+
+def test_organize_private_chats(family):
+    maria = family.login("maria", "maria-pass-1")
+    tom = family.login("tom", "tom-pass-123")
+    for client, cid in [(maria, "a"), (maria, "b"), (tom, "a"), (tom, "c")]:
+        assert client.put("/api/chats/" + cid, json={"title": cid, "updated": 1}).is_success
+    url = "/api/chats"
+    assert maria.patch(url, json={"ids": ["a", "c"], "favorite": True}).status_code == 404
+    assert not maria.get(url + "?favorites=true").json()["chats"]
+    for bad in ({"folder": " "}, {"folder": "x" * 65}, {"favorite": "false"}, {"user_id": "tom"}):
+        assert maria.patch(url, json={"ids": ["a"], **bad}).status_code == 400
+    assert maria.patch(url, json={"ids": ["a", "b"], "folder": " Work ", "favorite": True}).is_success
+    assert tom.get(url).json()["folders"] == []
+    assert not tom.get(url + "?favorites=true").json()["chats"]
+    maria.put(url + "/a", json={"title": "Edited", "assistantId": "coder", "updated": 2})
+    rows = maria.get(url + "?favorites=true&folder=Work").json()["chats"]
+    assert len(rows) == 2 and rows[0]["assistantId"] == "coder"
+    assert maria.patch(url, json={"ids": ["a"], "folder": "", "favorite": False}).is_success
+    assert [c["id"] for c in maria.get(url + "?folder=").json()["chats"]] == ["a"]
+    maria.delete(url + "/b")
+    assert not maria.get(url).json()["folders"]
+
+
+def test_legacy_chat_metadata(tmp_path):
+    import sqlite3
+    from llmserver.accounts import Accounts
+
+    path = tmp_path / "accounts.db"
+    db = sqlite3.connect(path)
+    db.execute("CREATE TABLE chats (id TEXT, user_id TEXT, title TEXT, updated REAL, data TEXT, PRIMARY KEY(user_id,id))")
+    db.executemany("INSERT INTO chats VALUES (?, 'u', 'Title', ?, ?)",
+                   [(str(i), i, '{"assistantId":"old"}') for i in range(502)])
+    db.commit()
+    db.close()
+    accounts = Accounts(path)
+    accounts.organize_chats("u", ["0"], {"folder": "Archive", "favorite": True})
+    accounts.db.close()
+    accounts = Accounts(path)
+    # Ordinary sidebar and organization operations must not read message content.
+    def guard(action, table, column, *other):
+        if action == sqlite3.SQLITE_READ and table == "chats" and column == "data":
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+    accounts.db.set_authorizer(guard)
+    assert len(accounts.list_chats("u")) == 500
+    assert accounts.list_chats("u", favorites=True)[0]["assistantId"] == "old"
+    assert accounts.list_chats("u", folder="Archive")[0]["id"] == "0"
+    accounts.organize_chats("u", ["0"], {"favorite": False})
+    accounts.db.close()

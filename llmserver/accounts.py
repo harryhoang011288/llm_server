@@ -120,6 +120,7 @@ class Accounts:
                 CREATE TABLE IF NOT EXISTS login_failures (ip TEXT, t REAL);
                 CREATE INDEX IF NOT EXISTS idx_login_failures ON login_failures(ip, t);
             """)
+            self._init_chat_metadata()
             cols = [r[1] for r in self.db.execute("PRAGMA table_info(users)")]
             if "must_change" not in cols:  # added for public servers (short old passwords)
                 self.db.execute("ALTER TABLE users ADD COLUMN must_change INTEGER DEFAULT 0")
@@ -293,21 +294,70 @@ class Accounts:
             self.db.commit()
 
     # ---- chats (each user only ever sees their own)
-    def list_chats(self, uid: str, q: Optional[str] = None) -> List[dict]:
-        sql, args = "SELECT id, title, updated, data FROM chats WHERE user_id = ?", [uid]
+    def _init_chat_metadata(self):
+        # Keep the original chats table readable by older versions. Backfill one
+        # record at a time, including chats added while running an older version.
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self.db.execute("""CREATE TABLE IF NOT EXISTS chat_meta (
+                user_id TEXT, id TEXT, assistant TEXT, folder TEXT NOT NULL DEFAULT '',
+                favorite INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (user_id, id))""")
+            self.db.execute("CREATE INDEX IF NOT EXISTS idx_chat_folder ON chat_meta(user_id, folder)")
+            self.db.execute("""CREATE TRIGGER IF NOT EXISTS remove_chat_meta AFTER DELETE ON chats
+                BEGIN DELETE FROM chat_meta WHERE user_id = OLD.user_id AND id = OLD.id; END""")
+            rows = self.db.execute("""SELECT user_id, id, data FROM chats c WHERE NOT EXISTS
+                (SELECT 1 FROM chat_meta m WHERE m.user_id = c.user_id AND m.id = c.id)""")
+            for uid, cid, data in rows:
+                try:
+                    aid = json.loads(data).get("assistantId")
+                except (ValueError, AttributeError, TypeError, RecursionError):
+                    aid = None
+                self.db.execute("INSERT INTO chat_meta(user_id, id, assistant) VALUES (?, ?, ?)",
+                                (uid, cid, aid if isinstance(aid, str) else None))
+
+    def list_chats(self, uid: str, q: Optional[str] = None, folder=None, favorites=False) -> List[dict]:
+        sql = ("SELECT c.id, c.title, c.updated, m.assistant, m.folder, m.favorite "
+               "FROM chats c JOIN chat_meta m USING(user_id, id) WHERE c.user_id = ?")
+        args = [uid]
+        if folder is not None:
+            sql += " AND m.folder = ?"
+            args.append(folder)
+        if favorites:
+            sql += " AND m.favorite = 1"
         if q:
-            sql += " AND (title LIKE ? OR data LIKE ?)"
+            sql += " AND (c.title LIKE ? OR c.data LIKE ?)"
             args += [f"%{q}%", f"%{q}%"]
         with self.lock:
-            rows = self.db.execute(sql + " ORDER BY updated DESC LIMIT 500", args).fetchall()
-        out = []
-        for cid, title, updated, data in rows:
-            try:
-                aid = json.loads(data).get("assistantId")
-            except ValueError:
-                aid = None
-            out.append({"id": cid, "title": title, "updated": updated, "assistantId": aid})
-        return out
+            rows = self.db.execute(sql + " ORDER BY c.updated DESC LIMIT 500", args).fetchall()
+        return [{"id": cid, "title": title, "updated": updated, "assistantId": aid,
+                 "folder": name, "favorite": bool(star)} for cid, title, updated, aid, name, star in rows]
+
+    def chat_folders(self, uid):
+        with self.lock:
+            return [r[0] for r in self.db.execute(
+                "SELECT DISTINCT folder FROM chat_meta WHERE user_id = ? AND folder != '' ORDER BY folder", (uid,))]
+
+    def organize_chats(self, uid, ids, changes):
+        # All or nothing, including when a selected chat disappeared on another device.
+        if (not isinstance(ids, list) or not 1 <= len(ids) <= 500
+                or not all(isinstance(i, str) and i for i in ids) or len(set(ids)) != len(ids)):
+            raise ValueError("Select 1 to 500 distinct chats")
+        if not changes or changes.keys() - {"folder", "favorite"}:
+            raise ValueError("Choose a folder or favorite status")
+        if "favorite" in changes and type(changes["favorite"]) is not bool:
+            raise ValueError("Favorite must be true or false")
+        if "folder" in changes:
+            name = changes["folder"]
+            if not isinstance(name, str) or len(name) > 64 or (name and not name.strip()) or not name.isprintable():
+                raise ValueError("Use a folder name of up to 64 printable characters")
+            changes["folder"] = name.strip()
+        fields = ", ".join(key + " = ?" for key in changes)
+        marks = ",".join("?" for _ in ids)
+        with self.lock, self.db:
+            result = self.db.execute(f"UPDATE chat_meta SET {fields} WHERE user_id = ? AND id IN ({marks})",
+                                     [*changes.values(), uid, *ids])
+            if result.rowcount != len(ids):
+                raise LookupError("Chat not found")
 
     def chat_count(self, uid: str) -> int:
         with self.lock:
@@ -322,10 +372,15 @@ class Accounts:
         data = json.dumps(chat)
         if len(data) > 40 * 1024 * 1024:
             raise ValueError("This chat is too large to save (over 40 MB)")
-        with self.lock:
-            self.db.execute("INSERT OR REPLACE INTO chats (id, user_id, title, updated, data) VALUES (?, ?, ?, ?, ?)",
+        aid = chat.get("assistantId")
+        with self.lock, self.db:
+            self.db.execute("INSERT INTO chats (id, user_id, title, updated, data) VALUES (?, ?, ?, ?, ?) "
+                            "ON CONFLICT(user_id, id) DO UPDATE SET title=excluded.title, "
+                            "updated=excluded.updated, data=excluded.data",
                             (cid, uid, str(chat.get("title", ""))[:200], float(chat.get("updated") or time.time()), data))
-            self.db.commit()
+            self.db.execute("INSERT INTO chat_meta(user_id, id, assistant) VALUES (?, ?, ?) "
+                            "ON CONFLICT(user_id, id) DO UPDATE SET assistant=excluded.assistant",
+                            (uid, cid, aid if isinstance(aid, str) else None))
 
     def delete_chat(self, uid: str, cid: str):
         with self.lock:

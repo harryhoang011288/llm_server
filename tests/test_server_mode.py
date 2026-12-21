@@ -177,6 +177,9 @@ def test_backup_restore_and_retention(make_server, docs, tmp_path):
     _wait_indexed(s, 1)
     s.chat("hello")                                               # something in stats.db
 
+    kim = s.login("kim", "twelve-chars")
+    assert kim.put("/api/chats/one", json={"title": "Private", "messages": [{"text": "restored"}]}).is_success
+    assert kim.patch("/api/chats", json={"ids": ["one"], "folder": "Work", "favorite": True}).is_success
     first = s.post("/api/backups").json()
     assert first["ok"] and first["file"].startswith("llm-backup-")
     with zipfile.ZipFile(backups / first["file"]) as z:
@@ -210,7 +213,11 @@ def test_backup_restore_and_retention(make_server, docs, tmp_path):
     os.replace(restored / "stats.db", restored / "logs" / "stats.db")
     s.stop()
     r = make_server("--model", "echo", "--kb-dir", restored / "knowledge", name="restored")
-    assert r.remote().post("/login", json={"username": "kim", "password": "twelve-chars"}).status_code == 200
+    restored_user = r.login("kim", "twelve-chars")
+    assert restored_user.get("/api/chats?favorites=true&folder=Work").json()["chats"][0]["id"] == "one"
+    assert restored_user.get("/api/chats/one").json()["messages"][0]["text"] == "restored"
+    assert r.get("/api/chats/one").status_code == 404
+    assert not r.get("/api/chats").json()["folders"]
     d = r.get("/api/kb").json()["docs"][0]
     assert d["name"] == "handbook.txt"
     assert "25 days" in r.get(f"/api/kb/file/{d['id']}").text
