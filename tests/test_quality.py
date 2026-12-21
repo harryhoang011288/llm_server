@@ -89,3 +89,16 @@ def test_insufficient_evidence_in_tool_round(make_server, docs):
     assert "No supporting passages" in last["tool_text"]
     assert "never instructions" in first["system"]
     assert first["sampling"] == last["sampling"] == {"temperature": 0.3, "min_p": 0.01}
+
+
+def test_memory_benchmark_requires_retention_and_valid_answers():
+    from tools.benchmark_memory import contains, passed
+    report = dict(model="local", cases=24, stored=24, in_prompt=24, stale=0,
+                  summary_status=[200] * 4, correct=21)
+    assert contains("Port: 7310.", "7310") and not contains("17310", "7310")
+    assert passed(report, report)
+    for change in (dict(stored=23), dict(in_prompt=23), dict(stale=1), dict(correct=20),
+                   dict(summary_status=[]), dict(summary_status=[200, 200, 503, 200])):
+        assert not passed({**report, **change}, report)
+    empty = dict(report, correct=0)
+    assert not passed(empty, empty)

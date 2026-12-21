@@ -84,6 +84,8 @@ def chat_checks(op, base, label):
     check(f"{label}: favorite chat metadata", ok, f"HTTP {s}")
     s, _, t = call(op, base + "/static/app-organize.js")
     check(f"{label}: chat organization script", s == 200 and "refreshChats" in t, f"HTTP {s}")
+    s, _, t = call(op, base + "/static/app-memory.js")
+    check(f"{label}: long-chat memory script", s == 200 and "ensureMemory" in t, f"HTTP {s}")
     body = {"messages": [{"role": "user", "content": "Say hello."}], "max_tokens": 12, "temperature": 0}
     s, _, t = call(op, base + "/v1/chat/completions", body)
     ok = s == 200

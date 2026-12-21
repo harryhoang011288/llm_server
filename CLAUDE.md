@@ -100,7 +100,7 @@ office_tools/*.py        Bundled server tools in plugin format, loaded as built-
 static/index.html        Chat page markup with all panels (Settings, Models, Knowledge, Users, Connect, Usage, Assistants)
 static/app.css           The chat page's styles; it and the scripts are served with Cache-Control: no-cache
 static/app-*.js          The chat page's script, one classic script per area, loaded in the order index.html lists:
-                         core (storage, state, helpers, api()), experience, organize, messages, send, voice (speech input), export
+                         core (storage, state, helpers, api()), experience, organize, messages, memory, send, voice (speech input), export
                          (Markdown/PDF), settings, knowledge, tools, connect, usage, selfcheck, models, accounts,
                          main (start-up). One global scope: code that runs
                          while a file loads may only use names from files above it (tools/check_page.js checks)
