@@ -1,0 +1,68 @@
+name: Publish verified v1.0.0
+on:
+  push:
+    branches: [release/v1.0.0-94105be]
+permissions:
+  contents: read
+concurrency: publish-v1-0-0
+env:
+  TARGET: 94105be03d387ebf152d6ca8a3246e56cbfa4c92
+  TAG: v1.0.0
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require tested main and only this workflow change
+        run: |
+          set -eu
+          test "$(git rev-parse origin/main)" = "$TARGET"
+          test "$(git diff --name-only "$TARGET" HEAD)" = ".github/workflows/publish-v1-0-0.yml"
+          test "v$(cat VERSION)" = "$TAG"
+          ! git show-ref --verify --quiet "refs/tags/$TAG"
+  tests:
+    needs: validate
+    uses: ./.github/workflows/check.yml
+  publish:
+    needs: tests
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 94105be03d387ebf152d6ca8a3246e56cbfa4c92
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build versioned installers from verified commit
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$TARGET"
+          python linux/build.py
+          python windows/build.py
+          mkdir artifacts
+          for ext in sh ps1; do
+            cp "dist/install.$ext" "artifacts/llm-server-$TAG.$ext"
+          done
+          cd artifacts
+          sha256sum llm-server-* | tee SHA256SUMS
+      - name: Tag, publish and verify release files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          repo="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$repo/commits/main" --jq .sha)" = "$TARGET"
+          object=$(gh api "$repo/git/tags" -f tag="$TAG" -f message="LLM Server $TAG" -f object="$TARGET" -f type=commit --jq .sha)
+          gh api "$repo/git/refs" -f ref="refs/tags/$TAG" -f sha="$object" --silent
+          test "$(gh api "$repo/commits/$TAG" --jq .sha)" = "$TARGET"
+          gh release create "$TAG" artifacts/* --verify-tag --generate-notes --title "LLM Server $TAG"
+          gh release download "$TAG" --dir downloaded --pattern '*'
+          cmp artifacts/SHA256SUMS downloaded/SHA256SUMS
+          cd downloaded
+          sha256sum -c SHA256SUMS
