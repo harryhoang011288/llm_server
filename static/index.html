@@ -4,6 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>LLM Chat</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/static/icon-192.png" type="image/png">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+<meta id="bar-light" name="theme-color" content="#f7f7f5" media="(prefers-color-scheme: light)">
+<meta id="bar-dark" name="theme-color" content="#161615" media="(prefers-color-scheme: dark)">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="LLM Chat">
 <link id="syntax-light" rel="stylesheet" href="/static/vendor/hl-light.min.css" media="(prefers-color-scheme: light)">
 <link id="syntax-dark" rel="stylesheet" href="/static/vendor/hl-dark.min.css" media="(prefers-color-scheme: dark)">
 <script src="/static/vendor/marked.min.js"></script>
@@ -75,7 +83,7 @@
         <select id="perfParallel"><option value="1">1 (fastest per reply)</option><option value="2">2 (recommended)</option><option value="4">4</option></select>
       </label>
       <label>Context size
-        <select id="perfCtx"><option value="8192">8K</option><option value="16384">16K (recommended)</option><option value="24576">24K</option><option value="32768">32K</option></select>
+        <select id="perfCtx"><option value="8192">8K</option><option value="16384">16K (recommended)</option><option value="24576">24K</option><option value="32768">32K</option><option value="65536">64K</option><option value="131072">128K</option></select>
       </label>
       <button id="perfApply" type="button">Apply</button>
       <div class="hint" id="perfHint"></div>

@@ -94,7 +94,23 @@ def test_engine_reasoning_usage_and_flags(make_server):
     assert usage["usage"]["total_tokens"] == 128 and usage["tokens_per_second"] == 41.3
     args = json.loads(s.engine_log().splitlines()[0].split("args: ", 1)[1])
     assert args[args.index("-c") + 1] == "16384" and args[args.index("-np") + 1] == "2" and "--kv-unified" in args
+    # 8-bit KV cache by default (half the memory of f16); flash attention is left at llama.cpp's "auto"
+    assert args[args.index("-ctk") + 1] == "q8_0" and args[args.index("-ctv") + 1] == "q8_0" and "-fa" not in args
+    assert s.get("/health").json()["kv_cache"] == "q8_0"
     assert s.engine_requests()[-1]["stream_options"] == {"include_usage": True}
+
+
+def test_kv_cache_setting_and_fallback(make_server):
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", "--kv-cache", "f16", name="f16")
+    args = json.loads(s.engine_log().splitlines()[0].split("args: ", 1)[1])
+    assert "-ctk" not in args and "-ctv" not in args and s.get("/health").json()["kv_cache"] == "f16"
+    # An engine that can't start with a quantized KV cache is started again with f16.
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", env={"FAKE_REJECT_KV": "1"}, name="old")
+    assert s.get("/health").json()["kv_cache"] == "f16"
+    args = json.loads(s.engine_log().splitlines()[0].split("args: ", 1)[1])
+    assert "-ctk" not in args
+    text, _ = s.stream("hi")
+    assert text.endswith("engine.")
 
 
 def test_images_reach_vision_engine_only(make_server, tmp_path):

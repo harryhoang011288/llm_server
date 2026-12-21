@@ -13,7 +13,7 @@ from .paths import HERE
 from .releases import VERSION
 from .accounts import Accounts, Auth, MIN_PASSWORD, is_loopback_name, read_json, split_host_port
 from .api import build_app
-from .backends import Backend, ModelHolder, load_backend
+from .backends import DEFAULT_KV_CACHE, KV_CACHE_TYPES, Backend, ModelHolder, load_backend
 from .backups import Backups
 from .embeddings import EmbedHolder
 from .knowledge import KnowledgeBase
@@ -129,6 +129,9 @@ def main():
                    help="cpu = no GPU: the engine runs on the processor (same as --gpu-layers 0)")
     p.add_argument("--threads", type=int, default=int(env("THREADS", 0)),
                    help="CPU threads for the engine (0 = llama.cpp's default: the physical cores)")
+    p.add_argument("--kv-cache", choices=list(KV_CACHE_TYPES), default=env("KV_CACHE", DEFAULT_KV_CACHE),
+                   help="KV cache type for the chat engine: q8_0 (default) takes about half the memory "
+                        "of f16, so the same memory holds about twice the context")
     p.add_argument("--host", default=env("HOST", "127.0.0.1"))
     p.add_argument("--port", type=int, default=int(env("PORT", 8000)))
     p.add_argument("--api-key", default=env("API_KEY", None) or None)

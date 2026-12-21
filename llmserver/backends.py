@@ -106,6 +106,69 @@ def _free_port() -> int:
 
 _ENGINES = set()  # every llama-server process we started and haven't stopped yet
 
+# KV cache types the server passes to llama-server (-ctk/-ctv). q8_0 is the default: about half
+# the memory of f16 for practically the same answers; q4_0 saves more but costs some quality.
+KV_CACHE_TYPES = ("f16", "q8_0", "q4_0")
+DEFAULT_KV_CACHE = "q8_0"
+
+
+_JOB = None  # Windows: the job object every engine is put in (see _tie_to_this_process)
+
+
+def _windows_job():
+    """A Windows job object that kills every process in it when its last handle closes. Only this
+    process holds the handle, so when the server ends in any way (even killed from Task Manager or
+    taskkill /F), Windows closes it and stops the engines with it. On POSIX, supervise.py does the
+    same by killing the server's process group."""
+    global _JOB
+    if _JOB is None:
+        import ctypes
+        from ctypes import wintypes
+
+        class IO_COUNTERS(ctypes.Structure):
+            _fields_ = [(n, ctypes.c_ulonglong) for n in ("ReadOperationCount", "WriteOperationCount",
+                        "OtherOperationCount", "ReadTransferCount", "WriteTransferCount", "OtherTransferCount")]
+
+        class BASIC_LIMITS(ctypes.Structure):
+            _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                        ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                        ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                        ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                        ("SchedulingClass", wintypes.DWORD)]
+
+        class EXTENDED_LIMITS(ctypes.Structure):
+            _fields_ = [("BasicLimitInformation", BASIC_LIMITS), ("IoInfo", IO_COUNTERS),
+                        ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+                        ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateJobObjectW.restype = wintypes.HANDLE
+        k32.CreateJobObjectW.argtypes = (ctypes.c_void_p, wintypes.LPCWSTR)
+        k32.SetInformationJobObject.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
+        k32.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
+        job = k32.CreateJobObjectW(None, None)  # no security attributes: the handle isn't inherited
+        if not job:
+            raise ctypes.WinError(ctypes.get_last_error())
+        info = EXTENDED_LIMITS()
+        info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not k32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):  # 9 = extended limits
+            raise ctypes.WinError(ctypes.get_last_error())
+        _JOB = (k32, job)
+    return _JOB
+
+
+def _tie_to_this_process(proc: subprocess.Popen):
+    """Windows: the engine ends when this server process ends, however it ends. Never fatal."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        k32, job = _windows_job()
+        if not k32.AssignProcessToJobObject(job, int(proc._handle)):
+            raise ctypes.WinError(ctypes.get_last_error())
+    except Exception as e:  # the engine still runs; only a hard kill of the server could leave it behind
+        print("Note: couldn't tie the engine to the server process:", e)
+
 
 def stop_all_engines():
     for e in list(_ENGINES):
@@ -127,7 +190,8 @@ class LlamaServerBackend(Backend):
                  extra_args: str = "", log_dir: Optional[str] = None,
                  mmproj: Optional[str] = None, chat: bool = True,
                  log_name: str = "llama-server.log", parallel: int = 1, threads: int = 0,
-                 cache_ram_mb: Optional[int] = None, first_token_timeout=None, idle_timeout=None):
+                 cache_ram_mb: Optional[int] = None, first_token_timeout=None, idle_timeout=None,
+                 kv_cache: str = "f16"):
         import httpx
 
         self.parallel = max(1, int(parallel or 1))
@@ -148,6 +212,12 @@ class LlamaServerBackend(Backend):
         self.cache_prompt = chat and cache_ram_mb != 0
         if cache_ram_mb is not None:  # llama-server keeps old prompts in RAM, up to 8 GB by default
             cmd += ["--cache-ram", str(int(cache_ram_mb))]
+        self.kv_cache = kv_cache if kv_cache in KV_CACHE_TYPES else "f16"
+        if self.kv_cache != "f16":
+            # The KV cache (the conversation's memory) at 8 bits takes about half the memory of
+            # f16. A quantized V cache needs flash attention: llama.cpp's default (-fa auto) turns
+            # it on wherever the device supports it, and on its own for a quantized V cache.
+            cmd += ["-ctk", self.kv_cache, "-ctv", self.kv_cache]
         if chat:
             cmd.append("--jinja")
             # Slots for replies at the same time. With more than one, the context is a
@@ -165,6 +235,7 @@ class LlamaServerBackend(Backend):
         print("Starting engine:", " ".join(cmd))
         self.proc = subprocess.Popen(cmd, stdout=self._log, stderr=subprocess.STDOUT,
                                      creationflags=flags)
+        _tie_to_this_process(self.proc)
         _ENGINES.add(self)  # tracked even while still loading, so shutdown can stop it
         atexit.register(self.close)
         self.client = httpx.Client(timeout=120, trust_env=False)
@@ -173,7 +244,9 @@ class LlamaServerBackend(Backend):
         deadline = time.time() + 900
         while True:
             if self.proc.poll() is not None:
-                raise RuntimeError("llama-server exited while loading:\n" + self._log_tail())
+                tail = self._log_tail()
+                self.close()
+                raise RuntimeError("llama-server exited while loading:\n" + tail)
             try:
                 if self.client.get(self.base + "/health", timeout=2).status_code == 200:
                     break
@@ -486,12 +559,26 @@ def load_backend(args) -> Backend:
         cache_mb = getattr(args, "prompt_cache_mb", None)
         if cache_mb is None:
             cache_mb = prompt_cache_mb("cpu" if args.gpu_layers == 0 else "gpu", system_memory())
-        return LlamaServerBackend(args.llama_server, args.model, args.ctx,
-                                  args.gpu_layers, args.llama_args, args.log_dir,
-                                  args.mmproj, parallel=getattr(args, "parallel", 1),
-                                  threads=getattr(args, "threads", 0),
-                                  first_token_timeout=getattr(args, "first_token_timeout", None),
-                                  idle_timeout=getattr(args, "idle_timeout", None),
-                                  cache_ram_mb=cache_mb)
+        kv = getattr(args, "kv_cache", "f16") or "f16"
+
+        def start(kv_cache):
+            return LlamaServerBackend(args.llama_server, args.model, args.ctx,
+                                      args.gpu_layers, args.llama_args, args.log_dir,
+                                      args.mmproj, parallel=getattr(args, "parallel", 1),
+                                      threads=getattr(args, "threads", 0),
+                                      first_token_timeout=getattr(args, "first_token_timeout", None),
+                                      idle_timeout=getattr(args, "idle_timeout", None),
+                                      cache_ram_mb=cache_mb, kv_cache=kv_cache)
+        try:
+            return start(kv)
+        except RuntimeError as e:
+            if kv == "f16" or "exited while loading" not in str(e):
+                raise
+            # An engine build or model that can't use a quantized KV cache (or flash attention):
+            # start it the old way and keep doing so until the server restarts.
+            print(f"The engine didn't start with a {kv} KV cache; starting it with f16 instead")
+            backend = start("f16")
+            args.kv_cache = "f16"
+            return backend
     raise ValueError(f"--model {args.model}: models run on the llama.cpp engine; pass "
                      "--llama-server path/to/llama-server (or --model echo for testing)")

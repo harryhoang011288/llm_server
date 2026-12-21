@@ -6,8 +6,9 @@ function applyTheme() {
   const choice = theme.value || "system";
   document.documentElement.dataset.theme = choice;
   for (const scheme of ["light", "dark"]) {
-    $("syntax-" + scheme).media = choice === "system" ? "(prefers-color-scheme: " + scheme + ")" :
-      choice === scheme ? "all" : "not all";
+    const media = choice === "system" ? "(prefers-color-scheme: " + scheme + ")" : choice === scheme ? "all" : "not all";
+    $("syntax-" + scheme).media = media;
+    $("bar-" + scheme).media = media;  // the phone's status bar in the home-screen app
   }
 }
 theme.onchange = () => { store.set("llm_theme", theme.value); applyTheme(); };

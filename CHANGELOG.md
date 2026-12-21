@@ -8,6 +8,9 @@ First versioned distribution of LLM Server.
 - Let administrators check for a newer stable release on demand.
 - Keep the previous versioned app during upgrades for offline rollback.
 - Build Windows and Linux installers with checksums and generated release notes on a matching Git tag.
+- Keep the chat engine's KV cache at 8 bits (about half the memory) and double the context of the GPU presets above 8 GB.
+- Stop a Windows server's engines when the server process is killed.
+- Let phones add the chat page to their home screen as an app (nothing is cached on the device).
 
 Subsequent release notes are generated from merged pull requests on
 [GitHub Releases](https://github.com/harryhoang011288/llm_server/releases).

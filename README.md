@@ -96,10 +96,14 @@ nobody needs it; the services start again with it.
 | GPU memory | Example GPUs | Model | Context | Replies at once |
 |---|---|---|---|---|
 | 8 GB | RTX 3070 | Qwen3.5 9B (Q4_K_M) | 16K | 2 |
-| 12 GB | RTX 3060 12 GB | Qwen3.5 9B (Q4_K_M) | 32K | 2 |
-| 16 GB | T4, V100 | Qwen3.5 9B (Q8_0) | 32K | 4 |
-| 24 GB | L4, A10G, A10 | Qwen3.5 27B (Q4_K_M) | 32K | 4 |
-| 40 GB or more | A100, L40S | Qwen3.5 35B-A3B (Q4_K_M) | 64K | 4 |
+| 12 GB | RTX 3060 12 GB | Qwen3.5 9B (Q4_K_M) | 64K | 2 |
+| 16 GB | T4, V100 | Qwen3.5 9B (Q8_0) | 64K | 4 |
+| 24 GB | L4, A10G, A10 | Qwen3.5 27B (Q4_K_M) | 64K | 4 |
+| 40 GB or more | A100, L40S | Qwen3.5 35B-A3B (Q4_K_M) | 128K | 4 |
+
+The context is stored at 8 bits, so these hold twice the context the same memory held before. An
+existing install keeps the context it has and simply uses less memory for it; raise it in **Settings >
+Replies at once > Context size** if you like.
 
 `-ModelUrl`, `-Ctx` and `-Parallel` always win, and an update keeps the model and settings you
 already have. If the preset's model can't be downloaded, the installer falls back to the 8 GB
@@ -306,6 +310,7 @@ Each flag can also be set with an environment variable (`LLM_` plus the name in 
 | `--gpu-layers` | -1 | Layers on the GPU (-1 = all) |
 | `--device` | gpu | `cpu`: no GPU, the engine runs on the processor (`-ngl 0`); config.json `"device"` |
 | `--threads` | 0 | CPU threads for the engine (0 = llama.cpp's choice); config.json `"threads"` |
+| `--kv-cache` | q8_0 | How the chat engine stores the conversation's memory (KV cache): `q8_0` takes about half the memory of `f16` for practically the same answers, `q4_0` less still; config.json `"kv_cache"` |
 | `--host` / `--port` | 127.0.0.1 / 8000 | Where to listen |
 | `--config` | | Settings file. `accounts.db` is stored next to it |
 | `--kb-dir`, `--models-dir`, `--log-dir`, `--stats-db` | | Data folders |
@@ -383,6 +388,10 @@ By default, **2 replies are generated at once** with a **16K** shared context. T
 - With more than one, llama-server runs that many slots with a **unified KV cache** (`-np N --kv-unified`). The context becomes one shared pool: a single conversation can still use all of it, but several long conversations at the same time can run out.
 - Each reply streams somewhat slower, but nobody waits for another person's answer to finish.
 - Raising the context uses more GPU memory. If the model fails to load afterwards, pick a lower value.
+- The context is kept at 8 bits (`--kv-cache q8_0`, the default), which takes about half the memory of
+  the older 16-bit setting, so the same GPU holds about twice the context. With an engine that can't do
+  this, the server starts it with 16 bits instead. To go back to 16 bits, set `"kv_cache": "f16"` in
+  `config.json` and restart the server.
 - Applying the change restarts the engine, which takes about 30 seconds.
 
 ## Tuning throughput
@@ -577,6 +586,18 @@ The server still listens only on 127.0.0.1. Tailscale forwards traffic to it ove
 - After 10 wrong passwords from one address, sign-in from that address is locked for 15 minutes.
 - **Set password** changes the password right away and signs every device out.
 - **Turn off phone access** stops sharing.
+
+### Add the chat to your phone's home screen
+
+The chat page can be installed like an app, with its own icon and without the browser's address bar.
+Open it over HTTPS (phone access through Tailscale, or a server's public address), sign in, then:
+
+- **Android (Chrome):** menu (three dots) > **Add to home screen** > **Install**.
+- **iPhone/iPad (Safari):** Share button > **Add to Home Screen**. The app keeps its own sign-in, so sign in once more inside it.
+
+The app always loads the page from your server and keeps nothing on the phone (no chats, no files), so it
+shows "Can't reach the server" when the phone is offline, and it's always up to date after a server update.
+A plain `http://` address on your home network can't be installed (browsers require HTTPS); bookmark it instead.
 
 ## Tray icon (Windows)
 

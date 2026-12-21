@@ -1,6 +1,8 @@
 // Start-up: loads everything once all the other scripts are in.
 // The chat page loads these scripts in order (see index.html); they share one global scope.
 "use strict";
+// Lets a phone add the page to its home screen as an app (sw.js caches nothing). HTTPS or localhost only.
+if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("/sw.js").catch(() => {});
 (async () => {
   showThinking(); showWeb(); showDocs(); showTools();
   loadInfo();

@@ -80,7 +80,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
         path = request.url.path
         if app.state.draining and request.method == "POST":
             return JSONResponse({"detail": "Server shutting down"}, status_code=503)
-        if path in ("/login", "/logout") or path.startswith("/static/"):
+        if path in ("/login", "/logout", "/sw.js", "/manifest.webmanifest") or path.startswith("/static/"):
             response = await call_next(request)
             if path.startswith("/static/") and not path.startswith("/static/vendor/"):
                 # The page's own CSS/JS: check for a newer copy every time (cheap, by ETag), so after
@@ -271,6 +271,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
                 "local": Auth.is_local(request), "password_set": auth.has_password,
                 "parallel": s.parallel, "effective_parallel": s.limit,
                 "model": backend.name, "vision": backend.vision, "ctx": backend.ctx,
+                "kv_cache": getattr(getattr(backend, "backend", None), "kv_cache", None),
                 "device": "cpu" if getattr(getattr(backend, "args", None), "gpu_layers", -1) == 0 else "gpu",
                 "active": s.active,
                 "waiting": s.waiting, "max_queue": s.max_queue, "served": s.served}

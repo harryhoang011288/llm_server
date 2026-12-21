@@ -110,17 +110,20 @@ def fit_label(size_bytes: int, vram_gb: Optional[float], vision: bool = False, d
 
 # Starting points chosen from the GPU's memory (used by the installer; its own options win).
 # Cloud GPUs are usually 16 GB (T4, V100) or 24 GB (L4, A10G, A10); a home RTX 3070 has 8 GB.
-# Qwen3.5 mixes full attention with linear attention, so its KV cache is small for the context.
+# Qwen3.5 mixes full attention with linear attention, so its KV cache is small for the context
+# (f16 per token: 9B 32 KiB, 27B 64 KiB, 35B-A3B 20 KiB), and it is kept at 8 bits (q8_0, about half),
+# so the presets above 8 GB hold twice the context they did with f16 in the same memory. 8 GB stays
+# at 16K: the 9B with its vision file was already tight there; q8_0 gives it some room instead.
 HF_RESOLVE = "https://huggingface.co/{repo}/resolve/main/{file}"
 VRAM_PRESETS = [  # (minimum VRAM in GB, preset); the first that fits wins
     (36, {"label": "40 GB or more", "repo": "unsloth/Qwen3.5-35B-A3B-GGUF",
-          "file": "Qwen3.5-35B-A3B-Q4_K_M.gguf", "ctx": 65536, "parallel": 4}),
+          "file": "Qwen3.5-35B-A3B-Q4_K_M.gguf", "ctx": 131072, "parallel": 4}),
     (22, {"label": "24 GB", "repo": "unsloth/Qwen3.5-27B-GGUF",
-          "file": "Qwen3.5-27B-Q4_K_M.gguf", "ctx": 32768, "parallel": 4}),
+          "file": "Qwen3.5-27B-Q4_K_M.gguf", "ctx": 65536, "parallel": 4}),
     (15, {"label": "16 GB", "repo": "unsloth/Qwen3.5-9B-GGUF",
-          "file": "Qwen3.5-9B-Q8_0.gguf", "ctx": 32768, "parallel": 4}),
+          "file": "Qwen3.5-9B-Q8_0.gguf", "ctx": 65536, "parallel": 4}),
     (11, {"label": "12 GB", "repo": "unsloth/Qwen3.5-9B-GGUF",
-          "file": "Qwen3.5-9B-Q4_K_M.gguf", "ctx": 32768, "parallel": 2}),
+          "file": "Qwen3.5-9B-Q4_K_M.gguf", "ctx": 65536, "parallel": 2}),
     (0, {"label": "8 GB", "repo": "unsloth/Qwen3.5-9B-GGUF",
          "file": "Qwen3.5-9B-Q4_K_M.gguf", "ctx": 16384, "parallel": 2}),
 ]

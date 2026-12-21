@@ -243,3 +243,27 @@ def test_manual_release_check(browser, make_server):
     pg.click("#checkUpdate")
     pg.wait_for_selector("#updateResult:has-text('v2.0.0')")
     assert not pg.errors
+
+
+def test_installable_as_an_app(browser, make_server):
+    """Chromium sees a valid, installable web app; the service worker answers page loads (and an
+    offline page when the server can't be reached) without keeping anything in a cache."""
+    s = make_server("--model", "echo")
+    pg = page(browser, s)
+    ready(pg)
+    pg.evaluate("navigator.serviceWorker.ready.then(() => true)")
+    cdp = pg.context.new_cdp_session(pg)
+    assert cdp.send("Page.getInstallabilityErrors")["installabilityErrors"] == []
+    manifest = cdp.send("Page.getAppManifest")
+    assert manifest["url"].endswith("/manifest.webmanifest") and not manifest.get("errors")
+    pg.reload()
+    ready(pg)
+    assert pg.evaluate("!!navigator.serviceWorker.controller"), "the page is served through the worker"
+    assert pg.evaluate("caches.keys()") == []                 # nothing cached
+    pg.context.set_offline(True)
+    pg.goto(s.url + "/")
+    assert "Can't reach the server" in pg.content()
+    pg.context.set_offline(False)
+    pg.goto(s.url + "/")
+    ready(pg)
+    assert pg.errors == []

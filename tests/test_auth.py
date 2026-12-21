@@ -1,6 +1,7 @@
 """Sign-in, API keys, members, limits, private chats, admin-only areas, usage stats."""
 import json
 import re
+import struct
 
 import httpx
 import pytest
@@ -54,6 +55,38 @@ def test_page_files_are_served_and_revalidated(make_server):
         assert r.headers.get("cache-control") == "no-cache", path   # updates never mix old and new files
     assert "function sendMessage()" in s.get("/static/app-send.js").text
     assert s.get("/static/vendor/marked.min.js").headers.get("cache-control") != "no-cache"
+
+
+def test_home_screen_app_files(make_server):
+    """The page can be installed as an app: manifest, icons and service worker need no sign-in, hold nothing
+    private, and the service worker caches nothing (so an update never serves yesterday's scripts)."""
+    s = make_server("--model", "echo")
+    set_password(s, "admin-pass-12")
+    anon = s.remote()
+    assert anon.get("/").status_code in (302, 307)          # the chat itself still needs a sign-in
+    for page in (s.get("/").text, anon.get("/login").text):
+        assert '<link rel="manifest" href="/manifest.webmanifest">' in page
+        assert '<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">' in page
+    r = anon.get("/manifest.webmanifest")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("application/manifest+json")
+    m = r.json()
+    assert m["start_url"] == "/" and m["scope"] == "/" and m["display"] == "standalone"
+    sizes = {(i["sizes"], i["purpose"]) for i in m["icons"]}
+    assert {("192x192", "any"), ("512x512", "any"), ("512x512", "maskable")} <= sizes
+    for src in [i["src"] for i in m["icons"]] + ["/static/apple-touch-icon.png"]:
+        img = anon.get(src)
+        assert img.status_code == 200 and img.headers["content-type"] == "image/png", src
+        w, h = struct.unpack(">II", img.content[16:24])  # PNG header: width, height
+        assert img.content[:8] == b"\x89PNG\r\n\x1a\n" and w == h and w >= 180, src
+    for i in m["icons"]:
+        w = struct.unpack(">I", anon.get(i["src"]).content[16:20])[0]
+        assert i["sizes"] == f"{w}x{w}", i
+    sw = anon.get("/sw.js")
+    assert sw.status_code == 200 and sw.headers["content-type"].startswith("text/javascript")
+    assert sw.headers.get("cache-control") == "no-cache"     # browsers pick up a new one at once
+    code = re.sub(r"//.*", "", sw.text)
+    assert "caches" not in code and "cache.put" not in code and 'mode !== "navigate"' in code
+    assert 'navigator.serviceWorker.register("/sw.js")' in s.get("/static/app-main.js").text
 
 
 @pytest.mark.slow

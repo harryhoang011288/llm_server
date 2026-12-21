@@ -43,6 +43,7 @@ repository root next to them (github.com/harryhoang011288/llm_server); the insta
 27. [Status, open work and history (moved from CLAUDE.md)](#27-status-open-work-and-history-moved-from-claudemd)
 28. [Office tools and files for tools (2026-12-20)](#28-office-tools-and-files-for-tools-2026-12-20)
 29. [GitHub repository, splits and review fixes (2026-12-20)](#29-github-repository-splits-and-review-fixes-2026-12-20)
+30. [Faster replies, no leftover engines, home-screen app (2026-12-21)](#30-faster-replies-no-leftover-engines-home-screen-app-2026-12-21)
 
 ---
 
@@ -179,6 +180,8 @@ working for tests and scripts.
 (`app-core.js`, `app-messages.js`, `app-send.js`, `app-settings.js`, `app-knowledge.js`, `app-tools.js`,
 `app-connect.js`, `app-usage.js`, `app-models.js`, `app-accounts.js`, `app-main.js`, loaded in the order
 `index.html` lists; one global scope, checked by `tools/check_page.js`); no build step; and `login.html`.
+Home-screen app (§14.5): `app.webmanifest` (served as `/manifest.webmanifest`), `sw.js` (served as
+`/sw.js`), `icon-192.png`, `icon-512.png`, `icon-maskable-512.png`, `apple-touch-icon.png`.
 Vendored libraries in
 `static/vendor/`: marked (Markdown), DOMPurify (sanitizing), highlight.js (+ GitHub light/dark
 themes), qrcode-generator. See [section 14](#14-web-client).
@@ -302,6 +305,9 @@ forwarding headers are believed.
 Admin-only paths are enforced centrally in the middleware (`ADMIN_PATHS` =
 `/api/models`, `/api/downloads`, `/api/hf/`, `/api/settings`, `/api/remote`, `/api/connect`,
 `/api/keys`, `/api/users`, `/api/backups`, plus non-GET `/api/kb*`).
+
+**Public paths** (no sign-in): `/login`, `/logout`, `/static/*`, `/manifest.webmanifest`, `/sw.js`
+(the page's own files and the home-screen app's manifest, icons and service worker; nothing private).
 
 **Password change required.** A session whose user has `must_change` set may only reach
 `/api/me`, `/api/me/password`, `/health` and `/login`/`/logout`; `GET /` redirects to
@@ -909,8 +915,24 @@ flowchart LR
 Chat engine:
 ```
 llama-server -m <model.gguf> -c <ctx> -ngl <999|layers|0 on CPU> --host 127.0.0.1 --port <free> [-t <threads>]
+             --cache-ram <MB> [-ctk <kv> -ctv <kv> (unless kv_cache is f16)]
              --jinja -np <parallel> [--kv-unified (if parallel > 1)] [--mmproj <vision.gguf>] [extra args]
 ```
+**KV cache** (`--kv-cache`, config `kv_cache`: `q8_0` default, `f16`, `q4_0`): the conversation's
+attention keys and values at 8 bits take 34 bytes per 32 values instead of 64 (about 53 %). The
+server passes no `-fa` flag: llama.cpp's default `-fa auto` turns flash attention on wherever the
+device supports it, and a quantized V cache turns it on by itself (llama.cpp refuses a quantized V
+cache only with `-fa off`, `src/llama-context.cpp`). If the engine exits while loading with a quantized
+cache (an engine build or model that can't do it), `load_backend` starts it once more with `f16` and
+keeps `f16` (`args.kv_cache`) for later restarts until the server restarts. `/health` reports the
+running engine's `kv_cache`. The embedding engine keeps `f16` (its cache is 2,048 tokens).
+
+**Windows: engines end with the server.** Every engine process is put in one job object with
+`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` (`backends._tie_to_this_process`, ctypes). Only the server
+process holds the job's handle (not inheritable), so when the server ends in any way, a crash or
+`taskkill /F` included, Windows closes the handle and kills both engines. A failure to create or
+assign the job is printed and ignored (the engine still runs; only a hard kill could then leave it
+behind). On POSIX the supervisor does the same through the process group (§23.5).
 Embedding engine:
 ```
 llama-server -m <embed.gguf> -c 2048 -ngl <999|0> --host 127.0.0.1 --port <free> [-t <threads>] --embeddings -b 2048 -ub 2048
@@ -945,7 +967,7 @@ on failure the old engine is restored.
 |---|---|
 | Slots | FIFO waiters with an event per waiter and a separate admission limit, default **2**; options 1/2/4. `LlamaServerBackend` and `EchoBackend` both run in parallel. |
 | Queue | Up to `--max-queue` (16) waiting requests; beyond that `503 Server busy`. FIFO. |
-| Context | `-c ctx` is one pool; with parallel > 1 `--kv-unified` lets a single conversation use the full context, but simultaneous long conversations share it. Default 16K. |
+| Context | `-c ctx` is one pool; with parallel > 1 `--kv-unified` lets a single conversation use the full context, but simultaneous long conversations share it. Default 16K. Stored at 8 bits (`q8_0`, §11.1). |
 | Long chats | Web client summarizes older messages when the estimated context exceeds 75 % (see 14.3). |
 | Resizing | Applying new parallel/ctx requires an idle server (`409` otherwise) and restarts the engine. |
 
@@ -980,11 +1002,17 @@ model and its context/parallel settings.
 
 | GPU memory (≥, 0.5 GB slack) | Typical GPUs | Model (unsloth GGUF) | Context | Replies at once |
 |---|---|---|---|---|
-| 36 GB | A100, L40S, A6000 | Qwen3.5-35B-A3B Q4_K_M (~22 GB, MoE: fast) | 65,536 | 4 |
-| 22 GB | L4, A10G, A10, RTX 3090/4090 | Qwen3.5-27B Q4_K_M (~17 GB) | 32,768 | 4 |
-| 15 GB | T4, V100 16 GB, RTX 4080 | Qwen3.5-9B Q8_0 (~9.5 GB) | 32,768 | 4 |
-| 11 GB | RTX 3060/4070 12 GB | Qwen3.5-9B Q4_K_M | 32,768 | 2 |
+| 36 GB | A100, L40S, A6000 | Qwen3.5-35B-A3B Q4_K_M (~22 GB, MoE: fast) | 131,072 | 4 |
+| 22 GB | L4, A10G, A10, RTX 3090/4090 | Qwen3.5-27B Q4_K_M (~17 GB) | 65,536 | 4 |
+| 15 GB | T4, V100 16 GB, RTX 4080 | Qwen3.5-9B Q8_0 (~9.5 GB) | 65,536 | 4 |
+| 11 GB | RTX 3060/4070 12 GB | Qwen3.5-9B Q4_K_M | 65,536 | 2 |
 | below | RTX 3070 8 GB | Qwen3.5-9B Q4_K_M | 16,384 | 2 |
+
+Contexts doubled on 2026-12-21 with the 8-bit KV cache (§30): KV memory per token from the GGUF
+headers (f16: 8 full-attention layers × 4 KV heads × 256 × K+V × 2 bytes = 32 KiB for the 9B; 64 KiB for
+the 27B; 20 KiB for the 35B-A3B), so e.g. the 27B at 64K in q8_0 takes 2.1 GiB, what 32K took in f16.
+The 8 GB preset keeps 16K (it was already tight with the vision file); q8_0 frees about 240 MB there.
+Not yet measured on a GPU.
 
 Vision files come from the same repo (`mmproj-BF16.gguf`, then `mmproj-F16.gguf`). All preset file
 names (9B Q4_K_M/Q8_0, 27B Q4_K_M 16.7 GB, 35B-A3B Q4_K_M 22.0 GB, their mmproj files, the 2B/4B CPU
@@ -1039,6 +1067,8 @@ stateDiagram-v2
   exits 0. As a service the server is started in its own process group on the supervisor's hidden
   console so Ctrl+Break can reach it; otherwise with `CREATE_NO_WINDOW` as before.
 - Waits for the server in 0.5 s steps so a stop request is noticed on Windows too.
+- Engines of a server that died never outlive it: on Windows the server's job object kills them (§11.1),
+  on POSIX the supervisor kills the server's process group (§23.5).
 - `stop.ps1` stops the `LLMServer` service if there is one, then terminates the supervisor
   **before** the server.
 
@@ -1095,6 +1125,27 @@ messages after `upto`. The UI still shows every message with an expandable "summ
   gets only the first rows of each sheet while `analyze_table` is on (it reads the whole file); with
   the tool off it gets the whole text. A sheet too big for the context is attached with its preview
   only (it used to be refused). The chip shows "~N tokens, first rows".
+
+### 14.5 Home-screen app (installable web app)
+
+- `index.html` and `login.html` link `/manifest.webmanifest` (name "LLM Chat", `start_url` and
+  `scope` `/`, `display: standalone`, icons 192/512 "any" and 512 "maskable") and
+  `apple-touch-icon.png` (iOS ignores manifest icons), plus `theme-color` for light/dark and the
+  `*-web-app-capable` tags.
+- `app-main.js` and `login.html` register `/sw.js` when `navigator.serviceWorker` exists and the page
+  is a secure context (HTTPS, or localhost). Browsers install only from a secure context, so a plain
+  `http://` LAN address can't be installed.
+- **The service worker caches nothing.** Only page loads (`mode: "navigate"`) go through it: it fetches
+  them from the network as usual, and if the network fails it answers with a small built-in
+  "Can't reach the server" page (503, `no-store`). Scripts, CSS, API calls and downloads never touch it.
+  So an update can never serve yesterday's `app.js`/`app.css` (they stay `no-cache`, §29), and no chat,
+  file or reply is stored on the device by it. It calls `skipWaiting()` and `clients.claim()`, so a new
+  `sw.js` takes over at once.
+- `/manifest.webmanifest` and `/sw.js` are explicit routes (fixed media types: Windows' registry can map
+  `.js` to `text/plain`, which service worker registration refuses), `Cache-Control: no-cache`, and public
+  like `/login` and `/static/` (browsers fetch the manifest without cookies; neither holds anything
+  private). The worker sits at `/` so its scope is the whole site.
+- On iOS the installed app has its own cookie jar: people sign in once more inside it.
 
 ---
 
@@ -1208,6 +1259,7 @@ Each option can also be set via environment variable `LLM_<NAME>` (e.g. `LLM_POR
 | `--ctx` | 16384 | Context pool |
 | `--parallel` | 2 | 1, 2 or 4 slots |
 | `--gpu-layers` | −1 | −1 = all (`-ngl 999`) |
+| `--kv-cache` | `q8_0` | Chat engine KV cache type: `f16`, `q8_0`, `q4_0` (§11.1) |
 | `--host` / `--port` | 127.0.0.1 / 8000 | |
 | `--config` | — | Settings file; `accounts.db` stored alongside |
 | `--models-dir` | model's folder | Model manager folder |
@@ -1253,6 +1305,7 @@ for non-interactive use), `chat --model …` (terminal chat), `backup --config <
 | `backup_dir`, `backup_keep`, `backup_hour` | installer | Daily backups (§6.6) |
 | `device` | installer | `gpu` or `cpu` (CPU mode: `--device cpu`, `-ngl 0`; §22) |
 | `threads` | installer (`-Threads`/`--threads`), you | CPU threads for the engines (`-t`); absent/0 = llama.cpp's choice |
+| `kv_cache` | you | Chat engine KV cache: `f16`, `q8_0`, `q4_0`; absent = the server's default `q8_0` (§11.1) |
 | `tls_internal`, `acme_email` | Linux installer (`acme_email` also Windows) | Kept so updates write the same Caddyfile |
 | `gpu_layers` | you | Optional partial offload on a GPU (`--gpu-layers`) |
 | `tool_settings` | Manage tools | `{name: {"enabled": bool}}`; tools not listed use their default (built-ins on, plugins per `ENABLED`) |
@@ -1874,8 +1927,7 @@ install, all-users Python, 27B/35B-A3B GGUF file names and VRAM fit, WinSW SHA-2
 - No UI for backups yet (API + CLI only); no restore command (manual copy, see README).
 - No similarity floor in KB search (always returns top-k).
 - Chats stored as whole JSON blobs (fine at home scale; images inflate them).
-- Windows: a server that crashes hard (killed) can leave its engines running until the next stop
-  (stop.ps1 / service stop cleans them); POSIX kills them through the process group.
+- (Done 2026-12-21, §30: a Windows server that is killed takes its engines with it, through a job object.)
 
 **Tools, later**: MCP client connections (admin-configured servers such as Home Assistant, GitHub,
 files; per-member permissions), `reasoning_content` as a separate field for API clients (today
@@ -1884,7 +1936,8 @@ files; per-member permissions), `reasoning_content` as a separate field for API 
 **3. Suggested, not built** (user has seen these): restore command/UI, GPU guard
 (pause while gaming), keep-awake, self-check report, prompt library, pinned/folder chats,
 compare models, share chat link, memory about you, code runner, scheduled prompts, folder
-watcher, webhooks, voice input, home-screen app (PWA), export chats.
+watcher, webhooks, voice input, export chats. (Home-screen app: done, §14.5.) Also suggested
+2026-12-20: a draft model for speculative decoding, a self-check page.
 
 ## 28. Office tools and files for tools (2026-12-20)
 
@@ -1964,3 +2017,27 @@ done on branches and merged into `main` by pull request. What landed that day, i
   reach the model as their first 50 rows per sheet while `analyze_table` is on (§14.4), and `analyze_table`
   says so when only such a preview is left (original expired); the chat page's Tools button starts off;
   this file moved into the repository.
+
+## 30. Faster replies, no leftover engines, home-screen app (2026-12-21)
+
+- **8-bit KV cache** (§11.1): `--kv-cache` / `"kv_cache"`, default `q8_0`, with an `f16` retry for an engine
+  that won't start with it. Flash attention stays on llama.cpp's `-fa auto`, which turns it on (checked: the
+  CPU build's graph uses `FLASH_ATTN_EXT` with no flag). GPU presets above 8 GB got twice the context (§12.1).
+- **Measured here** (real llama.cpp `6a72ead` CPU build, Qwen3.5-4B Q4_K_M, 4 vCPU, llama-bench):
+
+  | Setting | Generation, empty | Generation after 4,096 tokens | Prompt reading after 4,096 |
+  |---|---|---|---|
+  | f16, flash attention off | 7.4–8.1 tok/s | 4.3 tok/s | 61 tok/s |
+  | f16, flash attention on | 7.0–7.3 tok/s | 5.9 tok/s | 66 tok/s |
+  | q8_0, flash attention on | 6.7–7.4 tok/s | 6.0 tok/s | 68 tok/s |
+
+  Flash attention is about 40 % faster once a chat is a few thousand tokens long and a few percent slower
+  on an empty one (within this machine's noise); the 8-bit cache costs no speed. Through the server with
+  `--ctx 32768 --parallel 2`, the engine used 6,518 MB with f16 and 6,036 MB with q8_0 (482 MB less, as
+  computed: 32 KiB → 17 KiB per token × 32,768). Answers looked the same. Not measured on a GPU yet.
+- **Windows job object** (§11.1): engines end with a killed server. Checked by a Windows-only test and by the
+  Windows install test on GitHub (kills the server process hard, both engines must be gone, the supervisor
+  starts it again); that workflow now also runs when `llmserver/backends.py` changes.
+- **Home-screen app** (§14.5): manifest, icons, a service worker that caches nothing; the browser test checks
+  Chromium's installability report, that the worker controls the page, that no cache exists and the offline page.
+  The Context size choice in Settings now also offers 64K and 128K.

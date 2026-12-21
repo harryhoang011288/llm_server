@@ -232,6 +232,19 @@ def register(app, deps):
         resp.delete_cookie("llm_session", httponly=True, samesite="lax", secure=secure)
         return resp
 
+    # The home-screen app (see static/sw.js). Public like the sign-in page: they hold nothing private, and
+    # browsers fetch the manifest without cookies. The service worker sits at / so it covers the whole site.
+    NO_CACHE = {"Cache-Control": "no-cache"}
+
+    @app.get("/manifest.webmanifest")
+    def manifest():
+        return FileResponse(os.path.join(HERE, "static", "app.webmanifest"),
+                            media_type="application/manifest+json", headers=NO_CACHE)
+
+    @app.get("/sw.js")
+    def service_worker():
+        return FileResponse(os.path.join(HERE, "static", "sw.js"), media_type="text/javascript", headers=NO_CACHE)
+
     @app.get("/")
     def index():
         return FileResponse(os.path.join(HERE, "static", "index.html"), headers=NO_STORE)
