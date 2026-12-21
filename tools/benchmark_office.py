@@ -22,6 +22,7 @@ from llmserver.tool_files import FileStore
 from llmserver.tool_registry import ToolRegistry
 from office_tools.spreadsheets import compare, transform
 from office_tools.reports import merge, pivot, validate
+from office_tools import workbook
 
 COUNTS = dict(
     filter_sort=40,
@@ -38,6 +39,7 @@ COUNTS = dict(
     balances=30,
     pivot=30,
     validation=30,
+    edits=24,
 )
 
 
@@ -197,16 +199,53 @@ def evaluate(group, i, rng, store, registry):
             (77, "Net", "Missing", None, None),
             (77, "Mã", "Duplicate of row 2", None, None),
         ]
+    if group == "edits":
+        book = openpyxl.Workbook()
+        sheet = book.active
+        sheet.append(["Mã", "Amount"])
+        for j, v in enumerate(values):
+            sheet.append([f"{j:04}", v])
+        buf = io.BytesIO()
+        book.save(buf)
+        ctx = Export()
+        ctx.files = [SimpleNamespace(name="in.xlsx", read=buf.getvalue)]
+        func = ["SUM", "AVERAGE", "MAX", "MIN"][i % 4]
+        workbook.run(
+            dict(
+                file="in.xlsx",
+                sheet="Sheet",
+                updates=[dict(cell=f"A{i + 2}", type="text", value="=text")],
+                formulas=[dict(cell="B77", function=func, range="B2:B76")],
+                styles=[dict(range="A1:B1", style="header")],
+            ),
+            ctx,
+        )
+        ws = openpyxl.load_workbook(io.BytesIO(ctx.data)).active
+        return (
+            ws[f"A{i + 2}"].data_type == "s"
+            and ws[f"A{i + 2}"].value == "=text"
+            and ws["A1"].font.bold
+            and ws["B77"].value == f"={func}(B2:B76)"
+            and [c.value for c in ws["B"][1:76]] == values
+        )
     raise ValueError(group)
 
 
 def probes(client, registry):
     specs = [registry.tools[k].spec() for k in ("transform_table", "compare_tables", "analyze_table", "make_file")]
     expanded = specs + [registry.tools[k].spec() for k in ("merge_tables", "pivot_table", "validate_table")]
-    for i in range(64):
+    editors = expanded + [registry.tools["edit_workbook"].spec()]
+    for i in range(72):
         vi, diff = i % 2, (i // 2) % 2
         expected = "compare_tables" if diff else "transform_table"
-        if i >= 40:
+        if i >= 64:
+            expected = "edit_workbook"
+            q = (
+                f"Thêm công thức SUM vào ô B{i} của Sheet1 trong Sales.xlsx."
+                if vi
+                else f"Format B2:B{i} as currency on Sheet1 in Sales.xlsx and save a copy."
+            )
+        elif i >= 40:
             tasks = [
                 (
                     "merge_tables",
@@ -247,7 +286,7 @@ def probes(client, registry):
             "/v1/chat/completions",
             json=dict(
                 messages=[dict(role="user", content=q)],
-                tools=specs if i < 40 else expanded,
+                tools=specs if i < 40 else expanded if i < 64 else editors,
                 temperature=0,
                 max_tokens=160,
                 chat_template_kwargs={"enable_thinking": False},

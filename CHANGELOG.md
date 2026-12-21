@@ -4,6 +4,8 @@
 
 First versioned distribution of LLM Server.
 
+- Add an optional Excel editor for simple values-only workbooks. Save cell updates, validated formula templates and professional formatting as a separate private copy.
+
 - Add optional Excel table appends and joins, static pivot reports with subtotals, and row-level validation workbooks.
 - Support exact decimal balances and configurable amount tolerances in spreadsheet reconciliation.
 - Add 120 office benchmark cases and 24 optional bilingual tool selection probes.

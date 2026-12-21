@@ -358,3 +358,101 @@ def test_report_tools_end_to_end(make_server):
     assert [t["name"] for t in member.get("/api/tools").json()["tools"]] == ["validate_table"]
     assert member.get(url).status_code == 404
     assert not s.chat(prompt, client=member, server_tools=True, file_ids=ids).json().get("files")
+
+
+@pytest.mark.parametrize(
+    "fn,extra,expected",
+    [
+        ("SUM", {}, "SUM(B2:B3)"),
+        ("AVERAGE", {}, "AVERAGE(B2:B3)"),
+        ("COUNT", {}, "COUNT(B2:B3)"),
+        ("SUMIF", dict(criterion=">0", result="C2:C3"), 'SUMIF(B2:B3,">0",C2:C3)'),
+        ("COUNTIF", dict(criterion='x"y'), 'COUNTIF(B2:B3,"x""y")'),
+        ("VLOOKUP", dict(lookup="A2", index="1"), "VLOOKUP(A2,B2:B3,1,FALSE)"),
+        ("INDEX_MATCH", dict(lookup="A2", result="C2:C3"), "INDEX(C2:C3,MATCH(A2,B2:B3,0))"),
+        ("XLOOKUP", dict(lookup="A2", result="C2:C3"), "_xlfn.XLOOKUP(A2,B2:B3,C2:C3)"),
+    ],
+)
+def test_formula_templates(fn, extra, expected):
+    from office_tools.workbook import formula
+
+    assert formula(dict(cell="D2", function=fn, range="B2:B3", **extra)) == "=" + expected
+
+
+def test_edit_copy():
+    from office_tools import workbook as editor
+
+    data = workbook([["ID", "Amount"], [2, 15], [3, -10]], True)
+    ctx = Context(**{"x.xlsx": data})
+    editor.run(
+        dict(
+            file="x.xlsx",
+            sheet="Sheet",
+            freeze_header=True,
+            autofit=True,
+            filter="A1:B3",
+            updates=[dict(cell="B2", type="number", value="25.50"), dict(cell="A3", type="text", value="=1+1")],
+            formulas=[dict(cell="C2", function="IF", lookup="B2", operator=">", threshold="0", yes='a"b', no="No")],
+            styles=[
+                dict(range="A1:B1", style="header"),
+                dict(range="A1:B3", style="borders"),
+                dict(range="B2:B3", style="vnd"),
+                dict(range="B2:B3", style="negative"),
+            ],
+        ),
+        ctx,
+    )
+    book = ctx.book()
+    sheet = book["Sheet"]
+    assert book.sheetnames == ["Sheet", "Other"] and sheet["A2"].number_format == "00000"
+    assert sheet["B2"].value == 25.5 and sheet["A3"].data_type == "s"
+    assert sheet["C2"].value == '=IF(B2>0,"a""b","No")'
+    assert sheet.freeze_panes == "A2" and sheet.auto_filter.ref == "A1:B3" and sheet["A1"].font.bold
+    assert sheet["A1"].border.bottom.style == "thin"
+    assert len(sheet.conditional_formatting) == 1 and "₫" in sheet["B3"].number_format
+    assert openpyxl.load_workbook(io.BytesIO(data)).active["B2"].value == 15
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        dict(function="SUM", range="A1:A2"),
+        dict(function="SUM", range="Sheet!B1"),
+        dict(function="SUM", range="B1)+NOW("),
+        dict(function="VLOOKUP", range="B1:B2", index="2", lookup="C1"),
+        dict(function="XLOOKUP", range="B2:B3", result="C1", lookup="E1"),
+        dict(function="HYPERLINK", range="B1"),
+    ],
+)
+def test_unsafe_formula(spec):
+    from office_tools import workbook as editor
+
+    ctx = Context(**{"x.xlsx": workbook([["ID"], [1]])})
+    with pytest.raises(ValueError):
+        editor.run(dict(file="x.xlsx", sheet="Sheet", formulas=[dict(cell="A1", **spec)]), ctx)
+    assert ctx.data is None
+
+
+def test_editor_refuses_cycles_and_active_content():
+    from office_tools import workbook as editor
+
+    for value in (1, "=2"):
+        ctx = Context(**{"x.xlsx": workbook([["ID"], [value]])})
+        formulas = [dict(cell="A2", function="SUM", range="B2"), dict(cell="B2", function="SUM", range="A2")]
+        with pytest.raises(ValueError, match="Circular" if value == 1 else "values-only"):
+            editor.run(dict(file="x.xlsx", sheet="Sheet", formulas=formulas), ctx)
+        assert ctx.data is None
+
+
+def test_editor_api(make_server):
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
+    name = "edit_workbook"
+    assert not next(t for t in s.get("/api/tools").json()["tools"] if t["name"] == name)["enabled"]
+    s.client.patch("/api/tools/" + name, json={"enabled": True}).raise_for_status()
+    data = workbook([["ID", "Units"], [1, 2]])
+    fid = s.post("/v1/files/extract", files={"file": ("demo.xlsx", data)}, data={"keep": "true"}).json()["id"]
+    args = dict(file="demo.xlsx", sheet="Sheet", formulas=[dict(cell="B3", function="SUM", range="B2")])
+    response = s.chat("tool:edit_workbook " + json.dumps(args), server_tools=[name], file_ids=[fid]).json()
+    assert (
+        openpyxl.load_workbook(io.BytesIO(s.get(response["files"][0]["url"]).content)).active["B3"].value == "=SUM(B2)"
+    )
