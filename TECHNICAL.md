@@ -909,7 +909,9 @@ Updates take text or dot-decimal number strings. SUM, AVERAGE, MIN, MAX and COUN
 
 **8M** — `table_insights`. Use values-only XLSX or delimited tables. First row must contain unique headers. For a selected XLSX rectangle supply sheet and range including the header. Filter with where, set decimal_comma for Vietnamese formatted numbers and provide Excel or ISO dates. Profile counts distinct nonblank representations and uses inclusive quartiles, sample SD and 1.5 IQR fences. Correlation uses complete numeric pairs. Trend compares observed periods. Margin divides profit by revenue and budget variance divides actual minus budget by budget. Aging uses calendar days before as_of. Blank measures are excluded and nonnumeric measures fail except in profile. Hidden rows count. Check for subtotal rows. lookup_sheet requires unique nonblank keys and a match for each source record before filtering. Use Lookup.Name to select joined columns. With export=true the private report records scope, source and lookup rows, omitted measures and outliers. Derived statistics are approximate.
 
-- Run `python tools/benchmark_office.py --output office.json` for the original 500 deterministic cases plus the workbook cases below. Change `--seed` for new data. With `--port 8000` the first 40 English and Vietnamese probes offer four client tool schemas, then 24 additional probes offer seven and eight more include the editor. The last 16 probes also offer dashboards and templates. These measure selection only. They do not execute model-generated calls.
+**8N** — `workbook_charts`. Inspect for part names. Use resize with part, sheet and last_row to extend or shorten equal vertical vectors and invalidate caches while retaining styles. Use style for existing single-run titles, legend and solid RGB. Add takes sheet, header range, kind and anchor. Rebuild takes a part, source sheet, header range and kind. It discards all prior settings in that chart. Supported kinds include column, bar, stacked, line, area, pie, doughnut, radar, scatter, bubble and histogram (pre-binned counts rendered as gapless columns). Use labels, six-digit color, legend and x_title/y_title for new charts. Existing drawing placements are retained. Check for overlap, recalculate and inspect in Excel. No native histogram binning, waterfall or sparklines.
+
+- Run `python tools/benchmark_office.py --output office.json` for 1,250 deterministic cases (500 original, 190 inspection, 160 editing and formatting, 80 audit, 220 analysis and 100 chart and malformed-input checks). Change `--seed` for new data. With `--port 8000` the first 40 English and Vietnamese probes offer four client tool schemas, then 24 additional probes offer seven and eight more include the editor. The last 16 probes also offer dashboards and templates. These measure selection only. They do not execute model-generated calls.
 
 **Files for tools** (`FileStore`, global `FILES`, created in `main()` at `<data>/files` or `LLM_FILES_DIR`):
 
@@ -2312,11 +2314,3 @@ generation-only `first_output_seconds`. Both start measuring before output and c
 the first non-empty text chunk, including reasoning. Cache counters count only measured
 requests with a positive prompt size and valid cached-token counts. Tool rounds are
 combined before calculating reuse. Draft measurements reset when the engine reloads.
-
-- 8J adds 190 deterministic workbook checks to tools/benchmark_office.py.
-
-- 8K adds 160 deterministic workbook checks to tools/benchmark_office.py.
-
-- 8L adds 80 deterministic workbook checks to tools/benchmark_office.py.
-
-- 8M adds 220 deterministic workbook checks to tools/benchmark_office.py.

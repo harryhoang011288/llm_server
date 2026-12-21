@@ -262,3 +262,115 @@ def test_explicit_source_range():
         insights.run(dict(operation="profile", file="test.xlsx", sheet="Sheet", column="Cost", range="B2:C4"), ctx)
     )
     assert out["scope"]["measure_range"] == "C3:C4" and dict(out["preview"])["Sum"] == "13"
+
+
+def test_chart_roundtrip():
+    from office_tools import charts, _xlsx as x
+    import io
+
+    raw = sample([["Day", "Amount", "Cost"], [1, 5, 2], [2, 6, 3]])
+    ctx = Upload(raw)
+    args = dict(
+        file="test.xlsx",
+        action="add",
+        sheet="Sheet",
+        range="A1:C3",
+        kind="stacked",
+        anchor="F2",
+        title="Initial",
+        x_title="Day",
+        y_title="Cash",
+        color="123456",
+        labels=True,
+    )
+    assert "Preview" in charts.run(args, ctx) and ctx.data is None
+    charts.run(dict(**args, save=True), ctx)
+    first = ctx.data
+    ctx = Upload(first)
+    part = "xl/charts/chart1.xml"
+    charts.run(
+        dict(
+            file="test.xlsx",
+            action="style",
+            part=part,
+            title="Edited",
+            legend="top",
+            color="ABCDEF",
+            x_title="Week",
+            save=True,
+        ),
+        ctx,
+    )
+    pieces = x.package(ctx.data)
+    assert b"ABCDEF" in pieces[part] and b"Edited" in pieces[part] and b"Week" in pieces[part]
+    assert all(raw == pieces[k] for k, raw in x.package(first).items() if k != part)
+    ctx = Upload(ctx.data)
+    charts.run(dict(args, save=True, anchor="F20", kind="area"), ctx)
+    ws = openpyxl.load_workbook(io.BytesIO(ctx.data)).active
+    assert len(ws._charts) == 2 and ws._charts[1].anchor._from.row == 19
+    ctx = Upload(ctx.data)
+    charts.run(
+        dict(file="test.xlsx", action="rebuild", kind="line", part=part, range="A1:B3", sheet="Sheet", save=True), ctx
+    )
+    ws = openpyxl.load_workbook(io.BytesIO(ctx.data)).active
+    assert len(ws._charts) == 2 and type(ws._charts[0]).__name__ == "LineChart" and ws._charts[0].anchor._from.row == 1
+
+
+def test_resize_chart():
+    from office_tools import charts, _xlsx as x
+
+    ctx = Upload(sample([["Time", "Sales"], ["a", 1], ["b", 2], ["c", 3]]))
+    charts.run(
+        dict(
+            file="test.xlsx",
+            action="add",
+            kind="column",
+            sheet="Sheet",
+            range="A1:B3",
+            title="Sales",
+            anchor="F1",
+            save=True,
+            color="ABCDEF",
+        ),
+        ctx,
+    )
+    data = ctx.data
+    ctx = Upload(data)
+    part = "xl/charts/chart1.xml"
+    args = dict(file="test.xlsx", part=part, action="resize", sheet="Sheet", save=True, last_row="4")
+    charts.run(args, ctx)
+    parts = x.package(ctx.data)
+    assert (
+        b"ABCDEF" in parts[part]
+        and b"$A$2:$A$4" in parts[part]
+        and b"$B$2:$B$4" in parts[part]
+        and b"'Sheet'!B1<" in parts[part]
+    )
+    assert all(parts[k] == v for k, v in x.package(data).items() if k != part)
+    with pytest.raises(ValueError):
+        charts.run(dict(args, last_row="5"), ctx)
+
+
+def test_copy_tools_via_api(make_server):
+    import io, json
+
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
+    registry = {t["name"]: t for t in s.get("/api/tools").json()["tools"]}
+    raw = sample([["Day", "Amount"], ["Tue", 5], ["Wed", 10]])
+    fid = s.post("/v1/files/extract", files={"file": ("demo.xlsx", raw)}, data={"keep": "true"}).json()["id"]
+    for name, params in [
+        ("preserve_workbook", dict(save=True, changes=[dict(kind="number", range="B2", value="7")])),
+        ("table_insights", dict(operation="profile", column="Amount", export=True)),
+        ("workbook_charts", dict(action="add", kind="area", range="A1:B3", anchor="D1", save=True)),
+    ]:
+        assert not registry[name]["enabled"]
+        s.client.patch("/api/tools/" + name, json={"enabled": True}).raise_for_status()
+        args = dict(file="demo.xlsx", sheet="Sheet", **params)
+        res = s.chat("tool:" + name + " " + json.dumps(args), server_tools=[name], file_ids=[fid]).json()
+        result = openpyxl.load_workbook(io.BytesIO(s.get(res["files"][0]["url"]).content))
+        if name == "preserve_workbook":
+            assert result.active["B2"].value == 7
+        elif name == "table_insights":
+            assert result["Evidence"]["D2"].value == 5
+        else:
+            assert len(result.active._charts) == 1 and result.active["B2"].value == 5
