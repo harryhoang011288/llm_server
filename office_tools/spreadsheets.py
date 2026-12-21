@@ -428,8 +428,13 @@ def _compare(args, ctx):
         ("Duplicates", ["Source"] + keys + fields, duplicates),
     ]
     if amounts:
+        matched = {col: Decimal(0) for col in amounts}
+        for row in differences:
+            matched[row[-5]] += row[-2]
+        bridge = [[col, net, matched[col], net - matched[col]] for col, _, _, net, _ in balances]
         sheets.extend(
             [
+                ("Balance bridge", ["Field", "Net delta", "Matched delta", "Unmatched and ambiguous delta"], bridge),
                 (
                     "Balances",
                     ["Field", "All before", "All after", "After minus before", "Per-cell tolerance"],

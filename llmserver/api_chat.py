@@ -15,6 +15,7 @@ from .api_generation import GenerationResponse, collect
 from .quality import PROFILES, Sampling, apply_profile
 from .tool_contract import ToolProtocolError, check_choice
 from .tools import ToolContext
+from .verification import AnswerCheck
 
 SUMMARY_MAX_TOKENS = 900  # what the chat page asks for when it condenses a long chat (X-Purpose: summary)
 
@@ -33,6 +34,7 @@ def register(app, deps):
         content: Optional[Union[str, List[dict]]] = None  # text, or parts with images
 
     class ChatRequest(Sampling):
+        verify_answers: bool = False
         quality_profile: Optional[str] = None
         kb_min_similarity: Optional[float] = Field(None, ge=-1, le=1, strict=True)
         messages: List[Message]
@@ -105,6 +107,10 @@ def register(app, deps):
             kb_colls = names if req.knowledge_base is True else [c for c in req.knowledge_base if c in names]
         srv_tools = server_tools_for(request, req.server_tools)
         client_tools = clean_client_tools(req.tools)
+        verify = req.verify_answers and not (summary or follow_up or client_tools)
+        checker = AnswerCheck(msgs[-1].get("content") if msgs else None,
+                              req.tool_choice != "none" and any(t.name == "calculator" and t.source == "built-in"
+                                                               for t in srv_tools or [])) if verify else None
         if summary:
             req.tool_choice = None
         try:
@@ -149,6 +155,8 @@ def register(app, deps):
                 try:
                     yield chunk({"role": "assistant"})
                     async for piece in pieces:
+                        if checker:
+                            checker.add(piece)
                         if isinstance(piece, dict):
                             if "search" in piece:  # tell the client what's being searched
                                 yield frame(choices=[], search=piece["search"])
@@ -159,6 +167,8 @@ def register(app, deps):
                             continue
                         n_chars += len(piece)
                         yield chunk({"content": piece})
+                    if checker:
+                        yield frame(choices=[], verification=checker.report())
                     ok = True
                     yield chunk({}, stats.get("finish_reason", "stop"))
                     if stats:  # OpenAI-style usage chunk (+ our speed figure)
@@ -190,6 +200,9 @@ def register(app, deps):
             status = 504 if isinstance(e, TimeoutError) else 500
             return JSONResponse(status_code=status, content={"error": {"message": str(e)}})
         await record(stats, len(text))
+        if checker:
+            for part in parts:
+                checker.add(part)
         message = {"role": "assistant", "content": text}
         made = [f for p in parts if isinstance(p, dict) and "search" in p for f in p["search"].get("files") or []]
         if calls:
@@ -201,6 +214,7 @@ def register(app, deps):
                              "finish_reason": stats.get("finish_reason", "stop")}],
                 "usage": stats.get("usage"),
                 "tokens_per_second": stats.get("tokens_per_second"),
+                **({"verification": checker.report()} if checker else {}),
                 **({"files": made} if made else {})}
 
     return app

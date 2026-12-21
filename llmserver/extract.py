@@ -57,6 +57,15 @@ def extract_text(filename: str, data: bytes) -> str:
     if len(data) > MAX_FILE_BYTES:
         raise FileError("File is larger than 30 MB")
 
+    if ext in {"png", "jpg", "jpeg"}:
+        from .windows_ocr import recognize
+        try:
+            text = recognize(data)[0].strip()
+        except ValueError as exc:
+            raise FileError(str(exc)) from exc
+        if not text:
+            raise FileError("No text detected in this image.")
+        return "[OCR · check against original]\n" + text
     if ext == "pdf":
         try:
             from pypdf import PdfReader
@@ -67,6 +76,18 @@ def extract_text(filename: str, data: bytes) -> str:
             pages = [(p.extract_text() or "").strip() for p in reader.pages]
         except Exception as e:
             raise FileError(f"Could not read PDF: {e}")
+        missing = [i for i, text in enumerate(pages) if not text]
+        if missing:
+            from .windows_ocr import recognize
+            try:
+                for i, text in recognize(data, missing).items():
+                    if text.strip():
+                        pages[i] = "[OCR · check against original]\n" + text
+            except ValueError as exc:
+                if not any(pages):
+                    raise FileError(f"PDF has no text layer. {exc}") from exc
+                for i in missing:
+                    pages[i] = "[No text layer. OCR unavailable.]"
         if not any(pages):
             raise FileError("This PDF has no text layer (it may be a scan); it can't be read as text")
         return "\n\n".join(f"[Page {i + 1}]\n{t}" for i, t in enumerate(pages) if t)

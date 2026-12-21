@@ -16,7 +16,22 @@ MAX_OUTPUT = 16000
 
 
 def arithmetic(tokens, values):
-    """Decimal check for numeric constants, numeric cell references and + - * / parentheses."""
+    """Only compute expressions with known numeric inputs on the current sheet."""
+    if len(tokens) == 3 and tokens[0].type == "FUNC" and tokens[2].subtype == "CLOSE":
+        from openpyxl.utils import get_column_letter, range_boundaries
+        name = tokens[0].value.upper()
+        span = tokens[1].value.replace("$", "").upper()
+        if name not in {"SUM(", "AVERAGE(", "MIN(", "MAX("} or not re.fullmatch(r"[A-Z]{1,3}\d{1,7}:[A-Z]{1,3}\d{1,7}", span):
+            raise ValueError
+        a, b, c, d = range_boundaries(span)
+        if c < a or d < b or (c-a+1)*(d-b+1) > 5000:
+            raise ValueError
+        cells = [values[get_column_letter(x) + str(y)] for x in range(a, c+1) for y in range(b, d+1)]
+        with localcontext() as ctx:
+            ctx.prec = 64
+            if name == "AVERAGE(":
+                return str(sum(cells) / len(cells))
+            return str({"SUM(": sum, "MIN(": min, "MAX(": max}[name](cells))
     it = iter(tokens)
     current = next(it, None)
 
@@ -236,7 +251,7 @@ def review(data, sheet, cell=None):
     return dict(
         sheet=sheet,
         checked=len(formulas),
-        warning="Static review only. Saved values may be stale. Cycles checked locally, first cycle reported. Decimal checks exclude functions. Confirm in Excel.",
+        warning="Static review only. Saved values may be stale. Decimal checks cover arithmetic and simple numeric SUM, AVERAGE, MIN and MAX ranges. Confirm in Excel.",
         finding_count=len(issues),
         findings=issues[:60],
         details=details[:12],

@@ -17,7 +17,7 @@ from .paths import HERE
 from .models import system_memory
 from . import draft as drafting
 from . import tuning
-from .monitoring import gpu_sample
+from .monitoring import gpu_sample, WindowsResources
 
 
 class Backend:
@@ -660,6 +660,11 @@ def load_backend(args) -> Backend:
         elif depth == 0:
             plan = dict(plan, use=False, reason="Paused after low acceptance. Will retry after 32 plain replies and cooldown.")
         auto_ctx = bool(getattr(args, "auto_ctx", False) and args.gpu_layers != 0 and args.ctx > 0)
+        if auto_ctx and getattr(args, "prompt_cache_mb", None) is None:
+            host = WindowsResources().read()
+            if host:
+                free = max(0, host["total_mib"] - host["used_mib"])
+                cache_mb = min(cache_mb, free // 4)
         ctx = tuning.fit_context(args.ctx, gpu_sample()) if auto_ctx else args.ctx
 
         def start(kv_cache, draft=None):
@@ -688,11 +693,17 @@ def load_backend(args) -> Backend:
         # shrink a CPU context, and never retry indefinitely when the weights cannot fit.
         reductions = 0
         requested_kv = kv
+        tried_compact = False
         while True:
             try:
                 backend = start(kv)
             except RuntimeError as e:
                 if any(reason in str(e).lower() for reason in ("out of memory", "failed to allocate", "cannot allocate memory")):
+                    if auto_ctx and kv == "q8_0" and not tried_compact:
+                        tried_compact = True
+                        kv = "q4_0"
+                        print("GPU allocation failed. Retrying at the same context with q4_0 KV.")
+                        continue
                     if auto_ctx and reductions < 2 and ctx > 4096:
                         ctx = max(4096, ctx // 2)
                         reductions += 1

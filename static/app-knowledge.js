@@ -136,7 +136,7 @@ async function kbUpload(files) {
     if (!r.ok) throw new Error(j.detail || r.statusText);
     if (j.errors.length) alert("Some files were not added:\n" + j.errors.join("\n"));
   } catch (e) { alert("Upload failed: " + e.message); }
-  $("kbDrop").innerHTML = 'Drop files here or click to choose<br><small>PDF, Word (.docx), Excel (.xlsx), text, Markdown, CSV, code · up to 50 MB each</small>';
+  $("kbDrop").innerHTML = 'Drop files here or click to choose<br><small>PDF, PNG, JPEG, Word, Excel and text · Windows OCR up to 12 scanned pages</small>';
   renderKb();
 }
 

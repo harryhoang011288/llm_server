@@ -78,7 +78,7 @@ def check_engine(backend, restart_hint: str) -> dict:
     requested = getattr(engine, "requested_kv_cache", None)
     if requested and requested != engine.kv_cache:
         return item("engine", name, "warn",
-                    f"{detail} The {requested} KV cache failed to load. Running with {engine.kv_cache}, which uses more memory.",
+                    f"{detail} The {requested} KV cache failed to load. Running with {engine.kv_cache}.",
                     "Reduce context size if memory is tight. Check engine support for quantized cache and flash attention.")
     watch = getattr(backend, "watch", {}) or {}
     last = watch.get("last")

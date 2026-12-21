@@ -3,6 +3,9 @@
 "use strict";
 function needsReasoning(text) {
   const prompt = text.slice(0, 2000).normalize("NFC").toLowerCase();
+  if (/^(?:translate|rewrite|dịch|viết lại)\s/u.test(prompt)) return false;
+  if (/(?:^|\s)(?:reconcile|audit|derive|đối chiếu|kiểm toán|phân tích|lập kế hoạch)(?:\s|$)/u.test(prompt) ||
+      (prompt.length > 60 && /\bthen\b|sau đó|tiếp theo/u.test(prompt))) return true;
   return /(?:^|[^\p{L}])(?:compare|debug|prove|step.by.step|trade.offs|root cause|so sánh|gỡ lỗi|chứng minh|từng bước|nguyên nhân gốc)(?!\p{L})/u.test(prompt);
 }
 $("autoReason").checked = store.get("llm_auto_reason", "off") === "on";
@@ -49,6 +52,7 @@ async function generate(cont = null, maxOverride = null) {
       method: "POST", headers: headers(), signal: active.signal,
       body: JSON.stringify({
         messages, stream: true, queue_updates: true,
+        verify_answers: !cont,
         ...answerOptions(chat),
         web_search: web && !cont,
         knowledge_base: docsOn && !cont ? (docsCols && docsCols.length ? docsCols : true) : false,
@@ -80,6 +84,7 @@ async function generate(cont = null, maxOverride = null) {
         if (data === "[DONE]") { complete = true; continue; }
         const j = JSON.parse(data);
         if (j.error) throw new Error(j.error.message);
+        if (Array.isArray(j.verification)) m.verification = j.verification;
         if (controller === active && j.queue_position) replyStatus("Queue position " + j.queue_position);
         if (controller === active && j.choices?.[0]?.delta?.role) replyStatus("Generating…");
         if (j.usage) usage = j.usage;
@@ -209,6 +214,10 @@ function resizeImage(file, max = 1280) {
 }
 
 async function addFiles(files) {
+  if ($("ocrInput").checked) {
+    for (const f of files) await addDocument(f);
+    return;
+  }
   const imgs = files.filter(f => f.type.startsWith("image/"));
   const docs = files.filter(f => !f.type.startsWith("image/"));
   if (imgs.length) await addImages(imgs);

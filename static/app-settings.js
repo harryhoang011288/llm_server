@@ -86,7 +86,7 @@ function perfHint() {
       `Raising the context helps.`;
   if (ctx > 16384) t += " More context uses more GPU memory; if the model fails to load afterwards, pick a lower value.";
   if (!$("autoCtxLabel").hidden && $("autoCtx").checked) {
-    t = "Up to " + k + " tokens. The server can lower the context at startup to fit available GPU memory.";
+    t = "Up to " + k + " tokens. Startup can reduce context and limits automatic prompt caching to 25% of available Windows RAM. On allocation failure, Q8 can fall back to Q4 KV, which may reduce accuracy.";
     if (info.ctx) t += " Current context: " + info.ctx.toLocaleString() + " tokens.";
   }
   if (!$("adaptiveDraftLabel").hidden && $("adaptiveDraft").checked)
