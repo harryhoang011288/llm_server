@@ -77,7 +77,7 @@ def stream_with_tools(backend: Backend, messages: List[dict], cancel: threading.
     plugins = {t.name: t for t in (server_tools or []) if t.name not in names}
     if (not client_tools and tool_choice in (None, "auto") and messages and messages[-1]["role"] == "user"
             and "convert_units" in plugins and plugins["convert_units"].source == "built-in"
-            and not cancel.is_set() and len(messages) == 1):
+            and not cancel.is_set() and all(m["role"] == "system" for m in messages[:-1])):
         question = clarification(messages[-1].get("content"))
         if question:
             yield question

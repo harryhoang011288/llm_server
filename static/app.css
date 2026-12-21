@@ -1,4 +1,22 @@
 /* Styles for the chat page (static/index.html). */
+#canvas { background: var(--panel); color: var(--text); border: 1px solid var(--border);
+  border-radius: 16px; width: min(1180px, 96vw); max-width: 96vw; padding: 16px; }
+#canvas::backdrop { background: rgb(0 0 0 / 45%); }
+.canvasRow { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 13px; }
+.canvasRow strong, #canvasStatus { margin-right: auto; }
+.canvasRow input { width: 3em; text-transform: uppercase; }
+.canvasRow select { max-width: min(250px, 100%); }
+.canvasPanes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin: 14px 0; }
+#canvasText, #canvasPreview { height: 66dvh; overflow: auto; padding: 14px; border: 1px solid var(--border);
+  border-radius: 10px; min-width: 0; overflow-wrap: anywhere; }
+#canvasText { font: 14px/1.6 Consolas, monospace; resize: none; background: var(--bg); color: inherit; }
+#canvasPreview pre { white-space: pre-wrap; }
+#canvasPreview meter { margin: 0 10px; width: 42%; accent-color: var(--accent); }
+#canvasPreview th button { white-space: nowrap; }
+@media (max-width: 680px) {
+  .canvasPanes { grid-template-columns: minmax(0, 1fr); }
+  #canvasText, #canvasPreview { height: 30dvh; }
+}
 .answerCompare { width: min(1040px, 92vw); max-height: 86vh; border: 1px solid var(--border);
   border-radius: 14px; background: var(--panel); color: var(--text); padding: 18px; }
 .answerCompare::backdrop { background: rgb(0 0 0 / 40%); }

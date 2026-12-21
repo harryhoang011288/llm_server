@@ -270,6 +270,18 @@ def test_member_docs_limited_to_allowed_collections(family):
     assert "Family" in (req["system"] or "") and "Work" not in (req["system"] or "")
 
 
+def test_attachment_search(tmp_path):
+    from llmserver.accounts import Accounts
+    db = Accounts(tmp_path / "search.db")
+    db.put_chat("u", "one", {"messages": [{"files": [{"name": "a.csv", "text": "ĐIỆN ÁP"}]},
+                                         {"canvas": {"text": "Report 31%"}}]})
+    for term in ("a.csv", "điện áp", "31%"):
+        assert db.list_chats("u", term)[0]["id"] == "one"
+        assert not db.list_chats("v", term)
+    assert not db.list_chats("u", "files")
+    db.db.close()
+
+
 def test_private_chats(family):
     s = family
     m, t = s.login("maria", "maria-pass-1"), s.login("tom", "tom-pass-123")

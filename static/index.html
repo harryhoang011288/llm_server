@@ -25,7 +25,7 @@
   <div class="top">
     <button id="newChat" title="New chat (Ctrl/⌘ + Shift + O)" class="primary" type="button">+ New chat</button>
     <button id="findOpen" type="button">Find in this chat</button>
-    <input id="search" aria-label="Search saved chats" type="search" placeholder="Search chats (Ctrl/⌘ K)">
+    <input id="search" aria-label="Search saved chats" type="search" placeholder="Search chats and files">
     <div class="organize">
       <select id="chatFilter" aria-label="Filter chats">
         <option value="all">All chats</option><option value="favorites">★ Favorites</option>
@@ -344,6 +344,29 @@
 <script src="/static/app-selfcheck.js"></script>
 <script src="/static/app-models.js"></script>
 <script src="/static/app-accounts.js"></script>
+<dialog id="canvas" aria-labelledby="canvasHeading">
+  <div class="canvasRow">
+    <strong id="canvasHeading">Canvas</strong>
+    <select id="canvasMode" aria-label="Editor mode">
+      <option value="md">Markdown</option><option value="txt">Code / text</option>
+      <option value="csv">Table and chart</option>
+    </select>
+    <select id="canvasSource" aria-label="Preview source"></select>
+    <button id="canvasExport">Download</button>
+    <button id="canvasSave" class="primary">Save in chat</button>
+    <button id="canvasClose">Close</button>
+  </div>
+  <div class="canvasPanes">
+    <textarea id="canvasText" aria-label="Canvas editor" spellcheck="false" maxlength="200000"></textarea>
+    <section id="canvasPreview" class="md" aria-label="Preview"></section>
+  </div>
+  <div class="canvasRow">
+    <span id="canvasStatus" role="status"></span>
+    <label>Ctrl/⌘ + Shift + <input id="canvasKey" aria-label="Canvas shortcut" size="1" maxlength="1"> opens the last answer</label>
+    <label>Ctrl/⌘ + <input id="searchKey" aria-label="Search shortcut" size="1" maxlength="1"> searches chats</label>
+  </div>
+</dialog>
+<script src="/static/app-workspace.js"></script>
 <script src="/static/app-main.js"></script>
 </body>
 </html>

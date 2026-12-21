@@ -95,11 +95,15 @@ function codeActions(code) {
 }
 
 document.addEventListener("keydown", e => {
-  if (e.defaultPrevented || e.isComposing || e.repeat || e.altKey || document.querySelector(".modal.open, #models.open, #viewer.open")) return;
+  if (e.defaultPrevented || e.isComposing || e.repeat || e.altKey || document.querySelector("dialog[open], .modal.open, #models.open, #viewer.open")) return;
   const key = e.key.toLowerCase();
   if (key === "escape" && controller) controller.abort();
   else if ((e.ctrlKey || e.metaKey) && e.shiftKey && key === "o") newChat();
-  else if ((e.ctrlKey || e.metaKey) && key === "k") {
+  else if ((e.ctrlKey || e.metaKey) && e.shiftKey && key === shortcut("canvasKey")) {
+    const i = lastIndex("assistant");
+    if (controller || i < 0) return;
+    openCanvas(i);
+  } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && key === shortcut("searchKey")) {
     $("sidebar").classList.add("open");
     $("scrim").classList.add("open");
     $("search").focus();

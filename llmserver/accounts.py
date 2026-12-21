@@ -137,6 +137,36 @@ EXTRA_ENDPOINTS = ("tool result", "summary")
 EXTRAS_PER_MESSAGE, EXTRAS_FREE = 8, 2
 
 
+def chat_matches(raw, term):
+    """Search saved text, including older JSON with escaped Unicode, without matching image bytes."""
+    import unicodedata
+
+    def fold(s):
+        return unicodedata.normalize("NFC", s).casefold()
+
+    try:
+        chat = json.loads(raw)
+    except (ValueError, TypeError, RecursionError):
+        return False
+    if not isinstance(chat, dict):
+        return False
+    needle = fold(term)
+
+    def matches(obj, fields):
+        return isinstance(obj, dict) and any(isinstance(obj.get(k), str) and needle in fold(obj[k]) for k in fields)
+
+    if matches(chat, ("title",)):
+        return True
+    for msg in chat.get("messages", []) if isinstance(chat.get("messages"), list) else []:
+        if not isinstance(msg, dict):
+            continue
+        if matches(msg, ("text", "answer", "content", "reasoning")) or matches(msg.get("canvas"), ("text",)):
+            return True
+        if isinstance(msg.get("files"), list) and any(matches(f, ("name", "text", "preview")) for f in msg["files"]):
+            return True
+    return False
+
+
 class Accounts:
     """User accounts (one admin + members) and each user's saved chats, in SQLite."""
 
@@ -144,6 +174,7 @@ class Accounts:
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         self.config_path = config_path
         self.db = sqlite3.connect(path, check_same_thread=False)
+        self.db.create_function("chat_matches", 2, chat_matches)
         self.lock = threading.RLock()
         with self.lock:
             self.db.executescript("""
@@ -361,8 +392,8 @@ class Accounts:
         if favorites:
             sql += " AND m.favorite = 1"
         if q:
-            sql += " AND (c.title LIKE ? OR c.data LIKE ?)"
-            args += [f"%{q}%", f"%{q}%"]
+            sql += " AND (instr(lower(c.title), lower(?)) OR chat_matches(c.data, ?))"
+            args += [q, q]
         with self.lock:
             rows = self.db.execute(sql + " ORDER BY c.updated DESC LIMIT 500", args).fetchall()
         return [{"id": cid, "title": title, "updated": updated, "assistantId": aid,

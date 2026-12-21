@@ -47,6 +47,59 @@ def send(pg, text):
                          timeout=30000)
 
 
+def test_canvas_branch_and_passage(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    send(pg, "first response")
+    original = pg.evaluate("current.id")
+    pg.evaluate("""() => {
+      current.messages[0].files = [{name:'cost.csv', text:'Cost,Total\\nItem,12', tokens:5}];
+      return save();
+    }""")
+    pg.click(".actions button:text-is('Canvas')")
+    pg.select_option("#canvasSource", "0")
+    assert "Item,12" in pg.inner_text("#canvasPreview")
+    pg.select_option("#canvasSource", "")
+    pg.select_option("#canvasMode", "csv")
+    pg.fill("#canvasText", 'Team,Cost,Sales\n"North, east",42,300\nWest,20,440')
+    pg.wait_for_selector("#canvasPreview meter")
+    pg.click("#canvasPreview button:text-is('Cost')")
+    assert pg.locator("#canvasPreview tbody td").first.inner_text() == "West"
+    pg.select_option("#canvasPreview select", "2")
+    assert pg.locator("meter").first.evaluate("e => e.value") == 440
+    pg.fill("#canvasKey", "j")
+    pg.click("#canvasSave")
+    pg.wait_for_function("document.querySelector('#canvasStatus').textContent === 'Saved'")
+    pg.click("#canvasClose")
+    pg.reload()
+    ready(pg)
+    pg.wait_for_selector(".actions button:text-is('Branch')")
+    pg.set_viewport_size({"width": 360, "height": 780})
+    pg.keyboard.press("Control+Shift+j")
+    pg.wait_for_selector("#canvas[open]")
+    assert "North, east" in pg.input_value("#canvasText")
+    assert pg.evaluate("document.querySelector('#canvas').getBoundingClientRect().right <= 360")
+    pg.select_option("#canvasMode", "txt")
+    pg.fill("#canvasText", "<script>alert(1)</script>")
+    pg.wait_for_selector("#canvasPreview pre")
+    assert not pg.locator("#canvasPreview script").count()
+    pg.click("#canvasClose")
+    send(pg, "second response")
+    pg.locator(".actions button:text-is('Branch')").first.click()
+    pg.wait_for_function("current.title.startsWith('Branch')")
+    assert pg.evaluate("current.messages.length") == 2
+    assert pg.evaluate("async id => (await Chats.get(id)).messages.length", original) == 4
+    pg.evaluate("""() => {
+      const a = document.createElement('a');
+      a.href = '/api/kb/file/doc';
+      passageLink(a, {url:'/api/kb/file/doc', passage:'Cost <img> 24', query:'COST'});
+      a.click();
+    }""")
+    assert pg.inner_text("dialog[open] mark") == "Cost"
+    assert not pg.locator("dialog[open] img").count()
+    assert not pg.errors
+
+
 def test_reasoning_choice_and_memory_normalization(browser, make_server):
     pg = page(browser, make_server("--model", "echo"))
     ready(pg)
