@@ -102,6 +102,35 @@ def test_strict_total():
         assert not bench.matches("analyze_table", dict(expected, **extra), expected)
 
 
+@pytest.mark.parametrize("prompt", [
+    "First inspect report.xlsx, then sum Cost on Q1",
+    "Xem cấu trúc report.xlsx trước, rồi tính tổng Cost trên Q1",
+    'Inspect the workbook "Report.xlsx", then count rows on Q1',
+])
+def test_whole_workbook_before_sheet_analysis(catalog, prompt):
+    tool = catalog["inspect_workbook"]
+    ctx = SimpleNamespace(files=[upload("Report.xlsx", b"")])
+    original = deepcopy(tool.spec())
+    schema = server_spec(tool, question(prompt), ctx)["function"]["parameters"]
+    assert set(schema["properties"]) == {"file"}
+    assert schema["additionalProperties"] is False
+    assert tool.spec() == original
+    analysis = server_spec(catalog["analyze_table"], question(prompt), ctx)
+    assert "sheet" in analysis["function"]["parameters"]["properties"]
+
+
+@pytest.mark.parametrize("prompt", [
+    "First inspect report.xlsx sheet Q2, then sum Cost on Q1",
+    "Xem cấu trúc trang Q2 trong report.xlsx trước, rồi tính tổng Cost trên Q1",
+    "Inspect report.xlsx",
+    "Inspect a different workbook, then show details",
+])
+def test_keep_sheet_when_scope_is_unclear_or_explicit(catalog, prompt):
+    tool = catalog["inspect_workbook"]
+    ctx = SimpleNamespace(files=[upload("report.xlsx", b"")])
+    assert server_spec(tool, question(prompt), ctx) == tool.spec()
+
+
 def test_wrong_calculation_fails_even_when_model_echoes_code(catalog, monkeypatch):
     case = next(c for c in bench.cases() if c["prompt"].startswith("Sum "))
     monkeypatch.setattr(bench, "analyze", lambda args, ctx: "sum of Cost0: **999**")
