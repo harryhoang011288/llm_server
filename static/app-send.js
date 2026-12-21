@@ -23,6 +23,7 @@ async function generate(cont = null, maxOverride = null) {
   if (!cont) chat.messages.push(m);
   chat._generating = true;
   let complete = false;
+  const started = performance.now();
   const active = controller = new AbortController();
   setBusy(true);
   renderMessages();
@@ -109,6 +110,9 @@ async function generate(cont = null, maxOverride = null) {
     if (raw) {
       m.finish = active.signal.aborted ? "stopped" : failed ? "error" : finish || "stop";
       m.stats = {
+        model: info.model || "",
+        elapsedMs: Math.round(performance.now() - started),
+        firstMs: t0 ? Math.round(t0 - started) : null,
         repeated: repeatedEnding(m.answer),
         autoReason: !!auto,
         tps: tps || (secs > 0.3 ? +(pieces / secs).toFixed(1) : null),

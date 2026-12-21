@@ -28,6 +28,15 @@ async function refreshMonitor(session) {
                Object.assign(document.createElement("div"), { className: "l", textContent: label }));
       cards.append(c);
     };
+    const gib = ram => (ram.used_mib / 1024).toFixed(1) + " / " + (ram.total_mib / 1024).toFixed(1);
+    if (m.host) {
+      card("CPU", m.host.cpu_percent == null ? "—" : m.host.cpu_percent + "%");
+      card("RAM · GiB", gib(m.host));
+    }
+    if (m.gpu) {
+      card("GPU", m.gpu.busy_percent == null ? "—" : m.gpu.busy_percent + "%");
+      card("VRAM · GiB", gib(m.gpu));
+    }
     card("Active / limit", m.active + " / " + m.limit);
     card("Chats waiting", m.waiting);
     card("Embeddings waiting", m.embedding_waiting);

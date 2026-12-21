@@ -226,6 +226,32 @@ function linkCitations(root, sources) {
 }
 
 const reasoningState = new WeakMap();
+function compareAnswers(i) {
+  const choices = current.messages.map((msg, index) => ({msg, index}))
+    .filter(({msg, index}) => index < i && msg.role === "assistant" && msg.answer);
+  if (!choices.length) return;
+  const dlg = document.createElement("dialog"), select = document.createElement("select");
+  dlg.className = "answerCompare";
+  dlg.setAttribute("aria-label", "Compare answers");
+  select.setAttribute("aria-label", "Earlier answer");
+  for (const {msg, index} of choices.reverse())
+    select.add(new Option("Reply " + (index + 1) + " · " + (msg.stats?.model || msg.answer.slice(0, 48)), index));
+  const cols = document.createElement("div");
+  const panel = msg => {
+    const box = document.createElement("section"), title = document.createElement("strong");
+    title.textContent = msg.stats?.model || "Saved answer";
+    box.append(title, document.createTextNode("\n\n" + msg.answer));
+    return box;
+  };
+  const chat = current;
+  select.onchange = () => cols.replaceChildren(panel(chat.messages[+select.value]), panel(chat.messages[i]));
+  select.onchange();
+  dlg.append(select, btn("Close", () => dlg.close()), cols);
+  dlg.onclose = () => dlg.remove();
+  document.body.append(dlg);
+  dlg.showModal();
+}
+
 function assistantBubble(m, i) {
   const wrap = document.createElement("div");
   wrap.className = "msg assistant";
@@ -249,6 +275,8 @@ function assistantBubble(m, i) {
     btn("Copy", el => copyText(m.answer, el)));
   if (window.speechSynthesis) acts.appendChild(btn(speakingMsg === m ? "Stop" : "Read", el => toggleRead(m, el), "Read aloud"));
   if (!controller && i === current.messages.length - 1) {
+    if (current.messages.slice(0, i).some(x => x.role === "assistant" && x.answer))
+      acts.appendChild(btn("Compare", () => compareAnswers(i), "Compare with an earlier answer in this chat"));
     if (m.finish === "length" || m.finish === "stopped")
       acts.appendChild(btn("Continue", () => continueLast(m), "Continue this reply"));
     acts.appendChild(btn("Retry", retry, "Generate a new answer"));
@@ -309,6 +337,8 @@ function assistantBubble(m, i) {
     }
     else ans.textContent = streaming ? (isThinking ? (mode === "hide" ? "Thinking…" : "") : "…") : "";
     stats.textContent = streaming ? "" : statsText(m.stats) +
+      (Number.isFinite(m.stats?.elapsedMs) ? " · " + (m.stats.elapsedMs / 1000).toFixed(1) + " s total" : "") +
+      (Number.isFinite(m.stats?.firstMs) ? " · " + m.stats.firstMs + " ms to first output" : "") +
       (m.stats?.autoReason ? " · automatic reasoning" : "") +
       (m.stats?.repeated ? " · repeated ending detected" : "") +
       (m.finish === "error" ? " · incomplete reply" : "") +

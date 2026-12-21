@@ -310,7 +310,9 @@
     <div class="head"><h2>Models</h2><span class="sp"></span><span class="hint" id="vramNote"></span>
       <button id="modelsClose" type="button">Close</button></div>
     <h3>Your models</h3>
+    <input type="search" id="filterModels" placeholder="Filter installed models" aria-label="Filter installed models">
     <div id="localModels"></div>
+    <div class="hint" id="noModelMatches" hidden>No matching installed models</div>
     <div id="dlSection" hidden><h3>Downloads</h3><div id="downloads"></div></div>
     <h3>Find models on Hugging Face</h3>
     <div class="hint">Search GGUF models, for example "Qwen3.5", "Gemma", "Llama" or "coder". Files marked

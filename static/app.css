@@ -1,4 +1,13 @@
 /* Styles for the chat page (static/index.html). */
+.answerCompare { width: min(1040px, 92vw); max-height: 86vh; border: 1px solid var(--border);
+  border-radius: 14px; background: var(--panel); color: var(--text); padding: 18px; }
+.answerCompare::backdrop { background: rgb(0 0 0 / 40%); }
+.answerCompare select { max-width: 72%; margin-right: 10px; }
+.answerCompare > div { display: grid; gap: 12px; margin-top: 14px;
+  grid-template-columns: repeat(auto-fit, minmax(min(310px, 100%), 1fr)); }
+.answerCompare section { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55;
+  border: 1px solid var(--border); border-radius: 10px; padding: 14px; overflow: auto; max-height: 66vh; }
+#localModels .mrow[hidden] { display: none; }
 :root {
   --bg: #f7f7f5; --panel: #ffffff; --text: #1d1d1b; --muted: #6b6b66;
   --border: #e3e3de; --accent: #2f6f5e; --user: #e8f0ed; --err: #a33;

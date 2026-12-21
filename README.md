@@ -38,6 +38,35 @@ and installs from a single script. The examples below use the v1.0.0 release fil
 > Report problems with the files in the `logs` folder (`%LOCALAPPDATA%\LLMServer\logs` on a PC,
 > `<data folder>\logs` on a server).
 
+## Windows performance and diagnostics
+
+In a build from this branch, open **Settings → Self-check** to see the application build ID and settings read retries.
+Compare the ID with the output of `python -c "from llmserver.releases import build_id; print(build_id())"`
+from your checkout. The ID covers the Python app, office tools and chat assets. It excludes user data, model weights
+and the native engine. An installer upgrade restores the displaced app directory if the new payload fails its
+Python compilation or chat entry page checks. Keep a full backup for failures later in setup or at runtime.
+
+The performance panel offers four starting points. The context is shared between active replies.
+
+| Preset | Context | Parallel replies | KV cache |
+| --- | ---: | ---: | --- |
+| Balanced | 16K | 2 | Q8 |
+| Personal | 16K | 1 | Q8 |
+| Long documents | 32K | 1 | Q4 |
+| Shared | 16K | 4 | Q4 |
+
+Presets only fill the controls. Apply when idle to reload the engine. A blank prompt cache uses automatic sizing.
+Zero disables prompt reuse. Q4 reduces memory requirements but can affect accuracy. Check actual memory, cache
+reuse, queue delays and speed under **Usage**. Windows CPU load appears after a second sample.
+Before committing changed engine settings, the app saves the previous explicitly configured engine fields
+in `config.json.engine-previous` beside your configuration. This partial snapshot excludes credentials.
+Use its values to reapply earlier settings. Do not replace the whole configuration with this file.
+
+In Settings, enable automatic reasoning to detect complex requests in English and Vietnamese. This is optional
+and respects member restrictions. Reply footers show timing and warn about interrupted streams and repeated
+endings. **Compare** on the latest answer shows its text alongside an earlier answer in the same chat without
+generating another reply. Use the filter in Models to find installed files by name.
+
 ## Chat controls
 
 While waiting, you can see your queue position. Scroll up during a reply to pause

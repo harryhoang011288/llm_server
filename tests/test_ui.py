@@ -164,6 +164,28 @@ def test_tools_off_by_default_and_big_sheets_send_first_rows(browser, make_serve
     assert pg.errors == []
 
 
+def test_answer_comparison_and_profile_controls(browser, make_server):
+    from conftest import FAKE_ENGINE
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    send(pg, "apple")
+    send(pg, "pear")
+    pg.get_by_role("button", name="Compare", exact=True).click()
+    panels = pg.locator(".answerCompare section")
+    assert panels.count() == 2
+    assert "apple" in panels.first.inner_text() and "pear" in panels.last.inner_text()
+    pg.keyboard.press("Escape")
+    assert pg.evaluate("current.messages.at(-1).stats.elapsedMs >= 0")
+    assert not pg.errors
+    pg = page(browser, make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf"))
+    pg.click("#toggleSettings")
+    pg.select_option("#perfPreset", "long")
+    assert pg.input_value("#perfKV") == "q4_0"
+    assert pg.input_value("#perfCtx") == "32768"
+    assert pg.input_value("#perfParallel") == "1"
+    assert not pg.errors
+
+
 def test_admin_performance_panel(browser, make_server):
     s = make_server("--model", "echo")
     pg = page(browser, s)
@@ -176,6 +198,8 @@ def test_admin_performance_panel(browser, make_server):
     assert "Time to first token" in pg.locator("#liveBody").inner_text()
     assert "Prefix cache" in pg.locator("#liveBody").inner_text()
     assert "P95" in pg.locator("#liveBody").inner_text()
+    if os.name == "nt":
+        assert "RAM · GiB" in pg.locator("#liveBody").inner_text()
     pg.click("#usageClose")
     assert not pg.is_visible("#liveMonitor")
     assert pg.errors == []
