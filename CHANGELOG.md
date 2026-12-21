@@ -4,6 +4,10 @@
 
 First versioned distribution of LLM Server.
 
+- Add optional answer profiles, per-model sampling controls and a bilingual quality benchmark.
+- Filter weak semantic hits, remove duplicate passages and improve guidance for missing evidence.
+- Budget chat history using requested reply space, tools and attachment previews.
+
 - Organize saved chats with account-specific folders, favorites and bulk actions.
 - Find and navigate matches in the open conversation.
 - Load sidebar metadata without decoding full chats and limit retained browser history.

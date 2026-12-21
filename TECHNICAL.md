@@ -590,7 +590,7 @@ Base URL: `http://127.0.0.1:8000` (or the LAN / Tailscale address). Auth per
 | POST | `/v1/chat/completions` | Chat; streaming (SSE) or not. |
 | POST | `/v1/embeddings` | `{"input": str \| [str]}` → OpenAI embedding list + usage. `501` if no embedding model. |
 | POST | `/v1/files/extract` | Multipart `file` (+ optional `keep=true`) → `{name, text, chars, tokens_estimate, truncated}` (+ `id` when kept, for `file_ids`; `keep_error` if it couldn't be kept; for a kept spreadsheet longer than 50 rows a sheet also `preview` + `preview_tokens`: the first rows of each sheet with a note that `analyze_table` reads the whole file). Max 30 MB, text capped at 1,000,000 chars; Word/Excel files that unpack to more than 200 MB (or hold a non-sheet part over 50 MB) are refused with `400`. |
-| POST | `/v1/kb/search` | `{query, collections?, k?=5 (max 20)}` → `{query, results:[{doc_id, name, collection, page, text, score}]}`. |
+| POST | `/v1/kb/search` | `{query, collections?, k?=5 (max 20), min_similarity?}` → `{query, results:[{doc_id, name, collection, page, text, score}]}`. |
 
 **`POST /v1/chat/completions` body**
 
@@ -690,6 +690,22 @@ Bodies are parsed as JSON regardless of `Content-Type` (Ollama clients often omi
 ---
 
 ## 8. Streaming protocol
+
+#### Optional chat quality controls
+
+`quality_profile` accepts balanced (0.7), precise (0.2), coding (0.2), research (0.3)
+or creative (0.9). These are starting temperatures. Explicit temperatures win,
+including zero. Thinking requests and filenames containing DeepSeek-R1, QwQ or
+Thinking use 0.6 in a profile. Other Qwen3 profiles suggest top_k 20 unless supplied.
+These heuristics depend on filenames and do not identify every fine-tune. Profile
+guidance is added only without system/developer messages, and never for summaries.
+Without a profile the API keeps its prior sampling defaults.
+
+The chat endpoint and Ollama options accept top_k (integer 0–100000), min_p (0–1)
+and repeat_penalty (0–10). Unset parameters are omitted from engine requests.
+For document tools use kb_min_similarity, or min_similarity on /v1/kb/search
+(−1 to 1, zero-similarity vectors excluded). The filter has no effect on access checks.
+Health includes embedding_model so the browser can scope thresholds.
 
 ### 8.1 OpenAI SSE (`/v1/chat/completions`, `stream: true`)
 
@@ -911,7 +927,12 @@ flowchart LR
 - **Search** (`KnowledgeBase.search`): vector top-20 per collection (cosine on L2-normalized
   float32 matrices, cached per collection) merged to a global top-20; FTS5 `MATCH` on up to 12
   query words (OR), `ORDER BY bm25` top-20; fused with **reciprocal rank fusion** (k = 60);
-  top-k returned (default 5).
+  return up to k (default 5) distinct passages from at most 40 candidates. Whitespace
+  duplicates and long passages already contained in a higher-ranked hit are skipped.
+  The cosine threshold is applied before rank fusion. By default only positive vector
+  scores qualify. A keyword match can independently qualify, including an exact error
+  code. Common English/Vietnamese question words are dropped when other terms remain.
+  A fused rank score is not a calibrated probability.
 - **Upgrade**: on startup, once the embedding model is ready, documents indexed without (or with a
   different) embedding model are re-queued automatically.
 - Supported types: PDF, DOCX, XLSX/XLSM (≤5,000 rows per sheet), and text-like extensions
@@ -984,7 +1005,7 @@ on failure the old engine is restored.
 | Slots | FIFO waiters with an event per waiter and a separate admission limit, default **2**; options 1/2/4. `LlamaServerBackend` and `EchoBackend` both run in parallel. |
 | Queue | Up to `--max-queue` (16) waiting requests; beyond that `503 Server busy`. FIFO. |
 | Context | `-c ctx` is one pool; with parallel > 1 `--kv-unified` lets a single conversation use the full context, but simultaneous long conversations share it. Default 16K. Stored at 8 bits (`q8_0`, §11.1). |
-| Long chats | Web client summarizes older messages when the estimated context exceeds 75 % (see 14.3). |
+| Long chats | Web client summarizes older messages when the estimated context exceeds the prompt budget (see 14.3). |
 | Resizing | Applying new parallel/ctx requires an idle server (`409` otherwise) and restarts the engine. |
 
 The admission limit can shrink below the active count. No more requests start until there is
@@ -1126,7 +1147,10 @@ outline on browsers without CSS highlights. It never edits Markdown or sends the
 ### 14.3 Long-chat memory (client-side)
 
 Before sending, the estimated prompt size is computed (characters ÷ 3.5, +600 tokens per image).
-Above 75 % of the context, messages from the last summary point up to the 3rd-newest message
+Estimates use actual file previews when applicable. Reserve 25–50% of effective context,
+based on requested reply tokens plus up to 1,536 tokens for enabled tools (one eighth of
+context at most). This is an estimate, not a tokenizer or a guarantee of available space.
+Above this budget, messages from the last summary point up to the 3rd-newest message
 (cut at a user message) are summarized by a separate request (`X-Purpose: summary`, which the server keeps plain (§7),
 `max_tokens` 900, temperature 0.3, thinking off, ≤250 words). The chat stores
 `memory: {upto, text}`; subsequent requests send the summary in the system message plus only
@@ -1474,8 +1498,7 @@ with `$LASTEXITCODE` checks, `ConvertTo-Json -Depth 10`, nested JSON edited via 
   `tool_choice: "required"` with Qwen3.5, so the server adds a one-line instruction (§9.1). No MCP
   servers yet.
 - Ollama-only clients on other devices must send an API key header, which many cannot.
-- Knowledge-base search always returns top-k (no relevance threshold); search quality with real
-  embeddings is untested.
+- Calibrate the optional cosine floor on representative documents for each embedding model.
 - Chats are stored as whole JSON blobs (images inflate them); chat search is a `LIKE` scan.
 - Server mode is untested on Windows Server: WinSW XML and Ctrl+C/Ctrl+Break stop path, virtual
   service accounts with CUDA, `icacls` permissions, Caddy certificates, the VC++ runtime install
@@ -1969,7 +1992,7 @@ install, all-users Python, 27B/35B-A3B GGUF file names and VRAM fit, WinSW SHA-2
 - (Done 2026-12-20, §29: `llm_server.py` split into the `llmserver/` package, the page into `app.css` + `app-*.js`.)
 - Ollama-only apps on other devices must send a key header (many can't).
 - No UI for backups yet (API + CLI only); no restore command (manual copy, see README).
-- No similarity floor in KB search (always returns top-k).
+- Validate KB thresholds across multilingual embedding models.
 - Chats stored as whole JSON blobs (fine at home scale; images inflate them).
 - (Done 2026-12-21, §30: a Windows server that is killed takes its engines with it, through a job object.)
 

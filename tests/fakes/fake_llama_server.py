@@ -81,6 +81,7 @@ class Handler(BaseHTTPRequestHandler):
         last = body["messages"][-1]
         content = last.get("content")
         log("chat", cache_prompt=body.get("cache_prompt"), role=last["role"], content_type=type(content).__name__,
+            sampling={k: body[k] for k in ("temperature", "top_k", "min_p", "repeat_penalty") if k in body},
             parts=[p.get("type") for p in content] if isinstance(content, list) else None,
             tools=[t["function"]["name"] for t in body.get("tools") or []],
             tool_choice=body.get("tool_choice"), parallel_tool_calls=body.get("parallel_tool_calls"),

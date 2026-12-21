@@ -35,7 +35,7 @@ async function generate(cont = null, maxOverride = null) {
       method: "POST", headers: headers(), signal: active.signal,
       body: JSON.stringify({
         messages, stream: true, queue_updates: true,
-        temperature: chatTemp(chat),
+        ...answerOptions(chat),
         web_search: web && !cont,
         knowledge_base: docsOn && !cont ? (docsCols && docsCols.length ? docsCols : true) : false,
         server_tools: toolsOn && !cont && myTools.length ? toolsPicked() : false,
@@ -321,12 +321,14 @@ function showAssistant() {
   for (const a of assistants) sel.appendChild(new Option(a.name, a.id));
   sel.appendChild(new Option("Manage assistants…", "__manage"));
   sel.value = getAssistant(current && current.assistantId).id;
+  showQuality();
 }
 $("assistant").onchange = () => {
   const v = $("assistant").value;
   if (v === "__manage") { showAssistant(); openAssistants(); return; }
   const a = getAssistant(v);
   current.assistantId = a.id;
+  showQuality();
   store.set("llm_assistant", a.id);
   thinking = !!a.thinking; web = !!a.web;            // the assistant's defaults
   if (me && !isAdmin()) { thinking = thinking && lim().thinking; web = web && lim().web; }

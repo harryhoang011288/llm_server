@@ -188,6 +188,7 @@ async function loadInfo(afterLoad = null) {
       showError("Model failed to load: " + (j.error || "unknown error"));
     } else {
       $("model").textContent = j.model;
+      loadQuality(j.model, j.embedding_model);
     }
   } catch {
     $("model").textContent = "server not reachable, retrying…";

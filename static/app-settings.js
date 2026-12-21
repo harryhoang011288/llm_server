@@ -196,3 +196,40 @@ $("checkUpdate").onclick = async () => {
     button.disabled = false;
   }
 };
+
+// Keep sampling overrides local to this chat model, separate from saved assistants.
+const samplingIds = ["top_k", "min_p", "repeat_penalty", "kb_min_similarity"];
+let qualityModel = null;
+function loadQuality(model, embedder) {
+  const pair = JSON.stringify([model, embedder]);
+  if (qualityModel === pair) return;
+  qualityModel = pair;
+  for (const id of ["qualityProfile", ...samplingIds]) {
+    const scope = id === "kb_min_similarity" ? pair : model;
+    const el = $(id), key = "llm_quality:" + scope + ":" + id;
+    el.value = store.get(key, "");
+    if (el.validity && !el.validity.valid) el.value = "";
+    el.onchange = () => {
+      if (!el.reportValidity()) { el.value = store.get(key, ""); return; }
+      store.set(key, el.value);
+      showQuality();
+    };
+  }
+  showQuality();
+}
+function showQuality() {
+  const custom = getAssistant(current?.assistantId).id !== "default";
+  $("qualityProfile").disabled = custom;
+  $("temperature").disabled = custom || !!$("qualityProfile").value;
+  for (const id of samplingIds) $(id).disabled = custom;
+}
+function answerOptions(chat) {
+  if (getAssistant(chat.assistantId).id !== "default") return {temperature: chatTemp(chat)};
+  const profile = $("qualityProfile").value;
+  const opts = profile ? {quality_profile: profile} : {temperature: chatTemp(chat)};
+  for (const id of samplingIds) {
+    const el = $(id);
+    if (el.value !== "" && el.validity.valid) opts[id] = el.valueAsNumber;
+  }
+  return opts;
+}

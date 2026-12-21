@@ -297,7 +297,7 @@ function memoryNote(mem) {
 const estTok = n => Math.ceil(n / 3.5);
 function msgChars(m) {
   if (m.role === "user")
-    return (m.text || "").length + (m.files || []).reduce((a, f) => a + (f.text || "").length, 0) +
+    return (m.text || "").length + (m.files || []).reduce((a, f) => a + (fileText(f) || "").length, 0) +
            (m.images || []).length * 2100;  // an image costs very roughly 600 tokens
   return (m.answer || "").length;
 }
@@ -307,8 +307,15 @@ function contextEstimate(chat) {
                 chat.messages.slice(from).reduce((a, m) => a + msgChars(m), 0)) + 300;
 }
 
+function promptBudget(ctx) {
+  // Keep at least half the context for history. Reserve extra room for tool results.
+  const answer = Math.max(16, Number($("maxTokens").value) || 4096);
+  const tools = (web || docsOn || toolsOn) ? Math.min(1536, ctx / 8) : 0;
+  return Math.floor(ctx - Math.min(ctx / 2, Math.max(ctx / 4, answer + tools)));
+}
+
 async function ensureMemory(chat, signal) {
-  if (!info.ctx || contextEstimate(chat) <= info.ctx * 0.75) return;
+  if (!info.ctx || contextEstimate(chat) <= promptBudget(info.ctx)) return;
   const from = chat.memory ? chat.memory.upto : 0;
   let cut = chat.messages.length - 3;           // keep the newest messages as they are
   while (cut > from && chat.messages[cut].role !== "user") cut--;
@@ -319,7 +326,7 @@ async function ensureMemory(chat, signal) {
   const budget = Math.floor(info.ctx * 0.5 * 3.5);  // characters of old chat the summarizer may read
   let transcript = chat.messages.slice(from, cut).map(m => {
     if (m.role === "user") {
-      const files = (m.files || []).map(f => `[file ${f.name}]: ${(f.text || "").slice(0, 1500)}`).join("\n");
+      const files = (m.files || []).map(f => `[file ${f.name}]: ${(fileText(f) || "").slice(0, 1500)}`).join("\n");
       return "User: " + (files ? files + "\n" : "") + (m.images && m.images.length ? "[image] " : "") + (m.text || "");
     }
     return "Assistant: " + (m.answer || "").slice(0, 3000);
@@ -327,7 +334,7 @@ async function ensureMemory(chat, signal) {
   if (transcript.length > budget) transcript = "…" + transcript.slice(-budget);
   const prompt = (chat.memory ? "Summary so far:\n" + chat.memory.text + "\n\nNewer messages:\n" : "") + transcript +
     "\n\nWrite a compact summary of the conversation above so it can be continued without it. " +
-    "Keep important facts, names, numbers, decisions, the user's goals and preferences, code or " +
+    "Preserve exact names, numbers, constraints, decisions and goals. Latest corrections supersede older claims. Keep code or " +
     "file details that still matter, and open questions. At most 250 words. Output only the summary.";
   let text;
   try {

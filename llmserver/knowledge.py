@@ -14,6 +14,12 @@ if TYPE_CHECKING:  # only named in a quoted type hint
     from .embeddings import EmbedHolder
 
 
+_QUESTION_WORDS = frozenset(
+    "the a an what when where who how which is are does do did of to in for and "
+    "là gì nào ở của có và trong cho bao nhiêu".split()
+)
+
+
 def _top_indices(scores, limit=20):
     """Select candidates in linear time, breaking boundary ties by row order."""
     import numpy as np
@@ -305,12 +311,16 @@ class KnowledgeBase:
                 self._vectors[coll] = ([], None)
         return self._vectors[coll]
 
-    def search(self, query: str, collections: Optional[List[str]] = None, k: int = 5) -> List[dict]:
+    def search(self, query: str, collections: Optional[List[str]] = None, k: int = 5,
+               min_similarity: Optional[float] = None) -> List[dict]:
         import numpy as np
         names = [c["name"] for c in self.collections()]
         colls = [c for c in (collections or names) if c in names]
         if not query.strip() or not colls:
             return []
+        # Apply a cosine floor before rank fusion. Keyword-only hits remain
+        # eligible even when an identifier embeds poorly. No universal cutoff.
+        floor = 0.0 if min_similarity is None else min_similarity
         ranks = {}  # chunk id -> fused score (reciprocal rank fusion)
         if self._embed_ready():
             try:
@@ -322,12 +332,15 @@ class KnowledgeBase:
                     if mat is not None and mat.shape[1] == q.shape[0]:
                         sims = mat @ q
                         top = _top_indices(sims)
-                        scored += [(float(sims[i]), ids[i]) for i in top]
+                        scored += [(float(sims[i]), ids[i]) for i in top if sims[i] >= floor and sims[i] != 0]
                 for rank, (_, cid) in enumerate(sorted(scored, reverse=True)[:20]):
                     ranks[cid] = ranks.get(cid, 0) + 1 / (60 + rank)
             except Exception as e:
                 print("vector search failed:", e)
         words = [w for w in re.findall(r"\w+", query.lower()) if len(w) > 1][:12]
+        # Common question words alone should not admit unrelated passages.
+        if len(words) > 1:
+            words = [w for w in words if w not in _QUESTION_WORDS] or words
         if words:
             fts = " OR ".join(f'"{w}"' for w in words)
             marks = ",".join("?" * len(colls))
@@ -338,7 +351,7 @@ class KnowledgeBase:
                     (fts, *colls)).fetchall()
             for rank, (cid,) in enumerate(rows):
                 ranks[cid] = ranks.get(cid, 0) + 1 / (60 + rank)
-        best = sorted(ranks, key=ranks.get, reverse=True)[:k]
+        best = sorted(ranks, key=ranks.get, reverse=True)
         if not best:
             return []
         with self.lock:
@@ -346,9 +359,21 @@ class KnowledgeBase:
                 f"SELECT c.id, c.doc_id, d.name, c.collection, c.page, c.text FROM chunks c "
                 f"JOIN docs d ON d.id = c.doc_id WHERE c.id IN ({','.join('?' * len(best))})", best).fetchall()
         by_id = {r[0]: r for r in rows}
+        # Consider at most 40 candidates so duplicates can be replaced by later hits.
+        unique, seen = [], []
+        for cid in best:
+            if cid not in by_id:
+                continue
+            text = " ".join(by_id[cid][5].split())
+            if any(text == prev or (len(text) >= 100 and text in prev) for prev in seen):
+                continue
+            seen.append(text)
+            unique.append(cid)
+            if len(unique) >= k:
+                break
         return [{"doc_id": by_id[c][1], "name": by_id[c][2], "collection": by_id[c][3],
                  "page": by_id[c][4], "text": by_id[c][5], "score": round(ranks[c], 4)}
-                for c in best if c in by_id]
+                for c in unique]
 
 
 def docs_tool(collections: List[str]) -> dict:

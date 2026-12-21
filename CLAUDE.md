@@ -100,7 +100,7 @@ office_tools/*.py        Bundled server tools in plugin format, loaded as built-
 static/index.html        Chat page markup with all panels (Settings, Models, Knowledge, Users, Connect, Usage, Assistants)
 static/app.css           The chat page's styles; it and the scripts are served with Cache-Control: no-cache
 static/app-*.js          The chat page's script, one classic script per area, loaded in the order index.html lists:
-                         core (storage, state, helpers, api()), messages, send, voice (speech input), export
+                         core (storage, state, helpers, api()), experience, organize, messages, send, voice (speech input), export
                          (Markdown/PDF), settings, knowledge, tools, connect, usage, selfcheck, models, accounts,
                          main (start-up). One global scope: code that runs
                          while a file loads may only use names from files above it (tools/check_page.js checks)
@@ -272,7 +272,7 @@ README.md                User-facing docs for every feature
 
 1. Real-world verification: Windows Server GPU VM (`/verify-server`), the Windows PC
    (`/verify-windows`), systemd + GPU + Let's Encrypt on Linux (`/verify-linux`).
-2. Tech debt: chats stored as whole JSON blobs; no KB similarity floor;
+2. Tech debt: chats stored as whole JSON blobs; embedding threshold calibration;
    no backup UI/restore command.
 3. Tools later: MCP client connections, `reasoning_content` field, tool-use count in Usage.
    Office tools next: .ics invites, long-document summarize/translate, OCR of scans; live currency

@@ -452,3 +452,30 @@ def test_chat_cache_and_find_privacy(browser, make_server):
     pg.click("#newChat")
     assert not pg.is_visible("#findBar") and not pg.input_value("#findQuery")
     assert not pg.errors
+
+
+def test_answer_settings_and_budget(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    pg.wait_for_function("!!current")
+    pg.click("#toggleSettings")
+    pg.select_option("#qualityProfile", "precise")
+    pg.click("#qualityOptions summary")
+    pg.fill("#top_k", "0")
+    pg.fill("#min_p", "0.05")
+    pg.fill("#kb_min_similarity", "0.42")
+    pg.press("#kb_min_similarity", "Tab")
+    pg.reload()
+    ready(pg)
+    pg.wait_for_function("!!current")
+    with pg.expect_request("**/v1/chat/completions") as req:
+        send(pg, "quality")
+    body = req.value.post_data_json
+    assert body["quality_profile"] == "precise" and "temperature" not in body
+    assert body["top_k"] == 0 and body["min_p"] == 0.05 and body["kb_min_similarity"] == 0.42
+    assert pg.evaluate("answerOptions({assistantId:'coder'})") == {"temperature": 0.2}
+    assert pg.evaluate("promptBudget(8192)") == 4096
+    assert pg.evaluate("msgChars({role:'user',files:[{text:'abcde',preview:'ab',previewOnly:true}]})") == 2
+    pg.evaluate("loadQuality('other')")
+    assert pg.evaluate("answerOptions(current)") == {"temperature": 0.7}
+    assert not pg.errors
