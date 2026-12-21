@@ -14,6 +14,7 @@ from .accounts import Auth, EXTRAS_FREE, EXTRAS_PER_MESSAGE, MIN_PASSWORD
 from .backends import Backend, stop_all_engines, text_only
 from .embeddings import EmbedHolder, EmbeddingBatcher
 from .models import ModelManager
+from .monitoring import ResourceMonitor, prometheus
 from .scheduler import Scheduler
 from .stats import Stats
 from .tools import Tool
@@ -28,9 +29,9 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
               auth: Optional[Auth] = None, port: int = 8000,
               stats: Optional[Stats] = None, embedder: Optional[EmbedHolder] = None,
               host: str = "127.0.0.1", cors: bool = True, public_url: Optional[str] = None,
-              backups: Optional["Backups"] = None, embed_batch_ms: float = 4):
+              backups: Optional["Backups"] = None, embed_batch_ms: float = 4, adaptive_gpu: bool = False):
     from fastapi import FastAPI, HTTPException, Request
-    from fastapi.responses import JSONResponse, RedirectResponse
+    from fastapi.responses import JSONResponse, RedirectResponse, Response
     from fastapi.staticfiles import StaticFiles
 
     from contextlib import asynccontextmanager
@@ -39,22 +40,36 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
 
     @asynccontextmanager
     async def lifespan(_app):
-        yield
-        if hasattr(backend, "close"):  # stop the llama-server engines with us
-            backend.close()
-        if batches:
-            await batches.close()
-            embedder.close()
-        stop_all_engines()  # including one that was still starting up
+        poller = asyncio.create_task(monitor.poll()) if use_gpu else None
+        try:
+            yield
+        finally:
+            _app.state.draining = True
+            if poller:
+                poller.cancel()
+                await asyncio.gather(poller, return_exceptions=True)
+            # Uvicorn has drained accepted work or cancelled it at the deadline.
+            # Stop engines first so a stuck embedding read cannot delay cleanup.
+            closers = [obj.close for obj in (backend, embedder) if hasattr(obj, "close")]
+            await asyncio.gather(*(asyncio.to_thread(close) for close in closers))
+            if batches:
+                await batches.close()
+            await asyncio.to_thread(stop_all_engines)
 
     app = FastAPI(title="llm_server", lifespan=lifespan)
+    app.state.draining = False
     app.mount("/static", StaticFiles(directory=os.path.join(HERE, "static")), name="static")
     state = {"sched": Scheduler(backend, max_queue, parallel)}  # needs Python 3.10+
+
+    args = getattr(backend, "args", None)
+    use_gpu = bool(getattr(args, "llama_server", None) and args.model != "echo" and args.gpu_layers != 0)
+    app.state.scheduler = state["sched"]
+    monitor = ResourceMonitor(state["sched"], adaptive_gpu and use_gpu)
 
     auth = auth or Auth(None, api_key, None)
 
 
-    ADMIN_PATHS = ("/api/models", "/api/downloads", "/api/hf/", "/api/settings", "/api/remote",
+    ADMIN_PATHS = ("/api/monitor", "/metrics", "/api/models", "/api/downloads", "/api/hf/", "/api/settings", "/api/remote",
                    "/api/connect", "/api/keys", "/api/users", "/api/backups", "/api/tools/")
     # What a user who must choose a new password can still reach.
     CHANGE_PATHS = ("/api/me", "/api/me/password", "/health")
@@ -62,6 +77,8 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
     @app.middleware("http")
     async def guard(request: Request, call_next):
         path = request.url.path
+        if app.state.draining and request.method == "POST":
+            return JSONResponse({"detail": "Server shutting down"}, status_code=503)
         if path in ("/login", "/logout") or path.startswith("/static/"):
             response = await call_next(request)
             if path.startswith("/static/") and not path.startswith("/static/vendor/"):
@@ -77,6 +94,8 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
                 return JSONResponse(status_code=403, content={
                     "detail": f"Choose a new password of at least {MIN_PASSWORD} characters first",
                     "password_change_required": True}, headers={"X-Password-Change": "1"})
+            if path in ("/metrics", "/api/monitor") and Auth.request_key(request):
+                return JSONResponse(status_code=403, content={"detail": "Metrics require admin access"})
             admin_area = path.startswith(ADMIN_PATHS) or (path.startswith("/api/kb") and request.method not in ("GET", "HEAD"))
             if admin_area and (u["role"] != "admin" or request.state.via == "key"):
                 return JSONResponse(status_code=403, content={"detail": "Only the admin can do this"})
@@ -226,17 +245,30 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
         await rec(request, embedder.name, endpoint, toks, 0, int((time.time() - t0) * 1000))
         return vecs, toks
 
+    def snapshot():
+        s = state["sched"]
+        return s.metrics.snapshot(s, monitor, batches, embedder)
+
+    @app.get("/api/monitor")
+    async def live_metrics():
+        return JSONResponse(snapshot(), headers={"Cache-Control": "no-store"})
+
+    @app.get("/metrics")
+    async def export_metrics():
+        return Response(prometheus(snapshot()), media_type="text/plain; version=0.0.4",
+                        headers={"Cache-Control": "no-store"})
+
     @app.get("/health")
     def health(request: Request):
         s = state["sched"]
         status = getattr(backend, "status", "ok")
-        return {"status": status, "error": getattr(backend, "error", None),
+        return {"status": "draining" if app.state.draining else status, "error": getattr(backend, "error", None),
                 "embeddings": embedder.status if embedder else "off",
                 "engine_pid": getattr(getattr(getattr(backend, "backend", None), "proc", None), "pid", None),
                 "watchdog": dict(getattr(backend, "watch", {}) or {},
                                  embed_restarts=getattr(embedder, "restarts", 0) if embedder else 0),
                 "local": Auth.is_local(request), "password_set": auth.has_password,
-                "parallel": state["sched"].parallel,
+                "parallel": s.parallel, "effective_parallel": s.limit,
                 "model": backend.name, "vision": backend.vision, "ctx": backend.ctx,
                 "device": "cpu" if getattr(getattr(backend, "args", None), "gpu_layers", -1) == 0 else "gpu",
                 "active": s.active,

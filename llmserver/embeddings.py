@@ -18,6 +18,7 @@ class EmbedHolder:
         self.model = args.embed_model
         self.backend = None
         self.error = None
+        self._closing = threading.Event()
         self.restarts = 0
         if self.model == "echo":           # fake vectors, for testing without a GPU
             self.backend = "echo"
@@ -27,8 +28,7 @@ class EmbedHolder:
 
     def _watchdog(self, args):
         recent = []
-        while True:
-            time.sleep(WATCHDOG_INTERVAL)
+        while not self._closing.wait(WATCHDOG_INTERVAL):
             b = self.backend
             if isinstance(b, LlamaServerBackend) and b.proc.poll() is not None:
                 now = time.time()
@@ -44,11 +44,16 @@ class EmbedHolder:
 
     def _load(self, args):
         try:
+            if self._closing.is_set():
+                return
             self.backend = LlamaServerBackend(
                 args.llama_server, self.model, 2048, args.gpu_layers,
                 "--embeddings -b 2048 -ub 2048", args.log_dir, chat=False,
                 log_name="llama-server-embeddings.log", threads=getattr(args, "threads", 0),
                 cache_ram_mb=0)  # no prompt reuse for embeddings
+            if self._closing.is_set():
+                self.close()
+                return
             print("Embedding model ready:", os.path.basename(self.model))
         except Exception as e:
             self.error = str(e)
@@ -79,6 +84,7 @@ class EmbedHolder:
         return self.backend.embed(texts)
 
     def close(self):
+        self._closing.set()
         if self.backend not in (None, "echo"):
             self.backend.close()
 

@@ -256,3 +256,16 @@ form { max-width: 800px; margin: 0 auto; display: flex; gap: 8px; align-items: f
           align-items: center; justify-content: center; cursor: zoom-out; }
 #viewer.open { display: flex; }
 #viewer img { max-width: 95vw; max-height: 95vh; }
+
+#liveMonitor { border-bottom: 1px solid var(--border); padding-bottom: 14px; margin-bottom: 16px; }
+#liveMonitor h3, #liveMonitor .head .hint { margin: 0; }
+#liveMonitor .head { flex-wrap: wrap; }
+#liveMonitor .card { background: var(--user); border-color: transparent; }
+#liveMonitor .card .v { font-variant-numeric: tabular-nums; }
+#liveMonitor table { margin: 10px 0 4px; }
+#liveMonitor .hint { margin: 4px 0 0; }
+@media (max-width: 480px) {
+  #liveMonitor table.stats { font-size: 11px; }
+  #liveMonitor table.stats td, #liveMonitor table.stats th { padding: 5px 2px; }
+  #liveMonitor .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

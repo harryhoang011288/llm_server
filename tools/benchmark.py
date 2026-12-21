@@ -75,15 +75,33 @@ async def measure(mode, port, clients, requests):
             "latency": percentiles(latencies), "first_content": percentiles(first_tokens)}
 
 
+def check_budget(result, min_rps=None, max_p95_ms=None):
+    """Report failed thresholds for CI and repeatable hardware-specific runs."""
+    problems = []
+    if result["errors"] or result["completed"] != result["requests"]:
+        problems.append("Some requests failed")
+    if min_rps is not None and result["requests_per_second"] < min_rps:
+        problems.append(f"Throughput below {min_rps} requests/s")
+    if max_p95_ms is not None and result["latency"].get("p95_ms", math.inf) > max_p95_ms:
+        problems.append(f"P95 latency above {max_p95_ms} ms")
+    return problems
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("chat", "embeddings"))
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--clients", type=int, default=4)
     parser.add_argument("--requests", type=int, default=20)
+    parser.add_argument("--min-rps", type=float, help="Fail below this many successful requests per second")
+    parser.add_argument("--max-p95-ms", type=float, help="Fail above this 95th percentile latency")
     args = parser.parse_args()
+    for value in (args.min_rps, args.max_p95_ms):
+        if value is not None and (not math.isfinite(value) or value <= 0):
+            parser.error("performance thresholds must be finite and positive")
     if not 1 <= args.clients <= 100 or args.requests < args.clients:
         parser.error("use 1 to 100 clients and at least one request per client")
     result = asyncio.run(measure(args.mode, args.port, args.clients, args.requests))
+    result["failures"] = check_budget(result, args.min_rps, args.max_p95_ms)
     print(json.dumps(result, indent=2))
-    raise SystemExit(1 if result["errors"] else 0)
+    raise SystemExit(1 if result["failures"] else 0)

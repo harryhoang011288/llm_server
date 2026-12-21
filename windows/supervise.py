@@ -108,9 +108,11 @@ def server_command(cfg: dict) -> list:
            "--models-dir", j("models"),
            "--config", j("config.json"),
            "--kb-dir", j("knowledge")]
-    for key in ("first_token_timeout", "idle_timeout", "prompt_cache_mb", "embed_batch_ms"):
+    for key in ("first_token_timeout", "idle_timeout", "prompt_cache_mb", "embed_batch_ms", "shutdown_grace"):
         if cfg.get(key) is not None:
             cmd += ["--" + key.replace("_", "-"), str(cfg[key])]
+    if isinstance(cfg.get("adaptive_gpu"), bool):
+        cmd.append("--adaptive-gpu" if cfg["adaptive_gpu"] else "--no-adaptive-gpu")
     if cfg.get("llama_server"):
         cmd += ["--llama-server", cfg["llama_server"]]
     if cfg.get("device") == "cpu":  # no NVIDIA GPU: the engine runs on the processor

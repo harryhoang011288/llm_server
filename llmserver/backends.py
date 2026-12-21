@@ -359,6 +359,7 @@ class ModelHolder(Backend):
         self.backend: Optional[Backend] = None
         self.error: Optional[str] = None
         self.watch = {"restarts": 0, "last": None, "gave_up": False}
+        self._closing = threading.Event()
         self._recent = []  # times of recent automatic restarts
         threading.Thread(target=self._load, daemon=True).start()
         if getattr(args, "llama_server", None):
@@ -366,8 +367,7 @@ class ModelHolder(Backend):
 
     def _watchdog(self):
         misses = 0
-        while True:
-            time.sleep(WATCHDOG_INTERVAL)
+        while not self._closing.wait(WATCHDOG_INTERVAL):
             if self.watch["gave_up"] or self.status == "loading":
                 misses = 0
                 continue
@@ -396,7 +396,8 @@ class ModelHolder(Backend):
         detail = self.error or ""
         if len(self._recent) >= WATCHDOG_MAX:
             self.watch["gave_up"] = True
-            self.close()
+            if self.backend and hasattr(self.backend, "close"):
+                self.backend.close()  # a later manual switch may still start a fresh engine
             self.backend = None
             self.error = (f"The engine keeps failing ({reason}). The watchdog stopped after "
                           f"{WATCHDOG_MAX} restarts in 10 minutes. Check "
@@ -409,8 +410,8 @@ class ModelHolder(Backend):
         self.watch["restarts"] += 1
         self.watch["last"] = {"time": now, "reason": reason, "detail": detail[:300]}
         print(f"Watchdog: {reason}; restarting the engine in {delay:.0f} s")
-        time.sleep(delay)
-        self._respawn()
+        if not self._closing.wait(delay):
+            self._respawn()
 
     def _respawn(self):
         old, self.backend, self.error = self.backend, None, None  # status becomes "loading" at once
@@ -420,7 +421,12 @@ class ModelHolder(Backend):
 
     def _load(self):
         try:
+            if self._closing.is_set():
+                return
             self.backend = load_backend(self.args)
+            if self._closing.is_set():
+                self.close()
+                return
             print(f"Model ready: {self.backend.name}")
         except Exception as e:
             self.error = str(e)
@@ -445,6 +451,7 @@ class ModelHolder(Backend):
         return os.path.basename(self.args.model)
 
     def close(self):
+        self._closing.set()
         if self.backend and hasattr(self.backend, "close"):
             self.backend.close()
 

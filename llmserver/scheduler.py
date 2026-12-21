@@ -2,10 +2,13 @@
 
 import asyncio
 import threading
+import time
+from collections import deque
 from contextlib import aclosing, asynccontextmanager
 from typing import List
 
 from .backends import Backend
+from .monitoring import Measurements
 from .tool_loop import stream_with_tools
 
 
@@ -23,19 +26,44 @@ class Scheduler:
     def __init__(self, backend: Backend, max_queue: int, parallel: int = 1):
         self.backend = backend
         self.max_queue = max_queue
-        self.waiting = 0
         self.active = 0
         self.served = 0
-        self.parallel = max(1, parallel)
-        self._turn = asyncio.Semaphore(self.parallel)  # how many replies run on the GPU at once
+        self.metrics = Measurements()
+        self._queue = deque()
+        self._streams = set()
+        self._expired = False
+        self.resize(parallel)
+
+    @property
+    def waiting(self):
+        return len(self._queue)
 
     def resize(self, parallel: int):
-        """Changes how many replies run at once (only while idle)."""
+        """Change the configured engine size while idle."""
         self.parallel = max(1, parallel)
-        self._turn = asyncio.Semaphore(self.parallel)
+        self.limit = self.parallel
+
+    def set_limit(self, limit):
+        self.limit = max(1, min(self.parallel, limit))
+        self._wake()
+
+    def _wake(self):
+        if self._queue and self.active < self.limit:
+            self._queue[0].set()
+
+    def expire(self):
+        """End stalled work after the drain period, before Uvicorn cancels connections."""
+        self._expired = True
+        for ready in self._queue:
+            ready.set()
+        for q in self._streams:
+            q.put_nowait(RuntimeError("Server shutting down"))
 
     def check_capacity(self):
-        if self._turn.locked() and self.waiting >= self.max_queue:
+        if self._expired:
+            raise QueueFull()
+        if (self.active >= self.limit or self.waiting) and self.waiting >= self.max_queue:
+            self.metrics.counts["rejected"] += 1
             raise QueueFull()
 
     async def stream(self, messages: List[dict], **opts):
@@ -48,21 +76,38 @@ class Scheduler:
     async def slot(self):
         """Admission and waiter registration run on one event loop without a yield."""
         self.check_capacity()
-        self.waiting += 1
-        try:
-            await self._turn.acquire()
-        finally:
-            self.waiting -= 1
+        start = time.monotonic()
+        if self.active >= self.limit or self.waiting:
+            ready = asyncio.Event()
+            self._queue.append(ready)
+            try:
+                while not self._expired and (self._queue[0] is not ready or self.active >= self.limit):
+                    ready.clear()
+                    await ready.wait()
+            except asyncio.CancelledError:
+                self._queue.remove(ready)
+                self.metrics.counts["cancelled"] += 1
+                self._wake()
+                raise
+            if self._expired:
+                self._queue.remove(ready)
+                self.metrics.counts["cancelled"] += 1
+                raise QueueFull()
+            self._queue.popleft()
         self.active += 1
+        self._wake()
+        self.metrics.samples["queue_seconds"].append(time.monotonic() - start)
         try:
             yield
         finally:
             self.active -= 1
             self.served += 1
-            self._turn.release()
+            self._wake()
 
     async def generate(self, messages, opts):
         """Runs the blocking backend in a thread and relays its output."""
+        if self._expired:
+            raise RuntimeError("Server shutting down")
         loop = asyncio.get_running_loop()
         q: asyncio.Queue = asyncio.Queue()
         cancel = threading.Event()
@@ -95,17 +140,33 @@ class Scheduler:
                     send(_END)
 
         t = threading.Thread(target=worker, daemon=True)
+        started = time.monotonic()
+        first = True
+        outcome = "cancelled"
         t.start()
+        self._streams.add(q)
         try:
             while True:
                 item = await q.get()
                 space.release()
                 if item is _END:
+                    outcome = "completed"
                     break
                 if isinstance(item, Exception):
+                    if not self._expired:
+                        outcome = "timed_out" if isinstance(item, TimeoutError) else "failed"
                     raise item
+                if isinstance(item, dict):
+                    self.metrics.output(item)
+                if first and isinstance(item, str) and item:
+                    self.metrics.samples["first_output_seconds"].append(time.monotonic() - started)
+                    first = False
                 yield item
         finally:
+            self._streams.discard(q)
+            self.metrics.counts[outcome] += 1
+            if outcome == "completed":
+                self.metrics.samples["generation_seconds"].append(time.monotonic() - started)
             cancel.set()  # client left or finished: stop generating
             space.release()  # wake a producer blocked by a full buffer
-            await asyncio.to_thread(t.join)
+            await asyncio.to_thread(t.join, 0.5 if self._expired else None)

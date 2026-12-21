@@ -242,6 +242,8 @@ Each flag can also be set with an environment variable (`LLM_` plus the name in 
 | `--kb-dir`, `--models-dir`, `--log-dir`, `--stats-db` | | Data folders |
 | `--api-key` | none | Legacy shared key (prefer per-app keys) |
 | `--max-queue` | 16 | Waiting requests before HTTP 503 (0 allows only immediate starts) |
+| `--adaptive-gpu` | off | Adjust the admission limit in response to GPU memory pressure. |
+| `--shutdown-grace` | 12 | Seconds to drain accepted requests (1–15). |
 | `--prompt-cache-mb` | automatic | Chat prompt cache RAM budget in MB. Set 0 to disable reuse. |
 | `--embed-batch-ms` | 4 | Window to combine small embedding requests (0 disables batching). |
 | `--first-token-timeout` | GPU 180, CPU 600 | Seconds to first model output per inference round |
@@ -337,6 +339,39 @@ python tools/benchmark.py chat --clients 4 --requests 20
 
 Use `--port` for a server on a port other than 8000. The tool reports successful requests per
 second, errors, median and 95th percentile latency, and time to first chat content.
+
+## Server performance and shutdown
+
+Open **Settings → Usage** as the admin to see live queue depth, response timings, speed, engine
+restarts, failures, timeouts and cancellations. The panel refreshes every five seconds while open.
+Counters reset on restart. Percentiles use the latest 512 samples for each measurement.
+First output includes reasoning and excludes queue time. GPU readings and the fraction of cached
+prompt tokens appear only when the engine or driver reports them.
+
+A local Prometheus scraper can read `http://127.0.0.1:8000/metrics`. The JSON equivalent is
+`/api/monitor`. Both require the server's local admin access or an admin session. Member accounts
+and app keys cannot read them. Neither endpoint includes prompts, user names or chat text.
+
+For a single NVIDIA GPU, you can set `"adaptive_gpu": true` in `config.json` and restart.
+The server samples GPU 0 every five seconds. Two readings at or above 95% VRAM use reduce the
+limit by one. Three at or below 85% raise it by one. The limit stays between one and the configured
+parallelism. Three missing readings restore the configured limit. Active replies keep running.
+This limits new work but does not shrink the engine's allocated memory. On multi-GPU systems
+leave this off if GPU 0 does not represent the workload.
+
+Normal shutdown allows active and queued requests to finish for up to 12 seconds. Set
+`shutdown_grace` in the installed configuration to change the window. Direct launches can set
+`LLM_SHUTDOWN_GRACE` and `LLM_ADAPTIVE_GPU`. At the deadline, queued chats get HTTP 503 and
+active streams get a shutdown error when the connection is writable. Forced termination can still
+interrupt work.
+
+### Performance regression checks
+
+The regular pytest run compares concurrent chat throughput to a serial run on the same machine,
+checks tail latency and counts embedding engine calls. These tests use a fake engine. For your own
+hardware, measure a baseline with the same model and workload, then supply thresholds to the benchmark.
+For example, `python tools/benchmark.py embeddings --clients 8 --requests 80 --min-rps 10 --max-p95-ms 1500`
+exits with a nonzero status on failed requests or a missed target. Adjust both targets to your baseline.
 
 ## Users and limits
 
