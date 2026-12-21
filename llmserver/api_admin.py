@@ -9,7 +9,8 @@ import time
 from fastapi import HTTPException, Request
 
 from . import state as shared
-from .accounts import Auth, read_json, remote_info, update_json
+from .accounts import Auth, read_json, remote_info, update_json, settings_io
+from .releases import VERSION, build_id
 from . import selfcheck as sc
 from . import tuning
 from .ollama import lan_ip
@@ -212,7 +213,7 @@ def register(app, deps):
 
             def commit():
                 if changes and auth.config_path:
-                    update_json(auth.config_path, lambda cfg: cfg.update(changes))
+                    update_json(auth.config_path, lambda cfg: cfg.update(changes), snapshot=True)
                 if "brave_api_key" in changes:
                     shared.SETTINGS["brave_api_key"] = changes["brave_api_key"]
                 if "parallel" in changes and changes["parallel"] != sched.parallel:
@@ -241,7 +242,12 @@ def register(app, deps):
                  "Restart it (sudo systemctl restart llm-caddy) and read its log (journalctl -u llm-caddy).")
         folders = [("data folder", data), ("models", manager.dir if manager else None),
                    ("backups", backups.dest if backups else None)]
+        io = settings_io()
         checks = sc.run_all([
+            lambda: sc.item("build", "Application build", "ok", f"v{VERSION} · {build_id()}"),
+            lambda: sc.item("settings_io", "Settings access", "warn" if io["denied"] else "ok",
+                            f'{io["retries"]} retries, {io["recovered"]} recovered, {io["denied"]} denied since start.',
+                            "Check file permissions and other processes locking the settings file."),
             lambda: sc.check_engine(backend, restart),
             lambda: sc.check_model(backend),
             lambda: sc.check_draft(backend),

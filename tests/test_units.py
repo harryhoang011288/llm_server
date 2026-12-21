@@ -389,6 +389,23 @@ def test_load_backend_needs_the_engine(mod):
 
 # ---------------------------------------------------------------- settings file writes
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows file sharing")
+def test_settings_retry_sharing_violation(tmp_path, monkeypatch):
+    from llmserver import accounts
+    from unittest.mock import Mock
+    path = str(tmp_path / "config.json")
+    accounts.write_json(path, {"keep": 1})
+    reader = Mock(side_effect=[PermissionError(), PermissionError(), open(path)])
+    monkeypatch.setattr(accounts, "open", reader, raising=False)
+    assert accounts.read_json(path) == {"keep": 1}
+    reader.side_effect = PermissionError()
+    with pytest.raises(PermissionError):
+        accounts.read_json(path)
+    with pytest.raises(PermissionError):
+        accounts.update_json(path, lambda cfg: cfg.clear())
+    assert reader.call_count == 19
+
+
 def test_settings_file_is_never_seen_half_written(mod, tmp_path):
     import threading
     path = str(tmp_path / "config.json")

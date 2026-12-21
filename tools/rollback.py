@@ -28,6 +28,15 @@ def replace_app(app, incoming, outgoing):
         raise
 
 
+def verify_payload(app):
+    """Catch damaged upgrades before discarding the displaced app."""
+    metadata(app)
+    for path in [app / "llm_server.py", *(app / "llmserver").glob("*.py"), *(app / "office_tools").glob("*.py")]:
+        compile(path.read_bytes(), str(path), "exec")
+    if not (app / "static/index.html").stat().st_size:
+        raise ValueError("Empty chat page")
+
+
 def install(stage):
     root = stage.parent
     app, previous, incoming = root / "app", root / "app.previous", stage / "app"
@@ -51,9 +60,15 @@ def install(stage):
                 raise ValueError(f"Invalid installer destination: {dest}")
             shutil.copy2(file, dest)
     if not app.exists():
+        verify_payload(incoming)
         incoming.rename(app)
     else:
         replace_app(app, incoming, stage / "old")
+        try:
+            verify_payload(app)
+        except Exception:
+            replace_app(app, stage / "old", stage / "failed")
+            raise
         if current != new:
             if previous.exists():
                 previous.rename(stage / "obsolete")

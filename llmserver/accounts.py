@@ -36,12 +36,43 @@ def verify_password(password: str, stored: str) -> bool:
     return hmac.compare_digest(hash_password(password, salt).split("$")[2], digest)
 
 
+_io_counts = dict(retries=0, recovered=0, denied=0)
+_io_lock = threading.Lock()
+
+
+def settings_io():
+    with _io_lock:
+        return _io_counts.copy()
+
+
+def _load_json(path: str) -> dict:
+    # On Windows a concurrent os.replace can briefly deny a new open.
+    for attempt in range(8):
+        try:
+            with open(path, encoding="utf-8-sig") as f:
+                result = json.load(f)
+            if attempt:
+                with _io_lock:
+                    _io_counts["recovered"] += 1
+            return result
+        except PermissionError:
+            if os.name != "nt" or attempt == 7:
+                with _io_lock:
+                    _io_counts["denied"] += 1
+                raise
+            with _io_lock:
+                _io_counts["retries"] += 1
+            time.sleep(0.002 * 2**attempt)
+
+
 def read_json(path: Optional[str]) -> dict:
     if not path:
         return {}
     try:
-        with open(path, encoding="utf-8-sig") as f:
-            return json.load(f)
+        return _load_json(path)
+    except PermissionError:
+        # Do not treat inaccessible settings as a new installation.
+        raise
     except (OSError, ValueError):
         return {}
 
@@ -72,19 +103,24 @@ def write_json(path: str, data: dict):
 _JSON_LOCK = threading.Lock()
 
 
-def update_json(path: str, change) -> dict:
+def update_json(path: str, change, *, snapshot=False) -> dict:
     """Changes a settings file: reads it, calls change(cfg) and writes it back, all under one lock,
     so two changes at the same time both land. Raises (and writes nothing) if the file exists but
     can't be read: it is never replaced by a nearly empty one."""
     with _JSON_LOCK:
         try:
-            with open(path, encoding="utf-8-sig") as f:
-                cfg = json.load(f)
+            cfg = _load_json(path)
         except FileNotFoundError:
             cfg = {}
         if not isinstance(cfg, dict):
             raise ValueError(f"{path} is not a JSON object")
+        if snapshot:
+            # Never retain passwords, session material or API keys in settings history.
+            keys = ("ctx", "parallel", "draft", "draft_model", "auto_ctx", "adaptive_draft", "kv_cache", "prompt_cache_mb")
+            previous = {key: cfg[key] for key in keys if key in cfg}
         change(cfg)
+        if snapshot and previous != {key: cfg[key] for key in keys if key in cfg}:
+            write_json(str(path) + ".engine-previous", previous)
         write_json(path, cfg)
         return cfg
 

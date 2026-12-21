@@ -25,9 +25,9 @@ def browser():
         b.close()
 
 
-def page(browser, s, width=1100, remote=False):
-    ctx = browser.new_context(viewport={"width": width, "height": 800},
-                              extra_http_headers=REMOTE if remote else None)
+def page(browser, s, width=1100, remote=False, ctx=None):
+    ctx = ctx or browser.new_context(viewport={"width": width, "height": 800},
+                                     extra_http_headers=REMOTE if remote else None)
     pg = ctx.new_page()
     pg.errors = []
     pg.on("pageerror", lambda e: pg.errors.append(str(e)))
@@ -253,11 +253,15 @@ def test_manual_release_check(browser, make_server):
     assert not pg.errors
 
 
-def test_installable_as_an_app(browser, make_server):
+def test_installable_as_an_app(browser, make_server, tmp_path, request):
     """Chromium sees a valid, installable web app; the service worker answers page loads (and an
     offline page when the server can't be reached) without keeping anything in a cache."""
     s = make_server("--model", "echo")
-    pg = page(browser, s)
+    # Private contexts cannot install web apps in Edge.
+    ctx = browser.browser_type.launch_persistent_context(
+        tmp_path / "profile", executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM") or None)
+    request.addfinalizer(ctx.close)
+    pg = page(browser, s, ctx=ctx)
     ready(pg)
     pg.evaluate("navigator.serviceWorker.ready.then(() => true)")
     cdp = pg.context.new_cdp_session(pg)
