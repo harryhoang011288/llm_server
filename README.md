@@ -659,12 +659,26 @@ The model can call tools: the server's own (they run on the server), and an app'
 - **preserve_workbook** (off by default) Preview edits to trusted XLSX files. Set save=true to download a copy. Edit ranges, replace exact text, copy styles or fill simple formulas. Recalculate in Excel and refresh charts before using results.
 - **audit_formulas** (off by default) Check a sheet or cell for formula gaps, hardcoded overrides, missing references, cycles and saved errors. Independent decimal checks cover basic arithmetic only. New edit_workbook templates include conditional sums, text, dates, lookups and finance.
 - **table_insights** (off by default) Profile numerical data, review outliers, correlations, trends, Pareto contributions, customer totals, margins, budgets or inventory aging. Join a lookup sheet on one exact shared key and export source-row evidence.
+- **workbook_charts** (off by default) Inspect charts, resize compatible chart sources, edit supported titles, legend and first-series RGB, add charts or explicitly rebuild a selected chart in a private XLSX copy. Preview before saving. Rebuild replaces chart settings but keeps its anchor.
 - **convert_units**: length, weight, area, volume, temperature, speed, fuel use, data size and more.
 - **convert_currency**: today's exchange rate from a free rates feed (only for people allowed to use Web search). If the feed can't be reached, the model says so instead of guessing a rate.
 
 **To enable spreadsheet exports**, an admin turns on the desired tool under Settings → Tools and grants access to the member. Switch on Tools in chat, attach the originals and specify filenames, sheets and column names exactly. For example, “Export all rows from sales.csv where Amount > 100, sort Amount numerically descending and keep ID and Amount.” Or “Đối chiếu tháng1.xlsx với tháng2.xlsx theo cột Mã, xuất các thay đổi ra Excel.”
 
 For dashboards, use up to 100,000 input cells and 500 categories. Each repeated category is summed in order of first appearance. Scatter plots require unique numeric X coordinates. Pie charts require one nonnegative measure with a positive total. Blank margins and growth rates indicate a zero denominator or no prior period. Currency formats affect display only.
+
+**Working with an existing workbook**
+
+Use trusted XLSX files. Ask for a preview first and check the named sheet, range and chart before requesting a saved copy. The source stays unchanged. For another edit to the saved copy, download and attach that copy. Recalculate in Excel and check the results and chart layout before sharing. The server does not run Excel or remove every potentially unsafe formula.
+
+- “Inspect forecast.xlsx. List the sheets, data ranges and charts. Which cells need recalculation?”
+- “Preview changing Inputs!B4 to 1250 and filling C5:C12 from the formula in C4. Keep all existing charts.”
+- “Kiểm tra công thức trên trang Doanh thu trong tệp sales.xlsx. Giải thích các ô tham chiếu của F12 và tìm công thức bị ghi đè.”
+- “For Sales!B3:G200 in sales.xlsx, profile Amount, flag outliers and export the source rows. Use decimal commas.”
+- “Trong tệp sales.xlsx, ghép trang Orders với trang Customers theo Mã KH. Tính tổng Doanh thu theo Lookup.Tỉnh và xuất các dòng nguồn.”
+- “In sales.xlsx, preview extending the chart at xl/charts/chart1.xml on Sales through row 120. Keep the existing title and colors.”
+
+Changing cell values does not expand ranges automatically. Use **resize** for ordinary chart series that cover the same rows on one sheet. **Rebuild** replaces the entire selected chart, including its prior formatting, while keeping its position. Histogram-style charts require a column of bin labels and one of counts.
 
 **Excel examples**
 

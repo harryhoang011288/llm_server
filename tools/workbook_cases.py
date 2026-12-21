@@ -18,6 +18,8 @@ COUNTS = dict(
     joins=60,
     vn_business=50,
     vn_locale=30,
+    charts=60,
+    malformed=40,
 )
 
 
@@ -209,4 +211,59 @@ def check(group, i, rng):
         except ValueError as e:
             return i % 2 == 1 and "numeric input" in str(e)
         return i % 2 == 0 and report["preview"][0][:3] == [f"2025-{1 + i % 12:02d}", 1, str(n * 1000) + ".25"]
+    if group == "charts":
+        from office_tools import charts
+        import json
+
+        ws.title = "Bán hàng"
+        ws.append(["Day", "Amount", "Size"])
+        ws.append([1, n, 2])
+        ws.append([2, n + i, 3])
+        kind = charts.KINDS[i % len(charts.KINDS)]
+        area = "A1:C3" if kind == "bubble" else "A1:B3"
+        ctx = Upload(binary(book))
+        title = "Report " + str(i)
+        out = json.loads(
+            charts.run(
+                dict(
+                    file="test.xlsx",
+                    sheet=ws.title,
+                    range=area,
+                    title=title,
+                    action="add",
+                    kind=kind,
+                    anchor="E" + str(i + 1),
+                    save=True,
+                ),
+                ctx,
+            )
+        )
+        result = openpyxl.load_workbook(io.BytesIO(ctx.data)).active
+        return (
+            len(result._charts) == 1
+            and result._charts[0].anchor._from.row == i
+            and title in out["chart"]["titles"]
+            and result["B3"].value == n + i
+            and any("$B$2:$B$3" in s for s in out["chart"]["sources"])
+        )
+    if group == "malformed":
+        from office_tools import charts
+
+        ws.append(["X", "Y"])
+        ws.append([1, n])
+        ctx = Upload(binary(book))
+        args = dict(file="test.xlsx", sheet="Sheet", range="A1:B2", action="add", kind="area", anchor="D1", save=True)
+        if i % 4 == 0:
+            args["range"] = "A1:B" + str(i + 5)
+        elif i % 4 == 1:
+            args["color"] = str(i) + "bad!"
+        elif i % 4 == 2:
+            args["anchor"] = f"A{i + 1}:B{i + 2}"
+        else:
+            ctx = Upload(modify(binary(book), "xl/worksheets/sheet1.xml", lambda s: b"<!DOCTYPE sheet>" + s))
+        try:
+            charts.run(args, ctx)
+        except ValueError:
+            return ctx.data is None
+        return False
     raise ValueError(group)
