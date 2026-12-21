@@ -1,5 +1,8 @@
 # Tool calling benchmark
 
+For multi-file XLSX analysis, clarification, bilingual follow-ups and verified
+exports, see the [spreadsheet workflow benchmark](WORKFLOW_BENCHMARK.md).
+
 Run `python tools/benchmark_tools.py --output replay.json` for deterministic CI replay.
 The scripted backend supplies the expected calls and final response, exercising
 dispatch and scoring. This is a fixture check and cannot measure model accuracy.
