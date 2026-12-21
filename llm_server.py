@@ -18,24 +18,85 @@ Run:
 
 Code layout: the application lives in the llmserver/ package next to this file, one module per
 area (see llmserver/__init__.py). This file is the entry point the installers and scripts run,
-and it re-exports every name, so `llm_server.<name>` works as before.
+and it preserves legacy exports, so `llm_server.<name>` works as before.
 """
 
+# Standard library names historically available to scripts importing llm_server.
+import argparse
+import asyncio
+import atexit
+import hashlib
+import hmac
 import importlib
+import json
 import os
+import re
+import secrets
+import shlex
+import socket
+import sqlite3
+import subprocess
 import sys
+import threading
+import time
+import uuid
+from typing import TYPE_CHECKING, Iterator, List, Optional
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:  # find the llmserver package next to this file, wherever we are started from
     sys.path.insert(0, HERE)
 
-import llmserver  # noqa: E402
-
-for _name in llmserver.MODULES + ["state", "paths"]:
-    _mod = importlib.import_module("llmserver." + _name)
-    globals().update({k: v for k, v in vars(_mod).items() if not k.startswith("__")})
-
-from llmserver.cli import main  # noqa: E402,F401
+# Keep the original single-file API stable when modules add imports or helpers.
+# ruff: noqa: E402, F401
+import llmserver
+from llmserver import state as shared
+from llmserver.backends import (
+    Backend, text_only, EchoBackend, _free_port, _ENGINES, stop_all_engines, LlamaServerBackend,
+    WATCHDOG_INTERVAL, WATCHDOG_MISSES, WATCHDOG_BACKOFF, WATCHDOG_MAX, WATCHDOG_WINDOW, ModelHolder,
+    prompt_cache_mb, load_backend,
+)
+from llmserver.websearch import (
+    BRAVE_ENDPOINT, DDG_ENDPOINT, WEB_TOOL, MAX_QUERIES, MAX_RESULTS, DDG_RETRY_PAUSE, UA, html_to_text,
+    _RECENT, _YEAR, _FILLER, _SPACES, MAX_QUERY_CHARS, clean_query, _current_years, plan_queries,
+    SearchBlocked, search_brave, search_ddg, BlockedAddress, public_ip, _fetch_exceptions, resolve_public,
+    safe_get, fetch_page_text, search_one, web_search,
+)
+from llmserver.knowledge import chunk_text, KnowledgeBase, docs_tool
+from llmserver.tools import (
+    TOOL_ROUNDS, TOOL_TIMEOUT, TOOL_TIMEOUT_MAX, TOOL_OUTPUT, TOOL_OUTPUT_MAX, RESERVED_TOOLS, TOOL_NAME_RE,
+    Tool, zone, ToolContext, AttachedFile,
+)
+from llmserver.tool_files import FileStore, secrets_token
+from llmserver.builtin_tools import (
+    _CALC_FUNCS, _CALC_CONSTS, calculate, _tool_calculator, _tool_datetime, hosts_in, _same_site,
+    _tool_read_url, builtin_tools,
+)
+from llmserver.tool_registry import TOOLS_README, load_plugin, ToolRegistry
+from llmserver.tool_loop import _arg_summary, _add_usage, stream_with_tools
+from llmserver.scheduler import _END, QueueFull, Scheduler
+from llmserver.extract import (
+    TEXT_EXTS, MAX_FILE_BYTES, MAX_FILE_CHARS, MAX_UNZIPPED_BYTES, MAX_XML_PART_BYTES, MAX_ZIP_ENTRIES,
+    PREVIEW_ROWS, TABLE_EXTS, FileError, _decode_text, check_zip_size, extract_text, table_preview,
+)
+from llmserver.models import (
+    HF_ENDPOINT, _SPLIT, gpu_memory, system_memory, physical_cores, detect_hardware, fit_label, HF_RESOLVE,
+    VRAM_PRESETS, CPU_PRESETS, CPU_FALLBACK, recommend_cpu_settings, recommend_settings, ENGINE_DL,
+    engine_asset_names, cuda_major_for_driver, pick_engine, ENGINE_CUDA_VERSIONS, engine_for_tag,
+    ModelManager,
+)
+from llmserver.accounts import (
+    SESSION_DAYS, MIN_PASSWORD, LOCKOUT_FAILURES, LOCKOUT_SECONDS, hash_password, verify_password, read_json,
+    write_json, _JSON_LOCK, update_json, DEFAULT_LIMITS, MESSAGE_ENDPOINTS, EXTRA_ENDPOINTS,
+    EXTRAS_PER_MESSAGE, EXTRAS_FREE, Accounts, split_host_port, is_loopback_name, Auth, tailscale_exe,
+    remote_info,
+)
+from llmserver.backups import Backups
+from llmserver.stats import Stats
+from llmserver.embeddings import EmbedHolder
+from llmserver.ollama import ollama_time, ollama_messages, ollama_tool_calls, ThinkSplitter, lan_ip
+from llmserver.api import build_app
+from llmserver.cli import chat_loop, accounts_path, set_password, env, tools_dir, files_dir, main, listen_socket
+from llmserver.state import SETTINGS, KB, TOOLS, FILES, READ_URL_ANY
 
 if __name__ == "__main__":
     main()

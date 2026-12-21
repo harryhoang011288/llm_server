@@ -241,7 +241,7 @@ Each flag can also be set with an environment variable (`LLM_` plus the name in 
 | `--config` | | Settings file. `accounts.db` is stored next to it |
 | `--kb-dir`, `--models-dir`, `--log-dir`, `--stats-db` | | Data folders |
 | `--api-key` | none | Legacy shared key (prefer per-app keys) |
-| `--max-queue` | 16 | Waiting requests before HTTP 503 |
+| `--max-queue` | 16 | Waiting requests before HTTP 503 (0 allows only immediate starts) |
 | `--max-tokens` | 1024 | Default reply length limit (the installer sets 4096) |
 | `--no-cors` | | Don't allow browser apps on other sites |
 

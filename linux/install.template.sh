@@ -727,7 +727,7 @@ UNIT
     sed -i '/^$/N;/^\n$/D' /etc/systemd/system/llm-server.service /etc/systemd/system/llm-caddy.service
 
     # --- Firewall: HTTPS (443) and the certificate check (80), nothing else -------------------
-    if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then
+    if command -v ufw >/dev/null 2>&1 && grep -q '^Status: active' < <(ufw status 2>/dev/null); then
         step "Opening ports 80 and 443 in ufw (for Caddy)"
         ufw allow 80/tcp comment 'LLM Server (Caddy)' >/dev/null
         ufw allow 443/tcp comment 'LLM Server (Caddy)' >/dev/null
