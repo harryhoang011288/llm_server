@@ -92,6 +92,24 @@ def test_draft_depth_reaches_engine_and_pause_omits_draft(tmp_path, monkeypatch)
             engine.close()
 
 
+def test_preserve_context_before_shrinking(monkeypatch):
+    attempts = []
+
+    def load(exe, model, ctx, *args, **kw):
+        attempts.append((ctx, kw["kv_cache"], kw["cache_ram_mb"]))
+        if len(attempts) == 1:
+            raise RuntimeError("failed to allocate")
+        return SimpleNamespace()
+
+    monkeypatch.setattr(backends, "gpu_sample", lambda: None)
+    monkeypatch.setattr(backends.WindowsResources, "read", lambda self: dict(total_mib=8192, used_mib=7168))
+    monkeypatch.setattr(backends, "LlamaServerBackend", load)
+    args = SimpleNamespace(llama_server="engine", model="main", gpu_layers=-1, auto_ctx=True,
+                           ctx=16384, llama_args="", log_dir=None, mmproj=None, kv_cache="q8_0")
+    assert backends.load_backend(args).requested_kv_cache == "q8_0"
+    assert attempts == [(16384, "q8_0", 256), (16384, "q4_0", 256)]
+
+
 def test_memory_ceiling_and_bounded_retry(monkeypatch):
     assert tuning.fit_context(131072, None) == 131072
     sample = {"used_mib": 8000, "total_mib": 16384}
