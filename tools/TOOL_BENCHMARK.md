@@ -25,3 +25,7 @@ CI splits each live suite into five disjoint groups with `--shard 0` through
 group contains 56 prompts and both languages. An explicit invalid_tool_call
 response is a failed prediction. Other HTTP errors fail the benchmark.
 Reports include short examples of synthetic misses.
+
+`answer` is strict exact output. `result_present` counts a standalone numeric
+code anywhere in the response only after the expected sequence, arguments and
+handler dispatch. It allows extra words and cannot detect a contradictory claim.

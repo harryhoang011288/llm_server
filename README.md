@@ -730,6 +730,8 @@ msgs += [r.choices[0].message, {"role": "tool", "tool_call_id": call.id, "conten
 print(client.chat.completions.create(model="local", messages=msgs, tools=[weather]).choices[0].message.content)
 ```
 
+With automatic server tools, clear English and Vietnamese requests can narrow the list of built-in functions sent to the model. Routing uses the latest user question and attachment types. It keeps custom plugins, skips mixed client-tool requests, and falls back to the permitted list for unclear intent. It never enables a disabled tool. Web and document search retain their own switches.
+
 The server checks tool names and arguments before running a tool or returning it to an app. The validator covers JSON objects, required fields, types, enumerations, nested properties, arrays, length and numeric bounds, and additional properties. Plugins and clients must check other constraints themselves. A supplied document collection must match an allowed name exactly. Omitting it searches all allowed collections.
 
 A named choice must identify a client function in the request. Invalid choices return HTTP 400. With `required`, a plain response or invalid client call produces HTTP 502 (an error event when streaming). With `none`, all tools are disabled for that request.
