@@ -142,7 +142,7 @@ def test_tools_off_by_default_and_big_sheets_send_first_rows(browser, make_serve
     assert pg.evaluate(f"fileText({f}) === {f}.preview && fileTokens({f}) < {f}.tokens")
     pg.evaluate("renderAttachments()")
     assert pg.locator("#attachments .chip .k").first.inner_text().endswith("tokens, first rows")
-    for tool in ("transform_table", "compare_tables", "merge_tables", "pivot_table", "validate_table", "edit_workbook", "excel_dashboard", "preserve_workbook", "inspect_workbook"):
+    for tool in ("transform_table", "compare_tables", "merge_tables", "pivot_table", "validate_table", "edit_workbook", "excel_dashboard", "audit_formulas", "preserve_workbook", "inspect_workbook"):
         pg.evaluate("name => { myTools = [{name}]; toolsOff = []; }", tool)
         assert pg.evaluate(f"usesPreview({f}) && fileText({f}).includes('more rows not shown here')")
         assert pg.evaluate("fileText(pendingFiles[0]).includes('" + tool + "')")

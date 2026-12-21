@@ -20,6 +20,93 @@ FORMATS = {
 }
 STYLES = ["header", "total", "negative", "bands", "borders", *FORMATS]
 FUNCTIONS = ["SUM", "AVERAGE", "MIN", "MAX", "COUNT", "SUMIF", "COUNTIF", "IF", "VLOOKUP", "XLOOKUP", "INDEX_MATCH"]
+
+# Each symbol describes one typed argument. C = cell, R = range, N = decimal,
+# T = literal text, V = cell or decimal. No raw expressions or URLs.
+SIGNATURES = {
+    "IFS": "CTCT",
+    "IFERROR": "CT",
+    "AND": "R",
+    "OR": "R",
+    "SUMIFS": "RRT",
+    "COUNTIFS": "RT",
+    "AVERAGEIFS": "RRT",
+    "SUBTOTAL": "NR",
+    "MATCH": "CR",
+    "XMATCH": "CR",
+    "INDEX": "RNN",
+    "LEFT": "CN",
+    "RIGHT": "CN",
+    "MID": "CNN",
+    "TRIM": "C",
+    "SUBSTITUTE": "CTT",
+    "TEXTJOIN": "TR",
+    "TODAY": "",
+    "EDATE": "CV",
+    "EOMONTH": "CV",
+    "WORKDAY": "CV",
+    "NETWORKDAYS": "CC",
+    "FILTER": "RR",
+    "SORT": "R",
+    "UNIQUE": "R",
+    "PMT": "VVV",
+    "NPV": "VR",
+    "IRR": "R",
+    "ROUND": "VN",
+    "ROUNDUP": "VN",
+    "ROUNDDOWN": "VN",
+    "ABS": "V",
+}
+FUNCTIONS.extend(SIGNATURES)
+
+
+def extended(fn, values, target):
+    spec = SIGNATURES[fn]
+    if len(values) != len(spec):
+        raise ValueError(f"{fn} needs {spec}")
+    result = []
+    shapes = []
+    _, (cx, cy, _, _) = address(target, True)
+    for kind, value in zip(spec, values):
+        if kind == "T":
+            if len(value) > 120 or any(ord(c) < 32 for c in value):
+                raise ValueError("Invalid text")
+            result.append('"' + value.replace('"', '""') + '"')
+        elif kind == "N" or (kind == "V" and not value[:1].isalpha()):
+            result.append(numeric(value))
+        else:
+            ref, (a, b, c, d) = address(value, kind != "R")
+            if a <= cx <= c and b <= cy <= d:
+                raise ValueError("Formula would reference itself")
+            result.append(ref)
+            if kind == "R":
+                shapes.append((c - a + 1, d - b + 1))
+    if fn in ("SUMIFS", "AVERAGEIFS") and shapes[0] != shapes[1]:
+        raise ValueError("Criteria and result ranges must match")
+    if fn == "FILTER" and shapes[1] != (1, shapes[0][1]):
+        raise ValueError("FILTER needs a matching flag column")
+    if fn == "SUBTOTAL" and result[0] not in {str(i + j) for i in (0, 100) for j in range(1, 12)}:
+        raise ValueError("Invalid subtotal operation")
+    if fn == "INDEX" and any(
+        not s.isdigit() or not 1 <= int(s) <= limit for s, limit in zip(result[1:], shapes[0][::-1])
+    ):
+        raise ValueError("INDEX outside range")
+    if fn in ("MATCH", "XMATCH"):
+        if min(shapes[0]) != 1:
+            raise ValueError("Use a single vector")
+        result.append("0")
+    if fn == "TEXTJOIN":
+        result.insert(1, "TRUE")
+    prefix = (
+        "_xlfn._xlws."
+        if fn in ("FILTER", "SORT")
+        else "_xlfn."
+        if fn in ("IFS", "TEXTJOIN", "XMATCH", "UNIQUE")
+        else ""
+    )
+    return prefix + fn + "(" + ",".join(result) + ")"
+
+
 MAX_CELLS = 100_000
 MAX_AREA = 200_000
 
@@ -69,7 +156,9 @@ def formula(item):
             raise ValueError("Invalid formula literal")
         return '"' + val.replace('"', '""') + '"'
 
-    if fn in ("SUM", "AVERAGE", "MIN", "MAX", "COUNT"):
+    if fn in SIGNATURES:
+        expr = extended(fn, arg("arguments") if SIGNATURES[fn] else [], target)
+    elif fn in ("SUM", "AVERAGE", "MIN", "MAX", "COUNT"):
         expr = f"{fn}({ref('range')[0]})"
     elif fn in ("SUMIF", "COUNTIF"):
         area, shape = ref("range")
@@ -238,13 +327,16 @@ def run(args, ctx):
     targets = {f["cell"].upper(): address(f["cell"], True)[1][:2] for f in formulas}
     graph = TopologicalSorter()
     for f in formulas:
-        for field in ("lookup", "range", "result"):
-            if field in f:
-                _, (x, y, u, v) = address(f[field])
-                graph.add(
-                    f["cell"].upper(),
-                    *(addr for addr, (col, row) in targets.items() if x <= col <= u and y <= row <= v),
-                )
+        refs = [f[k] for k in ("lookup", "range", "result") if k in f]
+        for kind, value in zip(SIGNATURES.get(f["function"], ""), f.get("arguments", [])):
+            if kind in "CR" or (kind == "V" and value[:1].isalpha()):
+                refs.append(value)
+        for field in refs:
+            _, (x, y, u, v) = address(field)
+            graph.add(
+                f["cell"].upper(),
+                *(addr for addr, (col, row) in targets.items() if x <= col <= u and y <= row <= v),
+            )
     try:
         graph.prepare()
     except CycleError as exc:
@@ -284,6 +376,9 @@ def records(props, required):
 
 NAME = "edit_workbook"
 DESCRIPTION = (
+    "For extended templates use arguments in function order (C cell, V number/cell, N number, T text, R range): "
+    + str(SIGNATURES)
+    + ". "
     "Edit a copy of a simple values-only XLSX sheet. Use local A1 references. Text and number values are strings. "
     "Conditional sums use criterion and optional result range. Lookups use lookup cell, range and result column or VLOOKUP index. IF uses lookup cell, operator, threshold, yes and no text."
 )
@@ -297,6 +392,7 @@ PARAMETERS = ss.schema(
         ),
         "formulas": records(
             {
+                "arguments": {"type": "array", "items": ss.STRING},
                 "function": {"type": "string", "enum": FUNCTIONS},
                 **{
                     k: ss.STRING
