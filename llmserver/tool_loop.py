@@ -195,8 +195,12 @@ def stream_with_tools(backend: Backend, messages: List[dict], cancel: threading.
             try:
                 raw = c["function"].get("arguments")
                 if bad_args:
-                    # Keep malformed JSON out of the next chat-template render.
-                    c["function"] = {**c["function"], "arguments": "{}"}
+                    # Preserve valid fields when a schema check failed. Only
+                    # sanitize data the next template cannot parse safely.
+                    try:
+                        args = arguments(raw, None)
+                    except ValueError:
+                        c["function"] = {**c["function"], "arguments": "{}"}
                 recovery.start(name, raw, args, bad_args, rnd)
                 if bad_args:
                     raise ValueError(bad_args)
@@ -246,7 +250,7 @@ def stream_with_tools(backend: Backend, messages: List[dict], cancel: threading.
                 yield {"search": {**ev, "status": "done", "results": results, **({"files": made} if made else {})}}
             except Exception as e:
                 if kind == "tool":
-                    content = recovery.failure(name, plugins[name], e, rnd)
+                    content = recovery.failure(name, plugins[name], e, rnd, args, messages, ctx)
                 else:
                     # Small models tend to fill a failed search with made-up "current" facts; say plainly what to do.
                     content = (f"Search failed: {e}. The search isn't working right now, so don't search again. "

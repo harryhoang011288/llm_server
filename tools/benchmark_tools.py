@@ -131,6 +131,8 @@ def evaluate(case, catalog, client=None, thinking=False, *, inject=False):
         row["abstain"] = selected
     if not ok:
         row.update(called=[n for n, _ in probe.calls], excerpt=answer[:160], rejection=rejection)
+        if inject:
+            row["retry_calls"] = probe.calls
     if case["repair"]:
         row["recovery"] = ok
     if len(steps) > 1:
@@ -160,6 +162,7 @@ def main():
                 row = evaluate(c, catalog, client if args.port else None, args.thinking)
                 if c["repair"]:
                     retry = evaluate(c, catalog, client if args.port else None, args.thinking, inject=True)
+                    row["correction_probe"] = retry
                     row["corrected_call"] = retry["arguments"]
                     row["corrected_result"] = retry["result_present"]
             except (httpx.HTTPError, KeyError, TypeError, ValueError, IndexError) as exc:

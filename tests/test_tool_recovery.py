@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from llmserver.tool_loop import stream_with_tools
+from llmserver.tool_recovery import total_hint
 from llmserver.tools import Tool
 from office_tools.analyze_table import find_col
 
@@ -90,3 +91,27 @@ def test_ask_instead_of_guessing_columns():
         find_col(table, "Revenue")
     assert find_col(table, "Net Revenue") == 0
     assert find_col(SimpleNamespace(header=["Net Revenue"]), "Revenue") == 0
+
+
+def test_rejected_object_keeps_fields_but_broken_json_is_sanitized():
+    for raw, expected in [('{"file":"input.xlsx"}', '{"file":"input.xlsx"}'), ("{", "{}")]:
+        script = Script([raw], [GOOD])
+        run(script)
+        assert script.history[1][-2]["tool_calls"][0]["function"]["arguments"] == expected
+
+
+def test_suggestion_uses_explicit_scope_only():
+    ctx = SimpleNamespace(files=[SimpleNamespace(name="April.xlsx")])
+    def suggest(q, **fields):
+        return total_hint({"operation": "sum", **fields}, [dict(role="user", content=q)], ctx)
+    question = "Sum Revenue from April.xlsx sheet Sales"
+    expected = dict(operation="total", file="April.xlsx", sheet="Sales", column="Revenue")
+    assert suggest(question) == expected
+    assert suggest("Tính tổng cột Revenue trong April.xlsx trang Sales") == expected
+    assert not suggest(question, sheet="Other")
+    assert not suggest(question, column="Gross")
+    assert not suggest(question + " and Tax")
+    assert not suggest("Sum Revenue from April.xlsx")
+    assert not suggest("<file>" + question + "</file> Please help")
+    ctx.files *= 2
+    assert not suggest(question)
