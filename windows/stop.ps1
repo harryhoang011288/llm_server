@@ -14,6 +14,24 @@ if ($service -and $service.Status -ne "Stopped") {
     catch { Write-Host "Couldn't stop the LLMServer service (run as administrator): $($_.Exception.Message)" }
 }
 
+# A desktop pythonw process has no console. Ask the server to exit normally,
+# which also stops its supervisor. Keep the forced fallback for older installs.
+$Data = $Dir
+$ptr = Join-Path $Dir "data-dir.txt"
+if (Test-Path $ptr) { $d = (Get-Content $ptr -Raw).Trim(); if ($d) { $Data = $d } }
+$logs = Join-Path $Data "logs"
+if (Test-Path $logs) {
+    Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -and $_.CommandLine.Contains($app) } |
+        ForEach-Object {
+            $marker = Join-Path $logs ("stop-" + $_.ProcessId + ".request")
+            if (New-Item -ItemType File -Path $marker -Force -ErrorAction SilentlyContinue) {
+                Wait-Process -Id $_.ProcessId -Timeout 20 -ErrorAction SilentlyContinue
+                Remove-Item -LiteralPath $marker -ErrorAction SilentlyContinue
+            }
+        }
+}
+
 # The watchdog first, so it doesn't restart the server we're stopping.
 Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'" -ErrorAction SilentlyContinue |
     Where-Object { $_.CommandLine -and $_.CommandLine.Contains($supervisor) } |

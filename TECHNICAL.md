@@ -162,7 +162,7 @@ working for tests and scripts.
 | `knowledge.py` | `KnowledgeBase`, `chunk_text()`, `docs_tool()` | Collections, upload, background indexing, hybrid search. |
 | `tools.py`, `tool_files.py`, `builtin_tools.py`, `tool_registry.py` | `Tool`, `ToolContext`, `AttachedFile`, `FileStore`, `ToolRegistry` | Tool limits and context, files tools read and write, calculator / get_datetime / read_url, plugin loading (data folder + `office_tools/`). |
 | `tool_loop.py` | `stream_with_tools()` | Multi-round tool calling: server tools in-process, app tools returned as `tool_calls`. |
-| `scheduler.py` | `Scheduler`, `QueueFull` | Slot semaphore, bounded wait queue, thread bridge, cancellation. |
+| `scheduler.py` | `Scheduler`, `QueueFull` | FIFO admission, adaptive limit, thread bridge, cancellation. |
 | `extract.py` | `extract_text()`, `table_preview()`, `check_zip_size()`, `FileError` | PDF (pypdf), DOCX (python-docx), XLSX (openpyxl), text/code; first rows of big sheets; zip-bomb guard. |
 | `models.py` | `ModelManager`, `gpu_memory()`, `fit_label()`, presets, engine release picking | Hardware, VRAM/CPU presets, local models, Hugging Face search/files, resumable downloads. |
 | `accounts.py` | `Accounts`, `Auth`, `DEFAULT_LIMITS`, `write_json()`, `update_json()` | Users, roles, limits, passwords, chats; identity (local/key/session), sessions, lockout; atomic settings writes. |
@@ -617,7 +617,9 @@ Bodies are parsed as JSON regardless of `Content-Type` (Ollama clients often omi
 | GET | `/` , `/login` | all | Chat page / sign-in page (`no-store`). |
 | POST | `/login` | all | `{username?, password}` (blank username = admin) → sets cookie; answers `{ok, must_change, min_password}`. |
 | POST | `/logout` | all | Clears cookie. |
-| GET | `/health` | signed in | Status, model, vision, ctx, parallel, queue, `engine_pid`, `watchdog`, embeddings status. |
+| GET | `/api/monitor` | admin | Process counters, rolling timing percentiles, current queue depth and GPU sample. |
+| GET | `/metrics` | admin | Same measurements as Prometheus text. Metric names start with `llm_server_`. |
+| GET | `/health` | signed in | Status, model, vision, ctx, parallel, effective_parallel, queue, `engine_pid`, `watchdog`, embeddings status. |
 | GET | `/api/me` | any user | Profile, limits, `usage_today` (`messages`, `tokens`, `extras`), `local`, `via`. |
 | POST | `/api/me/password` | user (not key) | `{current, new}`; current not required on the PC. Re-issues the cookie for this device. |
 | GET | `/api/chats?q=` | user | Own chat list (≤500, newest first), optional search. |
@@ -932,11 +934,29 @@ on failure the old engine is restored.
 
 | Mechanism | Detail |
 |---|---|
-| Slots | `asyncio.Semaphore(parallel)`; default **2**; options 1/2/4. `LlamaServerBackend` and `EchoBackend` both run in parallel. |
+| Slots | FIFO waiters with an event per waiter and a separate admission limit, default **2**; options 1/2/4. `LlamaServerBackend` and `EchoBackend` both run in parallel. |
 | Queue | Up to `--max-queue` (16) waiting requests; beyond that `503 Server busy`. FIFO. |
 | Context | `-c ctx` is one pool; with parallel > 1 `--kv-unified` lets a single conversation use the full context, but simultaneous long conversations share it. Default 16K. |
 | Long chats | Web client summarizes older messages when the estimated context exceeds 75 % (see 14.3). |
 | Resizing | Applying new parallel/ctx requires an idle server (`409` otherwise) and restarts the engine. |
+
+The admission limit can shrink below the active count. No more requests start until there is
+room. Raising the limit wakes queued work in FIFO order. `monitoring.py` polls NVIDIA device 0
+outside the event loop. The optional controller steps down after two samples at 95% or higher,
+up after three at 85% or lower, and restores configured parallelism after three probe failures.
+The configured value and the engine's KV cache stay unchanged.
+
+Timing gauges use nearest-rank P50, P95 and P99 over 512 recent observations per series.
+Queue time ends at admission. Generation time starts at worker launch and includes tool waits
+and client backpressure. First output measures time to the first nonempty text piece, including
+reasoning. Completed generation latency excludes failures. Cache ratio uses only responses
+with `usage.prompt_tokens_details.cached_tokens`. No per-account labels are emitted.
+
+On shutdown, Uvicorn stops listening and drains accepted requests. At the deadline the scheduler
+wakes waiting requests and signals unfinished streams. Uvicorn allows one further second for
+error delivery before cancelling stragglers. Engine watchdogs stop during lifespan cleanup.
+The Windows desktop stop script requests a normal exit with a per-process file in the logs
+folder and retains a forced fallback for unresponsive or older servers.
 
 Expected behaviour on an RTX 3070 with Qwen3.5 9B Q4_K_M (unmeasured): a short answer in a few
 seconds; Thinking, tool rounds and large attachments add latency.
@@ -1189,6 +1209,8 @@ Each option can also be set via environment variable `LLM_<NAME>` (e.g. `LLM_POR
 | `--api-key` | — | Legacy shared key (admin) |
 | `--password` | — | Sets the admin password at start |
 | `--max-queue` | 16 | Waiting requests before 503 |
+| `--adaptive-gpu` | off | Adjust the admission limit in response to GPU memory pressure. |
+| `--shutdown-grace` | 12 | Seconds to drain accepted requests (1–15). |
 | `--prompt-cache-mb` | automatic | Chat prompt cache RAM budget in MB. Set 0 to disable reuse. |
 | `--embed-batch-ms` | 4 | Window to combine small embedding requests (0 disables batching). |
 | `--first-token-timeout` | GPU 180, CPU 600 | Seconds to first model output per inference round |

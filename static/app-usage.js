@@ -1,7 +1,69 @@
 // Usage statistics.
 // The chat page loads these scripts in order (see index.html); they share one global scope.
 "use strict";
-async function openUsage() { $("usageTitle").textContent = isAdmin() ? "Usage" : "Your usage"; $("usage").classList.add("open"); loadUsage(); }
+let monitorSession = 0;
+function openUsage() {
+  $("usageTitle").textContent = isAdmin() ? "Usage" : "Your usage";
+  $("usage").classList.add("open");
+  $("liveMonitor").hidden = !isAdmin() || !!$("apiKey").value;
+  $("liveBody").replaceChildren();
+  $("liveStatus").textContent = "Loading…";
+  monitorSession++;
+  if (!$("liveMonitor").hidden) refreshMonitor(monitorSession);
+  loadUsage();
+}
+
+async function refreshMonitor(session) {
+  const visible = () => session === monitorSession && isAdmin() && $("usage").classList.contains("open");
+  if (!visible()) return;
+  try {
+    const m = await api("/api/monitor");
+    if (!visible()) return;
+    const box = $("liveBody"), cards = document.createElement("div"), counts = m.counts;
+    cards.className = "cards";
+    const card = (label, value) => {
+      const c = document.createElement("div");
+      c.className = "card";
+      c.append(Object.assign(document.createElement("div"), { className: "v", textContent: value }),
+               Object.assign(document.createElement("div"), { className: "l", textContent: label }));
+      cards.append(c);
+    };
+    card("Active / limit", m.active + " / " + m.limit);
+    card("Chats waiting", m.waiting);
+    card("Embeddings waiting", m.embedding_waiting);
+    card("Median speed", m.samples.tokens_per_second.p50 == null ? "—" : m.samples.tokens_per_second.p50.toFixed(1) + " tok/s");
+    const table = document.createElement("table");
+    table.className = "stats";
+    table.innerHTML = '<tr><th>Timing</th><th class="n">P50</th><th class="n">P95</th><th class="n">P99</th></tr>';
+    for (const [key, label] of [["queue_seconds", "Queue"], ["first_output_seconds", "First output"],
+                                ["generation_seconds", "Generation"]]) {
+      const row = table.insertRow();
+      row.insertCell().textContent = label;
+      for (const q of ["p50", "p95", "p99"]) {
+        const v = m.samples[key][q], cell = row.insertCell();
+        cell.className = "n";
+        cell.textContent = v == null ? "—" : v < 1 ? Math.round(v * 1000) + " ms" : v.toFixed(2) + " s";
+      }
+    }
+    const info = text => Object.assign(document.createElement("div"), { className: "hint", textContent: text });
+    box.replaceChildren(cards, table, info("Latest 512 samples · First output excludes queue time"),
+      info("Since start · " + counts.completed + " completed · " + counts.failed + " failed · " +
+        counts.timed_out + " timed out · " + counts.cancelled + " cancelled · " + counts.rejected + " rejected"),
+      info("Restarts · " + m.engine_restarts + " chat · " + m.embedding_restarts + " embedding" +
+        (m.cache_ratio == null ? "" : " · " + Math.round(m.cache_ratio * 100) + "% of prompt tokens reused")));
+    if (m.gpu) {
+      const g = m.gpu;
+      box.append(info("GPU 0 · " + (g.busy_percent == null ? "" : g.busy_percent + "% busy · ") +
+        g.used_mib + " / " + g.total_mib + " MiB used · " +
+        (m.adaptive ? "Adaptive limit " + m.limit + " of " + m.parallel : "Fixed limit")));
+    } else if (m.adaptive) box.append(info("GPU readings unavailable · Limit " + m.limit + " of " + m.parallel));
+    $("liveStatus").textContent = "Updated " + new Date().toLocaleTimeString();
+  } catch (e) {
+    if (visible()) $("liveStatus").textContent = "Update failed";
+  }
+  if (visible()) setTimeout(() => refreshMonitor(session), 5000);
+}
+
 async function loadUsage() {
   const box = $("uBody"); box.innerHTML = '<div class="hint">Loading…</div>';
   let j; try { j = await api("/api/stats?days=" + $("uDays").value); } catch (e) { box.textContent = e.message; return; }

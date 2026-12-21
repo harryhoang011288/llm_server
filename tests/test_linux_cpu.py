@@ -121,6 +121,9 @@ def test_supervisor_passes_device_and_threads(monkeypatch, tmp_path):
     cmd = supervise.server_command({**base, "prompt_cache_mb": 0, "embed_batch_ms": 2.5})
     assert cmd[cmd.index("--prompt-cache-mb") + 1] == "0"
     assert cmd[cmd.index("--embed-batch-ms") + 1] == "2.5"
+    cmd = supervise.server_command({**base, "adaptive_gpu": True, "shutdown_grace": 8})
+    assert "--adaptive-gpu" in cmd and cmd[cmd.index("--shutdown-grace") + 1] == "8"
+    assert "--no-adaptive-gpu" in supervise.server_command({**base, "adaptive_gpu": False})
 
 
 # ---------------------------------------------------------------- llama.cpp releases

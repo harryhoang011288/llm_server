@@ -138,6 +138,11 @@ def main():
                    help="Replies generated at the same time (llama-server engine; context becomes a shared pool)")
     p.add_argument("--max-queue", type=int, default=int(env("MAX_QUEUE", 16)),
                    help="Max requests waiting before new ones get HTTP 503")
+    p.add_argument("--adaptive-gpu", action=argparse.BooleanOptionalAction,
+                   default=env("ADAPTIVE_GPU", "0").lower() in ("1", "true", "yes", "on"),
+                   help="Temporarily reduce admission when GPU memory is nearly full")
+    p.add_argument("--shutdown-grace", type=int, default=env("SHUTDOWN_GRACE", "12"),
+                   help="Seconds for accepted requests to finish at shutdown (1-15)")
     p.add_argument("--prompt-cache-mb", type=int, default=env("PROMPT_CACHE_MB", None),
                    help="Chat prompt cache in MB (default: automatic, 0 disables reuse)")
     p.add_argument("--embed-batch-ms", type=float, default=env("EMBED_BATCH_MS", "4"),
@@ -193,6 +198,8 @@ def main():
     p.add_argument("--driver-major", type=int, default=0, help="With engine-pick: NVIDIA driver major version")
     p.add_argument("--arch", default="x64", help="With engine-pick: x64 or arm64")
     args = p.parse_args()
+    if not 1 <= args.shutdown_grace <= 15:
+        p.error("--shutdown-grace must be between 1 and 15 seconds")
     if args.prompt_cache_mb is not None and args.prompt_cache_mb < 0:
         p.error("--prompt-cache-mb must be non-negative")
     if not 0 <= args.embed_batch_ms <= 1000:
@@ -259,6 +266,7 @@ def main():
         chat_loop(backend, args.system, args.max_tokens)
         return
 
+    import asyncio
     import uvicorn
     if args.proxy_port:
         if not is_loopback_name(split_host_port(args.host)[0]):
@@ -290,16 +298,39 @@ def main():
     if backups:
         backups.start_schedule()
     app = build_app(backend, args.api_key, args.max_queue, args.max_tokens, manager, parallel, auth, args.port,
-                    stats, embedder, args.host, not args.no_cors, args.public_url, backups, embed_batch_ms=args.embed_batch_ms)
+                    stats, embedder, args.host, not args.no_cors, args.public_url, backups,
+                    embed_batch_ms=args.embed_batch_ms, adaptive_gpu=args.adaptive_gpu)
     print(f"Web chat:  http://{args.host}:{args.port}/")
     # Forwarding headers are handled by Auth (only believed from the proxy's port), not by uvicorn.
-    config = uvicorn.Config(app, host=args.host, port=args.port, proxy_headers=False)
+    class Server(uvicorn.Server):
+        async def shutdown(self, sockets=None):
+            app.state.draining = True
+            timer = asyncio.get_running_loop().call_later(args.shutdown_grace, app.state.scheduler.expire)
+            try:
+                await super().shutdown(sockets=sockets)
+            finally:
+                timer.cancel()
+
+        async def on_tick(self, counter):
+            # A Windows desktop supervisor runs without a console for Ctrl+Break.
+            if os.name == "nt" and args.log_dir and counter % 5 == 0:
+                marker = os.path.join(args.log_dir, f"stop-{os.getpid()}.request")
+                if os.path.isfile(marker):
+                    try:
+                        os.remove(marker)
+                    except OSError:
+                        pass  # stop.ps1 also removes the marker
+                    return True
+            return await super().on_tick(counter)
+
+    config = uvicorn.Config(app, host=args.host, port=args.port, proxy_headers=False,
+                            timeout_graceful_shutdown=args.shutdown_grace + 1)
     if not args.proxy_port:
-        uvicorn.Server(config).run()
+        Server(config).run()
         return
     print(f"For the HTTPS proxy: http://127.0.0.1:{args.proxy_port}/" +
           (f"  (public address {args.public_url})" if args.public_url else ""))
-    uvicorn.Server(config).run(sockets=[listen_socket(args.host, args.port),
+    Server(config).run(sockets=[listen_socket(args.host, args.port),
                                         listen_socket("127.0.0.1", args.proxy_port)])
 
 

@@ -143,3 +143,18 @@ def test_tools_off_by_default_and_big_sheets_send_first_rows(browser, make_serve
     pg.evaluate("renderAttachments()")
     assert pg.locator("#attachments .chip .k").first.inner_text().endswith("tokens, first rows")
     assert pg.errors == []
+
+
+def test_admin_performance_panel(browser, make_server):
+    s = make_server("--model", "echo")
+    pg = page(browser, s)
+    ready(pg)
+    send(pg, "dashboard")
+    pg.click("#toggleSettings")
+    pg.click("#usageBtn")
+    pg.wait_for_selector("#liveBody:has-text('1 completed')")
+    assert "First output" in pg.locator("#liveBody").inner_text()
+    assert "P95" in pg.locator("#liveBody").inner_text()
+    pg.click("#usageClose")
+    assert not pg.is_visible("#liveMonitor")
+    assert pg.errors == []
