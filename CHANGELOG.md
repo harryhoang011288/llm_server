@@ -4,6 +4,8 @@
 
 First versioned distribution of LLM Server.
 
+- Add preserve_workbook for Excel. Preview edits to trusted XLSX files. Set save=true to download a copy. Edit ranges, replace exact text, copy styles or fill simple formulas. Recalculate in Excel and refresh charts before using results.
+
 - Add inspect_workbook for Excel. maps XLSX regions, hidden rows and sheets, formulas, missing caches, tables, chart sources and protection. Ask for a worksheet and an exact range when several tables are present.
 
 - Add optional Excel dashboards with native charts, revenue, profit, growth, budget variance and cash flow reports.

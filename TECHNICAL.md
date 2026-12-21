@@ -903,6 +903,8 @@ Updates take text or dot-decimal number strings. SUM, AVERAGE, MIN, MAX and COUN
 
 **8J** — `inspect_workbook`. Uses retained uploads only. Region detection is heuristic and splits on blank rows and columns. The map limits displayed examples. analyze_table accepts range (for example B3:F90) and header_rows from 1 to 3. Include the header in the range. Missing or erroneous results block totals. Cached values are labelled as potentially stale. Repeated headers are removed, and possible total rows require a narrower selection. Preserve long IDs and leading zeros. Inspection is limited to 32 MB expanded and never follows workbook links.
 
+**8K** — `preserve_workbook`. Use changes with range, kind and value (number as decimal string or literal text), source (old text for replace, donor A1 for style or fill), or clear. Append at explicit addresses. Existing chart and named ranges stay fixed. Cell edits preserve unrelated parts and invalidate saved formula results. Refuses formula overwrite, merged targets, table headers and totals, shared and array formulas, protected, linked and signed packages or calculation chains. Separate structure and target support sheet rename, duplicate, add or single row/column insert/delete at A1 positions only in simple values-only files. Structural operations use openpyxl and can normalize layout. Preview up to 30 changes before saving. Existing formulas are untrusted and the tool is not a sanitizer.
+
 - Run `python tools/benchmark_office.py --output office.json` for the original 500 deterministic cases plus the workbook cases below. Change `--seed` for new data. With `--port 8000` the first 40 English and Vietnamese probes offer four client tool schemas, then 24 additional probes offer seven and eight more include the editor. The last 16 probes also offer dashboards and templates. These measure selection only. They do not execute model-generated calls.
 
 **Files for tools** (`FileStore`, global `FILES`, created in `main()` at `<data>/files` or `LLM_FILES_DIR`):
@@ -2308,3 +2310,5 @@ requests with a positive prompt size and valid cached-token counts. Tool rounds 
 combined before calculating reuse. Draft measurements reset when the engine reloads.
 
 - 8J adds 190 deterministic workbook checks to tools/benchmark_office.py.
+
+- 8K adds 160 deterministic workbook checks to tools/benchmark_office.py.
