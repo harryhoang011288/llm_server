@@ -142,3 +142,45 @@ def test_structured_table():
     args["changes"][0]["range"] = "B1"
     with pytest.raises(ValueError):
         preserve.run(args, ctx)
+
+
+def test_formula_audit():
+    from office_tools import audit
+
+    raw = sample([[2, "=(A1+1)*4", "=B1/2", "=1/0", "=#REF!", "=Absent!A1", "=VLOOKUP(A1,A1:B1,3,FALSE)"]])
+    raw = modify(raw, "xl/worksheets/sheet1.xml", lambda b: b.replace(b"<v></v>", b"<v>4</v>", 1))
+    r = audit.review(raw, "Sheet")
+    assert r["details"][0]["decimal_check"] == "12" and "decimal_check" not in r["details"][1]
+    assert ["B1", "possible stale result"] in r["findings"]
+    assert ["D1", "division by zero"] in r["findings"]
+    assert ["E1", "formula error literal", "#REF!"] in r["findings"]
+    assert ["F1", "missing sheet or external dependency"] in r["findings"]
+    assert ["G1", "lookup index outside range"] in r["findings"]
+
+
+def test_templates():
+    from office_tools import workbook as w
+
+    for fn, sig in w.SIGNATURES.items():
+        item = dict(function=fn, cell="E5")
+        if sig:
+            item["arguments"] = [dict(T='a"b', R="B1:B2", C="A1", N="1", V="A2")[k] for k in sig]
+        f = w.formula(item)
+        assert fn + "(" in f and f.startswith("=")
+        if "T" in sig:
+            assert '"a""b"' in f
+    for args in [["E5"], ["A1+1"], ["=NOW()"], ["http://a"], ["x!A1"]]:
+        with pytest.raises(ValueError):
+            w.formula(dict(function="ABS", cell="E5", arguments=args))
+    with pytest.raises(ValueError, match="cycl|ircular"):
+        w.run(
+            dict(
+                file="test.xlsx",
+                sheet="Sheet",
+                formulas=[
+                    dict(function="ABS", cell="A1", arguments=["B1"]),
+                    dict(function="ABS", cell="B1", arguments=["A1"]),
+                ],
+            ),
+            Upload(sample([[1, 2]])),
+        )

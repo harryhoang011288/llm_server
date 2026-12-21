@@ -7,7 +7,7 @@ import openpyxl
 
 from office_tools import analyze_table, inspection
 
-COUNTS = dict(structure=50, formula_cache=80, regions=60, editing=100, formatting=60)
+COUNTS = dict(structure=50, formula_cache=80, regions=60, editing=100, formatting=60, audit=80)
 
 
 class Upload:
@@ -129,4 +129,26 @@ def check(group, i, rng):
             and result["B1"].value == "=$A1*2"
             and result["D2"].value == "unchanged"
         )
+    if group == "audit":
+        from office_tools import audit
+
+        ws["A1"] = n
+        ws["B1"] = f"=A1*{i + 1}"
+        ws["B3"] = f"=A3*{i + 1}"
+        ws["A3"] = n + i
+        if i % 4 == 0:
+            ws["B2"] = n
+        if i % 4 == 1:
+            ws["B2"] = "=A2+1"
+        if i % 4 == 2:
+            ws["C2"] = "=D2"
+            ws["D2"] = "=C2"
+        out = audit.review(binary(book), "Sheet")
+        expected = [
+            "possible hardcoded override",
+            "inconsistent formula",
+            "circular reference",
+            "possible missing formula",
+        ][i % 4]
+        return any(v[1] == expected for v in out["findings"]) and out["details"][0]["decimal_check"] == str(n * (i + 1))
     raise ValueError(group)

@@ -905,6 +905,8 @@ Updates take text or dot-decimal number strings. SUM, AVERAGE, MIN, MAX and COUN
 
 **8K** — `preserve_workbook`. Use changes with range, kind and value (number as decimal string or literal text), source (old text for replace, donor A1 for style or fill), or clear. Append at explicit addresses. Existing chart and named ranges stay fixed. Cell edits preserve unrelated parts and invalidate saved formula results. Refuses formula overwrite, merged targets, table headers and totals, shared and array formulas, protected, linked and signed packages or calculation chains. Separate structure and target support sheet rename, duplicate, add or single row/column insert/delete at A1 positions only in simple values-only files. Structural operations use openpyxl and can normalize layout. Preview up to 30 changes before saving. Existing formulas are untrusted and the tool is not a sanitizer.
 
+**8L** — `audit_formulas`. Static inspection limits each sheet to 5000 formulas and 100000 dependencies. It reports one local cycle, adjacent patterns and direct dependencies. Cross-sheet and dynamic references require manual review. Missing values and overrides are hints. Decimal checks handle numeric source cells, constants, parentheses and four arithmetic operators. New edit_workbook functions take arguments as strings in Excel order. For example ROUND takes A1 and 2, SUMIFS takes B2:B9, A2:A9 and Paid, MATCH always uses exact matching and TEXTJOIN ignores empty cells. IFS accepts two condition-cell and literal-text pairs. Modern array templates require compatible Excel and free spill space. Recalculate in Excel and verify results, especially array behavior.
+
 - Run `python tools/benchmark_office.py --output office.json` for the original 500 deterministic cases plus the workbook cases below. Change `--seed` for new data. With `--port 8000` the first 40 English and Vietnamese probes offer four client tool schemas, then 24 additional probes offer seven and eight more include the editor. The last 16 probes also offer dashboards and templates. These measure selection only. They do not execute model-generated calls.
 
 **Files for tools** (`FileStore`, global `FILES`, created in `main()` at `<data>/files` or `LLM_FILES_DIR`):
@@ -2312,3 +2314,5 @@ combined before calculating reuse. Draft measurements reset when the engine relo
 - 8J adds 190 deterministic workbook checks to tools/benchmark_office.py.
 
 - 8K adds 160 deterministic workbook checks to tools/benchmark_office.py.
+
+- 8L adds 80 deterministic workbook checks to tools/benchmark_office.py.
