@@ -96,6 +96,9 @@ def register(app, deps):
                 "search_provider": "brave" if shared.SETTINGS.get("brave_api_key") else "duckduckgo",
                 "parallel": state["sched"].parallel, "ctx": getattr(args, "ctx", None),
                 "effective_ctx": backend.ctx,
+                "can_cache": bool(getattr(args, "llama_server", None)),
+                "kv_cache": getattr(args, "kv_cache", None),
+                "prompt_cache_mb": getattr(args, "prompt_cache_mb", None),
                 "auto_ctx": bool(getattr(args, "auto_ctx", False)),
                 "gpu_engine": bool(getattr(args, "llama_server", None) and args.gpu_layers != 0),
                 "adaptive_draft": bool(getattr(args, "adaptive_draft", False)),
@@ -144,6 +147,19 @@ def register(app, deps):
             raise HTTPException(400, "Only available with the llama.cpp engine")
         candidate = copy.copy(args)
         changes = {}
+        if body.keys() & {"kv_cache", "prompt_cache_mb"}:
+            from .backends import KV_CACHE_TYPES
+            if not getattr(args, "llama_server", None):
+                raise HTTPException(400, "Cache controls require llama.cpp")
+            if "kv_cache" in body:
+                if body["kv_cache"] not in KV_CACHE_TYPES:
+                    raise HTTPException(400, "Unsupported KV cache type")
+                candidate.kv_cache = candidate.requested_kv_cache = changes["kv_cache"] = body["kv_cache"]
+            if "prompt_cache_mb" in body:
+                mb = body["prompt_cache_mb"]
+                if mb is not None and (type(mb) is not int or not 0 <= mb <= 8192):
+                    raise HTTPException(400, "Prompt cache must be automatic or 0–8192 MiB")
+                candidate.prompt_cache_mb = changes["prompt_cache_mb"] = mb
         for key in ("auto_ctx", "adaptive_draft"):
             if key not in body:
                 continue
@@ -202,7 +218,8 @@ def register(app, deps):
             changes = {}
             restart = False
             sched = state["sched"]
-            if body.keys() & {"parallel", "ctx", "draft", "draft_model", "adaptive_draft", "auto_ctx"}:
+            if body.keys() & {"parallel", "ctx", "draft", "draft_model", "adaptive_draft", "auto_ctx",
+                              "kv_cache", "prompt_cache_mb"}:
                 candidate, changes = engine_changes(body)
                 if backend.status == "loading" or sched.active or sched.waiting:
                     raise HTTPException(409, "Wait for loading and replies to finish")

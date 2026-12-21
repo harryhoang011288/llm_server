@@ -125,6 +125,21 @@
       <label>Context size
         <select id="perfCtx"><option value="8192">8K</option><option value="16384">16K (recommended)</option><option value="24576">24K</option><option value="32768">32K</option><option value="65536">64K</option><option value="131072">128K</option></select>
       </label>
+      <div id="cacheControls" hidden>
+        <label>Performance preset
+          <select id="perfPreset"><option value="">Custom</option><option value="balanced">Balanced · 16K / 2</option>
+            <option value="solo">Personal · 16K / 1</option><option value="long">Long documents · 32K / 1</option>
+            <option value="shared">Shared · 16K / 4</option></select>
+        </label>
+        <label>KV cache
+          <select id="perfKV"><option value="q8_0">Q8</option><option value="q4_0">Q4 · lower memory</option>
+            <option value="f16">F16 · higher memory</option></select>
+        </label>
+        <label>Prompt cache (MiB)
+          <input id="promptMB" type="number" min="0" max="8192" step="1" placeholder="Automatic">
+        </label>
+        <div class="hint">Blank uses automatic sizing. Zero disables reuse. Q4 can reduce accuracy. Applying changes reloads the engine.</div>
+      </div>
       <label id="autoCtxLabel" hidden><span><input type="checkbox" id="autoCtx"> Fit context to GPU memory</span></label>
       <label id="adaptiveDraftLabel" hidden><span><input type="checkbox" id="adaptiveDraft"> Tune draft after idle periods</span></label>
       <button id="perfApply" type="button">Apply</button>
