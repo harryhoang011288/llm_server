@@ -4,6 +4,10 @@
 
 First versioned distribution of LLM Server.
 
+- Organize saved chats with account-specific folders, favorites and bulk actions.
+- Find and navigate matches in the open conversation.
+- Load sidebar metadata without decoding full chats and limit retained browser history.
+
 - Add optional idle draft tuning and GPU-aware context limits.
 - Track queue-inclusive first-token time, prefix cache hits and token reuse.
 - Compare warmed-up benchmark runs with a saved baseline.

@@ -24,7 +24,25 @@
 <aside id="sidebar">
   <div class="top">
     <button id="newChat" title="New chat (Ctrl/⌘ + Shift + O)" class="primary" type="button">+ New chat</button>
-    <input id="search" type="search" placeholder="Search chats (Ctrl/⌘ K)">
+    <button id="findOpen" type="button">Find in this chat</button>
+    <input id="search" aria-label="Search saved chats" type="search" placeholder="Search chats (Ctrl/⌘ K)">
+    <div class="organize">
+      <select id="chatFilter" aria-label="Filter chats">
+        <option value="all">All chats</option><option value="favorites">★ Favorites</option>
+        <option value="none">Unfiled</option>
+      </select>
+      <button type="button" id="selectChats" aria-pressed="false">Select</button>
+    </div>
+    <div id="bulkChats" hidden>
+      <div class="organize"><span id="picked" role="status"></span>
+        <button id="addStar" type="button">Favorite</button><button id="removeStar" type="button">Unstar</button>
+      </div>
+      <select id="moveChats" aria-label="Move selected chats">
+        <option value="">Move to…</option><option value="new">+ New folder</option>
+        <option value="none">Unfiled</option>
+      </select>
+    </div>
+    <div id="organizeError" role="alert" hidden></div>
   </div>
   <div id="chatList"></div>
 </aside>
@@ -108,6 +126,13 @@
     <div id="phone"></div>
   </div>
 
+  <div id="findBar" hidden>
+    <input id="findQuery" type="search" aria-label="Find in this chat" placeholder="Find in this chat">
+    <span role="status" id="findCount"></span>
+    <button id="findPrev" type="button" aria-label="Previous match">↑</button>
+    <button id="findNext" type="button" aria-label="Next match">↓</button>
+    <button id="findClose" type="button" aria-label="Close find">×</button>
+  </div>
   <main id="chat"><div class="wrap" id="messages"></div></main>
 
   <footer>
@@ -266,6 +291,7 @@
      loads may only use names from files above it (tools/check_page.js checks this). -->
 <script src="/static/app-core.js"></script>
 <script src="/static/app-experience.js"></script>
+<script src="/static/app-organize.js"></script>
 <script src="/static/app-messages.js"></script>
 <script src="/static/app-send.js"></script>
 <script src="/static/app-voice.js"></script>

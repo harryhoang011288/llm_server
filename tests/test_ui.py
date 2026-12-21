@@ -394,3 +394,61 @@ def test_export_fidelity_and_reasoning_consent(browser, make_server):
     pg.evaluate("document.getElementById('reasoning').value = 'hide'")
     assert "PRIVATE" not in pg.evaluate("chatMarkdown(current, true)")
     assert not pg.errors
+
+
+def test_chat_organization_and_find(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    send(pg, "First [literal] [literal]")
+    pg.click("#newChat")
+    send(pg, "Second")
+    pg.click("#selectChats")
+    pg.locator(".chat-item input").first.check()
+    pg.locator(".chat-item input").last.check()
+    pg.evaluate('() => { window.prompt = () => "Work <safe>"; }')
+    pg.select_option("#moveChats", "new")
+    pg.wait_for_function("!organizing && document.querySelector('#chatFilter').options.length === 4")
+    pg.select_option("#chatFilter", "folder:Work <safe>")
+    pg.wait_for_function("searchHits?.length === 2")
+    pg.click("#selectChats")
+    for check in pg.locator(".chat-item input").all():
+        check.check()
+    pg.click("#addStar")
+    pg.wait_for_function("document.querySelectorAll('.star[aria-pressed=true]').length === 2")
+    pg.reload()
+    ready(pg)
+    pg.select_option("#chatFilter", "favorites")
+    pg.wait_for_function("searchHits?.length === 2")
+    pg.locator(".chat-item .t").filter(has_text="First").click()
+    pg.wait_for_selector(".assistant .md")
+    pg.click("#findOpen")
+    pg.fill("#findQuery", "[literal]")
+    pg.wait_for_selector(".user .bubble.found")
+    assert pg.inner_text("#findCount").startswith("1/")
+    pg.keyboard.press("Enter")
+    assert pg.inner_text("#findCount").startswith("2/")
+    pg.keyboard.press("Escape")
+    assert not pg.is_visible("#findBar")
+    pg.locator(".star").first.click()
+    pg.wait_for_function("searchHits?.length === 1")
+    assert not pg.errors
+
+
+def test_chat_cache_and_find_privacy(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    pg.wait_for_function("!!current")
+    pg.evaluate("""() => {
+      current.messages = [{role: "assistant", answer: "Visible", reasoning: "hidden-keyword"}];
+      renderMessages();
+      rememberChat(current);
+      rememberChat({id: "unsaved", _dirty: true});
+      for (let i = 0; i < 12; i++) rememberChat({id: String(i)});
+    }""")
+    assert pg.evaluate("loadedChats.size === 6 && loadedChats.has(current.id) && loadedChats.has('unsaved') && !loadedChats.has('0')")
+    pg.click("#findOpen")
+    pg.fill("#findQuery", "hidden-keyword")
+    pg.wait_for_function("document.querySelector('#findCount').textContent === '0/0'")
+    pg.click("#newChat")
+    assert not pg.is_visible("#findBar") and not pg.input_value("#findQuery")
+    assert not pg.errors

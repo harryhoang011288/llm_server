@@ -178,8 +178,8 @@ working for tests and scripts.
 ### 3.2 Web client (`static/`)
 
 `index.html` (markup and panels), `app.css`, and the script split into classic scripts per area
-(`app-core.js`, `app-messages.js`, `app-send.js`, `app-settings.js`, `app-knowledge.js`, `app-tools.js`,
-`app-connect.js`, `app-usage.js`, `app-models.js`, `app-accounts.js`, `app-main.js`, loaded in the order
+(`app-core.js`, `app-experience.js`, `app-organize.js`, `app-messages.js`, `app-send.js`, `app-voice.js`, `app-export.js`, `app-settings.js`, `app-knowledge.js`, `app-tools.js`,
+`app-connect.js`, `app-usage.js`, `app-selfcheck.js`, `app-models.js`, `app-accounts.js`, `app-main.js`, loaded in the order
 `index.html` lists; one global scope, checked by `tools/check_page.js`); no build step; and `login.html`.
 Home-screen app (§14.5): `app.webmanifest` (served as `/manifest.webmanifest`), `sw.js` (served as
 `/sw.js`), `icon-192.png`, `icon-512.png`, `icon-maskable-512.png`, `apple-touch-icon.png`.
@@ -485,11 +485,19 @@ CREATE TABLE chats (
   PRIMARY KEY (user_id, id)
 );
 CREATE INDEX idx_chats_user ON chats(user_id, updated);
+CREATE TABLE chat_meta (
+  user_id TEXT, id TEXT, assistant TEXT, folder TEXT NOT NULL DEFAULT '',
+  favorite INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (user_id, id)
+);
+CREATE INDEX idx_chat_folder ON chat_meta(user_id, folder);
 ```
 
 On first start an `admin` user is created, taking over a legacy `password_hash` from
 `config.json` if present. Chat JSON is limited to 40 MB per chat. Chat search uses `LIKE` over
-title and data.
+title and data. Ordinary lists skip the JSON column. Startup fills missing metadata in
+one transaction, parsing a single legacy record at a time. PUT updates the assistant
+alongside the chat and preserves folder and favorite. A delete trigger removes metadata
+even when deleting an entire account. Backups include this table in accounts.db.
 
 ### 6.3 `knowledge.db`
 
@@ -638,7 +646,8 @@ Bodies are parsed as JSON regardless of `Content-Type` (Ollama clients often omi
 | GET | `/health` | signed in | Status, model, vision, ctx, parallel, effective_parallel, queue, `engine_pid`, `watchdog`, embeddings status. |
 | GET | `/api/me` | any user | Profile, limits, `usage_today` (`messages`, `tokens`, `extras`), `local`, `via`. |
 | POST | `/api/me/password` | user (not key) | `{current, new}`; current not required on the PC. Re-issues the cookie for this device. |
-| GET | `/api/chats?q=` | user | Own chat list (≤500, newest first), optional search. |
+| GET | `/api/chats?q=` | user | Own chat metadata and folder names. Optional q, folder (empty for unfiled) and favorites=true apply before the newest 500 limit. |
+| PATCH | `/api/chats` | user | 1–500 distinct ids plus folder (≤64 printable characters, empty to unfile) and/or boolean favorite. Atomic, 404 if any chat is unavailable. |
 | GET/PUT/DELETE | `/api/chats/{id}` | user | Full chat JSON. |
 | GET/POST | `/api/users` | admin | List (with usage, chat counts, collections, default limits) / create `{username, password, role, limits}`. |
 | PATCH/DELETE | `/api/users/{id}` | admin | `{username?, limits?, role?, disabled?, password?}` / delete with chats. Last admin protected. |
@@ -1107,6 +1116,12 @@ base, Tools, Users, Connect an app, Usage, Assistants).
 | Chats | Server (`/api/chats`), saved after each message/reply; saves per chat are serialized with a promise chain; client-only fields start with `_`. |
 | Preferences (toggles, voice, assistants, settings fields) | `localStorage` (wrapped in try/catch). |
 | Legacy chats (IndexedDB `llm-chat`) | Imported once into the signed-in account, then the database is deleted. |
+
+The browser retains six recently used full chats, allowing temporary overflow for
+active generations and pending or failed writes. Organization changes do not update
+chat timestamps or submit message bodies. Local find uses text ranges in rendered
+message nodes (up to 1,000 matches, within individual text nodes), with a message
+outline on browsers without CSS highlights. It never edits Markdown or sends the query.
 
 ### 14.3 Long-chat memory (client-side)
 
@@ -1963,7 +1978,7 @@ files; per-member permissions), `reasoning_content` as a separate field for API 
 `<think>` is inline in `content`, also next to app tool calls), a tool-use count in Usage.
 
 **3. Suggested, not built** (user has seen these): restore command/UI, GPU guard
-(pause while gaming), keep-awake, self-check report, prompt library, pinned/folder chats,
+(pause while gaming), keep-awake, self-check report, prompt library,
 compare models, share chat link, memory about you, code runner, scheduled prompts, folder
 watcher, webhooks. (Home-screen app: done, §14.5. Voice input, export chats, the self-check
 report and the draft model for speculative decoding: done, §31.)

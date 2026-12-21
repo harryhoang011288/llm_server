@@ -9,6 +9,7 @@ async function generate(cont = null, maxOverride = null) {
   const m = cont || { role: "assistant", createdAt: Date.now(), answer: "", reasoning: null, stats: null };
   const base = cont ? { answer: m.answer, completion: (m.stats && m.stats.completion) || 0 } : null;
   if (!cont) chat.messages.push(m);
+  chat._generating = true;
   const active = controller = new AbortController();
   setBusy(true);
   renderMessages();
@@ -87,6 +88,7 @@ async function generate(cont = null, maxOverride = null) {
   } catch (e) {
     if (e.name !== "AbortError") failed = e.message;
   } finally {
+    chat._generating = false;
     clearTimeout(timer);
     apply();
     const secs = t0 ? (performance.now() - t0) / 1000 : 0;
