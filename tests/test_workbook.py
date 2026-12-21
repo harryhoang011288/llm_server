@@ -184,3 +184,81 @@ def test_templates():
             ),
             Upload(sample([[1, 2]])),
         )
+
+
+@pytest.mark.parametrize(
+    "op,opts,expected",
+    [
+        ("trend", {"date": "Day"}, ["2025-01", 2, "30", None, None]),
+        ("pareto", {"group": "ID"}, ["A", 2, "30", "1", "1"]),
+        ("customers", {"group": "ID"}, ["A", 2, "30", "1", "1"]),
+        ("aging", {"date": "Day", "as_of": "2025-01-31"}, ["0–30", 2, "30"]),
+        ("budget", {"compare": "Cost"}, ["All", 2, "30", "20", "10", "0.5"]),
+        ("margin", {"compare": "Cost"}, ["All", 2, "30", "20", "10", "0.333333333333333"]),
+    ],
+)
+def test_evidence(op, opts, expected):
+    import io, json
+    from office_tools import insights
+
+    ctx = Upload(
+        sample(
+            [
+                ["ID", "Day", "Amount", "Cost"],
+                ["A", "2025-01-01", 10, 5],
+                ["B", "2025-01-02", 100, 0],
+                ["A", "2025-01-10", 20, 15],
+            ]
+        )
+    )
+    out = json.loads(
+        insights.run(dict(file="test.xlsx", column="Amount", operation=op, export=True, where="ID = A", **opts), ctx)
+    )
+    assert out["preview"][0] == expected and out["scope"]["filtered_out"] == 1
+    assert [r[0] for r in openpyxl.load_workbook(io.BytesIO(ctx.data))["Evidence"].values] == ["Source row", 2, 4]
+
+
+def test_profile_missing_and_outlier():
+    import json
+    from office_tools import insights
+
+    ctx = Upload(sample([["ID", "N"]] + [[i, n] for i, n in enumerate([1, 2, 3, 4, 100, None, "bad"])]))
+    out = json.loads(insights.run(dict(file="test.xlsx", operation="profile", column="N"), ctx))
+    assert out["outliers"] == [[6, "100"]] and out["scope"]["blank"] == out["scope"]["non_numeric"] == 1
+
+
+@pytest.mark.parametrize("keys", [[1, 1], [2, 3], ["", 1]])
+def test_lookup_refusal(keys):
+    from office_tools import insights
+
+    book = openpyxl.Workbook()
+    book.active.append(["ID", "Amount"])
+    book.active.append([1, 20])
+    other = book.create_sheet("Names")
+    other.append(["ID", "Name"])
+    for k in keys:
+        other.append([k, "A"])
+    with pytest.raises(ValueError):
+        insights.run(
+            dict(
+                file="test.xlsx",
+                sheet="Sheet",
+                lookup_sheet="Names",
+                key="ID",
+                operation="customers",
+                group="Lookup.Name",
+                column="Amount",
+            ),
+            Upload(binary(book)),
+        )
+
+
+def test_explicit_source_range():
+    import json
+    from office_tools import insights
+
+    ctx = Upload(sample([["=1+2"], ["Outside", "Name", "Cost"], [None, "A", 5], [None, "B", 8], [None, "Total", 13]]))
+    out = json.loads(
+        insights.run(dict(operation="profile", file="test.xlsx", sheet="Sheet", column="Cost", range="B2:C4"), ctx)
+    )
+    assert out["scope"]["measure_range"] == "C3:C4" and dict(out["preview"])["Sum"] == "13"

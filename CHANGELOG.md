@@ -4,6 +4,8 @@
 
 First versioned distribution of LLM Server.
 
+- Add table_insights for Excel. Profile numerical data, review outliers, correlations, trends, Pareto contributions, customer totals, margins, budgets or inventory aging. Join a lookup sheet on one exact shared key and export source-row evidence.
+
 - Add audit_formulas for Excel. Check a sheet or cell for formula gaps, hardcoded overrides, missing references, cycles and saved errors. Independent decimal checks cover basic arithmetic only. New edit_workbook templates include conditional sums, text, dates, lookups and finance.
 
 - Add preserve_workbook for Excel. Preview edits to trusted XLSX files. Set save=true to download a copy. Edit ranges, replace exact text, copy styles or fill simple formulas. Recalculate in Excel and refresh charts before using results.

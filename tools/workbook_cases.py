@@ -7,7 +7,18 @@ import openpyxl
 
 from office_tools import analyze_table, inspection
 
-COUNTS = dict(structure=50, formula_cache=80, regions=60, editing=100, formatting=60, audit=80)
+COUNTS = dict(
+    structure=50,
+    formula_cache=80,
+    regions=60,
+    editing=100,
+    formatting=60,
+    audit=80,
+    statistics=80,
+    joins=60,
+    vn_business=50,
+    vn_locale=30,
+)
 
 
 class Upload:
@@ -151,4 +162,51 @@ def check(group, i, rng):
             "possible missing formula",
         ][i % 4]
         return any(v[1] == expected for v in out["findings"]) and out["details"][0]["decimal_check"] == str(n * (i + 1))
+    if group in ("statistics", "joins", "vn_business"):
+        from office_tools import insights
+        import json
+
+        ws.append(["ID", "Doanh thu", "Chi phí"])
+        vn = group == "vn_business"
+        for j in range(5):
+            ws.append([str(j % 2).zfill(3), str(n + j) + ",50" if vn else n + j, j])
+        args = dict(file="test.xlsx", sheet="Sheet", column="Doanh thu", operation="profile", decimal_comma=vn)
+        if group == "joins":
+            ref = book.create_sheet("Tên")
+            ref.append(["ID", "Vùng"])
+            ref.append(["000", "Bắc"])
+            ref.append(["001", "Nam"])
+            args.update(operation="margin", group="Lookup.Vùng", key="ID", lookup_sheet="Tên", compare="Chi phí")
+        elif group == "statistics" and i % 2:
+            args.update(operation="correlation", compare="Chi phí")
+        out = json.loads(insights.run(args, Upload(binary(book))))
+        if group == "joins":
+            return out["preview"][0][:2] == ["Bắc", 3] and int(out["preview"][0][4]) == 3 * n
+        metrics = dict(out["preview"])
+        return (
+            float(metrics["Pearson r"]) == 1
+            if "Pearson r" in metrics
+            else float(metrics["Median"]) == n + 2 + 0.5 * vn and float(metrics["Q3 inclusive"]) == n + 3 + 0.5 * vn
+        )
+    if group == "vn_locale":
+        from office_tools import insights
+        import json
+
+        ws.append(["Tên", "Giá", "Ngày"])
+        ws.append(["Cà phê", f"{n}.000,25", f"2025-{1 + i % 12:02d}-10"])
+        ws.append(["Trà", "15,50", "2025-01-01"])
+        args = dict(
+            file="test.xlsx",
+            sheet="Sheet",
+            operation="trend",
+            column="Giá",
+            date="Ngày",
+            where="Tên = Cà phê",
+            decimal_comma=i % 2 == 0,
+        )
+        try:
+            report = json.loads(insights.run(args, Upload(binary(book))))
+        except ValueError as e:
+            return i % 2 == 1 and "numeric input" in str(e)
+        return i % 2 == 0 and report["preview"][0][:3] == [f"2025-{1 + i % 12:02d}", 1, str(n * 1000) + ".25"]
     raise ValueError(group)
