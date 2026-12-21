@@ -5,9 +5,10 @@ import zipfile
 from copy import deepcopy
 
 from .tool_routing import _EXPORT, _FILTER, _VIEW, _latest
+from .table_scope import sheet_mentions, resolve
 
 
-def _metadata(file):
+def _metadata(file, current="", prior=""):
     """Only inspect small originals. Never expand a whole workbook for a hint."""
     from office_tools import analyze_table as table
 
@@ -18,13 +19,14 @@ def _metadata(file):
         table._check_zip(file.name, data)
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             if sum(i.file_size for i in archive.infolist()) > 4_000_000:
-                return [], []
+                return [], [], []
         book = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True, keep_links=False)
         try:
             sheets = [ws.title for ws in book.worksheets]
-            if len(sheets) != 1:
-                return sheets, []
-            ws = book.worksheets[0]
+            selected = sheet_mentions(sheets, current) or sheet_mentions(sheets, prior)
+            if len(sheets) != 1 and len(selected) != 1:
+                return sheets, [], []
+            ws = book[selected[0]] if selected else book.worksheets[0]
             ws.reset_dimensions()
             rows = list(ws.iter_rows(max_row=11, max_col=25, values_only=True))
         finally:
@@ -33,14 +35,19 @@ def _metadata(file):
         sheets = []
         rows, _ = table._rows_from_csv(table._decode(data))
     if not rows or table._header(rows) != 0:
-        return sheets, []
+        return sheets, [], []
     header = list(rows[0])
     while header and header[-1] is None:
         header.pop()
     if (not header or len(header) > 24 or any(not isinstance(v, str) or not v.strip() for v in header)
             or any(any(v is not None for v in row[len(header):]) for row in rows[1:11])):
-        return sheets, []
-    return sheets, [v.strip() for v in header]
+        return sheets, [], []
+    columns = [v.strip() for v in header]
+    if len(set(v.casefold() for v in columns)) != len(columns):
+        return sheets, [], []
+    numeric = [name for i, name in enumerate(columns)
+               if any(i < len(row) and table._num(row[i]) is not None for row in rows[1:11])]
+    return sheets, columns, numeric
 
 
 def _enum(field, names):
@@ -127,7 +134,16 @@ def _calculator_spec(spec, text):
     return spec
 
 
-def server_spec(tool, messages, ctx):
+def _files(ctx):
+    return [f for f in getattr(ctx, "files", ()) if f.name.lower().endswith(
+        (".xlsx", ".xlsm", ".csv", ".tsv", ".txt"))]
+
+
+def analysis_scope(messages, ctx):
+    return resolve(messages, _files(ctx), _metadata)
+
+
+def server_spec(tool, messages, ctx, scope=None):
     spec = tool.spec()
     if tool.source != "built-in":
         return spec
@@ -139,8 +155,7 @@ def server_spec(tool, messages, ctx):
         return _inspection_spec(spec, _latest(messages), getattr(ctx, "files", ()))
     if tool.name != "analyze_table":
         return spec
-    files = [f for f in getattr(ctx, "files", ()) if f.name.lower().endswith(
-        (".xlsx", ".xlsm", ".csv", ".tsv", ".txt"))]
+    files = _files(ctx)
     if not files:
         return spec
     fn = spec["function"]
@@ -151,10 +166,42 @@ def server_spec(tool, messages, ctx):
     _enum(props["file"], [f.name for f in files])
     text = _latest(messages)
     op = _operation(text)
+    if scope:
+        required = set(schema.get("required", [])) | scope.required
+        schema["additionalProperties"] = False
+        if not scope.ranges:
+            props.pop("range", None)
+        else:
+            props["range"]["enum"] = scope.ranges
+            required.add("range")
+        if not scope.header_hint:
+            props.pop("header_rows", None)
+        if not op and not scope.header_hint and not re.search(r"\b(pivot|top|count|đếm|period|month|year|tháng|năm)\b", text):
+            if re.search(r"\b(group by|nhóm theo)\b", text):
+                op = "group"
+            elif re.search(r"\b(sum|total|average|tổng|trung bình)\b", text) and not re.search(
+                    r"\b(by|per|group|nhóm|theo từng|mỗi|then|rồi|sau đó)\b", text):
+                op = "total"
+        for field in ("file", "sheet", "column"):
+            _enum(props[field], scope.choices.get(field, []))
+        if "by" in props:
+            _enum(props["by"], scope.choices.get("column", []))
+        if op == "group":
+            required.add("by")
+            # Numeric sorting cannot express a requested sequence of named groups.
+            if not re.search(r"\b(sort|rank|asc|desc|ascending|descending|lowest|highest|smallest|largest|"
+                             r"top|bottom|sắp xếp|tăng dần|giảm dần|cao nhất|thấp nhất)\b", text):
+                props.pop("order", None)
+        if op in ("total", "group") and not re.search(r"\b(count|đếm)\b", text):
+            required.add("column")
+            _enum(props["column"], scope.choices.get("measure", []))
+        schema["required"] = sorted(required)
     if op:
         keys = {"total": "function", "group": "function by period across order limit",
                 "top": "limit order columns", "rows": "limit order columns"}
         keep = set(("file sheet column where operation " + keys[op]).split())
+        if scope:
+            keep.update(("range", "header_rows"))
         if op == "rows" and not re.search(r"\b(sort|order|ascending|descending|sắp xếp|tăng dần|giảm dần)\b", text):
             # Passing a column to the rows operation sorts the result.
             keep.difference_update(("column", "order"))
@@ -164,11 +211,14 @@ def server_spec(tool, messages, ctx):
         fn["description"] = f"Analyze the attached table with operation={op}. Use exact identifiers."
         if op == "total":
             fn["description"] += " For a sum use function=sum (default)."
+        elif op == "group":
+            fn["description"] += (" Match each requested label to its aggregate, not the row count. "
+                                  "Report values in the user's requested order and format, even if the table is sorted differently.")
         elif op == "rows":
             fn["description"] += " Use where for filters. Return matching rows without exporting a file."
-    if len(files) == 1 and 0 < getattr(files[0], "size", 0) <= 512_000:
+    if not scope and len(files) == 1 and 0 < getattr(files[0], "size", 0) <= 512_000:
         try:
-            sheets, columns = _metadata(files[0])
+            sheets, columns, _ = _metadata(files[0])
         except Exception:
             # Hints are optional. The actual tool reports unreadable or expired files.
             return spec

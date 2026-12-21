@@ -14,7 +14,8 @@ from .tool_contract import ToolProtocolError, arguments, check_choice
 from .tool_recovery import Recovery
 from .tool_registry import ToolRegistry
 from .tool_routing import shortlist
-from .tool_schema import server_spec
+from .tool_schema import analysis_scope, server_spec
+from .table_scope import clarification_context
 from .tools import TOOL_ROUNDS, Tool, ToolContext
 from .websearch import WEB_TOOL, plan_queries, web_search
 
@@ -73,12 +74,25 @@ def stream_with_tools(backend: Backend, messages: List[dict], cancel: threading.
             tool_choice = "required"
     names = {t["function"]["name"] for t in client_tools}
     plugins = {t.name: t for t in (server_tools or []) if t.name not in names}
+    routing_messages = messages
+    analyzer = plugins.get("analyze_table")
+    auto_analysis = (analyzer and analyzer.source == "built-in" and not client_tools
+                     and tool_choice in (None, "auto") and not cancel.is_set())
+    if auto_analysis:
+        routing_messages = clarification_context(messages)
     if not client_tools and tool_choice in (None, "auto") and len(plugins) > 1:
-        plugins = shortlist(plugins, messages, ctx)
+        plugins = shortlist(plugins, routing_messages, ctx)
     web = web and "web_search" not in names
     kb_collections = kb_collections if kb_collections and "search_documents" not in names else None
+    scope = None
+    if auto_analysis and "analyze_table" in plugins:
+        scope = analysis_scope(routing_messages, ctx)
+        if scope and scope.question:
+            yield scope.question
+            yield {"finish_reason": "stop"}
+            return
     own = ([WEB_TOOL] if web else []) + ([docs_tool(kb_collections)] if kb_collections else []) + \
-        [server_spec(t, messages, ctx) for t in plugins.values()]
+        [server_spec(t, routing_messages, ctx, scope) for t in plugins.values()]
 
     msgs = [dict(m) for m in messages]
     compact = bool(kb_collections and compact_model(getattr(backend, "name", "")) and

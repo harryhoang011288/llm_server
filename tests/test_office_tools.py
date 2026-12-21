@@ -348,7 +348,12 @@ def test_files_through_the_server(make_server, sales):
     assert j["preview_tokens"] < j["tokens_estimate"] / 3
     assert "preview" not in s.post("/v1/files/extract", files={"file": ("sales.xlsx", data)}).json()  # not kept
     assert "id" not in s.post("/v1/files/extract", files={"file": ("a.txt", b"hi")}).json()  # not kept by default
-    args = json.dumps({"operation": "total", "column": "Units", "where": "Region = South"})
+    # The workbook has Sales and Notes. Clarify before asking the engine to guess.
+    reply = s.chat("Sum Units where Region = South", server_tools=["analyze_table"], file_ids=[j["id"]])
+    question = reply.json()["choices"][0]["message"]["content"]
+    assert "Sales" in question and "Notes" in question and question.endswith("?")
+    assert not s.engine_requests()
+    args = json.dumps({"operation": "total", "sheet": "Sales", "column": "Units", "where": "Region = South"})
     s.chat(f"tool:analyze_table {args}", server_tools=["analyze_table"], file_ids=[j["id"], "nope"])
     want = sum(r[3] for r in rows if r[1] == "South")
     assert f"**{want:,}**" in s.engine_requests()[-1]["tool_text"]

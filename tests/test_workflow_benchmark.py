@@ -52,7 +52,9 @@ def test_wrong_scope_cannot_pass_with_correct_answer(catalog):
         assert not row["arguments"] and not row["success"]
 
 
-def test_ambiguity_needs_a_question_and_no_call(catalog):
+def test_ambiguity_needs_a_question_and_no_call(catalog, monkeypatch):
+    # Exercise the scorer on bad model replies without the server answering first.
+    monkeypatch.setattr("llmserver.tool_loop.analysis_scope", lambda messages, ctx: None)
     case = example("ask_file")
     assert trial(catalog, case, [], "Orders.xlsx or Orders-old.xlsx?")["success"]
     for vague in ("Yes", "Which workbook?", "Orders.xlsx?", "Orders.xlsx and Orders-old.xlsx"):
