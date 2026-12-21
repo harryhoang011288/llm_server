@@ -4,6 +4,9 @@
 
 First versioned distribution of LLM Server.
 
+- Add optional Excel dashboards with native charts, revenue, profit, growth, budget variance and cash flow reports.
+- Provide English and Vietnamese invoice, inventory, expense and attendance templates.
+
 - Add an optional Excel editor for simple values-only workbooks. Save cell updates, validated formula templates and professional formatting as a separate private copy.
 
 - Add optional Excel table appends and joins, static pivot reports with subtotals, and row-level validation workbooks.

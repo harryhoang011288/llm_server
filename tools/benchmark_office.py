@@ -22,7 +22,7 @@ from llmserver.tool_files import FileStore
 from llmserver.tool_registry import ToolRegistry
 from office_tools.spreadsheets import compare, transform
 from office_tools.reports import merge, pivot, validate
-from office_tools import workbook
+from office_tools import workbook, dashboard
 
 COUNTS = dict(
     filter_sort=40,
@@ -40,6 +40,9 @@ COUNTS = dict(
     pivot=30,
     validation=30,
     edits=24,
+    dashboards=20,
+    finance=18,
+    templates=8,
 )
 
 
@@ -228,6 +231,48 @@ def evaluate(group, i, rng, store, registry):
             and ws["B77"].value == f"={func}(B2:B76)"
             and [c.value for c in ws["B"][1:76]] == values
         )
+    if group == "dashboards":
+        kind = ["bar", "line", "pie", "scatter", "combo"][i % 5]
+        ctx = Export("Code,Value,Cost\n" + "".join(f"{j},{v},{j + 1}\n" for j, v in enumerate(values)))
+        dashboard.dashboard(
+            dict(category="Code", chart=kind, values=["Value", "Cost"] if kind == "combo" else ["Value"]), ctx
+        )
+        wb = openpyxl.load_workbook(io.BytesIO(ctx.data))
+        plot = wb.active._charts[0]
+        return (
+            wb.active["A5"].value == sum(values)
+            and [row[1] for row in ctx.rows("Summary")] == values
+            and len(plot._charts) == (2 if kind == "combo" else 1)
+        )
+    if group == "finance":
+        rev, cost, budget, received, paid = values[:5]
+        ctx = Export(f"Month,R,C,B,I,O\nJan,{rev},{cost},{budget},{received},{paid}\nFeb,{2 * rev},0,0,0,0\n")
+        dashboard.dashboard(
+            dict(category="Month", finance=dict(revenue="R", cost="C", budget="B", cash_in="I", cash_out="O")), ctx
+        )
+        jan, feb = ctx.rows("Summary")
+        return (
+            jan[6] == rev - cost
+            and abs(jan[7] - (rev - cost) / rev) < 1e-12
+            and jan[8] is None
+            and jan[9] == rev - budget
+            and jan[10] == received - paid
+            and feb[8] == 1
+        )
+    if group == "templates":
+        kind = ["invoice", "inventory", "attendance", "expenses"][i // 2]
+        ctx = Export()
+        dashboard.template(dict(kind=kind, language="vi" if i % 2 else "en"), ctx)
+        ws = openpyxl.load_workbook(io.BytesIO(ctx.data)).active
+        return (
+            ws.freeze_panes == "A6"
+            and ws["A5"].value == dashboard.TEMPLATES[kind][i % 2][0]
+            and (
+                ws["F55"].value == '=IF(COUNT(C55:E55)=3,C55+D55-E55,"")'
+                if kind == "inventory"
+                else ws["D56"].value == "=SUM(D6:D55)"
+            )
+        )
     raise ValueError(group)
 
 
@@ -235,10 +280,27 @@ def probes(client, registry):
     specs = [registry.tools[k].spec() for k in ("transform_table", "compare_tables", "analyze_table", "make_file")]
     expanded = specs + [registry.tools[k].spec() for k in ("merge_tables", "pivot_table", "validate_table")]
     editors = expanded + [registry.tools["edit_workbook"].spec()]
-    for i in range(72):
+    business = editors + [registry.tools[k].spec() for k in ("excel_dashboard", "excel_template")]
+    for i in range(88):
         vi, diff = i % 2, (i // 2) % 2
         expected = "compare_tables" if diff else "transform_table"
-        if i >= 64:
+        if i >= 72:
+            if i % 4 < 2:
+                expected = "excel_dashboard"
+                q = (
+                    f"Tạo biểu đồ doanh thu theo tháng từ A{i}.csv."
+                    if vi
+                    else f"Create an Excel sales dashboard by month from A{i}.csv."
+                )
+            else:
+                expected = "excel_template"
+                q = (
+                    "Tạo mẫu Excel " + ["hóa đơn", "tồn kho", "chấm công", "chi phí"][(i - 72) // 4]
+                    if vi
+                    else "Create a blank Excel template for "
+                    + ["invoices", "inventory", "attendance", "expenses"][(i - 72) // 4]
+                )
+        elif i >= 64:
             expected = "edit_workbook"
             q = (
                 f"Thêm công thức SUM vào ô B{i} của Sheet1 trong Sales.xlsx."
@@ -286,7 +348,7 @@ def probes(client, registry):
             "/v1/chat/completions",
             json=dict(
                 messages=[dict(role="user", content=q)],
-                tools=specs if i < 40 else expanded if i < 64 else editors,
+                tools=specs if i < 40 else expanded if i < 64 else editors if i < 72 else business,
                 temperature=0,
                 max_tokens=160,
                 chat_template_kwargs={"enable_thinking": False},

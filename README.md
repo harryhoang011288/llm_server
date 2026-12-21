@@ -653,10 +653,14 @@ The model can call tools: the server's own (they run on the server), and an app'
 - **edit_workbook** (off by default) edits a copy of a simple, values-only XLSX workbook. Specify its exact file and sheet name, then ask for cell updates, formulas or formatting. For example, “In Sales.xlsx on Sheet1, sum B2:B50 in B51, format B2:B51 as VND, highlight negatives and freeze the header.” You can also request banded rows, borders, filters and automatic widths. The server builds formulas from local cell references. Excel calculates them when you open the copy. XLOOKUP requires a compatible Excel version.
 
   Start with a simple unprotected workbook of up to 100,000 populated or styled cells. Workbooks with existing formulas, merged cells, charts, external links, macros, validation or conditional formatting are outside the editor's scope. Make all changes in one request against the original. Keep your original and review the edited copy.
+- **excel_dashboard** (off by default) makes a Dashboard sheet with KPI totals and a native Excel chart linked to the Summary sheet. Pick a bar, line, combination, scatter or pie chart. Ask for “Sales and cost by month in sales.xlsx, with revenue growth and profit margin.” For cash flow, provide separate cash-in and cash-out columns. For revenue variance, specify a revenue budget. Use one currency and put your periods in chronological order before uploading. Summaries and KPI cards are snapshots. Recreate the dashboard when source data changes.
+- **excel_template** (off by default) makes blank, 50-row invoices, inventory logs, attendance sheets or expense reports in English or Vietnamese. For example, “Tạo mẫu theo dõi tồn kho bằng tiếng Việt.” No upload is needed. Enter data in Excel and let Excel calculate the totals. The invoice is a basic worksheet without tax or legal compliance features.
 - **convert_units**: length, weight, area, volume, temperature, speed, fuel use, data size and more.
 - **convert_currency**: today's exchange rate from a free rates feed (only for people allowed to use Web search). If the feed can't be reached, the model says so instead of guessing a rate.
 
 **To enable spreadsheet exports**, an admin turns on the desired tool under Settings → Tools and grants access to the member. Switch on Tools in chat, attach the originals and specify filenames, sheets and column names exactly. For example, “Export all rows from sales.csv where Amount > 100, sort Amount numerically descending and keep ID and Amount.” Or “Đối chiếu tháng1.xlsx với tháng2.xlsx theo cột Mã, xuất các thay đổi ra Excel.”
+
+For dashboards, use up to 100,000 input cells and 500 categories. Each repeated category is summed in order of first appearance. Scatter plots require unique numeric X coordinates. Pie charts require one nonnegative measure with a positive total. Blank margins and growth rates indicate a zero denominator or no prior period. Currency formats affect display only.
 
 **Excel examples**
 

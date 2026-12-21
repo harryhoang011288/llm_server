@@ -456,3 +456,120 @@ def test_editor_api(make_server):
     assert (
         openpyxl.load_workbook(io.BytesIO(s.get(response["files"][0]["url"]).content)).active["B3"].value == "=SUM(B2)"
     )
+
+
+@pytest.mark.parametrize("kind", ["bar", "line", "pie", "scatter", "combo"])
+def test_excel_charts(kind):
+    from office_tools.dashboard import dashboard
+
+    ctx = Context(**{"a.csv": b"ID,Net,Cost\n01,110,25\n02,40,5"})
+    args = dict(category="ID", values=["Net", "Cost"] if kind == "combo" else ["Net"], chart=kind)
+    dashboard(args, ctx)
+    book = ctx.book()
+    assert book.sheetnames == ["Dashboard", "Summary"]
+    assert book.active["A5"].value == 150
+    assert book["Summary"]["A2"].value == (1 if kind == "scatter" else "01")
+    chart = book.active._charts[0]
+    series = chart.series[0]
+    ref = series.yVal if kind == "scatter" else series.val
+    assert ref.numRef.f == "'Summary'!$B$2:$B$3"
+    if kind == "combo":
+        assert chart._charts[1].series[0].val.numRef.f == "'Summary'!$C$2:$C$3"
+
+
+def test_financial_dashboard():
+    from office_tools.dashboard import dashboard
+
+    ctx = Context(
+        **{"a.csv": b"Period,R,C,B,I,O\nMar,0,5,1,7,4\nApr,10,6,9,9,8\nApr,30,4,32,30,35\nMay,60,10,59,45,20"}
+    )
+    dashboard(
+        dict(
+            category="Period", format="vnd", finance=dict(revenue="R", cost="C", budget="B", cash_in="I", cash_out="O")
+        ),
+        ctx,
+    )
+    book = ctx.book()
+    rows = list(book["Summary"].values)
+    assert rows[1][6:] == (-5, None, None, -1, 3)
+    assert rows[2][6:] == (30, 0.75, None, -1, -4)
+    assert rows[3][6:] == (50, pytest.approx(5 / 6), 0.5, 1, 25)
+    assert book.active["A5"].value == 100
+    assert book.active["G8"].value == 0.75
+    assert book["Summary"]["H3"].number_format == "0.00%"
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        dict(values=["R"], chart="pie"),
+        dict(values=["R"], chart="scatter"),
+        dict(values=["R"], chart="combo"),
+        dict(finance=dict(revenue="R", cost="C", cash_in="I")),
+        dict(values=["R"], finance=dict(revenue="R", cost="C")),
+        dict(values=["R", "C"], chart="pie"),
+        dict(values=["R", "R"]),
+        dict(values=["Bad"]),
+    ],
+)
+def test_dashboard_rejects_ambiguous(args):
+    from office_tools.dashboard import dashboard
+
+    ctx = Context(**{"a.csv": b"Month,R,C,I\n1,-1,3,5\n1,2,4,6"})
+    with pytest.raises(ValueError):
+        dashboard(dict(category="Month", **args), ctx)
+    assert ctx.data is None
+
+
+def test_dashboard_text_and_limits():
+    from office_tools.dashboard import dashboard
+
+    ctx = Context(**{"a.csv": "City;Amount\n=1+1;1.250,25\nĐà Nẵng;2,75\n".encode()})
+    dashboard(dict(category="City", values=["Amount"], title="=1+1", decimal_comma=True), ctx)
+    book = ctx.book()
+    assert book.active["A1"].data_type == "s" and book["Summary"]["A2"].data_type == "s"
+    assert book.active["A5"].value == 1253
+    ctx = Context(**{"a.csv": ("City,Amount\n" + "".join(f"{i},1\n" for i in range(501))).encode()})
+    with pytest.raises(ValueError, match="points"):
+        dashboard(dict(category="City", values=["Amount"]), ctx)
+    assert ctx.data is None
+
+
+@pytest.mark.parametrize("kind", ["invoice", "attendance", "inventory", "expenses"])
+def test_vietnamese_template(kind):
+    from office_tools.dashboard import template
+
+    ctx = Context()
+    template(dict(kind=kind, language="vi"), ctx)
+    sheet = ctx.book().active
+    assert sheet["A1"].value in ["Hóa đơn", "Chấm công", "Tồn kho", "Chi phí"]
+    if kind == "invoice":
+        assert sheet["D6"].value == '=IF(COUNT(B6:C6)=2,B6*C6,"")'
+        assert "₫" in sheet["D56"].number_format
+    if kind == "attendance":
+        rule = sheet.data_validations.dataValidation[0]
+        assert str(rule.sqref) == "C6:C55" and "Vắng" in rule.formula1
+    if kind == "inventory":
+        assert sheet["A6"].number_format == "@" and sheet["F6"].data_type == "f"
+    if kind == "expenses":
+        assert sheet["D56"].value == "=SUM(D6:D55)"
+
+
+def test_dashboard_api(make_server):
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
+    fid = s.post("/v1/files/extract", files={"file": ("x.csv", b"Region,Units\nA,12")}, data={"keep": "true"}).json()[
+        "id"
+    ]
+    for name, args in [
+        ("excel_template", dict(kind="invoice")),
+        ("excel_dashboard", dict(category="Region", values=["Units"])),
+    ]:
+        assert not next(t for t in s.get("/api/tools").json()["tools"] if t["name"] == name)["enabled"]
+        s.client.patch("/api/tools/" + name, json={"enabled": True}).raise_for_status()
+        response = s.chat(
+            "tool:" + name + " " + json.dumps(args),
+            server_tools=[name],
+            file_ids=[fid] if name == "excel_dashboard" else [],
+        ).json()
+        book = openpyxl.load_workbook(io.BytesIO(s.get(response["files"][0]["url"]).content))
+        assert book.active.title == ("Dashboard" if name == "excel_dashboard" else "Invoice")
