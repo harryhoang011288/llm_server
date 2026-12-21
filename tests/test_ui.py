@@ -47,6 +47,19 @@ def send(pg, text):
                          timeout=30000)
 
 
+def test_reasoning_choice_and_memory_normalization(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    assert not pg.is_checked("#autoReason")
+    assert pg.evaluate("needsReasoning('So sánh hai phương án') && !needsReasoning('Hello')")
+    assert pg.evaluate("memoryStatement('Hãy nhớ rằng Cổng: 1234'.normalize('NFD'), 1).key") == "cổng"
+    assert pg.evaluate("repeatedEnding(('This is an identical line of text.\\n').repeat(3))")
+    pg.eval_on_selector("#autoReason", "e => e.click()")
+    send(pg, "Compare two choices")
+    assert pg.evaluate("current.messages.at(-1).stats.autoReason")
+    assert not pg.errors
+
+
 def test_chat_page_renders_markdown_and_reasoning(browser, make_server):
     s = make_server("--model", "echo")
     pg = page(browser, s)

@@ -309,6 +309,9 @@ function assistantBubble(m, i) {
     }
     else ans.textContent = streaming ? (isThinking ? (mode === "hide" ? "Thinking…" : "") : "…") : "";
     stats.textContent = streaming ? "" : statsText(m.stats) +
+      (m.stats?.autoReason ? " · automatic reasoning" : "") +
+      (m.stats?.repeated ? " · repeated ending detected" : "") +
+      (m.finish === "error" ? " · incomplete reply" : "") +
       (m.finish === "stopped" ? " · stopped" : "") +
       (m.finish === "length" ? (m.stats ? " · " : "") + "cut off at max tokens" : "");
   };
