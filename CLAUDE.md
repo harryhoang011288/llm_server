@@ -49,6 +49,7 @@ server: `accounts.db` lives next to it.
   opt-in `inspect_workbook` (8J),
   opt-in `preserve_workbook` (8K),
   opt-in `audit_formulas` (8L),
+  opt-in `table_insights` (8M),
   `convert_units` (pint), `convert_currency` (free rates feed, needs web).
 - **Web search** (Brave with a key, else DuckDuckGo) and **knowledge base** (embeddings + FTS5, RRF),
   both as tools the model chooses to call; cited as [n].

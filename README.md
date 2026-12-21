@@ -658,6 +658,7 @@ The model can call tools: the server's own (they run on the server), and an app'
 - **inspect_workbook** (off by default) maps XLSX regions, hidden rows and sheets, formulas, missing caches, tables, chart sources and protection. Ask for a worksheet and an exact range when several tables are present.
 - **preserve_workbook** (off by default) Preview edits to trusted XLSX files. Set save=true to download a copy. Edit ranges, replace exact text, copy styles or fill simple formulas. Recalculate in Excel and refresh charts before using results.
 - **audit_formulas** (off by default) Check a sheet or cell for formula gaps, hardcoded overrides, missing references, cycles and saved errors. Independent decimal checks cover basic arithmetic only. New edit_workbook templates include conditional sums, text, dates, lookups and finance.
+- **table_insights** (off by default) Profile numerical data, review outliers, correlations, trends, Pareto contributions, customer totals, margins, budgets or inventory aging. Join a lookup sheet on one exact shared key and export source-row evidence.
 - **convert_units**: length, weight, area, volume, temperature, speed, fuel use, data size and more.
 - **convert_currency**: today's exchange rate from a free rates feed (only for people allowed to use Web search). If the feed can't be reached, the model says so instead of guessing a rate.
 

@@ -47,6 +47,8 @@ COUNTS = dict(
 )
 
 
+if COUNTS.keys() & workbook_cases.COUNTS.keys():
+    raise ValueError("Duplicate benchmark group")
 COUNTS.update(workbook_cases.COUNTS)
 
 
