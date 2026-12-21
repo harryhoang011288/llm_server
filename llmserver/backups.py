@@ -1,6 +1,8 @@
 """Daily zip backups of settings, accounts, stats and the knowledge base."""
 
 import os
+import zipfile
+import zlib
 import sqlite3
 import threading
 import time
@@ -25,6 +27,8 @@ class Backups:
         self.hour = int(hour) % 24
         self.log_dir = log_dir
         self.lock = threading.Lock()
+        self._verify_lock = threading.Lock()
+        self._verified = None
         self.last = None  # {"time", "ok", "file" or "error"}
 
     def _log(self, msg: str):
@@ -75,7 +79,6 @@ class Backups:
     def run(self) -> dict:
         """Makes one backup now; returns {"ok", "file", "size"} or raises."""
         import tempfile
-        import zipfile
         with self.lock:
             os.makedirs(self.dest, exist_ok=True)
             name = self.PREFIX + time.strftime("%Y%m%d-%H%M%S") + ".zip"
@@ -126,6 +129,26 @@ class Backups:
             except OSError:
                 pass
         return sorted(out, key=lambda b: (b["time"], b["file"]), reverse=True)  # newest first
+
+    def verify(self, name: str) -> bool:
+        """Stream every member through zipfile's CRC check, without extracting any data."""
+        path = os.path.join(self.dest, name)
+        with self._verify_lock:
+            try:
+                st = os.stat(path)
+                key = (name, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+                if key == self._verified:
+                    return True
+                with zipfile.ZipFile(path) as archive:
+                    names = set(archive.namelist())
+                    if "BACKUP.txt" not in names or not names - {"BACKUP.txt"}:
+                        return False
+                    if archive.testzip() is not None:
+                        return False
+            except (OSError, EOFError, RuntimeError, ValueError, zipfile.BadZipFile, zlib.error):
+                return False
+            self._verified = key
+            return True
 
     def prune(self) -> int:
         old = self.list()[self.keep:]

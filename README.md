@@ -565,7 +565,13 @@ the 4B model about as fast as without. Measurements: TECHNICAL.md §31.
 **Settings > Self-check…** (admin) checks the engine, the model, the draft model, the embedding
 engine, free disk space, backups and, on a public server, the HTTPS certificate, and says what to do
 about anything that needs a look (for example "The newest backup is 3 days old: press Back up now").
-Apps can call it too: `GET /api/selfcheck` (admin).
+Self-check reads the newest backup and verifies ZIP integrity. It reuses a successful check
+while the archive stays unchanged. Keep testing restores separately.
+Admins can also call `GET /api/selfcheck`.
+
+Applying engine settings validates context, parallelism and the selected draft together.
+The server saves the changes once the replacement engine loads. If loading fails, it
+tries the previous settings and shows a warning in Settings and Self-check.
 
 ## Voice input and saving a chat
 
@@ -574,7 +580,9 @@ Apps can call it too: `GET /api/selfcheck` (admin).
   only over HTTPS or on this PC. The browser turns speech into text: Chrome and Edge use Google's and
   Microsoft's online speech services for that. Pick the language in Settings > Voice input language.
 - **⤓** next to a chat in the list saves it as **Markdown** (a .md file) or as **PDF** (the print
-  dialog opens: choose "Save as PDF").
+  dialog opens: choose "Save as PDF"). Exports omit reasoning by default. Select **Include
+  reasoning** for a single export if you want it. This option is unavailable when reasoning
+  is hidden. Switching chats cancels dictation and keeps each chat’s draft separate.
 
 ## Backups
 

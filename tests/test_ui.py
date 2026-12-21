@@ -325,3 +325,70 @@ def test_voice_input_export_and_self_check(browser, make_server, tmp_path):
     assert pg.locator(".sc-summary").inner_text()
     assert pg.errors == []
     ctx.close()
+
+
+def test_late_voice_result_cannot_replace_another_chat_draft(browser, make_server):
+    s = make_server("--model", "echo")
+    ctx = browser.new_context()
+    ctx.add_init_script("""window.SpeechRecognition = class {
+      start() { window.lastSpeech = this; window.lateResult = this.onresult; window.lateEnd = this.onend; }
+      abort() { this.aborted = true; }
+    };""")
+    pg = ctx.new_page()
+    pg.goto(s.url + "/")
+    ready(pg)
+    send(pg, "First conversation")
+    pg.fill("#input", "Original text")
+    pg.click("#micBtn")
+    pg.click("#newChat")
+    assert pg.evaluate("lastSpeech.aborted")
+    pg.fill("#input", "Second draft")
+    pg.evaluate("lateResult({results:[[{transcript:'first conversation'}]]})")
+    assert pg.input_value("#input") == "Second draft"
+    pg.evaluate("window.oldEnd = lateEnd")
+    pg.click("#micBtn")
+    pg.evaluate("oldEnd()")
+    assert pg.get_attribute("#micBtn", "aria-pressed") == "true"
+    pg.click(".chat-item")
+    assert pg.input_value("#input") == "Original text"
+    ctx.close()
+
+
+def test_export_fidelity_and_reasoning_consent(browser, make_server):
+    import io
+    from pypdf import PdfReader
+
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    pg.wait_for_function("!!current")
+    code = "\n".join(f"LINE{i:03d}" for i in range(1, 101))
+    answer = "    indented\n\n\nnext\n\n```text\n" + code + "\n```"
+    pg.evaluate("""answer => {
+      current.messages = [{role:'assistant', answer, reasoning:'PRIVATE'}];
+      loadedChats.set(current.id, current);
+      chats = [current]; renderSidebar(); window.print = () => {};
+    }""", answer)
+    pg.click(".export-btn")
+    assert not pg.is_checked("#exportPop input")
+    with pg.expect_download() as download:
+        pg.click("#exportPop button:has-text('Markdown')")
+    md = download.value.path().read_text(encoding="utf-8")
+    assert answer in md and "PRIVATE" not in md
+    pg.click(".export-btn")
+    pg.check("#exportPop input")
+    with pg.expect_download() as download:
+        pg.click("#exportPop button:has-text('Markdown')")
+    assert "PRIVATE" in download.value.path().read_text(encoding="utf-8")
+    pg.click(".export-btn")
+    assert not pg.is_checked("#exportPop input")
+    pg.click("#exportPop button:has-text('PDF')")
+    pg.wait_for_function("document.body.classList.contains('printing')")
+    pg.emulate_media(media="print")
+    assert pg.locator("#sidebar").is_hidden()
+    pdf = PdfReader(io.BytesIO(pg.pdf()))
+    text = "".join(page.extract_text() for page in pdf.pages)
+    assert all(line in text for line in code.splitlines())
+    assert not any(word in text for word in ("PRIVATE", "Download", "Expand"))
+    pg.evaluate("document.getElementById('reasoning').value = 'hide'")
+    assert "PRIVATE" not in pg.evaluate("chatMarkdown(current, true)")
+    assert not pg.errors

@@ -4,6 +4,11 @@
 
 First versioned distribution of LLM Server.
 
+- Keep dictation in its original chat and make reasoning optional for each export.
+- Preserve blank lines in Markdown and print long code blocks in full.
+- Validate engine changes together, recover the previous settings on failure and report cache fallback.
+- Check the latest backup archive for corruption in Self-check.
+
 - Show the application version in Settings, health responses, startup logs and the CLI.
 - Let administrators check for a newer stable release on demand.
 - Keep the previous versioned app during upgrades for offline rollback.

@@ -153,5 +153,5 @@ $("hfForm").onsubmit = e => { e.preventDefault(); const q = $("hfQuery").value.t
 async function setDraftModel(path) {
   try { await api("/api/settings", { method: "POST", body: JSON.stringify({ draft_model: path, draft: true }) }); }
   catch (e) { alert(e.message); return; }
-  refreshModels(); setTimeout(loadInfo, 1500);
+  refreshModels(); setTimeout(refreshEngineSettings, 1500);
 }

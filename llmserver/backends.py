@@ -447,6 +447,8 @@ class ModelHolder(Backend):
         self.error: Optional[str] = None
         self.watch = {"restarts": 0, "last": None, "gave_up": False}
         self._closing = threading.Event()
+        self.configuring = False
+        self.settings_error = None
         self._recent = []  # times of recent automatic restarts
         threading.Thread(target=self._load, daemon=True).start()
         if getattr(args, "llama_server", None):
@@ -497,8 +499,53 @@ class ModelHolder(Backend):
         self.watch["restarts"] += 1
         self.watch["last"] = {"time": now, "reason": reason, "detail": detail[:300]}
         print(f"Watchdog: {reason}; restarting the engine in {delay:.0f} s")
-        if not self._closing.wait(delay):
+        previous = self.backend
+        if not self._closing.wait(delay) and not self.configuring and self.backend is previous and self._recent:
             self._respawn()
+
+    def reconfigure(self, candidate, commit, sched):
+        """Publish new settings only after loading succeeds. On failure reload the original args."""
+        self.configuring = True
+        if sched.active or sched.waiting or self.status == "loading":
+            self.configuring = False
+            return False
+        self.watch["gave_up"], self._recent = False, []
+        self.settings_error = None
+        old, self.backend, self.error = self.backend, None, None
+
+        def apply():
+            replacement = None
+            try:
+                if old and hasattr(old, "close"):
+                    old.close()
+                if self._closing.is_set():
+                    return
+                replacement = load_backend(candidate)
+                if self._closing.is_set():
+                    if hasattr(replacement, "close"):
+                        replacement.close()
+                    return
+                commit()
+                vars(self.args).update(vars(candidate))
+                self.backend = replacement
+                if self._closing.is_set():
+                    self.close()
+            except Exception as exc:
+                if replacement and hasattr(replacement, "close"):
+                    replacement.close()
+                self.settings_error = "Settings rejected. Restoring previous settings. " + str(exc)[:300]
+                print(self.settings_error)
+                self._load()
+            finally:
+                self.configuring = False
+
+        try:
+            threading.Thread(target=apply, daemon=True).start()
+        except RuntimeError:
+            self.backend = old
+            self.configuring = False
+            raise
+        return True
 
     def _respawn(self):
         old, self.backend, self.error = self.backend, None, None  # status becomes "loading" at once
@@ -545,8 +592,9 @@ class ModelHolder(Backend):
             d = dict(b.draft, **b.draft_counts)
         else:
             d = dict(draft_plan(self.args), drafted=0, accepted=0)
-            if self.status == "loading" and d["use"]:
-                d["reason"] = "Starts with the model."
+            if d["use"]:
+                d["use"] = False
+                d["reason"] = "Starts with the model." if self.status == "loading" else "The main engine is unavailable."
         d["enabled"] = getattr(self.args, "draft", True)
         return d
 
@@ -558,6 +606,7 @@ class ModelHolder(Backend):
     def switch(self, model: str, mmproj: Optional[str]):
         """Unloads the current model and loads another one in the background."""
         self.watch["gave_up"], self._recent = False, []  # a deliberate change gets a fresh start
+        self.settings_error = None
         self.args.model, self.args.mmproj = model, mmproj
         self._respawn()
 
@@ -606,6 +655,7 @@ def load_backend(args) -> Backend:
                                    idle_timeout=getattr(args, "idle_timeout", None),
                                    cache_ram_mb=cache_mb, kv_cache=kv_cache, draft=draft)
             b.draft = dict(plan) if not draft else dict(plan, use=True)  # with its reason or note
+            b.requested_kv_cache = getattr(args, "requested_kv_cache", kv)
             return b
         if not plan["use"] and plan["model"] and plan["reason"]:
             print("Draft model not used:", plan["reason"])
@@ -621,12 +671,15 @@ def load_backend(args) -> Backend:
         try:
             return start(kv)
         except RuntimeError as e:
+            if any(reason in str(e).lower() for reason in ("out of memory", "failed to allocate", "cannot allocate memory")):
+                raise RuntimeError("Insufficient memory. Reduce context size or use a smaller model. " + str(e)) from e
             if kv == "f16" or "exited while loading" not in str(e):
                 raise
             # An engine build or model that can't use a quantized KV cache (or flash attention):
             # start it the old way and keep doing so until the server restarts.
             print(f"The engine didn't start with a {kv} KV cache; starting it with f16 instead")
             backend = start("f16")
+            args.requested_kv_cache = getattr(args, "requested_kv_cache", kv)
             args.kv_cache = "f16"
             return backend
     raise ValueError(f"--model {args.model}: models run on the llama.cpp engine; pass "

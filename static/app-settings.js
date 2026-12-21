@@ -70,6 +70,12 @@ $("aDelete").onclick = () => {
 $("assistantsClose").onclick = () => $("assistants").classList.remove("open");
 $("assistants").onclick = e => { if (e.target.id === "assistants") $("assistants").classList.remove("open"); };
 
+async function refreshEngineSettings() {
+  await loadInfo(() => {
+    if (isAdmin() && $("settings").classList.contains("open")) loadSearchSettings(true);
+  });
+}
+
 function perfHint() {
   const n = +$("perfParallel").value, ctx = +$("perfCtx").value, k = Math.round(ctx / 1024) + "K";
   let t = n === 1
@@ -89,14 +95,16 @@ $("perfApply").onclick = async () => {
   try {
     await api("/api/settings", { method: "POST", body: JSON.stringify(body) });
     $("model").textContent = (info.model || "Model") + " (restarting with new settings…)";
-    setTimeout(loadInfo, 1500);
+    setTimeout(refreshEngineSettings, 1500);
   } catch (e) { alert(e.message); }
   $("perfApply").disabled = false;
 };
 
-async function loadSearchSettings() {
+async function loadSearchSettings(keepInput = false) {
   try {
     const j = await api("/api/settings");
+    $("settingsError").hidden = !j.settings_error;
+    $("settingsError").textContent = j.settings_error || "";
     $("perf").hidden = !j.can_parallel;
     if (j.can_parallel) {
       $("perfParallel").value = String(j.parallel);
@@ -106,7 +114,7 @@ async function loadSearchSettings() {
       perfHint();
     }
     showDraft(j.draft);
-    $("braveKey").value = "";
+    if (!keepInput) $("braveKey").value = "";
     $("braveKey").placeholder = j.brave_key_set ? "Key saved: using Brave (type to replace, clear + Enter to remove)"
                                                 : "optional: without it, DuckDuckGo is used";
   } catch {}
@@ -127,7 +135,7 @@ $("draftOn").onchange = async () => {
   try {
     await api("/api/settings", { method: "POST", body: JSON.stringify({ draft: $("draftOn").checked }) });
     $("model").textContent = (info.model || "Model") + " (restarting with new settings…)";
-    setTimeout(loadInfo, 1500);
+    setTimeout(refreshEngineSettings, 1500);
   } catch (e) { alert(e.message); }
   loadSearchSettings();
 };

@@ -70,7 +70,7 @@ class Scheduler:
             q.put_nowait(RuntimeError("Server shutting down"))
 
     def check_capacity(self):
-        if self._expired:
+        if self._expired or getattr(self.backend, "configuring", False):
             raise QueueFull()
         if (self.active >= self.limit or self.waiting) and self.waiting >= self.max_queue:
             self.metrics.counts["rejected"] += 1
@@ -112,6 +112,11 @@ class Scheduler:
                 self._queue.remove(ready)
                 self._advance()
         self.active += 1
+        # Settings are applied from another thread. Recheck after claiming the slot.
+        if getattr(self.backend, "configuring", False):
+            self.active -= 1
+            self._wake()
+            raise QueueFull()
         self._wake()
         self.metrics.samples["queue_seconds"].append(time.monotonic() - start)
         try:

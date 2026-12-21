@@ -56,6 +56,7 @@ async function save(chat = current) {
 let formatted = new WeakMap();
 let opening = 0;
 function leaveChat() {
+  cancelListening();
   formatted = new WeakMap();
   saveDraft();
   if (controller) controller.abort();
