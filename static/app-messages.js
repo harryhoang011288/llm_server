@@ -185,6 +185,30 @@ function userBubble(m, i) {
 }
 
 // Resolve plain citation text only after Markdown sanitization. Keep code and links intact.
+function passageLink(link, source) {
+  if (!source?.passage || !source.url.startsWith("/api/kb/file/")) return;
+  link.addEventListener("click", e => {
+    if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    const dialog = document.createElement("dialog"), close = document.createElement("button");
+    dialog.style.cssText = "max-width:min(42rem,90vw);white-space:pre-wrap;overflow-wrap:anywhere";
+    close.textContent = "Close"; close.onclick = () => dialog.close();
+    dialog.onclose = () => dialog.remove();
+    const original = link.cloneNode(false);
+    original.textContent = source.title || "Open document";
+    dialog.append(close, "  ", original, "\n\n");
+    const terms = new Set((source.query || "").toLowerCase().match(/[\p{L}\p{N}]{2,}/gu));
+    for (const word of source.passage.split(/([\p{L}\p{N}]+)/gu)) {
+      if (!terms.has(word.toLowerCase())) dialog.append(word);
+      else {
+        const mark = document.createElement("mark");
+        mark.textContent = word; dialog.append(mark);
+      }
+    }
+    document.body.append(dialog); dialog.showModal();
+  });
+}
+
 function linkCitations(root, sources) {
   const urls = new Map();
   for (const r of sources) {
@@ -213,6 +237,7 @@ function linkCitations(root, sources) {
       tag.textContent = label;
       if (url) {
         tag.className = "cite"; tag.title = "source " + number; tag.href = url;
+        passageLink(tag, sources.find(r => String(r.n) === number && r.url === url));
         tag.target = "_blank"; tag.rel = "noopener noreferrer";
       } else {
         tag.className = "unverified"; tag.textContent += " (unverified)";
@@ -321,7 +346,9 @@ function assistantBubble(m, i) {
     srcs.innerHTML = ""; srcs.hidden = !found.length || streaming;
     for (const r of found) {
       const a = document.createElement("a");
+      if (!/^(https?:\/\/|\/api\/kb\/file\/)/i.test(r.url)) continue;
       a.href = r.url; a.target = "_blank"; a.rel = "noopener noreferrer";
+      passageLink(a, r);
       a.textContent = `[${r.n}] ${r.title}`; a.title = r.url;
       srcs.appendChild(a);
     }

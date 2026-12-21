@@ -214,6 +214,10 @@ function resizeImage(file, max = 1280) {
 }
 
 async function addFiles(files) {
+  if ($("ocrInput").checked) {
+    for (const f of files) await addDocument(f);
+    return;
+  }
   const imgs = files.filter(f => f.type.startsWith("image/"));
   const docs = files.filter(f => !f.type.startsWith("image/"));
   if (imgs.length) await addImages(imgs);

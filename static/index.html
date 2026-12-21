@@ -79,6 +79,7 @@
     </label>
     <label>Temperature <input id="temperature" type="number" min="0" max="2" step="0.1" value="0.7"></label>
     <label>Max tokens <input id="maxTokens" type="number" min="16" max="32768" step="16" value="4096"></label>
+    <label><span><input type="checkbox" id="ocrInput"> Read PNG and JPEG attachments as text with Windows OCR</span></label>
     <details id="qualityOptions">
       <summary>Sampling and document relevance</summary>
       <p class="hint">Saved for this model on this device. Profiles set temperature and supply guidance when no system prompt is present. Custom assistants keep their own settings. Leave fields blank for defaults.</p>
@@ -230,9 +231,9 @@
       </span>
     </div>
     <div class="drop" id="kbDrop" hidden>Drop files here or click to choose<br>
-      <small>PDF, Word (.docx), Excel (.xlsx), text, Markdown, CSV, code · up to 50 MB each</small></div>
+      <small>PDF, PNG, JPEG, Word, Excel and text · Windows OCR up to 12 scanned pages</small></div>
     <input id="kbFiles" type="file" multiple hidden
-           accept=".pdf,.docx,.xlsx,.xlsm,.txt,.md,.markdown,.csv,.tsv,.json,.jsonl,.xml,.html,.htm,.yaml,.yml,.log,.ini,.toml,.py,.js,.ts,.java,.c,.cpp,.cs,.go,.rs,.rb,.php,.sh,.ps1,.sql,.tex,.rst,.srt">
+           accept=".png,.jpg,.jpeg,.pdf,.docx,.xlsx,.xlsm,.txt,.md,.markdown,.csv,.tsv,.json,.jsonl,.xml,.html,.htm,.yaml,.yml,.log,.ini,.toml,.py,.js,.ts,.java,.c,.cpp,.cs,.go,.rs,.rb,.php,.sh,.ps1,.sql,.tex,.rst,.srt">
     <div id="kbDocs"></div>
   </div>
 </div>

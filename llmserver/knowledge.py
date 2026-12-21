@@ -183,7 +183,7 @@ class KnowledgeBase:
     def add_file(self, collection: str, filename: str, data: bytes) -> str:
         filename = os.path.basename(filename or "file").strip() or "file"
         ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
-        if ext not in TEXT_EXTS | {"pdf", "docx", "xlsx", "xlsm"}:
+        if ext not in TEXT_EXTS | {"pdf", "docx", "xlsx", "xlsm", "png", "jpg", "jpeg"}:
             raise ValueError(f"{filename}: .{ext or '?'} files aren't supported "
                              "(use PDF, Word .docx, Excel .xlsx, or text/Markdown/CSV/code files)")
         if len(data) > 50 * 1024 * 1024:
@@ -191,8 +191,15 @@ class KnowledgeBase:
         with self.lock:
             if not self.db.execute("SELECT 1 FROM collections WHERE name = ?", (collection,)).fetchone():
                 raise ValueError("Unknown collection")
-            old = self.db.execute("SELECT id FROM docs WHERE collection = ? AND name = ?",
+            old = self.db.execute("SELECT id,path,size,status FROM docs WHERE collection = ? AND name = ?",
                                   (collection, filename)).fetchone()
+            if old and old[2] == len(data) and old[3] == "ready":
+                try:
+                    with open(self._locate(old[1], collection, filename), "rb") as existing:
+                        if existing.read(len(data) + 1) == data:
+                            return old[0]
+                except FileNotFoundError:
+                    pass
         if old:  # same name again: replace it
             self.delete_doc(old[0])
         folder = os.path.join(self.files, collection)
@@ -271,11 +278,22 @@ class KnowledgeBase:
                 self.progress[did] = [0, len(pieces)]
                 use_emb = self._embed_ready(wait=600)
                 embs = []
+                prior = {}
+                if use_emb:
+                    with self.lock:
+                        prior = dict(self.db.execute(
+                            "SELECT c.text,c.emb FROM chunks c JOIN docs d ON d.id=c.doc_id "
+                            "WHERE c.doc_id=? AND d.embed_model=? AND c.emb IS NOT NULL LIMIT 2048",
+                            (did, self.embedder.name)))
                 for i in range(0, len(pieces), 16):
                     batch = pieces[i:i + 16]
                     if use_emb:
-                        vecs = self.embedder.embed([self._prefix("doc") + t[:2000] for _, t in batch])
-                        embs += [np.asarray(v, dtype=np.float32).tobytes() for v in vecs]
+                        fresh = list(dict.fromkeys(t for _, t in batch if t not in prior))
+                        if fresh:
+                            vecs = self.embedder.embed([self._prefix("doc") + t[:2000] for t in fresh])
+                            for t, v in zip(fresh, vecs, strict=True):
+                                prior[t] = np.asarray(v, dtype=np.float32).tobytes()
+                        embs.extend(prior[t] for _, t in batch)
                     else:
                         embs += [None] * len(batch)
                     self.progress[did] = [min(i + 16, len(pieces)), len(pieces)]
@@ -363,6 +381,15 @@ class KnowledgeBase:
         rerank(query, words, rows, ranks)
         best.sort(key=ranks.get, reverse=True)
         by_id = {r[0]: r for r in rows}
+        if re.search(r"\b(compare|versus|vs|differences?|so sánh|đối chiếu|khác nhau)\b", query, re.I):
+            # Prefer a second relevant document over more hits from the first.
+            docs = set()
+            leaders = []
+            for cid in best:
+                if cid in by_id and by_id[cid][1] not in docs and ranks[cid] >= ranks[best[0]] * 0.35:
+                    docs.add(by_id[cid][1])
+                    leaders.append(cid)
+            best = leaders + [cid for cid in best if cid not in leaders]
         # Consider at most 40 candidates so duplicates can be replaced by later hits.
         unique, seen = [], []
         for cid in best:
