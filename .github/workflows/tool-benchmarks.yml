@@ -15,7 +15,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [tools, thinking, grounding, quality, memory, performance]
+        suite: [tools, thinking]
+        shard: [0, 1, 2, 3, 4]
+        include:
+          - suite: office
+          - suite: grounding
+          - suite: quality
+          - suite: memory
+          - suite: performance
     steps:
       - uses: actions/checkout@v4
         with:
@@ -29,6 +36,7 @@ jobs:
         run: python -m playwright install --with-deps chromium
       - name: Run isolated CPU benchmark
         env:
+          SHARD: ${{ matrix.shard }}
           SUITE: ${{ matrix.suite }}
         run: |
           set -euo pipefail
@@ -45,8 +53,11 @@ jobs:
           done
           curl -fsS http://127.0.0.1:8000/health || { tail server.log; exit 1; }
           case "$SUITE" in
-            tools) python tools/benchmark_tools.py --port 8000 --output reports/tools.json ;;
-            thinking) python tools/benchmark_tools.py --port 8000 --thinking --output reports/thinking.json ;;
+            tools) python tools/benchmark_tools.py --shard "$SHARD" --port 8000 --output reports/tools.json ;;
+            thinking) python tools/benchmark_tools.py --shard "$SHARD" --port 8000 --thinking --output reports/thinking.json ;;
+            office)
+              python tools/benchmark_office.py --seed 816 --port 8000 --output reports/office.json
+              python tools/benchmark_office.py --seed 817 --output reports/office-second.json ;;
             grounding) python tools/benchmark_grounding.py --port 8000 --output reports/grounding.json ;;
             memory) python tools/benchmark_memory.py --port 8000 --reference --output reports/memory.json ;;
             quality) python tools/quality.py --port 8000 --output reports/quality.json ;;
@@ -57,6 +68,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: benchmark-${{ matrix.suite }}
+          name: benchmark-${{ matrix.suite }}-${{ matrix.shard }}
           path: reports/
           retention-days: 7

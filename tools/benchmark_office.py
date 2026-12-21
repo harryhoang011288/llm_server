@@ -359,7 +359,11 @@ def probes(client, registry):
                 max_tokens=160,
                 chat_template_kwargs={"enable_thinking": False},
             ),
-        ).raise_for_status()
+        )
+        if response.status_code == 502 and response.json().get("error", {}).get("type") == "invalid_tool_call":
+            yield dict(question=q, expected=expected, called=[], selected=False, rejected=True)
+            continue
+        response.raise_for_status()
         calls = response.json()["choices"][0]["message"].get("tool_calls") or []
         names = [call["function"]["name"] for call in calls]
         yield dict(question=q, expected=expected, called=names, selected=names == [expected])

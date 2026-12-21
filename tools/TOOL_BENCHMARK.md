@@ -19,3 +19,9 @@ a nonempty response without a call. Scores are [passes, evaluated cases].
 Inspect errors and individual misses before drawing conclusions. This measures
 instruction following on a small synthetic catalog, not spreadsheet math or
 overall model quality. Transport errors fail the run. Live scores are descriptive.
+
+CI splits each live suite into five disjoint groups with `--shard 0` through
+`--shard 4`. Sum numerators and denominators across all five reports. Each
+group contains 56 prompts and both languages. An explicit invalid_tool_call
+response is a failed prediction. Other HTTP errors fail the benchmark.
+Reports include short examples of synthetic misses.
