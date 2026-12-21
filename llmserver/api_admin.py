@@ -14,6 +14,15 @@ def register(app, deps):
     backend, auth, embedder, manager, backups = deps.backend, deps.auth, deps.embedder, deps.manager, deps.backups
     port, host, public_url, state, user_of = deps.port, deps.host, deps.public_url, deps.state, deps.user_of
 
+    @app.post("/api/settings/check-update")
+    def check_update():
+        import httpx
+        from . import releases
+        try:
+            return releases.check_update()
+        except (httpx.HTTPError, ValueError):
+            raise HTTPException(status_code=502, detail="Cannot read the latest release. Check GitHub access or open Releases.")
+
     # ---------------------------------------------------------- tools (server side)
     @app.get("/api/tools")
     def tools_list(request: Request):

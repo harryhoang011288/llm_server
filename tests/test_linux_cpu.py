@@ -215,6 +215,8 @@ def test_linux_installer_payload():
                  "run.sh", "stop.sh", "set-password.sh", "uninstall.sh", "README.md"):
         assert need in members, need
     assert members["app/llm_server.py"][1] == SERVER.read_bytes().replace(b"\r\n", b"\n")
+    for name in ("app/VERSION", "app/DATA_FORMAT", "rollback.py"):
+        assert name in members
     for f in sorted((ROOT / "llmserver").glob("*.py")):              # the whole application package
         assert members[f"app/llmserver/{f.name}"][1] == f.read_bytes().replace(b"\r\n", b"\n"), f.name
     for sh in ("run.sh", "stop.sh", "set-password.sh", "uninstall.sh"):
@@ -312,6 +314,7 @@ def test_supervisor_cleans_up_engines_of_a_crashed_server(tmp_path):
     d = tmp_path / "install"
     (d / "app").mkdir(parents=True)
     shutil.copy(SERVER, d / "app")
+    shutil.copy(ROOT / "VERSION", d / "app")
     shutil.copytree(ROOT / "static", d / "app" / "static")
     shutil.copytree(ROOT / "llmserver", d / "app" / "llmserver",   # the application package, as installed
                     ignore=shutil.ignore_patterns("__pycache__"))

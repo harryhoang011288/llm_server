@@ -216,6 +216,58 @@ Running the installer again updates the server and the engine and keeps your mod
 
 To rebuild the installer after changing the code, run `python windows/build.py`.
 
+## Versions and updates
+
+See **Settings**, run `python llm_server.py --version`, or read `app_version` from
+`/health`. Ollama's `/api/version` continues to report its compatibility version.
+
+**Check for updates** makes one server-side GitHub request when an administrator clicks
+it. It never downloads or installs software. For this private repository, the server
+needs `LLM_RELEASE_TOKEN` with read-only repository contents access to compare versions.
+Keep it out of chat, source control and browser settings. Without access or before
+the first published release, use the **Releases** link while signed in to GitHub.
+The server does no background polling.
+
+### Restoring the previous application
+
+Before upgrading, back up the data directory and configuration. Run the new installer
+with the same installation options. A version change saves one prior versioned app
+as `app.previous`. A same-version repair keeps that snapshot. The first install
+over an unversioned build has no compatible snapshot.
+
+1. Stop the server and supervisor (including the tray or service) and back up current data.
+2. In the installation directory, run `venv/bin/python -I rollback.py --restore`
+   on Linux or `.\venv\Scripts\python.exe -I .\rollback.py --restore` on Windows.
+   Use the installation owner's permissions.
+3. Start the service or desktop app again and verify `/health`.
+
+Rollback swaps application directories only. It requires an older version with
+the same declared `DATA_FORMAT`. It leaves the database, configuration, models,
+engine, Python environment and launcher scripts as they are. If formats differ
+or dependencies are incompatible, use a separate install with a matching backup.
+
+### Publishing a release
+
+Use stable `major.minor.patch` numbers in `VERSION`. Increment `DATA_FORMAT` whenever
+a storage change would prevent older versions reading the data safely. Update
+[the changelog](CHANGELOG.md) and rebuild both installers with `python tools/check.py --all`.
+Once merged, tag the tested commit on main and push the tag.
+
+```bash
+tag="v$(cat VERSION)"
+git tag -a "$tag" -m "LLM Server $tag"
+git push origin "$tag"
+```
+
+The release workflow verifies the tag and main history, runs both test jobs and
+publishes versioned installers, SHA256SUMS and generated release notes. Verify
+downloads with `sha256sum -c SHA256SUMS` in the folder containing both installers.
+
+A repository administrator can run `bash tools/protect-main.sh` once with the
+GitHub CLI signed in and ruleset support enabled. It adds a main ruleset requiring
+a pull request, an up-to-date branch and both check jobs, and blocks force pushes
+and deletion. It leaves other rulesets alone.
+
 ## Developing
 
 No GPU or model is needed for development or tests: the `echo` model fakes answers, and

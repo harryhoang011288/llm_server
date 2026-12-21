@@ -565,10 +565,14 @@ function Install-LLMServer {
 
     # --- 4. Server files ---------------------------------------------------
     Step "Installing the server files"
-    $zip = Join-Path $env:TEMP "llmserver-payload.zip"
+    $stage = Join-Path $InstallDir (".install-" + [Guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $stage -Force | Out-Null
+    $zip = Join-Path $stage "payload.zip"
     [IO.File]::WriteAllBytes($zip, [Convert]::FromBase64String(($PAYLOAD -replace "\s", "")))
-    Expand-Archive -Path $zip -DestinationPath $InstallDir -Force
+    Expand-Archive -Path $zip -DestinationPath $stage -Force
     Remove-Item $zip -Force
+    Invoke-Native $python @("-I", (Join-Path $stage "rollback.py"), "--install-staged")
+    Remove-Item $stage -Recurse -Force
     # Tells supervise.py, the tray and the scripts where the data lives.
     $ptr = Join-Path $InstallDir "data-dir.txt"
     if ($DataDir -ne $InstallDir) { Set-Content $ptr $DataDir -Encoding ASCII }

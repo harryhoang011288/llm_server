@@ -13,6 +13,8 @@ function applyPermissions() {
   hide($("braveKey").closest("label"), !admin);
   hide($("apiKey").closest("label"), !admin);
   hide($("phone"), !admin);
+  hide($("checkUpdate"), !admin || me?.via === "key");
+  hide($("releases"), !admin);
   if (!admin && me) {
     if (!l.web) { web = false; showWeb(); }
     if (!l.thinking) { thinking = false; showThinking(); }

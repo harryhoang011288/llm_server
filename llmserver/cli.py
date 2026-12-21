@@ -10,6 +10,7 @@ from typing import Optional
 
 from . import state as shared
 from .paths import HERE
+from .releases import VERSION
 from .accounts import Accounts, Auth, MIN_PASSWORD, is_loopback_name, read_json, split_host_port
 from .api import build_app
 from .backends import Backend, ModelHolder, load_backend
@@ -114,6 +115,7 @@ def files_dir(args) -> str:
 
 def main():
     p = argparse.ArgumentParser(description="Small self-hosted LLM server")
+    p.add_argument("--version", action="version", version=f"LLM Server {VERSION}")
     p.add_argument("mode", choices=["serve", "chat", "set-password", "backup", "recommend", "hardware",
                                     "engine-pick"], nargs="?",
                    default="serve")
@@ -300,6 +302,7 @@ def main():
     app = build_app(backend, args.api_key, args.max_queue, args.max_tokens, manager, parallel, auth, args.port,
                     stats, embedder, args.host, not args.no_cors, args.public_url, backups,
                     embed_batch_ms=args.embed_batch_ms, adaptive_gpu=args.adaptive_gpu)
+    print(f"LLM Server {VERSION}", flush=True)
     print(f"Web chat:  http://{args.host}:{args.port}/")
     # Forwarding headers are handled by Auth (only believed from the proxy's port), not by uvicorn.
     class Server(uvicorn.Server):

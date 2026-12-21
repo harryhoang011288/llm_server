@@ -231,3 +231,15 @@ def test_stop_while_queued(browser, make_server):
         assert pg.locator("#replyStatus").is_hidden()
         assert pg.locator(".msg.assistant").count() == 0
     assert not pg.errors
+
+
+def test_manual_release_check(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    pg.click("#toggleSettings")
+    pg.wait_for_selector("#checkUpdate")
+    assert pg.inner_text("#appVersion").startswith("LLM Server v")
+    pg.route("**/api/settings/check-update", lambda route: route.fulfill(json={"latest": "2.0.0", "available": True}))
+    pg.click("#checkUpdate")
+    pg.wait_for_selector("#updateResult:has-text('v2.0.0')")
+    assert not pg.errors

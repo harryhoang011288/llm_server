@@ -1,0 +1,54 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require a stable version from main
+        run: |
+          grep -Ex '(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}' VERSION
+          test "$GITHUB_REF_NAME" = "v$(cat VERSION)"
+          git merge-base --is-ancestor HEAD origin/main
+
+  tests:
+    needs: validate
+    uses: ./.github/workflows/check.yml
+
+  publish:
+    needs: tests
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build versioned installers
+        run: |
+          python linux/build.py
+          python windows/build.py
+          mkdir artifacts
+          for ext in sh ps1; do
+            cp "dist/install.$ext" "artifacts/llm-server-$GITHUB_REF_NAME.$ext"
+          done
+          cd artifacts
+          sha256sum llm-server-* > SHA256SUMS
+      - name: Publish installers and generated changelog
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" artifacts/* --verify-tag --generate-notes \
+            --title "LLM Server $GITHUB_REF_NAME"

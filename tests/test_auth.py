@@ -196,6 +196,7 @@ def test_member_permissions_and_limits(family, docs):
     m = s.login("maria", "maria-pass-1")
     me = m.get("/api/me").json()
     assert me["user"]["role"] == "member" and me["usage_today"]["messages"] == 0
+    assert m.post("/api/settings/check-update").status_code == 403
     for path in ("/api/models", "/api/keys", "/api/users", "/api/settings", "/api/connect"):
         assert m.get(path).status_code == 403, path
     with open(docs["handbook.txt"], "rb") as f:
