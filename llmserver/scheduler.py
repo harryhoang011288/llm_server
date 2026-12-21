@@ -2,6 +2,7 @@
 
 import asyncio
 import threading
+from contextlib import aclosing
 from typing import List
 
 from .backends import Backend
@@ -9,6 +10,7 @@ from .tool_loop import stream_with_tools
 
 
 _END = object()
+_BUFFER_SIZE = 64
 
 
 class QueueFull(Exception):
@@ -33,7 +35,7 @@ class Scheduler:
         self._turn = asyncio.Semaphore(self.parallel)
 
     def check_capacity(self):
-        if self.waiting >= self.max_queue:
+        if self._turn.locked() and self.waiting >= self.max_queue:
             raise QueueFull()
 
     async def stream(self, messages: List[dict], **opts):
@@ -46,8 +48,9 @@ class Scheduler:
             self.waiting -= 1
         self.active += 1
         try:
-            async for piece in self._run_in_thread(messages, opts):
-                yield piece
+            async with aclosing(self._run_in_thread(messages, opts)) as stream:
+                async for piece in stream:
+                    yield piece
         finally:
             self.active -= 1
             self.served += 1
@@ -63,22 +66,35 @@ class Scheduler:
                                                     "tool_choice", "parallel_tool_calls", "tool_ctx")}
         uses_tools = any(tool_opts[k] for k in ("web", "kb_collections", "server_tools", "client_tools"))
 
+        # Reserve space before scheduling a callback, so pending callbacks are bounded too.
+        space = threading.Semaphore(_BUFFER_SIZE)
+
+        def send(item):
+            space.acquire()
+            if cancel.is_set():
+                return False
+            loop.call_soon_threadsafe(q.put_nowait, item)
+            return True
+
         def worker():
             try:
                 gen = (stream_with_tools(self.backend, messages, cancel, **tool_opts, **opts) if uses_tools
                        else self.backend.stream(messages, cancel, **opts))
                 for piece in gen:
-                    loop.call_soon_threadsafe(q.put_nowait, piece)
+                    if not send(piece):
+                        return
             except Exception as e:  # pass errors to the request
-                loop.call_soon_threadsafe(q.put_nowait, e)
+                send(e)
             finally:
-                loop.call_soon_threadsafe(q.put_nowait, _END)
+                if not cancel.is_set():
+                    send(_END)
 
         t = threading.Thread(target=worker, daemon=True)
         t.start()
         try:
             while True:
                 item = await q.get()
+                space.release()
                 if item is _END:
                     break
                 if isinstance(item, Exception):
@@ -86,4 +102,5 @@ class Scheduler:
                 yield item
         finally:
             cancel.set()  # client left or finished: stop generating
+            space.release()  # wake a producer blocked by a full buffer
             await asyncio.to_thread(t.join)

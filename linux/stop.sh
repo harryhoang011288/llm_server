@@ -19,7 +19,7 @@ pids_with() {
         [ "${p#/proc/}" != "$$" ] || continue
         args=$(tr '\0' '\n' < "$p/cmdline" 2>/dev/null) || continue
         case "$(basename "$(printf '%s\n' "$args" | head -n1)")" in *"$1"*) ;; *) continue ;; esac
-        printf '%s\n' "$args" | grep -qxF -- "$2" && echo "${p#/proc/}"
+        grep -qxF -- "$2" <<< "$args" && echo "${p#/proc/}"
     done
 }
 # Asks the processes to stop (SIGTERM), waits up to $2 seconds, then forces them.

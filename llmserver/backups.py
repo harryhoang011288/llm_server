@@ -129,12 +129,15 @@ class Backups:
 
     def prune(self) -> int:
         old = self.list()[self.keep:]
+        removed = 0
         for b in old:
             try:
                 os.remove(os.path.join(self.dest, b["file"]))
-            except OSError:
-                pass
-        return len(old)
+            except OSError as exc:
+                self._log(f"failed to remove old backup {b['file']}: {exc}")
+            else:
+                removed += 1
+        return removed
 
     def seconds_until_next(self, now: Optional[float] = None) -> float:
         now = time.time() if now is None else now

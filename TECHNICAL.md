@@ -152,7 +152,7 @@ All engine ports are bound to `127.0.0.1` and never exposed.
 ### 3.1 `llm_server.py` and the `llmserver/` package
 
 `llm_server.py` is the entry point the installers and scripts run (`serve`, `chat`, `set-password`, …).
-It imports every module of `llmserver/` and re-exports their names, so `llm_server.<name>` keeps
+It explicitly imports legacy names from `llmserver/`, so `llm_server.<name>` keeps
 working for tests and scripts.
 
 | Module | Key classes / functions | Responsibility |
@@ -233,7 +233,8 @@ Key properties:
   event; the worker stops reading and closes the engine connection, which makes llama-server
   stop generating.
 - **Thread bridge**: backends are blocking iterators run in a worker thread; pieces are passed to
-  the event loop with `loop.call_soon_threadsafe(queue.put_nowait, piece)`.
+  the event loop with `loop.call_soon_threadsafe`. A semaphore limits each stream to 64 pending
+  pieces, including callbacks waiting to run. Closing a stream wakes a blocked worker.
 - **Metadata**: backends yield `dict`s alongside text: `usage`, `tokens_per_second`,
   `finish_reason`, `tool_calls`, `search`.
 - **Reasoning normalization**: llama-server's `reasoning_content` deltas are wrapped as
