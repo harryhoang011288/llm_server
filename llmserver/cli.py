@@ -138,6 +138,10 @@ def main():
                    help="Replies generated at the same time (llama-server engine; context becomes a shared pool)")
     p.add_argument("--max-queue", type=int, default=int(env("MAX_QUEUE", 16)),
                    help="Max requests waiting before new ones get HTTP 503")
+    p.add_argument("--prompt-cache-mb", type=int, default=env("PROMPT_CACHE_MB", None),
+                   help="Chat prompt cache in MB (default: automatic, 0 disables reuse)")
+    p.add_argument("--embed-batch-ms", type=float, default=env("EMBED_BATCH_MS", "4"),
+                   help="Window for combining API embedding requests in milliseconds (0 disables)")
     p.add_argument("--first-token-timeout", type=float, default=env("FIRST_TOKEN_TIMEOUT", None),
                    help="Seconds to first engine output per round (GPU 180, CPU 600)")
     p.add_argument("--idle-timeout", type=float, default=env("IDLE_TIMEOUT", None),
@@ -189,6 +193,10 @@ def main():
     p.add_argument("--driver-major", type=int, default=0, help="With engine-pick: NVIDIA driver major version")
     p.add_argument("--arch", default="x64", help="With engine-pick: x64 or arm64")
     args = p.parse_args()
+    if args.prompt_cache_mb is not None and args.prompt_cache_mb < 0:
+        p.error("--prompt-cache-mb must be non-negative")
+    if not 0 <= args.embed_batch_ms <= 1000:
+        p.error("--embed-batch-ms must be between 0 and 1000")
     for name in ("first_token_timeout", "idle_timeout"):
         value = getattr(args, name)
         if value is not None and (not math.isfinite(value) or value <= 0):
@@ -282,7 +290,7 @@ def main():
     if backups:
         backups.start_schedule()
     app = build_app(backend, args.api_key, args.max_queue, args.max_tokens, manager, parallel, auth, args.port,
-                    stats, embedder, args.host, not args.no_cors, args.public_url, backups)
+                    stats, embedder, args.host, not args.no_cors, args.public_url, backups, embed_batch_ms=args.embed_batch_ms)
     print(f"Web chat:  http://{args.host}:{args.port}/")
     # Forwarding headers are handled by Auth (only believed from the proxy's port), not by uvicorn.
     config = uvicorn.Config(app, host=args.host, port=args.port, proxy_headers=False)

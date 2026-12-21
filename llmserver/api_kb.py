@@ -100,15 +100,15 @@ def register(app, deps):
         q = str(body.get("query", "")).strip()
         if not q:
             raise HTTPException(status_code=400, detail="'query' is required")
-        allowed = allowed_collections(request)
+        allowed = await asyncio.to_thread(allowed_collections, request)
         colls = body.get("collections")
         colls = [c for c in colls if c in allowed] if isinstance(colls, list) else allowed
         if not colls:
             return {"query": q, "results": []}
-        enforce(request)
+        await enforce(request)
         k = max(1, min(int(body.get("k", 5) or 5), 20))
         t0 = time.time()
         res = await asyncio.to_thread(kb().search, q, colls, k)
-        rec(request, "knowledge base", "kb search", len(q) // 4 + 1, 0,
+        await rec(request, "knowledge base", "kb search", len(q) // 4 + 1, 0,
                         int((time.time() - t0) * 1000))
         return {"query": q, "results": res}

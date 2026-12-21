@@ -1,5 +1,6 @@
 """The OpenAI-compatible API: chat completions, models, embeddings."""
 
+import asyncio
 import json
 import time
 import uuid
@@ -69,7 +70,7 @@ def register(app, deps):
         purpose = request.headers.get("x-purpose", "")
         follow_up = bool(req.messages) and req.messages[-1].role == "tool"  # an app's tool results
         summary = purpose == "summary"
-        user, lim = check_member(request, "extra" if summary or follow_up else "message",
+        user, lim = await check_member(request, "extra" if summary or follow_up else "message",
                                  [m.model_dump() for m in req.messages])
         if summary:  # the chat page condensing a long chat: plain text in, plain summary out
             req.web_search, req.knowledge_base, req.server_tools, req.tools = False, False, False, None
@@ -86,16 +87,17 @@ def register(app, deps):
         msgs = [m.model_dump(exclude_none=True) for m in req.messages]
         kb_colls = None
         if req.knowledge_base and shared.KB:
-            names = allowed_collections(request)
+            names = await asyncio.to_thread(allowed_collections, request)
             kb_colls = names if req.knowledge_base is True else [c for c in req.knowledge_base if c in names]
         srv_tools = server_tools_for(request, req.server_tools)
         client_tools = clean_client_tools(req.tools)
+        files = await asyncio.to_thread(attached_files, user, req.file_ids) if req.file_ids else []
         opts = dict(template_kwargs=req.chat_template_kwargs, web=req.web_search, kb_collections=kb_colls or None,
                     max_tokens=req.max_tokens or req.max_completion_tokens or default_max_tokens,
                     temperature=req.temperature, top_p=req.top_p,
                     server_tools=srv_tools or None, client_tools=client_tools,
                     tool_choice=req.tool_choice, parallel_tool_calls=req.parallel_tool_calls,
-                    tool_ctx=ToolContext(user, req.timezone, user_text(msgs), attached_files(user, req.file_ids)))
+                    tool_ctx=ToolContext(user, req.timezone, user_text(msgs), files))
         cid = f"chatcmpl-{uuid.uuid4().hex[:12]}"
         created = int(time.time())
         endpoint = ("summary" if summary else "tool result" if follow_up
@@ -146,7 +148,7 @@ def register(app, deps):
                     ok = False
                     yield f"data: {json.dumps({'error': {'message': str(e)}})}\n\n"
                 finally:
-                    record(stats, n_chars, ok)
+                    await record(stats, n_chars, ok)
                 yield "data: [DONE]\n\n"
             return GenerationResponse(deps.state["sched"], msgs, opts, events, media_type="text/event-stream",
                                      headers={"Cache-Control": "no-cache",
@@ -161,10 +163,10 @@ def register(app, deps):
         except HTTPException:
             raise
         except Exception as e:
-            record({}, 0, False)
+            await record({}, 0, False)
             status = 504 if isinstance(e, TimeoutError) else 500
             return JSONResponse(status_code=status, content={"error": {"message": str(e)}})
-        record(stats, len(text))
+        await record(stats, len(text))
         message = {"role": "assistant", "content": text}
         made = [f for p in parts if isinstance(p, dict) and "search" in p for f in p["search"].get("files") or []]
         if calls:

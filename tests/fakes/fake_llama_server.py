@@ -61,11 +61,13 @@ class Handler(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if self.path == "/v1/embeddings":
             inp = body["input"] if isinstance(body["input"], list) else [body["input"]]
-            return self._json({"data": [{"index": i, "embedding": [float(len(t)), 0.5, -0.5]}
-                                        for i, t in enumerate(inp)]})
+            log("embed", count=len(inp))
+            # Send indices out of order to check routing across coalesced requests.
+            return self._json({"data": [{"index": i, "embedding": [float(len(inp[i])), 0.5, -0.5]}
+                                        for i in reversed(range(len(inp)))]})
         last = body["messages"][-1]
         content = last.get("content")
-        log("chat", role=last["role"], content_type=type(content).__name__,
+        log("chat", cache_prompt=body.get("cache_prompt"), role=last["role"], content_type=type(content).__name__,
             parts=[p.get("type") for p in content] if isinstance(content, list) else None,
             tools=[t["function"]["name"] for t in body.get("tools") or []],
             tool_choice=body.get("tool_choice"), parallel_tool_calls=body.get("parallel_tool_calls"),

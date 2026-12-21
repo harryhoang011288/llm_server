@@ -1189,6 +1189,8 @@ Each option can also be set via environment variable `LLM_<NAME>` (e.g. `LLM_POR
 | `--api-key` | — | Legacy shared key (admin) |
 | `--password` | — | Sets the admin password at start |
 | `--max-queue` | 16 | Waiting requests before 503 |
+| `--prompt-cache-mb` | automatic | Chat prompt cache RAM budget in MB. Set 0 to disable reuse. |
+| `--embed-batch-ms` | 4 | Window to combine small embedding requests (0 disables batching). |
 | `--first-token-timeout` | GPU 180, CPU 600 | Seconds to first model output per inference round |
 | `--idle-timeout` | GPU 60, CPU 120 | Seconds between model outputs |
 | `--max-tokens` | 1024 | Default reply limit (installer: 4096) |
@@ -1419,7 +1421,21 @@ added about 2 s. Real Qwen3.5-9B Q4_K_M (5.7 GB): 4.5 tokens/s for one reply, 3.
 Reading long prompts is the slow part on a CPU: the web page's long-chat summary of a 6,545-token chat
 took 99 s.
 
-**Prompt cache.** llama-server keeps earlier prompts' state in RAM for reuse (`--cache-ram`, default
+**Concurrent requests.** Authentication, password verification, quota lookups, usage commits and
+collection lookups run in worker threads. Existing SQLite locks still serialize operations on each
+connection. Responses wait for their usage commit. Synchronous FastAPI routes already run in workers.
+
+**Embedding batches.** The OpenAI and Ollama embedding endpoints share one FIFO queue. The
+oldest request starts a 4 ms window. A batch combines up to 16 inputs and 1536 UTF-8 bytes.
+Larger individual requests run alone. A full queue (128 pending requests) returns HTTP 503.
+Results are validated by index and split by original input counts. Input rejections (400, 413,
+422) retry each request separately. A cancelled request cannot shift another caller's vectors.
+The knowledge base keeps its own indexing batches. Set `embed_batch_ms` to 0 to bypass the queue.
+
+**Prompt cache.** Set `prompt_cache_mb` to override the automatic budget. Zero also sends
+`cache_prompt: false` on chat requests. Omit the setting for the automatic budget below.
+
+**Automatic budget.** llama-server keeps earlier prompts' state in RAM for reuse (`--cache-ram`, default
 8 GB). In a 12-minute load test the 4B engine grew from 9.0 to 12.0 GB on a 16 GB machine. The server
 now passes `--cache-ram` from `prompt_cache_mb()`: RAM/8 (256 MB to 2 GB) on a CPU, RAM/4 (512 MB to
 8 GB) with a GPU, and 0 for the embedding engine. With the cap the engine levelled off at 8.7 GB and

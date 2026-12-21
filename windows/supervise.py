@@ -108,7 +108,7 @@ def server_command(cfg: dict) -> list:
            "--models-dir", j("models"),
            "--config", j("config.json"),
            "--kb-dir", j("knowledge")]
-    for key in ("first_token_timeout", "idle_timeout"):
+    for key in ("first_token_timeout", "idle_timeout", "prompt_cache_mb", "embed_batch_ms"):
         if cfg.get(key) is not None:
             cmd += ["--" + key.replace("_", "-"), str(cfg[key])]
     if cfg.get("llama_server"):
