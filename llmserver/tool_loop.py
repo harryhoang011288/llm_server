@@ -12,6 +12,7 @@ from .knowledge import docs_tool
 from .quality import compact_model
 from .tool_contract import ToolProtocolError, arguments, check_choice
 from .tool_recovery import Recovery
+from .verification import clarification
 from .tool_registry import ToolRegistry
 from .tool_routing import shortlist
 from .tool_schema import analysis_scope, server_spec
@@ -74,6 +75,14 @@ def stream_with_tools(backend: Backend, messages: List[dict], cancel: threading.
             tool_choice = "required"
     names = {t["function"]["name"] for t in client_tools}
     plugins = {t.name: t for t in (server_tools or []) if t.name not in names}
+    if (not client_tools and tool_choice in (None, "auto") and messages and messages[-1]["role"] == "user"
+            and "convert_units" in plugins and plugins["convert_units"].source == "built-in"
+            and not cancel.is_set() and len(messages) == 1):
+        question = clarification(messages[-1].get("content"))
+        if question:
+            yield question
+            yield {"finish_reason": "stop"}
+            return
     routing_messages = messages
     analyzer = plugins.get("analyze_table")
     auto_analysis = (analyzer and analyzer.source == "built-in" and not client_tools
@@ -244,7 +253,7 @@ def stream_with_tools(backend: Backend, messages: List[dict], cancel: threading.
                             parts.append(f"{header}\n{passage}")
                         results.append({"n": n, "title": r["name"] + (f" · p. {r['page']}" if r["page"] else ""),
                                         "url": f"/api/kb/file/{r['doc_id']}" + (f"#page={r['page']}" if r["page"] else ""),
-                                        "collection": r["collection"]})
+                                        "collection": r["collection"], "passage": passage[:1800], "query": query[:300]})
                     if compact:
                         content = compact_sources(parts) or missing_evidence(messages)
                     else:

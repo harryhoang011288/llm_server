@@ -337,6 +337,7 @@ function assistantBubble(m, i) {
     }
     else ans.textContent = streaming ? (isThinking ? (mode === "hide" ? "Thinking…" : "") : "…") : "";
     stats.textContent = streaming ? "" : statsText(m.stats) +
+      (!streaming && Array.isArray(m.verification) && m.verification.length ? " · " + m.verification.join(" · ") : "") +
       (Number.isFinite(m.stats?.elapsedMs) ? " · " + (m.stats.elapsedMs / 1000).toFixed(1) + " s total" : "") +
       (Number.isFinite(m.stats?.firstMs) ? " · " + m.stats.firstMs + " ms to first output" : "") +
       (m.stats?.autoReason ? " · automatic reasoning" : "") +
