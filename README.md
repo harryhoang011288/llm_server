@@ -353,6 +353,26 @@ exact-match score than the unprofiled run. Examine each category as well. A corr
 answer with extra explanation can miss an exact match. The benchmark does not certify
 open-ended quality or measure the profile's usual sampling temperature.
 
+### Check answers against documents
+
+Run the same benchmark script with each build. The default uses a disposable
+keyword index and replays 250 searches through the document tool. Supply
+`--port 8000` on both runs to also test a local instruction model. Use an
+isolated instance without sign-in. The 270 requests count toward usage.
+
+```sh
+python tools/benchmark_grounding.py --reference --output before.json
+python tools/benchmark_grounding.py --baseline before.json --output after.json
+```
+
+The replay checks competing sources, missing answers, conflicting values,
+identifiers, follow-ups, source numbers, long passages, Vietnamese queries and
+untrusted content. Model scoring uses fixed tool calls so even a model that skips
+a search can be evaluated on the same evidence. Twenty separate prompts test
+whether the model itself requests a search. Check the JSON for wrong answers,
+unknown source numbers and missed calls. The synthetic ports and document names
+exercise specific failure modes. Test representative files before relying on a model.
+
 ### Check long-chat recall
 
 Use an isolated local server without sign-in, a real instruction model with 4,096
@@ -587,6 +607,8 @@ The server owner keeps a knowledge base in the chat page under **Settings > Know
 - Create **collections** (for example "Work" or "Manuals") and drop files into them: PDF, Word (.docx), Excel (.xlsx), text, Markdown, CSV or code, up to 50 MB each. Files and their index are stored on the server in `knowledge/`.
 - Each file is split into passages of about 900 characters, keeping PDF page numbers. Passages are indexed by meaning, using the embedding model, and by keywords, using SQLite's full-text search. Search combines both. Without an embedding model it uses keywords only, and documents are upgraded automatically once one is available.
 - In a chat, turn on **Docs** and pick the collections to use. The model calls `search_documents` when a question needs your files, and its answer cites them as [1], [2]. The citation links open the file at the right page. Docs works together with Web.
+- Include exact identifiers such as `E731` or `v3.1.4` in the question. The server favors literal matches. If the document tool cannot find the requested identifier, try a broader description. Short follow-ups can reuse a single technical subject from the previous user turn or a labeled chat note. This automatic expansion only applies to document searches.
+- A long passage may appear as an excerpt. After streaming, the chat marks unknown source numbers as **unverified**. A valid number opens the returned source. Check that the passage supports the claim, especially when two sources disagree.
 - **API:** add `"knowledge_base": true` (all collections) or `"knowledge_base": ["Work"]` to a chat request, or call `POST /v1/kb/search {"query", "collections"?, "k"?}` to get matching passages with their file, page and collection. App keys can search but can't upload or delete.
 - Management endpoints, for the owner only:
   - `GET /api/kb`

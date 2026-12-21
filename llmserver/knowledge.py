@@ -8,6 +8,7 @@ import time
 import uuid
 from typing import TYPE_CHECKING, List, Optional
 
+from .grounding import normalize, rerank
 from .extract import FileError, TEXT_EXTS, extract_text
 
 if TYPE_CHECKING:  # only named in a quoted type hint
@@ -337,10 +338,11 @@ class KnowledgeBase:
                     ranks[cid] = ranks.get(cid, 0) + 1 / (60 + rank)
             except Exception as e:
                 print("vector search failed:", e)
-        words = [w for w in re.findall(r"\w+", query.lower()) if len(w) > 1][:12]
+        words = [w for w in re.findall(r"\w+", normalize(query[:512])) if len(w) > 1][:24]
         # Common question words alone should not admit unrelated passages.
         if len(words) > 1:
             words = [w for w in words if w not in _QUESTION_WORDS] or words
+        words = list(dict.fromkeys(words))[:12]
         if words:
             fts = " OR ".join(f'"{w}"' for w in words)
             marks = ",".join("?" * len(colls))
@@ -358,6 +360,8 @@ class KnowledgeBase:
             rows = self.db.execute(
                 f"SELECT c.id, c.doc_id, d.name, c.collection, c.page, c.text FROM chunks c "
                 f"JOIN docs d ON d.id = c.doc_id WHERE c.id IN ({','.join('?' * len(best))})", best).fetchall()
+        rerank(query, words, rows, ranks)
+        best.sort(key=ranks.get, reverse=True)
         by_id = {r[0]: r for r in rows}
         # Consider at most 40 candidates so duplicates can be replaced by later hits.
         unique, seen = [], []

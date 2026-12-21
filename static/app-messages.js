@@ -184,6 +184,47 @@ function userBubble(m, i) {
   return wrap;
 }
 
+// Resolve plain citation text only after Markdown sanitization. Keep code and links intact.
+function linkCitations(root, sources) {
+  const urls = new Map();
+  for (const r of sources) {
+    if (typeof r.url === "string" && /^(https?:\/\/|\/api\/kb\/file\/)/i.test(r.url))
+      urls.set(String(r.n), r.url);
+  }
+  // A model-supplied numeric Markdown link cannot override a returned source.
+  for (const a of root.querySelectorAll("a")) {
+    if (!a.closest("pre, code") && /^\[?\d+\]?$/.test(a.textContent))
+      a.replaceWith("[" + a.textContent.replace(/\D/g, "") + "]");
+  }
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  while (walker.nextNode()) {
+    const node = walker.currentNode;
+    if (node.data.includes("[") && !node.parentElement.closest("a, pre, code, kbd, samp, button")) nodes.push(node);
+  }
+  for (const node of nodes) {
+    const fragment = document.createDocumentFragment();
+    let start = 0;
+    for (const match of node.data.matchAll(/\[(\d+)\]/g)) {
+      const [label, number] = match;
+      fragment.append(node.data.slice(start, match.index));
+      const url = urls.get(number);
+      const tag = document.createElement(url ? "a" : "span");
+      tag.textContent = label;
+      if (url) {
+        tag.className = "cite"; tag.title = "source " + number; tag.href = url;
+        tag.target = "_blank"; tag.rel = "noopener noreferrer";
+      } else {
+        tag.className = "unverified"; tag.textContent += " (unverified)";
+        tag.title = "No matching source was returned";
+      }
+      fragment.append(tag);
+      start = match.index + label.length;
+    }
+    if (start) { fragment.append(node.data.slice(start)); node.replaceWith(fragment); }
+  }
+}
+
 const reasoningState = new WeakMap();
 function assistantBubble(m, i) {
   const wrap = document.createElement("div");
@@ -256,13 +297,12 @@ function assistantBubble(m, i) {
       a.textContent = `[${r.n}] ${r.title}`; a.title = r.url;
       srcs.appendChild(a);
     }
-    const byN = Object.fromEntries(found.map(r => [r.n, r.url]));
-    const linked = found.length ? (m.answer || "").replace(/\[(\d+)\](?!\()/g,
-      (all, n) => byN[n] ? `[[${n}]](${byN[n]} "source ${n}")` : all) : m.answer;
+    const searched = (m.searches || []).some(x => x.kind !== "tool");
+    const linked = m.answer;
     if (m.answer) {
       if (streaming || formatted.get(m)?.text !== linked) {
         renderMarkdown(ans, linked, streaming);
-        ans.querySelectorAll('a[title^="source "]').forEach(a => a.classList.add("cite"));
+        if (!streaming && searched) linkCitations(ans, found);
         if (streaming) formatted.delete(m);
         else formatted.set(m, { node: ans, text: linked });
       }

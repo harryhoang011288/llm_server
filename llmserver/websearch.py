@@ -7,6 +7,7 @@ import time
 from typing import List, Optional
 
 from . import state as shared
+from .grounding import identifiers, normalize, patterns
 
 
 BRAVE_ENDPOINT = os.environ.get("BRAVE_ENDPOINT", "https://api.search.brave.com/res/v1/web/search")
@@ -310,6 +311,14 @@ def web_search(queries) -> List[dict]:
             found = search_one(p["q"])
             if not found and p["plain"] != p["q"]:
                 found = search_one(p["plain"])
+            # Stable within each query. No extra requests or historical context.
+            exact = patterns(identifiers(normalize(p.get("plain") or p["q"])))
+            if exact:
+                def relevance(result):
+                    title = normalize(result["title"])
+                    snippet = normalize(result["snippet"])
+                    return sum(2 * bool(pat.search(title)) + bool(pat.search(snippet)) for pat in exact)
+                found.sort(key=relevance, reverse=True)
             return found, None
         except Exception as e:
             return [], e

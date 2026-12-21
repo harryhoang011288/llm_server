@@ -4,6 +4,11 @@
 
 First versioned distribution of LLM Server.
 
+- Rank document matches by phrases, identifiers, titles and query coverage. Preserve source pages when shortening passages.
+- Use recent context for ambiguous local document searches and prioritize exact identifiers in web results.
+- Flag unknown citations after streaming and keep code examples intact.
+- Add a 250-case grounding benchmark with optional local model scoring.
+
 - Keep labeled facts, corrections and technical decisions across long-chat summaries.
 - Prioritize relevant notes and show when summary failures require excerpts.
 - Add English and Vietnamese memory benchmarks and test private chat restoration.
