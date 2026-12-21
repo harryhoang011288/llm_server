@@ -79,7 +79,10 @@ def shortlist(plugins, messages, ctx):
             wanted.add("convert_units")
     if re.search(r"\b(what time|current time|today's date|mấy giờ|hôm nay là ngày)\b", text):
         wanted.add("get_datetime")
-    if not re.search(r"\d{4}[-/]\d", text) and re.search(r"\d\s*[-+*/×÷%]\s*\d|\d+\s*%\s*(?:of|của)\s*\d", text):
+    # A year and month can look like subtraction or division. Don't mistake
+    # the tail of a larger operand (12003-11987) for a year.
+    date_like = re.search(r"(?<!\d)\d{4}[-/](?:0?[1-9]|1[0-2])(?!\d)", text)
+    if not date_like and re.search(r"\d\s*[-+*/×÷%]\s*\d|\d+\s*%\s*(?:of|của)\s*\d", text):
         wanted.add("calculator")
     if _EXPORT.search(text):
         if not wanted:

@@ -102,6 +102,27 @@ def test_strict_total():
         assert not bench.matches("analyze_table", dict(expected, **extra), expected)
 
 
+def test_argument_guidance_is_local(catalog):
+    ctx = SimpleNamespace(files=[])
+    calc = catalog["calculator"]
+    original = deepcopy(calc.spec())
+    spec = server_spec(calc, question("Tính (8 + 10) × 12"), ctx)
+    schema = spec["function"]["parameters"]
+    assert "(8 + 10) * 12" in schema["properties"]["expression"]["description"]
+    assert schema["additionalProperties"] is False
+    assert calc.spec() == original
+    prose = server_spec(calc, question("Calculate 12*8 then add 1"), ctx)
+    assert "12*8" not in prose["function"]["parameters"]["properties"]["expression"]["description"]
+    tool = catalog["excel_template"]
+    original = deepcopy(tool.spec())
+    spec = server_spec(tool, question("Tạo mẫu hóa đơn bằng tiếng Anh"), ctx)
+    assert "requested output language" in spec["function"]["parameters"]["properties"]["language"]["description"]
+    assert tool.spec() == original
+    for tool in (calc, tool):
+        tool.source = "custom.py"
+        assert server_spec(tool, question("Calculate 1+2"), ctx) == tool.spec()
+
+
 @pytest.mark.parametrize("prompt", [
     "First inspect report.xlsx, then sum Cost on Q1",
     "Xem cấu trúc report.xlsx trước, rồi tính tổng Cost trên Q1",

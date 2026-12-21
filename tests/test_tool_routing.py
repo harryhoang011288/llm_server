@@ -14,6 +14,11 @@ def test_bilingual_routing():
         return set(shortlist(tools, messages, ctx))
 
     assert route("Calculate 14% of 510") == {"calculator"}
+    assert route("Calculate 12003-11987") == {"calculator"}
+    assert route("Tính 7301-7199") == {"calculator"}
+    assert route("Calculate 12000/100") == {"calculator"}
+    assert route("What happened on 2026-12-21?") == set(tools)
+    assert route("Tổng doanh thu 2026/09/01", ["sales.csv"]) == {"analyze_table"}
     assert route("Đổi 500 EUR sang VND") == {"convert_currency"}
     assert route("Convert 15 miles to km") == {"convert_units"}
     assert route("Rewrite this sentence") == set()

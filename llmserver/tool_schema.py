@@ -1,4 +1,4 @@
-"""Request-local hints for the bundled spreadsheet analyzer."""
+"""Request-local schemas for bundled tools."""
 import io
 import re
 import zipfile
@@ -94,10 +94,47 @@ def _inspection_spec(spec, text, files):
     return spec
 
 
+def _template_spec(spec):
+    fn = spec["function"]
+    schema = fn["parameters"] = deepcopy(fn["parameters"])
+    props = schema.get("properties", {})
+    if "language" not in props:
+        return spec
+    props["language"]["description"] = (
+        "Language of the workbook labels. Use the requested output language, even if the user "
+        "writes in another language. Otherwise match the request (English=en, tiếng Việt=vi)."
+    )
+    if "format" in props:
+        props["format"]["description"] = "Number format. Omit unless the user specifies one."
+    return spec
+
+
+def _calculator_spec(spec, text):
+    fn = spec["function"]
+    schema = fn["parameters"] = deepcopy(fn["parameters"])
+    field = schema.get("properties", {}).get("expression")
+    if field is None:
+        return spec
+    schema["additionalProperties"] = False
+    field["description"] = (
+        "Copy the requested expression. Preserve all operands, their order, decimals and parentheses. "
+        "Do not send a computed answer or an equation."
+    )
+    # A short, literal arithmetic request can be copied without interpreting prose.
+    literal = re.fullmatch(r"(?:calculate|tính)\s+([0-9(). +*/×÷-]{3,120})[?]?", text)
+    if literal and re.search(r"\d\s*[+*/×÷-]\s*\d", literal[1]):
+        field["description"] += " Expression from the request: " + literal[1].replace("×", "*").replace("÷", "/")
+    return spec
+
+
 def server_spec(tool, messages, ctx):
     spec = tool.spec()
     if tool.source != "built-in":
         return spec
+    if tool.name == "excel_template":
+        return _template_spec(spec)
+    if tool.name == "calculator":
+        return _calculator_spec(spec, _latest(messages))
     if tool.name == "inspect_workbook":
         return _inspection_spec(spec, _latest(messages), getattr(ctx, "files", ()))
     if tool.name != "analyze_table":
