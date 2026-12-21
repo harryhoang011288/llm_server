@@ -4,6 +4,10 @@
 
 First versioned distribution of LLM Server.
 
+- Add optional idle draft tuning and GPU-aware context limits.
+- Track queue-inclusive first-token time, prefix cache hits and token reuse.
+- Compare warmed-up benchmark runs with a saved baseline.
+
 - Keep dictation in its original chat and make reasoning optional for each export.
 - Preserve blank lines in Markdown and print long code blocks in full.
 - Validate engine changes together, recover the previous settings on failure and report cache fallback.

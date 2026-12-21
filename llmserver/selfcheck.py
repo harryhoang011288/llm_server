@@ -101,7 +101,11 @@ def check_model(backend) -> dict:
     if not os.path.isfile(model):
         return item("model", "Model", "fail", f"The model file is missing: {model}",
                     "Pick or download a model in Models (it restarts the engine with it).")
-    parts = [f"{name} ({_gb(os.path.getsize(model))})", f"context {round((args.ctx or 0) / 1024)}K",
+    actual = getattr(backend, "ctx", None) or args.ctx or 0
+    context = f"context {round(actual / 1024)}K"
+    if args.ctx and actual != args.ctx:
+        context += f" (requested {round(args.ctx / 1024)}K)"
+    parts = [f"{name} ({_gb(os.path.getsize(model))})", context,
              f"{getattr(args, 'parallel', 1)} replies at once"]
     mm = getattr(args, "mmproj", None)
     if mm and not os.path.isfile(mm):
@@ -130,6 +134,8 @@ def check_draft(backend) -> Optional[dict]:
     if not d.get("enabled", True):
         return item("draft", name, "off", f"{d['model']} is set up but turned off in Settings.")
     reason = d.get("reason") or "Not used."
+    if d.get("depth") == 0:
+        return item("draft", name, "off", reason)
     if reason.startswith("The engine didn't start"):
         return item("draft", name, "warn", f"Running without {d['model']}. {reason}",
                     "Check engine support for speculative decoding and available memory. Try a smaller context.")

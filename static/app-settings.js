@@ -85,12 +85,22 @@ function perfHint() {
       `${n === 2 ? "two" : "several"} long conversations (or big documents) at the same time can run out, and then a reply fails and can be retried. ` +
       `Raising the context helps.`;
   if (ctx > 16384) t += " More context uses more GPU memory; if the model fails to load afterwards, pick a lower value.";
+  if (!$("autoCtxLabel").hidden && $("autoCtx").checked) {
+    t = "Up to " + k + " tokens. The server can lower the context at startup to fit available GPU memory.";
+    if (info.ctx) t += " Current context: " + info.ctx.toLocaleString() + " tokens.";
+  }
+  if (!$("adaptiveDraftLabel").hidden && $("adaptiveDraft").checked)
+    t += " Tuning may reload the engine after 60 seconds idle. New requests can be unavailable while it reloads.";
   $("perfHint").textContent = t + " Applying restarts the model (about 30 seconds).";
 }
 $("perfParallel").onchange = perfHint;
 $("perfCtx").onchange = perfHint;
+$("autoCtx").onchange = perfHint;
+$("adaptiveDraft").onchange = perfHint;
 $("perfApply").onclick = async () => {
   const body = { parallel: +$("perfParallel").value, ctx: +$("perfCtx").value };
+  if (!$("autoCtxLabel").hidden) body.auto_ctx = $("autoCtx").checked;
+  if (!$("adaptiveDraftLabel").hidden) body.adaptive_draft = $("adaptiveDraft").checked;
   $("perfApply").disabled = true;
   try {
     await api("/api/settings", { method: "POST", body: JSON.stringify(body) });
@@ -107,6 +117,10 @@ async function loadSearchSettings(keepInput = false) {
     $("settingsError").textContent = j.settings_error || "";
     $("perf").hidden = !j.can_parallel;
     if (j.can_parallel) {
+      $("autoCtxLabel").hidden = !j.gpu_engine;
+      $("autoCtx").checked = !!j.auto_ctx;
+      $("adaptiveDraftLabel").hidden = !j.draft;
+      $("adaptiveDraft").checked = !!j.adaptive_draft;
       $("perfParallel").value = String(j.parallel);
       const sel = $("perfCtx");
       if (j.ctx && ![...sel.options].some(o => +o.value === j.ctx)) sel.appendChild(new Option(Math.round(j.ctx / 1024) + "K", j.ctx));
@@ -129,6 +143,7 @@ function showDraft(d) {
     ? "A small model of the same family guesses a few words ahead and the model checks them at once: replies come faster, with the same text. Set one in Models (Use as draft)."
     : d.use ? "In use: it guesses a few words ahead, the model checks them at once, so replies come faster." + kept + (d.note ? " " + d.note : "")
     : (d.reason || "Not used.");
+  if (d.use && d.depth) $("draftHint").textContent += " Up to " + d.depth + " draft tokens per step.";
 }
 $("draftOn").onchange = async () => {
   $("draftOn").disabled = true;

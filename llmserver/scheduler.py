@@ -8,6 +8,7 @@ from contextlib import aclosing, asynccontextmanager
 from typing import List
 
 from .backends import Backend
+from . import tuning
 from .monitoring import Measurements
 from .tool_loop import stream_with_tools
 
@@ -33,6 +34,7 @@ class Scheduler:
         self._streams = set()
         self._positions = {}
         self._expired = False
+        self.on_idle = self._idle_timer = None
         self.resize(parallel)
 
     @property
@@ -61,9 +63,16 @@ class Scheduler:
                     self._positions[event] = number
                     event.set()
 
+    def defer_idle(self, delay):
+        if self._idle_timer:
+            self._idle_timer.cancel()
+        self._idle_timer = asyncio.get_running_loop().call_later(delay, self.on_idle)
+
     def expire(self):
         """End stalled work after the drain period, before Uvicorn cancels connections."""
         self._expired = True
+        if self._idle_timer:
+            self._idle_timer.cancel()
         for ready in self._queue:
             ready.set()
         for q in self._streams:
@@ -78,7 +87,8 @@ class Scheduler:
 
     async def stream(self, messages: List[dict], **opts):
         """Async generator of text pieces; waits for its turn first."""
-        async with self.slot(), aclosing(self.generate(messages, opts)) as pieces:
+        queued_at = time.monotonic()
+        async with self.slot(), aclosing(self.generate(messages, opts, queued_at)) as pieces:
             async for piece in pieces:
                 yield piece
 
@@ -86,6 +96,9 @@ class Scheduler:
     async def slot(self, on_queue=None):
         """Admission and waiter registration run on one event loop without a yield."""
         self.check_capacity()
+        if self._idle_timer:
+            self._idle_timer.cancel()
+            self._idle_timer = None
         start = time.monotonic()
         if self.active >= self.limit or self.waiting:
             ready = asyncio.Event()
@@ -125,8 +138,11 @@ class Scheduler:
             self.active -= 1
             self.served += 1
             self._wake()
+            if (self.on_idle and not self.active and not self.waiting and not self._expired
+                    and getattr(getattr(self.backend, "args", None), "adaptive_draft", False)):
+                self.defer_idle(tuning.IDLE_SECONDS)
 
-    async def generate(self, messages, opts):
+    async def generate(self, messages, opts, queued_at=None):
         """Runs the blocking backend in a thread and relays its output."""
         if self._expired:
             raise RuntimeError("Server shutting down")
@@ -181,7 +197,10 @@ class Scheduler:
                 if isinstance(item, dict):
                     self.metrics.output(item)
                 if first and isinstance(item, str) and item:
-                    self.metrics.samples["first_output_seconds"].append(time.monotonic() - started)
+                    now = time.monotonic()
+                    self.metrics.samples["first_output_seconds"].append(now - started)
+                    if queued_at is not None:
+                        self.metrics.samples["ttft_seconds"].append(now - queued_at)
                     first = False
                 yield item
         finally:

@@ -16,6 +16,8 @@ from typing import Iterator, List, Optional
 from .paths import HERE
 from .models import system_memory
 from . import draft as drafting
+from . import tuning
+from .monitoring import gpu_sample
 
 
 class Backend:
@@ -192,7 +194,8 @@ class LlamaServerBackend(Backend):
                  mmproj: Optional[str] = None, chat: bool = True,
                  log_name: str = "llama-server.log", parallel: int = 1, threads: int = 0,
                  cache_ram_mb: Optional[int] = None, first_token_timeout=None, idle_timeout=None,
-                 kv_cache: str = "f16", draft: Optional[str] = None):
+                 kv_cache: str = "f16", draft: Optional[str] = None,
+                 draft_depth: int = drafting.DRAFT_N_MAX):
         import httpx
 
         self.parallel = max(1, int(parallel or 1))
@@ -227,10 +230,9 @@ class LlamaServerBackend(Backend):
         if mmproj and chat:  # vision projector: lets the model read images
             cmd += ["--mmproj", mmproj]
         if draft and chat:  # a small model guesses ahead, the main model checks (draft.py)
-            cmd += drafting.draft_args(draft, self.kv_cache, gpu=self.device == "gpu")
+            cmd += drafting.draft_args(draft, self.kv_cache, gpu=self.device == "gpu", depth=draft_depth)
         self.draft = {"use": bool(draft and chat), "model": os.path.basename(draft) if draft else None, "reason": ""}
-        self.draft_counts = {"drafted": 0, "accepted": 0}  # words the draft guessed / the model kept
-        self._count_lock = threading.Lock()
+        self.draft_window = tuning.DraftWindow(draft_depth) if chat and (draft or not draft_depth) else None
         cmd += shlex.split(extra_args, posix=(os.name != "nt"))
 
         log_dir = log_dir or os.path.join(HERE, "..", "logs")
@@ -392,7 +394,7 @@ class LlamaServerBackend(Backend):
             if tps:
                 stats["tokens_per_second"] = round(tps, 1)
             if timings.get("draft_n"):  # the whole reply's numbers come with its last chunk
-                stats["draft"] = (timings["draft_n"], timings.get("draft_n_accepted") or 0)
+                stats["draft"] = (timings["draft_n"], timings.get("draft_n_accepted"))
             choices = j.get("choices") or []
             if not choices:
                 continue
@@ -419,11 +421,9 @@ class LlamaServerBackend(Backend):
                 yield content
         if in_think:
             yield "</think>"
-        if stats.get("draft"):
-            n, ok = stats.pop("draft")
-            with self._count_lock:
-                self.draft_counts["drafted"] += n
-                self.draft_counts["accepted"] += ok
+        counts = stats.pop("draft", None)
+        if self.draft_window and not cancel.is_set():
+            self.draft_window.record(counts)
         if calls:
             yield {"tool_calls": [calls[i] for i in sorted(calls)]}
         if stats:
@@ -589,7 +589,11 @@ class ModelHolder(Backend):
         """The draft model: in use or not and why, plus how many guessed words the model kept."""
         b = self.backend
         if isinstance(b, LlamaServerBackend):
-            d = dict(b.draft, **b.draft_counts)
+            d = dict(b.draft, drafted=0, accepted=0)
+            if b.draft_window:
+                d.update(b.draft_window.snapshot())
+                if not getattr(self.args, "adaptive_draft", False):
+                    d["next_depth"] = d["depth"]
         else:
             d = dict(draft_plan(self.args), drafted=0, accepted=0)
             if d["use"]:
@@ -607,6 +611,7 @@ class ModelHolder(Backend):
         """Unloads the current model and loads another one in the background."""
         self.watch["gave_up"], self._recent = False, []  # a deliberate change gets a fresh start
         self.settings_error = None
+        self.args.draft_depth = drafting.DRAFT_N_MAX
         self.args.model, self.args.mmproj = model, mmproj
         self._respawn()
 
@@ -645,15 +650,22 @@ def load_backend(args) -> Backend:
             cache_mb = prompt_cache_mb("cpu" if args.gpu_layers == 0 else "gpu", system_memory())
         kv = getattr(args, "kv_cache", "f16") or "f16"
         plan = draft_plan(args)
+        depth = getattr(args, "draft_depth", drafting.DRAFT_N_MAX) if getattr(args, "adaptive_draft", False) else drafting.DRAFT_N_MAX
+        if not plan["use"]:
+            depth = drafting.DRAFT_N_MAX
+        elif depth == 0:
+            plan = dict(plan, use=False, reason="Paused after low acceptance. Will retry after 32 plain replies and cooldown.")
+        auto_ctx = bool(getattr(args, "auto_ctx", False) and args.gpu_layers != 0 and args.ctx > 0)
+        ctx = tuning.fit_context(args.ctx, gpu_sample()) if auto_ctx else args.ctx
 
         def start(kv_cache, draft=None):
-            b = LlamaServerBackend(args.llama_server, args.model, args.ctx,
+            b = LlamaServerBackend(args.llama_server, args.model, ctx,
                                    args.gpu_layers, args.llama_args, args.log_dir,
                                    args.mmproj, parallel=getattr(args, "parallel", 1),
                                    threads=getattr(args, "threads", 0),
                                    first_token_timeout=getattr(args, "first_token_timeout", None),
                                    idle_timeout=getattr(args, "idle_timeout", None),
-                                   cache_ram_mb=cache_mb, kv_cache=kv_cache, draft=draft)
+                                   cache_ram_mb=cache_mb, kv_cache=kv_cache, draft=draft, draft_depth=depth)
             b.draft = dict(plan) if not draft else dict(plan, use=True)  # with its reason or note
             b.requested_kv_cache = getattr(args, "requested_kv_cache", kv)
             return b
@@ -668,19 +680,30 @@ def load_backend(args) -> Backend:
                 plan = {"use": False, "model": plan["model"],
                         "reason": "The engine didn't start with it, so it runs without one: "
                                   + (last[-1][:200] if last else "see llama-server.log")}
-        try:
-            return start(kv)
-        except RuntimeError as e:
-            if any(reason in str(e).lower() for reason in ("out of memory", "failed to allocate", "cannot allocate memory")):
-                raise RuntimeError("Insufficient memory. Reduce context size or use a smaller model. " + str(e)) from e
-            if kv == "f16" or "exited while loading" not in str(e):
-                raise
-            # An engine build or model that can't use a quantized KV cache (or flash attention):
-            # start it the old way and keep doing so until the server restarts.
-            print(f"The engine didn't start with a {kv} KV cache; starting it with f16 instead")
-            backend = start("f16")
-            args.requested_kv_cache = getattr(args, "requested_kv_cache", kv)
-            args.kv_cache = "f16"
+        # Keep the user's maximum intact. Only retry explicit allocation failures, never
+        # shrink a CPU context, and never retry indefinitely when the weights cannot fit.
+        reductions = 0
+        requested_kv = kv
+        while True:
+            try:
+                backend = start(kv)
+            except RuntimeError as e:
+                if any(reason in str(e).lower() for reason in ("out of memory", "failed to allocate", "cannot allocate memory")):
+                    if auto_ctx and reductions < 2 and ctx > 4096:
+                        ctx = max(4096, ctx // 2)
+                        reductions += 1
+                        print(f"GPU memory allocation failed. Retrying with {ctx} tokens.")
+                        continue
+                    raise RuntimeError("Insufficient memory. Reduce context size or use a smaller model. " + str(e)) from e
+                if kv == "f16" or "exited while loading" not in str(e):
+                    raise
+                print(f"The engine didn't start with a {kv} KV cache; starting it with f16 instead")
+                kv = "f16"
+                continue
+            if kv != requested_kv:
+                args.requested_kv_cache = getattr(args, "requested_kv_cache", requested_kv)
+                args.kv_cache = kv
+                backend.requested_kv_cache = args.requested_kv_cache
             return backend
     raise ValueError(f"--model {args.model}: models run on the llama.cpp engine; pass "
                      "--llama-server path/to/llama-server (or --model echo for testing)")

@@ -11,6 +11,7 @@ from fastapi import HTTPException, Request
 from . import state as shared
 from .accounts import Auth, read_json, remote_info, update_json
 from . import selfcheck as sc
+from . import tuning
 from .ollama import lan_ip
 
 
@@ -93,12 +94,47 @@ def register(app, deps):
         return {"brave_key_set": bool(shared.SETTINGS.get("brave_api_key")),
                 "search_provider": "brave" if shared.SETTINGS.get("brave_api_key") else "duckduckgo",
                 "parallel": state["sched"].parallel, "ctx": getattr(args, "ctx", None),
+                "effective_ctx": backend.ctx,
+                "auto_ctx": bool(getattr(args, "auto_ctx", False)),
+                "gpu_engine": bool(getattr(args, "llama_server", None) and args.gpu_layers != 0),
+                "adaptive_draft": bool(getattr(args, "adaptive_draft", False)),
                 "can_parallel": bool(args) and (getattr(args, "llama_server", None) or args.model == "echo"),
                 "status": getattr(backend, "status", "ok"),
                 "settings_error": getattr(backend, "settings_error", None),
                 "draft": getattr(backend, "draft", None) if getattr(args, "llama_server", None) else None}
 
     settings_lock = threading.Lock()
+
+    # llama.cpp applies the draft depth at engine startup. Only tune a quiescent engine.
+    last_tune = None
+
+    def tune_idle():
+        nonlocal last_tune
+        sched = state["sched"]
+        if app.state.draining or sched.active or sched.waiting or not settings_lock.acquire(blocking=False):
+            return
+        try:
+            now = time.monotonic()
+            if last_tune is not None and now - last_tune < tuning.COOLDOWN_SECONDS:
+                sched.defer_idle(tuning.COOLDOWN_SECONDS - (now - last_tune))
+                return
+            if backend.status != "ok" or backend.configuring or not backend.args.adaptive_draft:
+                return
+            window = getattr(backend.backend, "draft_window", None)
+            if not window:
+                return
+            report = window.snapshot()
+            if report["depth"] == report["next_depth"]:
+                return
+            candidate = copy.copy(backend.args)
+            candidate.draft_depth = report["next_depth"]
+            if backend.reconfigure(candidate, lambda: None, sched):
+                last_tune = now
+                print(f"Idle draft adjustment: {report['depth']} -> {candidate.draft_depth} tokens")
+        finally:
+            settings_lock.release()
+
+    state["sched"].on_idle = tune_idle
 
     def engine_changes(body):
         """Validate the complete request against a copy before stopping the running engine."""
@@ -107,6 +143,18 @@ def register(app, deps):
             raise HTTPException(400, "Only available with the llama.cpp engine")
         candidate = copy.copy(args)
         changes = {}
+        for key in ("auto_ctx", "adaptive_draft"):
+            if key not in body:
+                continue
+            if type(body[key]) is not bool or not getattr(args, "llama_server", None):
+                raise HTTPException(400, f"{key} requires a boolean and a llama.cpp engine")
+            if key == "auto_ctx" and body[key] and args.gpu_layers == 0:
+                raise HTTPException(400, "Automatic context sizing requires a GPU")
+            setattr(candidate, key, body[key])
+            changes[key] = body[key]
+        if "draft" in body or "draft_model" in body or getattr(candidate, "adaptive_draft", False) != getattr(args, "adaptive_draft", False):
+            from .draft import DRAFT_N_MAX
+            candidate.draft_depth = DRAFT_N_MAX
         for key in ("parallel", "ctx"):
             if key not in body:
                 continue
@@ -153,7 +201,7 @@ def register(app, deps):
             changes = {}
             restart = False
             sched = state["sched"]
-            if body.keys() & {"parallel", "ctx", "draft", "draft_model"}:
+            if body.keys() & {"parallel", "ctx", "draft", "draft_model", "adaptive_draft", "auto_ctx"}:
                 candidate, changes = engine_changes(body)
                 if backend.status == "loading" or sched.active or sched.waiting:
                     raise HTTPException(409, "Wait for loading and replies to finish")

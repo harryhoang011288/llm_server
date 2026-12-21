@@ -111,6 +111,9 @@ def server_command(cfg: dict) -> list:
     for key in ("first_token_timeout", "idle_timeout", "prompt_cache_mb", "embed_batch_ms", "shutdown_grace"):
         if cfg.get(key) is not None:
             cmd += ["--" + key.replace("_", "-"), str(cfg[key])]
+    for key in ("auto_ctx", "adaptive_draft"):
+        if isinstance(cfg.get(key), bool):
+            cmd.append(("--" if cfg[key] else "--no-") + key.replace("_", "-"))
     if isinstance(cfg.get("adaptive_gpu"), bool):
         cmd.append("--adaptive-gpu" if cfg["adaptive_gpu"] else "--no-adaptive-gpu")
     if cfg.get("llama_server"):

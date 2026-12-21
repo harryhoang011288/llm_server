@@ -10,6 +10,7 @@ import json
 import math
 import time
 from collections import Counter
+from pathlib import Path
 
 import httpx
 
@@ -75,7 +76,7 @@ async def measure(mode, port, clients, requests):
             "latency": percentiles(latencies), "first_content": percentiles(first_tokens)}
 
 
-def check_budget(result, min_rps=None, max_p95_ms=None):
+def check_budget(result, min_rps=None, max_p95_ms=None, max_ttft_ms=None):
     """Report failed thresholds for CI and repeatable hardware-specific runs."""
     problems = []
     if result["errors"] or result["completed"] != result["requests"]:
@@ -84,7 +85,32 @@ def check_budget(result, min_rps=None, max_p95_ms=None):
         problems.append(f"Throughput below {min_rps} requests/s")
     if max_p95_ms is not None and result["latency"].get("p95_ms", math.inf) > max_p95_ms:
         problems.append(f"P95 latency above {max_p95_ms} ms")
+    if max_ttft_ms is not None and result.get("first_content", {}).get("p95_ms", math.inf) > max_ttft_ms:
+        problems.append(f"P95 time to first content above {max_ttft_ms} ms")
     return problems
+
+
+def compare_baseline(result, baseline, tolerance):
+    """Compare matching workloads only. Fail closed on incomplete or malformed reference runs."""
+    if not isinstance(baseline, dict) or any(result.get(key, 0) != baseline.get(key, 0)
+            for key in ("mode", "clients", "requests", "warmup")):
+        raise ValueError("Baseline must match mode, clients, requests and warmup")
+    if baseline.get("failures") or baseline.get("errors") != {} or baseline.get("completed") != result["requests"]:
+        raise ValueError("Baseline must be a successful run")
+
+    def positive(value):
+        if type(value) not in (float, int) or not math.isfinite(value) or value <= 0:
+            raise ValueError("Baseline needs positive throughput and P95 data")
+        return value
+
+    def p95(key):
+        data = baseline.get(key)
+        return positive(data.get("p95_ms") if isinstance(data, dict) else None)
+
+    margin = tolerance / 100
+    return check_budget(result, positive(baseline.get("requests_per_second")) * (1 - margin),
+                        p95("latency") * (1 + margin),
+                        p95("first_content") * (1 + margin) if result["mode"] == "chat" else None)
 
 
 if __name__ == "__main__":
@@ -95,13 +121,33 @@ if __name__ == "__main__":
     parser.add_argument("--requests", type=int, default=20)
     parser.add_argument("--min-rps", type=float, help="Fail below this many successful requests per second")
     parser.add_argument("--max-p95-ms", type=float, help="Fail above this 95th percentile latency")
+    parser.add_argument("--max-ttft-ms", type=float, help="Chat P95 time to first streamed content, including queue")
+    parser.add_argument("--warmup", type=int, default=0, help="Unmeasured requests before sampling")
+    parser.add_argument("--baseline", type=Path, help="Compare against a previous successful JSON run")
+    parser.add_argument("--max-regression-pct", type=float, default=15, help="Allowed regression from baseline (default 15%%)")
     args = parser.parse_args()
-    for value in (args.min_rps, args.max_p95_ms):
+    if args.max_ttft_ms is not None and args.mode != "chat":
+        parser.error("--max-ttft-ms only applies to chat")
+    if args.warmup < 0 or not 0 <= args.max_regression_pct < 100:
+        parser.error("warmup must be nonnegative and regression tolerance must be in [0, 100)")
+    for value in (args.min_rps, args.max_p95_ms, args.max_ttft_ms):
         if value is not None and (not math.isfinite(value) or value <= 0):
             parser.error("performance thresholds must be finite and positive")
     if not 1 <= args.clients <= 100 or args.requests < args.clients:
         parser.error("use 1 to 100 clients and at least one request per client")
+    if args.warmup:
+        warm = asyncio.run(measure(args.mode, args.port, min(args.clients, args.warmup), args.warmup))
+        if check_budget(warm):
+            parser.error("warmup failed: " + str(warm["errors"]))
     result = asyncio.run(measure(args.mode, args.port, args.clients, args.requests))
-    result["failures"] = check_budget(result, args.min_rps, args.max_p95_ms)
+    result["warmup"] = args.warmup
+    failures = check_budget(result, args.min_rps, args.max_p95_ms, args.max_ttft_ms)
+    if args.baseline:
+        try:
+            baseline = json.loads(args.baseline.read_text(encoding="utf-8-sig"))
+            failures.extend(compare_baseline(result, baseline, args.max_regression_pct))
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+    result["failures"] = list(dict.fromkeys(failures))
     print(json.dumps(result, indent=2))
     raise SystemExit(1 if result["failures"] else 0)

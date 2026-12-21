@@ -2154,3 +2154,24 @@ A successful POST acknowledges the request. Wait for loading to finish and check
 During a change, competing settings requests return 409. Compare `requested_kv_cache`
 with `kv_cache` in health responses to see whether cache fallback occurred.
 
+
+### 31.5 Optional engine tuning and performance measurements
+
+The chat engine starts with up to 16 draft tokens. Each loaded engine owns a window
+of the last 32 reported draft rounds. At least eight rounds and 512 guesses are needed.
+Acceptance below 15% pauses drafting. Below 35% the depth halves, or pauses at four.
+At 65% or higher it doubles up to 16. A pause ends with a four-token probe after
+32 completed plain rounds. The scheduler cancels pending idle timers on admission
+and shutdown. Changes use the same guarded replacement path as Settings. Only the
+opt-in flag is persisted. Manual draft and model switches reset the target.
+
+GPU context fitting uses the existing preset table as a heuristic. An explicit
+allocation failure can trigger up to two smaller attempts on the main model after
+draft fallback. The requested maximum remains in configuration. CPU mode never
+invokes the GPU probe for sizing.
+
+The monitor and Prometheus expose queue-inclusive `ttft_seconds` percentiles alongside
+generation-only `first_output_seconds`. Both start measuring before output and count
+the first non-empty text chunk, including reasoning. Cache counters count only measured
+requests with a positive prompt size and valid cached-token counts. Tool rounds are
+combined before calculating reuse. Draft measurements reset when the engine reloads.

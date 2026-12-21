@@ -143,6 +143,12 @@ def main():
                    help="Replies generated at the same time (llama-server engine; context becomes a shared pool)")
     p.add_argument("--max-queue", type=int, default=int(env("MAX_QUEUE", 16)),
                    help="Max requests waiting before new ones get HTTP 503")
+    p.add_argument("--auto-ctx", action=argparse.BooleanOptionalAction,
+                   default=env("AUTO_CTX", "0").lower() in ("1", "true", "yes", "on"),
+                   help="Use --ctx as a ceiling and reduce it on GPU memory pressure at startup")
+    p.add_argument("--adaptive-draft", action=argparse.BooleanOptionalAction,
+                   default=env("ADAPTIVE_DRAFT", "0").lower() in ("1", "true", "yes", "on"),
+                   help="Tune speculative decoding on idle engine reloads using recent acceptance")
     p.add_argument("--adaptive-gpu", action=argparse.BooleanOptionalAction,
                    default=env("ADAPTIVE_GPU", "0").lower() in ("1", "true", "yes", "on"),
                    help="Temporarily reduce admission when GPU memory is nearly full")
