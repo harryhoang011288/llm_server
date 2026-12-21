@@ -71,6 +71,15 @@ def check_engine(backend, restart_hint: str) -> dict:
         return item("engine", name, "warn", f"The engine answers but isn't ready (HTTP {r.status_code}).",
                     "Check again in a minute.")
     detail = f"Running (process {proc.pid}), answered in {ms} ms."
+    warning = getattr(backend, "settings_error", None)
+    if warning:
+        return item("engine", name, "warn", detail + " " + warning,
+                    "Check the engine log, available memory and configuration file permissions before retrying.")
+    requested = getattr(engine, "requested_kv_cache", None)
+    if requested and requested != engine.kv_cache:
+        return item("engine", name, "warn",
+                    f"{detail} The {requested} KV cache failed to load. Running with {engine.kv_cache}, which uses more memory.",
+                    "Reduce context size if memory is tight. Check engine support for quantized cache and flash attention.")
     watch = getattr(backend, "watch", {}) or {}
     last = watch.get("last")
     if last and time.time() - last["time"] < 24 * 3600:
@@ -121,6 +130,9 @@ def check_draft(backend) -> Optional[dict]:
     if not d.get("enabled", True):
         return item("draft", name, "off", f"{d['model']} is set up but turned off in Settings.")
     reason = d.get("reason") or "Not used."
+    if reason.startswith("The engine didn't start"):
+        return item("draft", name, "warn", f"Running without {d['model']}. {reason}",
+                    "Check engine support for speculative decoding and available memory. Try a smaller context.")
     if reason.startswith(("Starts with the model", "Only with")):
         return item("draft", name, "off", reason)
     return item("draft", name, "warn", f"{d['model']} isn't used. {reason}",
@@ -197,8 +209,11 @@ def check_backups(backups, server_mode: bool) -> dict:
         return item("backups", name, "warn", f"No backup yet in {backups.dest}.",
                     "Press Back up now to make the first one.", action="backup")
     newest = files[0]  # newest first
+    if not backups.verify(newest["file"]):
+        return item("backups", name, "fail", f"The newest backup ({newest['file']}) is unreadable, empty or damaged.",
+                    "Keep an older working copy and check disk space before making a new backup.", action="backup")
     age = time.time() - newest["time"]
-    detail = (f"Newest {_ago(age)} ({newest['file']}); {len(files)} kept, daily at "
+    detail = (f"Archive integrity verified. Newest {_ago(age)} ({newest['file']}); {len(files)} kept, daily at "
               f"{backups.hour:02d}:00, in {backups.dest}.")
     if age > BACKUP_MAX_AGE_H * 3600:
         return item("backups", name, "warn", detail + " A daily backup was missed.",

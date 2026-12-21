@@ -2128,7 +2128,7 @@ One row per check, `ok` / `warn` / `fail` / `off` (not set up), with `detail` an
 engine (status, process alive, `/health` answer time, a watchdog restart in the last 24 h), model (file,
 size, context, slots, vision file present), draft (§31.1), embedding engine, disk space (one line per disk
 of the data, models and backups folders; warn below 10 GB, fail below 2 GB), backups (off; failed; none
-yet; newest older than 26 h; the row offers **Back up now**), HTTPS certificate on a public server (Caddy on
+yet; unreadable or failed ZIP integrity check; newest older than 26 h; the row offers **Back up now**), HTTPS certificate on a public server (Caddy on
 `127.0.0.1:443` asked for the public name: not answering, expired, untrusted, `tls internal`, under 14
 days left; then whether the domain resolves and reaches the server from itself, a warning only since some
 clouds block that), and tool files that failed to load. Restart and log hints follow the platform
@@ -2142,5 +2142,15 @@ certificate (`LLM_SELFCHECK_TLS_PORT` / `selfcheck.TLS_PORT`).
 See §14.4. Voice input uses the browser's `SpeechRecognition` only (no server part, no model); it needs
 a secure context, so on a home network it shows over Tailscale HTTPS or on the PC itself. The PDF is the
 browser's print-to-PDF of a print-only layout, so no PDF library ships; the browser test replaces
-`window.print` and checks the layout's text, and downloads the Markdown file.
+`window.print`, checks text in the actual Chromium PDF and downloads the Markdown file.
+Reasoning requires explicit consent for each export. Chat changes abort speech recognition
+and discard late results.
+
+### 31.4 Engine settings
+
+A combined `POST /api/settings` validates the entire request before initiating one restart.
+A successful POST acknowledges the request. Wait for loading to finish and check
+`GET /api/settings` for `settings_error`. A failed change reloads the previous configuration.
+During a change, competing settings requests return 409. Compare `requested_kv_cache`
+with `kv_cache` in health responses to see whether cache fallback occurred.
 

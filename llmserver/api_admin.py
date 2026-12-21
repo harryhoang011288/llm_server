@@ -1,6 +1,8 @@
 """Admin areas: tools, settings, connect info, backups, the model manager."""
 
 import asyncio
+import copy
+import threading
 import os
 import time
 
@@ -93,73 +95,87 @@ def register(app, deps):
                 "parallel": state["sched"].parallel, "ctx": getattr(args, "ctx", None),
                 "can_parallel": bool(args) and (getattr(args, "llama_server", None) or args.model == "echo"),
                 "status": getattr(backend, "status", "ok"),
+                "settings_error": getattr(backend, "settings_error", None),
                 "draft": getattr(backend, "draft", None) if getattr(args, "llama_server", None) else None}
+
+    settings_lock = threading.Lock()
+
+    def engine_changes(body):
+        """Validate the complete request against a copy before stopping the running engine."""
+        args = getattr(backend, "args", None)
+        if not args or not (getattr(args, "llama_server", None) or args.model == "echo"):
+            raise HTTPException(400, "Only available with the llama.cpp engine")
+        candidate = copy.copy(args)
+        changes = {}
+        for key in ("parallel", "ctx"):
+            if key not in body:
+                continue
+            value = body[key]
+            if type(value) is not int:
+                raise HTTPException(400, f"{key} must be an integer")
+            if key == "parallel" and value not in (1, 2, 4):
+                raise HTTPException(400, "Replies at once must be 1, 2 or 4")
+            if key == "ctx" and not 2048 <= value <= 131072:
+                raise HTTPException(400, "Context must be between 2K and 128K tokens")
+            changes[key] = value
+            setattr(candidate, key, value)
+        if "draft" in body or "draft_model" in body:
+            from .backends import draft_plan
+            if not getattr(args, "llama_server", None):
+                raise HTTPException(400, "Drafts require the llama.cpp engine")
+            enabled = body.get("draft", getattr(args, "draft", True))
+            if type(enabled) is not bool:
+                raise HTTPException(400, "draft must be true or false")
+            path = getattr(args, "draft_model", None)
+            if "draft_model" in body:
+                name = body["draft_model"]
+                if not isinstance(name, str):
+                    raise HTTPException(400, "draft_model must be a model path or an empty string")
+                try:
+                    path = mgr().safe_path(name) if name else None
+                except ValueError as e:
+                    raise HTTPException(400, str(e))
+                if path and (not os.path.isfile(path) or os.path.abspath(args.model) == path):
+                    raise HTTPException(400, "Choose a different, installed draft model")
+            candidate.draft, candidate.draft_model = enabled, path
+            if enabled and path:
+                plan = draft_plan(candidate)
+                if not plan["use"]:
+                    raise HTTPException(400, plan["reason"])
+            changes.update(draft=enabled, draft_model=path or "")
+        return candidate, changes
 
     @app.post("/api/settings")
     def set_settings(body: dict):
-        if "parallel" in body or "ctx" in body:
-            apply_performance(body)
-        if "draft" in body or "draft_model" in body:
-            apply_draft(body)
-        if "brave_api_key" in body:
-            shared.SETTINGS["brave_api_key"] = str(body["brave_api_key"] or "").strip()
-            if auth.config_path:
-                update_json(auth.config_path, lambda cfg: cfg.update(brave_api_key=shared.SETTINGS["brave_api_key"]))
-        return get_settings()
+        with settings_lock:
+            if getattr(backend, "configuring", False):
+                raise HTTPException(409, "An engine settings change is still in progress")
+            changes = {}
+            restart = False
+            sched = state["sched"]
+            if body.keys() & {"parallel", "ctx", "draft", "draft_model"}:
+                candidate, changes = engine_changes(body)
+                if backend.status == "loading" or sched.active or sched.waiting:
+                    raise HTTPException(409, "Wait for loading and replies to finish")
+                restart = backend.status != "ok" or any(
+                    getattr(candidate, k) != getattr(backend.args, k, None) for k in changes)
+            if "brave_api_key" in body:
+                changes["brave_api_key"] = str(body["brave_api_key"] or "").strip()
 
-    def apply_performance(body: dict):
-        args = getattr(backend, "args", None)
-        if not args or not (getattr(args, "llama_server", None) or args.model == "echo"):
-            raise HTTPException(status_code=400, detail="Only available with the llama.cpp engine")
-        n = int(body.get("parallel", state["sched"].parallel))
-        ctx = int(body.get("ctx", args.ctx))
-        if n not in (1, 2, 4):
-            raise HTTPException(status_code=400, detail="Replies at once must be 1, 2 or 4")
-        if not 2048 <= ctx <= 131072:
-            raise HTTPException(status_code=400, detail="Context must be between 2K and 128K tokens")
-        sched = state["sched"]
-        if sched.active or sched.waiting:
-            raise HTTPException(status_code=409, detail="Replies are being generated; try again when they're done")
-        if backend.status == "loading":
-            raise HTTPException(status_code=409, detail="The model is still loading; try again when it's ready")
-        if n == sched.parallel and ctx == args.ctx and backend.status == "ok":
-            return
-        args.parallel, args.ctx = n, ctx
-        sched.resize(n)
-        backend.switch(args.model, args.mmproj)  # restarts the engine with the new settings
-        if auth.config_path:
-            update_json(auth.config_path, lambda cfg: cfg.update(parallel=n, ctx=ctx))
+            def commit():
+                if changes and auth.config_path:
+                    update_json(auth.config_path, lambda cfg: cfg.update(changes))
+                if "brave_api_key" in changes:
+                    shared.SETTINGS["brave_api_key"] = changes["brave_api_key"]
+                if "parallel" in changes and changes["parallel"] != sched.parallel:
+                    sched.resize(changes["parallel"])
 
-    def apply_draft(body: dict):
-        """Turns the draft model on or off, or picks another one (a path in the models folder,
-        "" for none); restarts the engine like the performance settings."""
-        args = getattr(backend, "args", None)
-        if not args or not getattr(args, "llama_server", None):
-            raise HTTPException(status_code=400, detail="Only available with the llama.cpp engine")
-        on = bool(body.get("draft", getattr(args, "draft", True)))
-        path = getattr(args, "draft_model", None)
-        if "draft_model" in body:
-            path = None
-            if body["draft_model"]:
-                try:
-                    path = mgr().safe_path(str(body["draft_model"]))
-                except ValueError as e:
-                    raise HTTPException(status_code=400, detail=str(e))
-                if not os.path.isfile(path):
-                    raise HTTPException(status_code=400, detail="Model file not found")
-                if path == os.path.abspath(args.model):
-                    raise HTTPException(status_code=400, detail="That's the model in use; pick a smaller one of its family")
-        sched = state["sched"]
-        if sched.active or sched.waiting:
-            raise HTTPException(status_code=409, detail="Replies are being generated; try again when they're done")
-        if backend.status == "loading":
-            raise HTTPException(status_code=409, detail="The model is still loading; try again when it's ready")
-        if on == getattr(args, "draft", True) and path == getattr(args, "draft_model", None):
-            return
-        args.draft, args.draft_model = on, path
-        backend.switch(args.model, args.mmproj)  # restarts the engine with or without the draft
-        if auth.config_path:
-            update_json(auth.config_path, lambda cfg: cfg.update(draft=on, draft_model=path or ""))
+            if restart:
+                if not backend.reconfigure(candidate, commit, sched):
+                    raise HTTPException(409, "Wait for loading and replies to finish")
+            else:
+                commit()
+            return get_settings()
 
     # ---------------------------------------------------------- self-check (admin)
     def run_selfcheck() -> dict:
@@ -224,6 +240,10 @@ def register(app, deps):
 
     @app.post("/api/models/activate")
     def activate(body: dict):
+        with settings_lock:
+            return activate_idle(body)
+
+    def activate_idle(body):
         if state["sched"].active or state["sched"].waiting:
             raise HTTPException(status_code=409, detail="A reply is being generated; try again when it's done")
         try:

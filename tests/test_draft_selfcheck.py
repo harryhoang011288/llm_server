@@ -289,3 +289,58 @@ def test_page_files_present():
     for name in ("app-voice.js", "app-export.js", "app-selfcheck.js"):
         assert f'src="/static/{name}"' in page and (ROOT / "static" / name).exists()
     assert Path(ROOT / "static" / "app-voice.js").read_text().count("isSecureContext") == 1
+
+
+def test_combined_settings_are_validated_before_restart(make_server, pair, tmp_path):
+    main, draft = pair
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", main, "--models-dir", tmp_path)
+    before = s.get("/health").json()
+    original = s.config.read_bytes()
+    wrong = write_gguf(tmp_path / "wrong.gguf", tokenizer="wrong", size=MB)
+    for bad in ({"draft_model": wrong.name}, {"draft": "false"}, {"draft_model": 42},
+                {"ctx": 8192.5}, {"parallel": True}, {"ctx": None}):
+        body = {"parallel": 4, "ctx": 24576, "brave_api_key": "test", **bad}
+        assert s.post("/api/settings", json=body).status_code == 400
+        assert s.get("/health").json()["engine_pid"] == before["engine_pid"]
+        assert s.config.read_bytes() == original
+    body = {"parallel": 4, "ctx": 24576, "draft": True, "draft_model": draft.name}
+    assert s.post("/api/settings", json=body).status_code == 200
+    assert s.post("/api/settings", json={"ctx": 4096}).status_code == 409
+    h = wait_ready(s)
+    assert h["parallel"] == 4 and h["ctx"] == 24576
+    assert "-md" in engine_args(s)
+    assert json.loads(s.config.read_text())["draft_model"] == str(draft)
+
+
+def test_failed_engine_change_recovers_previous_config(make_server):
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", "--ctx", 8192,
+                    env={"FAKE_OOM_CTX": "65536"})
+    original = s.config.read_bytes()
+    assert s.post("/api/settings", json={"ctx": 65536, "parallel": 4, "brave_api_key": "new"}).status_code == 200
+    h = wait_ready(s)
+    assert h["ctx"] == 8192 and h["parallel"] != 4
+    assert s.config.read_bytes() == original
+    j = s.get("/api/settings").json()
+    assert "Insufficient memory" in j["settings_error"] and not j["brave_key_set"]
+    assert s.stream("still working")[0]
+
+
+def test_backup_integrity_and_cache_invalidation(tmp_path, monkeypatch):
+    import zipfile
+    from llmserver.backups import Backups
+
+    cfg = tmp_path / "config.json"
+    cfg.write_text("{}")
+    b = Backups(str(tmp_path / "bk"), str(cfg), None, None)
+    archive = Path(b.dest) / b.run()["file"]
+    assert sc.check_backups(b, True)["status"] == "ok"
+    with monkeypatch.context() as patch:
+        patch.setattr(zipfile.ZipFile, "testzip", lambda self: pytest.fail("unchanged archive rescanned"))
+        assert sc.check_backups(b, True)["status"] == "ok"
+    archive.write_bytes(b"truncated")
+    assert sc.check_backups(b, True)["status"] == "fail"
+    with zipfile.ZipFile(archive, "w") as z:
+        z.writestr("BACKUP.txt", "instructions")
+        z.writestr("config.json", "original")
+    archive.write_bytes(archive.read_bytes().replace(b"original", b"modified"))
+    assert sc.check_backups(b, True)["status"] == "fail"

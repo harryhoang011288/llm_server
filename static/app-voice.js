@@ -9,15 +9,26 @@ function voiceInputOk() { return !!SpeechRec && window.isSecureContext; }
 function voiceLang() { return store.get("llm_voiceLang", "") || navigator.language || "en-US"; }
 
 function stopListening() { if (listening) listening.stop(); }
+function cancelListening() {
+  const rec = listening;
+  if (!rec) return;
+  listening = null;
+  rec.onresult = rec.onerror = rec.onend = null;
+  $("micBtn").setAttribute("aria-pressed", "false");
+  $("micBtn").classList.remove("on");
+  rec.abort();
+}
 function startListening() {
+  const chat = current;
   const rec = new SpeechRec();
   rec.lang = voiceLang(); rec.interimResults = true; rec.continuous = true;
   const input = $("input"), base = input.value && !/\s$/.test(input.value) ? input.value + " " : input.value;
   rec.onresult = e => {
+    if (rec !== listening || chat !== current) return;
     let text = "";
     for (let i = 0; i < e.results.length; i++) text += e.results[i][0].transcript;
     input.value = base + text.replace(/^\s+/, "");
-    autoGrow();
+    input.dispatchEvent(new Event("input"));
   };
   rec.onerror = e => {
     const why = {
@@ -30,6 +41,7 @@ function startListening() {
     if (why) alert(why);  // "no-speech" and "aborted" need no message
   };
   rec.onend = () => {
+    if (rec !== listening) return;
     listening = null;
     $("micBtn").setAttribute("aria-pressed", "false"); $("micBtn").classList.remove("on");
     input.focus();
@@ -45,9 +57,8 @@ function setupVoiceInput() {
   $("voiceLangLabel").hidden = !ok;
   if (!ok) return;
   $("micBtn").onclick = () => (listening ? stopListening() : startListening());
-  $("form").addEventListener("submit", () => {  // sending stops listening; late results mustn't refill the box
-    if (listening) { listening.onresult = null; listening.abort(); }
-  });
+  $("form").addEventListener("submit", cancelListening);
+  window.addEventListener("pagehide", cancelListening);
   fillVoiceLangs();
   if (window.speechSynthesis) speechSynthesis.addEventListener("voiceschanged", fillVoiceLangs);
   $("voiceLang").onchange = () => store.set("llm_voiceLang", $("voiceLang").value);

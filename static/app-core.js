@@ -150,7 +150,7 @@ function btn(label, fn, title) {
   b.onclick = () => fn(b); return b;
 }
 
-async function loadInfo() {
+async function loadInfo(afterLoad = null) {
   try {
     const hr = await fetch("/health");
     if (needSignIn(hr)) return;
@@ -160,7 +160,8 @@ async function loadInfo() {
     info = { ...info, vision: !!j.vision, ctx: j.ctx, model: j.model };
     if (j.status === "loading") {
       $("model").textContent = j.model + " (loading model, please wait…)";
-      setTimeout(loadInfo, 2000);
+      setTimeout(() => loadInfo(afterLoad), 2000);
+      return;
     } else if (j.status === "error") {
       $("model").textContent = j.model + " (failed to load, see logs)";
       showError("Model failed to load: " + (j.error || "unknown error"));
@@ -169,8 +170,10 @@ async function loadInfo() {
     }
   } catch {
     $("model").textContent = "server not reachable, retrying…";
-    setTimeout(loadInfo, 3000);
+    setTimeout(() => loadInfo(afterLoad), 3000);
+    return;
   }
+  if (typeof afterLoad === "function") afterLoad();
 }
 
 function needSignIn(r) {

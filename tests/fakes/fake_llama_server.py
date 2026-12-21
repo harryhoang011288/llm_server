@@ -32,6 +32,9 @@ if os.environ.get("FAKE_CRASH_FILE") and os.path.exists(os.environ["FAKE_CRASH_F
     print("fake llama-server: crashing on purpose", flush=True)
     sys.exit(3)
 ARGS = sys.argv[1:]
+if "-c" in ARGS and os.environ.get("FAKE_OOM_CTX") == ARGS[ARGS.index("-c") + 1]:
+    print("out of memory", flush=True)
+    sys.exit(1)
 if os.environ.get("FAKE_REJECT_KV") and "-ctk" in ARGS:  # like an engine build without quantized KV cache
     print("fake llama-server: quantized V cache requires flash_attn to be enabled", flush=True)
     sys.exit(1)

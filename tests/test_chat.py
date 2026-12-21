@@ -107,6 +107,9 @@ def test_kv_cache_setting_and_fallback(make_server):
     # An engine that can't start with a quantized KV cache is started again with f16.
     s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", env={"FAKE_REJECT_KV": "1"}, name="old")
     assert s.get("/health").json()["kv_cache"] == "f16"
+    assert s.get("/health").json()["requested_kv_cache"] == "q8_0"
+    engine = next(c for c in s.get("/api/selfcheck").json()["checks"] if c["id"] == "engine")
+    assert engine["status"] == "warn" and "f16" in engine["detail"]
     args = json.loads(s.engine_log().splitlines()[0].split("args: ", 1)[1])
     assert "-ctk" not in args
     text, _ = s.stream("hi")

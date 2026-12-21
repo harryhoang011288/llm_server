@@ -16,9 +16,9 @@ function exportDate(t) {
 }
 function sourcesOf(m) { return (m.searches || []).flatMap(x => x.results || []); }
 
-// The chat as Markdown. Reasoning is included (collapsed) unless Settings hides it; images are noted, not embedded.
-function chatMarkdown(chat) {
-  const withReasoning = $("reasoning").value !== "hide";
+// The chat as Markdown. Reasoning requires explicit opt-in; images are noted, not embedded.
+function chatMarkdown(chat, includeReasoning = false) {
+  const withReasoning = includeReasoning && $("reasoning").value !== "hide";
   const out = [`# ${chat.title || "Chat"}`, "", `*Saved from LLM Chat on ${exportDate()}*`, ""];
   for (const m of chat.messages) {
     if (m.role === "user") {
@@ -31,8 +31,8 @@ function chatMarkdown(chat) {
     } else {
       out.push("## Assistant", "");
       if (withReasoning && m.reasoning)
-        out.push("<details><summary>Reasoning</summary>", "", m.reasoning.trim(), "", "</details>", "");
-      out.push((m.answer || "").trim(), "");
+        out.push("<details><summary>Reasoning</summary>", "", m.reasoning, "", "</details>", "");
+      out.push(m.answer || "", "");
       const made = (m.searches || []).flatMap(x => x.files || []);
       if (made.length) out.push(`*Files made: ${made.map(f => f.name).join(", ")}*`, "");
       const found = sourcesOf(m);
@@ -43,7 +43,7 @@ function chatMarkdown(chat) {
       }
     }
   }
-  return out.join("\n").replace(/\n{3,}/g, "\n\n").trim() + "\n";
+  return out.join("\n");
 }
 function downloadText(name, text, type) {
   const url = URL.createObjectURL(new Blob([text], { type }));
@@ -51,20 +51,20 @@ function downloadText(name, text, type) {
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
-async function exportMarkdown(meta) {
-  try { const c = await chatFor(meta); downloadText(exportFileName(c, ".md"), chatMarkdown(c), "text/markdown;charset=utf-8"); }
+async function exportMarkdown(meta, includeReasoning = false) {
+  try { const c = await chatFor(meta); downloadText(exportFileName(c, ".md"), chatMarkdown(c, includeReasoning), "text/markdown;charset=utf-8"); }
   catch (e) { alert("Couldn't save this chat: " + e.message); }
 }
 
 // PDF: the chat is laid out in #printView (only it is printed), then the print dialog opens.
-async function exportPdf(meta) {
+async function exportPdf(meta, includeReasoning = false) {
   let c;
   try { c = await chatFor(meta); } catch (e) { alert("Couldn't open this chat: " + e.message); return; }
   const view = $("printView"); view.innerHTML = "";
   const h = document.createElement("h1"); h.textContent = c.title || "Chat";
   const sub = document.createElement("div"); sub.className = "pv-sub"; sub.textContent = `Saved from LLM Chat on ${exportDate()}`;
   view.append(h, sub);
-  const withReasoning = $("reasoning").value !== "hide";
+  const withReasoning = includeReasoning && $("reasoning").value !== "hide";
   for (const m of c.messages) {
     const box = document.createElement("section"); box.className = "pv-msg " + m.role;
     const who = document.createElement("div"); who.className = "pv-who"; who.textContent = m.role === "user" ? "You" : "Assistant";
@@ -78,7 +78,7 @@ async function exportPdf(meta) {
       const t = document.createElement("div"); t.className = "pv-text"; t.textContent = m.text || ""; box.appendChild(t);
     } else {
       if (withReasoning && m.reasoning) {
-        const r = document.createElement("div"); r.className = "pv-reasoning"; r.textContent = m.reasoning.trim(); box.appendChild(r);
+        const r = document.createElement("div"); r.className = "pv-reasoning"; r.textContent = m.reasoning; box.appendChild(r);
       }
       const md = document.createElement("div"); md.className = "md"; renderMarkdown(md, m.answer || ""); box.appendChild(md);
       const found = sourcesOf(m);
@@ -108,12 +108,19 @@ function exportMenu(meta, anchor) {
   const pop = $("exportPop");
   if (!pop.hidden && pop.dataset.chat === meta.id) { pop.hidden = true; return; }
   pop.innerHTML = ""; pop.dataset.chat = meta.id;
-  pop.append(btn("Markdown (.md)", () => { pop.hidden = true; exportMarkdown(meta); }, "A text file with the whole chat"),
-             btn("PDF…", () => { pop.hidden = true; exportPdf(meta); }, "Opens the print dialog: choose Save as PDF"));
-  const r = anchor.getBoundingClientRect();
-  pop.style.top = Math.min(r.bottom + 4, window.innerHeight - 90) + "px";
-  pop.style.left = Math.max(8, Math.min(r.left, window.innerWidth - 180)) + "px";
+  const include = document.createElement("input");
+  pop.append(btn("Markdown (.md)", () => { pop.hidden = true; exportMarkdown(meta, include.checked); }, "A text file with the whole chat"),
+             btn("PDF…", () => { pop.hidden = true; exportPdf(meta, include.checked); }, "Opens the print dialog: choose Save as PDF"));
+  include.type = "checkbox";
+  if ($("reasoning").value !== "hide") {
+    const label = document.createElement("label");
+    label.append(include, " Include reasoning");
+    pop.append(label);
+  }
   pop.hidden = false;
+  const r = anchor.getBoundingClientRect();
+  pop.style.top = Math.min(r.bottom + 4, window.innerHeight - pop.offsetHeight - 8) + "px";
+  pop.style.left = Math.max(8, Math.min(r.left, window.innerWidth - pop.offsetWidth - 8)) + "px";
 }
 document.addEventListener("click", e => {
   const pop = $("exportPop");
