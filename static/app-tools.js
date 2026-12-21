@@ -11,7 +11,7 @@ function toolsPicked() {
   const on = myTools.filter(t => !toolsOff.includes(t.name)).map(t => t.name);
   return on.length === myTools.length ? true : on;
 }
-const tableExports = ["transform_table", "compare_tables", "merge_tables", "pivot_table", "validate_table"];
+const tableExports = ["transform_table", "compare_tables", "merge_tables", "pivot_table", "validate_table", "edit_workbook"];
 function tableToolOn() {
   return toolsOn && myTools.some(t => (t.name === "analyze_table" || tableExports.includes(t.name))
     && !toolsOff.includes(t.name));
