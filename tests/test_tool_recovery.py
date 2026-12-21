@@ -1,0 +1,92 @@
+import json
+import threading
+from types import SimpleNamespace
+
+import pytest
+
+from llmserver.tool_loop import stream_with_tools
+from llmserver.tools import Tool
+from office_tools.analyze_table import find_col
+
+
+class Script:
+    def __init__(self, *rounds):
+        self.rounds = list(rounds)
+        self.history = []
+        self.offers = []
+
+    def stream(self, messages, cancel, tools=None, **opts):
+        self.history.append(list(messages))
+        self.offers.append([s["function"]["name"] for s in tools or []])
+        if self.rounds and tools:
+            calls = [dict(id=str(i), type="function", function=dict(name=tools[0]["function"]["name"],
+                         arguments=raw)) for i, raw in enumerate(self.rounds.pop(0))]
+            yield {"tool_calls": calls}
+        else:
+            yield "answer"
+
+
+def run(backend, name="analyze_table", source="built-in", fail=None):
+    seen = []
+
+    def execute(args, ctx):
+        seen.append(args)
+        if fail:
+            raise fail
+        if args["column"] == "bad":
+            raise ValueError("no column 'bad'; columns are: Amount")
+        return "total=42"
+
+    tool = Tool(name, "demo", dict(type="object", required=["column"],
+                properties={"column": {"type": "string"}}), execute, source=source)
+    list(stream_with_tools(backend, [{"role": "user", "content": "sum Amount"}],
+                           threading.Event(), server_tools=[tool]))
+    return seen
+
+
+GOOD = '{"column":"Amount"}'
+BAD = '{"column":"bad"}'
+
+
+@pytest.mark.parametrize("first", ["{", "[]", "{}", BAD])
+def test_repair(first):
+    script = Script([first], [GOOD])
+    seen = run(script)
+    assert seen[-1] == {"column": "Amount"}
+    assert len(seen) == (2 if first == BAD else 1)
+    feedback = json.loads(script.history[1][-1]["content"])
+    assert feedback["retry"] and "column" in feedback["hint"]
+    assert script.history[2][-1]["content"] == "total=42"
+    assert not script.offers[-1]
+
+
+def test_duplicate_and_second_failure():
+    script = Script([BAD], ['{ "column" : "bad" }'], [GOOD])
+    assert run(script) == [{"column": "bad"}]
+    assert not json.loads(script.history[2][-1]["content"])["retry"]
+    assert not script.offers[-1]
+    assert run(Script(["{}"], ["[]"], [GOOD])) == []
+    assert run(Script([BAD], [GOOD, GOOD])) == [{"column": "bad"}, {"column": "Amount"}]
+    assert run(Script([GOOD, GOOD]), name="make_file") == [{"column": "Amount"}]
+
+
+@pytest.mark.parametrize("name,source,error", [
+    ("analyze_table", "built-in", TimeoutError("still running")),
+    ("analyze_table", "built-in", ValueError("ambiguous column")),
+    ("analyze_table", "custom.py", ValueError("bad")),
+    ("edit_workbook", "built-in", ValueError("bad")),
+    ("read_url", "built-in", ValueError("bad")),
+])
+def test_do_not_retry(name, source, error):
+    script = Script([BAD], [GOOD])
+    assert len(run(script, name, source, error)) == 1
+    assert not script.offers[-1]
+    assert not json.loads(script.history[1][-1]["content"])["retry"]
+
+
+def test_ask_instead_of_guessing_columns():
+    table = SimpleNamespace(header=["Net Revenue", "Gross Revenue"])
+    with pytest.raises(ValueError, match="ambiguous.*Net Revenue, Gross Revenue"):
+        find_col(table, "Revenue")
+    assert find_col(table, "Net Revenue") == 0
+    assert find_col(SimpleNamespace(header=["Net Revenue"]), "Revenue") == 0

@@ -396,22 +396,29 @@ def find_col(t: Table, name, what="column"):
     for i, h in enumerate(t.header):
         if h.lower() == name.lower():
             return i
-    for i, h in enumerate(t.header):
-        if _norm(h) == _norm(name):
-            return i
+    def unique(hits):
+        if len(hits) > 1:
+            choices = ", ".join(t.header[i] for i in hits[:12])
+            raise ValueError(f"ambiguous {what} {name!r}; choose an exact column: {choices}")
+        return hits[0] if hits else None
+
+    normalized = unique([i for i, h in enumerate(t.header) if _norm(h) == _norm(name)])
+    if normalized is not None:
+        return normalized
     # "Amount" for "Amount (USD)": the header without its bracketed part, or the only header
     # that starts with / contains the name
     bare = [_norm(re.sub(r"\(.*?\)|\[.*?\]", "", h)) for h in t.header]
     hits = [i for i, b in enumerate(bare) if b == _norm(name)]
-    if len(hits) == 1:
-        return hits[0]
+    if hits:
+        return unique(hits)
     for test in (lambda h: h.startswith(_norm(name)), lambda h: _norm(name) in h):
         hits = [i for i, h in enumerate(t.header) if _norm(name) and test(_norm(h))]
-        if len(hits) == 1:
-            return hits[0]
-    close = difflib.get_close_matches(name.lower(), [h.lower() for h in t.header], n=1, cutoff=0.75)
+        if hits:
+            return unique(hits)
+    lower = [h.lower() for h in t.header]
+    close = difflib.get_close_matches(name.lower(), lower, n=2, cutoff=0.75)
     if close:
-        return [h.lower() for h in t.header].index(close[0])
+        return unique([lower.index(h) for h in close])
     m = re.fullmatch(r"(?i)column\s*([a-z]{1,2}|\d+)", name)
     if m:
         g = m.group(1)

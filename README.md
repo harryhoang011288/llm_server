@@ -734,6 +734,8 @@ With automatic server tools, clear English and Vietnamese requests can narrow th
 
 The server checks tool names and arguments before running a tool or returning it to an app. The validator covers JSON objects, required fields, types, enumerations, nested properties, arrays, length and numeric bounds, and additional properties. Plugins and clients must check other constraints themselves. A supplied document collection must match an allowed name exactly. Omitting it searches all allowed collections.
 
+When a built-in calculator, time, unit conversion or read-only spreadsheet tool reports an input error, the model can correct the arguments once within the same three-round budget. The server blocks identical repeated calls. Ambiguous columns require clarification. Timeouts, downloads, edits, web requests and custom plugin failures do not trigger automatic retries.
+
 A named choice must identify a client function in the request. Invalid choices return HTTP 400. With `required`, a plain response or invalid client call produces HTTP 502 (an error event when streaming). With `none`, all tools are disabled for that request.
 
 If an app defines a tool with the same name as a server tool, the app's tool is used. If the model calls a server tool and an app tool in the same step, only the app's call is returned. `tool_choice` works: `"none"`, `"required"` or one named tool (the server then offers only the app's tools).
