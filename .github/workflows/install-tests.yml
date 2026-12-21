@@ -186,6 +186,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/smoke_test.py --public https://llm.localhost --password $env:TEST_PASSWORD --insecure
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Windows-only engine cleanup regression
+        run: |
+          $testEnv = Join-Path $env:RUNNER_TEMP "engine-test"
+          python -m venv $testEnv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $py = Join-Path $testEnv "Scripts\python.exe"
+          & $py -m pip install -q -r requirements.txt "pytest>=8"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $py -m pytest -q tests/test_linux_cpu.py::test_windows_engines_end_with_a_killed_server
       - name: logs (on failure)
         if: failure()
         run: |
