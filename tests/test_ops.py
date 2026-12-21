@@ -125,6 +125,7 @@ def install_dir(tmp_path):
     d = tmp_path / "install"
     (d / "app").mkdir(parents=True)
     shutil.copy(SERVER, d / "app")
+    shutil.copy(ROOT / "VERSION", d / "app")
     shutil.copytree(ROOT / "static", d / "app" / "static")
     shutil.copytree(ROOT / "llmserver", d / "app" / "llmserver",   # the application package, as installed
                     ignore=shutil.ignore_patterns("__pycache__"))
@@ -274,6 +275,8 @@ def test_build_installer_embeds_current_files(tmp_path):
                  "enable-phone.ps1", "enable-lan.ps1", "set-password.ps1", "app/static/vendor/marked.min.js"):
         assert need in names, need
     assert z.read("app/llm_server.py") == SERVER.read_bytes()
+    for name in ("app/VERSION", "app/DATA_FORMAT", "rollback.py"):
+        assert name in z.namelist()
     for f in sorted((ROOT / "llmserver").glob("*.py")):              # the whole application package
         assert z.read(f"app/llmserver/{f.name}") == f.read_bytes(), f.name
 

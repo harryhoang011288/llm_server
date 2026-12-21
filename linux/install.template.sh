@@ -311,10 +311,12 @@ main() {
 
     # --- 4. Server files -----------------------------------------------------------------
     step "Installing the server files"
-    mkdir -p "$INSTALL_DIR/app" "$INSTALL_DIR/engine" "$DATA_DIR/models" "$DATA_DIR/logs" "$DATA_DIR/knowledge"
-    rm -rf "$INSTALL_DIR/app"
-    mkdir -p "$INSTALL_DIR/app"
-    payload | tar -xz -C "$INSTALL_DIR"
+    mkdir -p "$INSTALL_DIR/engine" "$DATA_DIR/models" "$DATA_DIR/logs" "$DATA_DIR/knowledge"
+    local stage
+    stage=$(mktemp -d "$INSTALL_DIR/.install-XXXXXXXX")
+    payload | tar -xz -C "$stage"
+    "$SYS_PY" -I "$stage/rollback.py" --install-staged
+    rm -rf "$stage"
     chmod 755 "$INSTALL_DIR"/*.sh
     if [ "$DATA_DIR" != "$INSTALL_DIR" ]; then printf '%s\n' "$DATA_DIR" > "$INSTALL_DIR/data-dir.txt"
     else rm -f "$INSTALL_DIR/data-dir.txt"; fi

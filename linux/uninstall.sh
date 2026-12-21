@@ -37,7 +37,7 @@ fi
 if [ "$DATA" != "$DIR" ]; then
     rm -rf "$DIR"
 else  # one folder for both: keep the data files, remove the program
-    rm -rf "$DIR/app" "$DIR/venv" "$DIR/engine" "$DIR/caddy" "$DIR"/*.sh "$DIR/server-mode" "$DIR/data-dir.txt"
+    rm -rf "$DIR/app" "$DIR/app.previous" "$DIR/rollback.py" "$DIR/venv" "$DIR/engine" "$DIR/caddy" "$DIR"/*.sh "$DIR/server-mode" "$DIR/data-dir.txt"
 fi
 case "$DELETE" in
     y|Y|yes) rm -rf "$DATA"; [ -z "$BACKUPS" ] || rm -rf "$BACKUPS"; echo "Data deleted." ;;

@@ -8,6 +8,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 
 FILES = {  # path inside the install folder -> source
+    "app/VERSION": os.path.join(ROOT, "VERSION"),
+    "app/DATA_FORMAT": os.path.join(ROOT, "DATA_FORMAT"),
+    "rollback.py": os.path.join(ROOT, "tools", "rollback.py"),
     "app/llm_server.py": os.path.join(ROOT, "llm_server.py"),
     "app/supervise.py": os.path.join(ROOT, "windows", "supervise.py"),   # shared by both systems
     **{f"app/static/{n}": os.path.join(ROOT, "static", n)   # index.html, login.html, app.css, app-*.js

@@ -155,6 +155,7 @@ async function loadInfo() {
     const hr = await fetch("/health");
     if (needSignIn(hr)) return;
     const j = await hr.json();
+    $("appVersion").textContent = j.app_version ? "LLM Server v" + j.app_version : "";
     info.local = j.local;
     info = { ...info, vision: !!j.vision, ctx: j.ctx, model: j.model };
     if (j.status === "loading") {

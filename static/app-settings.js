@@ -138,3 +138,17 @@ for (const id of ["rate", "autoRead"]) {
   if (el.type === "checkbox") { el.checked = store.get(key, "0") === "1"; el.onchange = () => store.set(key, el.checked ? "1" : "0"); }
   else { el.value = store.get(key, el.value); el.onchange = () => store.set(key, el.value); }
 }
+
+$("checkUpdate").onclick = async () => {
+  const button = $("checkUpdate"), result = $("updateResult");
+  button.disabled = true;
+  result.textContent = "Checking GitHub…";
+  try {
+    const release = await api("/api/settings/check-update", { method: "POST" });
+    result.textContent = release.available ? "Update available · v" + release.latest : "No newer release";
+  } catch (e) {
+    result.textContent = e.message;
+  } finally {
+    button.disabled = false;
+  }
+};

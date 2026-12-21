@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, List, Optional
 
 from . import state as shared
 from .paths import HERE
+from .releases import VERSION
 from .accounts import Auth, EXTRAS_FREE, EXTRAS_PER_MESSAGE, MIN_PASSWORD
 from .backends import Backend, stop_all_engines, text_only
 from .embeddings import EmbedHolder, EmbeddingBatcher
@@ -56,7 +57,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
                 await batches.close()
             await asyncio.to_thread(stop_all_engines)
 
-    app = FastAPI(title="llm_server", lifespan=lifespan)
+    app = FastAPI(title="llm_server", version=VERSION, lifespan=lifespan)
     app.state.draining = False
     app.mount("/static", StaticFiles(directory=os.path.join(HERE, "static")), name="static")
     state = {"sched": Scheduler(backend, max_queue, parallel)}  # needs Python 3.10+
@@ -262,7 +263,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
     def health(request: Request):
         s = state["sched"]
         status = getattr(backend, "status", "ok")
-        return {"status": "draining" if app.state.draining else status, "error": getattr(backend, "error", None),
+        return {"app_version": VERSION, "status": "draining" if app.state.draining else status, "error": getattr(backend, "error", None),
                 "embeddings": embedder.status if embedder else "off",
                 "engine_pid": getattr(getattr(getattr(backend, "backend", None), "proc", None), "pid", None),
                 "watchdog": dict(getattr(backend, "watch", {}) or {},
