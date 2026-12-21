@@ -3,15 +3,16 @@
 "use strict";
 // cont: an assistant message to continue (it was cut off at max tokens).
 async function generate(cont = null, maxOverride = null) {
+  followLatest();
   const chat = current;  // the reply belongs to this chat even if you switch away
   const messages = apiMessages();  // when continuing, ends with the partial answer
-  const m = cont || { role: "assistant", answer: "", reasoning: null, stats: null };
+  const m = cont || { role: "assistant", createdAt: Date.now(), answer: "", reasoning: null, stats: null };
   const base = cont ? { answer: m.answer, completion: (m.stats && m.stats.completion) || 0 } : null;
   if (!cont) chat.messages.push(m);
-  controller = new AbortController();
+  const active = controller = new AbortController();
   setBusy(true);
   renderMessages();
-  const el = $("messages").lastElementChild;
+  replyStatus("Waiting for reply…");
   let raw = "", t0 = 0, pieces = 0, usage = null, tps = null, failed = null, timer = null, finish = null;
   const apply = () => {
     const p = splitThink(raw);
@@ -22,14 +23,17 @@ async function generate(cont = null, maxOverride = null) {
   const paint = () => {
     timer = null;
     const p = apply();
-    if (chat === current) { el._update(true, p.thinking); scrollDown(); }
+    if (chat === current && controller === active) {
+      $("messages").lastElementChild?._update?.(true, p.thinking);
+      scrollDown();
+    }
   };
   paint();
   try {
     const r = await fetch("/v1/chat/completions", {
-      method: "POST", headers: headers(), signal: controller.signal,
+      method: "POST", headers: headers(), signal: active.signal,
       body: JSON.stringify({
-        messages, stream: true,
+        messages, stream: true, queue_updates: true,
         temperature: chatTemp(chat),
         web_search: web && !cont,
         knowledge_base: docsOn && !cont ? (docsCols && docsCols.length ? docsCols : true) : false,
@@ -61,6 +65,8 @@ async function generate(cont = null, maxOverride = null) {
         if (data === "[DONE]") continue;
         const j = JSON.parse(data);
         if (j.error) throw new Error(j.error.message);
+        if (controller === active && j.queue_position) replyStatus("Queue position " + j.queue_position);
+        if (controller === active && j.choices?.[0]?.delta?.role) replyStatus("Generating…");
         if (j.usage) usage = j.usage;
         if (j.tokens_per_second) tps = j.tokens_per_second;
         if (j.choices?.[0]?.finish_reason) finish = j.choices[0].finish_reason;
@@ -72,9 +78,9 @@ async function generate(cont = null, maxOverride = null) {
         }
         const piece = j.choices?.[0]?.delta?.content;
         if (piece) {
-          if (!t0) t0 = performance.now();
+          if (!t0) { t0 = performance.now(); if (controller === active) replyStatus(); }
           pieces++; raw += piece;
-          if (!timer) timer = setTimeout(paint, 60);
+          if (!timer) timer = setTimeout(paint, Math.min(300, 80 + raw.length / 50));
         }
       }
     }
@@ -85,7 +91,7 @@ async function generate(cont = null, maxOverride = null) {
     apply();
     const secs = t0 ? (performance.now() - t0) / 1000 : 0;
     if (raw) {
-      m.finish = finish || (failed ? "error" : "stop");
+      m.finish = active.signal.aborted ? "stopped" : finish || (failed ? "error" : "stop");
       m.stats = {
         tps: tps || (secs > 0.3 ? +(pieces / secs).toFixed(1) : null),
         completion: ((usage && usage.completion_tokens) || pieces || 0) + (base ? base.completion : 0) || null,
@@ -93,15 +99,16 @@ async function generate(cont = null, maxOverride = null) {
       };
     }
     if (!raw && !base) chat.messages.splice(chat.messages.indexOf(m), 1);  // drop an empty reply
+    if (controller !== active) { await save(chat); return; }
     controller = null;
     // Draw the finished reply before Send comes back, so the button never says "done"
     // while the last pieces are still unformatted (saving can take a moment).
     if (chat === current) {
       renderMessages();
       if (raw) updateMeter(m.stats);
-      if (raw && !failed && $("autoRead").checked && m.answer) toggleRead(m, null);
+      if (raw && !active.signal.aborted && !failed && $("autoRead").checked && m.answer) toggleRead(m, null);
       if (failed) showError(failed, true);
-      $("input").focus();
+      if (followReply) $("input").focus({ preventScroll: true });
     }
     setBusy(false);
     await save(chat);
@@ -112,16 +119,21 @@ function sendMessage() {
   const text = $("input").value.trim();
   if (!text && !pendingImages.length && !pendingFiles.length) return;
   if (!current) newChat();
-  current.messages.push({ role: "user", text, images: pendingImages.slice(), files: pendingFiles.slice() });
+  $("input").value = ""; saveDraft(); autoGrow();
+  followLatest();
+  current.messages.push({ role: "user", createdAt: Date.now(), text, images: pendingImages.slice(), files: pendingFiles.slice() });
   if (current.title === "New chat")
     current.title = (text || (pendingFiles[0] && pendingFiles[0].name) || "Image").replace(/\s+/g, " ").slice(0, 48);
   pendingImages = []; pendingFiles = []; renderAttachments();
-  $("input").value = ""; autoGrow();
-  renderMessages();
+  const chat = current;
+  const prep = controller = new AbortController();
+  setBusy(true);
   save();
-  summarizing = true; setBusy(true); $("send").disabled = true;
-  ensureMemory(current).finally(() => {
-    summarizing = false; $("send").disabled = false;
+  renderMessages();
+  ensureMemory(chat, prep.signal).finally(() => {
+    if (controller !== prep) return;
+    controller = null;
+    if (prep.signal.aborted) { setBusy(false); renderMessages(); return; }
     generate();
   });
 }
@@ -151,7 +163,7 @@ function editLast() {
   const m = current.messages[i];
   current.messages.splice(i);
   if (current.memory && current.memory.upto >= i) delete current.memory;  // summary covered edited part
-  $("input").value = m.text; autoGrow();
+  $("input").value = m.text; autoGrow(); saveDraft();
   pendingImages = (m.images || []).slice(); pendingFiles = (m.files || []).slice(); renderAttachments();
   renderMessages(); save();
   $("input").focus();
@@ -252,7 +264,7 @@ function renderAttachments() {
     box.appendChild(n);
   }
   box.classList.toggle("has", pendingImages.length + pendingFiles.length > 0);
-  $("send").disabled = pendingFiles.some(f => f.loading);
+  $("send").disabled = !controller && pendingFiles.some(f => f.loading);
 }
 
 function view(src) { $("viewer").querySelector("img").src = src; $("viewer").classList.add("open"); }
@@ -265,12 +277,11 @@ function autoGrow() {
 
 $("form").addEventListener("submit", e => {
   e.preventDefault();
-  if (summarizing) return;
   if (controller) { controller.abort(); return; }
   sendMessage();
 });
 $("input").addEventListener("keydown", e => {
-  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("form").requestSubmit(); }
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!controller) $("form").requestSubmit(); }
 });
 $("input").addEventListener("input", autoGrow);
 $("input").addEventListener("paste", e => {

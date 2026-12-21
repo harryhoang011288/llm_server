@@ -247,6 +247,15 @@ Key properties:
 
 ---
 
+### Optional chat queue events
+
+For streaming `POST /v1/chat/completions`, set `queue_updates` to `true` to receive
+`data: {"queue_position":2}` and subsequent position changes on the same stream.
+Positions start at one and exclude active requests. Immediate admission skips these
+events. A full queue still returns HTTP 503. After a position event has started
+the response, shutdown expiry sends a stream error and `[DONE]`. Omitting the
+option preserves the usual stream format.
+
 ## 5. Security model
 
 ### 5.1 Identity resolution (`Auth.allowed`)

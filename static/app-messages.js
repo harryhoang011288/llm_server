@@ -37,7 +37,7 @@ function onSearch() {
 function closeSidebar() { $("sidebar").classList.remove("open"); $("scrim").classList.remove("open"); }
 
 async function save(chat = current) {
-  if (!chat || !chat.messages.length) return;
+  if (!chat || chat._deleted || !chat.messages.length) return;
   chat.updated = Date.now();
   loadedChats.set(chat.id, chat);
   const meta = { id: chat.id, title: chat.title, updated: chat.updated, assistantId: chat.assistantId };
@@ -49,18 +49,32 @@ async function save(chat = current) {
   catch (e) { showError("Could not save this chat: " + e.message); }
 }
 
-function newChat() {
+// Reuse formatted replies only while viewing this chat.
+let formatted = new WeakMap();
+let opening = 0;
+function leaveChat() {
+  formatted = new WeakMap();
+  saveDraft();
   if (controller) controller.abort();
+  controller = null;
+  setBusy(false);
+  pendingImages = []; pendingFiles = []; renderAttachments();
+  followLatest();
+}
+
+function newChat() {
+  opening++;
+  leaveChat();
+  store.set("llm_open", "");
   current = { id: uid(), title: "New chat", updated: Date.now(), messages: [],
               assistantId: store.get("llm_assistant", "default") };
-  showAssistant();
-  pendingImages = []; pendingFiles = []; renderAttachments();
+  showAssistant(); restoreDraft();
   renderMessages(); renderSidebar(); updateMeter(null); closeSidebar();
   $("input").focus();
 }
 
 async function openChat(meta) {
-  if (controller) controller.abort();
+  const token = ++opening;
   let c = loadedChats.get(meta.id);
   if (!c) {
     try { c = await Chats.get(meta.id); }
@@ -68,7 +82,10 @@ async function openChat(meta) {
     c.messages = c.messages || [];
     loadedChats.set(c.id, c);
   }
+  if (token !== opening) return;
+  leaveChat();
   current = c; store.set("llm_open", c.id);
+  restoreDraft();
   showAssistant();
   renderMessages(); renderSidebar(); closeSidebar();
   const last = [...c.messages].reverse().find(m => m.role === "assistant");
@@ -88,7 +105,13 @@ async function renameChat(meta) {
 
 async function deleteChat(meta) {
   if (!confirm(`Delete "${meta.title}"?`)) return;
-  await Chats.del(meta.id);
+  const deleting = current?.id === meta.id;
+  if (deleting) newChat();
+  const old = loadedChats.get(meta.id);
+  if (old) { old._deleted = true; await old._saving?.catch(() => {}); }
+  try { await Chats.del(meta.id); }
+  catch (e) { if (old) old._deleted = false; throw e; }
+  try { sessionStorage.removeItem(draftKey(meta.id)); } catch {}
   chats = chats.filter(x => x.id !== meta.id);
   if (searchHits) searchHits = searchHits.filter(x => x.id !== meta.id);
   loadedChats.delete(meta.id);
@@ -101,7 +124,7 @@ function lastIndex(role) {
 }
 
 function renderMessages() {
-  const box = $("messages");
+  const box = $("messages"), top = $("chat").scrollTop;
   box.innerHTML = "";
   if (!current || !current.messages.length) {
     box.innerHTML = '<div class="empty">Send a message to start.</div>'; return;
@@ -110,7 +133,7 @@ function renderMessages() {
     if (current.memory && i === current.memory.upto) box.appendChild(memoryNote(current.memory));
     box.appendChild(m.role === "user" ? userBubble(m, i) : assistantBubble(m, i));
   });
-  scrollDown();
+  if (followReply) scrollDown(); else $("chat").scrollTop = top;
 }
 
 function userBubble(m, i) {
@@ -137,12 +160,15 @@ function userBubble(m, i) {
   b.appendChild(document.createTextNode(m.text));
   const acts = document.createElement("div");
   acts.className = "actions";
+  addTime(acts, m);
   acts.appendChild(btn("Copy", el => copyText(m.text, el)));
   if (!controller && i === lastIndex("user")) acts.appendChild(btn("Edit", editLast, "Edit and resend"));
+  if (!controller && i === current.messages.length - 1) acts.appendChild(btn("Retry", retry));
   wrap.append(b, acts);
   return wrap;
 }
 
+const reasoningState = new WeakMap();
 function assistantBubble(m, i) {
   const wrap = document.createElement("div");
   wrap.className = "msg assistant";
@@ -151,7 +177,7 @@ function assistantBubble(m, i) {
   const det = document.createElement("details");
   det.className = "reasoning";
   det.innerHTML = "<summary></summary><div></div>";
-  const ans = document.createElement("div");
+  const ans = formatted.get(m)?.node || document.createElement("div");
   ans.className = "md";
   const srch = document.createElement("div"); srch.className = "searches";
   const srcs = document.createElement("div"); srcs.className = "sources";
@@ -161,12 +187,13 @@ function assistantBubble(m, i) {
   acts.className = "actions";
   const stats = document.createElement("span");
   stats.className = "stats";
+  addTime(acts, m);
   acts.append(stats,
     btn("Copy", el => copyText(m.answer, el)));
   if (window.speechSynthesis) acts.appendChild(btn(speakingMsg === m ? "Stop" : "Read", el => toggleRead(m, el), "Read aloud"));
   if (!controller && i === current.messages.length - 1) {
-    if (m.finish === "length")
-      acts.appendChild(btn("Continue", () => continueLast(m), "The answer hit the max-token limit; keep going"));
+    if (m.finish === "length" || m.finish === "stopped")
+      acts.appendChild(btn("Continue", () => continueLast(m), "Continue this reply"));
     acts.appendChild(btn("Retry", retry, "Generate a new answer"));
   }
   wrap.append(b, acts);
@@ -176,7 +203,12 @@ function assistantBubble(m, i) {
     if (!det.hidden) {
       det.querySelector("summary").textContent = isThinking ? "Thinking…" : "Reasoning";
       det.querySelector("div").textContent = m.reasoning;
-      if (!det.dataset.init) { det.open = mode === "show"; det.dataset.init = "1"; }
+      if (!det.dataset.init) {
+        const previous = reasoningState.get(m);
+        det.open = previous?.mode === mode ? previous.open : mode === "show";
+        det.ontoggle = () => reasoningState.set(m, { mode, open: det.open });
+        det.dataset.init = "1";
+      }
     }
     const found = (m.searches || []).flatMap(x => x.results || []);
     srch.innerHTML = "";
@@ -212,11 +244,16 @@ function assistantBubble(m, i) {
     const linked = found.length ? (m.answer || "").replace(/\[(\d+)\](?!\()/g,
       (all, n) => byN[n] ? `[[${n}]](${byN[n]} "source ${n}")` : all) : m.answer;
     if (m.answer) {
-      renderMarkdown(ans, linked);
-      ans.querySelectorAll('a[title^="source "]').forEach(a => a.classList.add("cite"));
+      if (streaming || formatted.get(m)?.text !== linked) {
+        renderMarkdown(ans, linked, streaming);
+        ans.querySelectorAll('a[title^="source "]').forEach(a => a.classList.add("cite"));
+        if (streaming) formatted.delete(m);
+        else formatted.set(m, { node: ans, text: linked });
+      }
     }
     else ans.textContent = streaming ? (isThinking ? (mode === "hide" ? "Thinking…" : "") : "…") : "";
     stats.textContent = streaming ? "" : statsText(m.stats) +
+      (m.finish === "stopped" ? " · stopped" : "") +
       (m.finish === "length" ? (m.stats ? " · " : "") + "cut off at max tokens" : "");
   };
   wrap._update(false, false);
@@ -254,7 +291,7 @@ function contextEstimate(chat) {
                 chat.messages.slice(from).reduce((a, m) => a + msgChars(m), 0)) + 300;
 }
 
-async function ensureMemory(chat) {
+async function ensureMemory(chat, signal) {
   if (!info.ctx || contextEstimate(chat) <= info.ctx * 0.75) return;
   const from = chat.memory ? chat.memory.upto : 0;
   let cut = chat.messages.length - 3;           // keep the newest messages as they are
@@ -278,7 +315,7 @@ async function ensureMemory(chat) {
     "file details that still matter, and open questions. At most 250 words. Output only the summary.";
   let text;
   try {
-    const r = await fetch("/v1/chat/completions", { method: "POST", headers: { ...headers(), "X-Purpose": "summary" }, body: JSON.stringify({
+    const r = await fetch("/v1/chat/completions", { method: "POST", signal, headers: { ...headers(), "X-Purpose": "summary" }, body: JSON.stringify({
       messages: [{ role: "system", content: "You write compact, factual summaries of conversations." },
                  { role: "user", content: prompt }],
       max_tokens: 900, temperature: 0.3, chat_template_kwargs: { enable_thinking: false } }) });
@@ -287,6 +324,7 @@ async function ensureMemory(chat) {
     text = splitThink(j.choices[0].message.content || "").answer.trim();
     if (!text) throw new Error("empty summary");
   } catch (e) {
+    if (signal.aborted) { status.remove(); return; }
     text = (chat.memory ? chat.memory.text + "\n" : "") + "(Some earlier messages were left out to save space.)";
   }
   chat.memory = { upto: cut, text, at: Date.now() };
@@ -342,7 +380,14 @@ function apiMessages() {
   return out;
 }
 
+function replyStatus(text = "") {
+  $("replyStatus").textContent = text;
+  $("replyStatus").hidden = !text;
+}
 function setBusy(busy) {
+  if (!busy) replyStatus();
+  $("send").disabled = !busy && pendingFiles.some(f => f.loading);
+  $("send").title = busy ? "Stop reply (Esc)" : "Send (Enter)";
   $("send").textContent = busy ? "Stop" : "Send";
   $("send").classList.toggle("primary", !busy);
 }

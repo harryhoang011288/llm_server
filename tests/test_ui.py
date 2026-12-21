@@ -158,3 +158,76 @@ def test_admin_performance_panel(browser, make_server):
     pg.click("#usageClose")
     assert not pg.is_visible("#liveMonitor")
     assert pg.errors == []
+
+
+def test_drafts_theme_and_shortcuts(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    pg.wait_for_function("!!current && !!me")
+    pg.click("#toggleSettings")
+    pg.select_option("#theme", "dark")
+    pg.fill("#input", "unsent")
+    pg.reload()
+    ready(pg)
+    pg.wait_for_function("!!current && !!me")
+    assert pg.input_value("#input") == "unsent"
+    assert pg.locator("html").get_attribute("data-theme") == "dark"
+    send(pg, "first message")
+    pg.fill("#input", "follow up")
+    pg.keyboard.press("Control+Shift+o")
+    assert pg.input_value("#input") == ""
+    pg.keyboard.press("Control+k")
+    assert pg.evaluate("document.activeElement.id") == "search"
+    pg.click(".chat-item")
+    assert pg.input_value("#input") == "follow up"
+    assert not pg.errors
+
+
+def test_code_download_and_timestamps(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    source = "\n".join(f"print({i})" for i in range(20))
+    send(pg, "Example\n```python\n" + source + "\n```")
+    assert pg.locator(".msg time[datetime]").count() == 2
+    assert pg.locator(".md pre.folded").count() == 1
+    bar = pg.locator(".code-actions")
+    bar.get_by_text("Expand", exact=True).click()
+    assert bar.get_by_text("Collapse", exact=True).get_attribute("aria-expanded") == "true"
+    with pg.expect_download() as download:
+        bar.get_by_text("Download", exact=True).click()
+    assert download.value.path().read_text().rstrip() == source
+    assert not pg.errors
+
+
+def test_scroll_and_stop_partial_reply(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    pg.fill("#input", "a long line\n" * 90)
+    pg.keyboard.press("Enter")
+    pg.wait_for_selector(".assistant .md:has-text('You')")
+    pg.evaluate("document.getElementById('chat').scrollTop = 0")
+    pg.wait_for_selector("#latest")
+    pg.keyboard.press("Escape")
+    pg.wait_for_selector(".assistant .stats:has-text('stopped')")
+    assert pg.locator("#chat").evaluate("el => el.scrollTop") < 5
+    pg.click("#latest")
+    assert pg.locator("#latest").is_hidden()
+    assert not pg.errors
+
+
+def test_stop_while_queued(browser, make_server):
+    s = make_server("--model", "echo", "--parallel", 1)
+    pg = page(browser, s)
+    ready(pg)
+    body = {"messages": [{"role": "user", "content": "slow " * 150}], "stream": True}
+    with s.client.stream("POST", "/v1/chat/completions", json=body) as active:
+        lines = active.iter_lines()
+        assert '"assistant"' in next(lines)
+        pg.fill("#input", "waiting")
+        pg.keyboard.press("Enter")
+        pg.wait_for_selector("#replyStatus:has-text('Queue position 1')", timeout=5000)
+        pg.click("#send")
+        pg.wait_for_selector("#send:has-text('Send')")
+        assert pg.locator("#replyStatus").is_hidden()
+        assert pg.locator(".msg.assistant").count() == 0
+    assert not pg.errors

@@ -31,6 +31,7 @@ class Scheduler:
         self.metrics = Measurements()
         self._queue = deque()
         self._streams = set()
+        self._positions = {}
         self._expired = False
         self.resize(parallel)
 
@@ -50,6 +51,15 @@ class Scheduler:
     def _wake(self):
         if self._queue and self.active < self.limit:
             self._queue[0].set()
+
+    def _advance(self):
+        self._wake()
+        # Only web clients that opted in need updates when the queue moves.
+        if self._positions:
+            for number, event in enumerate(self._queue, 1):
+                if event in self._positions and self._positions[event] != number:
+                    self._positions[event] = number
+                    event.set()
 
     def expire(self):
         """End stalled work after the drain period, before Uvicorn cancels connections."""
@@ -73,27 +83,34 @@ class Scheduler:
                 yield piece
 
     @asynccontextmanager
-    async def slot(self):
+    async def slot(self, on_queue=None):
         """Admission and waiter registration run on one event loop without a yield."""
         self.check_capacity()
         start = time.monotonic()
         if self.active >= self.limit or self.waiting:
             ready = asyncio.Event()
             self._queue.append(ready)
+            if on_queue:
+                self._positions[ready] = len(self._queue)
+            position = None
             try:
                 while not self._expired and (self._queue[0] is not ready or self.active >= self.limit):
                     ready.clear()
+                    if on_queue:
+                        current = self._positions[ready]
+                        if current != position:
+                            await on_queue(current)
+                            position = current
                     await ready.wait()
-            except asyncio.CancelledError:
-                self._queue.remove(ready)
+                if self._expired:
+                    raise QueueFull()
+            except BaseException:
                 self.metrics.counts["cancelled"] += 1
-                self._wake()
                 raise
-            if self._expired:
+            finally:
+                self._positions.pop(ready, None)
                 self._queue.remove(ready)
-                self.metrics.counts["cancelled"] += 1
-                raise QueueFull()
-            self._queue.popleft()
+                self._advance()
         self.active += 1
         self._wake()
         self.metrics.samples["queue_seconds"].append(time.monotonic() - start)

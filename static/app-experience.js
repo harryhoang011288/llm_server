@@ -1,0 +1,110 @@
+// Chat preferences and transient composer state. Drafts never leave this tab.
+"use strict";
+const theme = $("theme");
+theme.value = store.get("llm_theme", "system");
+function applyTheme() {
+  const choice = theme.value || "system";
+  document.documentElement.dataset.theme = choice;
+  for (const scheme of ["light", "dark"]) {
+    $("syntax-" + scheme).media = choice === "system" ? "(prefers-color-scheme: " + scheme + ")" :
+      choice === scheme ? "all" : "not all";
+  }
+}
+theme.onchange = () => { store.set("llm_theme", theme.value); applyTheme(); };
+applyTheme();
+
+let followReply = true;
+function followLatest() {
+  followReply = true;
+  $("latest").hidden = true;
+  scrollDown();
+}
+$("chat").addEventListener("scroll", () => {
+  const chat = $("chat");
+  followReply = chat.scrollHeight - chat.clientHeight - chat.scrollTop < 48;
+  $("latest").hidden = followReply;
+}, { passive: true });
+$("latest").onclick = followLatest;
+
+let draftTimer = null;
+function draftKey(id) {
+  return me?.user?.id && id ? "llm_draft:" + me.user.id + ":" + id : null;
+}
+function saveDraft() {
+  clearTimeout(draftTimer);
+  const key = draftKey(current && (current.messages.length ? current.id : "new"));
+  if (!key) return;
+  try {
+    const text = $("input").value;
+    if (text) sessionStorage.setItem(key, text);
+    else sessionStorage.removeItem(key);
+  } catch {} // Storage may be disabled.
+}
+function restoreDraft() {
+  const key = draftKey(current && (current.messages.length ? current.id : "new"));
+  let text = "";
+  try { if (key) text = sessionStorage.getItem(key) || ""; } catch {}
+  $("input").value = text;
+  autoGrow();
+}
+$("input").addEventListener("input", () => {
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(saveDraft, 250);
+});
+window.addEventListener("pagehide", saveDraft);
+
+const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+function addTime(actions, message) {
+  const date = new Date(message.createdAt);
+  if (!Number.isFinite(message.createdAt) || !Number.isFinite(date.getTime())) return;
+  const stamp = document.createElement("time");
+  stamp.dateTime = date.toISOString();
+  stamp.title = date.toLocaleString();
+  stamp.textContent = clock.format(date);
+  actions.append(stamp);
+}
+
+function codeActions(code) {
+  const pre = code.parentElement, source = code.textContent;
+  const language = (code.className.match(/language-([\w+#.-]+)/i)?.[1] || "text").toLowerCase();
+  const bar = document.createElement("div");
+  bar.className = "code-actions";
+  const copy = btn("Copy", b => copyText(source, b), "Copy code");
+  copy.className = "copy-code";
+  bar.append(Object.assign(document.createElement("span"), { textContent: language }), copy,
+    btn("Download", () => {
+      const url = URL.createObjectURL(new Blob([source], { type: "text/plain;charset=utf-8" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "snippet.txt";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
+    }, "Save as plain text"));
+  if (source.trimEnd().split("\n").length > 16) {
+    pre.classList.add("folded");
+    const expand = btn("Expand", b => {
+      const folded = pre.classList.toggle("folded");
+      b.textContent = folded ? "Expand" : "Collapse";
+      b.setAttribute("aria-expanded", String(!folded));
+    });
+    expand.setAttribute("aria-expanded", "false");
+    bar.append(expand);
+  }
+  pre.prepend(bar);
+}
+
+document.addEventListener("keydown", e => {
+  if (e.defaultPrevented || e.isComposing || e.repeat || e.altKey || document.querySelector(".modal.open, #models.open, #viewer.open")) return;
+  const key = e.key.toLowerCase();
+  if (key === "escape" && controller) controller.abort();
+  else if ((e.ctrlKey || e.metaKey) && e.shiftKey && key === "o") newChat();
+  else if ((e.ctrlKey || e.metaKey) && key === "k") {
+    $("sidebar").classList.add("open");
+    $("scrim").classList.add("open");
+    $("search").focus();
+    $("search").select();
+  } else if (key === "/" && !e.ctrlKey && !e.metaKey && !e.target.closest("textarea, input, select, [contenteditable]")) {
+    $("input").focus();
+  } else return;
+  e.preventDefault();
+});
