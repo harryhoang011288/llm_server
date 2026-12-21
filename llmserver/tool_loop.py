@@ -12,6 +12,7 @@ from .knowledge import docs_tool
 from .quality import compact_model
 from .tool_contract import ToolProtocolError, arguments, check_choice
 from .tool_registry import ToolRegistry
+from .tool_routing import shortlist
 from .tools import TOOL_ROUNDS, Tool, ToolContext
 from .websearch import WEB_TOOL, plan_queries, web_search
 
@@ -70,6 +71,8 @@ def stream_with_tools(backend: Backend, messages: List[dict], cancel: threading.
             tool_choice = "required"
     names = {t["function"]["name"] for t in client_tools}
     plugins = {t.name: t for t in (server_tools or []) if t.name not in names}
+    if not client_tools and tool_choice in (None, "auto") and len(plugins) > 1:
+        plugins = shortlist(plugins, messages, ctx)
     web = web and "web_search" not in names
     kb_collections = kb_collections if kb_collections and "search_documents" not in names else None
     own = ([WEB_TOOL] if web else []) + ([docs_tool(kb_collections)] if kb_collections else []) + \

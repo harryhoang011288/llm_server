@@ -1,6 +1,7 @@
 """Bilingual tool benchmark. Replay scripted calls offline or pass --port for model decisions."""
 import argparse
 import json
+import re
 import sys
 import threading
 from collections import Counter
@@ -117,7 +118,9 @@ def evaluate(case, catalog, client=None, thinking=False):
     ok = matched and done == names and (answer == case["result"] if steps else bool(answer))
     row = dict(success=ok, selected=selected)
     if steps:
-        row.update(arguments=matched, answer=answer == case["result"])
+        token = re.escape(case["result"])
+        row.update(arguments=matched, answer=answer == case["result"],
+                   result_present=bool(matched and done == names and re.search(rf"(?<!\d){token}(?!\d)", answer)))
     else:
         row["abstain"] = selected
     if not ok:
