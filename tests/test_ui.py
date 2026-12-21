@@ -267,3 +267,61 @@ def test_installable_as_an_app(browser, make_server):
     pg.goto(s.url + "/")
     ready(pg)
     assert pg.errors == []
+
+FAKE_SPEECH = """
+window.SpeechRecognition = class {
+  start() { setTimeout(() => this.onresult && this.onresult({ results: [[{ transcript: "hello from" }], [{ transcript: " my voice" }]] }), 50); }
+  stop() { setTimeout(() => this.onend && this.onend(), 10); }
+  abort() { setTimeout(() => this.onend && this.onend(), 10); }
+};"""
+
+
+def test_voice_input_export_and_self_check(browser, make_server, tmp_path):
+    s = make_server("--model", "echo")
+    # No speech recognition in this browser: no microphone button
+    ctx = browser.new_context(viewport={"width": 1100, "height": 800})
+    ctx.add_init_script("window.SpeechRecognition = undefined; window.webkitSpeechRecognition = undefined;")
+    pg = ctx.new_page()
+    pg.goto(s.url + "/")
+    ready(pg)
+    assert pg.locator("#micBtn").is_hidden()
+    ctx.close()
+    # With it (a stand-in, as headless browsers have no microphone): spoken words land in the message box
+    ctx = browser.new_context(viewport={"width": 1100, "height": 800})
+    ctx.add_init_script(FAKE_SPEECH)
+    pg = ctx.new_page()
+    pg.errors = []
+    pg.on("pageerror", lambda e: pg.errors.append(str(e)))
+    pg.goto(s.url + "/")
+    ready(pg)
+    pg.fill("#input", "Note:")
+    pg.click("#micBtn")
+    pg.wait_for_function("document.querySelector('#input').value === 'Note: hello from my voice'")
+    assert pg.get_attribute("#micBtn", "aria-pressed") == "true"
+    pg.click("#micBtn")
+    pg.wait_for_function("document.querySelector('#micBtn').getAttribute('aria-pressed') === 'false'")
+    send(pg, "Export **this** chat")
+    pg.wait_for_selector(".chat-item")
+    # Markdown: a .md file with both sides of the chat
+    pg.click(".chat-item .export-btn")
+    with pg.expect_download() as dl:
+        pg.click("#exportPop button:has-text('Markdown')")
+    path = tmp_path / dl.value.suggested_filename
+    dl.value.save_as(path)
+    md = path.read_text(encoding="utf-8")
+    assert path.suffix == ".md" and "## You" in md and "## Assistant" in md and "You said: Export **this** chat" in md
+    # PDF: the chat is laid out for printing and the print dialog opens
+    pg.evaluate("window.print = () => { window.printed = document.querySelector('#printView').innerText; }")
+    pg.click(".chat-item .export-btn")
+    pg.click("#exportPop button:has-text('PDF')")
+    pg.wait_for_function("window.printed && window.printed.includes('You said')")
+    assert pg.evaluate("document.body.classList.contains('printing')")  # until the dialog closes
+    # Self-check: one row per check, with what to do when something needs a look
+    pg.click("#toggleSettings")
+    pg.click("#selfCheckBtn")
+    pg.wait_for_selector(".sc-row")
+    names = pg.locator(".sc-row .sc-name").all_inner_texts()
+    assert "Engine" in names and "Disk space" in names and "Backups" in names
+    assert pg.locator(".sc-summary").inner_text()
+    assert pg.errors == []
+    ctx.close()

@@ -44,6 +44,7 @@ repository root next to them (github.com/harryhoang011288/llm_server); the insta
 28. [Office tools and files for tools (2026-12-20)](#28-office-tools-and-files-for-tools-2026-12-20)
 29. [GitHub repository, splits and review fixes (2026-12-20)](#29-github-repository-splits-and-review-fixes-2026-12-20)
 30. [Faster replies, no leftover engines, home-screen app (2026-12-21)](#30-faster-replies-no-leftover-engines-home-screen-app-2026-12-21)
+31. [Draft model, self-check, voice input and chat export (2026-12-21)](#31-draft-model-self-check-voice-input-and-chat-export-2026-12-21)
 
 ---
 
@@ -646,7 +647,8 @@ Bodies are parsed as JSON regardless of `Content-Type` (Ollama clients often omi
 | GET | `/api/connect` | admin | Public (server mode), local, LAN and Tailscale URLs, model, embeddings status. |
 | GET/POST | `/api/backups` | admin | List backups and the last result / make one now (`400` when backups are off). |
 | GET | `/api/remote` | admin | Tailscale installed/serving status and URL. |
-| GET/POST | `/api/settings` | admin | `brave_api_key`, `parallel` (1/2/4), `ctx` (2K–128K); applying parallel/ctx restarts the engine (`409` while busy). |
+| GET/POST | `/api/settings` | admin | `brave_api_key`, `parallel` (1/2/4), `ctx` (2K–128K), `draft` (on/off), `draft_model` (path in the models folder, `""` = none); applying parallel/ctx/draft restarts the engine (`409` while busy). GET also returns `draft`: `{use, model, reason, enabled, drafted, accepted}` (§31). |
+| GET | `/api/selfcheck` | admin (not key) | Runs the self-check (§31) → `{checks: [{id, name, status: ok/warn/fail/off, detail, fix, action?}], summary, time}`. |
 | GET | `/api/stats?days=30` | user | Totals, by day/model/client/endpoint/user; members get only their own (`mine: true`). |
 | GET | `/api/tools` | user | The server tools this account may use (`name`, `description`, `source`). The admin (not with a key) gets every tool with `enabled`, `available`, `requires`, `parameters`, `timeout`, plus `problems` (files that failed to load) and `folder`; `can_edit` says which. |
 | POST | `/api/tools/reload` | admin | Reads the tools folder again → `{tools, problems}`. |
@@ -916,8 +918,13 @@ Chat engine:
 ```
 llama-server -m <model.gguf> -c <ctx> -ngl <999|layers|0 on CPU> --host 127.0.0.1 --port <free> [-t <threads>]
              --cache-ram <MB> [-ctk <kv> -ctv <kv> (unless kv_cache is f16)]
-             --jinja -np <parallel> [--kv-unified (if parallel > 1)] [--mmproj <vision.gguf>] [extra args]
+             --jinja -np <parallel> [--kv-unified (if parallel > 1)] [--mmproj <vision.gguf>]
+             [-md <draft.gguf> --spec-type draft-simple -ngld <99|0 on CPU> [-ctkd <kv> -ctvd <kv>] --spec-draft-n-max 16 --spec-draft-p-min 0.75]
+             [extra args]
 ```
+The draft options (§31) are added only when `draft.plan()` says the draft can help; if the engine
+doesn't start with them (an older build, no memory left), it is started again without them and the
+reason is shown in Settings and the self-check.
 **KV cache** (`--kv-cache`, config `kv_cache`: `q8_0` default, `f16`, `q4_0`): the conversation's
 attention keys and values at 8 bits take 34 bytes per 32 values instead of 64 (about 53 %). The
 server passes no `-fa` flag: llama.cpp's default `-fa auto` turns flash attention on wherever the
@@ -1013,6 +1020,10 @@ headers (f16: 8 full-attention layers × 4 KV heads × 256 × K+V × 2 bytes = 3
 the 27B; 20 KiB for the 35B-A3B), so e.g. the 27B at 64K in q8_0 takes 2.1 GiB, what 32K took in f16.
 The 8 GB preset keeps 16K (it was already tight with the vision file); q8_0 frees about 240 MB there.
 Not yet measured on a GPU.
+
+The 11, 15 and 22 GB presets also get the **draft model** `unsloth/Qwen3.5-0.8B-GGUF`
+`Qwen3.5-0.8B-Q8_0.gguf` (0.81 GB; `draft_url` in the `recommend` output; §31). Not the 8 GB one
+(the 9B model and its vision file nearly fill it) or the 35B-A3B MoE one (no gain expected).
 
 Vision files come from the same repo (`mmproj-BF16.gguf`, then `mmproj-F16.gguf`). All preset file
 names (9B Q4_K_M/Q8_0, 27B Q4_K_M 16.7 GB, 35B-A3B Q4_K_M 22.0 GB, their mmproj files, the 2B/4B CPU
@@ -1112,6 +1123,19 @@ messages after `upto`. The UI still shows every message with an expandable "summ
 - Images resized to ≤1280 px JPEG (q 0.85) before upload; max 4 per message.
 - Reasoning shown collapsed/expanded/hidden; history sent back to the model contains answers only.
 - Read aloud: Markdown stripped, split into ≤220-character chunks for `speechSynthesis`.
+- **Voice input** (`app-voice.js`): a 🎤 button beside Send when the browser has `SpeechRecognition`
+  (Chrome, Edge, Safari; not Firefox) and the page is a secure context (HTTPS or this PC; plain http on
+  a LAN address hides it). Interim results fill the message box (appended to what was typed); press
+  again to stop; Send stops it and ignores late results. Language: Settings > Voice input language
+  (`llm_voiceLang`, default the device's). Chrome and Edge send the audio to Google's / Microsoft's
+  speech service; nothing goes through this server.
+- **Save a chat** (`app-export.js`, ⤓ next to a chat in the list): **Markdown** builds a `.md` file in the
+  browser (You/Assistant headings, attachments named, images noted not embedded, reasoning in a
+  collapsed `<details>` unless Reasoning is set to Hidden, sources as a numbered list). **PDF** lays the
+  chat out in `#printView` (print CSS shows only it) and opens the print dialog: "Save as PDF" on
+  desktop, Android and iOS. No PDF library; the suggested file name is the chat title.
+- **Self-check** (Settings > Self-check…, admin): runs `GET /api/selfcheck` and lists each check with
+  what to do; the Backups row has **Back up now**.
 - Permissions: admin-only controls and disallowed features are hidden for members (cosmetic;
   the server enforces).
 - Mobile (< 800 px): two-row header, sidebar as overlay, Models button moves into Settings.
@@ -1255,6 +1279,8 @@ Each option can also be set via environment variable `LLM_<NAME>` (e.g. `LLM_POR
 | `--llama-server` | — | Path to `llama-server(.exe)` (or a `.py` fake) |
 | `--llama-args` | — | Extra engine arguments |
 | `--mmproj` | — | Vision projector |
+| `--draft-model` | — | Draft model for speculative decoding (§31); used only when it fits the model |
+| `--no-draft` | — | Don't use the draft model |
 | `--embed-model` | — | Embedding GGUF (or `echo`) |
 | `--ctx` | 16384 | Context pool |
 | `--parallel` | 2 | 1, 2 or 4 slots |
@@ -1311,6 +1337,8 @@ for non-interactive use), `chat --model …` (terminal chat), `backup --config <
 | `tool_settings` | Manage tools | `{name: {"enabled": bool}}`; tools not listed use their default (built-ins on, plugins per `ENABLED`) |
 | `read_url_any_link` | you | `true` lets `read_url` open any public link, not only ones the user wrote (§5.7) |
 | `files_keep_days`, `files_quota_mb` | you | Files for tools (§9.4): days kept (default 7) and space per account (default 200 MB) |
+| `draft_model` | installer (12 GB+ GPU presets), Models (Use as draft) | Draft model path (§31); `""` = none (the installer then never adds one again) |
+| `draft` | Settings | `false` = keep the draft model set up but don't use it (`--no-draft`) |
 
 ### 16.3 Environment variables
 
@@ -1350,7 +1378,8 @@ each with its own temporary folder, and replace external systems with fakes:
 | `test_auth.py` | PC-only default, password migration, sessions/sign-out, lockout (slow), keys, cross-site/DNS-rebinding refusal and key apps under CORS, member permissions and limits, collection filtering, private chats, disable/password change |
 | `test_search_models_kb.py` | Web search (DDG, Brave, fallback), private-address blocking (direct, redirect, DNS, pinning), model manager flow, resume, chunking, knowledge base, embedding upgrade |
 | `test_ops.py` | Engine watchdog (crash, crash loop, freeze — POSIX/slow), no orphan engines, supervisor, tray notifications, engine update + rollback, installer build, PowerShell checks (real parser on Windows) |
-| `test_ui.py` | Playwright: rendering, member view + limit, document citations, phone header |
+| `test_ui.py` | Playwright: rendering, member view + limit, document citations, phone header, voice input (stand-in recognizer), Markdown/PDF export, self-check panel |
+| `test_draft_selfcheck.py` | GGUF header reading, when the draft is used and why not, engine flags, Settings on/off and another draft, engine that refuses the draft, each self-check (engine, draft, disk, backups, HTTPS with a local TLS server), `/api/selfcheck` admin-only |
 | `test_server_mode.py` | Proxy port never local (any headers), proxied sign-in/keys/Secure cookie, 12-character rule, forced change of short old passwords on a public server (not on a PC), loopback-only host check, lockout by the proxy's address that survives a restart (slow), GPU presets, backup contents/consistency/retention, restore into another folder (documents still open), backup schedule, supervisor data folder, clean stop and service exit code, server-mode options, installer contents |
 
 | `test_linux_cpu.py` | CPU engine flags (`-ngl 0`, `-t`) for chat and embedding engines, `device` in `/health` and `/api/models`, CPU presets and RAM fit labels, `hardware`/`recommend` CLI, supervisor passes device/threads, llama.cpp release picking for Linux/Windows CPU/CUDA 12/13 (names checked against a real release), `engine-pick` CLI, tray CPU updates, `install.sh` payload, `bash -n` + shellcheck, a full desktop-mode install → run → update (settings, password and embedding model kept) → stop (no processes left) → uninstall (data kept) with a fake engine tarball (slow), a crashed server's engines killed by the supervisor |
@@ -1936,8 +1965,8 @@ files; per-member permissions), `reasoning_content` as a separate field for API 
 **3. Suggested, not built** (user has seen these): restore command/UI, GPU guard
 (pause while gaming), keep-awake, self-check report, prompt library, pinned/folder chats,
 compare models, share chat link, memory about you, code runner, scheduled prompts, folder
-watcher, webhooks, voice input, export chats. (Home-screen app: done, §14.5.) Also suggested
-2026-12-20: a draft model for speculative decoding, a self-check page.
+watcher, webhooks. (Home-screen app: done, §14.5. Voice input, export chats, the self-check
+report and the draft model for speculative decoding: done, §31.)
 
 ## 28. Office tools and files for tools (2026-12-20)
 
@@ -2041,3 +2070,77 @@ done on branches and merged into `main` by pull request. What landed that day, i
 - **Home-screen app** (§14.5): manifest, icons, a service worker that caches nothing; the browser test checks
   Chromium's installability report, that the worker controls the page, that no cache exists and the offline page.
   The Context size choice in Settings now also offers 64K and 128K.
+
+## 31. Draft model, self-check, voice input and chat export (2026-12-21)
+
+### 31.1 Draft model (speculative decoding)
+
+A small model of the main model's family guesses up to 16 next tokens; the main model checks them in
+one batch and keeps the run up to the first wrong guess, plus its own next token. The text is what the
+main model alone would write (llama.cpp verifies by rejection sampling at temperature > 0).
+
+- **Which draft:** `unsloth/Qwen3.5-0.8B-GGUF` `Qwen3.5-0.8B-Q8_0.gguf` (0.81 GB). Qwen3.5 has MTP heads
+  that llama.cpp could use (`--spec-type draft-mtp`), but the unsloth GGUFs of the 0.8B, 9B, 27B and
+  35B-A3B have no `nextn` tensors (headers read 2026-12-21), so a separate draft is the option. All
+  Qwen3.5 sizes share the tokenizer (`gpt2`/`qwen35`, 248,320 tokens, same eos).
+- **When (`draft.plan()`):** a draft file is set and on in Settings; the file exists and is a GGUF; it is
+  not the main model; same tokenizer model, pre-tokenizer, bos/eos ids and vocabulary size within 128
+  (llama.cpp's own rule); at most a quarter of the main model's file size; the main model isn't a
+  mixture of experts (`<arch>.expert_count`: an A3B model already reads ~3B weights per token, and
+  checking a batch of guesses wakes more experts). Each "no" has a plain reason shown in Settings and
+  the self-check. On the processor it is allowed, with a note (see the numbers).
+- **Flags (llama.cpp master `6a72ead`, 2026-12-20):** `-md <file> --spec-type draft-simple -ngld 99`
+  (0 on CPU) `--spec-draft-n-max 16 --spec-draft-p-min 0.75`, plus `-ctkd/-ctvd` = the main model's
+  `kv_cache` when it isn't f16. `--spec-type` is required: with `-md` alone the type stays `none`. The
+  old `--draft-max/--draft-min` names were removed upstream. An engine that exits while loading with
+  these flags is started again without them (then the 8-bit KV fallback of §30 still applies).
+- **Counts:** llama-server's last chunk carries `timings.draft_n` / `draft_n_accepted`; the backend adds
+  them up (not sent to clients); Settings and the self-check show the share kept. The self-check warns
+  below 35 % after 300 guesses.
+- **Installers:** the 12, 16 and 24 GB GPU presets fetch it into `models/unsloth__Qwen3.5-0.8B-GGUF/`
+  when the model in use is the preset's own and `config.json` has no `draft_model` key yet (a key, even
+  `""`, means the admin decided). `-NoDraft` / `--no-draft` skip it. Not on 8 GB (the 9B with its vision
+  file nearly fills it), on CPU, or for the 35B-A3B. `-NoModel` never picks the draft as the main model.
+- **Models panel:** "Use as draft" on a model at most a quarter the size of the one in use; "No draft"
+  on the current draft (`POST /api/settings {draft_model}`; restarts the engine).
+
+**Measured here** (real llama.cpp `6a72ead` CPU build, 4 vCPU, `-ctk/-ctv q8_0`, temperature 0.7, thinking
+off, 6 prompts: Python function, 150-word explanation, list of capitals, email, SQL query, three tips;
+up to 200 tokens each; generation tok/s from the server's timings):
+
+| Main model | Draft | Average | Code / list / SQL | Prose / email / tips | Kept |
+|---|---|---|---|---|---|
+| 9B Q4_K_M | none | 4.56 | 4.88 / 4.58 / 4.44 | 4.54 / 4.50 / 4.42 | |
+| 9B Q4_K_M | 0.8B Q8_0, n-max 16, p-min 0.75 | **5.86 (+28 %)** | 7.05 / 8.65 / 7.06 | 3.88 / 4.33 / 4.18 | 84 % |
+| 9B Q4_K_M | 0.8B Q8_0, n-max 8, p-min 0.75 | 5.56 | 6.71 / 8.05 / 6.22 | 4.06 / 4.32 / 3.98 | 86 % |
+| 4B Q4_K_M | none | 7.69 | 7.37 / 7.53 / 7.40 | 8.03 / 8.24 / 7.59 | |
+| 4B Q4_K_M | 0.8B Q4_K_M, n-max 16, p-min 0.75 | 7.80 (+1 %) | 10.3 / 8.83 / 9.18 | 6.03 / 6.35 / 6.14 | 89 % |
+
+Earlier runs (f16 KV, 3 prompts) showed why p-min matters: without it (llama.cpp default 0) only 33 % of
+8 guesses were kept and the average gain was 8 %; p-min 0.6 gave +24 %, 0.75 with 16 gave +39 %. On a GPU
+checking 16 tokens costs about as much as one, so the gain should be larger than on the processor, and
+the prose penalty smaller; **not measured on a GPU yet.** Also checked with the real engine: 9B + vision
+file + draft + 2 slots + q8_0 cache read an image correctly, two replies at once worked, 79 % of guesses kept.
+
+### 31.2 Self-check (`selfcheck.py`, `GET /api/selfcheck`, Settings > Self-check…)
+
+One row per check, `ok` / `warn` / `fail` / `off` (not set up), with `detail` and `fix` in plain words:
+engine (status, process alive, `/health` answer time, a watchdog restart in the last 24 h), model (file,
+size, context, slots, vision file present), draft (§31.1), embedding engine, disk space (one line per disk
+of the data, models and backups folders; warn below 10 GB, fail below 2 GB), backups (off; failed; none
+yet; newest older than 26 h; the row offers **Back up now**), HTTPS certificate on a public server (Caddy on
+`127.0.0.1:443` asked for the public name: not answering, expired, untrusted, `tls internal`, under 14
+days left; then whether the domain resolves and reaches the server from itself, a warning only since some
+clouds block that), and tool files that failed to load. Restart and log hints follow the platform
+(services, systemd, tray, run.sh). Live numbers (queue, GPU memory, restarts over time) stay in Usage >
+Server performance (added in pull request 18); the self-check points there. The certificate is decoded with Python's
+own `ssl._ssl._test_decode_cert` (no extra package). Tests use a local TLS server with an openssl-made
+certificate (`LLM_SELFCHECK_TLS_PORT` / `selfcheck.TLS_PORT`).
+
+### 31.3 Voice input and saving a chat
+
+See §14.4. Voice input uses the browser's `SpeechRecognition` only (no server part, no model); it needs
+a secure context, so on a home network it shows over Tailscale HTTPS or on the PC itself. The PDF is the
+browser's print-to-PDF of a print-only layout, so no PDF library ships; the browser test replaces
+`window.print` and checks the layout's text, and downloads the Markdown file.
+

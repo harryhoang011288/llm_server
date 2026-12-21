@@ -40,6 +40,7 @@
 #   --embed-url <url>      embedding model to download
 #   --embed-file <path>    use an embedding .gguf you already have
 #   --no-model / --no-vision / --no-embeddings
+#   --no-draft             don't download the draft model (GPUs with 12 GB+ get a small one that speeds up replies)
 #   --api-key <key>        require this key for the API from other devices
 #   --password <pw>        admin sign-in password (12+ characters; or set LLM_PASSWORD).
 #                          Server mode asks if none is set.
@@ -71,7 +72,7 @@ SERVER_MODE=0; DOMAIN=""; ACME_EMAIL=""; TLS_INTERNAL=0; PROXY_PORT=8001
 INSTALL_DIR=""; DATA_DIR=""; PORT=8000; CTX=""; PARALLEL=""; FORCE_CPU=0; THREADS=""
 MODEL_URL=""; MODEL_FILE=""; VISION_URLS=(); EMBED_FILE=""
 EMBED_URL="https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/main/nomic-embed-text-v1.5.Q8_0.gguf"
-EMBED_URL_SET=0; NO_MODEL=0; NO_VISION=0; NO_EMBEDDINGS=0; API_KEY=""; API_KEY_SET=0; PASSWORD="${LLM_PASSWORD:-}"
+EMBED_URL_SET=0; NO_MODEL=0; NO_VISION=0; NO_DRAFT=0; NO_EMBEDDINGS=0; API_KEY=""; API_KEY_SET=0; PASSWORD="${LLM_PASSWORD:-}"
 LISTEN_ALL=0; NO_SERVICE=0; BACKUP_DIR=""; BACKUP_KEEP=14; BACKUP_KEEP_SET=0; PORT_SET=0
 ENGINE_TAG=""; ENGINE_FILE=""; CADDY_VERSION=""; CADDY_FILE=""; NO_SYSTEMD=0
 
@@ -99,6 +100,7 @@ while [ $# -gt 0 ]; do
         --embed-file) need_value "$@"; EMBED_FILE="$2"; shift ;;
         --no-model) NO_MODEL=1 ;;
         --no-vision) NO_VISION=1 ;;
+        --no-draft) NO_DRAFT=1 ;;
         --no-embeddings) NO_EMBEDDINGS=1 ;;
         --api-key) need_value "$@"; API_KEY="$2"; API_KEY_SET=1; shift ;;
         --password) need_value "$@"; PASSWORD="$2"; shift ;;
@@ -401,7 +403,8 @@ main() {
     local model_url_now="$MODEL_URL"; [ -n "$model_url_now" ] || model_url_now=$(rec_get '["model_url"]')
     if [ "$NO_MODEL" = 1 ]; then
         step "Skipping model download (--no-model)"
-        MODEL_PATH=$(find "$models_dir" -maxdepth 2 -name '*.gguf' ! -name 'mmproj*' ! -path '*/embeddings/*' -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -n1 | cut -d' ' -f2-)
+        MODEL_PATH=$(find "$models_dir" -maxdepth 2 -name '*.gguf' ! -name 'mmproj*' ! -path '*/embeddings/*' -printf '%T@ %p\n' 2>/dev/null | sort -rn | cut -d' ' -f2- \
+                     | grep -vxF "$(json_get "$cfg_path" draft_model)" | head -n1 || true)   # never the draft model
         [ -n "$MODEL_PATH" ] || die "no .gguf model in $models_dir. Copy one there (or use --model-file) and run this again."
     elif [ -n "$MODEL_FILE" ]; then
         step "Using your model file"
@@ -459,6 +462,25 @@ main() {
     fi
     [ -z "$MMPROJ_PATH" ] || info "Vision: $MMPROJ_PATH"
 
+    # --- 6b2. Draft model (GPU presets with room for it): a small model of the same family guesses a
+    # few words ahead and the main model checks them at once, so replies come faster. Only with the
+    # preset's own model, and never again once Settings has set or cleared it (draft_model in config).
+    DRAFT_PATH=""
+    local draft_url draft_known=""; draft_url=$(rec_get '["draft_url"]')
+    [ -f "$cfg_path" ] && draft_known=$("$SYS_PY" -c 'import json,sys; print("1" if "draft_model" in json.load(open(sys.argv[1], encoding="utf-8-sig")) else "")' "$cfg_path" 2>/dev/null || true)
+    if [ "$NO_DRAFT" != 1 ] && [ -z "$draft_known" ] && [ -n "$draft_url" ] \
+       && [ "$(basename "$MODEL_PATH")" = "$(url_file "$(rec_get '["model_url"]')")" ]; then
+        step "Getting the draft model (makes replies faster on the GPU)"
+        local dfolder="$models_dir"; [ -z "$(repo_folder "$draft_url")" ] || dfolder="$models_dir/$(repo_folder "$draft_url")"
+        mkdir -p "$dfolder"
+        if [ -f "$dfolder/$(url_file "$draft_url")" ] || get_file "$draft_url" "$dfolder/$(url_file "$draft_url")"; then
+            DRAFT_PATH="$dfolder/$(url_file "$draft_url")"; info "Draft model: $DRAFT_PATH"
+        else
+            rmdir "$dfolder" 2>/dev/null || true
+            warn "Could not download the draft model; replies work as before, just without the speed-up."
+        fi
+    fi
+
     # --- 6c. Embedding model ----------------------------------------------------------------
     EMBED_PATH=""
     if [ "$NO_EMBEDDINGS" = 1 ]; then
@@ -490,7 +512,7 @@ main() {
     # Keeps everything from an earlier install (password, app keys, search key, chosen model,
     # Settings changes...) and only updates what the installer manages.
     CFG="$cfg_path" REC="$rec" DEVICE="$DEVICE" LLAMA_SERVER="$LLAMA_SERVER" MODEL_PATH="$MODEL_PATH" \
-    MMPROJ_PATH="$MMPROJ_PATH" EMBED_PATH="$EMBED_PATH" PORT="$PORT" PORT_SET="$PORT_SET" CTX="$CTX" \
+    MMPROJ_PATH="$MMPROJ_PATH" EMBED_PATH="$EMBED_PATH" DRAFT_PATH="$DRAFT_PATH" PORT="$PORT" PORT_SET="$PORT_SET" CTX="$CTX" \
     PARALLEL="$PARALLEL" THREADS="$THREADS" API_KEY="$API_KEY" API_KEY_SET="$API_KEY_SET" \
     TLS_INTERNAL="$TLS_INTERNAL" ACME_EMAIL="$ACME_EMAIL" \
     LISTEN_ALL="$LISTEN_ALL" SERVER_MODE="$SERVER_MODE" PROXY_PORT="$PROXY_PORT" DOMAIN="$DOMAIN" \
@@ -525,6 +547,8 @@ if e["THREADS"]:
     cfg["threads"] = int(e["THREADS"])
 cfg["llama_server"] = e["LLAMA_SERVER"]
 cfg["model"], cfg["mmproj"], cfg["embed_model"] = e["MODEL_PATH"], e["MMPROJ_PATH"], e["EMBED_PATH"]
+if e["DRAFT_PATH"]:
+    cfg["draft_model"] = e["DRAFT_PATH"]
 if e["API_KEY_SET"] == "1" or "api_key" not in cfg:
     cfg["api_key"] = e["API_KEY"]
 if e["BACKUP_DIR"]:

@@ -1,11 +1,14 @@
 """Admin areas: tools, settings, connect info, backups, the model manager."""
 
 import asyncio
+import os
+import time
 
 from fastapi import HTTPException, Request
 
 from . import state as shared
-from .accounts import Auth, remote_info, update_json
+from .accounts import Auth, read_json, remote_info, update_json
+from . import selfcheck as sc
 from .ollama import lan_ip
 
 
@@ -89,12 +92,15 @@ def register(app, deps):
                 "search_provider": "brave" if shared.SETTINGS.get("brave_api_key") else "duckduckgo",
                 "parallel": state["sched"].parallel, "ctx": getattr(args, "ctx", None),
                 "can_parallel": bool(args) and (getattr(args, "llama_server", None) or args.model == "echo"),
-                "status": getattr(backend, "status", "ok")}
+                "status": getattr(backend, "status", "ok"),
+                "draft": getattr(backend, "draft", None) if getattr(args, "llama_server", None) else None}
 
     @app.post("/api/settings")
     def set_settings(body: dict):
         if "parallel" in body or "ctx" in body:
             apply_performance(body)
+        if "draft" in body or "draft_model" in body:
+            apply_draft(body)
         if "brave_api_key" in body:
             shared.SETTINGS["brave_api_key"] = str(body["brave_api_key"] or "").strip()
             if auth.config_path:
@@ -123,6 +129,70 @@ def register(app, deps):
         backend.switch(args.model, args.mmproj)  # restarts the engine with the new settings
         if auth.config_path:
             update_json(auth.config_path, lambda cfg: cfg.update(parallel=n, ctx=ctx))
+
+    def apply_draft(body: dict):
+        """Turns the draft model on or off, or picks another one (a path in the models folder,
+        "" for none); restarts the engine like the performance settings."""
+        args = getattr(backend, "args", None)
+        if not args or not getattr(args, "llama_server", None):
+            raise HTTPException(status_code=400, detail="Only available with the llama.cpp engine")
+        on = bool(body.get("draft", getattr(args, "draft", True)))
+        path = getattr(args, "draft_model", None)
+        if "draft_model" in body:
+            path = None
+            if body["draft_model"]:
+                try:
+                    path = mgr().safe_path(str(body["draft_model"]))
+                except ValueError as e:
+                    raise HTTPException(status_code=400, detail=str(e))
+                if not os.path.isfile(path):
+                    raise HTTPException(status_code=400, detail="Model file not found")
+                if path == os.path.abspath(args.model):
+                    raise HTTPException(status_code=400, detail="That's the model in use; pick a smaller one of its family")
+        sched = state["sched"]
+        if sched.active or sched.waiting:
+            raise HTTPException(status_code=409, detail="Replies are being generated; try again when they're done")
+        if backend.status == "loading":
+            raise HTTPException(status_code=409, detail="The model is still loading; try again when it's ready")
+        if on == getattr(args, "draft", True) and path == getattr(args, "draft_model", None):
+            return
+        args.draft, args.draft_model = on, path
+        backend.switch(args.model, args.mmproj)  # restarts the engine with or without the draft
+        if auth.config_path:
+            update_json(auth.config_path, lambda cfg: cfg.update(draft=on, draft_model=path or ""))
+
+    # ---------------------------------------------------------- self-check (admin)
+    def run_selfcheck() -> dict:
+        cfg = read_json(auth.config_path) if auth.config_path else {}
+        data = os.path.dirname(os.path.abspath(auth.config_path)) if auth.config_path else None
+        server, nt = bool(cfg.get("server_mode")), os.name == "nt"
+        if server:
+            restart = ("restart the server (Restart-Service LLMServer, as administrator)" if nt
+                       else "restart the server (sudo systemctl restart llm-server)")
+        else:
+            restart = ("restart the server (tray icon menu: Restart server)" if nt
+                       else "restart the server (stop.sh, then run.sh in the app folder)")
+        caddy = ("Restart it (Restart-Service LLMCaddy, as administrator) and read its log in "
+                 + os.path.join(data or "", "caddy", "logs") + "." if nt else
+                 "Restart it (sudo systemctl restart llm-caddy) and read its log (journalctl -u llm-caddy).")
+        folders = [("data folder", data), ("models", manager.dir if manager else None),
+                   ("backups", backups.dest if backups else None)]
+        checks = sc.run_all([
+            lambda: sc.check_engine(backend, restart),
+            lambda: sc.check_model(backend),
+            lambda: sc.check_draft(backend),
+            lambda: sc.check_embeddings(embedder),
+            lambda: sc.check_disk(folders),
+            lambda: sc.check_backups(backups, server),
+            lambda: sc.check_https(public_url, bool(cfg.get("tls_internal")), caddy),
+            lambda: sc.check_tools(shared.TOOLS),
+        ])
+        return {"checks": checks, "time": time.time(),
+                "summary": next((s for s in ("fail", "warn") if any(c["status"] == s for c in checks)), "ok")}
+
+    @app.get("/api/selfcheck")
+    async def selfcheck():
+        return await asyncio.to_thread(run_selfcheck)
 
     @app.get("/api/remote")
     async def remote(request: Request):

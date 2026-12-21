@@ -129,6 +129,10 @@ def server_command(cfg: dict) -> list:
         cmd += ["--embed-model", cfg["embed_model"]]
     if cfg.get("mmproj") and os.path.exists(cfg["mmproj"]):
         cmd += ["--mmproj", cfg["mmproj"]]
+    if cfg.get("draft_model"):  # the server itself checks that it fits the model (draft.py)
+        cmd += ["--draft-model", cfg["draft_model"]]
+    if cfg.get("draft") is False:
+        cmd += ["--no-draft"]
     if cfg.get("proxy_port"):  # server mode: Caddy forwards the public HTTPS traffic here
         cmd += ["--proxy-port", str(cfg["proxy_port"])]
     if cfg.get("public_url"):

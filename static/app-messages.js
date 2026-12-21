@@ -16,7 +16,10 @@ function renderSidebar() {
     row.className = "chat-item" + (current && c.id === current.id ? " active" : "");
     const t = document.createElement("span");
     t.className = "t"; t.textContent = c.title; t.title = c.title;
+    const exp = btn("⤓", b => exportMenu(c, b), "Save as Markdown or PDF");
+    exp.classList.add("export-btn");
     row.append(t,
+      exp,
       btn("✎", () => renameChat(c), "Rename"),
       btn("✕", () => deleteChat(c), "Delete"));
     row.onclick = e => { if (e.target.tagName !== "BUTTON") openChat(c); };

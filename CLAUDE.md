@@ -36,8 +36,8 @@ server: `accounts.db` lives next to it.
 ## What it does (one line each; details in README / TECHNICAL)
 
 - **Chat web app** (`/`): streaming, Markdown, `<think>` panel, images, file attachments, edit/retry,
-  read-aloud, long-chat summary, assistants, usage meter. Installable on a phone's home screen
-  (manifest + a service worker that caches nothing, §14.5).
+  read-aloud, voice input, save a chat as Markdown/PDF, long-chat summary, assistants, usage meter.
+  Installable on a phone's home screen (manifest + a service worker that caches nothing, §14.5).
 - **Tools**: server tools in-process (`calculator`, `get_datetime`, `read_url`, plugins in
   `<data>/tools/*.py`), admin on/off + per-member; **app tools** (OpenAI `tools`, Ollama `tools`) pass
   through and come back as `tool_calls`. **Office tools** bundled in `office_tools/`: `make_file`
@@ -51,7 +51,9 @@ server: `accounts.db` lives next to it.
   VRAM/RAM presets, separate data folder, daily backups, 12-char passwords, persisted lockouts.
 - **CPU mode**: no `nvidia-smi` (or `--cpu`) → CPU engine build, `device: "cpu"`, `CPU_PRESETS`.
 - **Ops**: model manager (HF search, fit labels, resumable downloads), 2 parallel slots, usage stats,
-  watchdogs, boot task, tray (Windows), Tailscale / LAN access.
+  watchdogs, boot task, tray (Windows), Tailscale / LAN access, self-check page (`/api/selfcheck`).
+- **Draft model** (speculative decoding): Qwen3.5 0.8B guesses ahead for the main model; installed on
+  12 GB+ GPU presets, used only where it helps (`draft.plan()` says why not).
 
 ## Tech stack
 
@@ -69,6 +71,8 @@ llm_server.py            Entry point the installers run (serve, chat, set-passwo
                          re-exports every name, so `llm_server.<name>` (tests, scripts) keeps working.
 llmserver/               The application, one module per area:
   backends.py              Backend, Echo, LlamaServer + _ENGINES, ModelHolder (bg load + engine watchdog)
+  draft.py                 Draft model: GGUF header reading, plan() (use it or why not), engine flags
+  selfcheck.py             The self-check's checks (engine, model, draft, embeddings, disk, backups, HTTPS)
   websearch.py             Brave/DuckDuckGo, safe_get + public_ip (SSRF guard), WEB_TOOL
   knowledge.py             KnowledgeBase, chunk_text, docs_tool
   tools.py                 Tool limits, Tool, ToolContext, AttachedFile
@@ -86,7 +90,7 @@ llmserver/               The application, one module per area:
   api_kb.py, api_files.py  knowledge base endpoints; /v1/files/extract and each account's files
   api_chat.py              OpenAI-compatible /v1/chat/completions, /v1/models, /v1/embeddings
   api_ollama.py            Ollama-compatible /api/*
-  api_admin.py             admin areas: tools, settings, connect/remote, backups, model manager
+  api_admin.py             admin areas: tools, settings (incl. draft), self-check, connect/remote, backups, model manager
                            (each api_*.py has register(app, deps); deps = the shared objects and helpers)
   cli.py                   terminal chat, set-password, main() and the CLI modes
   state.py                 objects set at start (KB, TOOLS, FILES, SETTINGS, READ_URL_ANY):
@@ -96,8 +100,9 @@ office_tools/*.py        Bundled server tools in plugin format, loaded as built-
 static/index.html        Chat page markup with all panels (Settings, Models, Knowledge, Users, Connect, Usage, Assistants)
 static/app.css           The chat page's styles; it and the scripts are served with Cache-Control: no-cache
 static/app-*.js          The chat page's script, one classic script per area, loaded in the order index.html lists:
-                         core (storage, state, helpers, api()), messages, send, settings, knowledge, tools,
-                         connect, usage, models, accounts, main (start-up). One global scope: code that runs
+                         core (storage, state, helpers, api()), messages, send, voice (speech input), export
+                         (Markdown/PDF), settings, knowledge, tools, connect, usage, selfcheck, models, accounts,
+                         main (start-up). One global scope: code that runs
                          while a file loads may only use names from files above it (tools/check_page.js checks)
 static/login.html        Username/password sign-in
 static/app.webmanifest, sw.js, icon-*.png, apple-touch-icon.png   Home-screen app; served as /manifest.webmanifest
@@ -131,6 +136,7 @@ tests/test_ui.py         Playwright smoke tests (marker: browser)
 tests/test_server_mode.py  Proxy port, password rules, lockout persistence, VRAM presets, backups/restore, service supervisor
 tests/test_tools.py      App tools pass-through (OpenAI, Ollama, OpenAI SDK), server tools, plugins, permissions, calculator, read_url
 tests/test_office_tools.py  Office tools (files read back), FileStore, downloads owner-only end to end
+tests/test_draft_selfcheck.py  Draft model (when/why not, flags, Settings, fallback) and every self-check
 tests/test_units.py      Fast unit tests for helpers (no servers): think splitting, file extraction, chunking,
                          DuckDuckGo parsing, host/origin checks, sessions, passwords (~1 s)
 tests/test_linux_cpu.py  CPU engine flags, CPU presets/fit labels, engine-pick (release names), tray CPU build,

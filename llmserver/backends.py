@@ -15,6 +15,7 @@ from typing import Iterator, List, Optional
 
 from .paths import HERE
 from .models import system_memory
+from . import draft as drafting
 
 
 class Backend:
@@ -191,7 +192,7 @@ class LlamaServerBackend(Backend):
                  mmproj: Optional[str] = None, chat: bool = True,
                  log_name: str = "llama-server.log", parallel: int = 1, threads: int = 0,
                  cache_ram_mb: Optional[int] = None, first_token_timeout=None, idle_timeout=None,
-                 kv_cache: str = "f16"):
+                 kv_cache: str = "f16", draft: Optional[str] = None):
         import httpx
 
         self.parallel = max(1, int(parallel or 1))
@@ -225,6 +226,11 @@ class LlamaServerBackend(Backend):
             cmd += ["-np", str(self.parallel)] + (["--kv-unified"] if self.parallel > 1 else [])
         if mmproj and chat:  # vision projector: lets the model read images
             cmd += ["--mmproj", mmproj]
+        if draft and chat:  # a small model guesses ahead, the main model checks (draft.py)
+            cmd += drafting.draft_args(draft, self.kv_cache, gpu=self.device == "gpu")
+        self.draft = {"use": bool(draft and chat), "model": os.path.basename(draft) if draft else None, "reason": ""}
+        self.draft_counts = {"drafted": 0, "accepted": 0}  # words the draft guessed / the model kept
+        self._count_lock = threading.Lock()
         cmd += shlex.split(extra_args, posix=(os.name != "nt"))
 
         log_dir = log_dir or os.path.join(HERE, "..", "logs")
@@ -381,9 +387,12 @@ class LlamaServerBackend(Backend):
         for j in self._chunks(body, cancel):
             if j.get("usage"):
                 stats["usage"] = j["usage"]
-            tps = (j.get("timings") or {}).get("predicted_per_second")
+            timings = j.get("timings") or {}
+            tps = timings.get("predicted_per_second")
             if tps:
                 stats["tokens_per_second"] = round(tps, 1)
+            if timings.get("draft_n"):  # the whole reply's numbers come with its last chunk
+                stats["draft"] = (timings["draft_n"], timings.get("draft_n_accepted") or 0)
             choices = j.get("choices") or []
             if not choices:
                 continue
@@ -410,6 +419,11 @@ class LlamaServerBackend(Backend):
                 yield content
         if in_think:
             yield "</think>"
+        if stats.get("draft"):
+            n, ok = stats.pop("draft")
+            with self._count_lock:
+                self.draft_counts["drafted"] += n
+                self.draft_counts["accepted"] += ok
         if calls:
             yield {"tool_calls": [calls[i] for i in sorted(calls)]}
         if stats:
@@ -523,6 +537,19 @@ class ModelHolder(Backend):
             return self.backend.name
         return os.path.basename(self.args.model)
 
+    @property
+    def draft(self) -> dict:
+        """The draft model: in use or not and why, plus how many guessed words the model kept."""
+        b = self.backend
+        if isinstance(b, LlamaServerBackend):
+            d = dict(b.draft, **b.draft_counts)
+        else:
+            d = dict(draft_plan(self.args), drafted=0, accepted=0)
+            if self.status == "loading" and d["use"]:
+                d["reason"] = "Starts with the model."
+        d["enabled"] = getattr(self.args, "draft", True)
+        return d
+
     def close(self):
         self._closing.set()
         if self.backend and hasattr(self.backend, "close"):
@@ -551,6 +578,14 @@ def prompt_cache_mb(device: str, ram_gb: Optional[float]) -> int:
     return max(512, min(8192, int(ram_gb * 1024 / 4)))
 
 
+def draft_plan(args) -> dict:
+    """draft.plan() for these settings (no draft for the echo model)."""
+    if not getattr(args, "llama_server", None):
+        return {"use": False, "model": None, "reason": "Only with the llama.cpp engine."}
+    return drafting.plan(args.model, getattr(args, "draft_model", None),
+                         "cpu" if args.gpu_layers == 0 else "gpu", getattr(args, "draft", True))
+
+
 def load_backend(args) -> Backend:
     if args.model == "echo":
         return EchoBackend()
@@ -560,15 +595,29 @@ def load_backend(args) -> Backend:
         if cache_mb is None:
             cache_mb = prompt_cache_mb("cpu" if args.gpu_layers == 0 else "gpu", system_memory())
         kv = getattr(args, "kv_cache", "f16") or "f16"
+        plan = draft_plan(args)
 
-        def start(kv_cache):
-            return LlamaServerBackend(args.llama_server, args.model, args.ctx,
-                                      args.gpu_layers, args.llama_args, args.log_dir,
-                                      args.mmproj, parallel=getattr(args, "parallel", 1),
-                                      threads=getattr(args, "threads", 0),
-                                      first_token_timeout=getattr(args, "first_token_timeout", None),
-                                      idle_timeout=getattr(args, "idle_timeout", None),
-                                      cache_ram_mb=cache_mb, kv_cache=kv_cache)
+        def start(kv_cache, draft=None):
+            b = LlamaServerBackend(args.llama_server, args.model, args.ctx,
+                                   args.gpu_layers, args.llama_args, args.log_dir,
+                                   args.mmproj, parallel=getattr(args, "parallel", 1),
+                                   threads=getattr(args, "threads", 0),
+                                   first_token_timeout=getattr(args, "first_token_timeout", None),
+                                   idle_timeout=getattr(args, "idle_timeout", None),
+                                   cache_ram_mb=cache_mb, kv_cache=kv_cache, draft=draft)
+            b.draft = dict(plan) if not draft else dict(plan, use=True)  # with its reason or note
+            return b
+        if not plan["use"] and plan["model"] and plan["reason"]:
+            print("Draft model not used:", plan["reason"])
+        if plan["use"]:
+            try:
+                return start(kv, args.draft_model)
+            except RuntimeError as e:  # e.g. an older engine without these options, or no memory left for it
+                last = [ln for ln in str(e).splitlines() if ln.strip()]
+                print("The engine didn't start with the draft model; starting it without:", last[-1] if last else e)
+                plan = {"use": False, "model": plan["model"],
+                        "reason": "The engine didn't start with it, so it runs without one: "
+                                  + (last[-1][:200] if last else "see llama-server.log")}
         try:
             return start(kv)
         except RuntimeError as e:

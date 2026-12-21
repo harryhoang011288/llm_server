@@ -16,7 +16,9 @@ Behaviour:
   * POST /v1/embeddings: tiny deterministic vectors.
 With FAKE_REJECT_KV set, exits at once with code 1 when asked for a quantized KV cache (-ctk).
 If the file named by FAKE_CRASH_FILE exists at start, exits at once with code 3 (to test the
-watchdog's crash-loop handling). Exits by itself after FAKE_MAX_LIFETIME seconds (default 600) so test crashes can't leave
+watchdog's crash-loop handling). With a draft model (-md), timings include draft_n / draft_n_accepted
+(10 / 7); FAKE_REFUSE_DRAFT=1 makes it exit at start when given -md (like an engine without that option).
+Exits by itself after FAKE_MAX_LIFETIME seconds (default 600) so test crashes can't leave
 orphans behind forever.
 """
 import json
@@ -33,6 +35,10 @@ ARGS = sys.argv[1:]
 if os.environ.get("FAKE_REJECT_KV") and "-ctk" in ARGS:  # like an engine build without quantized KV cache
     print("fake llama-server: quantized V cache requires flash_attn to be enabled", flush=True)
     sys.exit(1)
+if "-md" in ARGS and os.environ.get("FAKE_REFUSE_DRAFT") == "1":
+    print("error: invalid argument: --spec-type", flush=True)
+    sys.exit(1)
+DRAFT = {"draft_n": 10, "draft_n_accepted": 7} if "-md" in ARGS else {}
 PORT = int(ARGS[ARGS.index("--port") + 1])
 LOAD = float(os.environ.get("FAKE_LOAD_SECONDS", "0.5"))
 T0 = time.time()
@@ -154,7 +160,7 @@ class Handler(BaseHTTPRequestHandler):
                     send({"content": w})
             send(finish="length" if (body.get("max_tokens") or 99) < 4 else "stop")
             send(extra={"choices": [], "usage": {"prompt_tokens": 120, "completion_tokens": 8, "total_tokens": 128},
-                        "timings": {"predicted_per_second": 41.3}})
+                        "timings": {"predicted_per_second": 41.3, **DRAFT}})
             self.wfile.write(b"data: [DONE]\n\n")
         except (BrokenPipeError, ConnectionResetError):
             pass

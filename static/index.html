@@ -71,11 +71,13 @@
       <label>Read-aloud voice <select id="voice"><option value="">Device default</option></select></label>
       <label>Speed <input id="rate" type="number" min="0.5" max="2" step="0.1" value="1"></label>
       <label style="flex-direction:row;align-items:center;gap:6px"><input id="autoRead" type="checkbox"> Read replies automatically</label>
+      <label id="voiceLangLabel" hidden>Voice input language <select id="voiceLang"><option value="">Device default</option></select></label>
       <span style="flex:1"></span>
       <button id="connectBtn" type="button">Connect an app…</button>
       <button id="kbBtn" type="button">Knowledge base…</button>
       <button id="toolsBtn" type="button">Tools…</button>
       <button id="usageBtn" type="button">Usage…</button>
+      <button id="selfCheckBtn" type="button" title="Check the engine, models, disk space, backups and HTTPS">Self-check…</button>
       <button id="modelsBtn2" class="mobile-only" type="button">Models…</button>
     </div>
     <div id="perf" hidden>
@@ -87,6 +89,11 @@
       </label>
       <button id="perfApply" type="button">Apply</button>
       <div class="hint" id="perfHint"></div>
+      <div id="draftRow" hidden>
+        <label style="flex-direction:row;align-items:center;gap:6px"><input id="draftOn" type="checkbox">
+          Draft model <span id="draftName" class="hint" style="margin:0"></span></label>
+        <div class="hint" id="draftHint"></div>
+      </div>
     </div>
     <div class="tools">
       <span id="appVersion"></span>
@@ -109,6 +116,8 @@
       <input id="fileInput" type="file" multiple hidden
              accept="image/*,.pdf,.docx,.xlsx,.xlsm,.txt,.md,.markdown,.csv,.tsv,.json,.jsonl,.xml,.html,.htm,.yaml,.yml,.log,.ini,.toml,.py,.js,.ts,.jsx,.tsx,.java,.c,.cpp,.h,.hpp,.cs,.go,.rs,.rb,.php,.sh,.ps1,.bat,.sql,.css,.tex,.rst,.srt">
       <textarea id="input" placeholder="Message&hellip; (Enter to send, Shift+Enter for new line)"></textarea>
+      <button id="micBtn" type="button" aria-pressed="false" hidden
+              title="Speak instead of typing (press again to stop). Your browser turns speech into text; Chrome and Edge use their makers' online speech service for this.">&#127908;</button>
       <button id="send" class="primary" type="submit">Send</button>
     </form>
   </footer>
@@ -116,6 +125,8 @@
 <div id="viewer"><img alt=""></div>
 <div id="docsPop" hidden></div>
 <div id="toolsPop" hidden></div>
+<div id="exportPop" hidden></div>
+<div id="printView"></div>
 
 <div id="toolsPanel" class="modal">
   <div class="panel">
@@ -219,6 +230,17 @@
   </div>
 </div>
 
+<div id="selfCheck" class="modal">
+  <div class="panel">
+    <div class="head"><h2>Self-check</h2><span class="sp"></span>
+      <button id="scAgain" type="button">Check again</button>
+      <button id="scClose" type="button">Close</button></div>
+    <div class="hint">What the server checks about itself: the engine, the model, disk space, backups and, on a
+      public server, the HTTPS certificate. Anything marked needs a look says what to do.</div>
+    <div id="scList"></div>
+  </div>
+</div>
+
 <div id="models">
   <div class="panel">
     <div class="head"><h2>Models</h2><span class="sp"></span><span class="hint" id="vramNote"></span>
@@ -243,11 +265,14 @@
 <script src="/static/app-experience.js"></script>
 <script src="/static/app-messages.js"></script>
 <script src="/static/app-send.js"></script>
+<script src="/static/app-voice.js"></script>
+<script src="/static/app-export.js"></script>
 <script src="/static/app-settings.js"></script>
 <script src="/static/app-knowledge.js"></script>
 <script src="/static/app-tools.js"></script>
 <script src="/static/app-connect.js"></script>
 <script src="/static/app-usage.js"></script>
+<script src="/static/app-selfcheck.js"></script>
 <script src="/static/app-models.js"></script>
 <script src="/static/app-accounts.js"></script>
 <script src="/static/app-main.js"></script>
