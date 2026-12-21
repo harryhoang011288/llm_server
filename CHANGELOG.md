@@ -4,6 +4,10 @@
 
 First versioned distribution of LLM Server.
 
+- Add optional Excel table appends and joins, static pivot reports with subtotals, and row-level validation workbooks.
+- Support exact decimal balances and configurable amount tolerances in spreadsheet reconciliation.
+- Add 120 office benchmark cases and 24 optional bilingual tool selection probes.
+
 - Add opt-in Excel and CSV cleaning, filtering, grouped summaries and complete table exports.
 - Reconcile two uploaded spreadsheets by key and report added, removed, changed and duplicate records.
 - Preserve private downloads and existing files when export space is insufficient. Add office benchmarks.

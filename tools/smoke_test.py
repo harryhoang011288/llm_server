@@ -132,7 +132,7 @@ def main():
             check("embeddings", ok, f"HTTP {s} {t[:200]}")
         s, _, t = call(local, a.local + "/api/tools")
         check("bundled spreadsheet exports", s == 200 and
-              {"transform_table", "compare_tables"} <= {tool["name"] for tool in json.loads(t)["tools"]},
+              {"transform_table", "compare_tables", "merge_tables", "pivot_table", "validate_table"} <= {tool["name"] for tool in json.loads(t)["tools"]},
               f"HTTP {s}")
         check("tools list", s == 200 and "calculator" in t, f"HTTP {s} {t[:200]}")
 

@@ -647,10 +647,22 @@ The model can call tools: the server's own (they run on the server), and an app'
 - **analyze_table**: exact totals, averages, counts, group-by (also by month or year), pivots, top N and filtered rows from an **Excel or CSV file you attach**. The server does the math, so the numbers are right even for sheets bigger than the model can read. It never changes the file. While this tool is on, the model sees only the first 50 rows of each sheet you attach (so it answers sooner), and the tool reads the whole file; sheets too big for the model's context can then be attached too.
 - **transform_table** (off by default) saves the full filtered or cleaned table to a new Excel or UTF-8 CSV file. It can sort, remove duplicate keys, drop empty rows and columns, split or combine fields, replace whole values, normalize dates and numbers, and export grouped counts and sums.
 - **compare_tables** (off by default) reconciles two uploads by one or more key columns. The Excel report has Added, Removed, Changes (one row per changed cell) and Duplicates sheets. Keys repeated in either file go to Duplicates with all corresponding records from both files. Review them manually.
+- **merge_tables** (off by default) stacks up to 20 tables in order, including named worksheets from the same workbook. It aligns matching column names even if the order differs. To join two tables instead, choose matching rows (inner), all rows from the first table (left), or all rows from both (full). Join keys must be unique and nonempty on both sides.
+- **pivot_table** (off by default) exports a static Excel report with sums or row counts across categories. Use multiple row fields for subtotals. The last row shows grand totals. Run the tool again when your data changes.
+- **validate_table** (off by default) creates a Summary and an Issues sheet. Check missing fields, duplicate keys, number and date formats, or a total against the sum of named columns. Row numbers start at 2 after the header. The tool leaves the original unchanged.
 - **convert_units**: length, weight, area, volume, temperature, speed, fuel use, data size and more.
 - **convert_currency**: today's exchange rate from a free rates feed (only for people allowed to use Web search). If the feed can't be reached, the model says so instead of guessing a rate.
 
 **To enable spreadsheet exports**, an admin turns on the desired tool under Settings → Tools and grants access to the member. Switch on Tools in chat, attach the originals and specify filenames, sheets and column names exactly. For example, “Export all rows from sales.csv where Amount > 100, sort Amount numerically descending and keep ID and Amount.” Or “Đối chiếu tháng1.xlsx với tháng2.xlsx theo cột Mã, xuất các thay đổi ra Excel.”
+
+**Excel examples**
+
+- “Append the January and February sheets of sales.xlsx, in that order.”
+- “Reconcile orders.csv and payments.csv by Invoice and Line. Compare Amount numerically with a tolerance of 0.01.”
+- “Tạo bảng tổng doanh thu theo tỉnh và cửa hàng, chia cột theo tháng, có tổng phụ và tổng cộng.”
+- “Kiểm tra mã hóa đơn trùng, ngày sai định dạng và các dòng có Tổng khác Tiền hàng cộng Thuế.”
+
+For reconciliation, select amount columns to compare numeric values and set an optional absolute tolerance. A difference equal to the tolerance counts as within it. The Variances sheet shows every nonzero difference for matched amounts, including those within tolerance. Balances includes **all** rows, even duplicate and unmatched keys. The difference is the second file minus the first. Use a common currency and specify whether your data uses decimal commas.
 
 Use a single header row with unique names and a values-only .xlsx, UTF-8 .csv or .tsv file. Specify the sheet if there are several. Each input supports up to 100,000 data rows, 256 columns and 500,000 cells. The tools refuse preview-only data, formula/error cells, unsupported sizes and insufficient file space. They create new data tables and leave the source files alone. Layout, macros, formulas and custom formatting are not copied. Use XLSX to keep text IDs such as 0012 when opening in Excel. CSV programs may guess data types. Check the exported counts and keys before relying on a reconciliation. Text comparisons are exact, so 10.00 and 10 can differ.
 

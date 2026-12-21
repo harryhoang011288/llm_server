@@ -344,6 +344,13 @@ def _transform(args, ctx):
 
 
 def compare(args, ctx):
+    with localcontext() as context:
+        context.prec = 220
+        context.traps[Inexact] = True
+        return _compare(args, ctx)
+
+
+def _compare(args, ctx):
     deadline = time.monotonic() + 50
     validate_args(args, COMPARE)
     if args["before"] == args["after"]:
@@ -356,6 +363,23 @@ def compare(args, ctx):
     fields = args.get("columns", [h for h in header if h not in keys])
     if set(fields) & set(keys) or ("columns" not in args and set(header) != set(tables[1][0])):
         raise ValueError("Specify matching non-key columns for comparison")
+    amounts = args.get("amounts", [])
+    if amounts:
+        columns(fields, amounts)
+    elif "tolerance" in args or "decimal_comma" in args:
+        raise ValueError("Select amount columns first")
+    tolerance = number(args.get("tolerance", "0"))
+    if tolerance < 0:
+        raise ValueError("Tolerance must be nonnegative")
+    comma = args.get("decimal_comma", False)
+    balances, differences = [], []
+    for col in amounts:
+        totals = []
+        for names, rows in tables:
+            idx = names.index(col)
+            totals.append(sum((number(r[idx], comma) for r in rows), Decimal(0)))
+        balances.append([col, *totals, totals[1] - totals[0], tolerance])
+    amount_fields = set(amounts)
     indexes, duplicates = [], []
     for names, rows in tables:
         key_cols = columns(names, keys)
@@ -381,7 +405,16 @@ def compare(args, ctx):
             removed.append([*key, *left[0]])
         else:
             for col, a, b in zip(fields, left[0], right[0]):
-                if text(a) != text(b):
+                changed = text(a) != text(b)
+                if col in amount_fields:
+                    delta = number(b, comma) - number(a, comma)
+                    changed = abs(delta) > tolerance
+                    if delta:
+                        differences.append([*key, col, a, b, delta, "Outside" if changed else "Within"])
+                        repeated_chars += sum(map(len, key)) + len(col)
+                        if len(differences) * (len(keys) + 5) > MAX_CELLS or repeated_chars > MAX_TEXT:
+                            raise ValueError("Too many differences. Select fewer columns.")
+                if changed:
                     repeated_chars += sum(map(len, key)) + len(col)
                     if repeated_chars > MAX_TEXT:
                         raise ValueError("Change report too large")
@@ -394,10 +427,28 @@ def compare(args, ctx):
         ("Changes", keys + ["Field", "Before", "After"], changes),
         ("Duplicates", ["Source"] + keys + fields, duplicates),
     ]
+    if amounts:
+        sheets.extend(
+            [
+                (
+                    "Balances",
+                    ["Field", "All before", "All after", "After minus before", "Per-cell tolerance"],
+                    balances,
+                ),
+                ("Variances", keys + ["Field", "Before", "After", "Delta", "Tolerance status"], differences),
+            ]
+        )
     name = write(ctx, sheets, "xlsx", "Reconciliation", deadline)
+    summary = ""
+    if amounts:
+        within = sum(row[-1] == "Within" for row in differences)
+        summary = (
+            f" {within} nonzero differences within tolerance appear only in Variances. "
+            "Balances include all rows, including duplicates and unmatched keys."
+        )
     return (
         f"Saved {name}: {len(added)} added, {len(removed)} removed, {len(changes)} changed cells, "
-        f"{len(duplicates)} rows with ambiguous keys excluded from matching."
+        f"{len(duplicates)} rows with ambiguous keys excluded from matching.{summary}"
     )
 
 
@@ -447,6 +498,12 @@ COMPARE = schema(
         "columns": NAMES,
         "before_sheet": STRING,
         "after_sheet": STRING,
+        "amounts": NAMES,
+        "tolerance": {
+            "type": "string",
+            "description": "Absolute per-cell tolerance for amounts only, e.g. 0.01 (dot decimal)",
+        },
+        "decimal_comma": BOOL,
         "delimiter": STRING,
     },
     ("before", "after", "keys"),
@@ -493,6 +550,6 @@ TOOLS = [
         run=compare,
         parameters=COMPARE,
         description="Reconcile two attached spreadsheets by key columns. Export added, removed, changed and "
-        "duplicate records to Excel. Use exact filenames and column names.",
+        "duplicate records to Excel. Set amounts for balances and numeric differences. Use exact names.",
     ),
 ]

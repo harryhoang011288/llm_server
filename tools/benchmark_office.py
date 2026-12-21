@@ -21,6 +21,7 @@ if __name__ == "__main__":
 from llmserver.tool_files import FileStore
 from llmserver.tool_registry import ToolRegistry
 from office_tools.spreadsheets import compare, transform
+from office_tools.reports import merge, pivot, validate
 
 COUNTS = dict(
     filter_sort=40,
@@ -33,6 +34,10 @@ COUNTS = dict(
     large=20,
     invalid=20,
     permissions=20,
+    merge=30,
+    balances=30,
+    pivot=30,
+    validation=30,
 )
 
 
@@ -50,7 +55,11 @@ class Export:
     def rows(self, title="Results"):
         book = openpyxl.load_workbook(io.BytesIO(self.data), read_only=True)
         try:
-            return list(book[title].values)[1:]
+            sheet = book[title]
+            if title in ("Issues", "Merged"):
+                # Streamed XLSX files omit trailing blank cells and have no cached dimensions.
+                sheet.calculate_dimension(force=True)
+            return list(sheet.values)[1:]
         finally:
             book.close()
 
@@ -132,15 +141,97 @@ def evaluate(group, i, rng, store, registry):
             and not store.get(f"user{i + 1}", meta["id"])
             and [t.name for t in registry.for_user(member)] == allowed
         )
+    if group == "merge":
+        mode = ["inner", "left", "full", "append"][i % 4]
+        split = 1 + i
+        sources = [{"file": "old.csv"}, {"file": "new.csv"}]
+        first = [(f"{j:04}", str(v)) for j, v in enumerate(values)]
+        if mode == "append":
+            ctx = Export(source, "Value,ID\n" + "".join(f"{v},{k}\n" for k, v in first[:split]))
+            merge(dict(mode=mode, sources=sources), ctx)
+            return ctx.rows("Merged") == first + first[:split]
+        second = {k: str(int(v) + 1) for k, v in first[split:]}
+        second["New"] = "8"
+        ctx = Export(source, "ID,Next\n" + "".join(f"{k},{v}\n" for k, v in second.items()))
+        merge(dict(mode=mode, keys=["ID"], sources=sources), ctx)
+        expected = [(k, v, second.get(k)) for k, v in first if k in second or mode != "inner"]
+        if mode == "full":
+            expected.append(("New", None, "8"))
+        return ctx.rows("Merged") == expected
+    if group == "balances":
+        delta = i - 15
+        limit = i % 7
+        new = values[0] + delta
+        ctx = Export(source, f"ID,Value\n0000,{new}\n")
+        compare(dict(before="old.csv", after="new.csv", keys=["ID"], amounts=["Value"], tolerance=str(limit)), ctx)
+        return (
+            ctx.rows("Balances") == [("Value", sum(values), new, new - sum(values), limit)]
+            and len(ctx.rows("Changes")) == int(abs(delta) > limit)
+            and len(ctx.rows("Variances")) == int(delta != 0)
+        )
+    if group == "pivot":
+        n = i + 2
+        ctx = Export(
+            "Area,Team,Period,Sales\n" + "".join(f"A{j % n},T{j % 3},Q{j % 2},{v}\n" for j, v in enumerate(values))
+        )
+        pivot(dict(rows=["Area", "Team"], across="Period", function="sum", value="Sales"), ctx)
+        rows = ctx.rows("Pivot")
+        totals = {r[1]: r[-1] for r in rows if r[0] == "Subtotal"}
+        return totals == {f"A{j}": sum(values[j::n]) for j in range(n)} and rows[-1] == (
+            "Grand total",
+            None,
+            None,
+            sum(values[::2]),
+            sum(values[1::2]),
+            sum(values),
+        )
+    if group == "validation":
+        ctx = Export(
+            "Mã,Net,Tax,Total\n"
+            + "".join(f"{j:04},{v},1,{v + 1 + (j == i)}\n" for j, v in enumerate(values))
+            + "0000,,1,3\n"
+        )
+        validate(dict(keys=["Mã"], total=dict(column="Total", parts=["Net", "Tax"])), ctx)
+        return ctx.rows("Issues") == [
+            (i + 2, "Total", "Incorrect total", values[i] + 1, str(values[i] + 2)),
+            (77, "Net", "Missing", None, None),
+            (77, "Mã", "Duplicate of row 2", None, None),
+        ]
     raise ValueError(group)
 
 
 def probes(client, registry):
     specs = [registry.tools[k].spec() for k in ("transform_table", "compare_tables", "analyze_table", "make_file")]
-    for i in range(40):
+    expanded = specs + [registry.tools[k].spec() for k in ("merge_tables", "pivot_table", "validate_table")]
+    for i in range(64):
         vi, diff = i % 2, (i // 2) % 2
         expected = "compare_tables" if diff else "transform_table"
-        if diff:
+        if i >= 40:
+            tasks = [
+                (
+                    "merge_tables",
+                    f"Append A{i}.csv and B{i}.csv into one Excel file.",
+                    f"Gộp các dòng A{i}.csv và B{i}.csv vào một tệp Excel.",
+                ),
+                (
+                    "pivot_table",
+                    f"Export a sales pivot by city and month from A{i}.csv with subtotals.",
+                    f"Xuất bảng chéo doanh thu theo thành phố và tháng từ A{i}.csv kèm tổng phụ.",
+                ),
+                (
+                    "validate_table",
+                    f"Report duplicate IDs and missing values in A{i}.csv.",
+                    f"Báo cáo ID trùng và dữ liệu thiếu trong A{i}.csv.",
+                ),
+                (
+                    "compare_tables",
+                    f"Reconcile A{i}.csv and B{i}.csv by ID with Amount tolerance 0.01.",
+                    f"Đối chiếu A{i}.csv và B{i}.csv theo ID với sai số Amount là 0.01.",
+                ),
+            ]
+            expected, en, vn = tasks[((i - 40) // 2) % 4]
+            q = vn if vi else en
+        elif diff:
             q = (
                 f"Đối chiếu A{i}.csv và B{i}.csv theo mã ID, xuất Excel."
                 if vi
@@ -156,7 +247,7 @@ def probes(client, registry):
             "/v1/chat/completions",
             json=dict(
                 messages=[dict(role="user", content=q)],
-                tools=specs,
+                tools=specs if i < 40 else expanded,
                 temperature=0,
                 max_tokens=160,
                 chat_template_kwargs={"enable_thinking": False},
