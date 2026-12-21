@@ -97,18 +97,33 @@ def extract_text(filename: str, data: bytes) -> str:
             wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
         except Exception as e:
             raise FileError(f"Could not read Excel file: {e}")
+        from office_tools import _xlsx as x
         out = []
-        for ws in wb.worksheets:
-            rows = []
-            for i, row in enumerate(ws.iter_rows(values_only=True)):
-                if i >= 5000:
-                    rows.append("... (more rows not included)")
-                    break
-                if any(v is not None for v in row):
-                    rows.append("\t".join("" if v is None else str(v) for v in row))
-            if rows:
-                out.append(f"## Sheet: {ws.title}\n" + "\n".join(rows))
-        wb.close()
+        try:
+            for ws in wb.worksheets:
+                flags=x.markers(wb._archive, ws._worksheet_path)
+                rows = []
+                for i, record in enumerate(ws.iter_rows()):
+                    row=[]
+                    for cell in record:
+                        marker=flags.get(getattr(cell,"coordinate",None))
+                        value=x.displayed(cell)
+                        if marker==x.CACHED:
+                            value=f"{value} {marker}" if value is not None else x.UNKNOWN
+                        elif marker:
+                            value=marker
+                        row.append(value)
+                    if i >= 5000:
+                        rows.append("... (more rows not included)")
+                        break
+                    if any(v is not None for v in row):
+                        rows.append("\t".join("" if v is None else str(v) for v in row))
+                if rows:
+                    out.append(f"## Sheet: {ws.title}\n" + "\n".join(rows))
+        except Exception as e:
+            raise FileError(f"Could not inspect Excel data: {e}") from e
+        finally:
+            wb.close()
         if not out:
             raise FileError("The workbook is empty")
         return "\n\n".join(out)

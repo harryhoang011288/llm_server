@@ -99,7 +99,7 @@ PREVIEW_ONLY = ("the original file is no longer kept and the chat holds only the
                 "so results cover those rows only; attach the file again for the whole sheet")
 
 
-def _sheets(name, data, text):
+def _sheets(name, data, text, area=None, selected=None):
     """[(sheet name, rows, note)] from a file's bytes or its extracted text."""
     ext = _ext(name)
     if data is not None:
@@ -108,19 +108,56 @@ def _sheets(name, data, text):
         if ext in ("xlsx", "xlsm"):
             import openpyxl
             _check_zip(name, data)
-            wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+            from office_tools import _xlsx as x
+            from openpyxl.utils import range_boundaries
+            bounds = {}
+            if area:
+                if not re.fullmatch(r"[A-Za-z]{1,3}[1-9]\d{0,6}:[A-Za-z]{1,3}[1-9]\d{0,6}",area):
+                    raise ValueError("Specify a rectangular A1 range including headers")
+                left,top,right,bottom=range_boundaries(area)
+                if not (left<=right<=16384 and top<bottom<=1048576) or (right-left+1)*(bottom-top+1)>MAX_CELLS:
+                    raise ValueError("Invalid or oversized range")
+                bounds=dict(min_row=top,max_row=bottom,min_col=left,max_col=right)
+            wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True, keep_links=False)
             out, cells = [], 0
             try:
+                if area and len(wb.worksheets)>1 and not selected:
+                    raise ValueError("Specify sheet with range")
                 for ws in wb.worksheets:
-                    rows = []
-                    for row in ws.iter_rows(values_only=True):
-                        if any(v is not None and str(v).strip() != "" for v in row):
-                            rows.append(list(row))
-                            cells += len(row)
-                            if len(rows) > MAX_ROWS or cells > MAX_CELLS:
-                                raise ValueError(f"{name} is too big to analyze here (over {MAX_ROWS:,} rows "
-                                                 f"or {MAX_CELLS:,} cells)")
-                    out.append((ws.title, rows, ""))
+                    if selected and ws.title!=selected:
+                        continue
+                    flags=x.markers(wb._archive,ws._worksheet_path)
+                    ws.reset_dimensions()
+                    rows,problems=[],[]
+                    gap=ambiguous=False
+                    cached=0
+                    for i,record in enumerate(ws.iter_rows(**bounds),1):
+                        cells+=len(record)
+                        if i>MAX_ROWS+1 or cells>MAX_CELLS:
+                            raise ValueError("Table exceeds analysis limits")
+                        row=[]
+                        for cell in record:
+                            coord=getattr(cell,"coordinate",None)
+                            mark=flags.get(coord)
+                            if mark and (mark!=x.CACHED or cell.value is None):
+                                problems.append(coord)
+                                row.append(mark if mark!=x.CACHED else x.UNKNOWN)
+                            else:
+                                cached+=bool(mark)
+                                row.append(x.displayed(cell))
+                        if any(v is not None and str(v).strip() for v in row):
+                            if gap and len(rows)>1 and sum(v not in ("",None) for v in row)>=2:
+                                ambiguous=True
+                            gap=False
+                            rows.append(row)
+                        elif rows:
+                            gap=True
+                    note="Saved formula values may be stale. Verify in Excel." if cached else ""
+                    if not area and ambiguous:
+                        note="INCOMPLETE: separated tables. Select one explicit range."
+                    if problems:
+                        note="INCOMPLETE: unavailable formula result or Excel error at "+", ".join(problems[:8])+". Recalculate in Excel or narrow the range."
+                    out.append((ws.title,rows,note))
             finally:
                 wb.close()
             return out
@@ -163,28 +200,22 @@ def _header(rows):
     return 0
 
 
-def load_table(ctx, file=None, sheet=None) -> Table:
+def load_table(ctx, file=None, sheet=None, area=None, header_rows=1) -> Table:
     files = _attached(ctx)
     tables = [f for f in files if _ext(f[0]) in TABLE_EXTS or (f[2] or "").startswith("## Sheet: ")]
     if not tables:
         names = ", ".join(f[0] for f in files) or "none"
         raise ValueError("no Excel or CSV file is attached to this chat (attached: " + names + "). "
                          "Ask the user to attach the spreadsheet.")
-    if file:
-        names = [f[0] for f in tables]
-        low = {n.lower(): n for n in names}
-        pick = low.get(str(file).lower()) or next((n for n in names if str(file).lower() in n.lower()), None)
-        if not pick:
-            close = difflib.get_close_matches(str(file), names, n=1, cutoff=0.4)
-            if not close:
-                raise ValueError(f"no attached file called {file!r}; attached: {', '.join(names)}")
-            pick = close[0]
-        chosen = [f for f in tables if f[0] == pick][-1]
-    else:
-        chosen = tables[-1]
-    sheets = [s for s in _sheets(*chosen) if s[1]]
+    choices=[f for f in tables if file is None or f[0]==file]
+    if len(choices)!=1:
+        raise ValueError("Select one upload by exact filename")
+    chosen=choices[0]
+    if area and (chosen[1] is None or _ext(chosen[0]) not in ("xlsx","xlsm")):
+        raise ValueError("Range requires an original Excel upload")
+    sheets = [s for s in _sheets(*chosen,area=area,selected=sheet) if s[1]]
     if not sheets:
-        raise ValueError(f"{chosen[0]} has no data")
+        raise ValueError(f"{chosen[0]} has no data for the selected sheet or range")
     if sheet:
         match = [s for s in sheets if s[0].lower() == str(sheet).lower()] or \
                 [s for s in sheets if str(sheet).lower() in s[0].lower()]
@@ -194,9 +225,23 @@ def load_table(ctx, file=None, sheet=None) -> Table:
     else:
         s = sheets[0]
     rows = s[1]
-    h = _header(rows)
-    raw_header = rows[h]
+    h = 0 if area else _header(rows)
+    if header_rows not in (1,2,3) or h+header_rows>len(rows):
+        raise ValueError("Use 1–3 header rows")
+    if header_rows>1:
+        layers=[]
+        for row in rows[h:h+header_rows]:
+            values=[]
+            for value in row:
+                values.append(str(value).strip() if value is not None else (values[-1] if values else ""))
+            layers.append(values)
+        h+=header_rows-1
+        raw_header=[" / ".join(dict.fromkeys(r[i] for r in layers if i<len(r) and r[i])) for i in range(max(map(len,layers)))]
+    else:
+        raw_header = rows[h]
     width = max(len(r) for r in rows[h:])
+    if width*len(rows)>MAX_CELLS+width:
+        raise ValueError("Sparse range too large")
     header, seen = [], set()
     for i in range(width):
         v = raw_header[i] if i < len(raw_header) else None
@@ -207,12 +252,32 @@ def load_table(ctx, file=None, sheet=None) -> Table:
         seen.add(name.lower())
         header.append(name)
     data = [[(r[i] if i < len(r) else None) for i in range(width)] for r in rows[h + 1:]]
+    repeated = [r for r in data if [str(v).strip() for v in r]==header]
+    if repeated:
+        data=[r for r in data if [str(v).strip() for v in r]!=header]
     hint = s[2] == "eu" or s[2].startswith("eu;")  # "eu": decimal commas likely; anything else is a note
     note = s[2][3:] if s[2].startswith("eu;") else "" if s[2] == "eu" else s[2]
+    if not area and any(all(r[j] in ("",None) for r in data) and not raw_header[j] for j in range(1,len(raw_header)-1)):
+        note="INCOMPLETE: possible adjacent tables. Select an explicit range. "+note
+    if repeated:
+        note+=f" Removed {len(repeated)} repeated headers."
+    if any(re.fullmatch(r"(?i)(?:grand total|subtotal|total|tổng cộng|tổng|cộng)",str(next((v for v in r if v not in (None,"")),"")).strip()) for r in data):
+        note="INCOMPLETE: possible total rows. Select a detail-only range. "+note
+    if chosen[1] is None:
+        note+=" Extracted text only. Formula status unverified."
+    if any(isinstance(v,str) and ("[formula result unavailable]" in v or "[Excel error]" in v) for r in data for v in r):
+        note="INCOMPLETE: missing calculation or Excel error. "+note
+    if len([sh for sh in sheets if len(sh[1])>1])>1 and not sheet:
+        raise ValueError("Multiple worksheets with data. Specify sheet.")
     for i in range(width):  # text numbers -> numbers, with the column's own decimal style
         strs = [r[i].strip().strip("$€£¥₫₩₹ ").replace("đ", "").strip() for r in data
                 if isinstance(r[i], str) and r[i].strip()]
         if not strs:
+            continue
+        if re.fullmatch(r"(?i)(id|code|phone|sku|mã|sđt|mst|tax id|.*[ _]id|mã .*)",header[i]) or any(re.fullmatch(r"0[0-9]+|[0-9]{16,}",v) for v in strs):
+            for r in data:
+                if r[i] is not None:
+                    r[i]=Identifier(str(r[i]))
             continue
         eu = hint or any(_EU_SURE.match(x.rstrip("%").strip()) for x in strs[:5000])
         for r in data:
@@ -233,7 +298,13 @@ _EU_SURE = re.compile(r"^[-+]?(\d{1,3}(\.\d{3}){2,}(,\d+)?|\d{1,3}(\.\d{3})+,\d+
 _ISO = re.compile(r"^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?)?")
 
 
+class Identifier(str):
+    pass
+
+
 def _num(v, eu=False):
+    if isinstance(v,Identifier):
+        return None
     if isinstance(v, bool):
         return None
     if isinstance(v, (int, float)):
@@ -473,7 +544,9 @@ def md_table(header, rows):
 
 def analyze(args, ctx):
     op = str(args.get("operation") or "describe").lower().strip()
-    t = load_table(ctx, args.get("file"), args.get("sheet"))
+    t = load_table(ctx, args.get("file"), args.get("sheet"),args.get("range"),int(args.get("header_rows",1)))
+    if t.note.startswith("INCOMPLETE"):
+        return t.note + " No complete result can be reported."
     conds = parse_where(t, args.get("where"))
     rows = apply_where(t, conds)
     limit = max(1, min(int(args.get("limit") or (20 if op != "rows" else 30)), 100))
@@ -481,7 +554,7 @@ def analyze(args, ctx):
     where_txt = f" where {args.get('where')}" if conds else ""
     head = f"{t.file}" + (f", sheet {t.sheet}" if t.sheet else "") + \
            f": {len(t.rows):,} rows" + (f", {len(rows):,} match{where_txt}" if conds else "")
-    notes = [t.note] if t.note else []
+    notes = []
 
     if op == "describe":
         out = []
@@ -590,20 +663,27 @@ def analyze(args, ctx):
             notes.append("more columns: " + ", ".join(h for i, h in enumerate(t.header) if i not in cols))
     else:
         raise ValueError("operation must be describe, total, group, top or rows")
-    text += "\n\nComputed by the server over the file's rows, so these numbers are exact; use them as they are."
+    if args.get("range"):
+        text+="\nRange: "+args["range"]
+    if t.note:
+        text=t.note+"\n"+text
+    if not notes and (not t.note or t.note.startswith("other sheets:")):
+        text+="\nServer computed over the selected rows. Check exact scope before reporting."
     if notes:
         text += "\nNote: " + "; ".join(notes) + "."
     return text
 
 
 NAME = "analyze_table"
-DESCRIPTION = ("Calculate exact answers from an Excel or CSV file the user attached: totals, averages, counts, "
+DESCRIPTION = ("Analyze selected rows from an Excel or CSV file the user attached: totals, averages, counts, "
                "min/max, group-by (also by month or year), pivots, top N and filtered rows. Use it for any "
                "number taken from an attached spreadsheet instead of adding up rows yourself. "
                "operation: describe (columns and types: start here if unsure of column names), total, group, "
                "top, rows.")
 PARAMETERS = {"type": "object", "properties": {
     "operation": {"type": "string", "enum": ["describe", "total", "group", "top", "rows"]},
+    "range":{"type":"string","description":"A1 rectangle with headers, e.g. B4:E99"},
+    "header_rows":{"type":"integer","minimum":1,"maximum":3},
     "column": {"type": "string", "description": "Column to calculate on (or to sort by for top)"},
     "function": {"type": "string", "enum": list(FUNCS), "description": "Default sum"},
     "by": {"type": "string", "description": "group: the column to group by"},

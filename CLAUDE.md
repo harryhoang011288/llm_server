@@ -46,6 +46,7 @@ server: `accounts.db` lives next to it.
   opt-in `merge_tables`, `pivot_table` and `validate_table` (Excel reports),
   opt-in `edit_workbook` (XLSX copies, safe templates and formatting),
   opt-in `excel_dashboard` and `excel_template` (business reports and blank templates),
+  opt-in `inspect_workbook` (8J),
   `convert_units` (pint), `convert_currency` (free rates feed, needs web).
 - **Web search** (Brave with a key, else DuckDuckGo) and **knowledge base** (embeddings + FTS5, RRF),
   both as tools the model chooses to call; cited as [n].

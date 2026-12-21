@@ -18,6 +18,7 @@ import openpyxl
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools import workbook_cases
 from llmserver.tool_files import FileStore
 from llmserver.tool_registry import ToolRegistry
 from office_tools.spreadsheets import compare, transform
@@ -44,6 +45,9 @@ COUNTS = dict(
     finance=18,
     templates=8,
 )
+
+
+COUNTS.update(workbook_cases.COUNTS)
 
 
 class Export:
@@ -273,7 +277,7 @@ def evaluate(group, i, rng, store, registry):
                 else ws["D56"].value == "=SUM(D6:D55)"
             )
         )
-    raise ValueError(group)
+    return workbook_cases.check(group,i,rng)
 
 
 def probes(client, registry):
