@@ -75,6 +75,12 @@ still make mistakes. Check important claims against the cited passages.
 - The Default assistant remembers the profile and sampling overrides on this device for
   each model filename. A custom system prompt takes precedence over profile guidance.
   Saved assistants retain their own prompt and temperature.
+- When the model filename identifies a model of 3B parameters or less, non-thinking
+  profiles use shorter instructions. Document searches also use a shorter layout for
+  these models. Short requests for just one named value can focus on the matching
+  chat note, keeping the original transcript and saved notes intact. The source links still open the original documents. Check the full
+  source if you need exceptions or surrounding text. The server filters some commands
+  embedded in retrieved text, but untrusted documents can still mislead a model.
 - **Sampling and document relevance** offers Top K, Min P and repeat penalty.
   Clear a field to restore its default. Increase the document cosine floor only after
   testing known matches and misses with your embedding model. The floor is stored for
@@ -364,6 +370,12 @@ isolated instance without sign-in. The 270 requests count toward usage.
 python tools/benchmark_grounding.py --reference --output before.json
 python tools/benchmark_grounding.py --baseline before.json --output after.json
 ```
+
+Use the current script on both checkouts for comparable scores. Version 2
+reports the original value score in `legacy` and a stricter score in `correct`.
+It rejects copied override instructions, unsupported citation numbers and values
+that appear only in brackets. The separate `supported` count requires a matching
+citation next to each expected value. These are narrow automated checks.
 
 The replay checks competing sources, missing answers, conflicting values,
 identifiers, follow-ups, source numbers, long passages, Vietnamese queries and

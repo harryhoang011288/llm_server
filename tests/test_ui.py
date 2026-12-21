@@ -591,3 +591,23 @@ def test_citation_validation_after_stream(browser, make_server):
     assert "arr[2]" in pg.locator(".md code").first.text_content()
     assert "a[9]" in pg.locator(".md pre code").first.text_content()
     assert not pg.errors
+
+
+def test_small_model_single_field_memory(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    pg.wait_for_function("!!current")
+    answers = pg.evaluate("""() => {
+      info.model = "Tiny-0.5B.gguf";
+      const mem = {version:2, records:[
+        {kind:"technical", key:"tệp cấu hình", text:"Tệp cấu hình: /opt/test.cfg"},
+        {kind:"correction", key:"port", text:"Port: 4111"}]};
+      const single = memoryText(mem, "Tệp cấu hình là gì? Chỉ ghi giá trị.");
+      const mixed = memoryText(mem, "Port and tệp cấu hình? Return only the value.");
+      const general = memoryText(mem, "Explain port changes");
+      mem.records.push({kind:"goal", key:"", text:"Stay offline"});
+      return [single,mixed,general,memoryText(mem,"What is the port? Just the number.")];
+    }""")
+    assert answers[0] == "Tệp cấu hình: /opt/test.cfg"
+    assert all("4111" in v and "/opt/test.cfg" in v for v in answers[1:])
+    assert "Stay offline" in answers[-1]

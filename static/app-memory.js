@@ -86,6 +86,19 @@ function memoryText(mem, query = "", limit = memoryLimit()) {
       const words = memoryKey(r.text).match(/[\p{L}\p{N}_-]{3,}/gu) || [];
       return {r, score: memoryPriority[r.kind] + (words.some(w => terms.has(w)) ? 8 : 0)};
     }).sort((a, b) => b.score - a.score);
+  // A short request for one named value can be distracted by unrelated fields.
+  // Keep the full record set on disk and use normal ranking for mixed questions.
+  const size = (info.model || "").match(/(?:^|[-_ ])(\d+(?:\.\d+)?)b(?:$|[-_. ])/i);
+  if (query && query.length <= 160 && size && +size[1] > 0 && +size[1] <= 3 &&
+      !/thinking|qwq|deepseek.*r1/i.test(info.model) &&
+      /\b(?:only (?:the )?(?:value|number|code|path)|just the (?:value|number|code|path))\b|chỉ (?:ghi|trả lời|trả về) (?:giá trị|mã|số|đường dẫn)/iu.test(query)) {
+    const words = s => " " + memoryKey(s).replace(/[^\p{L}\p{N}_-]+/gu, " ").trim() + " ";
+    const q = words(query);
+    const fields = ranked.filter(({r}) => typeof r.key === "string" && r.key.length >= 3 &&
+      r.key.length <= 56 && q.includes(words(r.key)));
+    if (fields.length === 1 && fields[0].r.text.length <= limit &&
+        !ranked.some(({r}) => r.kind === "goal" || r.kind === "decision")) return fields[0].r.text;
+  }
   const lines = [];
   let left = limit;
   for (const {r} of ranked) {
