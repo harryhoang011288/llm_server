@@ -27,6 +27,7 @@ class Stats:
                 self.db.execute("ALTER TABLE requests ADD COLUMN user_id TEXT")
             except sqlite3.OperationalError:
                 pass
+            self.db.execute("CREATE INDEX IF NOT EXISTS idx_day_user ON requests(day, user_id)")
             self.db.commit()
 
     def record(self, client, model, endpoint, prompt=0, completion=0, ms=0, tps=None, ok=True, user_id=None):

@@ -14,7 +14,7 @@ from .accounts import Auth, EXTRAS_FREE, EXTRAS_PER_MESSAGE, MIN_PASSWORD
 from .backends import Backend, stop_all_engines, text_only
 from .embeddings import EmbedHolder
 from .models import ModelManager
-from .scheduler import QueueFull, Scheduler
+from .scheduler import Scheduler
 from .stats import Stats
 from .tools import Tool
 
@@ -190,15 +190,6 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
                 "Model is still loading, try again shortly" if status == "loading"
                 else f"Model failed to load: {backend.error}"))
 
-    def reserve_queue() -> Scheduler:
-        """The scheduler, if it can take one more request (else 503)."""
-        sched: Scheduler = state["sched"]
-        try:
-            sched.check_capacity()
-        except QueueFull:
-            raise HTTPException(status_code=503, detail="Server busy, try again shortly")
-        return sched
-
     def usage_recorder(request, endpoint: str, msgs: List[dict]):
         """record(stats, reply_chars, ok) logs one reply; token counts are estimated
         (4 characters per token) when the engine didn't report them."""
@@ -255,7 +246,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
         client_of=client_of, user_of=user_of, rec=rec, enforce=enforce, allowed_collections=allowed_collections,
         server_tools_for=server_tools_for, attached_files=attached_files, user_text=user_text,
         clean_client_tools=clean_client_tools, has_images=has_images, check_member=check_member,
-        require_model=require_model, reserve_queue=reserve_queue, usage_recorder=usage_recorder,
+        require_model=require_model, usage_recorder=usage_recorder,
         owner_only=owner_only, do_embed=do_embed)
     for area in (api_accounts, api_kb, api_admin, api_ollama, api_files, api_chat):
         area.register(app, deps)

@@ -2,7 +2,7 @@
 
 import asyncio
 import threading
-from contextlib import aclosing
+from contextlib import aclosing, asynccontextmanager
 from typing import List
 
 from .backends import Backend
@@ -40,6 +40,13 @@ class Scheduler:
 
     async def stream(self, messages: List[dict], **opts):
         """Async generator of text pieces; waits for its turn first."""
+        async with self.slot(), aclosing(self.generate(messages, opts)) as pieces:
+            async for piece in pieces:
+                yield piece
+
+    @asynccontextmanager
+    async def slot(self):
+        """Admission and waiter registration run on one event loop without a yield."""
         self.check_capacity()
         self.waiting += 1
         try:
@@ -48,15 +55,13 @@ class Scheduler:
             self.waiting -= 1
         self.active += 1
         try:
-            async with aclosing(self._run_in_thread(messages, opts)) as stream:
-                async for piece in stream:
-                    yield piece
+            yield
         finally:
             self.active -= 1
             self.served += 1
             self._turn.release()
 
-    async def _run_in_thread(self, messages, opts):
+    async def generate(self, messages, opts):
         """Runs the blocking backend in a thread and relays its output."""
         loop = asyncio.get_running_loop()
         q: asyncio.Queue = asyncio.Queue()

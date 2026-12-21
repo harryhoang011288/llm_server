@@ -442,3 +442,32 @@ def test_settings_file_stays_private(mod, tmp_path):
     os.chmod(path, 0o600)
     mod.write_json(str(path), {"session_secret": "x"})
     assert os.stat(path).st_mode & 0o777 == 0o600
+
+
+def test_stats_upgrades_legacy_requests_index(tmp_path, mod):
+    import sqlite3
+
+    path = str(tmp_path / "stats.db")
+    db = sqlite3.connect(path)
+    db.execute("""CREATE TABLE requests (ts REAL, day TEXT, client TEXT, model TEXT, endpoint TEXT,
+                  prompt_tokens INTEGER, completion_tokens INTEGER, ms INTEGER, tps REAL, ok INTEGER)""")
+    db.close()
+    stats = mod.Stats(path)
+    try:
+        cols = stats.db.execute("PRAGMA index_info(idx_day_user)").fetchall()
+        assert [col[2] for col in cols] == ["day", "user_id"]
+        stats.record("client", "model", "chat", 10, 20, user_id="a")
+        stats.record("client", "model", "chat", 5, 5, user_id="b")
+        assert stats.today("a") == {"messages": 1, "tokens": 30, "extras": 0}
+    finally:
+        stats.db.close()
+
+
+def test_top_indices_matches_stable_sort():
+    import numpy as np
+    from llmserver.knowledge import _top_indices
+
+    rng = np.random.default_rng(2026)
+    for size in (0, 1, 19, 20, 21, 10000):
+        for scores in (rng.normal(size=size), rng.integers(-4, 4, size=size), np.ones(size)):
+            np.testing.assert_array_equal(_top_indices(scores), np.argsort(-scores, kind="stable")[:20])

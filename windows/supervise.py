@@ -108,6 +108,9 @@ def server_command(cfg: dict) -> list:
            "--models-dir", j("models"),
            "--config", j("config.json"),
            "--kb-dir", j("knowledge")]
+    for key in ("first_token_timeout", "idle_timeout"):
+        if cfg.get(key) is not None:
+            cmd += ["--" + key.replace("_", "-"), str(cfg[key])]
     if cfg.get("llama_server"):
         cmd += ["--llama-server", cfg["llama_server"]]
     if cfg.get("device") == "cpu":  # no NVIDIA GPU: the engine runs on the processor

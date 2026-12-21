@@ -6,11 +6,11 @@ import uuid
 from typing import List, Optional, Union
 
 from fastapi import HTTPException, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from . import state as shared
-from .scheduler import QueueFull
+from .api_generation import GenerationResponse, collect
 from .tools import ToolContext
 
 SUMMARY_MAX_TOKENS = 900  # what the chat page asks for when it condenses a long chat (X-Purpose: summary)
@@ -21,7 +21,7 @@ def register(app, deps):
     backend, embedder, default_max_tokens = deps.backend, deps.embedder, deps.default_max_tokens
     allowed_collections, server_tools_for = deps.allowed_collections, deps.server_tools_for
     attached_files, user_text, clean_client_tools = deps.attached_files, deps.user_text, deps.clean_client_tools
-    check_member, require_model, reserve_queue = deps.check_member, deps.require_model, deps.reserve_queue
+    check_member, require_model = deps.check_member, deps.require_model
     usage_recorder, do_embed = deps.usage_recorder, deps.do_embed
 
     class Message(BaseModel):
@@ -82,7 +82,6 @@ def register(app, deps):
             if not lim["thinking"]:
                 req.chat_template_kwargs = {**(req.chat_template_kwargs or {}), "enable_thinking": False}
         require_model()
-        sched = reserve_queue()
 
         msgs = [m.model_dump(exclude_none=True) for m in req.messages]
         kb_colls = None
@@ -123,11 +122,11 @@ def register(app, deps):
             return frame(choices=[{"index": 0, "delta": delta, "finish_reason": finish}])
 
         if req.stream:
-            async def events():
-                stats, n_chars, ok = {}, 0, True
+            async def events(pieces):
+                stats, n_chars, ok = {}, 0, False
                 try:
                     yield chunk({"role": "assistant"})
-                    async for piece in sched.stream(msgs, **opts):
+                    async for piece in pieces:
                         if isinstance(piece, dict):
                             if "search" in piece:  # tell the client what's being searched
                                 yield frame(choices=[], search=piece["search"])
@@ -138,34 +137,33 @@ def register(app, deps):
                             continue
                         n_chars += len(piece)
                         yield chunk({"content": piece})
+                    ok = True
                     yield chunk({}, stats.get("finish_reason", "stop"))
                     if stats:  # OpenAI-style usage chunk (+ our speed figure)
                         yield frame(choices=[], usage=stats.get("usage"),
                                     tokens_per_second=stats.get("tokens_per_second"))
-                except QueueFull:
-                    ok = False
-                    yield f"data: {json.dumps({'error': {'message': 'Server busy'}})}\n\n"
                 except Exception as e:
                     ok = False
                     yield f"data: {json.dumps({'error': {'message': str(e)}})}\n\n"
                 finally:
                     record(stats, n_chars, ok)
                 yield "data: [DONE]\n\n"
-            return StreamingResponse(events(), media_type="text/event-stream",
+            return GenerationResponse(deps.state["sched"], msgs, opts, events, media_type="text/event-stream",
                                      headers={"Cache-Control": "no-cache",
                                               "X-Accel-Buffering": "no"})
 
         try:
-            parts = [p async for p in sched.stream(msgs, **opts)]
+            parts = await collect(request, deps.state["sched"], msgs, opts)
             text = "".join(p for p in parts if isinstance(p, str))
             stats = next((p for p in reversed(parts) if isinstance(p, dict)
                           and "search" not in p and "tool_calls" not in p), {})
             calls = next((p["tool_calls"] for p in parts if isinstance(p, dict) and "tool_calls" in p), None)
-        except QueueFull:
-            raise HTTPException(status_code=503, detail="Server busy, try again shortly")
+        except HTTPException:
+            raise
         except Exception as e:
             record({}, 0, False)
-            return JSONResponse(status_code=500, content={"error": {"message": str(e)}})
+            status = 504 if isinstance(e, TimeoutError) else 500
+            return JSONResponse(status_code=status, content={"error": {"message": str(e)}})
         record(stats, len(text))
         message = {"role": "assistant", "content": text}
         made = [f for p in parts if isinstance(p, dict) and "search" in p for f in p["search"].get("files") or []]

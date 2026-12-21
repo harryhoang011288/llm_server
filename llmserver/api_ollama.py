@@ -7,8 +7,9 @@ import re
 import time
 
 from fastapi import HTTPException, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse
 
+from .api_generation import GenerationResponse, collect
 from .ollama import ollama_messages, ollama_time, ollama_tool_calls, ThinkSplitter
 
 
@@ -16,7 +17,7 @@ def register(app, deps):
     """Adds these endpoints to app; deps holds the shared objects and helpers (see api.build_app)."""
     backend, embedder, default_max_tokens = deps.backend, deps.embedder, deps.default_max_tokens
     clean_client_tools, check_member, require_model = deps.clean_client_tools, deps.check_member, deps.require_model
-    reserve_queue, usage_recorder, do_embed = deps.reserve_queue, deps.usage_recorder, deps.do_embed
+    usage_recorder, do_embed = deps.usage_recorder, deps.do_embed
 
     # ---------------------------------------------------------- Ollama-compatible API
     def ollama_model_entry():
@@ -77,15 +78,14 @@ def register(app, deps):
                     template_kwargs={"enable_thinking": bool(body.get("think"))} if "think" in body else None)
         if body.get("tools"):  # the app's own tools (/api/chat)
             opts["client_tools"] = clean_client_tools(body["tools"])
-        sched = reserve_queue()
         record = usage_recorder(request, endpoint, msgs)
         t0, split = time.time(), ThinkSplitter()
         stream = body.get("stream", True)
-        holder = {"stats": {}, "think": "", "text": "", "ok": True}
+        holder = {"stats": {}, "think": "", "text": "", "ok": False}
 
-        async def gen():
+        async def gen(pieces):
             try:
-                async for piece in sched.stream(msgs, **opts):
+                async for piece in pieces:
                     if isinstance(piece, dict):
                         if "tool_calls" in piece:
                             holder["tool_calls"] = ollama_tool_calls(piece["tool_calls"])
@@ -107,8 +107,9 @@ def register(app, deps):
                 holder["text"] += an
                 if stream and (th or an):
                     yield json.dumps(make_chunk(th, an)) + "\n"
+                holder["ok"] = True
             except Exception as e:
-                holder["ok"] = False
+                holder["timeout"] = isinstance(e, TimeoutError)
                 yield json.dumps({"error": str(e)}) + "\n"
                 return
             finally:
@@ -122,12 +123,11 @@ def register(app, deps):
             yield json.dumps(make_final(final, holder)) + "\n"
 
         if stream:
-            return StreamingResponse(gen(), media_type="application/x-ndjson")
-        last = None
-        async for line in gen():
-            last = line
-        reply = json.loads(last)
-        return JSONResponse(reply, status_code=500 if "error" in reply else 200)  # as Ollama does
+            return GenerationResponse(deps.state["sched"], msgs, opts, gen, media_type="application/x-ndjson")
+        lines = await collect(request, deps.state["sched"], msgs, opts, gen)
+        reply = json.loads(lines[-1])
+        status = 500 if "error" in reply else 200
+        return JSONResponse(reply, status_code=504 if holder.get("timeout") else status)
 
     @app.post("/api/chat")
     async def ollama_chat(request: Request):

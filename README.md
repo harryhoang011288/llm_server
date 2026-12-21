@@ -242,6 +242,8 @@ Each flag can also be set with an environment variable (`LLM_` plus the name in 
 | `--kb-dir`, `--models-dir`, `--log-dir`, `--stats-db` | | Data folders |
 | `--api-key` | none | Legacy shared key (prefer per-app keys) |
 | `--max-queue` | 16 | Waiting requests before HTTP 503 (0 allows only immediate starts) |
+| `--first-token-timeout` | GPU 180, CPU 600 | Seconds to first model output per inference round |
+| `--idle-timeout` | GPU 60, CPU 120 | Seconds between model outputs |
 | `--max-tokens` | 1024 | Default reply length limit (the installer sets 4096) |
 | `--no-cors` | | Don't allow browser apps on other sites |
 
@@ -318,7 +320,11 @@ By default, **2 replies are generated at once** with a **16K** shared context. T
 - **Private chats:** each person's chats are stored on the server under their account (`accounts.db` next to `config.json`). They follow that person to every device and nobody else can see them. Chats that were saved in a browser before accounts existed move into the first account that signs in there.
 - **Admin only:** models, downloads, the knowledge base (members can search the collections they're allowed), app keys, users, search settings, and phone and home-network setup. Disabling a member, or changing their password, signs them out everywhere.
 - **App keys** belong to a user. When an app uses a key, it gets that user's limits and is counted in their usage stats. The Usage panel shows a **By user** table to the admin. Members see only their own usage.
-- The queue is first come, first served.
+- The queue is first come, first served. A full queue returns HTTP 503 before streaming starts.
+- If long prompts need more time, set `first_token_timeout` in `config.json` and restart the server.
+  Set `idle_timeout` for long pauses between tokens. Both accept positive seconds, including fractions.
+  Direct launches can use `LLM_FIRST_TOKEN_TIMEOUT` and `LLM_IDLE_TIMEOUT`. Queue time is excluded.
+  A stalled request returns HTTP 504 or an error event if the reply is already streaming.
 - **API:**
   - `GET /api/me`, `POST /api/me/password`
   - `GET/PUT/DELETE /api/chats/{id}`, `GET /api/chats?q=`
