@@ -290,10 +290,11 @@ function memoryNote(mem) {
   d.className = "memory";
   d.innerHTML = "<summary>Earlier messages were summarized for the model (context was getting full) ▸</summary><div></div>";
   d.querySelector("div").textContent = mem.text;
+  if (mem.fallback) d.querySelector("summary").textContent = "Summary unavailable · using earlier notes and excerpts";
   return d;
 }
 
-// ---- long-chat memory: summarize old messages when the context gets ~75% full
+// ---- long-chat memory: summarize old messages when the prompt exceeds its budget
 const estTok = n => Math.ceil(n / 3.5);
 function msgChars(m) {
   if (m.role === "user")
@@ -312,47 +313,6 @@ function promptBudget(ctx) {
   const answer = Math.max(16, Number($("maxTokens").value) || 4096);
   const tools = (web || docsOn || toolsOn) ? Math.min(1536, ctx / 8) : 0;
   return Math.floor(ctx - Math.min(ctx / 2, Math.max(ctx / 4, answer + tools)));
-}
-
-async function ensureMemory(chat, signal) {
-  if (!info.ctx || contextEstimate(chat) <= promptBudget(info.ctx)) return;
-  const from = chat.memory ? chat.memory.upto : 0;
-  let cut = chat.messages.length - 3;           // keep the newest messages as they are
-  while (cut > from && chat.messages[cut].role !== "user") cut--;
-  if (cut - from < 2) return;                   // nothing old enough to summarize
-  const status = document.createElement("div");
-  status.className = "memory"; status.textContent = "Summarizing earlier messages to free up context…";
-  if (chat === current) { $("messages").appendChild(status); scrollDown(); }
-  const budget = Math.floor(info.ctx * 0.5 * 3.5);  // characters of old chat the summarizer may read
-  let transcript = chat.messages.slice(from, cut).map(m => {
-    if (m.role === "user") {
-      const files = (m.files || []).map(f => `[file ${f.name}]: ${(fileText(f) || "").slice(0, 1500)}`).join("\n");
-      return "User: " + (files ? files + "\n" : "") + (m.images && m.images.length ? "[image] " : "") + (m.text || "");
-    }
-    return "Assistant: " + (m.answer || "").slice(0, 3000);
-  }).join("\n\n");
-  if (transcript.length > budget) transcript = "…" + transcript.slice(-budget);
-  const prompt = (chat.memory ? "Summary so far:\n" + chat.memory.text + "\n\nNewer messages:\n" : "") + transcript +
-    "\n\nWrite a compact summary of the conversation above so it can be continued without it. " +
-    "Preserve exact names, numbers, constraints, decisions and goals. Latest corrections supersede older claims. Keep code or " +
-    "file details that still matter, and open questions. At most 250 words. Output only the summary.";
-  let text;
-  try {
-    const r = await fetch("/v1/chat/completions", { method: "POST", signal, headers: { ...headers(), "X-Purpose": "summary" }, body: JSON.stringify({
-      messages: [{ role: "system", content: "You write compact, factual summaries of conversations." },
-                 { role: "user", content: prompt }],
-      max_tokens: 900, temperature: 0.3, chat_template_kwargs: { enable_thinking: false } }) });
-    const j = await r.json();
-    if (!r.ok) throw new Error(j.detail || r.statusText);
-    text = splitThink(j.choices[0].message.content || "").answer.trim();
-    if (!text) throw new Error("empty summary");
-  } catch (e) {
-    if (signal.aborted) { status.remove(); return; }
-    text = (chat.memory ? chat.memory.text + "\n" : "") + "(Some earlier messages were left out to save space.)";
-  }
-  chat.memory = { upto: cut, text, at: Date.now() };
-  status.remove();
-  await save(chat);
 }
 
 function showError(text, canRetry) {
@@ -381,15 +341,18 @@ function fileTokens(f) { return usesPreview(f) ? f.previewTokens : f.tokens; }
 
 function apiMessages() {
   const out = [];
-  let sys = chatSystem(current);
+  const sys = chatSystem(current);
   const mem = current.memory;
-  if (mem) sys = (sys ? sys + "\n\n" : "") +
-    "Summary of the earlier part of this conversation (those messages are no longer shown to you):\n" + mem.text;
+  const question = current.messages.at(-1)?.text || current.messages.at(-2)?.text || "";
+  const notes = mem ? memoryText(mem, question) : "";
   if (sys) out.push({ role: "system", content: sys });
   for (const [i, m] of current.messages.entries()) {
     if (mem && i < mem.upto) continue;
     if (m.role === "user") {
-      const text = (m.files || []).map(f => `<file name="${f.name}">\n${fileText(f)}\n</file>`)
+      // Keep conversation-derived content out of the privileged system prompt.
+      const history = notes && i === mem.upto ? "Earlier chat notes (context only, newer messages take precedence):\n" +
+        notes + "\n\nCurrent conversation:\n" : "";
+      const text = history + (m.files || []).map(f => `<file name="${f.name}">\n${fileText(f)}\n</file>`)
                      .concat(m.text ? [m.text] : []).join("\n\n");
       if (m.images && m.images.length && info.vision) {
         out.push({ role: "user", content: [

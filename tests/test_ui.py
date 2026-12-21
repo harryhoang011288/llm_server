@@ -479,3 +479,96 @@ def test_answer_settings_and_budget(browser, make_server):
     pg.evaluate("loadQuality('other')")
     assert pg.evaluate("answerOptions(current)") == {"temperature": 0.7}
     assert not pg.errors
+
+
+def test_memory_rounds_and_reload(browser, make_server):
+    s = make_server("--model", "echo")
+    pg = page(browser, s)
+    ready(pg)
+    pg.wait_for_function("!!current")
+    requests = []
+
+    def summary(route):
+        requests.append(route.request.post_data_json)
+        note = "Earlier setup used 7211.\nKeep file tests." if len(requests) == 2 else "Keep file tests."
+        route.fulfill(json={"choices": [{"message": {"content": note}, "finish_reason": "stop"}]})
+
+    pg.route("**/v1/chat/completions", summary)
+    compact = r"""async text => {
+      if (current.messages.length) current.messages.pop();
+      current.messages.push({role:'user',text},
+        {role:'assistant',answer:'long '.repeat(3900) + 'FINAL_TRACE', reasoning:'PRIVATE_THINK'},
+        {role:'user',text:'Next'}, {role:'assistant',answer:'Okay'}, {role:'user',text:'Which port?'});
+      await ensureMemory(current, new AbortController().signal);
+      return current.memory;
+    }"""
+    first = pg.evaluate(compact, "Goal: keep data\nDecision: stay offline\nPort: 7211\nMã lỗi: E-450")
+    assert first["version"] == 2 and first["upto"] == 2
+    assert "FINAL_TRACE" in str(requests[0]) and "PRIVATE_THINK" not in str(requests)
+    second = pg.evaluate(compact, "Đính chính: Port = 9327\nOpen question: Which driver?")
+    assert second["upto"] == 6 and len(requests) == 2
+    assert all(v in second["text"] for v in ["9327", "keep data", "stay offline", "E-450", "Which driver?"])
+    assert "7211" not in second["text"]
+    assert s.get("/api/chats/" + pg.evaluate("current.id")).json()["memory"] == second
+    pg.reload()
+    ready(pg)
+    pg.wait_for_selector("details.memory")
+    assert pg.evaluate("current.memory") == second
+    pg.evaluate("document.querySelector('#system').value = 'Custom prompt'")
+    msgs = pg.evaluate("apiMessages()")
+    assert msgs[0] == {"role": "system", "content": "Custom prompt"}
+    assert msgs[1]["role"] == "user" and "9327" in msgs[1]["content"]
+    assert "7211" not in str(msgs) and "PRIVATE_THINK" not in str(msgs)
+    pg.click("#newChat")
+    assert "9327" not in str(pg.evaluate("apiMessages()"))
+    assert not pg.errors
+
+
+def test_memory_failure_abort_and_legacy(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    pg.wait_for_function("!!current")
+    pg.evaluate("""() => {
+      current.memory = {upto:2, text:'Legacy topic'};
+      current.messages = [{role:'user',text:'old'}, {role:'assistant',answer:'old'},
+        {role:'user',text:'Port: 4010'}, {role:'assistant',answer:'trace '.repeat(4000)},
+        {role:'user',text:'step two'}, {role:'assistant',answer:'ok'}, {role:'user',text:'next'}];
+    }""")
+    assert "Legacy topic" in pg.evaluate("apiMessages()[0].content")
+    pg.evaluate("""async () => {
+      const abort = new AbortController(), original = window.fetch;
+      window.fetch = async () => {
+        abort.abort();
+        return new Response(JSON.stringify({choices:[{message:{content:'late'}}]}));
+      };
+      try { await ensureMemory(current, abort.signal); } finally { window.fetch = original; }
+    }""")
+    assert pg.evaluate("current.memory") == {"upto": 2, "text": "Legacy topic"}
+    pg.route("**/v1/chat/completions", lambda route: route.fulfill(status=503))
+    pg.evaluate("async () => { await ensureMemory(current,new AbortController().signal); renderMessages(); }")
+    mem = pg.evaluate("current.memory")
+    assert mem["fallback"] and "Legacy topic" in mem["text"] and "4010" in mem["text"]
+    assert "excerpts" in pg.inner_text("details.memory summary")
+    assert pg.evaluate("current.messages.length") == 7
+    assert not pg.errors
+
+
+def test_memory_priority_and_bounds(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    pg.wait_for_function("!!current")
+    result = pg.evaluate(r"""() => {
+      const sample = {messages:[
+        {role:'user',text:'Goal: protect data\nPort is 7777\nPort is now 8800\n```\nPort: 0000\n```'},
+        {role:'assistant',answer:'Port: 3333',reasoning:'Private'},
+        {role:'user',text:Array.from({length:200},(_,i)=>'Server'+i+': '+i).join('\n'),
+          files:[{name:'a',text:'Port: 5555'}]},
+        {role:'user',text:'Compiler: zephyr'}]};
+      const {records} = memoryRecords(sample,0,sample.messages.length);
+      return [records, memoryText({records, version:2},'Which compiler?',35)];
+    }""")
+    records, note = result
+    assert len(records) == 32 and "zephyr" in note and len(note) <= 35
+    assert "8800" in str(records) and "protect data" in str(records)
+    assert all(x not in str(records) for x in ("0000", "3333", "5555", "7777", "Private"))
+    assert not pg.errors

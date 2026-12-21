@@ -178,7 +178,10 @@ def test_backup_restore_and_retention(make_server, docs, tmp_path):
     s.chat("hello")                                               # something in stats.db
 
     kim = s.login("kim", "twelve-chars")
-    assert kim.put("/api/chats/one", json={"title": "Private", "messages": [{"text": "restored"}]}).is_success
+    memory = {"version": 2, "text": "Port: 8020", "upto": 1,
+              "records": [{"kind": "technical", "key": "port", "text": "Port: 8020", "source": 0}]}
+    assert kim.put("/api/chats/one", json={"title": "Private", "messages": [{"text": "restored"}],
+                                          "memory": memory}).is_success
     assert kim.patch("/api/chats", json={"ids": ["one"], "folder": "Work", "favorite": True}).is_success
     first = s.post("/api/backups").json()
     assert first["ok"] and first["file"].startswith("llm-backup-")
@@ -216,6 +219,7 @@ def test_backup_restore_and_retention(make_server, docs, tmp_path):
     restored_user = r.login("kim", "twelve-chars")
     assert restored_user.get("/api/chats?favorites=true&folder=Work").json()["chats"][0]["id"] == "one"
     assert restored_user.get("/api/chats/one").json()["messages"][0]["text"] == "restored"
+    assert restored_user.get("/api/chats/one").json()["memory"] == memory
     assert r.get("/api/chats/one").status_code == 404
     assert not r.get("/api/chats").json()["folders"]
     d = r.get("/api/kb").json()["docs"][0]

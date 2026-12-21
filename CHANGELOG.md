@@ -4,6 +4,10 @@
 
 First versioned distribution of LLM Server.
 
+- Keep labeled facts, corrections and technical decisions across long-chat summaries.
+- Prioritize relevant notes and show when summary failures require excerpts.
+- Add English and Vietnamese memory benchmarks and test private chat restoration.
+
 - Add optional answer profiles, per-model sampling controls and a bilingual quality benchmark.
 - Filter weak semantic hits, remove duplicate passages and improve guidance for missing evidence.
 - Budget chat history using requested reply space, tools and attachment previews.

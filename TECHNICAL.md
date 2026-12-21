@@ -1150,11 +1150,25 @@ Before sending, the estimated prompt size is computed (characters ÷ 3.5, +600 t
 Estimates use actual file previews when applicable. Reserve 25–50% of effective context,
 based on requested reply tokens plus up to 1,536 tokens for enabled tools (one eighth of
 context at most). This is an estimate, not a tokenizer or a guarantee of available space.
-Above this budget, messages from the last summary point up to the 3rd-newest message
-(cut at a user message) are summarized by a separate request (`X-Purpose: summary`, which the server keeps plain (§7),
-`max_tokens` 900, temperature 0.3, thinking off, ≤250 words). The chat stores
-`memory: {upto, text}`; subsequent requests send the summary in the system message plus only
-messages after `upto`. The UI still shows every message with an expandable "summarized" marker.
+Above this budget, `static/app-memory.js` keeps the newest turns intact and compacts
+older messages up to a user boundary. It scans short user statements for labeled
+facts, technical details, decisions, constraints, questions and corrections in English
+and Vietnamese. Fenced code, quoted lines, files and assistant responses are excluded
+from structured extraction. The newest value for a normalized label wins. Generic
+headings such as Decision allow multiple entries. The browser keeps 32 records of at
+most 300 characters each and ranks them by query overlap, category and recency.
+
+One plain `X-Purpose: summary` request (§7) combines previous notes with a bounded
+transcript including file previews and assistant answers. Thinking is off, temperature
+is 0.1 and output is limited to the smaller of 512 tokens and one sixth of context.
+An unavailable, empty or truncated summary falls back to prior notes and excerpts.
+Cancellation, chat changes and deletion discard late results. Matching superseded
+values are filtered from the new overview on a best-effort basis.
+
+The existing chat JSON keeps `memory.upto` and `memory.text`. Version 2 adds records,
+overview, timestamp and a fallback flag. Older text-only summaries still work. Notes
+are capped at 320–4,200 characters depending on context and prefixed to the first
+retained user turn. The system prompt stays separate. Full messages remain visible.
 
 ### 14.4 Other client behaviour
 

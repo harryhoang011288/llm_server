@@ -19,7 +19,7 @@ and installs from a single script: `install.ps1` on Windows, `install.sh` on Lin
   - **Web** toggle: the model decides when to search the web (Brave Search API if a key is set in Settings, otherwise DuckDuckGo), writes one or two short queries (the server adds the month and year for news), reads the top pages, and cites them as [1], [2] with a source list
   - **Docs** toggle and **Knowledge base** panel: upload documents into collections; the model searches them when needed and cites file and page
   - **Assistants**: saved presets (Coder, Translator, Researcher, or your own) with their own instructions, temperature and Thinking/Web defaults
-  - **Long-chat memory**: when the context is about 75% full, older messages are summarized for the model, and you still see the whole chat
+  - **Long-chat memory**: when the prompt exceeds its budget, the browser keeps notes for the model while you can still read the full chat
   - **Read aloud**: a Read button on answers (device voices, choosable voice and speed, optional auto-read)
   - **Models**, **Users**, **Connect an app** and **Usage** panels for the admin
 - **Accounts**: an admin plus members with their own logins, private history and daily limits
@@ -51,6 +51,19 @@ from a partial answer.
 - Unsent text survives a reload in the same tab when session storage is available.
   Drafts are separate by account and chat, with one shared new-chat draft per
   account in the tab. Sending clears the draft. Attachments are excluded.
+
+### Keeping details in a long chat
+
+Use a consistent label for important settings. For example, write `Port: 7310`
+and later `Correction: Port = 8422`. Vietnamese labels also work, such as
+`Cổng: 7310` and `Đính chính: Cổng = 8422`. When older messages are summarized,
+the latest value for that label replaces the earlier one. The browser keeps up to
+32 short statements and gives relevant ones priority when space is tight.
+
+Expand the summary in the chat to review the saved notes. If the model cannot
+finish the summary, the browser marks the notes as excerpts. Check critical values
+against the original messages, especially if you rephrased a correction. Notes
+belong to one chat and are saved and backed up with it.
 
 ### Answer quality
 
@@ -339,6 +352,25 @@ The command fails on request errors, missing expected retrieval hits or a lower 
 exact-match score than the unprofiled run. Examine each category as well. A correct
 answer with extra explanation can miss an exact match. The benchmark does not certify
 open-ended quality or measure the profile's usual sampling temperature.
+
+### Check long-chat recall
+
+Use an isolated local server without sign-in, a real instruction model with 4,096
+context tokens and Playwright Chromium. Run the same script against each build,
+keeping the model and settings fixed.
+
+```sh
+python tools/benchmark_memory.py --port 8000 --reference --output before.json
+python tools/benchmark_memory.py --port 8000 --baseline before.json --output after.json
+```
+
+The script intercepts chat saves. Four summaries and 24 answers count toward usage.
+English and Vietnamese chats put labeled facts before long logs, then correct two
+values per chat. The check requires four successful summary responses, all expected
+values in memory and prompts, no superseded values in the corresponding prompts,
+and at least one correct answer with no decline from baseline. Inspect the JSON for
+individual answers. This measures early fact recall under pressure. It does not
+score unrestricted conversation or the accuracy of every statement in a summary.
 
 ## Options
 
