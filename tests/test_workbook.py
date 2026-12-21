@@ -51,3 +51,94 @@ def test_inspection_api(make_server):
     assert "formula result unavailable" in upload["text"]
     s.chat('tool:inspect_workbook {"file":"a.xlsx"}', server_tools=["inspect_workbook"], file_ids=[upload["id"]])
     assert "uncached" in s.engine_requests()[-1]["tool_text"]
+
+
+def test_preserve_chart_and_cache():
+    from office_tools import preserve, _xlsx as x
+    from openpyxl.chart import BarChart, Reference
+    import io
+
+    b = openpyxl.Workbook()
+    ws = b.active
+    ws.append(["x", 2])
+    ws["B2"] = "=B1*2"
+    b.create_sheet("Other").sheet_state = "hidden"
+    chart = BarChart()
+    chart.add_data(Reference(ws, min_col=2, min_row=1, max_row=2))
+    ws.add_chart(chart, "E1")
+    data = modify(binary(b), "xl/worksheets/sheet1.xml", lambda raw: raw.replace(b"<v></v>", b"<v>4</v>"))
+    ctx = Upload(data)
+    args = dict(
+        file="test.xlsx",
+        sheet="Sheet",
+        changes=[
+            dict(kind="replace", source="x", value="=1+1", range="A1:A2"),
+            dict(kind="number", range="B1", value="9"),
+        ],
+    )
+    assert "Preview" in preserve.run(args, ctx) and ctx.data is None
+    preserve.run(dict(**args, save=True), ctx)
+    parts = x.package(ctx.data)
+    for p, raw in x.package(data).items():
+        if p not in ("xl/workbook.xml", "xl/worksheets/sheet1.xml"):
+            assert parts[p] == raw
+    ws = openpyxl.load_workbook(io.BytesIO(ctx.data)).active
+    assert ws["A1"].data_type == "s" and ws["B1"].value == 9 and ws["B2"].value == "=B1*2"
+    assert openpyxl.load_workbook(io.BytesIO(ctx.data), data_only=True).active["B2"].value is None
+
+
+@pytest.mark.parametrize(
+    "op,target",
+    [
+        ("rename", "VN"),
+        ("duplicate", "VN"),
+        ("add", "VN"),
+        ("insert_row", "A1"),
+        ("delete_row", "A1"),
+        ("insert_column", "A1"),
+        ("delete_column", "A1"),
+    ],
+)
+def test_structure(op, target):
+    from office_tools import preserve
+    import io
+
+    ctx = Upload(sample([[1, 2], [3, 4]]))
+    args = dict(file="test.xlsx", sheet="Sheet", save=True, structure=op, target=target)
+    preserve.run(args, ctx)
+    wb = openpyxl.load_workbook(io.BytesIO(ctx.data))
+    if target == "VN":
+        assert wb[target]["A1"].value == (None if op == "add" else 1)
+    else:
+        assert wb.active["A1"].value == {"delete_row": 3, "delete_column": 2}.get(op)
+    with pytest.raises(ValueError):
+        preserve.run(args, Upload(sample([["=1+1"]])))
+
+
+@pytest.mark.parametrize("cell", ["=1+1", "=WEBSERVICE(A2)"])
+def test_refuse_formula_overwrite(cell):
+    from office_tools import preserve
+
+    ctx = Upload(sample([[cell]]))
+    with pytest.raises(ValueError):
+        preserve.run(dict(file="test.xlsx", sheet="Sheet", save=True, changes=[dict(range="A1", kind="clear")]), ctx)
+    assert ctx.data is None
+
+
+def test_structured_table():
+    from office_tools import preserve
+    from openpyxl.worksheet.table import Table
+    import io
+
+    b = openpyxl.Workbook()
+    b.active.append(["ID", "Qty"])
+    b.active.append(["001", 3])
+    b.active.add_table(Table(displayName="Sales", ref="A1:B2"))
+    ctx = Upload(binary(b))
+    args = dict(file="test.xlsx", sheet="Sheet", save=True, changes=[dict(kind="number", value="5", range="B2")])
+    preserve.run(args, ctx)
+    ws = openpyxl.load_workbook(io.BytesIO(ctx.data)).active
+    assert ws["B2"].value == 5 and ws.tables["Sales"].ref == "A1:B2"
+    args["changes"][0]["range"] = "B1"
+    with pytest.raises(ValueError):
+        preserve.run(args, ctx)

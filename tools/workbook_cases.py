@@ -7,7 +7,7 @@ import openpyxl
 
 from office_tools import analyze_table, inspection
 
-COUNTS = dict(structure=50, formula_cache=80, regions=60)
+COUNTS = dict(structure=50, formula_cache=80, regions=60, editing=100, formatting=60)
 
 
 class Upload:
@@ -82,4 +82,51 @@ def check(group, i, rng):
         area = f"B{start}:C{start + 1}"
         out = analyze_table.run(dict(operation="total", column="Amount", range=area), Upload(raw))
         return area in inspection.inspect(raw)["sheets"][0]["regions"] and f"**{n}**" in out
+    if group in ("editing", "formatting"):
+        from office_tools import preserve
+        from openpyxl.styles import PatternFill
+
+        ws["A1"] = n
+        ws["B1"] = "=$A1*2"
+        ws["A1"].fill = PatternFill("solid", fgColor=f"FF{i:06X}")
+        ws.merge_cells("C1:E1")
+        ws.freeze_panes = "A2"
+        ws.column_dimensions["A"].width = 20 + i
+        ws.row_dimensions[1].height = 25 + i
+        ws.print_title_rows = "1:1"
+        ws["D2"] = "unchanged"
+        target = str(i + 3)
+        src = binary(book)
+        ctx = Upload(src)
+        fmt = group == "formatting"
+        preserve.run(
+            dict(
+                file="test.xlsx",
+                sheet="Sheet",
+                save=True,
+                changes=[
+                    dict(kind="style", source="A1", range="A" + target)
+                    if fmt
+                    else dict(kind="number", value=str(n + i), range="A" + target),
+                    dict(kind="fill", source="B1", range="B" + target),
+                ],
+            ),
+            ctx,
+        )
+        result = openpyxl.load_workbook(io.BytesIO(ctx.data)).active
+        if fmt:
+            return (
+                result["A" + target].fill.fgColor.rgb == f"FF{i:06X}"
+                and result.freeze_panes == "A2"
+                and result.column_dimensions["A"].width == 20 + i
+                and result.row_dimensions[1].height == 25 + i
+                and str(result.merged_cells) == "C1:E1"
+                and result.print_title_rows == ws.print_title_rows
+            )
+        return (
+            result["A" + target].value == n + i
+            and result["B" + target].value == "=$A" + target + "*2"
+            and result["B1"].value == "=$A1*2"
+            and result["D2"].value == "unchanged"
+        )
     raise ValueError(group)
