@@ -1,19 +1,81 @@
 """Bilingual tool benchmark. Replay scripted calls offline or pass --port for model decisions."""
 import argparse
+import io
 import json
 import re
 import sys
 import threading
 from collections import Counter
+from functools import lru_cache
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from llmserver.tool_loop import stream_with_tools
+from llmserver.builtin_tools import calculate
 from llmserver.tool_registry import ToolRegistry
 from llmserver.tools import Tool, ToolContext
+from office_tools.analyze_table import analyze
+from office_tools.dashboard import template, TEMPLATES
+
+
+def _expression(text):
+    # Ignore operator padding, never combine adjacent numbers or reorder operands.
+    return re.sub(r"\s*([+*/()-])\s*", r"\1", text.strip().replace("×", "*").replace("÷", "/"))
+
+
+def matches(name, got, expected):
+    """Allow explicit defaults, never an unrequested filter or different calculation."""
+    if not isinstance(got, dict):
+        return False
+    if name == "calculator":
+        expr = got.get("expression")
+        return (set(got) == {"expression"} and isinstance(expr, str)
+                and _expression(expr) == _expression(expected["expression"]))
+    if name == "excel_template":
+        got = {"language": "en", **got}
+        expected = {"language": "en", **expected}
+    if name == "analyze_table" and expected.get("operation") == "total":
+        expected = {"function": "sum", **expected}
+        got = {"function": "sum", **got}
+    return got == expected
+
+
+def template_headers(args):
+    """Exercise the actual generator with an in-memory save target."""
+    from openpyxl import load_workbook
+
+    saved = []
+
+    def capture(name, data, mime, **kwargs):
+        saved.append(data)
+        return {"name": name}
+
+    template(args, SimpleNamespace(save_file=capture))
+    book = load_workbook(io.BytesIO(saved[0]), read_only=True)
+    try:
+        return list(next(book.active.iter_rows(min_row=5, max_row=5, values_only=True)))
+    finally:
+        book.close()
+
+
+@lru_cache(maxsize=64)
+def workbook(sheet, column, result):
+    from openpyxl import Workbook
+
+    book = Workbook()
+    ws = book.active
+    ws.title = sheet
+    ws.append([column, "Region"])
+    ws.append([19, "East"])
+    ws.append([int(result) - 19, "West"])
+    data = io.BytesIO()
+    book.save(data)
+    book.close()
+    return data.getvalue()
 
 
 def cases():
@@ -42,8 +104,35 @@ def cases():
         ]
         for j, (en, vi, steps) in enumerate(tasks):
             for lang, prompt in (("en", en), ("vi", vi)):
-                yield dict(lang=lang, prompt=prompt, steps=steps, file=f if f in prompt else None,
+                reference = ([("excel_template", dict(steps[0][1], language=lang))]
+                             if steps and steps[0][0] == "excel_template" else steps)
+                yield dict(lang=lang, prompt=prompt, steps=reference, file=f if f in prompt else None,
                            repair=j == 13, result=str(a*b if j == 0 else 83001 + i*100 + j))
+
+
+def argument_cases():
+    """The 40 standard arithmetic/template prompts plus 16 targeted variations."""
+    for case in cases():
+        if case["steps"] and case["steps"][0][0] in ("calculator", "excel_template"):
+            yield case
+    kinds = [("attendance", "chấm công"), ("expenses", "chi phí"),
+             ("inventory", "tồn kho"), ("invoice", "hóa đơn")]
+    for i, (kind, vi) in enumerate(kinds):
+        for lang, prompt, output in [
+            ("en", f"Create a blank {kind} template in Vietnamese", "vi"),
+            ("vi", f"Tạo mẫu {vi} bằng tiếng Anh", "en"),
+        ]:
+            yield dict(prompt=prompt, lang=lang, steps=[("excel_template", dict(kind=kind, language=output))],
+                       repair=False, file=None, result=str(95730 + 2*i + (lang == "vi")))
+    for lang, expr, result in [
+        ("en", "12003-11987", "16"), ("vi", "7301-7199", "102"),
+        ("en", "345 × 67", "23115"), ("vi", "812 ÷ 4", "203"),
+        ("en", "(21+19)*13", "520"), ("vi", "(86-11)*14", "1050"),
+        ("en", "19.75*4", "79"), ("vi", "102.5+9.25", "111.75"),
+    ]:
+        prefix = "Calculate" if lang == "en" else "Tính"
+        yield dict(prompt=f"{prefix} {expr}", lang=lang, steps=[("calculator", dict(expression=expr))],
+                   repair=False, file=None, result=result)
 
 
 def call(name, args):
@@ -93,16 +182,39 @@ class Probe:
 def evaluate(case, catalog, client=None, thinking=False, *, inject=False):
     steps = case["steps"]
     done = []
+    check_total = bool(steps and steps[-1][0] == "analyze_table")
+    calculations = []
+    check = steps[-1][0] if steps else None
+    outputs = []
 
     def handler(name):
         def run(args, ctx):
             done.append(name)
+            if name == check == "calculator":
+                value = calculate(args["expression"])
+                outputs.append(value == case["result"])
+                if not outputs[-1]:
+                    return value
+            if name == check == "excel_template":
+                ref = steps[-1][1]
+                outputs.append(template_headers(args) == TEMPLATES[ref["kind"]][ref["language"] == "vi"])
+                if not outputs[-1]:
+                    return "Unexpected workbook headers"
+            if check_total and name == "analyze_table":
+                output = analyze(args, ctx)
+                expected = f"sum of {steps[-1][1]['column']}: **{int(case['result']):,}**"
+                calculations.append(expected in output.splitlines())
+                if not calculations[-1]:
+                    return output
             return "Benchmark result code: " + case["result"]
         return run
 
     tools = [Tool(t.name, t.description, t.parameters, handler(t.name)) for t in catalog]
-    files = [dict(id="1", name=case["file"], size=0, path="")] if case["file"] else []
-    ctx = ToolContext(user_text=case["prompt"], files=files)
+    ctx = ToolContext(user_text=case["prompt"])
+    if case["file"]:
+        i = int(case["file"][4:-5])
+        data = workbook(f"Q{i}", f"Cost{i}", case["result"])
+        ctx.files = [SimpleNamespace(name=case["file"], size=len(data), read=lambda: data)]
     messages = [dict(role="system", content="For each successful tool task reply with just the last result code."),
                 dict(role="user", content=case["prompt"])]
     if case["repair"] and not inject:
@@ -119,14 +231,21 @@ def evaluate(case, catalog, client=None, thinking=False, *, inject=False):
         rejection, answer = str(exc), ""
     names = [n for n, _ in steps]
     selected = rejection is None and [n for n, _ in probe.calls] == names
-    matched = selected and all(isinstance(got, dict) and all(got.get(k) == v for k, v in expected.items())
-                               for (_, got), (_, expected) in zip(probe.calls, steps))
-    ok = matched and done == names and (answer == case["result"] if steps else bool(answer))
-    row = dict(success=ok, selected=selected)
+    matched = selected and all(matches(name, got, expected)
+                               for (name, got), (_, expected) in zip(probe.calls, steps))
+    verified = matched and done == names and (not check_total or calculations == [True])
+    if check in ("calculator", "excel_template"):
+        verified = verified and outputs == [True]
+    ok = verified and (answer == case["result"] if steps else bool(answer))
+    row = dict(success=ok, selected=selected, predictions=probe.calls)
+    if check in ("calculator", "excel_template"):
+        row[check + "_output"] = outputs == [True]
+    if check_total:
+        row["calculation"] = calculations == [True]
     if steps:
         token = re.escape(case["result"])
         row.update(arguments=matched, answer=answer == case["result"],
-                   result_present=bool(matched and done == names and re.search(rf"(?<!\d){token}(?!\d)", answer)))
+                   result_present=bool(verified and re.search(rf"(?<!\d){token}(?!\d)", answer)))
     else:
         row["abstain"] = selected
     if not ok:
@@ -144,6 +263,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int)
     parser.add_argument("--thinking", action="store_true")
+    parser.add_argument("--arguments-only", action="store_true", help="56 calculator and workbook template prompts")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--shard", type=int, choices=range(5), help="Run one fifth of the suite")
     args = parser.parse_args()
@@ -155,7 +275,7 @@ def main():
         model = client.get("/health").raise_for_status().json()["model"] if args.port else None
         if model == "echo":
             parser.error("Use an instruction model")
-        for index, c in enumerate(cases()):
+        for index, c in enumerate(argument_cases() if args.arguments_only else cases()):
             if args.shard is not None and index % 5 != args.shard:
                 continue
             try:

@@ -5,6 +5,9 @@ import unicodedata
 
 _SHEET = re.compile(r"\.(?:xlsx|xlsm|csv|tsv)\b", re.I)
 _BOOK = re.compile(r"\.xlsx\b", re.I)
+_EXPORT = re.compile(r"\b(save|export|download|xuất|lưu|tải xuống)\b")
+_VIEW = re.compile(r"\b(show|display|list|view|hiển thị|liệt kê|xem)\b")
+_FILTER = re.compile(r"\b(filter|lọc)\b")
 _EXPLAIN = re.compile(r"^(?:please\s+)?(?:rewrite|rephrase|paraphrase|explain (?:what|how)|"
                       r"viết lại|viết lịch sự|giải thích (?:công thức|cách))\b")
 _TABLE_RULES = (
@@ -59,6 +62,12 @@ def shortlist(plugins, messages, ctx):
                 wanted.add(name)
         if "preserve_workbook" in wanted:
             wanted.discard("edit_workbook")
+        if _FILTER.search(text) and not _EXPORT.search(text):
+            # Viewing a subset is read-only. Keep both for ambiguous transformations.
+            wanted.add("analyze_table")
+            if _VIEW.search(text) and not re.search(
+                    r"\b(sort|clean|deduplicate|remove duplicates|sắp xếp|làm sạch|xóa trùng)\b", text):
+                wanted.discard("transform_table")
     if re.search(r"\b(template|mẫu)\b", text) and re.search(
             r"\b(invoice|inventory|expenses?|attendance|hóa đơn|tồn kho|chi phí|chấm công)\b", text):
         wanted.add("excel_template")
@@ -67,13 +76,16 @@ def shortlist(plugins, messages, ctx):
     if re.search(r"\b(convert|đổi|quy đổi|chuyển)\b.*\d", text):
         if re.search(r"\b(usd|eur|vnd|jpy|gbp|cny|aud|cad|sgd|thb|currency|đồng|đô la)\b", text):
             wanted.add("convert_currency")
-        elif re.search(r"\b(km|kg|m|g|cm|mm|ft|lb|miles?|met(?:er|re)s?|lit(?:er|re)s?|lít|mét)\b", text):
+        if re.search(r"\b(km|kg|m|g|cm|mm|ft|lb|miles?|met(?:er|re)s?|lit(?:er|re)s?|lít|mét)\b", text):
             wanted.add("convert_units")
     if re.search(r"\b(what time|current time|today's date|mấy giờ|hôm nay là ngày)\b", text):
         wanted.add("get_datetime")
-    if not re.search(r"\d{4}[-/]\d", text) and re.search(r"\d\s*[-+*/×÷%]\s*\d|\d+\s*%\s*(?:of|của)\s*\d", text):
+    # A year and month can look like subtraction or division. Don't mistake
+    # the tail of a larger operand (12003-11987) for a year.
+    date_like = re.search(r"(?<!\d)\d{4}[-/](?:0?[1-9]|1[0-2])(?!\d)", text)
+    if not date_like and re.search(r"\d\s*[-+*/×÷%]\s*\d|\d+\s*%\s*(?:of|của)\s*\d", text):
         wanted.add("calculator")
-    if re.search(r"\b(save|export|download|xuất|lưu|tải xuống)\b", text):
+    if _EXPORT.search(text):
         if not wanted:
             return plugins
         if "make_file" in plugins:
