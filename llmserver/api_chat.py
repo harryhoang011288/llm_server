@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from . import state as shared
 from .api_generation import GenerationResponse, collect
 from .quality import PROFILES, Sampling, apply_profile
+from .tool_contract import ToolProtocolError, check_choice
 from .tools import ToolContext
 
 SUMMARY_MAX_TOKENS = 900  # what the chat page asks for when it condenses a long chat (X-Purpose: summary)
@@ -104,6 +105,12 @@ def register(app, deps):
             kb_colls = names if req.knowledge_base is True else [c for c in req.knowledge_base if c in names]
         srv_tools = server_tools_for(request, req.server_tools)
         client_tools = clean_client_tools(req.tools)
+        if summary:
+            req.tool_choice = None
+        try:
+            check_choice(req.tool_choice, client_tools, bool(srv_tools or kb_colls or req.web_search))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         files = await asyncio.to_thread(attached_files, user, req.file_ids) if req.file_ids else []
         opts = dict(template_kwargs=req.chat_template_kwargs, web=req.web_search, kb_collections=kb_colls or None,
                     max_tokens=req.max_tokens or req.max_completion_tokens or default_max_tokens,
@@ -178,6 +185,8 @@ def register(app, deps):
             raise
         except Exception as e:
             await record({}, 0, False)
+            if isinstance(e, ToolProtocolError):
+                return JSONResponse(status_code=502, content={"error": {"type": "invalid_tool_call", "message": str(e)}})
             status = 504 if isinstance(e, TimeoutError) else 500
             return JSONResponse(status_code=status, content={"error": {"message": str(e)}})
         await record(stats, len(text))

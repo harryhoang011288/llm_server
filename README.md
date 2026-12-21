@@ -347,6 +347,10 @@ To run against a real llama.cpp build:
 
 Models always run on the llama.cpp engine: `--model x.gguf` needs `--llama-server` (only `--model echo` works without it).
 
+### Check tool calling
+
+See [the bilingual benchmark](tools/TOOL_BENCHMARK.md) for scripted replay and live model scoring.
+
 ### Compare answer quality
 
 On an isolated local server with a real instruction model loaded, run
@@ -725,6 +729,10 @@ call = r.choices[0].message.tool_calls[0]           # get_weather {"city": "Hano
 msgs += [r.choices[0].message, {"role": "tool", "tool_call_id": call.id, "content": "31 C, sunny"}]
 print(client.chat.completions.create(model="local", messages=msgs, tools=[weather]).choices[0].message.content)
 ```
+
+The server checks tool names and arguments before running a tool or returning it to an app. The validator covers JSON objects, required fields, types, enumerations, nested properties, arrays, length and numeric bounds, and additional properties. Plugins and clients must check other constraints themselves. A supplied document collection must match an allowed name exactly. Omitting it searches all allowed collections.
+
+A named choice must identify a client function in the request. Invalid choices return HTTP 400. With `required`, a plain response or invalid client call produces HTTP 502 (an error event when streaming). With `none`, all tools are disabled for that request.
 
 If an app defines a tool with the same name as a server tool, the app's tool is used. If the model calls a server tool and an app tool in the same step, only the app's call is returned. `tool_choice` works: `"none"`, `"required"` or one named tool (the server then offers only the app's tools).
 

@@ -49,6 +49,10 @@ def call(name, args):
     return dict(id="call_test", type="function", function=dict(name=name, arguments=json.dumps(args)))
 
 
+class InvalidPrediction(Exception):
+    """The server rejected the model output before client dispatch."""
+
+
 class Probe:
     def __init__(self, case, client, thinking):
         self.case, self.client, self.thinking = case, client, thinking
@@ -62,7 +66,10 @@ class Probe:
         if self.client:
             payload = dict(messages=messages, tools=tools or [], temperature=0, max_tokens=512,
                            chat_template_kwargs={"enable_thinking": self.thinking})
-            msg = self.client.post("/v1/chat/completions", json=payload).raise_for_status().json()["choices"][0]["message"]
+            response = self.client.post("/v1/chat/completions", json=payload)
+            if response.status_code == 502 and response.json().get("error", {}).get("type") == "invalid_tool_call":
+                raise InvalidPrediction(response.json()["error"]["message"])
+            msg = response.raise_for_status().json()["choices"][0]["message"]
         elif i < len(steps):
             name, args = steps[i]
             msg = dict(tool_calls=[dict(call(name, args), id=f"call_{i}")])
@@ -98,9 +105,13 @@ def evaluate(case, catalog, client=None, thinking=False):
     probe = Probe(case, client, thinking)
     pieces = stream_with_tools(probe, messages, threading.Event(), server_tools=tools, tool_ctx=ctx,
                                template_kwargs={"enable_thinking": thinking})
-    answer = "".join(p for p in pieces if isinstance(p, str)).strip()
+    rejection = None
+    try:
+        answer = "".join(p for p in pieces if isinstance(p, str)).strip()
+    except InvalidPrediction as exc:
+        rejection, answer = str(exc), ""
     names = [n for n, _ in steps]
-    selected = [n for n, _ in probe.calls] == names
+    selected = rejection is None and [n for n, _ in probe.calls] == names
     matched = selected and all(isinstance(got, dict) and all(got.get(k) == v for k, v in expected.items())
                                for (_, got), (_, expected) in zip(probe.calls, steps))
     ok = matched and done == names and (answer == case["result"] if steps else bool(answer))
@@ -109,6 +120,8 @@ def evaluate(case, catalog, client=None, thinking=False):
         row.update(arguments=matched, answer=answer == case["result"])
     else:
         row["abstain"] = selected
+    if not ok:
+        row.update(called=[n for n, _ in probe.calls], excerpt=answer[:160], rejection=rejection)
     if case["repair"]:
         row["recovery"] = ok
     if len(steps) > 1:
@@ -121,6 +134,7 @@ def main():
     parser.add_argument("--port", type=int)
     parser.add_argument("--thinking", action="store_true")
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--shard", type=int, choices=range(5), help="Run one fifth of the suite")
     args = parser.parse_args()
     registry = ToolRegistry(None, None)
     names = {n for c in cases() for n, _ in c["steps"]}
@@ -130,7 +144,9 @@ def main():
         model = client.get("/health").raise_for_status().json()["model"] if args.port else None
         if model == "echo":
             parser.error("Use an instruction model")
-        for c in cases():
+        for index, c in enumerate(cases()):
+            if args.shard is not None and index % 5 != args.shard:
+                continue
             try:
                 row = evaluate(c, catalog, client if args.port else None, args.thinking)
             except (httpx.HTTPError, KeyError, TypeError, ValueError, IndexError) as exc:
@@ -140,6 +156,8 @@ def main():
     totals = Counter(k for r in rows for k in r if isinstance(r[k], bool))
     scores = {k: [sum(bool(r.get(k)) for r in rows), n] for k, n in totals.items()}
     report = dict(model=model, thinking=args.thinking, scores=scores, errors=errors, rows=rows)
+    if errors:
+        print("Request errors", Counter(r["error"] for r in rows if "error" in r))
     args.output.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf8")
     print(model or "scripted replay", scores, "errors", errors)
     return int(errors > 0 or (not model and not all(r["success"] for r in rows)))

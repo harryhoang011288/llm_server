@@ -1,6 +1,5 @@
 """stream_with_tools: the tool-calling loop around a backend (server and app tools)."""
 
-import json
 import threading
 import uuid
 from typing import List, Optional
@@ -11,6 +10,7 @@ from .grounding import (compact_passage, compact_sources, evidence_budget, focus
                         missing_evidence, select_evidence, source_excerpt)
 from .knowledge import docs_tool
 from .quality import compact_model
+from .tool_contract import ToolProtocolError, arguments, check_choice
 from .tool_registry import ToolRegistry
 from .tools import TOOL_ROUNDS, Tool, ToolContext
 from .websearch import WEB_TOOL, plan_queries, web_search
@@ -59,16 +59,16 @@ def stream_with_tools(backend: Backend, messages: List[dict], cancel: threading.
     ctx = tool_ctx or ToolContext()
     client_tools = [t for t in (client_tools or []) if isinstance(t, dict)
                     and isinstance(t.get("function"), dict) and t["function"].get("name")]
+    check_choice(tool_choice, client_tools, bool(web or kb_collections or server_tools))
     if tool_choice == "none":
-        client_tools = []
-    names = {t["function"]["name"] for t in client_tools}
+        client_tools, web, kb_collections, server_tools = [], False, None, []
     if client_tools and (tool_choice == "required" or isinstance(tool_choice, dict)):
-        # The app wants one of its own tools called now: offer only those.
         web, kb_collections, server_tools = False, None, []
-        if isinstance(tool_choice, dict):  # one named tool (llama-server takes only "required")
-            want = (tool_choice.get("function") or {}).get("name")
-            client_tools = [t for t in client_tools if t["function"]["name"] == want] or client_tools
+        if isinstance(tool_choice, dict):
+            want = tool_choice["function"]["name"]
+            client_tools = [t for t in client_tools if t["function"]["name"] == want]
             tool_choice = "required"
+    names = {t["function"]["name"] for t in client_tools}
     plugins = {t.name: t for t in (server_tools or []) if t.name not in names}
     web = web and "web_search" not in names
     kb_collections = kb_collections if kb_collections and "search_documents" not in names else None
@@ -129,6 +129,8 @@ def stream_with_tools(backend: Backend, messages: List[dict], cancel: threading.
                 kw["tool_choice"] = tool_choice
             if parallel_tool_calls is not None:
                 kw["parallel_tool_calls"] = bool(parallel_tool_calls)
+        schemas = {s["function"]["name"]: s["function"].get("parameters") for s in offer}
+        forced = rnd == 0 and tool_choice == "required"
         calls, stats = None, {}
         for piece in backend.stream(msgs, cancel, **kw, **opts):
             if isinstance(piece, dict):
@@ -137,13 +139,30 @@ def stream_with_tools(backend: Backend, messages: List[dict], cancel: threading.
                 else:
                     stats = piece
                 continue
-            yield piece
+            if not forced:
+                yield piece
         _add_usage(total, stats)
-        if not calls or cancel.is_set():
+        if cancel.is_set():
             break
+        if not calls and forced:
+            raise ToolProtocolError("Backend did not return a required tool call")
+        if not calls:
+            break
+        if parallel_tool_calls is False and len(calls) > 1:
+            raise ToolProtocolError("Parallel tool calls are disabled")
+        for c in calls:
+            fn = c.get("function") if isinstance(c, dict) else None
+            name = fn.get("name") if isinstance(fn, dict) else None
+            if not isinstance(name, str) or name not in schemas:
+                raise ToolProtocolError("Backend selected a tool outside the current offer")
         mine = [c for c in calls if c["function"].get("name") in names]
         if mine:  # the app's own tools: hand the calls back
             for c in mine:
+                fn = c["function"]
+                try:
+                    arguments(fn.get("arguments", "{}"), schemas[fn["name"]])
+                except ValueError as exc:
+                    raise ToolProtocolError(str(exc)) from exc
                 c["id"] = c.get("id") or f"call_{uuid.uuid4().hex[:12]}"
             yield {"tool_calls": mine}
             stats = {**stats, "finish_reason": "tool_calls"}
@@ -153,12 +172,11 @@ def stream_with_tools(backend: Backend, messages: List[dict], cancel: threading.
         msgs.append({"role": "assistant", "content": "", "tool_calls": calls})
         for c in calls:
             name = c["function"].get("name", "")
+            bad_args = None
             try:
-                args = json.loads(c["function"].get("arguments") or "{}")
-                bad_args = not isinstance(args, dict)
-            except ValueError:
-                args, bad_args = {}, True
-            args = args if isinstance(args, dict) else {}
+                args = arguments(c["function"].get("arguments", "{}"), schemas[name], web=name == "web_search")
+            except ValueError as exc:
+                args, bad_args = {}, str(exc)
             query = str(args.get("query", "")).strip()
             kind = "docs" if name == "search_documents" else "web" if name == "web_search" else "tool"
             if kind == "docs" and kb_collections:
@@ -168,14 +186,10 @@ def stream_with_tools(backend: Backend, messages: List[dict], cancel: threading.
                 query = " · ".join(p["q"] for p in plan)
             ev = {"query": query, "kind": kind} if kind != "tool" else \
                 {"query": _arg_summary(name, args), "kind": "tool", "tool": name}
-            known = (name == "web_search" and web) or (name == "search_documents" and kb_collections) or name in plugins
-            if known:
-                yield {"search": {**ev, "status": "searching"}}
+            yield {"search": {**ev, "status": "searching"}}
             try:
-                if not known:
-                    raise LookupError(f"there is no tool named {name!r}")
                 if bad_args:
-                    raise ValueError("the arguments weren't a valid JSON object")
+                    raise ValueError(bad_args)
                 if kind == "docs":
                     colls = kb_collections or []
                     if args.get("collection") in colls:
@@ -230,8 +244,7 @@ def stream_with_tools(backend: Backend, messages: List[dict], cancel: threading.
                                "Tell the user you couldn't search, and don't present guesses as current facts.")
                     if kind == "web":
                         web_failed = True
-                if known:
-                    yield {"search": {**ev, "status": "error", "error": str(e)[:300]}}
+                yield {"search": {**ev, "status": "error", "error": str(e)[:300]}}
             msgs.append({"role": "tool", "tool_call_id": c.get("id", ""), "content": content})
     if stats or total:
         if total:
