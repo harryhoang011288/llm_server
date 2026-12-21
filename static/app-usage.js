@@ -35,7 +35,8 @@ async function refreshMonitor(session) {
     const table = document.createElement("table");
     table.className = "stats";
     table.innerHTML = '<tr><th>Timing</th><th class="n">P50</th><th class="n">P95</th><th class="n">P99</th></tr>';
-    for (const [key, label] of [["queue_seconds", "Queue"], ["first_output_seconds", "First output"],
+    for (const [key, label] of [["queue_seconds", "Queue"], ["ttft_seconds", "Time to first token"],
+                                ["first_output_seconds", "First output"],
                                 ["generation_seconds", "Generation"]]) {
       const row = table.insertRow();
       row.insertCell().textContent = label;
@@ -46,11 +47,25 @@ async function refreshMonitor(session) {
       }
     }
     const info = text => Object.assign(document.createElement("div"), { className: "hint", textContent: text });
-    box.replaceChildren(cards, table, info("Latest 512 samples · First output excludes queue time"),
+    box.replaceChildren(cards, table, info("Latest 512 samples · Time to first token includes queue time. First output excludes it."),
       info("Since start · " + counts.completed + " completed · " + counts.failed + " failed · " +
         counts.timed_out + " timed out · " + counts.cancelled + " cancelled · " + counts.rejected + " rejected"),
       info("Restarts · " + m.engine_restarts + " chat · " + m.embedding_restarts + " embedding" +
         (m.cache_ratio == null ? "" : " · " + Math.round(m.cache_ratio * 100) + "% of prompt tokens reused")));
+    if (m.measured_prompts) {
+      box.append(info("Prefix cache · " + m.cache_hits + " of " + m.measured_prompts +
+        " measured prompts reused tokens · " + m.cached_tokens.toLocaleString() + " / " +
+        m.measured_prompt_tokens.toLocaleString() + " tokens reused"));
+    } else box.append(info("Prefix cache · No measurements reported yet"));
+    if (m.ctx && m.requested_ctx && m.ctx !== m.requested_ctx)
+      box.append(info("Context · " + m.ctx.toLocaleString() + " active / " + m.requested_ctx.toLocaleString() + " requested"));
+    if (m.draft) {
+      const d = m.draft;
+      box.append(info("Draft · " + (d.depth ? d.depth + " tokens per step" : "paused") +
+        (d.recent_acceptance == null ? "" : " · " + Math.round(d.recent_acceptance * 100) + "% recently accepted") +
+        (d.adaptive ? " · automatic" : " · fixed") +
+        (d.next_depth === d.depth ? "" : " · next idle target " + (d.next_depth || "pause"))));
+    }
     if (m.gpu) {
       const g = m.gpu;
       box.append(info("GPU 0 · " + (g.busy_percent == null ? "" : g.busy_percent + "% busy · ") +

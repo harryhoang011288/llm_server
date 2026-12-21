@@ -26,6 +26,15 @@ def _arg_summary(name: str, args: dict) -> str:
 
 def _add_usage(total: dict, st: dict):
     u = (st or {}).get("usage") or {}
+    # Never divide only the final tool round's cached tokens by all rounds' prompt tokens.
+    details = u.get("prompt_tokens_details")
+    cached = details.get("cached_tokens") if isinstance(details, dict) else None
+    prompt = u.get("prompt_tokens")
+    if type(cached) is int and type(prompt) is int and 0 <= cached <= prompt:
+        if "prompt_tokens" not in total or "prompt_tokens_details" in total:
+            total.setdefault("prompt_tokens_details", {"cached_tokens": 0})["cached_tokens"] += cached
+    else:
+        total.pop("prompt_tokens_details", None)
     for k in ("prompt_tokens", "completion_tokens", "total_tokens"):
         if isinstance(u.get(k), int):
             total[k] = total.get(k, 0) + u[k]
@@ -198,5 +207,7 @@ def stream_with_tools(backend: Backend, messages: List[dict], cancel: threading.
             msgs.append({"role": "tool", "tool_call_id": c.get("id", ""), "content": content})
     if stats or total:
         if total:
-            stats = {**stats, "usage": {**(stats.get("usage") or {}), **total}}
+            usage = dict(stats.get("usage") or {})
+            usage.pop("prompt_tokens_details", None)
+            stats = {**stats, "usage": {**usage, **total}}
         yield stats

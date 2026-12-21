@@ -1,6 +1,7 @@
 """Admission and disconnect handling shared by both generation APIs."""
 
 import asyncio
+import time
 from contextlib import aclosing
 
 from fastapi import HTTPException
@@ -37,7 +38,7 @@ class GenerationResponse(StreamingResponse):
     def __init__(self, scheduler, messages, opts, render, queue_updates=False, **kwargs):
         self.queue_updates = queue_updates
         self.scheduler = scheduler
-        self.pieces = scheduler.generate(messages, opts)
+        self.pieces = scheduler.generate(messages, opts, time.monotonic())
         super().__init__(render(self.pieces), **kwargs)
 
     async def __call__(self, scope, receive, send):
@@ -78,7 +79,8 @@ class GenerationResponse(StreamingResponse):
 async def collect(request, scheduler, messages, opts, render=None):
     """Collect a non-streaming response under the same admission rules."""
     async def run():
-        async with scheduler.slot(), aclosing(scheduler.generate(messages, opts)) as pieces:
+        queued_at = time.monotonic()
+        async with scheduler.slot(), aclosing(scheduler.generate(messages, opts, queued_at)) as pieces:
             return [item async for item in (render(pieces) if render else pieces)]
 
     try:

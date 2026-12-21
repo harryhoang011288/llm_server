@@ -88,6 +88,8 @@
       <label>Context size
         <select id="perfCtx"><option value="8192">8K</option><option value="16384">16K (recommended)</option><option value="24576">24K</option><option value="32768">32K</option><option value="65536">64K</option><option value="131072">128K</option></select>
       </label>
+      <label id="autoCtxLabel" hidden><span><input type="checkbox" id="autoCtx"> Fit context to GPU memory</span></label>
+      <label id="adaptiveDraftLabel" hidden><span><input type="checkbox" id="adaptiveDraft"> Tune draft after idle periods</span></label>
       <button id="perfApply" type="button">Apply</button>
       <div class="hint" id="perfHint"></div>
       <div id="draftRow" hidden>

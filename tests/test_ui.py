@@ -154,6 +154,8 @@ def test_admin_performance_panel(browser, make_server):
     pg.click("#usageBtn")
     pg.wait_for_selector("#liveBody:has-text('1 completed')")
     assert "First output" in pg.locator("#liveBody").inner_text()
+    assert "Time to first token" in pg.locator("#liveBody").inner_text()
+    assert "Prefix cache" in pg.locator("#liveBody").inner_text()
     assert "P95" in pg.locator("#liveBody").inner_text()
     pg.click("#usageClose")
     assert not pg.is_visible("#liveMonitor")

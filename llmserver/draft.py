@@ -133,11 +133,11 @@ def plan(model: str, draft: Optional[str], device: str, enabled: bool = True) ->
     return {"use": True, "model": name, "reason": ""}
 
 
-def draft_args(draft: str, kv_cache: str = "f16", gpu: bool = True) -> list:
+def draft_args(draft: str, kv_cache: str = "f16", gpu: bool = True, depth: int = DRAFT_N_MAX) -> list:
     """llama-server options that turn the draft on (on a GPU it runs fully there; on the processor
     it stays there too), with the same KV cache type as the main model."""
     args = ["-md", draft, "--spec-type", "draft-simple", "-ngld", "99" if gpu else "0",
-            "--spec-draft-n-max", str(DRAFT_N_MAX), "--spec-draft-p-min", str(DRAFT_P_MIN)]
+            "--spec-draft-n-max", str(depth), "--spec-draft-p-min", str(DRAFT_P_MIN)]
     if kv_cache != "f16":
         args += ["-ctkd", kv_cache, "-ctvd", kv_cache]
     return args

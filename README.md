@@ -319,6 +319,8 @@ Each flag can also be set with an environment variable (`LLM_` plus the name in 
 | `--kb-dir`, `--models-dir`, `--log-dir`, `--stats-db` | | Data folders |
 | `--api-key` | none | Legacy shared key (prefer per-app keys) |
 | `--max-queue` | 16 | Waiting requests before HTTP 503 (0 allows only immediate starts) |
+| `--auto-ctx` | off | Cap context at startup using free GPU memory and retry smaller sizes on allocation failures. |
+| `--adaptive-draft` | off | Tune the draft token count through idle engine reloads. |
 | `--adaptive-gpu` | off | Adjust the admission limit in response to GPU memory pressure. |
 | `--shutdown-grace` | 12 | Seconds to drain accepted requests (1–15). |
 | `--prompt-cache-mb` | automatic | Chat prompt cache RAM budget in MB. Set 0 to disable reuse. |
@@ -426,8 +428,10 @@ second, errors, median and 95th percentile latency, and time to first chat conte
 Open **Settings → Usage** as the admin to see live queue depth, response timings, speed, engine
 restarts, failures, timeouts and cancellations. The panel refreshes every five seconds while open.
 Counters reset on restart. Percentiles use the latest 512 samples for each measurement.
-First output includes reasoning and excludes queue time. GPU readings and the fraction of cached
-prompt tokens appear only when the engine or driver reports them.
+Time to first token measures from admission through the queue to first text, including
+reasoning. First output excludes queue time. Prefix cache shows both the number of measured
+prompts with reuse and the proportion of tokens reused. Requests without cache measurements
+are excluded from both figures. GPU readings appear when the driver reports them.
 
 A local Prometheus scraper can read `http://127.0.0.1:8000/metrics`. The JSON equivalent is
 `/api/monitor`. Both require the server's local admin access or an admin session. Member accounts
@@ -439,6 +443,23 @@ limit by one. Three at or below 85% raise it by one. The limit stays between one
 parallelism. Three missing readings restore the configured limit. Active replies keep running.
 This limits new work but does not shrink the engine's allocated memory. On multi-GPU systems
 leave this off if GPU 0 does not represent the workload.
+
+Two optional controls in **Settings** apply to the llama.cpp chat engine. Both default to off.
+The installed server also reads `auto_ctx` and `adaptive_draft` as booleans from `config.json`.
+Direct launches can use `LLM_AUTO_CTX` and `LLM_ADAPTIVE_DRAFT`.
+
+- **Fit context to GPU memory** treats the chosen context as a maximum. At startup
+  the server applies its single-GPU presets to free memory on GPU 0. Without a reading,
+  it tries the requested context. If allocation fails it can halve the context twice,
+  down to 4096 tokens. It never increases the requested size or resizes a live engine.
+  Check `ctx` and `requested_ctx` in `/health`. Leave this off for fixed context requirements
+  and multi-GPU deployments.
+- **Tune draft after idle periods** adjusts an already configured draft model using
+  recent acceptance. The server can reduce the number of guesses, pause drafting or
+  probe again. Changes require a reload after at least one idle minute and are spaced
+  at least 15 minutes apart. New requests can receive HTTP 503 during a reload.
+  The current depth and recent acceptance are visible under **Usage**. Compare actual speed
+  on your workload before leaving this on.
 
 Normal shutdown allows active and queued requests to finish for up to 12 seconds. Set
 `shutdown_grace` in the installed configuration to change the window. Direct launches can set
@@ -453,6 +474,18 @@ checks tail latency and counts embedding engine calls. These tests use a fake en
 hardware, measure a baseline with the same model and workload, then supply thresholds to the benchmark.
 For example, `python tools/benchmark.py embeddings --clients 8 --requests 80 --min-rps 10 --max-p95-ms 1500`
 exits with a nonzero status on failed requests or a missed target. Adjust both targets to your baseline.
+
+For a repeatable comparison, run both commands on the same hardware and model, with the same
+configuration and no other traffic. Change only the setting you want to evaluate between runs.
+
+```bash
+python tools/benchmark.py chat --clients 2 --requests 30 --warmup 4 > baseline.json
+python tools/benchmark.py chat --clients 2 --requests 30 --warmup 4 --baseline baseline.json --max-regression-pct 15
+```
+
+The second command fails if throughput falls or P95 latency or time to first content rises
+beyond the tolerance. Use `--max-ttft-ms` for an absolute chat limit. Client times include
+transport and API processing. Keep the mode, clients, requests and warmup count identical.
 
 ## Users and limits
 

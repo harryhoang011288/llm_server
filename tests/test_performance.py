@@ -27,7 +27,7 @@ def test_parallel_throughput_and_embedding_round_trips(make_server):
     parallel = asyncio.run(measure("chat", server.port, 4, 12))
     assert not check_budget(serial), serial
     assert not check_budget(parallel, min_rps=serial["requests_per_second"] * 1.5,
-                            max_p95_ms=3000), (serial, parallel)
+                            max_p95_ms=3000, max_ttft_ms=2500), (serial, parallel)
     assert parallel["first_content"]["p95_ms"] <= parallel["latency"]["p95_ms"]
 
     embedded = asyncio.run(measure("embeddings", server.port, 8, 32))

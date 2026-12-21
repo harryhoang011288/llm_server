@@ -67,8 +67,8 @@ class Measurements:
         self.started = time.monotonic()
         self.counts = dict(completed=0, failed=0, timed_out=0, cancelled=0, rejected=0)
         self.samples = {name: deque(maxlen=512) for name in
-                        ("queue_seconds", "first_output_seconds", "generation_seconds", "tokens_per_second")}
-        self.cached = self.prompt = 0
+                        ("queue_seconds", "ttft_seconds", "first_output_seconds", "generation_seconds", "tokens_per_second")}
+        self.cached = self.prompt = self.cache_hits = self.measured_prompts = 0
 
     def output(self, item):
         speed = item.get("tokens_per_second")
@@ -78,7 +78,9 @@ class Measurements:
         details = usage.get("prompt_tokens_details") or {}
         cached = details.get("cached_tokens") if isinstance(details, dict) else None
         total = usage.get("prompt_tokens")
-        if isinstance(cached, int) and isinstance(total, int) and 0 <= cached <= total:
+        if type(cached) is int and type(total) is int and total > 0 and 0 <= cached <= total:
+            self.measured_prompts += 1
+            self.cache_hits += int(cached > 0)
             self.cached += cached
             self.prompt += total
 
@@ -89,12 +91,23 @@ class Measurements:
             stats[name] = {f"p{p}": ordered[math.ceil(len(ordered) * p / 100) - 1] if ordered else None
                            for p in (50, 95, 99)}
         watch = getattr(scheduler.backend, "watch", {})
+        engine = getattr(scheduler.backend, "backend", None)
+        window = getattr(engine, "draft_window", None)
+        args = getattr(scheduler.backend, "args", None)
+        draft = window.snapshot() if window else None
+        if draft is not None:
+            draft["adaptive"] = bool(getattr(args, "adaptive_draft", False))
+            if not draft["adaptive"]:
+                draft["next_depth"] = draft["depth"]
         return {
             "uptime_seconds": int(time.monotonic() - self.started),
             "active": scheduler.active, "waiting": scheduler.waiting, "limit": scheduler.limit,
             "parallel": scheduler.parallel, "adaptive": monitor.adaptive, "gpu": monitor.gpu,
             "embedding_waiting": len(batches.pending) if batches else 0,
             "engine_restarts": watch.get("restarts", 0), "embedding_restarts": getattr(embedder, "restarts", 0),
+            "draft": draft, "ctx": getattr(engine, "ctx", None), "requested_ctx": getattr(args, "ctx", None),
+            "cache_hits": self.cache_hits, "measured_prompts": self.measured_prompts,
+            "cached_tokens": self.cached, "measured_prompt_tokens": self.prompt,
             "cache_ratio": self.cached / self.prompt if self.prompt else None,
             "counts": dict(self.counts), "samples": stats,
         }
@@ -110,6 +123,12 @@ def prometheus(snapshot):
 
     for key in ("uptime_seconds", "active", "waiting", "limit", "parallel", "embedding_waiting", "cache_ratio"):
         emit(key, snapshot[key])
+    for key in ("cache_hits", "measured_prompts", "cached_tokens", "measured_prompt_tokens"):
+        emit(key + "_total", snapshot[key], "counter")
+    for key in ("ctx", "requested_ctx"):
+        emit(key, snapshot[key])
+    for key in ("depth", "next_depth", "recent_acceptance"):
+        emit("draft_" + key, (snapshot["draft"] or {}).get(key))
     emit("adaptive", int(snapshot["adaptive"]))
     for key in ("engine_restarts", "embedding_restarts"):
         emit(key + "_total", snapshot[key], "counter")
