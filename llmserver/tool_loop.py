@@ -14,6 +14,7 @@ from .tool_contract import ToolProtocolError, arguments, check_choice
 from .tool_recovery import Recovery
 from .tool_registry import ToolRegistry
 from .tool_routing import shortlist
+from .tool_schema import server_spec
 from .tools import TOOL_ROUNDS, Tool, ToolContext
 from .websearch import WEB_TOOL, plan_queries, web_search
 
@@ -77,7 +78,7 @@ def stream_with_tools(backend: Backend, messages: List[dict], cancel: threading.
     web = web and "web_search" not in names
     kb_collections = kb_collections if kb_collections and "search_documents" not in names else None
     own = ([WEB_TOOL] if web else []) + ([docs_tool(kb_collections)] if kb_collections else []) + \
-        [t.spec() for t in plugins.values()]
+        [server_spec(t, messages, ctx) for t in plugins.values()]
 
     msgs = [dict(m) for m in messages]
     compact = bool(kb_collections and compact_model(getattr(backend, "name", "")) and

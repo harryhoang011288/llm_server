@@ -1,11 +1,14 @@
 """Bilingual tool benchmark. Replay scripted calls offline or pass --port for model decisions."""
 import argparse
+import io
 import json
 import re
 import sys
 import threading
 from collections import Counter
+from functools import lru_cache
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 
@@ -14,6 +17,33 @@ if __name__ == "__main__":
 from llmserver.tool_loop import stream_with_tools
 from llmserver.tool_registry import ToolRegistry
 from llmserver.tools import Tool, ToolContext
+from office_tools.analyze_table import analyze
+
+
+def matches(name, got, expected):
+    """Allow explicit defaults, never an unrequested filter or different calculation."""
+    if not isinstance(got, dict):
+        return False
+    if name == "analyze_table" and expected.get("operation") == "total":
+        expected = {"function": "sum", **expected}
+        got = {"function": "sum", **got}
+    return got == expected
+
+
+@lru_cache(maxsize=64)
+def workbook(sheet, column, result):
+    from openpyxl import Workbook
+
+    book = Workbook()
+    ws = book.active
+    ws.title = sheet
+    ws.append([column, "Region"])
+    ws.append([19, "East"])
+    ws.append([int(result) - 19, "West"])
+    data = io.BytesIO()
+    book.save(data)
+    book.close()
+    return data.getvalue()
 
 
 def cases():
@@ -93,16 +123,27 @@ class Probe:
 def evaluate(case, catalog, client=None, thinking=False, *, inject=False):
     steps = case["steps"]
     done = []
+    check_total = bool(steps and steps[-1][0] == "analyze_table")
+    calculations = []
 
     def handler(name):
         def run(args, ctx):
             done.append(name)
+            if check_total and name == "analyze_table":
+                output = analyze(args, ctx)
+                expected = f"sum of {steps[-1][1]['column']}: **{int(case['result']):,}**"
+                calculations.append(expected in output.splitlines())
+                if not calculations[-1]:
+                    return output
             return "Benchmark result code: " + case["result"]
         return run
 
     tools = [Tool(t.name, t.description, t.parameters, handler(t.name)) for t in catalog]
-    files = [dict(id="1", name=case["file"], size=0, path="")] if case["file"] else []
-    ctx = ToolContext(user_text=case["prompt"], files=files)
+    ctx = ToolContext(user_text=case["prompt"])
+    if case["file"]:
+        i = int(case["file"][4:-5])
+        data = workbook(f"Q{i}", f"Cost{i}", case["result"])
+        ctx.files = [SimpleNamespace(name=case["file"], size=len(data), read=lambda: data)]
     messages = [dict(role="system", content="For each successful tool task reply with just the last result code."),
                 dict(role="user", content=case["prompt"])]
     if case["repair"] and not inject:
@@ -119,14 +160,17 @@ def evaluate(case, catalog, client=None, thinking=False, *, inject=False):
         rejection, answer = str(exc), ""
     names = [n for n, _ in steps]
     selected = rejection is None and [n for n, _ in probe.calls] == names
-    matched = selected and all(isinstance(got, dict) and all(got.get(k) == v for k, v in expected.items())
-                               for (_, got), (_, expected) in zip(probe.calls, steps))
-    ok = matched and done == names and (answer == case["result"] if steps else bool(answer))
-    row = dict(success=ok, selected=selected)
+    matched = selected and all(matches(name, got, expected)
+                               for (name, got), (_, expected) in zip(probe.calls, steps))
+    verified = matched and done == names and (not check_total or calculations == [True])
+    ok = verified and (answer == case["result"] if steps else bool(answer))
+    row = dict(success=ok, selected=selected, predictions=probe.calls)
+    if check_total:
+        row["calculation"] = calculations == [True]
     if steps:
         token = re.escape(case["result"])
         row.update(arguments=matched, answer=answer == case["result"],
-                   result_present=bool(matched and done == names and re.search(rf"(?<!\d){token}(?!\d)", answer)))
+                   result_present=bool(verified and re.search(rf"(?<!\d){token}(?!\d)", answer)))
     else:
         row["abstain"] = selected
     if not ok:
