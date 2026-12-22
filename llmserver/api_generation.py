@@ -14,6 +14,7 @@ from .generation import Generation, GenerationError
 from .app_events import event_frame, sse
 from .scheduler import QueueFull
 from .quota import QuotaExceeded
+from .stats import AccountingUnavailable
 from .workers import cancellable
 
 
@@ -30,6 +31,8 @@ async def prepare(deps, req, request, adapter, background=False):
 
 
 def generation_error_status(exc):
+    if isinstance(exc, AccountingUnavailable):
+        return 503
     if isinstance(exc, QuotaExceeded):
         return 429
     if isinstance(exc, IncompleteGeneration):

@@ -223,6 +223,8 @@ class GenerationService:
             else:
                 opts["task_plan"] = True
         await context.reserve(backend, msgs, opts)
+        if opts.get("quota"):
+            opts["quota"].endpoint = endpoint
         record = context.usage_recorder(endpoint, msgs, backend.name)
         workload = "summary" if summary else "background" if context.background else "interactive"
         generation = Generation(route, msgs, opts, str(user["id"]), workload, record, req.plan_preview)

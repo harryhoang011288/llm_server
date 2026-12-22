@@ -8,7 +8,7 @@ from fastapi import File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 
 from . import state as shared
-from .extract import TEXT_EXTS
+from .extract import MAX_FILE_BYTES, TEXT_EXTS
 
 
 def register(app, deps):
@@ -57,7 +57,7 @@ def register(app, deps):
         added, errors = [], []
         for f in files:
             try:
-                data = await f.read()
+                data = await f.read(MAX_FILE_BYTES + 1)
                 added.append(await asyncio.to_thread(kb().add_file, collection, f.filename, data))
             except ValueError as e:
                 errors.append(f"{f.filename}: {e}")
@@ -116,10 +116,14 @@ def register(app, deps):
         if not colls:
             return {"query": q, "results": []}
         await enforce(request)
-        await deps.reserve(request, cost=len(q) // 4 + 1)
         k = max(1, min(int(body.get("k", 5) or 5), 20))
+        await deps.reserve(request, cost=len(q) // 4 + 1, endpoint="kb search")
         t0 = time.time()
-        res = await asyncio.to_thread(kb().search, q, colls, k, floor)
+        try:
+            res = await asyncio.to_thread(kb().search, q, colls, k, floor)
+        except BaseException:
+            await rec(request, "knowledge base", "kb search", ok=False)
+            raise
         await rec(request, "knowledge base", "kb search", len(q) // 4 + 1, 0,
                         int((time.time() - t0) * 1000))
         return {"query": q, "results": res}

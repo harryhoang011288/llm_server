@@ -1,12 +1,18 @@
 """Usage statistics in SQLite."""
 
+import logging
 import os
 import sqlite3
 import threading
 import time
+import uuid
 from typing import Optional
 
 from .accounts import EXTRA_ENDPOINTS, MESSAGE_ENDPOINTS
+
+
+class AccountingUnavailable(RuntimeError):
+    """No new quota work until the writer can commit again."""
 
 
 class Stats:
@@ -19,6 +25,8 @@ class Stats:
         self.lock = threading.Lock()
         self._pending_lock = threading.Lock()
         self._pending = []
+        self._failed_at = None
+        self.write_failures = 0
         self._daily = {}
         self._daily_version = None
         with self.lock:
@@ -35,34 +43,104 @@ class Stats:
                 self.db.execute("ALTER TABLE requests ADD COLUMN key_id TEXT")
             self.db.execute("CREATE INDEX IF NOT EXISTS idx_day_key ON requests(day, key_id)")
             self.db.execute("CREATE INDEX IF NOT EXISTS idx_day_user ON requests(day, user_id)")
+            if "operation" not in {c[1] for c in self.db.execute("PRAGMA table_info(requests)")}:
+                self.db.execute("ALTER TABLE requests ADD COLUMN operation TEXT")
+            self.db.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_operation ON requests(operation)")
+            self.db.execute("""CREATE TABLE IF NOT EXISTS quota_holds(
+                operation TEXT PRIMARY KEY, ts REAL, day TEXT, user_id TEXT, key_id TEXT,
+                endpoint TEXT, amount INTEGER)""")
             self.db.commit()
+            self.db.execute("PRAGMA busy_timeout=300")
 
-    def record(self, client, model, endpoint, prompt=0, completion=0, ms=0, tps=None, ok=True, user_id=None, key_id=None, day=None):
+    def recover(self):
+        """Called once by the owning gateway, never by a reporting connection.
+        After a crash the exact final usage may be unknowable. Keep the
+        last reserved ceiling as an unsuccessful charge on the original day.
+        """
+        with self.lock, self.db as db:
+            db.execute("""INSERT INTO requests
+                       (ts,day,client,model,endpoint,prompt_tokens,completion_tokens,ms,ok,user_id,key_id,operation)
+                       SELECT ts,day,'interrupted','',endpoint,amount,0,0,0,user_id,key_id,operation
+                       FROM quota_holds WHERE 1 ON CONFLICT(operation) DO NOTHING""")
+            db.execute("DELETE FROM quota_holds")
+            self._daily.clear()
+
+    def reserve(self, operation, day, user, key, endpoint, amount):
+        with self.lock:
+            if self.degraded:
+                raise AccountingUnavailable("Usage storage unavailable")
+            try:
+                with self.db as db:
+                    db.execute("""INSERT INTO quota_holds VALUES(?,?,?,?,?,?,?)
+                               ON CONFLICT(operation) DO UPDATE SET amount=excluded.amount""",
+                               (operation, time.time(), day, user, key, endpoint, amount))
+            except sqlite3.Error as exc:
+                self._failure()
+                raise AccountingUnavailable("Cannot persist usage reservation") from exc
+
+    @property
+    def degraded(self):
+        return self._failed_at is not None
+
+    def storage(self):
+        failed = self._failed_at
+        return dict(usage_degraded=failed is not None, usage_write_failures=self.write_failures,
+                    pending_usage=len(self._pending),
+                    unsettled_seconds=0 if failed is None else time.monotonic() - failed)
+
+    def _failure(self):
+        self.write_failures += 1
+        if self._failed_at is None:
+            self._failed_at = time.monotonic()
+            logging.getLogger(__name__).exception("Usage storage unavailable, retaining uncommitted charges")
+
+    def record(self, client, model, endpoint, prompt=0, completion=0, ms=0, tps=None, ok=True, user_id=None, key_id=None, day=None, operation=None):
         # One embedding batch can finish many requests at once. Queue before
         # waiting on SQLite so callers arriving during a commit share the next
         # transaction. Everyone still waits for the commit before returning.
         row = (time.time(), day or time.strftime("%Y-%m-%d"), client or "unknown", model or "", endpoint,
-               int(prompt or 0), int(completion or 0), int(ms or 0), tps, 1 if ok else 0, user_id, key_id)
+               int(prompt or 0), int(completion or 0), int(ms or 0), tps, 1 if ok else 0, user_id, key_id,
+               operation or uuid.uuid4().hex)
         with self._pending_lock:
             self._pending.append(row)
-        try:
-            with self.lock:
-                with self._pending_lock:
-                    rows, self._pending = self._pending, []
-                if rows:
-                    with self.db:
-                        self.db.executemany("INSERT INTO requests (ts, day, client, model, endpoint, prompt_tokens, "
-                                            "completion_tokens, ms, tps, ok, user_id, key_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                                            rows)
-                    # Only advance cached totals after the entire batch commits.
-                    for _, day, _, _, kind, sent, received, _, _, _, uid, _ in rows:
-                        totals = self._daily.get(uid)
-                        if totals is not None and day == self._daily_version[0]:
-                            totals["messages"] += kind in MESSAGE_ENDPOINTS
-                            totals["extras"] += kind in EXTRA_ENDPOINTS
-                            totals["tokens"] += sent + received
-        except sqlite3.Error as e:
-            print("stats error:", e)
+        self.flush()
+
+    def flush(self):
+        # Keep a failed prefix in place. All concurrent callers must either
+        # observe a commit covering their own row or receive an explicit error.
+        with self.lock:
+            with self._pending_lock:
+                rows = self._pending.copy()
+            if not rows and not self.degraded:
+                return
+            for attempt in range(3):
+                try:
+                    with self.db as db:
+                        db.execute("BEGIN IMMEDIATE")
+                        result = db.executemany("""INSERT INTO requests
+                            (ts,day,client,model,endpoint,prompt_tokens,completion_tokens,ms,tps,ok,user_id,key_id,operation)
+                            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(operation) DO NOTHING""", rows)
+                        db.executemany("DELETE FROM quota_holds WHERE operation=?", [(r[-1],) for r in rows])
+                    break
+                except sqlite3.Error as exc:
+                    self._failure()
+                    # Python 3.10 has no sqlite_errorcode. Use the primary
+                    # code for extended results such as SQLITE_BUSY_RECOVERY.
+                    if attempt == 2 or (getattr(exc, "sqlite_errorcode", 0) & 255) not in (5, 6):
+                        raise AccountingUnavailable("Usage commit pending") from exc
+                    time.sleep(.025 * (attempt + 1))
+            if result.rowcount != len(rows):
+                self._daily.clear()  # idempotent retry, refresh from the database
+            else:
+                for _, day, _, _, kind, sent, received, _, _, _, uid, _, _ in rows:
+                    totals = self._daily.get(uid)
+                    if totals is not None and day == self._daily_version[0]:
+                        totals["messages"] += kind in MESSAGE_ENDPOINTS
+                        totals["extras"] += kind in EXTRA_ENDPOINTS
+                        totals["tokens"] += sent + received
+            with self._pending_lock:
+                del self._pending[:len(rows)]
+            self._failed_at = None
 
     def tokens(self, kind, identity, day):
         if kind == "user" and day == time.strftime("%Y-%m-%d"):

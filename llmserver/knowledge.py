@@ -9,8 +9,8 @@ import uuid
 from typing import TYPE_CHECKING, List, Optional
 
 from .grounding import normalize, rerank
-from .extract import FileError, TEXT_EXTS
-from .workers import document
+from .extract import FileError, MAX_FILE_BYTES, TEXT_EXTS
+from .workers import WorkerBusy, document
 
 if TYPE_CHECKING:  # only named in a quoted type hint
     from .embeddings import EmbedHolder
@@ -95,6 +95,7 @@ class KnowledgeBase:
             self.db.commit()
         self.queue = queue.Queue()
         self.progress = {}  # doc id -> [done, total]
+        self._revision = 0
         self._vectors = {}  # collection -> (chunk ids, matrix) cache
         with self.lock:
             pending = [r[0] for r in self.db.execute(
@@ -158,13 +159,13 @@ class KnowledgeBase:
 
     def delete_collection(self, name: str):
         with self.lock:
-            for (did,) in self.db.execute("SELECT id FROM docs WHERE collection = ?", (name,)).fetchall():
-                self.delete_doc(did)
+            self.db.execute("DELETE FROM chunks WHERE collection = ?", (name,))
+            self.db.execute("DELETE FROM docs WHERE collection = ?", (name,))
             self.db.execute("DELETE FROM collections WHERE name = ?", (name,))
             self.db.commit()
-        import shutil
-        shutil.rmtree(os.path.join(self.files, name), ignore_errors=True)
-        self._vectors.pop(name, None)
+            self._invalidate(name)
+            import shutil
+            shutil.rmtree(os.path.join(self.files, name), ignore_errors=True)
 
     def docs(self, collection: Optional[str] = None) -> List[dict]:
         sql = "SELECT id, collection, name, size, added, status, error, chunks, embed_model FROM docs"
@@ -187,56 +188,94 @@ class KnowledgeBase:
         if ext not in TEXT_EXTS | {"pdf", "docx", "xlsx", "xlsm", "png", "jpg", "jpeg"}:
             raise ValueError(f"{filename}: .{ext or '?'} files aren't supported "
                              "(use PDF, Word .docx, Excel .xlsx, or text/Markdown/CSV/code files)")
-        if len(data) > 50 * 1024 * 1024:
-            raise ValueError(f"{filename} is larger than 50 MB")
+        if len(data) > MAX_FILE_BYTES:
+            raise ValueError(f"{filename} is larger than {MAX_FILE_BYTES // (1024 * 1024)} MB")
+        # At most one searchable version and one candidate per logical file.
+        # A queued or failed reindex may still own the last good chunks.
         with self.lock:
             if not self.db.execute("SELECT 1 FROM collections WHERE name = ?", (collection,)).fetchone():
                 raise ValueError("Unknown collection")
-            old = self.db.execute("SELECT id,path,size,status FROM docs WHERE collection = ? AND name = ?",
-                                  (collection, filename)).fetchone()
-            if old and old[2] == len(data) and old[3] == "ready":
+            versions = self.db.execute("SELECT id,path,size,chunks FROM docs WHERE collection=? AND name=?",
+                                       (collection, filename)).fetchall()
+            active = next((r for r in versions if r[3]), None)
+            pending = [r for r in versions if not r[3]]
+            same = False
+            if active and active[2] == len(data):
                 try:
-                    with open(self._locate(old[1], collection, filename), "rb") as existing:
-                        if existing.read(len(data) + 1) == data:
-                            return old[0]
+                    with open(self._locate(active[1], collection, filename), "rb") as existing:
+                        same = existing.read(len(data) + 1) == data
                 except FileNotFoundError:
                     pass
-        if old:  # same name again: replace it
-            self.delete_doc(old[0])
-        folder = os.path.join(self.files, collection)
-        os.makedirs(folder, exist_ok=True)
-        path = os.path.join(folder, filename)
-        with open(path, "wb") as f:
-            f.write(data)
-        did = uuid.uuid4().hex[:12]
-        with self.lock:
-            self.db.execute("INSERT INTO docs (id, collection, name, path, size, added, status) "
-                            "VALUES (?, ?, ?, ?, ?, ?, 'queued')",
-                            (did, collection, filename, path, len(data), time.time()))
-            self.db.commit()
-        self.queue.put(did)
-        return did
+            if same and not pending:
+                return active[0]
+            did = active[0] if same else uuid.uuid4().hex[:12]
+            folder = os.path.join(self.files, collection)
+            os.makedirs(folder, exist_ok=True)
+            path = os.path.join(folder, filename)
+            if not same and (versions or os.path.exists(path)):
+                # Relative version paths survive restoring a backup elsewhere.
+                path = ".versions/" + did
+                os.makedirs(os.path.join(folder, ".versions"), exist_ok=True)
+            created = None
+            try:
+                if not same:
+                    with open(self._locate(path, collection, filename), "xb") as f:
+                        created = f.name
+                        f.write(data)
+                        f.flush()
+                        os.fsync(f.fileno())
+                with self.db as db:
+                    db.executemany("DELETE FROM docs WHERE id=?", [(r[0],) for r in pending])
+                    if not same:
+                        db.execute("INSERT INTO docs (id, collection, name, path, size, added, status) "
+                                   "VALUES (?, ?, ?, ?, ?, ?, 'queued')",
+                                   (did, collection, filename, path, len(data), time.time()))
+            except BaseException:
+                if created:
+                    self._unlink(created)
+                raise
+            for row in pending:
+                self._unlink(self._locate(row[1], collection, filename))
+            if not same:
+                self.queue.put(did)
+            return did
 
     def _locate(self, path: str, collection: str, name: str) -> str:
-        """The stored file path, or where it is now if the data folder moved (or was restored)."""
+        if path and path.startswith(".versions/"):
+            return os.path.join(self.files, collection, path)
         if path and os.path.isfile(path):
             return path
         return os.path.join(self.files, collection, name)
 
+    @staticmethod
+    def _unlink(path):
+        try:
+            os.remove(path)
+        except OSError:
+            pass  # A download may still have the retired version open.
+
+    def _invalidate(self, collection):
+        self._revision += 1
+        self._vectors.pop(collection, None)
+
     def delete_doc(self, did: str):
         with self.lock:
-            row = self.db.execute("SELECT path, collection, name FROM docs WHERE id = ?", (did,)).fetchone()
+            row = self.db.execute("SELECT path,collection,name,chunks FROM docs WHERE id=?", (did,)).fetchone()
             if not row:
                 raise ValueError("Document not found")
-            self.db.execute("DELETE FROM chunks WHERE doc_id = ?", (did,))
-            self.db.execute("DELETE FROM docs WHERE id = ?", (did,))
-            self.db.commit()
-        self.progress.pop(did, None)
-        self._vectors.pop(row[1], None)
-        try:
-            os.remove(self._locate(row[0], row[1], row[2]))
-        except OSError:
-            pass
+            path, coll, name, chunks = row
+            removed = [(did, path)]
+            if chunks:
+                # A pending replacement must not resurrect a deleted document.
+                removed += self.db.execute("SELECT id,path FROM docs WHERE collection=? AND name=? AND chunks=0",
+                                           (coll, name)).fetchall()
+            with self.db as db:
+                db.execute("DELETE FROM chunks WHERE doc_id=?", (did,))
+                db.executemany("DELETE FROM docs WHERE id=?", [(i,) for i, _ in removed])
+            self._invalidate(coll)
+            for i, path in removed:
+                self.progress.pop(i, None)
+                self._unlink(self._locate(path, coll, name))
 
     def reindex(self, did: str):
         with self.lock:
@@ -272,7 +311,16 @@ class KnowledgeBase:
                     self.db.execute("UPDATE docs SET status = 'indexing', error = NULL WHERE id = ?", (did,))
                     self.db.commit()
                 with open(path, "rb") as f:
-                    pieces = document(name, f.read(), index=True)
+                    data = f.read(MAX_FILE_BYTES + 1)
+                for attempt in range(5):
+                    try:
+                        pieces = document(name, data, index=True)
+                        break
+                    except WorkerBusy:
+                        if attempt == 4:
+                            raise
+                        time.sleep(.1 * 2**attempt)
+                del data
                 if not pieces:
                     raise FileError("No text found in this file")
                 self.progress[did] = [0, len(pieces)]
@@ -297,9 +345,16 @@ class KnowledgeBase:
                     else:
                         embs += [None] * len(batch)
                     self.progress[did] = [min(i + 16, len(pieces)), len(pieces)]
-                with self.lock:
-                    if not self.db.execute("SELECT 1 FROM docs WHERE id = ?", (did,)).fetchone():
-                        continue  # deleted while indexing
+                with self.lock, self.db:
+                    current = self.db.execute("SELECT chunks FROM docs WHERE id=?", (did,)).fetchone()
+                    if not current:
+                        continue  # superseded or deleted while indexing
+                    retired = [] if current[0] else self.db.execute(
+                        "SELECT id,path FROM docs WHERE collection=? AND name=? AND chunks>0",
+                        (coll, name)).fetchall()
+                    for old, _ in retired:
+                        self.db.execute("DELETE FROM chunks WHERE doc_id=?", (old,))
+                        self.db.execute("DELETE FROM docs WHERE id=?", (old,))
                     self.db.execute("DELETE FROM chunks WHERE doc_id = ?", (did,))
                     self.db.executemany(
                         "INSERT INTO chunks (doc_id, collection, page, text, emb) VALUES (?, ?, ?, ?, ?)",
@@ -307,7 +362,9 @@ class KnowledgeBase:
                     self.db.execute("UPDATE docs SET status = 'ready', chunks = ?, embed_model = ? WHERE id = ?",
                                     (len(pieces), self.embedder.name if use_emb else None, did))
                     self.db.commit()
-                self._vectors.pop(coll, None)
+                    self._invalidate(coll)
+                    for _, old_path in retired:
+                        self._unlink(self._locate(old_path, coll, name))
             except Exception as e:
                 with self.lock:
                     self.db.execute("UPDATE docs SET status = 'error', error = ? WHERE id = ?", (str(e)[:300], did))
@@ -318,17 +375,21 @@ class KnowledgeBase:
     # ---- search
     def _matrix(self, coll: str):
         import numpy as np
-        if coll not in self._vectors:
+        while True:
             with self.lock:
+                if coll in self._vectors:
+                    return self._vectors[coll]
+                revision = self._revision
                 rows = self.db.execute("SELECT id, emb FROM chunks WHERE collection = ? AND emb IS NOT NULL",
                                        (coll,)).fetchall()
+            mat = None
             if rows:
                 mat = np.vstack([np.frombuffer(e, dtype=np.float32) for _, e in rows])
                 mat /= np.linalg.norm(mat, axis=1, keepdims=True) + 1e-9
-                self._vectors[coll] = ([r[0] for r in rows], mat)
-            else:
-                self._vectors[coll] = ([], None)
-        return self._vectors[coll]
+            with self.lock:
+                if revision == self._revision:
+                    self._vectors[coll] = ([r[0] for r in rows], mat)
+                    return self._vectors[coll]
 
     def search(self, query: str, collections: Optional[List[str]] = None, k: int = 5,
                min_similarity: Optional[float] = None) -> List[dict]:

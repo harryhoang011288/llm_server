@@ -3,10 +3,12 @@ import asyncio
 from collections import Counter, deque
 import json
 import time
+import uuid
 
 from fastapi import HTTPException
 
 from .backends import EchoBackend, text_only
+from .stats import AccountingUnavailable
 
 
 def prompt_cost(backend, messages, tools=None):
@@ -38,22 +40,28 @@ class Reservations:
         self.active = Counter()
         self.recent = {}
 
-    async def reserve(self, request, lock, user, backend=None, messages=None, options=None, cost=0):
+    async def reserve(self, request, lock, user, backend=None, messages=None, options=None, cost=0, endpoint=None):
         key = getattr(request.state, "key_id", None)
         limits = getattr(request.state, "key_limits", {})
         member = user["limits"] if user["role"] != "admin" else {}
         daily = member.get("tokens_per_day")
-        if not daily and not limits:
+        messages_limited = backend and member.get("messages_per_day")
+        if not daily and not limits and not messages_limited:
             return
         opts = options if options is not None else {}
         if backend:
             cost = await asyncio.to_thread(prompt_cost, backend, messages, opts.get("client_tools"))
         amount = opts.get("max_tokens", 0)
-        if backend and amount <= 0:
+        if backend and (daily or limits) and amount <= 0:
             raise HTTPException(400, "A positive generation limit is required")
         budget = Budget(self, user["id"], daily, key, limits, lock)
+        budget.endpoint = endpoint or ("chat" if backend else "embeddings")
+        budget.durable = bool(budget.accounts or messages_limited)
         async with lock:
+            if self.stats.degraded:
+                raise AccountingUnavailable("Usage storage unavailable")
             await budget.resize(cost, amount)
+            budget.initial_output = budget.target - cost
             if key and limits:
                 rate = limits.get("requests_per_minute")
                 cap = limits.get("concurrent")
@@ -73,6 +81,8 @@ class Reservations:
             request.state.quota_lock = lock
             if backend:
                 opts["quota"] = budget
+            elif budget.durable:
+                await budget.persist()
 
     def release(self, state):
         budget = state.pop("token_budget", None)
@@ -100,6 +110,23 @@ class Budget:
             self.accounts[("key", key, self.day)] = limits["tokens_per_day"]
         self.held = self.target = self.prompt = self.completion = 0
         self.closed = False
+        self.operation = uuid.uuid4().hex
+        self.endpoint = "chat"
+        self.durable = bool(self.accounts)
+        self.persisted = None
+        self.started = False
+
+    async def persist(self):
+        if self.durable and self.persisted != self.held:
+            amount = self.held
+            write = asyncio.create_task(asyncio.to_thread(
+                self.book.stats.reserve, self.operation, self.day, self.uid, self.key, self.endpoint, amount))
+            try:
+                await asyncio.shield(write)
+            except asyncio.CancelledError:
+                await write  # settlement cannot overtake an outstanding reservation
+                raise
+            self.persisted = amount
 
     def hold(self, amount=None):
         amount = self.target if amount is None else amount
@@ -130,13 +157,19 @@ class Budget:
             if self.closed:
                 raise QuotaExceeded("Request ended")
             self.hold()
+            await self.persist()
 
-    def stream(self, backend, messages, cancel, **opts):
+    def prepare(self, backend, messages, opts):
         prompt = prompt_cost(backend, messages, opts.get("tools"))
         output = max(1, opts.get("max_tokens") or 512)
         if self.prompt + self.completion + prompt + output > self.held:
             asyncio.run_coroutine_threadsafe(self.extend(prompt, output), self.loop).result()
         opts["max_tokens"] = min(output, self.held - self.prompt - self.completion - prompt)
+        return prompt
+
+    def stream(self, backend, messages, cancel, prepared_prompt=None, **opts):
+        prompt = self.prepare(backend, messages, opts) if prepared_prompt is None else prepared_prompt
+        self.started = True
         usage, chars = {}, 0
         try:
             for piece in backend.stream(messages, cancel, **opts):
