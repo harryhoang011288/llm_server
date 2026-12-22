@@ -672,6 +672,10 @@ class Auth:
             return self.accounts.admin(), "API key"
         k = self.find_key(key)
         if k:
+            if k.get("expires_at") and k["expires_at"] <= time.time():
+                return None, None
+            state.key_id = k["id"]
+            state.key_limits = k.get("limits", {})
             if k.get("scopes") is not None:
                 state.scopes = frozenset(k["scopes"])
             # Keys made before accounts existed have no owner and act as the admin. A key whose

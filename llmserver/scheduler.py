@@ -29,7 +29,8 @@ class _Rounds:
     including while Office or a web search owns the workflow. Control messages
     share the bounded stream so disconnect and backpressure apply to them too.
     """
-    def __init__(self, backend, send):
+    def __init__(self, backend, send, quota=None):
+        self.quota = quota
         self.backend = backend
         self.send = send
         self.held = True
@@ -53,7 +54,10 @@ class _Rounds:
             self.held = True
         try:
             if not cancel.is_set():
-                yield from self.backend.stream(messages, cancel, **opts)
+                if self.quota:
+                    yield from self.quota.stream(self.backend, messages, cancel, **opts)
+                else:
+                    yield from self.backend.stream(messages, cancel, **opts)
         finally:
             self.release()
 
@@ -236,9 +240,9 @@ class Scheduler:
 
         def worker():
             try:
-                rounds = _Rounds(self.backend, send)
+                rounds = _Rounds(self.backend, send, opts.pop("quota", None))
                 gen = (stream_with_tools(rounds, messages, cancel, **tool_opts, **opts) if uses_tools
-                       else self.backend.stream(messages, cancel, **opts))
+                       else rounds.stream(messages, cancel, **opts))
                 for piece in gen:
                     if isinstance(piece, dict) and "search" in piece:
                         # A deterministic Office operation may precede any inference.

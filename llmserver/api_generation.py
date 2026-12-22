@@ -10,9 +10,12 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from .backends import IncompleteGeneration
 from .generation import Generation
 from .scheduler import QueueFull
+from .quota import QuotaExceeded
 
 
 def generation_error_status(exc):
+    if isinstance(exc, QuotaExceeded):
+        return 429
     if isinstance(exc, IncompleteGeneration):
         return 502
     return 504 if isinstance(exc, TimeoutError) else 500

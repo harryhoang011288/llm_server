@@ -208,4 +208,5 @@ class ChatService:
                     checker = None  # Worker checks the draft against the actual tool outcomes.
             else:
                 opts["task_plan"] = True
+        await deps.reserve(request, backend, msgs, opts)
         return Prepared(Generation(route, msgs, opts), endpoint, checker, mode, estimate, key, receipt)

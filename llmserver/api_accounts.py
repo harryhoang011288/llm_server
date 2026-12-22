@@ -156,7 +156,8 @@ def register(app, deps):
         used = usage_db.last_used()
         names = {x["id"]: x["username"] for x in auth.accounts.all()}
         admin = auth.accounts.admin()
-        return {"scopes": SCOPES, "keys": [{"scopes": k.get("scopes"), "id": k["id"], "name": k["name"], "prefix": k.get("prefix", ""),
+        return {"scopes": SCOPES, "keys": [{"scopes": k.get("scopes"), "limits": k.get("limits", {}),
+                          "expires_at": k.get("expires_at"), "id": k["id"], "name": k["name"], "prefix": k.get("prefix", ""),
                           "created": k.get("created"), "last_used": used.get(k["name"]),
                           "user": names.get(k["user"], "(deleted account)") if k.get("user") else admin["username"]}
                          for k in auth.keys],
@@ -178,13 +179,20 @@ def register(app, deps):
         if not owner or owner["disabled"]:
             raise HTTPException(status_code=400, detail="Choose an existing, enabled key owner")
         scopes = parse_scopes(body)
+        limits = body.get("limits", {})
+        if (not isinstance(limits, dict) or limits.keys() - {"tokens_per_day", "requests_per_minute", "concurrent"}
+                or any(type(v) is not int or not 1 <= v <= 10**12 for v in limits.values())):
+            raise HTTPException(400, "Use positive integer API key limits")
+        expires = body.get("expires_at")
+        if expires is not None and (type(expires) is not int or not time.time() < expires < 2**53):
+            raise HTTPException(400, "Choose a future expiration in Unix seconds")
         key = "sk-local-" + secrets.token_urlsafe(24)
 
         def add(cfg):
             keys = cfg.setdefault("api_keys", [])
             if any(k["name"].lower() == name.lower() for k in keys):
                 raise HTTPException(status_code=400, detail="A key with that name already exists")
-            keys.append({"scopes": scopes, "id": uuid.uuid4().hex[:8], "name": name, "prefix": key[:13] + "…", "user": owner["id"],
+            keys.append({"limits": limits, "expires_at": expires, "scopes": scopes, "id": uuid.uuid4().hex[:8], "name": name, "prefix": key[:13] + "…", "user": owner["id"],
                          "hash": hashlib.sha256(key.encode()).hexdigest(), "created": time.time()})
         update_json(auth.config_path, add)
         return {"key": key, "name": name, "user": owner["id"], "username": owner["username"]}

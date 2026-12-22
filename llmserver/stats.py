@@ -31,15 +31,18 @@ class Stats:
                 self.db.execute("ALTER TABLE requests ADD COLUMN user_id TEXT")
             except sqlite3.OperationalError:
                 pass
+            if "key_id" not in {c[1] for c in self.db.execute("PRAGMA table_info(requests)")}:
+                self.db.execute("ALTER TABLE requests ADD COLUMN key_id TEXT")
+            self.db.execute("CREATE INDEX IF NOT EXISTS idx_day_key ON requests(day, key_id)")
             self.db.execute("CREATE INDEX IF NOT EXISTS idx_day_user ON requests(day, user_id)")
             self.db.commit()
 
-    def record(self, client, model, endpoint, prompt=0, completion=0, ms=0, tps=None, ok=True, user_id=None):
+    def record(self, client, model, endpoint, prompt=0, completion=0, ms=0, tps=None, ok=True, user_id=None, key_id=None, day=None):
         # One embedding batch can finish many requests at once. Queue before
         # waiting on SQLite so callers arriving during a commit share the next
         # transaction. Everyone still waits for the commit before returning.
-        row = (time.time(), time.strftime("%Y-%m-%d"), client or "unknown", model or "", endpoint,
-               int(prompt or 0), int(completion or 0), int(ms or 0), tps, 1 if ok else 0, user_id)
+        row = (time.time(), day or time.strftime("%Y-%m-%d"), client or "unknown", model or "", endpoint,
+               int(prompt or 0), int(completion or 0), int(ms or 0), tps, 1 if ok else 0, user_id, key_id)
         with self._pending_lock:
             self._pending.append(row)
         try:
@@ -49,10 +52,10 @@ class Stats:
                 if rows:
                     with self.db:
                         self.db.executemany("INSERT INTO requests (ts, day, client, model, endpoint, prompt_tokens, "
-                                            "completion_tokens, ms, tps, ok, user_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                                            "completion_tokens, ms, tps, ok, user_id, key_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                                             rows)
                     # Only advance cached totals after the entire batch commits.
-                    for _, day, _, _, kind, sent, received, _, _, _, uid in rows:
+                    for _, day, _, _, kind, sent, received, _, _, _, uid, _ in rows:
                         totals = self._daily.get(uid)
                         if totals is not None and day == self._daily_version[0]:
                             totals["messages"] += kind in MESSAGE_ENDPOINTS
@@ -60,6 +63,14 @@ class Stats:
                             totals["tokens"] += sent + received
         except sqlite3.Error as e:
             print("stats error:", e)
+
+    def tokens(self, kind, identity, day):
+        if kind == "user" and day == time.strftime("%Y-%m-%d"):
+            return self.today(identity)["tokens"]
+        column = "key_id" if kind == "key" else "user_id"
+        with self.lock:
+            return self.db.execute(f"SELECT SUM(prompt_tokens + completion_tokens) FROM requests "
+                                   f"WHERE day=? AND {column}=?", (day, identity)).fetchone()[0] or 0
 
     def today(self, user_id: str) -> dict:
         """Messages, tokens and extras (tool results, summaries) a user has used today (for daily limits)."""

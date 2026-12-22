@@ -109,6 +109,7 @@ def register(app, deps):
         if not colls:
             return {"query": q, "results": []}
         await enforce(request)
+        await deps.reserve(request, cost=len(q) // 4 + 1)
         k = max(1, min(int(body.get("k", 5) or 5), 20))
         t0 = time.time()
         res = await asyncio.to_thread(kb().search, q, colls, k, floor)
