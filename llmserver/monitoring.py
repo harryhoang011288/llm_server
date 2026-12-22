@@ -151,6 +151,7 @@ class Measurements:
             "uptime_seconds": int(time.monotonic() - self.started),
             "active": scheduler.active, "inference_occupied": scheduler.occupied, "parked": scheduler.parked,
             "context_blocked_seconds": scheduler.context_blocked_seconds,
+            "context_bypasses": scheduler.context_bypasses,
             "context_reserved": scheduler.reserved, "context_capacity": scheduler.capacity,
             "returning": len(scheduler._returning),
             "waiting": scheduler.waiting, "limit": scheduler.limit,
@@ -181,6 +182,7 @@ def prometheus(snapshot):
     for key in ("ctx", "requested_ctx", "context_reserved", "context_capacity", "returning"):
         emit(key, snapshot[key])
     emit("context_blocked_seconds_total", snapshot["context_blocked_seconds"], "counter")
+    emit("context_bypasses_total", snapshot["context_bypasses"], "counter")
     for key in ("depth", "next_depth", "recent_acceptance"):
         emit("draft_" + key, (snapshot["draft"] or {}).get(key))
     emit("adaptive", int(snapshot["adaptive"]))

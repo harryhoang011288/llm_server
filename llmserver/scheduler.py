@@ -7,7 +7,7 @@ from collections import deque
 from contextlib import aclosing, asynccontextmanager
 from typing import List
 
-from .admission import Rotation, Ticket, estimate_tokens
+from .admission import AGING_SECONDS, Rotation, Ticket, estimate_tokens
 from .ollama import ThinkSplitter
 from .backends import Backend
 from . import tuning
@@ -86,6 +86,8 @@ class Scheduler:
         self._expired = False
         self._blocked_at = None
         self._blocked_time = 0.
+        self._protected = None
+        self.context_bypasses = 0
         self.on_idle = self._idle_timer = None
         self.resize(parallel)
 
@@ -123,7 +125,27 @@ class Scheduler:
         if self.active < self.parallel + 4:
             candidates.extend(self._queue)
         now = time.monotonic()
-        return sorted(candidates, key=lambda t: self.rotation.rank(t, now))
+        candidates.sort(key=lambda t: self.rotation.rank(t, now))
+        # After a bypass the original winner owns the next eligible grant,
+        # even when rotation has moved on to another workload.
+        if self._protected in candidates:
+            candidates.remove(self._protected)
+            candidates.insert(0, self._protected)
+        return candidates
+
+    def _winner(self, order):
+        if not order or self.occupied >= self.limit and not order[0].prepare:
+            return None
+        head = order[0]
+        if self._fits(head):
+            return head
+        # Only fill a context gap with one small, ready model round. An
+        # unprepared workflow has no reliable size. Aged requests drain first.
+        if (self._protected is not None or head.prepare or head.tokens > self.capacity
+                or time.monotonic() - head.since >= AGING_SECONDS):
+            return None
+        budget = min(2048, self.capacity // 4, self.capacity - self.reserved)
+        return next((t for t in order[1:] if not t.prepare and 0 < t.tokens <= budget), None)
 
     @property
     def context_blocked_seconds(self):
@@ -137,10 +159,9 @@ class Scheduler:
         elif self._blocked_at is not None:
             self._blocked_time += time.monotonic() - self._blocked_at
             self._blocked_at = None
-        # Drain capacity for the winner instead of starving long prompts with
-        # a succession of smaller ones that happen to fit.
-        if order and self._fits(order[0]):
-            order[0].ready.set()
+        winner = self._winner(order)
+        if winner is not None:
+            winner.ready.set()
         if self._positions:
             for number, ticket in enumerate(order if self.active < self.parallel + 4 else self._queue, 1):
                 if ticket in self._positions and self._positions[ticket] != number:
@@ -195,7 +216,8 @@ class Scheduler:
             while not self._expired:
                 ticket.ready.clear()
                 order = self._order()
-                if order and order[0] is ticket and self._fits(ticket):
+                winner = self._winner(order)
+                if winner is ticket:
                     if not returning:
                         self.active += 1
                         if getattr(self.backend, "configuring", False):
@@ -209,6 +231,9 @@ class Scheduler:
                             return
                     else:
                         self.parked -= 1
+                    if ticket is not order[0]:
+                        self._protected = order[0]
+                        self.context_bypasses += 1
                     ticket.held = min(ticket.tokens, self.capacity)
                     self.reserved += ticket.held
                     self.rotation.grant(ticket)
@@ -218,8 +243,8 @@ class Scheduler:
                         self.metrics.samples["queue_seconds"].append(elapsed)
                     return
                 # An age boundary may change the winner between wake and claim.
-                if order and self._fits(order[0]):
-                    order[0].ready.set()
+                if winner is not None:
+                    winner.ready.set()
                 if notify and position != self._positions[ticket]:
                     position = self._positions[ticket]
                     await notify(position)
@@ -234,6 +259,8 @@ class Scheduler:
         finally:
             self._positions.pop(ticket, None)
             queue.remove(ticket)
+            if self._protected is ticket:
+                self._protected = None
             self._wake()
 
     @asynccontextmanager

@@ -79,10 +79,9 @@ function perfHint() {
   const n = +$("perfParallel").value, ctx = +$("perfCtx").value, k = Math.round(ctx / 1024) + "K";
   let t = n === 1
     ? `One reply at a time: each answer is as fast as possible; others wait in line. Each conversation can use up to ${k} tokens.`
-    : `Up to ${n} replies at once: nobody waits for someone else's answer to finish, but each reply streams somewhat slower. ` +
-      `The ${k} context becomes one shared pool: a single conversation can still use all of it, but ` +
-      `${n === 2 ? "two" : "several"} long conversations (or big documents) at the same time can run out, and then a reply fails and can be retried. ` +
-      `Raising the context helps.`;
+    : `Up to ${n} replies can run together. The ${k} context is shared across active replies. ` +
+      `Each reply gets about ${Math.floor(ctx / n).toLocaleString()} tokens if they share evenly. ` +
+      `A single conversation can still use the full pool. Large requests may queue until context is free.`;
   if (ctx > 16384) t += " More context uses more GPU memory; if the model fails to load afterwards, pick a lower value.";
   if (!$("autoCtxLabel").hidden && $("autoCtx").checked) {
     t = "Up to " + k + " tokens. Startup can reduce context and limits automatic prompt caching to 25% of available Windows RAM. On allocation failure, Q8 can fall back to Q4 KV, which may reduce accuracy.";
@@ -93,7 +92,7 @@ function perfHint() {
   $("perfHint").textContent = t + " Applying restarts the model (about 30 seconds).";
 }
 const performancePresets = { balanced: [16384, 2, "q8_0"], solo: [16384, 1, "q8_0"],
-  long: [32768, 1, "q4_0"], shared: [16384, 4, "q4_0"] };
+  long: [32768, 1, "q4_0"], concurrent: [16384, 4, "q8_0"], shared: [16384, 4, "q4_0"] };
 $("perfPreset").onchange = () => {
   const values = performancePresets[$("perfPreset").value];
   if (!values) return;

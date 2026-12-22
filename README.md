@@ -306,7 +306,7 @@ Installer options:
 
 - `-Port 8000`
 - `-Ctx 16384` (default from GPU memory; kept from an earlier install unless given)
-- `-Parallel 2` (replies at once: 1, 2 or 4; default from GPU memory; kept unless given)
+- `-Parallel 2` (replies at once: 1, 2, 3 or 4; default from GPU memory; kept unless given)
 - `-ApiKey <key>`
 - `-ListenAll`: makes the server reachable from other devices on your network. They still need a password (sign-in) or an API key; only this PC gets in without one.
 - `-Cpu` forces CPU mode. `-Threads <n>` sets the CPU thread count.
@@ -476,7 +476,8 @@ Each flag can also be set with an environment variable (`LLM_` plus the name in 
 | `--draft-model` | | Small .gguf of the same family that guesses ahead (faster replies); `--no-draft` keeps it set up but unused |
 | `--embed-model` | | Embedding .gguf for `/v1/embeddings` and the knowledge base |
 | `--ctx` | 16384 | Context size, shared by all parallel replies |
-| `--parallel` | 2 | Replies generated at once (1, 2 or 4) |
+| `--parallel` | 2 | Replies generated at once (1, 2, 3 or 4) |
+| `--batch-size`, `--ubatch-size` | Engine defaults | Optional llama.cpp prompt batch and physical microbatch sizes in tokens. Set both together, with 1 ≤ microbatch ≤ batch ≤ context. For example, try 512 and 128 on a memory-constrained GPU. |
 | `--gpu-layers` | -1 | Layers on the GPU (-1 = all) |
 | `--device` | gpu | `cpu`: no GPU, the engine runs on the processor (`-ngl 0`); config.json `"device"` |
 | `--threads` | 0 | CPU threads for the engine (0 = automatic, respects Linux CPU limits), config.json `"threads"` |

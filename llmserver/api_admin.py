@@ -182,8 +182,8 @@ def register(app, deps):
             value = body[key]
             if type(value) is not int:
                 raise HTTPException(400, f"{key} must be an integer")
-            if key == "parallel" and value not in (1, 2, 4):
-                raise HTTPException(400, "Replies at once must be 1, 2 or 4")
+            if key == "parallel" and value not in (1, 2, 3, 4):
+                raise HTTPException(400, "Replies at once must be 1, 2, 3 or 4")
             if key == "ctx" and not 2048 <= value <= 131072:
                 raise HTTPException(400, "Context must be between 2K and 128K tokens")
             changes[key] = value

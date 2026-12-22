@@ -4,6 +4,9 @@
 
 First versioned distribution of LLM Server.
 
+- Support three inference slots and explicit llama.cpp prompt batch sizes. Compare slot counts, context and batch settings with the peak load driver.
+- Allow one small model round to use otherwise idle context while protecting the next grant for the waiting request. Count these grants in the monitor and Prometheus.
+
 - Deliver saved run updates after commit, flush the first text immediately and bound later batches to 32 events or a 100 ms timer.
 - Store ordered chat messages incrementally (data format 2). Back up before upgrading. Older servers require a pre-upgrade restore.
 - Expose database timing and contention metrics and add an isolated mixed workload driver for up to 50 members.
