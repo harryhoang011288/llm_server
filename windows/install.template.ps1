@@ -510,7 +510,7 @@ function Install-LLMServer {
     # Moving to a separate data folder: bring over what an earlier install kept in the install folder.
     # (Models stay where they are: config.json keeps pointing at them.)
     if ($DataDir -ne $InstallDir) {
-        foreach ($f in "config.json", "accounts.db", "logs\stats.db") {
+        foreach ($f in "config.json", "accounts.db", "accounts.db-journal", "logs\stats.db-wal", "logs\stats.db") {
             $src = Join-Path $InstallDir $f; $dst = Join-Path $DataDir $f
             if ((Test-Path $src) -and -not (Test-Path $dst)) { Info "Moving $f to the data folder"; Move-Item $src $dst }
         }

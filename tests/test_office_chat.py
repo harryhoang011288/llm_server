@@ -8,7 +8,8 @@ from openpyxl import load_workbook
 from pypdf import PdfReader
 
 from conftest import FAKE_ENGINE, set_password
-from llmserver.office_chat import LABELS, route
+from llmserver.office_chat import LABELS, route, row_comparison
+from llmserver.office_workflows import links
 from llmserver.office_pool import PUBLIC
 from test_office_mcp import operation, BASE_NAMES, NAMES, sales, upload, verify_report
 
@@ -230,3 +231,15 @@ def test_presentation_topics(server):
     data = server.get(done(events)[0]["files"][0]["url"]).content
     assert [slide.shapes.title.text for slide in Presentation(io.BytesIO(data)).slides] == [
         "Welcome", "Orientation", "Training"]
+
+
+@pytest.mark.parametrize("amount,value", [("1000", "1000"), ("1,000", "1000"), ("$1,250,000.50", "1250000.50"), ("$ 500", "500")])
+def test_amounts_in_a_request_are_never_ignored(amount, value):
+    """An amount that isn't understood means a ranking over all rows, without a word about it."""
+    assert row_comparison(f"Rank departments with Revenue over {amount} by total Revenue") == {
+        "column": "Revenue", "operator": "gt", "value": value}
+
+
+def test_links_keep_their_own_brackets():
+    wiki = "https://en.wikipedia.org/wiki/Python_(programming_language)"
+    assert links(f"Compare {wiki}, (see https://a.example/x). And {wiki}?") == [wiki, "https://a.example/x"]

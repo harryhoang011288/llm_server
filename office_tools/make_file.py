@@ -217,7 +217,9 @@ def build_docx(title: str, blocks) -> bytes:
 
 # ------------------------------------------------------------------ Excel
 
-_NUM = re.compile(r"^[-+]?(\d{1,3}(,\d{3})+|\d+)(\.\d+)?$")
+_NUM = re.compile(r"^[-+]?(\d{1,3}(,\d{3})+|\d{1,3}( \d{3})+|\d+)(\.\d+)?$")
+# Codes, not amounts: a leading zero, an international phone number, or more digits than Excel keeps (15).
+_CODE = re.compile(r"^[-+]?0\d+$|^\+\d{8,}$|^[-+]?\d{16,}")
 _CUR = "$€£¥₫₩₹"
 _DATE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?)?$")
 
@@ -228,20 +230,21 @@ def cell_value(text):
     s = plain(str(text)).strip()
     if not s:
         return None, None
-    t = s.replace("\u00a0", "").replace(" ", "")
+    t = re.sub(r"[\u00a0\u202f]", " ", s).replace("\u2212", "-")
     neg = t.startswith("(") and t.endswith(")")
     if neg:
-        t = t[1:-1]
+        t = t[1:-1].strip()
     fmt = None
-    if t and t[0] in _CUR:
-        t, fmt = t[1:], "#,##0.00"
+    lead = re.match(r"([-+]?)\s*[" + _CUR + r"]\s*", t)   # $40, -$40, $ -40
+    if lead:
+        t, fmt = lead[1] + t[lead.end():], "#,##0.00"
     elif t and t[-1] in _CUR:
-        t, fmt = t[:-1], "#,##0"
-    if t.endswith("%") and _NUM.match(t[:-1]):
-        v = float(t[:-1].replace(",", "")) / 100
+        t, fmt = t[:-1].strip(), "#,##0"
+    if t.endswith("%") and _NUM.match(t[:-1].strip()):
+        v = float(re.sub("[, ]", "", t[:-1])) / 100
         return (-v if neg else v), ("0.0%" if "." in t else "0%")
-    if _NUM.match(t):
-        num = t.replace(",", "")
+    if _NUM.match(t) and not _CODE.match(re.sub("[, ]", "", t)):
+        num = re.sub("[, ]", "", t)
         v = float(num) if "." in num else int(num)
         if fmt is None and "," in t:
             fmt = "#,##0" if isinstance(v, int) else "#,##0.00"

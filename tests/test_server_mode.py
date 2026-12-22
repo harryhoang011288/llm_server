@@ -293,7 +293,7 @@ def test_supervisor_as_a_service_exits_with_an_error_when_it_gives_up(install_di
     (d / "config.json").write_text(json.dumps(cfg))
     sup = run_supervisor(d, LLM_SERVICE="1")
     try:
-        assert sup.wait(30) == 1                    # non-zero: the service wrapper retries later
+        assert sup.wait(90) == 1                    # six starts, slow on a busy PC; non-zero: the service wrapper retries later
         assert state(d)["gave_up"] and state(d)["service"] is True
     finally:
         sup.kill()

@@ -393,10 +393,13 @@ class ModelManager:
         if folder != self.dir:  # clean up a download folder left with only vision files
             rest = [n for n in os.listdir(folder) if n.lower().endswith(".gguf")
                     and not n.lower().startswith("mmproj")]
-            if not rest:
+            # A .part file: another model is downloading here and needs the vision file too.
+            if not rest and not any(n.endswith(".part") for n in os.listdir(folder)):
                 for n in os.listdir(folder):
-                    os.remove(os.path.join(folder, n))
-                os.rmdir(folder)
+                    if n.lower().endswith(".gguf"):
+                        os.remove(os.path.join(folder, n))
+                if not os.listdir(folder):
+                    os.rmdir(folder)
 
     # ---- downloads
     def start_download(self, repo: str, file: str) -> str:

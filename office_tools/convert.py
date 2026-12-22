@@ -48,6 +48,15 @@ _UNIT_ALIASES = {
     "l/100km": "liter/hectokilometer", "l/100 km": "liter/hectokilometer", "mpg": "mile/gallon", "km/l": "km/liter",
 }
 
+# A small b is bits and a capital B bytes, so these are looked up before the case is dropped.
+# All-lowercase "mb" and "gb" still mean bytes: people rarely type them for bits.
+_BIT_UNITS = {
+    "Kb": "kilobit", "Mb": "megabit", "Gb": "gigabit", "Tb": "terabit",
+    "Kb/s": "kilobit/second", "kb/s": "kilobit/second", "Mb/s": "megabit/second", "Gb/s": "gigabit/second",
+    "KB/s": "kilobyte/second", "KBps": "kilobyte/second", "kBps": "kilobyte/second",
+    "MBps": "megabyte/second", "GBps": "gigabyte/second", "TBps": "terabyte/second",
+}
+
 
 def _registry():
     global _ureg
@@ -67,7 +76,7 @@ def _unit(text: str):
     if not raw:
         raise ValueError("a unit is missing")
     key = raw.lower().replace("degrees ", "degrees ").strip()
-    name = _UNIT_ALIASES.get(key, raw)
+    name = _BIT_UNITS.get(raw) or _UNIT_ALIASES.get(key, raw)
     try:
         return ureg.parse_units(name)
     except Exception:
