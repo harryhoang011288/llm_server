@@ -75,6 +75,8 @@
         </select>
       </label>
       <p id="planningHint" class="hint"></p>
+      <label><span><input type="checkbox" id="backgroundRuns"> Keep working when I leave this chat</span></label>
+      <div class="hint">Reopen the chat to catch up. Background events are saved for up to 24 hours.</div>
       <label><span><input type="checkbox" id="reviewPlan"> Edit and approve before running</span></label>
       <label id="specialistSetting"><span><input type="checkbox" id="planSpecialists" checked
         aria-describedby="specialistHint"> Use specialist roles for complex requests</span>
@@ -327,6 +329,10 @@
     <h3>API keys</h3>
     <div id="cNewKey"></div>
     <div id="cKeys"></div>
+    <details><summary>App permissions</summary>
+      <p class="hint">Choose what this key can use. Account limits still apply. Server tools need file read and write access. MCP also needs Office tools.</p>
+      <div id="cScopes"></div>
+    </details>
     <form class="msearch" id="cKeyForm" style="margin-top:6px">
       <input id="cKeyName" placeholder="App name, e.g. VS Code" maxlength="40">
       <select id="cKeyUser" title="Whose account the app uses (its limits and stats)"></select>

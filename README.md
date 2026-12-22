@@ -546,6 +546,56 @@ See `CLAUDE.md` for the architecture: the request path, the engine lifecycle, th
 - **Embeddings** are served by a second, small llama-server running `nomic-embed-text-v1.5` (Q8, about 140 MB) from `models/embeddings/`. Nomic models work best with the prefixes `search_document: ` and `search_query: `.
 - **Home network:** Start menu > LLM Server > **Allow home network access**. This sets the server to listen on all addresses, adds a Windows Firewall rule for private networks, and makes sure a password is set. **Turn off home network access** undoes it.
 
+## Web Chat and background work
+
+Web Chat uses the application API under `/app/v1`. Existing OpenAI, Ollama and MCP
+clients keep their current URLs. Ordinary replies stop when the client disconnects.
+
+For a long report, enable **Keep working when I leave this chat** in Settings.
+Wait for the run to start before closing the tab. Reopen the saved chat to catch up
+with its progress and answer. Stop cancels the run. A tool that already saved a file
+may have finished, so check your files before starting over. Use plan approval and
+pause as usual. Continue uses a foreground connection.
+
+The server keeps background events, including generated text and tool results, in
+`runs.db` alongside the usage database. Completed runs can be replayed for up to
+24 hours and older runs can expire sooner as more work starts. A gateway restart
+interrupts active runs. Reopen the chat to inspect the last recorded progress and
+use an available plan checkpoint to recover. The server never automatically retries
+an interrupted write.
+
+Each tab saves against the conversation revision it opened. If another tab has
+updated the chat, copy any unsaved text before reloading to pick up the latest version.
+
+## Choosing app permissions
+
+Under **Settings → Connect an app → App permissions**, select only the features the
+app needs. New keys created on the page start with model listing, chat generation and
+embeddings. Enable Web search for research. For Office MCP, select `mcp:invoke`,
+`tools:office`, `files:read` and `files:write`. Enable `tools:web` for its web operations.
+For server tools in a chat completion, grant `tools:server` and both file scopes.
+Account permissions and limits still apply. Existing keys retain legacy access.
+To narrow an existing key, create a scoped replacement, switch the client and revoke
+the old key. See [API and execution details](TECHNICAL.md#application-protocol).
+
+## Optional inference peer
+
+A single gateway can send plain text to one additional OpenAI-compatible streaming
+server. Leave these environment variables unset for local-only operation. Configure
+them on the gateway before startup if you trust the peer with the submitted text.
+
+| Environment variable | Value |
+|---|---|
+| `LLM_INFERENCE_URL` | HTTPS origin such as `https://gpu.example.org` without `/v1`. Plain HTTP is accepted only on 127.0.0.1 or ::1. |
+| `LLM_INFERENCE_MODEL` | Model identifier expected by that server |
+| `LLM_INFERENCE_KEY` | Bearer token for that server. Use a dedicated generation key. |
+
+Request `remote/<identifier>` explicitly on `/v1/chat/completions`. A scoped client key
+also needs `inference:remote`. The complete submitted text, including system instructions,
+goes to the peer. The peer has its own one-slot queue. Images, tool workflows and
+planning are unavailable on that route. Web Chat and Ollama continue using the local
+engine. There is no automatic fallback between machines.
+
 ## Watchdog and start before login
 
 - **Watchdog, inside the server:** every 10 seconds the server checks the llama.cpp engine. It restarts the engine if it exited, if it hasn't answered for about a minute, or if the model failed to load (for example because the GPU driver wasn't ready yet just after boot). The embedding engine is restarted if it exits.
@@ -555,6 +605,10 @@ See `CLAUDE.md` for the architecture: the request path, the engine lifecycle, th
 - **Start before login:** use the tray menu checkmark, or Start menu > LLM Server > *Start before login - on/off*. This registers a scheduled task, "LLM Server (start before login)", that runs the watchdog at boot, 30 seconds after Windows starts. It runs as your Windows account without storing your password (S4U), and Windows asks for admin approval once. When you log in later, the tray icon connects to the server that's already running and can stop and restart it as usual.
 
 ## Replies at once
+
+A web search or Office operation can run while another chat uses the model.
+The Usage API exposes active workflows, occupied inference slots and workflows
+waiting between rounds. Engine changes still require all workflows to finish.
 
 By default, **2 replies are generated at once** with a **16K** shared context. That's the recommended setting for an 8 GB GPU like the RTX 3070. Further requests wait in a queue (up to 16, then "Server busy"). In the chat page, the admin can set **Settings > Replies at once** to 2 or 4, and change the **Context size**. The command-line equivalents are `--parallel` and `--ctx`, stored in `config.json` as `parallel` and `ctx`.
 
@@ -668,7 +722,7 @@ transport and API processing. Keep the mode, clients, requests and warmup count 
 - **Private chats:** each person's chats are stored on the server under their account (`accounts.db` next to `config.json`). They follow that person to every device and nobody else can see them. Chats that were saved in a browser before accounts existed move into the first account that signs in there.
 - **Admin only:** models, downloads, the knowledge base (members can search the collections they're allowed), app keys, users, search settings, and phone and home-network setup. Disabling a member, or changing their password, signs them out everywhere.
 - **App keys** belong to a user. When an app uses a key, it gets that user's limits and is counted in their usage stats. The Usage panel shows a **By user** table to the admin. Members see only their own usage.
-- The queue is first come, first served. A full queue returns HTTP 503 before streaming starts.
+- New requests enter in arrival order. A workflow waiting on a tool can lend its model slot to another request. Returning workflows get priority for their next inference round. A full queue returns HTTP 503 before streaming starts.
 - If long prompts need more time, set `first_token_timeout` in `config.json` and restart the server.
   Set `idle_timeout` for long pauses between tokens. Both accept positive seconds, including fractions.
   Direct launches can use `LLM_FIRST_TOKEN_TIMEOUT` and `LLM_IDLE_TIMEOUT`. Queue time is excluded.

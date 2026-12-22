@@ -231,6 +231,8 @@ function loadPlanning() {
       store.set("llm_" + id, el.value);
     };
   }
+  $("backgroundRuns").checked = store.get("llm_background", "off") === "on";
+  $("backgroundRuns").onchange = () => store.set("llm_background", $("backgroundRuns").checked ? "on" : "off");
   $("keepPlan").checked = store.get("llm_keep_plan", "on") !== "off";
   $("keepPlan").onchange = () => store.set("llm_keep_plan", $("keepPlan").checked ? "on" : "off");
   const specialists = $("planSpecialists");

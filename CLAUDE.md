@@ -90,7 +90,14 @@ llmserver/               The application, one module per area:
   builtin_tools.py         calculator, get_datetime, read_url
   tool_registry.py         plugin loading (data folder + office_tools/), ToolRegistry
   tool_loop.py             stream_with_tools (server + app tool rounds)
-  scheduler.py             Scheduler (slots/queue)
+  scheduler.py             Workflow admission and per-round model permits
+  generation.py            Typed events and shared execution for all chat protocols
+  chat_service.py          Shared chat policy, tool selection and plan preparation
+  api_app.py               First-party chat and background generation
+  conversations.py         Model transcript from a saved conversation revision
+  runs.py                  Owner-scoped replay journal and background tasks
+  scopes.py                App key grants and request checks
+  routing.py               Model capabilities and optional text inference peer
   extract.py               extract_text (PDF/DOCX/XLSX/text)
   models.py                hardware, VRAM/CPU presets, engine release picking, ModelManager (HF)
   accounts.py              passwords, Accounts, Auth (sessions, keys, cross-site/proxy checks)
@@ -206,7 +213,7 @@ README.md                User-facing docs for every feature
   backoff 5,15,30,60,120 s, then give up (supervisor exits 0 so Task Scheduler won't loop).
   Test knobs: `LLM_WATCHDOG_INTERVAL`, `LLM_WATCHDOG_MISSES`, `LLM_WATCHDOG_BACKOFF`.
 - **Chats**: JSON blob per (user, chat id) in `accounts.db`; UI saves whole chats with
-  `PUT /api/chats/{id}` (promise-chained per chat; `_`-prefixed keys are client-only).
+  `PUT /app/v1/conversations/{id} with revision checks` (promise-chained per chat; `_`-prefixed keys are client-only).
   Legacy IndexedDB chats are imported once into the first signed-in account, then deleted.
 - **Proxy port** (server mode): `Auth.proxied()` = the request arrived on `--proxy-port`
   (`request.scope["server"]`), decided by socket, never headers; proxied is never local. Client IP

@@ -70,7 +70,7 @@ function leaveChat() {
   cancelListening();
   formatted = new WeakMap();
   saveDraft();
-  if (controller) controller.abort();
+  if (controller) { controller.detach = true; controller.abort(); }
   controller = null;
   setBusy(false);
   pendingImages = []; pendingFiles = []; renderAttachments();
@@ -104,6 +104,8 @@ async function openChat(meta) {
   renderMessages(); renderSidebar(); closeSidebar();
   const last = [...c.messages].reverse().find(m => m.role === "assistant");
   updateMeter(last && last.stats);
+  const run = c.messages.at(-1)?.backgroundRun;
+  if (run && c.messages.at(-1).role === "assistant") void generate(null, null, null, run);
 }
 
 async function renameChat(meta) {

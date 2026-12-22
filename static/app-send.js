@@ -27,32 +27,38 @@ async function changePlan(m, action, row = null) {
   await generate(null, null, {previous:m, command});
 }
 
-async function generate(cont = null, maxOverride = null, recovery = null) {
+async function generate(cont = null, maxOverride = null, recovery = null, reconnect = null) {
   followLatest();
   const chat = current;  // the reply belongs to this chat even if you switch away
-  const messages = apiMessages();
-  if (recovery && messages.at(-1)?.role === "assistant") messages.pop();  // when continuing, ends with the partial answer
+  let system = chatSystem(chat);
+  const query = chat.messages.at(-1)?.text || chat.messages.at(-2)?.text || "";
+  const notes = chat.memory ? memoryText(chat.memory, query) : "";
   const options = answerOptions(chat);
   const planning = recovery?.previous.runMode || $("planningMode").value;
-  const review = !recovery && !cont && planning !== "fast" && $("reviewPlan").checked;
+  const review = !reconnect && !recovery && !cont && planning !== "fast" && $("reviewPlan").checked;
   // Leave the template's reasoning mode to the model for ordinary replies.
   if (cont || !(isAdmin() || lim().thinking)) {
     options.chat_template_kwargs = { enable_thinking: false };
   } else if (!options.quality_profile) {
     // A new system message would suppress the server's answer profile.
     const guidance = "Answer straightforward questions directly. Use deeper reasoning only when the task needs it.";
-    if (messages[0]?.role === "system") messages[0].content += "\n\n" + guidance;
-    else messages.unshift({ role: "system", content: guidance });
+    system = system ? system + "\n\n" + guidance : guidance;
   }
   const m = cont || { role: "assistant", createdAt: Date.now(), answer: "", reasoning: null, stats: null };
   const base = cont ? { answer: m.answer, completion: (m.stats && m.stats.completion) || 0 } : null;
-  if (recovery) {
+  if (reconnect) {
+    m.backgroundRun = reconnect;
+    m.approved = chat.messages.at(-1).approved;
+    m.useSpecialists = chat.messages.at(-1).useSpecialists;
+    chat.messages[chat.messages.length - 1] = m;
+  } else if (recovery) {
     m.approved = recovery.previous.approved;
     chat.messages[chat.messages.length - 1] = m;
   } else if (!cont) chat.messages.push(m);
   if (cont) taskProgress.answering(m);
   chat._generating = true;
-  let complete = false;
+  let complete = false, terminal = false;
+  const background = reconnect || (!cont && $("backgroundRuns").checked);
   const started = performance.now();
   const active = controller = new AbortController();
   let release, paused = false;
@@ -96,8 +102,16 @@ async function generate(cont = null, maxOverride = null, recovery = null) {
   };
   paint();
   try {
+    // Use the committed revision even if several saves were queued in this tab.
+    await chat._saving;
+    if (active.signal.aborted) return;
+    const selected = myTools.map(t => t.name);
     const request = {
-        messages, stream: true, queue_updates: true, task_plan: !cont,
+        conversation_id: chat.id, revision: chat.revision, continuation: !!cont, system, notes,
+        use_previews: tableToolOn(),
+        table_tools: selected.some(n => tableExports.includes(n))
+          ? selected.filter(n => n === "analyze_table" || tableExports.includes(n)) : [],
+        stream: true, queue_updates: true, task_plan: !cont,
         planning_mode: cont ? undefined : planning,
         verify_answers: !cont,
         ...options,
@@ -121,7 +135,7 @@ async function generate(cont = null, maxOverride = null, recovery = null) {
     }
     if (review) {
       replyStatus("Preparing plan…");
-      const proposed = await fetch("/v1/chat/completions", {
+      const proposed = await fetch("/app/v1/chat/completions", {
         method: "POST", headers: headers(), signal: active.signal,
         body: JSON.stringify({...request, stream: false, plan_preview: true}),
       });
@@ -141,10 +155,28 @@ async function generate(cont = null, maxOverride = null, recovery = null) {
       m.approved = true;
       replyStatus("Starting approved plan…");
     }
-    const r = await fetch("/v1/chat/completions", {
-      method: "POST", headers: headers(), signal: active.signal,
-      body: JSON.stringify(request),
-    });
+    let r;
+    if (background) {
+      if (!reconnect) {
+        // Get a durable handle even if the user presses Stop during admission.
+        const created = await fetch("/app/v1/runs", {
+          method: "POST", headers: {...headers(), "Idempotency-Key": uid()}, body: JSON.stringify(request),
+        });
+        if (needSignIn(created)) return;
+        const result = await created.json();
+        if (!created.ok) throw new Error(result.detail || "Cannot start background work");
+        m.backgroundRun = result.run_id;
+        await save(chat);
+      }
+      r = await fetch("/app/v1/runs/" + encodeURIComponent(m.backgroundRun) + "/events",
+                      {headers: headers(), signal: active.signal});
+      if (r.status === 404) terminal = true;
+    } else {
+      r = await fetch("/app/v1/chat/completions", {
+        method: "POST", headers: headers(), signal: active.signal,
+        body: JSON.stringify(request),
+      });
+    }
     if (needSignIn(r)) return;
     if (!r.ok) {
       let msg = r.status + " " + r.statusText;
@@ -165,10 +197,14 @@ async function generate(cont = null, maxOverride = null, recovery = null) {
         const data = line.slice(6).trim();
         if (data === "[DONE]") { complete = true; continue; }
         const j = JSON.parse(data);
-        if (j.error) throw new Error(j.error.message);
+        if (j.error) { terminal = true; throw new Error(j.error.message); }
+        if (j.status && j.type === "run." + j.status) {
+          terminal = true;
+          if (j.status !== "completed") throw new Error("Background run " + j.status);
+        }
         if (Array.isArray(j.verification)) m.verification = j.verification;
         if (controller === active && j.queue_position) replyStatus("Queue position " + j.queue_position);
-        if (controller === active && j.choices?.[0]?.delta?.role) replyStatus(cont ? "Continuing…" : "Starting…");
+        if (controller === active && (j.role || j.choices?.[0]?.delta?.role)) replyStatus(cont ? "Continuing…" : "Starting…");
         if (j.planning_mode) {
           m.planningMode = j.planning_mode;
           m.runMode ||= j.planning_mode;
@@ -197,7 +233,7 @@ async function generate(cont = null, maxOverride = null, recovery = null) {
         }
         if (j.usage) usage = j.usage;
         if (j.tokens_per_second) tps = j.tokens_per_second;
-        if (j.choices?.[0]?.finish_reason) finish = j.choices[0].finish_reason;
+        finish = j.finish_reason || j.choices?.[0]?.finish_reason || finish;
         if (j.search) {  // the model is searching the web
           if (!m.progress && controller === active && j.search.status !== "searching") replyStatus("Reviewing results…");
           answerStart = splitThink(raw).answer.length;
@@ -210,7 +246,7 @@ async function generate(cont = null, maxOverride = null, recovery = null) {
           clearTimeout(timer);
           paint();
         }
-        const piece = j.choices?.[0]?.delta?.content;
+        const piece = j.type === "text.delta" ? j.text : j.choices?.[0]?.delta?.content;
         if (piece) {
           if (!t0) t0 = performance.now();
           if (!m.progress && controller === active && !$("replyStatus").hidden) replyStatus();
@@ -223,6 +259,13 @@ async function generate(cont = null, maxOverride = null, recovery = null) {
   } catch (e) {
     if (e.name !== "AbortError") failed = e.message;
   } finally {
+    if (m.backgroundRun && active.signal.aborted && !active.detach && !terminal) {
+      try {
+        await api("/app/v1/runs/" + encodeURIComponent(m.backgroundRun) + "/cancel", {method: "POST"});
+        terminal = true;
+      } catch (e) { failed = "Could not confirm cancellation. Reopen this chat to check progress."; }
+    }
+    if (terminal || complete) delete m.backgroundRun;
     chat._generating = false;
     delete m._pause;
     release();
@@ -244,7 +287,7 @@ async function generate(cont = null, maxOverride = null, recovery = null) {
       };
     }
     if (recovery && !m.planId && !raw) chat.messages[chat.messages.indexOf(m)] = recovery.previous;
-    else if (!raw && !base && !m.progress) chat.messages.splice(chat.messages.indexOf(m), 1);  // drop an empty reply
+    else if (!raw && !base && !m.progress && !m.backgroundRun) chat.messages.splice(chat.messages.indexOf(m), 1);  // drop an empty reply
     if (controller !== active) { await save(chat); return; }
     controller = null;
     // Draw the finished reply before Send comes back, so the button never says "done"
@@ -254,7 +297,7 @@ async function generate(cont = null, maxOverride = null, recovery = null) {
       renderMessages();
       if (raw) updateMeter(m.stats);
       if (raw && !active.signal.aborted && !failed && $("autoRead").checked && m.answer) toggleRead(m, null);
-      if (failed) showError(failed, true);
+      if (failed) showError(failed, !m.backgroundRun);
       if (followReply) $("input").focus({ preventScroll: true });
     }
     setBusy(false);

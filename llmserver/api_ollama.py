@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 
 from pydantic import ValidationError
 from .quality import Sampling
+from .generation import Generation, Kind
 from .api_generation import GenerationResponse, collect, generation_error_status
 from .ollama import ollama_messages, ollama_time, ollama_tool_calls, ThinkSplitter
 
@@ -84,6 +85,7 @@ def register(app, deps):
                     template_kwargs={"enable_thinking": bool(body.get("think"))} if "think" in body else None)
         if body.get("tools"):  # the app's own tools (/api/chat)
             opts["client_tools"] = clean_client_tools(body["tools"])
+        generation = Generation(deps.state["sched"], msgs, opts)
         record = usage_recorder(request, endpoint, msgs)
         t0, split = time.time(), ThinkSplitter()
         stream = body.get("stream", True)
@@ -104,16 +106,17 @@ def register(app, deps):
                     answer.append(an)
 
             try:
-                async for piece in pieces:
-                    if isinstance(piece, dict):
-                        if "tool_calls" in piece:
+                async for item in pieces:
+                    piece = item.data
+                    if item.kind != Kind.TEXT:
+                        if item.kind == Kind.CALLS:
                             holder["tool_calls"] = ollama_tool_calls(piece["tool_calls"])
                             if stream:
                                 c = make_chunk("", "")
                                 if isinstance(c.get("message"), dict):
                                     c["message"]["tool_calls"] = holder["tool_calls"]
                                 yield json.dumps(c) + "\n"
-                        elif "search" not in piece:
+                        elif item.kind == Kind.STATS:
                             holder["stats"] = piece
                         continue
                     if line := render(*split.feed(piece)):
@@ -140,8 +143,8 @@ def register(app, deps):
             yield json.dumps(result) + "\n" if stream else result
 
         if stream:
-            return GenerationResponse(deps.state["sched"], msgs, opts, gen, media_type="application/x-ndjson")
-        [reply] = await collect(request, deps.state["sched"], msgs, opts, gen)
+            return GenerationResponse(generation, gen, media_type="application/x-ndjson")
+        [reply] = await collect(request, generation, gen)
         return JSONResponse(reply, status_code=holder.get("status", 200))
 
     @app.post("/api/chat")

@@ -8,6 +8,7 @@ from fastapi import HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from .backends import IncompleteGeneration
+from .generation import Generation
 from .scheduler import QueueFull
 
 
@@ -42,10 +43,10 @@ async def _until_disconnect(receive, generate):
 class GenerationResponse(StreamingResponse):
     """Reject overload before sending headers. Web clients can opt into queued SSE updates."""
 
-    def __init__(self, scheduler, messages, opts, render, queue_updates=False, **kwargs):
+    def __init__(self, generation: Generation, render, queue_updates=False, **kwargs):
         self.queue_updates = queue_updates
-        self.scheduler = scheduler
-        self.pieces = scheduler.generate(messages, opts, time.monotonic())
+        self.generation = generation
+        self.pieces = generation.events(time.monotonic())
         super().__init__(render(self.pieces), **kwargs)
 
     async def __call__(self, scope, receive, send):
@@ -67,7 +68,7 @@ class GenerationResponse(StreamingResponse):
 
         async def run():
             notify = position if self.queue_updates else None
-            async with self.scheduler.slot(notify), aclosing(self.pieces), aclosing(self.body_iterator):
+            async with self.generation.scheduler.slot(notify), aclosing(self.pieces), aclosing(self.body_iterator):
                 await self.stream_response(forward)
 
         try:
@@ -83,12 +84,10 @@ class GenerationResponse(StreamingResponse):
             await self.background()
 
 
-async def collect(request, scheduler, messages, opts, render=None):
+async def collect(request, generation: Generation, render=None):
     """Collect a non-streaming response under the same admission rules."""
     async def run():
-        queued_at = time.monotonic()
-        async with scheduler.slot(), aclosing(scheduler.generate(messages, opts, queued_at)) as pieces:
-            return [item async for item in (render(pieces) if render else pieces)]
+        return await generation.collect(render)
 
     try:
         result = await _until_disconnect(request.receive, run)
