@@ -158,3 +158,57 @@ def test_benchmark_pairs():
         assert en[0][3:] == vi[0][3:] and en[2] == vi[2]
         assert correct(json.dumps(en[2]) if isinstance(en[2], dict) else en[2], en[2])
         assert not correct("wrong", vi[2])
+
+
+def test_two_queries_share_one_fresh_record_and_invalidate_together(tmp_path, monkeypatch):
+    from llmserver.plan_execution import ExecutionPlan
+    from llmserver.plan_store import Checkpoint, PlanStore
+    records = [dict(title="Retail prices", url="https://example.org/r", snippet="Retail 90"),
+               dict(title="Wholesale prices", url="https://example.org/w", snippet="Wholesale 75")]
+    requests = []
+    def search(plan):
+        requests.append(plan)
+        return records
+    monkeypatch.setattr("llmserver.tool_loop.web_search", search)
+    q = messages("Research and compare retail and wholesale prices.")
+    store = PlanStore(str(tmp_path / "stats.db"))
+    cp = Checkpoint(store, "a", q, [], [])
+    script = Script('["[web_search] Find retail prices","[web_search] Find wholesale prices","[answer] Compare"]',
+                    call("web_search", queries=["retail prices", "wholesale prices"]),
+                    '{"sources":[1,2]}', "Retail 90 [1]. Wholesale 75 [2].")
+    events = list(stream_with_tools(script, q, threading.Event(), web=True,
+                  task_plan=PlanOptions("standard", specialists=True, checkpoint=cp)))
+    assert roles(events) == ["planner", "researcher", "analyst", "writer", "reviewer"]
+    assert len(requests) == 1 and len(requests[0]) == 2
+    assert len(cp.records) == 1 and cp.records["1"]["event"]["also_completed"] == "2"
+    assert events[-2]["assessment"]["state"] == "done"
+    for action in ("resume", "retry", "edit"):
+        cmd = dict(id=cp.token, action=action)
+        if action != "resume":
+            cmd.update(step="2", label="Check wholesale prices")
+        restored = Checkpoint(store, "a", q, [], [], cmd)
+        graph = ExecutionPlan()
+        restored.restore(graph, {"web_search"})
+        assert len(graph.missing()) == (0 if action == "resume" else 2)
+        assert len(restored.records) == (1 if action == "resume" else 0)
+    cp.records["1"]["ts"] -= 301
+    cp.save()
+    graph = ExecutionPlan()
+    Checkpoint(store, "a", q, [], [], {"id": cp.token}).restore(graph, {"web_search"})
+    assert len(graph.missing()) == 2
+
+
+def test_unrelated_hits_do_not_complete_second_lookup():
+    from llmserver.plan_roles import paired_lookup
+    from llmserver.plan_execution import ExecutionPlan
+    graph = ExecutionPlan()
+    graph.revise(["[web_search] Find retail prices", "[web_search] Find wholesale prices"])
+    current = graph.bind("web_search")
+    queries = [{"plain":"retail prices"}, {"plain":"wholesale prices"}]
+    hits = [{"url":"one", "title":"retail"}, {"url":"two", "title":"other"}]
+    assert not paired_lookup(graph, current, queries, hits)
+    hits[1]["title"] = "wholesale"
+    assert not paired_lookup(graph, current, queries[:1], hits)
+    assert paired_lookup(graph, current, queries[::-1], hits) is graph.steps[1]
+    hits[1]["url"] = "one"
+    assert not paired_lookup(graph, current, queries, hits)

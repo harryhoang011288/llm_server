@@ -18,7 +18,7 @@ from .knowledge import docs_tool
 from .planning import PlanOptions, draft_task_plan, plan_frame, request_text, with_plan
 from .plan_execution import COMPUTE, INPUTS, LOCAL, LOOKUPS, ExecutionPlan, independent, level, timed_call
 from .plan_runtime import Budget, LimitReached
-from .plan_roles import guide, select_roles
+from .plan_roles import guide, paired_lookup, select_roles
 from .plan_evidence import missing_input, valid_output, valid_measurement
 from .quality import compact_model
 from .tool_contract import ToolProtocolError, arguments, check_choice
@@ -453,7 +453,8 @@ def _stream(backend: Backend, messages: List[dict], cancel: threading.Event,
         prompt = with_plan(msgs, steps if guided else [], bool(approved or resuming))
         if roles:
             pending = {s.tool for s in graph.missing() if s.state == "pending"}
-            researching = (roles.research and (not rnd and not resuming or pending & LOOKUPS) and
+            researching = (roles.research and not (check and check.sources) and
+                           (not rnd and not resuming or pending & LOOKUPS) and
                            any(t["function"]["name"] in LOOKUPS for t in kw.get("tools", [])))
             if researching:
                 yield {"stage": "specialist", "specialist": "researcher"}
@@ -462,7 +463,8 @@ def _stream(backend: Backend, messages: List[dict], cancel: threading.Event,
                 if roles.target and check and not roles.attempted:
                     roles.attempted = True
                     yield {"stage": "specialist", "specialist": "analyst", "local": True}
-                elif roles.can_analyze(check, backend) and not pending and not (resuming or approved):
+                elif (roles.can_analyze(check, backend) and not (resuming or approved)
+                      and (not pending or (pending <= LOOKUPS and check.sources))):
                     yield {"stage": "specialist", "specialist": "analyst"}
                     if cancel.is_set():
                         return
@@ -676,6 +678,13 @@ def _stream(backend: Backend, messages: List[dict], cancel: threading.Event,
                 event = {**ev, "status": "error", "error": str(e)[:300]}
             if step:
                 step.state = event.get("outcome", "failed")
+                if (roles and roles.research and not (approved or resuming) and kind == "web"
+                        and step.state == "done" and len(calls) == 1):
+                    # One web_search may run two independent queries. Keep a single source list.
+                    other = paired_lookup(graph, step, plan_queries(args, ctx.now(), ctx.user_text), event["results"])
+                    if other:
+                        other.state = "done"
+                        event["also_completed"] = other.id
                 if checkpoint:
                     checkpoint.result(step, event, content)
             if check:

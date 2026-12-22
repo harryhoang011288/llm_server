@@ -172,6 +172,13 @@ const taskProgress = (() => {
       const empty = ["docs", "web"].includes(event.kind) && !event.results?.length;
       step.state = event.status !== "done" ? "failed" :
         empty || event.outcome === "insufficient" ? "insufficient" : "done";
+      if (event.also_completed && step.state === "done") {
+        const sibling = rows.find(row => row.id === event.also_completed);
+        if (sibling) {
+          sibling.result = index;
+          sibling.state = "done";
+        }
+      }
       if (!rows.some(running)) select(rows, rows.find(available));
     }
   }

@@ -164,3 +164,29 @@ def guide(messages, role, facts=None, compare=False):
     if messages[0]["role"] == "system" and isinstance(messages[0]["content"], str):
         return [{**messages[0], "content": messages[0]["content"] + "\n\n" + note}, *messages[1:]]
     return [{"role": "system", "content": note}, *messages]
+
+
+def paired_lookup(graph, current, queries, results):
+    """Credit a second lookup only when two queries and two URLs cover distinct planned subjects."""
+    if len(queries) != 2 or len(results) < 2:
+        return None
+    other = [s for s in graph.steps if s.tool == "web_search" and s is not current]
+    if len(other) != 1 or other[0].state != "pending" or other[0].attempts:
+        return None
+
+    def terms(text):
+        return set(re.findall(r"\b\w+\b", text.casefold())) - {
+            "find", "search", "look", "up", "check", "the", "for", "and", "web", "lookup",
+            "tìm", "kiếm", "tra", "cứu", "và", "về", "trên", "thông", "tin",
+        }
+
+    a, b = terms(current.label), terms(other[0].label)
+    left, right = a - b, b - a
+    if not left or not right:
+        return None
+    q1, q2 = (terms(q["plain"]) for q in queries)
+    if not ((left <= q1 - q2 and right <= q2 - q1) or (right <= q1 - q2 and left <= q2 - q1)):
+        return None
+    hits = [(r["url"], terms(r["title"] + " " + r.get("passage", ""))) for r in results if r.get("url")]
+    if any(u != v and left <= x and right <= y for u, x in hits for v, y in hits):
+        return other[0]
