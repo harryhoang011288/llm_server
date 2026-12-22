@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import re
 
 from docx import Document
 from openpyxl import load_workbook
@@ -117,7 +118,8 @@ def test_catalog(browser, make_server, tmp_path):
                     "data_profile excel_create", "Sales.xlsx")
     assert list(load_workbook(output(events)).active.values)[-1] == ("Revenue", 0, 7)
     vi, _ = ask("Hãy kiểm tra số trang của PDF.", "pdf_inspect", "North.pdf")
-    assert "1 page" in vi
+    # Both a Vietnamese answer and a translated English answer can report the exact count.
+    assert re.findall(r"\d+", vi) == ["1"] and re.search(r"\b(?:trang|page)\b", vi, re.I), vi
     located, vi = ask("Tìm chỗ nhắc đến \"Berlin\" trong tài liệu này.", "office_search_content", "Memo.txt")
     assert vi[0]["status"] == "done" and "meeting is at nine in Berlin" in located
     assert seen & BASE_NAMES == BASE_NAMES
