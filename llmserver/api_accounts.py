@@ -228,14 +228,15 @@ def register(app, deps):
     def login_page():
         return FileResponse(os.path.join(HERE, "static", "login.html"), headers=NO_STORE)
 
+    # Hashing is slow on purpose and shares its threads with every request's access check.
+    hashing = asyncio.Semaphore(2)
+
     @app.post("/login")
     async def login(request: Request):
         ip = Auth.client_ip(request)
         if not await asyncio.to_thread(lambda: auth.has_password):
             raise HTTPException(status_code=400, detail="No password is set on the server. "
                                 "On the PC, use 'Set password' in the Start menu.")
-        if await asyncio.to_thread(auth.locked, ip):
-            raise HTTPException(status_code=429, detail="Too many attempts. Wait 15 minutes.")
         # Anyone can reach this, so read only a small body (a huge one would fill the memory).
         raw = b""
         async for part in request.stream():
@@ -254,15 +255,17 @@ def register(app, deps):
             u = auth.accounts.by_name(name) if name else auth.accounts.admin()
             password = str(body.get("password", ""))
             if not u or not u.get("pw_hash") or u["disabled"] or not verify_password(password, u["pw_hash"]):
-                auth.failed(ip)
                 return None
-            auth.cleared(ip)
+            auth.accounts.clear_failures(ip)
             if auth.public and len(password) < MIN_PASSWORD and not u.get("must_change"):
                 auth.accounts.require_change(u["id"])
                 u["must_change"] = True
             return u
 
-        u = await asyncio.to_thread(authenticate)
+        if not await asyncio.to_thread(auth.accounts.start_attempt, ip):
+            raise HTTPException(status_code=429, detail="Too many attempts. Wait 15 minutes.")
+        async with hashing:
+            u = await asyncio.to_thread(authenticate)
         if not u:
             await asyncio.sleep(1)
             raise HTTPException(status_code=401, detail="Wrong username or password")

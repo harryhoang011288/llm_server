@@ -1,4 +1,4 @@
-"""CPU-only engine mode (no NVIDIA GPU), llama.cpp release picking for Linux/Windows, and the
+"""CPU-only engine mode (no NVIDIA GPU), llama.cpp release choice for Linux/Windows, and the
 Linux installer (dist/install.sh): payload, scripts, and a full desktop-mode install with fakes."""
 import gzip
 import io
@@ -151,38 +151,33 @@ RELEASES = [
 ]
 
 
-def test_pick_engine_linux_and_windows():
+def test_engine_build_for_every_platform():
     m = load_server_module()
-    p = m.pick_engine(RELEASES, "linux", "cpu")
-    assert p["tag"] == "b8999" and p["main"].endswith("llama-b8999-bin-ubuntu-x64.tar.gz") and p["cudart"] is None
-    assert m.pick_engine(RELEASES, "linux", "cpu", arch="arm64")["main"].endswith("ubuntu-arm64.tar.gz")
-    p = m.pick_engine(RELEASES, "linux", "gpu", 575)
-    assert p["label"] == "b8999 cuda-12.8" and p["cudart"].endswith("cudart-llama-b8999-bin-ubuntu-cuda-12.8-x64.tar.gz")
-    assert m.pick_engine(RELEASES, "linux", "gpu", 580)["label"] == "b8999 cuda-13.5"
-    assert m.pick_engine(RELEASES, "windows", "cpu")["main"].endswith("llama-b8999-bin-win-cpu-x64.zip")
-    p = m.pick_engine(RELEASES, "windows", "gpu", 560)
-    assert p["label"] == "b8999 cuda-12.4" and p["cudart"].endswith("cudart-llama-bin-win-cuda-12.4-x64.zip")
-    assert m.pick_engine(RELEASES[:2], "linux", "cpu") is None
-    # Without the API: names built from a tag match the real release's names.
-    t = m.engine_for_tag("b8999", "linux", "gpu", 590)
-    assert t["main"] == "https://github.com/ggml-org/llama.cpp/releases/download/b8999/llama-b8999-bin-ubuntu-cuda-13.5-x64.tar.gz"
-    assert t["cudart"].endswith("/cudart-llama-b8999-bin-ubuntu-cuda-13.5-x64.tar.gz")
-    names = {a["name"] for a in RELEASES[2]["assets"]}
+    names = {a["name"] for a in RELEASES[2]["assets"]}  # as the real releases name them
     for system in ("linux", "windows"):
         for dev, drv in (("cpu", 0), ("gpu", 560), ("gpu", 590)):
             t = m.engine_for_tag("b8999", system, dev, drv)
             assert t["main"].rsplit("/", 1)[1] in names and (t["cudart"] is None or t["cudart"].rsplit("/", 1)[1] in names)
+            assert t["main_sha256"] == t["cudart_sha256"] == ""  # a release chosen by hand: hash unknown
+            # The default release: every file it can choose has a known hash.
+            p = m.engine_for_tag(None, system, dev, drv)
+            assert p["tag"] == m.ENGINE_TAG and len(p["main_sha256"]) == 64
+            assert len(p["cudart_sha256"]) == (64 if p["cudart"] else 0)
+    assert len(m.engine_for_tag("", "linux", "cpu", arch="arm64")["main_sha256"]) == 64
 
 
-def test_engine_pick_cli(tmp_path):
-    f = tmp_path / "rel.json"
-    f.write_text(json.dumps(RELEASES))
-    out = subprocess.run([sys.executable, str(SERVER), "engine-pick", "--releases", str(f), "--os", "linux",
-                          "--device", "gpu", "--driver-major", "580"], capture_output=True, text=True, check=True)
-    assert json.loads(out.stdout)["label"] == "b8999 cuda-13.5"
-    bad = subprocess.run([sys.executable, str(SERVER), "engine-pick", "--releases", str(f), "--os", "linux",
-                          "--device", "cpu", "--arch", "riscv"], capture_output=True, text=True)
-    assert bad.returncode != 0 and "No linux cpu build" in bad.stderr
+def test_engine_pick_cli_keeps_a_newer_engine():
+    def pick(*a):
+        out = subprocess.run([sys.executable, str(SERVER), "engine-pick", "--os", "windows", *a],
+                             capture_output=True, text=True, check=True)
+        return json.loads(out.stdout)["label"]
+    tag = load_server_module().ENGINE_TAG
+    gpu = ("--device", "gpu", "--driver-major", "590", "--installed")
+    assert pick(*gpu, "") == pick(*gpu, "b100 cuda-13.5") == f"{tag} cuda-13.5"
+    assert pick(*gpu, "b99999 cuda-13.6") == "b99999 cuda-13.6"          # updated from the tray: kept
+    assert pick(*gpu, "b99999 cuda-12.4") == f"{tag} cuda-13.5"          # another kind of build
+    assert pick(*gpu, "file engine.tar.gz") == f"{tag} cuda-13.5"
+    assert pick("--device", "cpu", "--tag", "b8999", "--installed", "b99999 cpu") == "b8999 cpu"
 
 
 def test_tray_picks_windows_cpu_build(monkeypatch, tmp_path):

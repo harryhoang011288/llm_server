@@ -13,7 +13,7 @@
 #
 # Installs:
 #   * A Python virtual environment with the server's packages (Python 3.10+ from the system)
-#   * The latest official llama.cpp engine: the CUDA build with an NVIDIA GPU (CUDA 13 with
+#   * The official llama.cpp engine (a tested release): the CUDA build with an NVIDIA GPU (CUDA 13 with
 #     an R580+ driver, else CUDA 12), the CPU build without one (or with --cpu)
 #   * A model picked for the GPU's memory, or for the RAM and cores without a GPU
 #     (CPU: Qwen3.5 4B; 2B with little RAM; 9B with 12+ cores and 24 GB+), its vision file
@@ -48,7 +48,7 @@
 #   --no-service           desktop only: don't create the systemd user service (use run.sh)
 #   --backup-dir <path>    daily backups (server default: <data>/backups; desktop: off unless set)
 #   --backup-keep <n>      backups to keep, default 14
-#   --engine-tag <bNNNN>   a llama.cpp release tag (default: the latest release)
+#   --engine-tag <bNNNN>   a llama.cpp release tag (default: the tested release)
 #   --engine-file <tgz>    use a llama.cpp Linux build you already downloaded (no GitHub needed)
 #   Server mode:
 #   --server-mode          systemd services behind Caddy (HTTPS on ports 80/443)
@@ -157,6 +157,12 @@ latest_tag() {
               | tr -d '\r' | sed -n 's#^[Ll]ocation: .*/releases/tag/\(.*\)$#\1#p' | tail -n1) || tag=""
     fi
     printf '%s' "$tag"
+}
+
+# Stops if a download isn't the file it should be. No hash: a release or file chosen by hand.
+check_sha256() {
+    [ -n "$2" ] || { info "No known checksum for this engine file; not checked."; return 0; }
+    [ "$(sha256sum "$1" | cut -d' ' -f1)" = "$2" ] || die "the engine download failed its checksum; not installing it."
 }
 
 gguf_ok() { [ "$(head -c 4 "$1" 2>/dev/null)" = "GGUF" ]; }
@@ -341,30 +347,23 @@ main() {
     # --- 5. llama.cpp engine ---------------------------------------------------------------
     if [ "$DEVICE" = cpu ]; then step "Getting the llama.cpp CPU engine"; else step "Getting the llama.cpp CUDA engine"; fi
     local tmp; tmp=$(mktemp -d /tmp/llmserver-install.XXXXXX)
-    local pick=""
+    local pick="" installed="" engine_dir="$INSTALL_DIR/engine"
+    LLAMA_SERVER=$(find "$engine_dir" -name llama-server -type f -perm -u+x 2>/dev/null | head -n1 || true)
     if [ -n "$ENGINE_FILE" ]; then
         [ -f "$ENGINE_FILE" ] || die "--engine-file $ENGINE_FILE doesn't exist."
         pick="{\"label\": \"file $(basename "$ENGINE_FILE")\", \"main\": \"file://$(abspath "$ENGINE_FILE")\", \"cudart\": null}"
-    elif [ -n "$ENGINE_TAG" ]; then
-        pick=$("$VENV_PY" "$APP" engine-pick --tag "$ENGINE_TAG" --os linux --device "$DEVICE" --driver-major "$DRIVER_MAJOR" --arch "$ARCH")
-    elif curl -fsSL -H "Accept: application/vnd.github+json" -H "User-Agent: llm-server-installer" \
-            -o "$tmp/releases.json" "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=15" 2>/dev/null; then
-        pick=$("$VENV_PY" "$APP" engine-pick --releases "$tmp/releases.json" --os linux --device "$DEVICE" --driver-major "$DRIVER_MAJOR" --arch "$ARCH") \
-            || die "could not find a Linux $DEVICE build in the latest llama.cpp releases (try --engine-tag)."
     else
-        # The API is rate-limited (60 calls an hour per address). llama.cpp marks its bNNNN builds as
-        # pre-releases, so its "latest" release is not one of them: take the newest bNNNN from the releases page.
-        local tag; tag=$(curl -fsSL -H "User-Agent: llm-server-installer" "https://github.com/ggml-org/llama.cpp/releases" 2>/dev/null \
-            | "$SYS_PY" -c 'import re,sys; m=re.search(r"/releases/tag/(b[0-9]+)\b", sys.stdin.read()); print(m.group(1) if m else "")') || tag=""
-        [ -n "$tag" ] || die "could not reach GitHub to find the latest llama.cpp release. Pass --engine-tag bNNNN."
-        pick=$("$VENV_PY" "$APP" engine-pick --tag "$tag" --os linux --device "$DEVICE" --driver-major "$DRIVER_MAJOR" --arch "$ARCH")
+        # The tested build, unless --engine-tag names another one or a newer one is already installed.
+        [ -z "$LLAMA_SERVER" ] || installed=$(cat "$engine_dir/VERSION.txt" 2>/dev/null || true)
+        pick=$("$VENV_PY" "$APP" engine-pick --tag "$ENGINE_TAG" --installed "$installed" --os linux --device "$DEVICE" --driver-major "$DRIVER_MAJOR" --arch "$ARCH") \
+            || die "could not choose an engine build (llm_server.py engine-pick failed)."
     fi
-    local wanted main_url cudart_url
+    local wanted main_url cudart_url main_sha cudart_sha
     wanted=$(printf '%s' "$pick" | "$SYS_PY" -c 'import json,sys; print(json.load(sys.stdin)["label"])')
     main_url=$(printf '%s' "$pick" | "$SYS_PY" -c 'import json,sys; print(json.load(sys.stdin)["main"])')
     cudart_url=$(printf '%s' "$pick" | "$SYS_PY" -c 'import json,sys; print(json.load(sys.stdin)["cudart"] or "")')
-    local engine_dir="$INSTALL_DIR/engine"
-    LLAMA_SERVER=$(find "$engine_dir" -name llama-server -type f -perm -u+x 2>/dev/null | head -n1 || true)
+    main_sha=$(printf '%s' "$pick" | "$SYS_PY" -c 'import json,sys; print(json.load(sys.stdin).get("main_sha256", ""))')
+    cudart_sha=$(printf '%s' "$pick" | "$SYS_PY" -c 'import json,sys; print(json.load(sys.stdin).get("cudart_sha256", ""))')
     if [ -n "$LLAMA_SERVER" ] && [ "$(cat "$engine_dir/VERSION.txt" 2>/dev/null)" = "$wanted" ]; then
         info "Engine $wanted is already installed."
     else
@@ -372,6 +371,8 @@ main() {
         if [ -n "$ENGINE_FILE" ]; then cp -f "$ENGINE_FILE" "$tmp/engine.tar.gz"
         else get_file "$main_url" "$tmp/engine.tar.gz" || die "engine download failed: $main_url"; fi
         [ -z "$cudart_url" ] || get_file "$cudart_url" "$tmp/cudart.tar.gz" || die "CUDA runtime download failed: $cudart_url"
+        check_sha256 "$tmp/engine.tar.gz" "$main_sha"
+        [ -z "$cudart_url" ] || check_sha256 "$tmp/cudart.tar.gz" "$cudart_sha"
         rm -rf "$engine_dir.new"; mkdir -p "$engine_dir.new"
         tar -xzf "$tmp/engine.tar.gz" -C "$engine_dir.new" --strip-components=1
         # CUDA runtime libraries go next to llama-server (it finds them through $ORIGIN)

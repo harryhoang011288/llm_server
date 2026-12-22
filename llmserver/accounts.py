@@ -1,5 +1,6 @@
 """Passwords, accounts, sessions, API keys and the Auth checks."""
 
+import functools
 import hashlib
 import hmac
 import json
@@ -169,6 +170,15 @@ def chat_matches(raw, term):
     return False
 
 
+def _locked(method):
+    """One change to the users at a time, so a check (name free, last admin) still holds at the write."""
+    @functools.wraps(method)
+    def wrapped(self, *a, **k):
+        with self.lock:
+            return method(self, *a, **k)
+    return wrapped
+
+
 class Accounts:
     """User accounts (one admin + members) and each user's saved chats, in SQLite."""
 
@@ -277,16 +287,17 @@ class Accounts:
             raise ValueError(f"Passwords need at least {MIN_PASSWORD} characters")
         if role not in ("admin", "member"):
             raise ValueError("Role must be admin or member")
-        if self.by_name(username):
-            raise ValueError("That username is taken")
-        uid = uuid.uuid4().hex[:10]
+        uid, pw_hash = uuid.uuid4().hex[:10], hash_password(password)
         with self.lock:
+            if self.by_name(username):
+                raise ValueError("That username is taken")
             self.db.execute("INSERT INTO users (id, username, role, pw_hash, created, limits) VALUES (?, ?, ?, ?, ?, ?)",
-                            (uid, username, role, hash_password(password), time.time(),
+                            (uid, username, role, pw_hash, time.time(),
                              json.dumps(self.clean_limits(limits or {}))))
             self.db.commit()
         return self.get(uid)
 
+    @_locked
     def update(self, uid: str, **f) -> dict:
         u = self.get(uid)
         if not u:
@@ -335,6 +346,7 @@ class Accounts:
                     cfg.pop("password_hash", None)
             update_json(self.config_path, change)
 
+    @_locked
     def delete(self, uid: str):
         u = self.get(uid)
         if not u:
@@ -354,17 +366,18 @@ class Accounts:
             self.db.commit()
 
     # ---- wrong-password counts per address (kept in the database, so a restart doesn't reset them)
-    def add_failure(self, ip: str):
+    def start_attempt(self, ip: str) -> bool:
+        """Counts a sign-in as failed before its password is checked (clear_failures undoes it), so
+        attempts sent at the same time can't all get past the lockout. False: locked out."""
         with self.lock:
             now = time.time()
+            if self.db.execute("SELECT COUNT(*) FROM login_failures WHERE ip = ? AND t >= ?",
+                               (ip, now - LOCKOUT_SECONDS)).fetchone()[0] >= LOCKOUT_FAILURES:
+                return False
             self.db.execute("INSERT INTO login_failures (ip, t) VALUES (?, ?)", (ip, now))
             self.db.execute("DELETE FROM login_failures WHERE t < ?", (now - 86400,))
             self.db.commit()
-
-    def failures_since(self, ip: str, since: float) -> int:
-        with self.lock:
-            return self.db.execute("SELECT COUNT(*) FROM login_failures WHERE ip = ? AND t >= ?",
-                                   (ip, since)).fetchone()[0]
+            return True
 
     def clear_failures(self, ip: str):
         with self.lock:
@@ -528,7 +541,8 @@ class Auth:
         if password:  # --password / LLM_PASSWORD sets the admin's password
             self.accounts.set_password(self.accounts.admin()["id"], password)
         self._reload_lock = threading.Lock()
-        self._mtime = None
+        self._seen = None
+        self.keys: List[dict] = []
         self.secret = secrets.token_bytes(32)
         self._reload()
 
@@ -541,18 +555,25 @@ class Auth:
         if not self.config_path:
             return
         try:
-            mtime = os.path.getmtime(self.config_path)
-        except OSError:
+            st = os.stat(self.config_path)
+            seen = (st.st_mtime_ns, st.st_ino, st.st_size)
+            if seen == self._seen:
+                return
+            cfg = _load_json(self.config_path)
+        except FileNotFoundError:
+            self.keys, self._seen = [], None
             return
-        if mtime == self._mtime:
+        except (OSError, ValueError):
+            return  # locked or damaged: keep the current keys and secret, and look again next time
+        if not isinstance(cfg, dict):
             return
-        self._mtime = mtime
-        secret = read_json(self.config_path).get("session_secret")
+        self._seen = seen
+        self.keys = cfg.get("api_keys") or []
+        secret = cfg.get("session_secret")
         if not secret:  # keeps sessions valid across restarts
             try:
                 secret = update_json(self.config_path,
                                      lambda cfg: cfg.setdefault("session_secret", secrets.token_hex(32)))["session_secret"]
-                self._mtime = os.path.getmtime(self.config_path)
             except (OSError, ValueError) as e:
                 print(f"Can't save the session secret in {self.config_path}: {e}")
                 return  # keep the current secret; try again when the file changes
@@ -668,10 +689,6 @@ class Auth:
         return u
 
 
-    @property
-    def keys(self) -> List[dict]:
-        return read_json(self.config_path).get("api_keys", []) if self.config_path else []
-
     def find_key(self, key: str) -> Optional[dict]:
         digest = hashlib.sha256(key.encode()).hexdigest()
         return next((k for k in self.keys if hmac.compare_digest(k.get("hash", ""), digest)), None)
@@ -725,16 +742,6 @@ class Auth:
             st.user, st.client, st.via = u, "web chat", "session"
             return True
         return False
-
-    # ---- brute-force protection (counts are stored in accounts.db and survive restarts)
-    def locked(self, ip: str) -> bool:
-        return self.accounts.failures_since(ip, time.time() - LOCKOUT_SECONDS) >= LOCKOUT_FAILURES
-
-    def failed(self, ip: str):
-        self.accounts.add_failure(ip)
-
-    def cleared(self, ip: str):
-        self.accounts.clear_failures(ip)
 
 
 def tailscale_exe() -> Optional[str]:

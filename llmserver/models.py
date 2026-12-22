@@ -230,57 +230,59 @@ def cuda_major_for_driver(driver_major: int) -> int:
     return 13 if driver_major >= 580 else 12
 
 
-def pick_engine(releases: list, system: str, device: str, driver_major: int = 0, arch: str = "x64") -> Optional[dict]:
-    """Newest release with the right build: {"tag", "label", "main", "cudart"} (URLs), or None.
-    system: windows | linux; device: gpu | cpu. GPU builds: the newest CUDA version with the
-    driver's major (13 or 12), else the newest 12.x; each needs its CUDA runtime file too."""
-    plat = "win" if system == "windows" else "ubuntu"
-    ext = r"\.zip" if system == "windows" else r"\.tar\.gz"
-    vkey = lambda v: tuple(int(x) for x in v.split("."))
-    for rel in releases:
-        if rel.get("draft"):  # (llama.cpp marks every build as a pre-release, so those count)
-            continue
-        assets = {a.get("name", ""): a.get("browser_download_url", "") for a in rel.get("assets", [])}
-        tag = rel.get("tag_name", "")
-        if device == "cpu":
-            name = engine_asset_names(tag, system, "cpu", arch=arch)["main"]
-            if name in assets:
-                return {"tag": tag, "label": f"{tag} cpu", "main": assets[name], "cudart": None}
-            continue
-        found = []
-        for name in assets:
-            m = re.match(rf"^llama-(b\d+)-bin-{plat}-cuda-(?:cu)?(\d+(?:\.\d+)+)-{arch}{ext}$", name)
-            if not m:
-                continue
-            ver = m.group(2)
-            cud = next((n for n in assets if re.match(
-                rf"^cudart-.*{plat}-cuda-(?:cu)?{re.escape(ver)}-{arch}{ext}$", n)), None)
-            if cud:
-                found.append({"tag": tag, "ver": ver, "main": assets[name], "cudart": assets[cud]})
-        for major in (cuda_major_for_driver(driver_major), 12):
-            same = sorted((f for f in found if f["ver"].split(".")[0] == str(major)),
-                          key=lambda f: vkey(f["ver"]), reverse=True)
-            if same:
-                f = same[0]
-                return {"tag": tag, "label": f"{tag} cuda-{f['ver']}", "main": f["main"], "cudart": f["cudart"]}
-    return None
-
-
-# Used when the GitHub API can't be reached (e.g. rate limits): known CUDA versions per platform.
+# The llama.cpp release the installers use, and the SHA-256 of its files (from GitHub's release data).
+# To move to a newer one: change both, then run the "install tests" workflow.
+ENGINE_TAG = "b13528"
 ENGINE_CUDA_VERSIONS = {"windows": {13: "13.5", 12: "12.4"}, "linux": {13: "13.5", 12: "12.8"}}
+ENGINE_SHA256 = {
+    "cudart-llama-b13528-bin-ubuntu-cuda-12.8-x64.tar.gz":
+        "54850295f07c2227224543adb049f99194dc799b8a82d18c32520362d9a3f0d3",
+    "cudart-llama-b13528-bin-ubuntu-cuda-13.5-arm64.tar.gz":
+        "b680107e6d8b4ae5ea0269dffb306f1409199296fc7c9dff7de202281a0fea4e",
+    "cudart-llama-b13528-bin-ubuntu-cuda-13.5-x64.tar.gz":
+        "f6cf18d0770fab7c9547ba1f4b30537f1acbb1b39db1789f098b3356ad3f81a8",
+    "cudart-llama-bin-win-cuda-12.4-x64.zip":
+        "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6",
+    "cudart-llama-bin-win-cuda-13.5-x64.zip":
+        "c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba",
+    "llama-b13528-bin-ubuntu-arm64.tar.gz":
+        "bf8de5c416a922892f3aabaeb83298d42ffd8efcec188ec5e6f6e2583298c34f",
+    "llama-b13528-bin-ubuntu-cuda-12.8-x64.tar.gz":
+        "27a9953a58448eb29f90c93b334afffb5f8a03f3f850e8e4945cd686641f56db",
+    "llama-b13528-bin-ubuntu-cuda-13.5-arm64.tar.gz":
+        "bfe3aa8c396f35bcd26007aebeef6b33470db1e13d4a0c0f94c4536ec14d51b3",
+    "llama-b13528-bin-ubuntu-cuda-13.5-x64.tar.gz":
+        "e419429f83d70f1f743c86435e698fd9cca71373cdd121fdf2ed4a83d393b91f",
+    "llama-b13528-bin-ubuntu-x64.tar.gz":
+        "c52f2992d66ee6f05624a51817b9b3a0fe8fd9a8f8aaa9bc74cffd34d15804ab",
+    "llama-b13528-bin-win-cpu-x64.zip":
+        "d8905ace0685b369a556fa16a517b3b4936eaf1bc50df801f40e886eaabe9346",
+    "llama-b13528-bin-win-cuda-12.4-x64.zip":
+        "bdbbadc356316fdec8b64a5384bc22fc05472c4d20003bff3536c536613b6613",
+    "llama-b13528-bin-win-cuda-13.5-x64.zip":
+        "63bafdd18c76eb82427114536513541d085ccefc365ea7704c33e4ab4859507a",
+}
 
 
-def engine_for_tag(tag: str, system: str, device: str, driver_major: int = 0, arch: str = "x64") -> dict:
-    """The same result as pick_engine for a release tag given by hand (no API needed)."""
-    if device == "cpu":
-        n = engine_asset_names(tag, system, "cpu", arch=arch)
-        label = f"{tag} cpu"
-    else:
-        cuda = ENGINE_CUDA_VERSIONS[system][cuda_major_for_driver(driver_major)]
-        n = engine_asset_names(tag, system, "gpu", cuda, arch)
-        label = f"{tag} cuda-{cuda}"
-    return {"tag": tag, "label": label, "main": ENGINE_DL.format(tag=tag, name=n["main"]),
-            "cudart": ENGINE_DL.format(tag=tag, name=n["cudart"]) if n["cudart"] else None}
+def engine_for_tag(tag: Optional[str], system: str, device: str, driver_major: int = 0, arch: str = "x64",
+                   installed: str = "") -> dict:
+    """The files of one engine build: {"tag", "label", "main", "cudart"} (URLs) and their "main_sha256",
+    "cudart_sha256" ("" = unknown: a tag given by hand). system: windows | linux; device: gpu | cpu.
+    Without a tag: ENGINE_TAG, or the installed build (its label) if that is a newer one of the same kind."""
+    cuda = "" if device == "cpu" else ENGINE_CUDA_VERSIONS[system][cuda_major_for_driver(driver_major)]
+    kind = f"cuda-{cuda}" if cuda else "cpu"
+    pinned = not tag or tag == ENGINE_TAG
+    if not tag:
+        tag = ENGINE_TAG
+        have = re.fullmatch(r"b(\d+) (cpu|cuda-\d+)(\.[\d.]+)?", installed.strip())
+        if have and have[2] == kind.split(".")[0] and int(have[1]) > int(ENGINE_TAG[1:]):
+            return {"tag": f"b{have[1]}", "label": installed.strip(), "main": "", "cudart": None,
+                    "main_sha256": "", "cudart_sha256": ""}
+    n = engine_asset_names(tag, system, device, cuda, arch)
+    sha = {k: ENGINE_SHA256.get(v, "") if pinned else "" for k, v in n.items()}
+    return {"tag": tag, "label": f"{tag} {kind}", "main": ENGINE_DL.format(tag=tag, name=n["main"]),
+            "cudart": ENGINE_DL.format(tag=tag, name=n["cudart"]) if n["cudart"] else None,
+            "main_sha256": sha["main"], "cudart_sha256": sha["cudart"]}
 
 
 class ModelManager:
@@ -292,6 +294,7 @@ class ModelManager:
         os.makedirs(self.dir, exist_ok=True)
         self.config_path = config_path
         self.downloads = {}
+        self._dl_lock = threading.Lock()
         self._vram = None
 
     # ---- helpers
@@ -398,15 +401,19 @@ class ModelManager:
             raise ValueError("Invalid repo or file name")
         folder = self.safe_path(repo.replace("/", "__"))
         dest = os.path.join(folder, os.path.basename(file))
-        for d in self.downloads.values():
-            if d["dest"] == dest and d["status"] in ("queued", "downloading"):
-                return d["id"]
-        did = uuid.uuid4().hex[:8]
-        self.downloads[did] = {"id": did, "repo": repo, "file": file, "dest": dest,
-                               "name": os.path.basename(file), "status": "queued",
-                               "done": 0, "total": 0, "speed": 0, "error": None,
-                               "cancel": threading.Event()}
-        threading.Thread(target=self._download, args=(did,), daemon=True).start()
+        with self._dl_lock:  # two threads must never write the same .part file
+            for d in self.downloads.values():
+                if d["dest"] == dest and d["thread"].is_alive():
+                    if d["cancel"].is_set():
+                        raise ValueError("The cancelled download is still stopping; try again in a moment")
+                    return d["id"]
+            did = uuid.uuid4().hex[:8]
+            thread = threading.Thread(target=self._download, args=(did,), daemon=True)
+            self.downloads[did] = {"id": did, "repo": repo, "file": file, "dest": dest,
+                                   "name": os.path.basename(file), "status": "queued",
+                                   "done": 0, "total": 0, "speed": 0, "error": None,
+                                   "cancel": threading.Event(), "thread": thread}
+            thread.start()
         return did
 
     def _download(self, did: str):
@@ -452,19 +459,25 @@ class ModelManager:
             os.replace(part, d["dest"])
             d["status"], d["done"] = "done", d["total"] or os.path.getsize(d["dest"])
         except Exception as e:
-            d["status"], d["error"] = "error", str(e)
+            d["status"], d["error"] = "cancelled" if d["cancel"].is_set() else "error", str(e)
+        finally:
+            if d["cancel"].is_set() and os.path.exists(part):
+                os.remove(part)
 
     def cancel(self, did: str):
         d = self.downloads.get(did)
-        if d:
-            d["cancel"].set()
+        if not d or d["status"] == "done":
+            return
+        with self._dl_lock:
+            d["cancel"].set()  # a running download removes its own .part file when it stops
+            d["status"] = "cancelled"
             part = d["dest"] + ".part"
-            if d["status"] in ("queued", "downloading", "error"):
-                d["status"] = "cancelled"
-                threading.Timer(1.5, lambda: os.path.exists(part) and os.remove(part)).start()
+            if not any(x["dest"] == d["dest"] and x["thread"].is_alive() for x in self.downloads.values()) \
+                    and os.path.exists(part):
+                os.remove(part)
 
     def download_list(self) -> List[dict]:
-        return [{k: v for k, v in d.items() if k != "cancel"} for d in self.downloads.values()
+        return [{k: v for k, v in d.items() if k not in ("cancel", "thread")} for d in list(self.downloads.values())
                 if d["status"] != "cancelled"]
 
     # ---- Hugging Face

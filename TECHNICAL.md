@@ -366,7 +366,7 @@ can have their own limits.
 | Sessions | Cookie `llm_session` | `<uid>.<token_version>.<expiry>.<HMAC-SHA256>`; key = `session_secret` in `config.json`; 30 days; `HttpOnly`, `SameSite=Lax`, `Secure` when forwarded/HTTPS. |
 | Sign-out everywhere | `users.token_version` | Incremented on password change and on disabling a user. |
 | API keys | `config.json` `api_keys[]` | Format `sk-local-<32 chars>`; stored as SHA-256 hex; shown once at creation; display prefix only. |
-| Brute force | `accounts.db` `login_failures` | 10 failed logins per client address (§5.1, `Auth.client_ip`) in 15 min → `429`; each failure delayed 1 s. Stored in SQLite, so restarts don't reset it; rows older than a day are pruned. A success clears that address. |
+| Brute force | `accounts.db` `login_failures` | 10 failed logins per client address (§5.1, `Auth.client_ip`) in 15 min → `429`; each failure delayed 1 s. An attempt counts before its password is checked, so parallel attempts can't pass, and at most 2 passwords are checked at a time. Stored in SQLite, so restarts don't reset it; rows older than a day are pruned. A success clears that address. |
 
 ### 5.5 Network exposure
 
@@ -668,7 +668,7 @@ zips), since a backup on the same VM doesn't survive losing the VM.
 
 Base URL: `http://127.0.0.1:8000` (or the LAN / Tailscale address). Auth per
 [section 5](#5-security-model). JSON unless noted. Common errors: `400` invalid input,
-`401` not signed in, `403` not allowed, `404` not found, `409` busy, `429` limit/lockout,
+`401` not signed in, `403` not allowed, `404` not found, `409` busy, `413` request over 64 MB (`MAX_BODY`; not for `/api/kb/upload`), `429` limit/lockout,
 `503` queue full or model loading.
 
 ### 7.1 OpenAI-compatible
@@ -2029,11 +2029,12 @@ Steps: checks (Linux, x86_64/arm64, curl/tar/base64/sha512sum, Ubuntu version wa
 packages) → engine → model/vision/embeddings → `config.json` (merged by a Python snippet, `0600`) →
 password → server or desktop parts → health check.
 
-**Engine choice** (`llm_server.py engine-pick`, `pick_engine`): from GitHub's release list (15 newest,
-skipping drafts/prereleases and releases without Linux files); CUDA 13.5 with driver ≥ 580, else the
-newest 12.x (12.8), each with its `cudart-llama-<tag>-bin-ubuntu-cuda-<ver>-x64.tar.gz`. If the API is
-unreachable or rate limited, the installer reads the `releases/latest` redirect and builds the names
-(`engine_for_tag`); `--engine-tag` pins a release and `--engine-file` uses a downloaded tarball. The
+**Engine choice** (`llm_server.py engine-pick`, `engine_for_tag`; both installers): the release
+`ENGINE_TAG` in `models.py`, whose files are checked against `ENGINE_SHA256`; CUDA 13.5 with driver
+≥ 580, else 12.8 (Windows 12.4), each with its `cudart` file. An installed engine of the same kind that
+is newer (tray update) is kept. `--engine-tag` / `-EngineTag` uses another release, unchecked;
+`--engine-file` uses a downloaded tarball. The tray's updater still offers the newest release, checks it
+against GitHub's `digest` and rolls back if the model doesn't load. The
 tarball's top folder is stripped; cudart's libraries go next to `llama-server`, which finds them through
 its `$ORIGIN` rpath (verified with `ldd`). `engine/VERSION.txt` holds `b13528 cpu` / `b13528 cuda-12.8`.
 

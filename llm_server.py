@@ -81,7 +81,7 @@ from llmserver.extract import (
 from llmserver.models import (
     HF_ENDPOINT, _SPLIT, gpu_memory, system_memory, physical_cores, detect_hardware, fit_label, HF_RESOLVE,
     VRAM_PRESETS, CPU_PRESETS, CPU_FALLBACK, recommend_cpu_settings, recommend_settings, ENGINE_DL,
-    engine_asset_names, cuda_major_for_driver, pick_engine, ENGINE_CUDA_VERSIONS, engine_for_tag,
+    engine_asset_names, cuda_major_for_driver, ENGINE_TAG, ENGINE_CUDA_VERSIONS, ENGINE_SHA256, engine_for_tag,
     ModelManager,
 )
 from llmserver.accounts import (

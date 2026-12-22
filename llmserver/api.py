@@ -25,6 +25,9 @@ from .routing import Router
 from .stats import AccountingUnavailable, Stats
 from .tools import Tool
 
+MAX_BODY = 64 * 1024 * 1024  # one request: fits a 40 MB chat or a 30 MB file
+
+
 if TYPE_CHECKING:  # only named in a quoted type hint
     from .backups import Backups
 
@@ -107,6 +110,26 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
                    "/api/selfcheck")
     # What a user who must choose a new password can still reach.
     CHANGE_PATHS = ("/api/me", "/api/me/password", "/health")
+
+    def limit_body(app):
+        """Refuses larger requests while they arrive, before they fill the memory."""
+        async def wrapped(scope, receive, send):
+            # An admin adds many documents in one request; the form parser keeps files on disk.
+            if scope["type"] != "http" or scope["path"] in ("/api/kb/upload", "/app/v1/kb/upload"):
+                return await app(scope, receive, send)
+            size = 0
+
+            async def limited():
+                nonlocal size
+                message = await receive()
+                size += len(message.get("body", b""))
+                if size > MAX_BODY:
+                    raise HTTPException(status_code=413, detail=f"Request too large (over {MAX_BODY >> 20} MB)")
+                return message
+            await app(scope, limited, send)
+        return wrapped
+
+    app.add_middleware(limit_body)  # before guard, so inside it: an error from outside it would become a 500
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
