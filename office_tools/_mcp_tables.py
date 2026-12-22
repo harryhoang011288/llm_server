@@ -216,7 +216,10 @@ def data_filter(store, file_id: FileId, column: str, operation: Literal["eq", "n
         return {"gt": operator.gt, "lt": operator.lt, "gte": operator.ge, "lte": operator.le}[operation](a, b)
 
     filtered = [r for r in rows if matches(r[pos])]
-    return {**create(store, [headers, *filtered], filename), "matched_rows": len(filtered)}
+    result = {**create(store, [headers, *filtered], filename), "matched_rows": len(filtered)}
+    if len(str(headers)) <= 3000:
+        result["columns"] = headers
+    return result
 
 
 @tool(writes=True)

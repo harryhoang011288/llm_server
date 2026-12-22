@@ -62,8 +62,7 @@ def test_office_chat_catalog(server):
     sales_bytes = sales()
     source = upload(server, "Sales.xlsx", sales_bytes)
     run("Inspect the workbook sheets", "excel_inspect", source)
-    run("Show cells A1:B3", "excel_read", source)
-    assert "Design" in server.engine_requests()[-1]["tool_text"]
+    assert json.loads(run("Show cells A1:B3", "excel_read", source))[1] == ["Design", 100.1]
     run("Create an Excel workbook", "excel_create", rows=[["A", "B"], [1, 2]])
     edited = run("Update cell A2", "excel_write", source, rows=[["QA"]], start_cell="A2")
     assert load_workbook(io.BytesIO(server.get("/api/files/" + edited).content)).active["A2"].value == "QA"
@@ -191,4 +190,40 @@ def test_worksheet_selection(server):
     text, events = server.stream(prompt, **opts)
     assert not done(events) and "Specify one sheet" in text and "Budget" in text
     text, events = server.stream('Profile missing values on sheet Sales. tool:data_profile {"sheet":"Sales"}', **opts)
-    assert done(events)[0]["tool"] == "data_profile" and "Revenue" in server.engine_requests()[-1]["tool_text"]
+    assert done(events)[0]["tool"] == "data_profile" and "Revenue — 0 missing, 7 numeric" in text
+
+
+def test_small_model_workbook_repairs():
+    from llmserver.office_chat import requested_rows
+
+    question = "Create an Excel workbook with headers Item and Qty and a row Pens, 12."
+    rows = [["Item", "Qty"], ["Pens", 12]]
+    assert requested_rows([[1, "Item", "Qty"], [2, "Pens", 12]], question) == rows
+    assert requested_rows([["Pens", "12"]], question) == rows
+    assert requested_rows([["Pens", "0012"]], question.replace("12", "0012"))[-1][1] == "0012"
+    assert requested_rows([[1, "Item", "Qty"], [2, "Pens", 12]], "Include a numbered index.")[0][0] == 1
+
+
+def test_single_cell_boundaries_and_filtered_chart(server):
+    source = upload(server, "Sales.xlsx", sales())
+    opts = dict(**CHAT, office_file_ids=[source])
+    for args in (dict(rows=[[1, "Marketing"]], start_cell="A2"),
+                 dict(rows=[["Marketing"]], start_cell="B2")):
+        text, events = server.stream("Update cell A2 to Marketing. tool:excel_write " + json.dumps(args), **opts)
+        assert not done(events) and "valid Office tool call" in text
+    prompt = ('Filter rows and create a chart of Revenue by Department. '
+              'tool:data_filter {"column":"Revenue","operation":"gt","value":1000} '
+              'tool:chart_create {"title":"Filtered revenue"}')
+    _, events = server.stream(prompt, **opts)
+    assert [e["tool"] for e in done(events)] == ["data_filter", "chart_create"]
+
+
+def test_presentation_topics(server):
+    from pptx import Presentation
+
+    prompt = ('Create PowerPoint slides about onboarding. tool:ppt_create {"title":"Welcome","slides":'
+              '[{"heading":"Orientation","body":"Meet your team."},{"heading":"Training","body":"Take a course."}]}')
+    _, events = server.stream(prompt, **CHAT)
+    data = server.get(done(events)[0]["files"][0]["url"]).content
+    assert [slide.shapes.title.text for slide in Presentation(io.BytesIO(data)).slides] == [
+        "Welcome", "Orientation", "Training"]
