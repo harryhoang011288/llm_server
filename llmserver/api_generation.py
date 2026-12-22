@@ -2,16 +2,31 @@
 
 import asyncio
 import time
+from functools import partial
 from contextlib import aclosing
 
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from .backends import IncompleteGeneration
-from .generation import Generation
+from .chat_service import GenerationContext
+from .generation import Generation, GenerationError
 from .app_events import event_frame, sse
 from .scheduler import QueueFull
 from .quota import QuotaExceeded
+from .workers import cancellable
+
+
+async def prepare(deps, req, request, adapter, background=False):
+    context = GenerationContext(
+        adapter, request.state.scopes, request.headers.get("x-purpose") == "summary", background,
+        partial(deps.check_member, request), partial(deps.allowed_collections, request),
+        partial(deps.server_tools_for, request), partial(deps.reserve, request),
+        partial(deps.usage_recorder, request))
+    try:
+        return await deps.generation.prepare(req, context)
+    except GenerationError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
 
 
 def generation_error_status(exc):
@@ -42,6 +57,14 @@ async def _until_disconnect(receive, generate):
             if not task.done():
                 task.cancel()
         await asyncio.gather(work, listener, return_exceptions=True)
+
+
+async def prepare_input(request, fn, *args):
+    """Drop an unfinished document job when the client leaves before admission."""
+    value = await _until_disconnect(request.receive, lambda: cancellable(fn, *args))
+    if value is None:
+        raise HTTPException(499, "Client disconnected")
+    return value
 
 
 class GenerationResponse(StreamingResponse):
@@ -81,7 +104,7 @@ class GenerationResponse(StreamingResponse):
 
         async def run():
             notify = position if self.queue_updates else None
-            async with self.generation.scheduler.slot(notify), aclosing(self.pieces), aclosing(self.body_iterator):
+            async with self.generation.slot(notify), aclosing(self.pieces), aclosing(self.body_iterator):
                 await self.stream_response(forward)
 
         try:
@@ -100,10 +123,10 @@ class GenerationResponse(StreamingResponse):
             await self.background()
 
 
-async def collect(request, generation: Generation, render=None):
+async def collect(request, generation: Generation, checker=None):
     """Collect a non-streaming response under the same admission rules."""
     async def run():
-        return await generation.collect(render)
+        return await generation.collect(checker)
 
     try:
         result = await _until_disconnect(request.receive, run)

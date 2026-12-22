@@ -31,8 +31,6 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
   followLatest();
   const chat = current;  // the reply belongs to this chat even if you switch away
   let system = chatSystem(chat);
-  const query = chat.messages.at(-1)?.text || chat.messages.at(-2)?.text || "";
-  const notes = chat.memory ? memoryText(chat.memory, query) : "";
   const options = answerOptions(chat);
   const planning = recovery?.previous.runMode || $("planningMode").value;
   const review = !reconnect && !recovery && !cont && planning !== "fast" && $("reviewPlan").checked;
@@ -109,7 +107,7 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
     if (active.signal.aborted) return;
     const selected = myTools.map(t => t.name);
     const request = {
-        conversation_id: chat.id, revision: chat.revision, continuation: !!cont, system, notes,
+        conversation_id: chat.id, revision: chat.revision, continuation: !!cont, system,
         use_previews: tableToolOn(),
         table_tools: selected.some(n => tableExports.includes(n))
           ? selected.filter(n => n === "analyze_table" || tableExports.includes(n)) : [],
@@ -425,7 +423,7 @@ async function addDocument(f) {
     fd.append("file", f);
     fd.append("keep", "true");  // the server keeps the original a few days, for tools (analyze_table)
     const h = headers(); delete h["Content-Type"];
-    const r = await fetch("/v1/files/extract", { method: "POST", headers: h, body: fd });
+    const r = await fetch("/app/v1/files/extract", { method: "POST", headers: h, body: fd });
     if (needSignIn(r)) return;
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(j.detail || r.statusText);

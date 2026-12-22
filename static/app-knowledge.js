@@ -20,7 +20,7 @@ function saveDocs() {
 
 async function refreshCollections() {
   try {
-    const j = await api("/api/kb");
+    const j = await api("/app/v1/kb");
     kbCollections = j.collections; kbCanEdit = j.can_edit;
     if (docsCols) docsCols = docsCols.filter(c => kbCollections.some(k => k.name === c));
     return j;
@@ -89,7 +89,7 @@ async function renderKb(select) {
   if (j0.embeddings !== "ok") box.appendChild(Object.assign(document.createElement("div"), { className: "hint",
     textContent: j0.embeddings === "loading" ? "The embedding model is loading; new files are indexed when it's ready."
                : "No embedding model is running, so documents are searched by keywords only." }));
-  const j = await api("/api/kb?collection=" + encodeURIComponent(sel.value));
+  const j = await api("/app/v1/kb?collection=" + encodeURIComponent(sel.value));
   let busy = false;
   if (!j.docs.length) box.appendChild(Object.assign(document.createElement("div"), { className: "hint",
     textContent: kbCanEdit ? "No files in this collection yet. Drop some above." : "No files in this collection." }));
@@ -104,14 +104,14 @@ async function renderKb(select) {
       st.textContent = d.status === "indexing" && d.progress ? `indexing ${Math.floor(d.progress[0] / d.progress[1] * 100)}%` : d.status + "…";
     }
     row.append(n, st);
-    const open = document.createElement("a"); open.href = "/api/kb/file/" + d.id; open.target = "_blank";
+    const open = document.createElement("a"); open.href = "/app/v1/kb/file/" + d.id; open.target = "_blank";
     open.textContent = "Open"; open.style.fontSize = "12px"; open.style.color = "var(--accent)";
     row.appendChild(open);
     if (kbCanEdit) {
-      row.appendChild(btn("Re-index", async () => { await api(`/api/kb/docs/${d.id}/reindex`, { method: "POST" }); renderKb(); }));
+      row.appendChild(btn("Re-index", async () => { await api(`/app/v1/kb/docs/${d.id}/reindex`, { method: "POST" }); renderKb(); }));
       row.appendChild(btn("Delete", async () => {
         if (!confirm(`Delete ${d.name} from the knowledge base?`)) return;
-        await api("/api/kb/docs/" + d.id, { method: "DELETE" }); renderKb(); }));
+        await api("/app/v1/kb/docs/" + d.id, { method: "DELETE" }); renderKb(); }));
     }
     box.appendChild(row);
   }
@@ -127,7 +127,7 @@ async function kbUpload(files) {
   const h = headers(); delete h["Content-Type"];
   $("kbDrop").textContent = `Uploading ${files.length} file${files.length > 1 ? "s" : ""}…`;
   try {
-    const r = await fetch("/api/kb/upload", { method: "POST", headers: h, body: fd });
+    const r = await fetch("/app/v1/kb/upload", { method: "POST", headers: h, body: fd });
     if (needSignIn(r)) return;
     const j = await r.json();
     if (!r.ok) throw new Error(j.detail || r.statusText);
@@ -141,13 +141,13 @@ $("kbColl").onchange = () => renderKb();
 $("kbNewColl").onclick = async () => {
   const name = prompt("Name for the new collection (e.g. Work, Manuals, Recipes):");
   if (!name) return;
-  try { const j = await api("/api/kb/collections", { method: "POST", body: JSON.stringify({ name }) }); renderKb(j.name); }
+  try { const j = await api("/app/v1/kb/collections", { method: "POST", body: JSON.stringify({ name }) }); renderKb(j.name); }
   catch (e) { alert(e.message); }
 };
 $("kbDelColl").onclick = async () => {
   const c = $("kbColl").value;
   if (!c || !confirm(`Delete the collection "${c}" and all its files?`)) return;
-  await api("/api/kb/collections/" + encodeURIComponent(c), { method: "DELETE" });
+  await api("/app/v1/kb/collections/" + encodeURIComponent(c), { method: "DELETE" });
   renderKb();
 };
 $("kbDrop").onclick = () => $("kbFiles").click();

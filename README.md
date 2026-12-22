@@ -550,6 +550,16 @@ See `CLAUDE.md` for the architecture: the request path, the engine lifecycle, th
 
 Web Chat uses the application API under `/app/v1`. Existing OpenAI, Ollama and MCP
 clients keep their current URLs. Ordinary replies stop when the client disconnects.
+Ollama continues to accept local model aliases. A name beginning with `remote/`
+returns 404 on the Ollama generation routes. Use the OpenAI endpoint to request a
+configured peer explicitly.
+
+For saved chats, the server selects relevant notes from the committed revision,
+reserves space for the reply and keeps recent turns together. If history grows
+too large, it includes short excerpts from earlier messages. This step leaves
+the saved conversation unchanged. The browser can still request and save a
+model-written summary. An oversized latest turn returns HTTP 413 so you can
+shorten the message or remove attachments.
 
 For a long report, enable **Keep working when I leave this chat** in Settings.
 Once the server accepts the run, you can close the tab. The server saves the
@@ -616,6 +626,13 @@ A web search or Office operation can run while another chat uses the model.
 The Usage API exposes active workflows, occupied inference slots and workflows
 waiting between rounds. Engine changes still require all workflows to finish.
 
+When requests compete, the scheduler rotates among users and gives interactive
+replies the largest share. Tool continuations, background runs and summaries
+each get turns. Requests waiting at least 30 seconds move ahead in arrival order.
+Long prompts can wait even with a free slot when their estimated prompt, images
+and requested reply would exceed the shared context. The estimate is approximate
+and the engine can still reach its context limit.
+
 By default, **2 replies are generated at once** with a **16K** shared context. That's the recommended setting for an 8 GB GPU like the RTX 3070. Further requests wait in a queue (up to 16, then "Server busy"). In the chat page, the admin can set **Settings > Replies at once** to 2 or 4, and change the **Context size**. The command-line equivalents are `--parallel` and `--ctx`, stored in `config.json` as `parallel` and `ctx`.
 
 - With more than one, llama-server runs that many slots with a **unified KV cache** (`-np N --kv-unified`). The context becomes one shared pool: a single conversation can still use all of it, but several long conversations at the same time can run out.
@@ -662,12 +679,14 @@ Open **Settings → Usage** as the admin to see live queue depth, response timin
 restarts, failures, timeouts and cancellations. The panel refreshes every five seconds while open.
 Counters reset on restart. Percentiles use the latest 512 samples for each measurement.
 Time to first token measures from admission through the queue to first text, including
-reasoning. First output excludes queue time. Prefix cache shows both the number of measured
+reasoning. First output excludes queue time. First visible answer includes the queue
+and excludes reasoning inside `<think>` blocks. Tool wait covers the time between
+releasing a slot and asking for another round. Prefix cache shows both the number of measured
 prompts with reuse and the proportion of tokens reused. Requests without cache measurements
 are excluded from both figures. GPU readings appear when the driver reports them.
 
 A local Prometheus scraper can read `http://127.0.0.1:8000/metrics`. The JSON equivalent is
-`/api/monitor`. Both require the server's local admin access or an admin session. Member accounts
+`/app/v1/monitor` (also available at `/api/monitor`). Both require the server's local admin access or an admin session. Member accounts
 and app keys cannot read them. Neither endpoint includes prompts, user names or chat text.
 
 For a single NVIDIA GPU, you can set `"adaptive_gpu": true` in `config.json` and restart.
@@ -851,7 +870,11 @@ def run(args, ctx):          # ctx.user, ctx.timezone, ctx.now(), ctx.fetch(url)
     return random.randint(1, int(args["sides"]))
 ```
 
-A tool runs inside the server with the server's rights, so only the admin should put files there, and only files they trust. Each call has a time limit (15 s by default, `TIMEOUT`) and the model sees at most 6,000 characters of its result (`MAX_OUTPUT`). There is no tool to run commands or code, on purpose: on a public server a tool acts for everyone allowed to use it.
+Install only trusted plugins. Each file loads and runs in fresh worker processes
+with the server account's privileges. Module globals reset between calls. Reload
+after editing the file. The server stops a worker on timeout (15 seconds by default,
+`TIMEOUT`) and limits the model's result to 6,000 characters by default (`MAX_OUTPUT`).
+Stopping a worker cannot undo external changes it already made.
 
 **Apps with their own tools** (agents, n8n, Home Assistant, Open WebUI, the OpenAI SDK): send `tools` the usual OpenAI way. When the model calls one, the answer has `finish_reason: "tool_calls"` and the calls, and the app sends the results back in its next request. Ollama apps can send `tools` to `/api/chat`. Apps can also ask for the server's tools with `"server_tools": true` (or a list of names), and send `"timezone": "Asia/Ho_Chi_Minh"`. Example with the OpenAI Python SDK:
 

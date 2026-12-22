@@ -1,0 +1,60 @@
+"""Bounded, per-engine scheduling policy. Only the gateway event loop grants work."""
+import asyncio
+from collections import OrderedDict
+from dataclasses import dataclass, field
+import json
+import time
+
+# A weighted rotation skips empty classes without accumulating idle credits.
+ROTATION = ("interactive", "continuation", "background", "interactive", "continuation",
+            "interactive", "summary", "background", "continuation", "interactive")
+WORKLOADS = tuple(dict.fromkeys(ROTATION))
+AGING_SECONDS = 30
+
+
+def estimate_tokens(messages, options):
+    """Scheduling hint only. Quota reservation uses its own conservative counter."""
+    size = 16
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        content = message.get("content")
+        if isinstance(content, list):
+            size += 2048 * sum(p.get("type") == "image_url" for p in content)
+            message = {**message, "content": [p for p in content if p.get("type") != "image_url"]}
+        size += 6 + len(json.dumps(message, ensure_ascii=False).encode()) // 4
+    tools = options.get("tools") or options.get("client_tools") or []
+    if tools or options.get("server_tools"):
+        schemas = [*tools, *(t.spec() for t in options.get("server_tools") or [])]
+        size += len(json.dumps(schemas, ensure_ascii=False).encode()) // 4
+    return size + max(0, options.get("max_tokens") or 0)
+
+
+@dataclass(eq=False)
+class Ticket:
+    owner: str = ""
+    workload: str = "interactive"
+    tokens: int = 0
+    since: float = field(default_factory=time.monotonic)
+    ready: asyncio.Event = field(default_factory=asyncio.Event)
+    held: int | None = None
+
+
+class Rotation:
+    def __init__(self):
+        self.cursor = self.turn = 0
+        self.served = OrderedDict()
+
+    def rank(self, ticket, now):
+        if now - ticket.since >= AGING_SECONDS:
+            return -1, 0, ticket.since
+        distance = (ROTATION * 2).index(ticket.workload, self.cursor) - self.cursor
+        return distance, self.served.get(ticket.owner, 0), ticket.since
+
+    def grant(self, ticket):
+        self.cursor = ((ROTATION * 2).index(ticket.workload, self.cursor) + 1) % len(ROTATION)
+        self.turn += 1
+        self.served[ticket.owner] = self.turn
+        self.served.move_to_end(ticket.owner)
+        if len(self.served) > 1024:
+            self.served.popitem(last=False)

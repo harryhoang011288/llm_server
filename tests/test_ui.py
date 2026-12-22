@@ -246,6 +246,8 @@ def test_admin_performance_panel(browser, make_server):
     pg.click("#toggleSettings")
     pg.click("#usageBtn")
     pg.wait_for_selector("#liveBody:has-text('1 completed')")
+    for label in ("First visible answer", "Inference / limit", "Waiting on tools", "Context reserved", "Plugin workers"):
+        assert label in pg.locator("#liveBody").inner_text()
     assert "First output" in pg.locator("#liveBody").inner_text()
     assert "Time to first token" in pg.locator("#liveBody").inner_text()
     assert "Prefix cache" in pg.locator("#liveBody").inner_text()
@@ -336,7 +338,7 @@ def test_manual_release_check(browser, make_server):
     pg.click("#toggleSettings")
     pg.wait_for_selector("#checkUpdate")
     assert pg.inner_text("#appVersion").startswith("LLM Server v")
-    pg.route("**/api/settings/check-update", lambda route: route.fulfill(json={"latest": "2.0.0", "available": True}))
+    pg.route("**/app/v1/settings/check-update", lambda route: route.fulfill(json={"latest": "2.0.0", "available": True}))
     pg.click("#checkUpdate")
     pg.wait_for_selector("#updateResult:has-text('v2.0.0')")
     assert not pg.errors

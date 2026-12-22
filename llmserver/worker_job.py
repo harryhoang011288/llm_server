@@ -1,0 +1,62 @@
+"""One private job. Only JSON and explicitly staged file bytes cross the boundary."""
+import hashlib
+import json
+from pathlib import Path
+import secrets
+import sys
+
+from .extract import extract_text, MAX_FILE_BYTES, MAX_FILE_CHARS, NoPdfText
+from .workers import MEMORY
+
+
+def run(folder, request):
+    if "filename" in request:
+        text = extract_text(request["filename"], (folder / "input").read_bytes())
+        if request["index"]:
+            from .knowledge import chunk_text
+            return {"value": chunk_text(text)}
+        return {"value": text[:MAX_FILE_CHARS + 1]}
+
+    from .tool_registry import load_plugin, format_result
+    from .tools import ToolContext
+    from .tool_files import FileStore
+    path = request["path"]
+    source = Path(path).read_bytes()
+    digest = hashlib.sha256(source).hexdigest()
+    if "digest" in request and request["digest"] != digest:
+        raise ValueError("Plugin changed. Reload tools before using it.")
+    tools = load_plugin(path, source)
+    if "name" not in request:
+        return {"value": [digest, [{k: v for k, v in vars(t).items() if k != "func"} for t in tools]]}
+    tool = next(t for t in tools if t.name == request["name"])
+    ctx = ToolContext(**request["context"])
+    files = []
+
+    def stage(name, data, mime="application/octet-stream", *, preserve_existing=False):
+        if len(files) >= 20 or len(data) + sum(f["size"] for f in files) > MAX_FILE_BYTES:
+            raise ValueError("Plugin file output too large")
+        (folder / str(len(files))).write_bytes(data)
+        meta = dict(id=secrets.token_hex(16), name=FileStore.clean_name(name), size=len(data),
+                    mime=mime, kind="made", preserve=preserve_existing)
+        files.append(meta)
+        return FileStore.public(meta)
+
+    ctx.save_file = stage
+    value = format_result(tool, tool.func(request["args"], ctx))
+    return {"value": value, "files": files}
+
+
+if __name__ == "__main__":
+    if sys.stdin.buffer.read(1) != b"1":
+        sys.exit(1)
+    if sys.platform.startswith("linux"):
+        import resource
+        _, hard = resource.getrlimit(resource.RLIMIT_AS)
+        limit = MEMORY if hard == resource.RLIM_INFINITY else min(hard, MEMORY)
+        resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+    folder = Path(sys.argv[1])
+    try:
+        response = run(folder, json.loads((folder / "request").read_bytes()))
+    except BaseException as exc:
+        response = {"error": str(exc)[:500] or type(exc).__name__, "ocr": isinstance(exc, NoPdfText)}
+    (folder / "response").write_text(json.dumps(response, ensure_ascii=False), encoding="utf-8")

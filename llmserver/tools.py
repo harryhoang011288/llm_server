@@ -10,7 +10,7 @@ from .websearch import UA, safe_get
 
 
 #
-# Server tools run here, in this process: web_search, search_documents and the "plugin" tools
+# Server tools include web_search, search_documents and the plugin tools
 # below (three built in, more from Python files in the data folder's tools\ folder). Client tools
 # are the OpenAI `tools` an app sends: the model's calls to them go back to the app.
 

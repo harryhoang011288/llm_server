@@ -59,7 +59,7 @@ let usersData = null;
 async function openUsers() { $("usersPanel").classList.add("open"); $("userForm").innerHTML = ""; await renderUsers(); }
 async function renderUsers() {
   const box = $("usersList"); box.innerHTML = "";
-  try { usersData = await api("/api/users"); } catch (e) { box.textContent = e.message; return; }
+  try { usersData = await api("/app/v1/users"); } catch (e) { box.textContent = e.message; return; }
   for (const u of usersData.users) {
     const row = document.createElement("div"); row.className = "mrow";
     const n = document.createElement("span"); n.className = "n"; n.textContent = u.username;
@@ -74,7 +74,7 @@ async function renderUsers() {
     row.appendChild(btn("Edit", () => userForm(u)));
     if (u.id !== me.user.id) row.appendChild(btn("Delete", async () => {
       if (!confirm(`Delete ${u.username} and all of their chats? This can't be undone.`)) return;
-      try { await api("/api/users/" + u.id, { method: "DELETE" }); } catch (e) { alert(e.message); }
+      try { await api("/app/v1/users/" + u.id, { method: "DELETE" }); } catch (e) { alert(e.message); }
       renderUsers(); }));
     box.appendChild(row);
   }
@@ -153,8 +153,8 @@ function userForm(u) {
     if (el("password").value) body.password = el("password").value;
     if (!isNew) body.disabled = el("disabled").checked;
     try {
-      if (isNew) await api("/api/users", { method: "POST", body: JSON.stringify(body) });
-      else await api("/api/users/" + u.id, { method: "PATCH", body: JSON.stringify(body) });
+      if (isNew) await api("/app/v1/users", { method: "POST", body: JSON.stringify(body) });
+      else await api("/app/v1/users/" + u.id, { method: "PATCH", body: JSON.stringify(body) });
       box.innerHTML = ""; renderUsers();
     } catch (err) { alert(err.message); }
   };

@@ -7,6 +7,8 @@ from collections import deque
 from contextlib import aclosing, asynccontextmanager
 from typing import List
 
+from .admission import Rotation, Ticket, estimate_tokens
+from .ollama import ThinkSplitter
 from .backends import Backend
 from . import tuning
 from .monitoring import Measurements
@@ -46,7 +48,7 @@ class _Rounds:
     def stream(self, messages, cancel, **opts):
         if not self.held:
             grant = threading.Event()
-            if not self.send(grant):
+            if not self.send((grant, estimate_tokens(messages, opts))):
                 return
             while not grant.wait(0.05):
                 if cancel.is_set():
@@ -71,6 +73,8 @@ class Scheduler:
         self.active = 0
         self.parked = 0
         self._returning = deque()
+        self.rotation = Rotation()
+        self.reserved = 0
         self.served = 0
         self.metrics = Measurements()
         self._queue = deque()
@@ -97,24 +101,34 @@ class Scheduler:
     def occupied(self):
         return self.active - self.parked
 
-    def _available(self):
-        # Cap extra workflow threads independently of engine parallelism.
-        return not self._returning and self.occupied < self.limit and self.active < self.parallel + 4
+    @property
+    def capacity(self):
+        return getattr(self.backend, "ctx", None) or 0
+
+    def _fits(self, ticket):
+        return self.occupied < self.limit and (not self.capacity or
+                self.reserved + min(ticket.tokens, self.capacity) <= self.capacity)
+
+    def _order(self):
+        # A returning round already has a workflow thread. At the thread cap,
+        # only those rounds can progress, regardless of age or priority.
+        candidates = list(self._returning)
+        if self.active < self.parallel + 4:
+            candidates.extend(self._queue)
+        now = time.monotonic()
+        return sorted(candidates, key=lambda t: self.rotation.rank(t, now))
 
     def _wake(self):
-        if self._returning and self.occupied < self.limit:
-            self._returning[0].set()
-        elif self._queue and self._available():
-            self._queue[0].set()
-
-    def _advance(self):
-        self._wake()
-        # Only web clients that opted in need updates when the queue moves.
+        order = self._order()
+        # Drain capacity for the winner instead of starving long prompts with
+        # a succession of smaller ones that happen to fit.
+        if order and self._fits(order[0]):
+            order[0].ready.set()
         if self._positions:
-            for number, event in enumerate(self._queue, 1):
-                if event in self._positions and self._positions[event] != number:
-                    self._positions[event] = number
-                    event.set()
+            for number, ticket in enumerate(order if self.active < self.parallel + 4 else self._queue, 1):
+                if ticket in self._positions and self._positions[ticket] != number:
+                    self._positions[ticket] = number
+                    ticket.ready.set()
 
     def defer_idle(self, delay):
         if self._idle_timer:
@@ -126,69 +140,96 @@ class Scheduler:
         self._expired = True
         if self._idle_timer:
             self._idle_timer.cancel()
-        for ready in (*self._returning, *self._queue):
-            ready.set()
+        for ticket in (*self._returning, *self._queue):
+            ticket.ready.set()
         for q in self._streams:
             q.put_nowait(RuntimeError("Server shutting down"))
 
-    def check_capacity(self):
+    def check_capacity(self, ticket):
         if self._expired or getattr(self.backend, "configuring", False):
             raise QueueFull()
-        if ((not self._available() or self.waiting) and self.waiting >= self.max_queue
+        available = self._fits(ticket) and not self._returning and self.active < self.parallel + 4
+        if ((not available or self.waiting) and self.waiting >= self.max_queue
                 or self.active + self.waiting >= self.parallel + self.max_queue):
             self.metrics.counts["rejected"] += 1
             raise QueueFull()
 
     async def stream(self, messages: List[dict], **opts):
         """Async generator of text pieces; waits for its turn first."""
-        queued_at = time.monotonic()
-        async with self.slot(), aclosing(self.generate(messages, opts, queued_at)) as pieces:
+        ticket = Ticket(tokens=estimate_tokens(messages, opts))
+        async with self.slot(ticket=ticket), aclosing(self.generate(messages, opts, ticket.since, ticket)) as pieces:
             async for piece in pieces:
                 yield piece
 
+    def _release(self, ticket):
+        self.reserved -= ticket.held
+        ticket.held = None
+        self.parked += 1
+        self._wake()
+
+    async def _claim(self, ticket, returning=False, notify=None):
+        queue = self._returning if returning else self._queue
+        queue.append(ticket)
+        if notify:
+            self._positions[ticket] = len(queue)
+        self._wake()
+        position = None
+        try:
+            while not self._expired:
+                ticket.ready.clear()
+                order = self._order()
+                if order and order[0] is ticket and self._fits(ticket):
+                    if not returning:
+                        self.active += 1
+                        if getattr(self.backend, "configuring", False):
+                            self.active -= 1
+                            raise QueueFull()
+                    else:
+                        self.parked -= 1
+                    ticket.held = min(ticket.tokens, self.capacity)
+                    self.reserved += ticket.held
+                    self.rotation.grant(ticket)
+                    elapsed = time.monotonic() - ticket.since
+                    self.metrics.samples[ticket.workload + "_queue_seconds"].append(elapsed)
+                    if not returning:
+                        self.metrics.samples["queue_seconds"].append(elapsed)
+                    return
+                # An age boundary may change the winner between wake and claim.
+                if order and self._fits(order[0]):
+                    order[0].ready.set()
+                if notify and position != self._positions[ticket]:
+                    position = self._positions[ticket]
+                    await notify(position)
+                await ticket.ready.wait()
+            if returning:
+                raise RuntimeError("Server shutting down")
+            raise QueueFull()
+        except BaseException:
+            if not returning:
+                self.metrics.counts["cancelled"] += 1
+            raise
+        finally:
+            self._positions.pop(ticket, None)
+            queue.remove(ticket)
+            self._wake()
+
     @asynccontextmanager
-    async def slot(self, on_queue=None):
-        """Admission and waiter registration run on one event loop without a yield."""
-        self.check_capacity()
+    async def slot(self, on_queue=None, ticket=None):
+        ticket = ticket or Ticket()
+        self.check_capacity(ticket)
         if self._idle_timer:
             self._idle_timer.cancel()
             self._idle_timer = None
-        start = time.monotonic()
-        if not self._available() or self.waiting:
-            ready = asyncio.Event()
-            self._queue.append(ready)
-            if on_queue:
-                self._positions[ready] = len(self._queue)
-            position = None
-            try:
-                while not self._expired and (self._queue[0] is not ready or not self._available()):
-                    ready.clear()
-                    if on_queue:
-                        current = self._positions[ready]
-                        if current != position:
-                            await on_queue(current)
-                            position = current
-                    await ready.wait()
-                if self._expired:
-                    raise QueueFull()
-            except BaseException:
-                self.metrics.counts["cancelled"] += 1
-                raise
-            finally:
-                self._positions.pop(ready, None)
-                self._queue.remove(ready)
-                self._advance()
-        self.active += 1
-        # Settings are applied from another thread. Recheck after claiming the slot.
-        if getattr(self.backend, "configuring", False):
-            self.active -= 1
-            self._wake()
-            raise QueueFull()
-        self._wake()
-        self.metrics.samples["queue_seconds"].append(time.monotonic() - start)
+        ticket.since = time.monotonic()
+        await self._claim(ticket, notify=on_queue)
         try:
             yield
         finally:
+            if ticket.held is None:
+                self.parked -= 1
+            else:
+                self.reserved -= ticket.held
+                ticket.held = None
             self.active -= 1
             self.served += 1
             self._wake()
@@ -196,24 +237,7 @@ class Scheduler:
                     and getattr(getattr(self.backend, "args", None), "adaptive_draft", False)):
                 self.defer_idle(tuning.IDLE_SECONDS)
 
-    async def _reacquire(self, grant):
-        # Already admitted. Give continuations priority over fresh admissions,
-        # otherwise a full workflow pool could deadlock waiting for itself.
-        ready = asyncio.Event()
-        self._returning.append(ready)
-        try:
-            while not self._expired and (self._returning[0] is not ready or self.occupied >= self.limit):
-                ready.clear()
-                await ready.wait()
-            if self._expired:
-                raise RuntimeError("Server shutting down")
-            self.parked -= 1
-            grant.set()
-        finally:
-            self._returning.remove(ready)
-            self._wake()
-
-    async def generate(self, messages, opts, queued_at=None):
+    async def generate(self, messages, opts, queued_at, ticket):
         """Runs the blocking backend in a thread and relays its output."""
         if self._expired:
             raise RuntimeError("Server shutting down")
@@ -264,20 +288,24 @@ class Scheduler:
         first = True
         outcome = "cancelled"
         t.start()
-        parked = False
+        visible = ThinkSplitter()
+        workload = ticket.workload
         self._streams.add(q)
         try:
             while True:
                 item = await q.get()
                 space.release()
                 if item is _RELEASE:
-                    parked = True
-                    self.parked += 1
-                    self._wake()
+                    parked_at = time.monotonic()
+                    self._release(ticket)
                     continue
-                if isinstance(item, threading.Event):
-                    await self._reacquire(item)
-                    parked = False
+                if isinstance(item, tuple) and isinstance(item[0], threading.Event):
+                    grant, ticket.tokens = item
+                    ticket.since = time.monotonic()
+                    self.metrics.samples["tool_wait_seconds"].append(ticket.since - parked_at)
+                    ticket.workload = "continuation"
+                    await self._claim(ticket, returning=True)
+                    grant.set()
                     continue
                 if item is _END:
                     outcome = "completed"
@@ -294,10 +322,13 @@ class Scheduler:
                     if queued_at is not None:
                         self.metrics.samples["ttft_seconds"].append(now - queued_at)
                     first = False
+                if visible and isinstance(item, str) and visible.feed(item)[1].strip():
+                    elapsed = time.monotonic() - queued_at
+                    self.metrics.samples["first_answer_seconds"].append(elapsed)
+                    self.metrics.samples[workload + "_first_answer_seconds"].append(elapsed)
+                    visible = None
                 yield item
         finally:
-            if parked:
-                self.parked -= 1
             self._streams.discard(q)
             self.metrics.counts[outcome] += 1
             if outcome == "completed":

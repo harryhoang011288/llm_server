@@ -3,11 +3,11 @@ import asyncio
 from dataclasses import dataclass
 from typing import List, Literal, Optional, Union
 
-from fastapi import HTTPException
+from typing import Callable
 from pydantic import BaseModel, Field
 
 from . import state as shared
-from .generation import Generation
+from .generation import Generation, GenerationError
 from .plan_runtime import Strategies, task_type
 from .plan_roles import label_target
 from .plan_store import Checkpoint, PlanStore
@@ -72,44 +72,58 @@ class Prepared:
     receipt: Optional[str]
 
 
-class ChatService:
+@dataclass(frozen=True)
+class GenerationContext:
+    """Request-bound policy operations. The service never reads the transport."""
+    adapter: str
+    scopes: set | None
+    summary: bool
+    background: bool
+    check_member: Callable
+    allowed_collections: Callable
+    server_tools_for: Callable
+    reserve: Callable
+    usage_recorder: Callable
+
+
+class GenerationService:
     def __init__(self, router, deps):
         self.router = router
         self.deps = deps
         self.strategies = Strategies()
         self.plans = PlanStore(deps.usage_db.path)
 
-    async def prepare(self, req, request, application):
+    async def prepare(self, req: ChatRequest, context: GenerationContext) -> Prepared:
         deps = self.deps
-        check_features(request, req)
+        check_features(context.scopes, req)
         if req.quality_profile is not None and req.quality_profile not in PROFILES:
-            raise HTTPException(status_code=400, detail="Unknown quality profile")
-        purpose = request.headers.get("x-purpose", "")
+            raise GenerationError(status_code=400, detail="Unknown quality profile")
+        ollama = context.adapter.startswith("ollama")
         follow_up = bool(req.messages) and req.messages[-1].role == "tool"  # an app's tool results
-        summary = purpose == "summary"
+        summary = context.summary
         resume = req.resume_plan
         if resume is not None:
             if (req.approved_plan or req.plan_preview or not req.stream or not req.plan_checkpoint
                     or req.planning_mode not in ("standard", "deep") or set(resume) - {"id", "action", "step", "label"}
                     or len(resume.get("id", "")) != 32 or resume.get("action", "resume") not in ("resume", "retry", "edit", "cancel")):
-                raise HTTPException(400, "Invalid plan recovery request")
+                raise GenerationError(400, "Invalid plan recovery request")
             if resume.get("action") == "edit":
                 label = resume.get("label", "").strip()
                 if not label or len(label) > 120 or not label.isprintable() or "<" in label:
-                    raise HTTPException(400, "Use a short, plain action label")
+                    raise GenerationError(400, "Use a short, plain action label")
                 resume["label"] = label
         review = req.plan_preview or req.approved_plan is not None or resume is not None
         if review and (not req.task_plan or req.planning_mode in (None, "fast") or req.tools or summary
                        or not req.messages or req.messages[-1].role != "user" or req.plan_preview == req.stream
                        or (req.plan_preview and req.approved_plan) or req.tool_choice not in (None, "auto", "none")):
-            raise HTTPException(status_code=400, detail="Preview a plan separately, then stream the approved request")
+            raise GenerationError(status_code=400, detail="Preview a plan separately, then stream the approved request")
         try:
             approved = approved_steps(req.approved_plan) if req.approved_plan else ()
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise GenerationError(status_code=400, detail=str(exc)) from exc
         msgs = [m.model_dump(exclude_none=True) for m in req.messages]
-        user, lim = await deps.check_member(request, "extra" if summary or follow_up or req.plan_preview else "message",
-                                             msgs)
+        kind = "extra" if summary or follow_up or req.plan_preview else "message"
+        user, lim = await context.check_member(kind, msgs)
         if summary:  # the chat page condensing a long chat: plain text in, plain summary out
             req.web_search, req.knowledge_base, req.server_tools, req.tools = False, False, False, None
             req.chat_template_kwargs = {**(req.chat_template_kwargs or {}), "enable_thinking": False}
@@ -121,7 +135,7 @@ class ChatService:
             if not lim["thinking"]:
                 req.chat_template_kwargs = {**(req.chat_template_kwargs or {}), "enable_thinking": False}
         router = self.router
-        route = router.select(req, request, deps.has_images(msgs))
+        route = router.select(req, context.scopes, deps.has_images(msgs), local_only=ollama)
         backend = route.backend
         if route is router.local:
             deps.require_model()
@@ -135,9 +149,9 @@ class ChatService:
         sampling.setdefault("temperature", req.temperature)
         kb_colls = None
         if req.knowledge_base and shared.KB:
-            names = await asyncio.to_thread(deps.allowed_collections, request)
+            names = await asyncio.to_thread(context.allowed_collections)
             kb_colls = names if req.knowledge_base is True else [c for c in req.knowledge_base if c in names]
-        srv_tools = deps.server_tools_for(request, req.server_tools)
+        srv_tools = context.server_tools_for(req.server_tools)
         client_tools = deps.clean_client_tools(req.tools)
         verify = (req.verify_answers or review or (req.task_plan and req.planning_mode == "deep")) and not (
             summary or follow_up or client_tools)
@@ -149,7 +163,7 @@ class ChatService:
         try:
             check_choice(req.tool_choice, client_tools, bool(srv_tools or kb_colls or req.web_search))
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise GenerationError(status_code=400, detail=str(exc)) from exc
         files = await asyncio.to_thread(deps.attached_files, user, req.file_ids) if req.file_ids else []
         opts = dict(template_kwargs=req.chat_template_kwargs, web=req.web_search, kb_collections=kb_colls or None,
                     max_tokens=req.max_tokens or req.max_completion_tokens or deps.default_max_tokens,
@@ -171,14 +185,14 @@ class ChatService:
             if office:
                 opts["office"] = office
         endpoint = ("plan preview" if req.plan_preview else "summary" if summary else "tool result" if follow_up
-                    else "documents chat" if req.knowledge_base
+                    else context.adapter if ollama else "documents chat" if req.knowledge_base
                     else "web search chat" if req.web_search else "tools chat" if srv_tools else "chat")
 
         receipt = None
         # A native client may close the tool loop by omitting tools on its last request.
         # Never short-circuit an active agent that can still issue another call.
-        if (follow_up and not application and not summary and shared.FILES
-                and (request.state.scopes is None or "files:read" in request.state.scopes)
+        if (follow_up and context.adapter == "openai" and not summary and shared.FILES
+                and (context.scopes is None or "files:read" in context.scopes)
                 and not (client_tools or srv_tools or kb_colls
                 or req.web_search or req.task_plan) and (not lim or lim.get("uploads"))):
             from .office_mcp import completed_write
@@ -208,5 +222,10 @@ class ChatService:
                     checker = None  # Worker checks the draft against the actual tool outcomes.
             else:
                 opts["task_plan"] = True
-        await deps.reserve(request, backend, msgs, opts)
-        return Prepared(Generation(route, msgs, opts), endpoint, checker, mode, estimate, key, receipt)
+        await context.reserve(backend, msgs, opts)
+        record = context.usage_recorder(endpoint, msgs, backend.name)
+        workload = "summary" if summary else "background" if context.background else "interactive"
+        generation = Generation(route, msgs, opts, str(user["id"]), workload, record, req.plan_preview)
+        if receipt:
+            await record({}, len(receipt))
+        return Prepared(generation, endpoint, checker, mode, estimate, key, receipt)

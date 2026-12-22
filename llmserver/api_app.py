@@ -11,6 +11,7 @@ from .chat_service import ChatRequest, Message
 from .conversations import transcript
 from .plan_store import fingerprint
 from .turns import user_message
+from .api_generation import prepare_input
 
 
 class AppRequest(ChatRequest):
@@ -74,8 +75,9 @@ def register(app, deps, complete):
             raise HTTPException(400, "Supply one new message, expected_revision and optional attachment_ids")
 
         async def build():
-            request.state.new_message = await asyncio.to_thread(
-                user_message, deps, deps.user_of(request), req.message, req.attachment_ids)
+            request.state.foreground_turn = not req.background
+            request.state.new_message = await prepare_input(
+                request, user_message, deps, deps.user_of(request), req.message, req.attachment_ids)
             args = req.model_dump(exclude_unset=True, exclude={"message", "expected_revision", "attachment_ids", "background"})
             args.update(conversation_id=cid, revision=req.expected_revision, file_ids=req.attachment_ids, stream=True)
             return await submit(AppRequest.model_validate(args), request, True)
@@ -123,7 +125,7 @@ def register(app, deps, complete):
             if req.messages is not None:
                 raise HTTPException(400, "Supply either messages or a saved chat")
             history = await asyncio.to_thread(transcript, deps.auth.accounts, deps.user_of(request)["id"], req,
-                                              deps.backend.vision, getattr(request.state, "new_message", None))
+                                              deps.backend, deps.default_max_tokens, getattr(request.state, "new_message", None))
             try:
                 req.messages = [Message.model_validate(m) for m in history]
             except ValidationError as exc:

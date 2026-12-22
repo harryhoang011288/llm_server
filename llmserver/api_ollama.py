@@ -11,16 +11,15 @@ from fastapi.responses import JSONResponse
 
 from pydantic import ValidationError
 from .quality import Sampling
-from .generation import Generation, Kind
-from .api_generation import GenerationResponse, collect, generation_error_status
+from .generation import Kind
+from .chat_service import ChatRequest
+from .api_generation import GenerationResponse, collect, generation_error_status, prepare
 from .ollama import ollama_messages, ollama_time, ollama_tool_calls, ThinkSplitter
 
 
 def register(app, deps):
     """Adds these endpoints to app; deps holds the shared objects and helpers (see api.build_app)."""
-    backend, embedder, default_max_tokens = deps.backend, deps.embedder, deps.default_max_tokens
-    clean_client_tools, check_member, require_model = deps.clean_client_tools, deps.check_member, deps.require_model
-    usage_recorder, do_embed = deps.usage_recorder, deps.do_embed
+    backend, embedder, do_embed = deps.backend, deps.embedder, deps.do_embed
 
     # ---------------------------------------------------------- Ollama-compatible API
     def ollama_model_entry():
@@ -67,87 +66,64 @@ def register(app, deps):
                 "capabilities": caps, "modified_at": e["modified_at"]}
 
     async def ollama_run(msgs, body, request, endpoint, make_chunk, make_final):
-        require_model()
-        follow_up = bool(msgs) and msgs[-1].get("role") == "tool"
-        if follow_up:
-            endpoint = "tool result"
-        _, lim = await check_member(request, "extra" if follow_up else "message", body.get("messages") or [body])
-        if lim and not lim["thinking"]:
-            body["think"] = False
         o = body.get("options") or {}
         try:
             sampling = Sampling.model_validate(o).model_dump(exclude_none=True)
-        except ValidationError:
-            raise HTTPException(status_code=400, detail="Invalid sampling options")
-        max_t = o.get("num_predict")
-        opts = dict(max_tokens=max_t if isinstance(max_t, int) and max_t > 0 else default_max_tokens,
-                    **sampling, temperature=o.get("temperature", 0.7), top_p=o.get("top_p", 0.9),
-                    template_kwargs={"enable_thinking": bool(body.get("think"))} if "think" in body else None)
-        if body.get("tools"):  # the app's own tools (/api/chat)
-            opts["client_tools"] = clean_client_tools(body["tools"])
-        if lim or getattr(getattr(request, "state", None), "key_limits", None):
-            await deps.reserve(request, backend, msgs, opts)
-        generation = Generation(deps.state["sched"], msgs, opts)
-        record = usage_recorder(request, endpoint, msgs)
+            max_t = o.get("num_predict")
+            req = ChatRequest(
+                messages=msgs, model=body.get("model"), stream=body.get("stream", True),
+                max_tokens=max_t if type(max_t) is int and max_t > 0 else None,
+                **sampling, temperature=o.get("temperature", 0.7), top_p=o.get("top_p", 0.9),
+                chat_template_kwargs={"enable_thinking": bool(body["think"])} if "think" in body else None,
+                tools=body.get("tools"))
+        except ValidationError as exc:
+            raise HTTPException(400, "Invalid sampling options or messages") from exc
+        generation = (await prepare(deps, req, request, endpoint)).generation
         t0, split = time.time(), ThinkSplitter()
-        stream = body.get("stream", True)
-        holder = {"stats": {}, "ok": False}
 
-        async def gen(pieces):
-            thinking, answer = [], []
-            answer_chars = 0
-
-            def render(th, an):
-                nonlocal answer_chars
-                answer_chars += len(an)
-                if stream:
-                    return json.dumps(make_chunk(th, an)) + "\n" if th or an else None
-                if th:
-                    thinking.append(th)
-                if an:
-                    answer.append(an)
-
-            try:
-                async for item in pieces:
-                    piece = item.data
-                    if item.kind != Kind.TEXT:
-                        if item.kind == Kind.CALLS:
-                            holder["tool_calls"] = ollama_tool_calls(piece["tool_calls"])
-                            if stream:
-                                c = make_chunk("", "")
-                                if isinstance(c.get("message"), dict):
-                                    c["message"]["tool_calls"] = holder["tool_calls"]
-                                yield json.dumps(c) + "\n"
-                        elif item.kind == Kind.STATS:
-                            holder["stats"] = piece
-                        continue
-                    if line := render(*split.feed(piece)):
-                        yield line
-                if line := render(*split.flush()):
-                    yield line
-                if not stream:
-                    holder.update(think="".join(thinking), text="".join(answer))
-                holder["ok"] = True
-            except Exception as e:
-                holder["status"] = generation_error_status(e)
-                error = {"error": str(e)}
-                yield json.dumps(error) + "\n" if stream else error
-                return
-            finally:
-                await record(holder["stats"], answer_chars, holder["ok"])
-            st, ns = holder["stats"], int((time.time() - t0) * 1e9)
-            u = st.get("usage") or {}
-            final = {"done": True, "done_reason": "length" if st.get("finish_reason") == "length" else "stop",
+        def finish(stats, **fields):
+            ns = int((time.time() - t0) * 1e9)
+            u = stats.get("usage") or {}
+            final = {"done": True, "done_reason": "length" if stats.get("finish_reason") == "length" else "stop",
                      "total_duration": ns, "load_duration": 0,
                      "prompt_eval_count": u.get("prompt_tokens", 0), "prompt_eval_duration": 0,
                      "eval_count": u.get("completion_tokens", 0), "eval_duration": ns}
-            result = make_final(final, holder)
-            yield json.dumps(result) + "\n" if stream else result
+            return make_final(final, fields)
 
-        if stream:
+        async def gen(pieces):
+            stats = {}
+            try:
+                async for item in pieces:
+                    if item.kind == Kind.TEXT:
+                        thinking, answer = split.feed(item.data)
+                        if thinking or answer:
+                            yield json.dumps(make_chunk(thinking, answer)) + "\n"
+                    elif item.kind == Kind.CALLS:
+                        chunk = make_chunk("", "")
+                        if "message" in chunk:
+                            chunk["message"]["tool_calls"] = ollama_tool_calls(item.data["tool_calls"])
+                        yield json.dumps(chunk) + "\n"
+                    elif item.kind == Kind.STATS:
+                        stats = item.data
+                thinking, answer = split.flush()
+                if thinking or answer:
+                    yield json.dumps(make_chunk(thinking, answer)) + "\n"
+                yield json.dumps(finish(stats)) + "\n"
+            except Exception as e:
+                yield json.dumps({"error": str(e)}) + "\n"
+
+        if req.stream:
             return GenerationResponse(generation, gen, media_type="application/x-ndjson")
-        [reply] = await collect(request, generation, gen)
-        return JSONResponse(reply, status_code=holder.get("status", 200))
+        try:
+            result = await collect(request, generation)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            return JSONResponse({"error": str(exc)}, status_code=generation_error_status(exc))
+        thinking, answer = split.feed(result.text)
+        reason_tail, tail = split.flush()
+        return finish(result.stats, think=thinking + reason_tail, text=answer + tail,
+                      tool_calls=ollama_tool_calls(result.calls))
 
     @app.post("/api/chat")
     async def ollama_chat(request: Request):
@@ -174,6 +150,8 @@ def register(app, deps):
     async def ollama_generate(request: Request):
         body = await json_body(request)
         if not body.get("prompt") and not body.get("images"):
+            if str(body.get("model", "")).startswith("remote/"):
+                raise HTTPException(404, "Remote model unavailable")
             return {"model": backend.name, "created_at": ollama_time(), "response": "", "done": True,
                     "done_reason": "load"}
         msgs = ([{"role": "system", "content": body["system"]}] if body.get("system") else []) + \

@@ -48,7 +48,7 @@ async function refreshMonitor(session) {
   const visible = () => session === monitorSession && isAdmin() && $("usage").classList.contains("open");
   if (!visible()) return;
   try {
-    const m = await api("/api/monitor");
+    const m = await api("/app/v1/monitor");
     if (!visible()) return;
     const box = $("liveBody"), cards = document.createElement("div"), counts = m.counts;
     cards.className = "cards";
@@ -68,15 +68,24 @@ async function refreshMonitor(session) {
       card("GPU", m.gpu.busy_percent == null ? "—" : m.gpu.busy_percent + "%");
       card("VRAM · GiB", gib(m.gpu));
     }
-    card("Active / limit", m.active + " / " + m.limit);
+    card("Inference / limit", m.inference_occupied + " / " + m.limit);
+    card("Workflows", m.active);
+    card("Waiting on tools", m.parked - m.returning);
+    card("Resuming", m.returning);
+    if (m.context_capacity) card("Context reserved", m.context_reserved.toLocaleString() + " / " + m.context_capacity.toLocaleString());
     card("Chats waiting", m.waiting);
     card("Embeddings waiting", m.embedding_waiting);
+    for (const [name, worker] of Object.entries(m.workers))
+      card(name[0].toUpperCase() + name.slice(1) + " workers", worker.active + " / " + worker.limit);
     card("Median speed", m.samples.tokens_per_second.p50 == null ? "—" : m.samples.tokens_per_second.p50.toFixed(1) + " tok/s");
     const table = document.createElement("table");
     table.className = "stats";
     table.innerHTML = '<tr><th>Timing</th><th class="n">P50</th><th class="n">P95</th><th class="n">P99</th></tr>';
     for (const [key, label] of [["queue_seconds", "Queue"], ["ttft_seconds", "Time to first token"],
                                 ["first_output_seconds", "First output"],
+                                ["first_answer_seconds", "First visible answer"],
+                                ["tool_wait_seconds", "Tool wait"],
+                                ...["interactive", "background", "summary", "continuation"].map(w => [w + "_queue_seconds", "Queue · " + w]),
                                 ["generation_seconds", "Generation"]]) {
       const row = table.insertRow();
       row.insertCell().textContent = label;

@@ -46,7 +46,7 @@ def test_parallel_throughput_and_embedding_round_trips(make_server):
     assert 0 < log.count('"event": "embed"') <= 16, log
 
 
-def test_ollama_stream_keeps_bounded_memory_and_counts_output():
+def test_ollama_stream_keeps_bounded_memory_and_counts_output(tmp_path):
     """Consume the response incrementally so the client doesn't buffer the measurement."""
     import json
     import tracemalloc
@@ -69,7 +69,7 @@ def test_ollama_stream_keeps_bounded_memory_and_counts_output():
             yield block
 
     async def member(*args):
-        return None, {}
+        return {"id": "fake"}, {}
 
     async def record(stats, chars, ok):
         recorded.append((chars, ok))
@@ -78,14 +78,25 @@ def test_ollama_stream_keeps_bounded_memory_and_counts_output():
         return b'{"prompt":"hello","stream":true}'
 
     app = FastAPI()
-    api_ollama.register(app, SimpleNamespace(
-        backend=SimpleNamespace(name="fake"), embedder=None, default_max_tokens=4096,
-        check_member=member, require_model=lambda: None, clean_client_tools=None, do_embed=None,
-        usage_recorder=lambda *args: record, state={"sched": SimpleNamespace(generate=generate)}))
+    from llmserver.chat_service import GenerationService
+    from llmserver.routing import Router
+
+    async def reserve(*args):
+        pass
+
+    backend = SimpleNamespace(name="fake")
+    deps = SimpleNamespace(
+        backend=backend, embedder=None, default_max_tokens=4096,
+        check_member=member, require_model=lambda: None, clean_client_tools=lambda x: x, do_embed=None,
+        usage_recorder=lambda *args: record, usage_db=SimpleNamespace(path=str(tmp_path / "usage.db")),
+        server_tools_for=lambda *_: [], allowed_collections=lambda *_: [], reserve=reserve,
+        has_images=lambda _: False, user_text=lambda m: m[-1]["content"])
+    deps.generation = GenerationService(Router(SimpleNamespace(generate=generate, backend=backend)), deps)
+    api_ollama.register(app, deps)
     endpoint = next(route.endpoint for route in app.routes if route.path == "/api/generate")
 
     async def consume():
-        response = await endpoint(SimpleNamespace(body=body))
+        response = await endpoint(SimpleNamespace(body=body, headers={}, state=SimpleNamespace(scopes=None)))
         received = 0
         tracemalloc.start()
         try:

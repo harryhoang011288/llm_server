@@ -158,7 +158,7 @@ $("models").onclick = e => { if (e.target.id === "models") closeModels(); };
 $("hfForm").onsubmit = e => { e.preventDefault(); const q = $("hfQuery").value.trim(); if (q) hfSearch(q); };
 
 async function setDraftModel(path) {
-  try { await api("/api/settings", { method: "POST", body: JSON.stringify({ draft_model: path, draft: true }) }); }
+  try { await api("/app/v1/settings", { method: "POST", body: JSON.stringify({ draft_model: path, draft: true }) }); }
   catch (e) { alert(e.message); return; }
   refreshModels(); setTimeout(refreshEngineSettings, 1500);
 }

@@ -106,6 +106,7 @@ def register(app, deps):
         auth.accounts.delete_chat(user_of(request)["id"], cid)
         return {"ok": True}
 
+    @app.get("/app/v1/users")
     @app.get("/api/users")
     def list_users():
         out = []
@@ -119,6 +120,7 @@ def register(app, deps):
                 "tools": [t["name"] for t in shared.TOOLS.listing()] if shared.TOOLS else [],
                 "office_modes": FAMILIES if shared.TOOLS and shared.TOOLS.mcp_tools else {}}
 
+    @app.post("/app/v1/users")
     @app.post("/api/users")
     def create_user(body: dict):
         try:
@@ -128,6 +130,7 @@ def register(app, deps):
             raise HTTPException(status_code=400, detail=str(e))
         return Accounts.public(u)
 
+    @app.patch("/app/v1/users/{uid}")
     @app.patch("/api/users/{uid}")
     def update_user(uid: str, body: dict):
         try:
@@ -139,6 +142,7 @@ def register(app, deps):
             raise HTTPException(status_code=400, detail=str(e))
         return Accounts.public(auth.accounts.get(uid))
 
+    @app.delete("/app/v1/users/{uid}")
     @app.delete("/api/users/{uid}")
     def delete_user(uid: str, request: Request):
         if uid == user_of(request)["id"]:

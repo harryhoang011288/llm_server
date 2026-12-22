@@ -2,7 +2,7 @@
 import ssl
 from urllib.parse import urlsplit
 
-from fastapi import HTTPException
+from .generation import GenerationError
 
 from .backends import CompletionStream
 from .scheduler import Scheduler
@@ -50,19 +50,19 @@ class Router:
                                vision=False, tools=False, streaming=True))
         return models
 
-    def select(self, req, request, images):
+    def select(self, req, scopes, images, local_only=False):
         # Preserve the old single-model behavior for arbitrary local SDK names.
         if not (req.model or "").startswith("remote/"):
             return self.local
-        if not self.remote or req.model != self.remote.backend.name:
-            raise HTTPException(404, "Remote model unavailable")
-        if request.state.scopes is not None and "inference:remote" not in request.state.scopes:
-            raise HTTPException(403, "Key cannot use remote inference")
+        if local_only or not self.remote or req.model != self.remote.backend.name:
+            raise GenerationError(404, "Remote model unavailable")
+        if scopes is not None and "inference:remote" not in scopes:
+            raise GenerationError(403, "Key cannot use remote inference")
         if (req.tools or req.server_tools or req.web_search or req.knowledge_base or req.office_tools
                 or req.task_plan or req.file_ids or req.office_file_ids or images or req.tool_choice
                 or any(m.role not in ("user", "assistant", "system") or not isinstance(m.content, str)
                        or m.model_extra for m in req.messages)):
-            raise HTTPException(400, "Remote inference accepts plain text conversations only")
+            raise GenerationError(400, "Remote inference accepts plain text conversations only")
         return self.remote
 
     def expire(self):
