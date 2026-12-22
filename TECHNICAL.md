@@ -1392,7 +1392,11 @@ Document parsing and knowledge chunking use two disposable workers with a
 60-second deadline. Plugin discovery and execution have two independent slots.
 Linux limits worker address space and Windows limits job memory to 1.5 GiB.
 The gateway caps built-ins and tool lookups at four concurrent calls each.
-Saturated upload requests receive 503. The monitor exposes worker capacity,
+Cancellable document jobs wait in FIFO order for up to five seconds. The
+queue holds at most four waiting jobs and 64 MiB of input. Excess or expired
+requests receive 503. Direct synchronous jobs without a cancellation signal
+still fail fast. The private Office executor admits one PDF OCR job at a time
+within its existing three-slot ceiling. The monitor exposes worker capacity,
 failures and cancellations. Prometheus uses fixed series without user labels.
 `first_answer_seconds` measures queue-inclusive latency to visible answer text.
 Per-workload queue and answer timings, `tool_wait_seconds`, `context_reserved`

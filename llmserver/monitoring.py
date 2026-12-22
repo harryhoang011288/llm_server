@@ -207,7 +207,7 @@ def prometheus(snapshot):
     for worker, counts in snapshot["workers"].items():
         for key, value in counts.items():
             name = "worker_" + worker + "_" + key
-            if key in ("active", "limit"):
+            if key in ("active", "limit", "waiting", "waiting_bytes"):
                 emit(name, value)
             else:
                 emit(name + "_total", value, "counter")

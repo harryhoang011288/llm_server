@@ -112,6 +112,7 @@ class OfficeWorker:
         self._lock = threading.Lock()
         self._capacity = threading.Condition(self._lock)
         self._limit = 3
+        self._ocr_active = 0
         self._idle = []
         self._reused = self._failures = self._healthy = 0
         self._retry_at = 0
@@ -129,6 +130,7 @@ class OfficeWorker:
     def snapshot(self):
         with self._lock:
             return {"status": "ok" if self._target else "unavailable",
+                    "ocr_active": self._ocr_active,
                     "timings": snapshot(), "reused": self._reused, "limit": self._limit,
                     "circuit_open": time.monotonic() < self._retry_at,
                     "port": self.port, "pid": self._target[0] if self._target else None,
@@ -205,13 +207,19 @@ class OfficeWorker:
             raise OfficeError("INVALID_ARGUMENT", "Invalid Office arguments.") from exc
         if len(body) > MAX_REQUEST:
             raise OfficeError("INVALID_ARGUMENT", "Office arguments exceed the worker request limit.")
+        ocr = op == "pdf_ocr"
+
+        def available():
+            return not self._target or (self._active < self._limit and not (ocr and self._ocr_active))
+
         with measure("worker_queue"), self._capacity:
-            if not self._capacity.wait_for(lambda: self._active < self._limit or not self._target, 10):
+            if not self._capacity.wait_for(available, 10):
                 raise OfficeError("WORKER_BUSY", "The Office worker is busy. Try again shortly.")
             target = self._target
             if not target or time.monotonic() < self._retry_at:
                 raise OfficeError("WORKER_UNAVAILABLE", "Office worker unavailable.")
             self._active += 1
+            self._ocr_active += int(ocr)
         try:
             with measure("worker_round_trip"):
                 result, raw = self._request(body, target, op)
@@ -234,6 +242,7 @@ class OfficeWorker:
         finally:
             with self._capacity:
                 self._active -= 1
+                self._ocr_active -= int(ocr)
                 self._capacity.notify_all()
 
     def _connection(self):
