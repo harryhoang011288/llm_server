@@ -22,6 +22,10 @@ _QUESTION_WORDS = frozenset(
 )
 
 
+# Names Windows can't store: some characters (a ":" even hides the text in an invisible stream), device names.
+_BAD_NAME = re.compile(r'[<>:"|?*\x00-\x1f]|^(con|prn|aux|nul|com\d|lpt\d)\.', re.I)
+
+
 def _top_indices(scores, limit=20):
     """Select candidates in linear time, breaking boundary ties by row order."""
     import numpy as np
@@ -186,7 +190,7 @@ class KnowledgeBase:
         return out
 
     def add_file(self, collection: str, filename: str, data: bytes) -> str:
-        filename = os.path.basename(filename or "file").strip() or "file"
+        filename = (filename or "").replace("\\", "/").rsplit("/", 1)[-1].strip() or "file"
         ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
         if ext not in TEXT_EXTS | {"pdf", "docx", "xlsx", "xlsm", "png", "jpg", "jpeg"}:
             raise ValueError(f"{filename}: .{ext or '?'} files aren't supported "
@@ -215,7 +219,8 @@ class KnowledgeBase:
             folder = os.path.join(self.files, collection)
             os.makedirs(folder, exist_ok=True)
             path = os.path.join(folder, filename)
-            if not same and (versions or os.path.exists(path)):
+            unsafe = _BAD_NAME.search(filename) or len(filename.encode("utf-8")) > 200
+            if not same and (versions or unsafe or os.path.exists(path)):
                 # Relative version paths survive restoring a backup elsewhere.
                 path = ".versions/" + did
                 os.makedirs(os.path.join(folder, ".versions"), exist_ok=True)
