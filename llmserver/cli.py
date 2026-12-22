@@ -134,6 +134,8 @@ def main():
                         "of f16, so the same memory holds about twice the context")
     p.add_argument("--host", default=env("HOST", "127.0.0.1"))
     p.add_argument("--port", type=int, default=int(env("PORT", 8000)))
+    p.add_argument("--mcp-worker-port", type=int, default=int(env("MCP_WORKER_PORT", 8002)),
+                   help="Private loopback port for Office execution (0 picks an available port)")
     p.add_argument("--api-key", default=env("API_KEY", None) or None)
     p.add_argument("--password", default=env("PASSWORD", None) or None,
                    help="Sign-in password for other devices (better: set-password with --config)")
@@ -283,6 +285,9 @@ def main():
 
     import asyncio
     import uvicorn
+    if not 0 <= args.mcp_worker_port <= 65535 or (
+            args.mcp_worker_port and args.mcp_worker_port in (args.port, args.proxy_port)):
+        p.error("--mcp-worker-port must be 0-65535 and distinct from the API and proxy ports")
     if args.proxy_port:
         if not is_loopback_name(split_host_port(args.host)[0]):
             # Behind the proxy, the server itself must only be reachable from this machine.
@@ -307,6 +312,9 @@ def main():
         shared.FILES = FileStore(files_dir(args), cfg.get("files_keep_days", 7), cfg.get("files_quota_mb", 200))
     except OSError as e:
         print(f"File storage for tools is off: {e}")
+    if shared.FILES and shared.TOOLS.mcp_tools:
+        from .office_worker import OfficeWorker
+        shared.OFFICE_WORKER = OfficeWorker(args.mcp_worker_port, shared.FILES)
     shared.READ_URL_ANY = bool(read_json(args.config).get("read_url_any_link"))
     parallel = args.parallel if (args.llama_server or args.model == "echo") else 1
     backups = make_backups()

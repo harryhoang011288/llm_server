@@ -261,14 +261,8 @@ def readout(results):
             yield "Showing a selection of the matching excerpts."
 
 
-def translate(store, args, backend, cancel, opts, charge):
-    """Use ordinary, metered inference for text. Small models can loop when generating a JSON array."""
-    from office_tools._mcp_business import translation_input
-    _, parts, _ = translation_input(store, args["file_id"])
-    translate_segments([p.text for p in parts], args, backend, cancel, opts, charge)
-
-
 def translate_segments(parts, args, backend, cancel, opts, charge):
+    """Translate worker-extracted segments with ordinary, metered inference."""
     cache = {}
     for text in parts:
         if cancel.is_set():
@@ -279,14 +273,22 @@ def translate_segments(parts, args, backend, cancel, opts, charge):
         prompt = [{"role": "system", "content": "You are a professional translator. Return only translated text, no commentary."},
                   {"role": "user", "content": f"Translate the following text to {target}. Return only its translation.\n{text}"}]
         tokens = min(opts.get("max_tokens") or 1024, max(64, 2*len(text)+32), 2048)
-        output = []
-        for piece in backend.stream(prompt, cancel, temperature=0, max_tokens=tokens,
-                                    template_kwargs={"enable_thinking": False}):
-            if isinstance(piece, dict):
-                charge(piece)
-                if piece.get("finish_reason") == "length":
-                    raise ValueError("Translation cut off. Use shorter paragraphs.")
-            elif isinstance(piece, str):
-                output.append(piece)
-        cache[text] = "".join(output).strip()
+        for attempt in range(2):
+            if cancel.is_set():
+                return
+            output = []
+            for piece in backend.stream(prompt, cancel, temperature=0, max_tokens=tokens,
+                                        template_kwargs={"enable_thinking": False}):
+                if isinstance(piece, dict):
+                    charge(piece)
+                    if piece.get("finish_reason") == "length":
+                        raise ValueError("Translation cut off. Use shorter paragraphs.")
+                elif isinstance(piece, str):
+                    output.append(piece)
+            cache[text] = "".join(output).strip()
+            if cache[text] and re.findall(r"\d+", cache[text]) == re.findall(r"\d+", text):
+                break
+            prompt[0]["content"] += " Keep every number exactly as written, in order. Provide a nonempty translation."
+        else:
+            raise ValueError("Translation missing or changed numbers. Review the source text.")
     args["translations"] = [cache[text] for text in parts]

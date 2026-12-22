@@ -1,6 +1,9 @@
 """Small, composable spreadsheet operations. Derived tables are ordinary downloadable XLSX files."""
 
 import csv
+from collections import OrderedDict
+from threading import Lock
+from time import monotonic
 import io
 import math
 import re
@@ -147,7 +150,37 @@ def excel_write(store, file_id: FileId, rows: Rows, start_cell: str, sheet: str 
         return save_book(store, book, filename)
 
 
+# FileStore assigns a new immutable ID to every upload and export. Check
+# ownership and expiry before every hit. Retain only small tables, never workbooks.
+_tables = OrderedDict()
+_table_lock = Lock()
+
+
 def table(store, file_id, sheet=""):
+    meta = store.get(file_id)
+    if not getattr(store, "cache_tables", False):
+        return _read_table(store, file_id, sheet)
+    key = (store.user, file_id, meta["created"], sheet)
+    with _table_lock:
+        now = monotonic()
+        while _tables and next(iter(_tables.values()))[0] <= now:
+            _tables.popitem(last=False)
+        cached = _tables.get(key)
+    if cached:
+        _, headers, rows = cached
+        return list(headers), [list(row) for row in rows]
+    headers, rows = _read_table(store, file_id, sheet)
+    if (len(headers)*(len(rows)+1) <= 10000 and
+            sum(len(str(v)) for row in [headers, *rows] for v in row) <= 100000):
+        with _table_lock:
+            _tables.pop(key, None)
+            _tables[key] = monotonic()+60, tuple(headers), tuple(map(tuple, rows))
+            while len(_tables) > 16:
+                _tables.popitem(last=False)
+    return headers, rows
+
+
+def _read_table(store, file_id, sheet):
     ext = store.get(file_id)["name"].lower().rsplit(".", 1)[-1]
     if ext in ("csv", "tsv"):
         text = _decode_text(store.read(file_id, {ext}))

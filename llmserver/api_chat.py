@@ -15,6 +15,7 @@ from .api_generation import GenerationResponse, collect
 from .plan_metrics import PlanMetrics, Sample
 from .plan_runtime import Strategies, task_type
 from .plan_roles import label_target
+from .office_metrics import measure
 from .plan_store import Checkpoint, PlanStore
 from .planning import PlanOptions, approved_steps, choose_mode, plan_frame, request_text
 from .quality import PROFILES, Sampling, apply_profile
@@ -35,7 +36,7 @@ def register(app, deps):
 
     app.state.plan_metrics = PlanMetrics()
     strategies = Strategies()
-    plans = PlanStore(deps.usage_db.path)
+    app.state.plans = plans = PlanStore(deps.usage_db.path)
 
     class Message(BaseModel):
         model_config = {"extra": "allow"}  # e.g. tool_calls, tool_call_id
@@ -317,7 +318,8 @@ def register(app, deps):
                                                 round(1000 * (time.perf_counter() - started)), actions)
                         app.state.plan_metrics.record(req.planning_mode, sample,
                                                       ok and stats.get("finish_reason", "stop") == "stop")
-                    await record(stats, n_chars, ok)
+                    with measure("usage_commit"):
+                        await record(stats, n_chars, ok)
                 yield "data: [DONE]\n\n"
             return GenerationResponse(deps.state["sched"], msgs, opts, events, media_type="text/event-stream",
                                       queue_updates=req.queue_updates,
