@@ -357,3 +357,39 @@ def test_powershell_parser_accepts_scripts(tmp_path):
     r = subprocess.run([exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(checker), *map(str, files)],
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+@pytest.mark.skipif(not shutil.which("powershell"), reason="Windows PowerShell not installed")
+@pytest.mark.parametrize("shared,answer", [(True, "n"), (True, "y"), (False, "n"), (False, "y")])
+def test_windows_uninstall_deletes_only_its_own_files(tmp_path, shared, answer):
+    """-DataDir and -BackupDir may be folders that hold the user's other files. Runs only the part of
+    the script that asks and deletes: the rest touches this PC's real services and shortcuts."""
+    inst, data, backups = tmp_path / "inst", tmp_path / "data", tmp_path / "nas"
+    for d in (inst / "app", data / "models", data / "logs", data / "files", data / "tools", data / "knowledge" / "files", backups):
+        d.mkdir(parents=True)
+    for f in ("config.json", "accounts.db", "accounts.db-journal", "models/m.gguf", "tools/mine.py", "logs/stats.db"):
+        (data / f).write_text("x")
+    (backups / "llm-backup-20260101-030000.zip").write_text("x")
+    if shared:
+        (data / "thesis.docx").write_text("mine")
+        (data / "files" / "photo.jpg").write_text("mine")
+        (backups / "photos.zip").write_text("mine")
+    text = (ROOT / "windows" / "uninstall.ps1").read_text(encoding="ascii")
+    part = text[text.index("$keepModels = $true"):text.index('Write-Host "LLM Server uninstalled."')]
+    script = tmp_path / "part.ps1"
+    script.write_text(f"""function Read-Host($prompt) {{ "{answer}" }}
+$Dir = "{inst}"; $Data = "{data}"
+$cfg = [pscustomobject]@{{ backup_dir = "{backups}" }}
+""" + part, encoding="utf-8-sig")
+    r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+                       capture_output=True, text=True, timeout=120)
+    assert not r.stderr.strip() and not inst.exists(), r.stdout + r.stderr
+    names = sorted(p.name for p in data.iterdir()) if data.exists() else []
+    kept = ["accounts.db", "accounts.db-journal", "config.json", "knowledge", "models", "tools"] if answer == "n" else []
+    if shared:
+        assert names == sorted(set(kept) | {"files", "logs", "thesis.docx", "tools"})
+        assert (data / "files" / "photo.jpg").exists() and "left for you" in r.stdout
+    else:
+        assert names == kept
+    zips = (["llm-backup-20260101-030000.zip"] if answer == "n" else []) + (["photos.zip"] if shared else [])
+    assert (sorted(p.name for p in backups.iterdir()) if backups.exists() else []) == zips

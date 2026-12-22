@@ -8,6 +8,7 @@ import os
 import pytest
 
 from conftest import REMOTE, set_password
+from test_search_models_kb import wait_indexed
 
 pytestmark = pytest.mark.browser
 sync_api = pytest.importorskip("playwright.sync_api")
@@ -160,11 +161,40 @@ def test_member_sees_limited_page(browser, make_server):
     assert pg.errors == []
 
 
+def test_switching_collections_while_files_load(browser, make_server):
+    """A slow answer for the first collection must not add its files to the second one's list."""
+    s = make_server("--model", "echo")
+    pg = browser.new_context().new_page()
+    pg.goto(s.url + "/")
+    ready(pg)
+    names = pg.evaluate("""async () => {
+      const waits = {A: 300, B: 50};
+      api = async path => {
+        const name = new URL(path, location.origin).searchParams.get("collection");
+        if (!name) return {collections: [{name: "A", docs: 1}, {name: "B", docs: 1}], can_edit: true, embeddings: "ok"};
+        await new Promise(r => setTimeout(r, waits[name]));
+        return {docs: [{id: 1, name: name + ".pdf", status: "ready", size: 1, chunks: 1, search: "x"}]};
+      };
+      const first = renderKb("A");
+      await new Promise(r => setTimeout(r, 100));
+      await Promise.all([first, renderKb("B")]);
+      return [...document.querySelectorAll("#kbDocs .n")].map(x => x.textContent);
+    }""")
+    assert names == ["B.pdf"]
+    # an action that fails says so
+    said = []
+    pg.on("dialog", lambda d: (said.append(d.message), d.accept()))
+    pg.evaluate("() => { const b = btn('x', async () => { throw new Error('disk full'); }); document.body.append(b); b.click(); }")
+    pg.wait_for_timeout(200)
+    assert said == ["disk full"]
+
+
 def test_document_answer_has_citations(browser, make_server, docs):
     s = make_server("--model", "echo", "--embed-model", "echo")
     s.post("/api/kb/collections", json={"name": "Work"})
     with open(docs["handbook.txt"], "rb") as f:
         s.post("/api/kb/upload", data={"collection": "Work"}, files={"files": ("handbook.txt", f)})
+    wait_indexed(s)
     pg = page(browser, s)
     ready(pg)
     pg.click("#docs")

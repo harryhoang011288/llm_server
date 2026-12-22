@@ -11,6 +11,10 @@ First versioned distribution of LLM Server.
 - Retry the embedding engine after a failed load, a failed daily backup after an hour, and a service start with an unreadable settings file. Keep indexing after a database error and wait for a free document worker.
 - Stop an update when config.json cannot be read instead of replacing it without the password and keys. Put the old engine back when a tray update cannot swap files. Allow accented letters in the Windows data folder's path.
 - Limit each member's saved chats to 500 MB (adjustable per member, empty for no limit). Limit wrong guesses when changing a password. Refuse to delete the draft model in use.
+- Read table filters strictly: empty and non-number cells never match `<` or `>`, dates cover the whole day, month or year, and an unclear filter gives an error instead of a wrong count. Understand amounts like `$1,000` in chat requests instead of ranking all rows.
+- Keep codes with leading zeros, phone numbers and very long numbers as text in created Excel files. Convert Mb and Gb as bits. Keep brackets that belong to a web link.
+- Delete only LLM Server's own files when uninstalling, so other files in a shared data or backup folder stay.
+- Show an error when a button's action fails. Stop files of two knowledge base collections from mixing when switching quickly.
 
 - Support three inference slots and explicit llama.cpp prompt batch sizes. Compare slot counts, context and batch settings with the peak load driver.
 - Allow one small model round to use otherwise idle context while protecting the next grant for the waiting request. Count these grants in the monitor and Prometheus.

@@ -176,7 +176,7 @@ def basic_actions(extensions, has):
 def row_comparison(question):
     """Bind a single literal predicate before ranking. Reject ambiguous compound filters."""
     pattern = (r'(?:"([^"]+)"|\b(\w+))\s+(?:is\s+)?(greater than|over|above|more than|less than|below|under|'
-               r'at least|at most|trên|dưới|>=|<=|>|<)\s*([+-]?\d+(?:\.\d+)?)(?!\w|[.,]\d)')
+               r'at least|at most|trên|dưới|>=|<=|>|<)\s*[$€£]?\s*([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)(?!\w|[.,]\d)')
     matches = list(re.finditer(pattern, question, re.I))
     if len(matches) > 1:
         raise ValueError("Use one comparison per query.")
@@ -185,7 +185,7 @@ def row_comparison(question):
         operators = {"lt": ("less than", "below", "under", "dưới", "<"),
                      "gte": ("at least", ">="), "lte": ("at most", "<=")}
         op = next((k for k, v in operators.items() if match[3].casefold() in v), "gt")
-        return {"column": match[1] or match[2], "operator": op, "value": match[4]}
+        return {"column": match[1] or match[2], "operator": op, "value": match[4].replace(",", "")}
 
 
 def cell_literal(text):

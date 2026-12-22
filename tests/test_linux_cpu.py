@@ -257,6 +257,35 @@ def make_fake_engine_tgz(tmp_path: Path) -> Path:
 
 
 @LINUX_ONLY
+@pytest.mark.parametrize("shared", [False, True])
+def test_linux_uninstall_deletes_only_its_own_files(tmp_path, shared):
+    """--data-dir and the backup folder may be folders that hold the user's other files."""
+    inst, data, backups = tmp_path / "inst", tmp_path / "data", tmp_path / "nas"
+    for d in (inst, data / "models", data / "logs", data / "files", backups):
+        d.mkdir(parents=True)
+    shutil.copy(INSTALL_SH.parent.parent / "linux" / "uninstall.sh", inst)
+    (inst / "venv" / "bin").mkdir(parents=True)
+    (inst / "venv" / "bin" / "python").symlink_to(sys.executable)
+    (inst / "data-dir.txt").write_text(f"{data}\n")
+    (data / "config.json").write_text(json.dumps({"backup_dir": str(backups)}))
+    (data / "accounts.db").write_text("x")
+    (backups / "llm-backup-20260101-030000.zip").write_text("x")
+    if shared:
+        (data / "thesis.docx").write_text("mine")
+        (data / "files" / "photo.jpg").write_text("mine")
+        (backups / "photos.zip").write_text("mine")
+    r = subprocess.run(["bash", str(inst / "uninstall.sh"), "--yes-delete-data"], capture_output=True, text=True,
+                       env={**os.environ, "HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path / "xdg")}, timeout=60)
+    assert r.returncode == 0 and not inst.exists(), r.stderr
+    if shared:
+        assert sorted(p.name for p in data.iterdir()) == ["files", "logs", "models", "thesis.docx"]
+        assert (data / "files" / "photo.jpg").exists() and "left for you" in r.stdout
+        assert [p.name for p in backups.iterdir()] == ["photos.zip"]
+    else:
+        assert not data.exists() and not backups.exists()
+
+
+@LINUX_ONLY
 @pytest.mark.slow
 def test_linux_desktop_install_run_update_uninstall(tmp_path):
     """The real install.sh in desktop mode (no root, no systemd user service), with a fake engine

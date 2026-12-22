@@ -155,7 +155,7 @@ async function loadUsage() {
   const byDay = Object.fromEntries(j.by_day.map(d => [d.day, d]));
   const days = [];
   for (let i = j.days - 1; i >= 0; i--) {
-    const d = new Date(Date.now() - i * 86400000);
+    const now = new Date(), d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i, 12);  // days of 23 or 25 hours too
     days.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`);
   }
   const max = Math.max(1, ...days.map(d => byDay[d] ? tok(byDay[d]) : 0));

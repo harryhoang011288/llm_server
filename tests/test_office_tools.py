@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 import random
+import re
 import time
 from pathlib import Path
 
@@ -256,6 +257,45 @@ def test_analyze_number_styles(at):
         assert f"**{want}**" in out, (name, out)
 
 
+def test_analyze_filters_never_miscount(at):
+    c = Files(("s.csv", ("Region,Date,Amount,Amount in stock,Origin\n"
+                         "N,2026-03-14 09:00,$100,1,made in China\nN,2026-03-15 10:30,-$40,9,USA\n"
+                         "S,2026-03-16,,7,USA\nS,2026-03-17,5000,n/a,USA\n"
+                         "S,2026-03-18,900,8,USA\nS,2026-03-19,800,8,USA\n").encode()))
+    n = lambda where: int(re.search(r"\*\*(\d+)\*\*", at.run({"operation": "total", "function": "count",
+                                                               "where": where}, c)).group(1))
+    assert n("Amount < 1000") == 4                      # not the empty cell
+    assert n("Date <= 2026-03-15") == 2 and n("Date > 2026-03-15") == 4   # the whole day
+    assert n("Date = 2026-3-15") == 1 and n("Date >= 2026-03") == 6 and n("Date > 2026-03") == 0
+    assert n("Date < 2026-03-15 10:30") == 1 and n("Date != 2026-03-15") == 5
+    assert n("Amount in stock > 5") == 4 and n("Origin = made in China") == 1
+    assert n("Region not in N") == 4 and n("Amount is empty") == 1 and n("Amount >= $900") == 2
+    for bad in ("Date > 3/14/2026", "Date = 3/14/2026", "Date >= yesterday"):
+        with pytest.raises(ValueError, match="YYYY-MM-DD"):
+            n(bad)
+    with pytest.raises(ValueError, match="holds numbers"):
+        n("Amount > lots")
+    out = at.run({"operation": "group", "column": "Amount", "by": "Region"}, c)
+    assert "| N | 60 | 2 |" in out and "1 rows had no number in Amount" in out
+
+
+def test_analyze_reads_old_text_encodings(at):
+    for text in ("Name,Units\nCafé,5\n", "Name,Units\nCafés,5\n"):   # an odd and an even number of bytes
+        for enc in ("cp1252", "utf-8", "utf-16"):
+            out = at.run({"operation": "rows"}, Files(("a.csv", text.encode(enc))))
+            assert text.split("\n")[1].split(",")[0] in out, (text, enc)
+    assert at._num("1\u202f234") == 1234 and at._num("-€1.234,50", True) == -1234.5 and at._num("5 %") == 0.05
+
+
+def test_make_xlsx_keeps_codes_as_text(mf):
+    for text in ("0901234567", "007", "+84901234567", "+84 901 234 567", "12345678901234567", "2024 2025",
+                 "555 123 4567", "--5", "-"):
+        assert mf.cell_value(text) == (text, "@text")
+    for text, want in (("-$40", -40), ("$-40", -40), ("($1,200.50)", -1200.5), ("0", 0), ("0.5", 0.5), ("+5", 5),
+                       ("1 234 567", 1234567), ("40 ₫", 40), ("-5%", -0.05), ("\u22127", -7)):
+        assert mf.cell_value(text)[0] == want, text
+
+
 # ---------------------------------------------------------------- convert
 
 def test_convert_units(cv):
@@ -264,7 +304,9 @@ def test_convert_units(cv):
     assert u(37, "°C", "°F") == "37 °C = 98.6 °F"
     assert u(1200, "sq ft", "m2") == "1,200 sq ft = 111.4836 m2"
     assert u(6.5, "L/100km", "mpg").startswith("6.5 L/100km = 36.18")
-    assert u(1, "GB", "MB") == "1 GB = 1,000 MB"
+    assert u(1, "GB", "MB") == "1 GB = 1,000 MB" and u(1, "gb", "mb") == "1 gb = 1,000 mb"
+    assert u(800, "Mb", "MB") == "800 Mb = 100 MB" and u(100, "Mbps", "MBps") == "100 Mbps = 12.5 MBps"
+    assert u(80, "Mb/s", "MB/s") == "80 Mb/s = 10 MB/s"
     with pytest.raises(ValueError, match="different things"):
         u(5, "km", "kg")
     with pytest.raises(ValueError, match="unknown unit"):

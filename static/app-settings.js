@@ -170,15 +170,15 @@ $("draftOn").onchange = async () => {
   } catch (e) { alert(e.message); }
   loadSearchSettings();
 };
-$("braveKey").addEventListener("change", async () => {
+$("braveKey").addEventListener("change", () => report(async () => {
   await api("/app/v1/settings", { method: "POST", body: JSON.stringify({ brave_api_key: $("braveKey").value }) });
   loadSearchSettings();
-});
-$("braveKey").addEventListener("keydown", async e => {
-  if (e.key === "Enter" && !$("braveKey").value) {
+}));
+$("braveKey").addEventListener("keydown", e => {
+  if (e.key === "Enter" && !$("braveKey").value) report(async () => {
     await api("/app/v1/settings", { method: "POST", body: JSON.stringify({ brave_api_key: "" }) });
     loadSearchSettings();
-  }
+  });
 });
 
 function loadVoices() {

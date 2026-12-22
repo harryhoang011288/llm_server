@@ -73,7 +73,8 @@ def _rows_from_csv(text):
 
 
 def _decode(data):
-    for enc in ("utf-8-sig", "utf-16"):
+    # UTF-16 only with its marker: any even number of bytes "decodes" as UTF-16, into nonsense
+    for enc in ("utf-8-sig", "utf-16") if data[:2] in (b"\xff\xfe", b"\xfe\xff") else ("utf-8-sig",):
         try:
             return data.decode(enc)
         except UnicodeDecodeError:
@@ -270,7 +271,7 @@ def load_table(ctx, file=None, sheet=None, area=None, header_rows=1) -> Table:
     if len([sh for sh in sheets if len(sh[1])>1])>1 and not sheet:
         raise ValueError("Multiple worksheets with data. Specify sheet.")
     for i in range(width):  # text numbers -> numbers, with the column's own decimal style
-        strs = [r[i].strip().strip("$€£¥₫₩₹ ").replace("đ", "").strip() for r in data
+        strs = [_bare(r[i]) for r in data
                 if isinstance(r[i], str) and r[i].strip()]
         if not strs:
             continue
@@ -302,6 +303,14 @@ class Identifier(str):
     pass
 
 
+def _bare(s):
+    """'-$40' -> '-40': the text without its currency sign, keeping a minus in front of it."""
+    s = s.strip().replace("\u2212", "-")
+    sign = re.match(r"([-+])\s*(?=[$€£¥₫₩₹])", s)
+    s = (s[sign.end():] if sign else s).strip("$€£¥₫₩₹ ").replace("đ", "").strip()
+    return sign[1] + s if sign else s
+
+
 def _num(v, eu=False):
     if isinstance(v,Identifier):
         return None
@@ -317,17 +326,17 @@ def _num(v, eu=False):
     neg = t.startswith("(") and t.endswith(")")
     if neg:
         t = t[1:-1]
-    t = t.strip("$€£¥₫₩₹ ").replace("đ", "").strip()
+    t = _bare(t)
     pct = t.endswith("%")
     if pct:
-        t = t[:-1]
+        t = t[:-1].strip()
     if eu:  # 1.234.567,89
         if not _NUMRE_EU.match(t):
             return None
-        t = t.replace(".", "").replace(" ", "").replace(",", ".")
+        t = t.replace(".", "").replace(",", ".")
     elif not _NUMRE.match(t):
         return None
-    x = float(t.replace(",", "").replace(" ", ""))
+    x = float(re.sub(r"[,\s]", "", t))
     x = x / 100 if pct else x
     return -x if neg else x
 
@@ -448,20 +457,59 @@ def parse_where(t: Table, where):
             continue
         if re.search(r"(?i)\s+or\s+", p) and not re.search(r"(?i)\s+in\s+", p):
             raise ValueError("'or' isn't supported in where; use 'Column in A, B' or call the tool twice")
-        found = None
         low = p.lower()
+        names = {h.lower() for h in t.header}
+        # The operator after the longest full column name, else the first one ('Amount in stock > 5'
+        # has two); of those starting at the same place the longest ('>=' before '>').
+        hits = []
         for text, op in _OPS:
-            k = low.find(text)
-            if k > 0:
-                found = (k, text, op)
-                break
-        if not found:
+            for m in re.finditer(re.escape(text), low):
+                k = m.start()
+                if k > 0:
+                    named = low[:k].strip(" '\"`[]") in names
+                    hits.append((not named, -k if named else k, -len(text), k, text, op))
+        if not hits:
             raise ValueError(f"can't read the condition {p!r}; write it like 'Region = North' or 'Amount > 1000'")
-        k, text, op = found
+        *_, k, text, op = min(hits)
         col = find_col(t, p[:k].strip().strip("'\"`[]"), "the column in where")
         val = p[k + len(text):].strip().strip("'\"`")
         conds.append((col, op, val))
     return conds
+
+
+_ORDER = (">", "<", ">=", "<=")
+
+
+def _date_span(val):
+    """(start, end) of the year, month, day or minute a filter names; None if it isn't a date."""
+    m = re.fullmatch(r"(\d{4})(?:[-/.](\d{1,2})(?:[-/.](\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?)?)?", val.strip())
+    if not m:
+        return None
+    y, mo, d, hh, mi, ss = (int(g) if g else None for g in m.groups())
+    try:
+        start = _dt.datetime(y, mo or 1, d or 1, hh or 0, mi or 0, ss or 0)
+        if mo is None:
+            return start, _dt.datetime(y + 1, 1, 1)
+        if d is None:
+            return start, _dt.datetime(y + mo // 12, mo % 12 + 1, 1)
+        return start, start + _dt.timedelta(**({"days": 1} if hh is None else {"minutes": 1} if ss is None
+                                               else {"seconds": 1}))
+    except (ValueError, OverflowError):
+        return None
+
+
+def _check_value(name, op, val, ctype):
+    """Refuses a filter value that can't be compared, instead of quietly matching nothing."""
+    if ctype == "number" and op in _ORDER and _number(val) is None:
+        raise ValueError(f"{name} holds numbers, so compare it with a number, not {val!r}")
+    if ctype == "date" and _date_span(val) is None and (
+            op in _ORDER or op in ("=", "!=") and re.fullmatch(r"\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}", val)):
+        raise ValueError(f"write dates for {name} as YYYY-MM-DD (or YYYY-MM, YYYY), not {val!r}")
+
+
+def _number(val):
+    x = _num(val)
+    return _num(val, True) if x is None else x
 
 
 def _match(cell, op, val, ctype):
@@ -479,19 +527,20 @@ def _match(cell, op, val, ctype):
         return val.lower() not in s.lower()
     if op == "starts":
         return s.lower().startswith(val.lower())
-    a, b = _num(cell), _num(val)
-    if ctype == "number" and a is not None and b is not None:
-        return {"=": a == b, "!=": a != b, ">": a > b, "<": a < b, ">=": a >= b, "<=": a <= b}[op]
-    if ctype == "date" and _date(cell) is not None:
-        v = re.sub(r"[/.]", "-", val)
-        if op == "=":
-            return s.startswith(v)
-        if op == "!=":
-            return not s.startswith(v)
-        # '> 2026-03' means after March 2026; '<= 2026-03' includes March
-        if op in (">", "<="):
-            v = v + "\uffff" if len(v) < 10 else v
-        return {">": s > v, "<": s < v, ">=": s >= v, "<=": s <= v}[op]
+    if op in _ORDER and s == "":
+        return False                        # an empty cell is neither above nor below anything
+    if ctype == "date":
+        d, span = _date(cell), _date_span(val)
+        if d is not None and span:          # '> 2026-03' is after March; '<= 2026-03-15' has all of that day
+            lo, hi = span
+            return {"=": lo <= d < hi, "!=": not lo <= d < hi, ">": d >= hi, "<": d < lo,
+                    ">=": d >= lo, "<=": d < hi}[op]
+    else:
+        a, b = _num(cell), _number(val)
+        if a is not None and b is not None:
+            return {"=": a == b, "!=": a != b, ">": a > b, "<": a < b, ">=": a >= b, "<=": a <= b}[op]
+    if ctype in ("number", "date") and op in _ORDER:
+        return False                        # "n/a" in a number or date column
     sl, vl = s.lower(), val.lower()
     return {"=": sl == vl, "!=": sl != vl, ">": sl > vl, "<": sl < vl, ">=": sl >= vl, "<=": sl <= vl}[op]
 
@@ -500,6 +549,8 @@ def apply_where(t: Table, conds):
     if not conds:
         return t.rows
     types = {c: _col_type([r[c] for r in t.rows]) for c, _, _ in conds}
+    for c, op, v in conds:
+        _check_value(t.header[c], op, v, types[c])
     return [r for r in t.rows if all(_match(r[c], op, v, types[c]) for c, op, v in conds)]
 
 
@@ -609,6 +660,10 @@ def analyze(args, ctx):
         if col is None and func not in ("count",):
             raise ValueError(f"column is missing: which column to {func}? Columns: {', '.join(t.header)}")
         across = find_col(t, args.get("across"), "across") if args.get("across") else None
+        if col is not None and func not in ("count", "count_distinct"):
+            skipped = sum(1 for r in rows if _num(r[col]) is None)
+            if skipped:
+                notes.append(f"{skipped:,} rows had no number in {t.header[col]} and were skipped")
         key = (lambda r: _period(r[by], period)) if period else (lambda r: _text(r[by]) or "(empty)")
         groups = {}
         for r in rows:
