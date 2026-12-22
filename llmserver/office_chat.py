@@ -152,6 +152,36 @@ class OfficePlan(ExecutionPlan):
         return []
 
 
+def requested_rows(rows, question):
+    """Preserve explicit headers even when a model omits them or adds row numbers."""
+    match = re.search(r"\b(?:headers|columns):?\s+([^.;\n]{1,300}?)"
+                      r"(?=\s+(?:and |with )?(?:a |one |the )?(?:data )?rows?\b|[.;\n]|$)", question, re.I)
+    if not match or re.search(r"\b(index|numbered|row numbers?)\b", question, re.I):
+        return rows
+    headers = re.split(r",\s*(?:and )?| and ", match[1], flags=re.I)
+    if len(headers) < 2 or not all(re.fullmatch(r"[\w -]+", h) for h in headers):
+        return rows
+    if rows[0][1:] == headers and all(str(row[0]) == str(i) for i, row in enumerate(rows, 1)):
+        rows = [row[1:] for row in rows]
+    if any(len(row) != len(headers) for row in rows):
+        raise ValueError("Each row must match the requested column count.")
+    if rows[0] != headers:
+        if [str(v).casefold() for v in rows[0]] == [h.casefold() for h in headers]:
+            rows[0] = headers
+        else:
+            rows.insert(0, headers)
+    # Restore unquoted integer literals in explicit comma-separated input rows.
+    # Keep quoted codes, leading zeros and long identifiers as text.
+    for row in rows[1:]:
+        if all(isinstance(v, (str, int)) for v in row):
+            literal = ", ".join(map(str, row))
+            if literal and literal in question[match.end():]:
+                for i, value in enumerate(row):
+                    if isinstance(value, str) and re.fullmatch(r"-?(?:0|[1-9]\d{0,14})", value):
+                        row[i] = int(value)
+    return rows
+
+
 class OfficeChat:
     @classmethod
     def for_request(cls, user, messages, ids):
@@ -253,6 +283,14 @@ class OfficeChat:
             bound.update(sheet="Data", label_column=summary["columns"][0], value_column=summary["columns"][1])
         if name == "chart_create" and "data_filter" in self.results:
             bound["sheet"] = "Data"
+            headers = self.results["data_filter"].get("columns", [])
+            # Bind an explicit "metric by category" to the actual filtered headers.
+            for split in re.finditer(r" (?:by|theo) ", self.question, re.I):
+                before, after = self.question[:split.start()], self.question[split.end():]
+                metrics = [h for h in headers if re.search(r"(?<!\w)" + re.escape(h) + "$", before, re.I)]
+                labels = [h for h in headers if re.match(re.escape(h) + r"(?!\w)", after, re.I)]
+                if len(metrics) == len(labels) == 1 and metrics != labels:
+                    bound.update(value_column=metrics[0], label_column=labels[0])
         if name == "file_convert":
             bound["target"] = "txt" if re.search(r"\b(txt|plain text|văn bản thuần)\b", self.question, re.I) else "pdf"
         if "filename" in fields and not re.search(r"\b(named|called|save as|tên|lưu thành)\b", self.question, re.I):
@@ -277,10 +315,26 @@ class OfficeChat:
                 if bound.get("limit", 0) > 20:
                     raise ValueError("Choose at most 20 groups for a chart.")
                 fields["limit"] = {"type": "integer", "minimum": 1, "maximum": 20}
+        if name == "ppt_create" and re.search(r"\bslides\b", self.question, re.I):
+            # A single free-form paragraph becomes only a subtitle in the PPTX renderer.
+            fields.pop("content")
+            slide = {"type": "object", "required": ["heading", "body"], "additionalProperties": False,
+                     "properties": {k: {"type": "string", "minLength": 1} for k in ("heading", "body")}}
+            fields["slides"] = {"type": "array", "items": slide, "minItems": 2, "maxItems": 20}
+            required.append("slides")
+        if name == "excel_write":
+            cell = re.search(r"\b(?:cell|ô)\s+([a-z]{1,3}[1-9]\d*)\b(?!:)", self.question, re.I)
+            if cell and not re.search(r"\b(?:starting|start|from|beginning|range)\b", self.question, re.I):
+                fields["start_cell"] = {"type": "string", "enum": [cell[1].upper()]}
+                rows = fields["rows"]
+                fields["rows"] = {**rows, "maxItems": 1, "items": {**rows["items"], "maxItems": 1}}
         if name == "excel_read":
             cells = re.search(r"\b[a-z]{1,3}\d+(?::[a-z]{1,3}\d+)?\b", self.question, re.I)
             if cells:
                 bound["cell_range"] = cells[0].upper()
+        if name in ("pdf_read", "word_read", "file_read_text") and not re.search(
+                r"\b(?:characters?|offset|limit|ký tự)\b", self.question, re.I):
+            bound.update(offset=0, limit=4000)
         if name == "pdf_read":
             page = re.search(r"\b(?:page|trang) (\d{1,6})\b", self.question, re.I)
             if page:
@@ -290,6 +344,10 @@ class OfficeChat:
         schema = {"type": "object", "properties": fields, "additionalProperties": False,
                   "required": [k for k in required if k in fields]}
         description = tool.description
+        if "slides" in fields:
+            description = "Create a presentation. Provide one slide per topic with a heading and a short explanation."
+        if name in ("excel_create", "excel_write"):
+            description += " Use only the requested cells. Never prepend row numbers or column letters."
         if name == "data_aggregate":
             description = "Group by a category header (group_by) and aggregate a numeric header (column)."
         return {"type": "function", "function": {"name": name, "description": description,
@@ -371,6 +429,10 @@ class OfficeChat:
                     raise ValueError("Choose an offered tool.")
                 spec, bound = offers[name]
                 args = arguments(fn.get("arguments", "{}"), spec["function"]["parameters"])
+                if name == "ppt_create" and "slides" in args:
+                    args["content"] = "\n\n".join(f'## {s["heading"]}\n{s["body"]}' for s in args.pop("slides"))
+                if name == "excel_create":
+                    args["rows"] = requested_rows(args["rows"], self.question)
                 if name == "data_aggregate" and "excel_inspect" in self.results:
                     sheets = self.results["excel_inspect"]["sheets"]
                     sheet = next((s for s in sheets if s["sheet"] == {**args, **bound}["sheet"]), None)
@@ -395,6 +457,14 @@ class OfficeChat:
             yield "Created " + ", ".join(created) + "."
         elif name in ("file_list", "file_search"):
             yield f'Showing {len(data["files"])} of {data["total"]} saved files.'
+        elif name == "data_profile" and re.search(r"\b(profile|missing|thiếu)\b", self.question, re.I):
+            yield f'{data["rows"]} rows\n\n' + "\n".join(
+                f'- {c["name"]} — {c["missing"]} missing, {c["numeric"]} numeric' for c in data["columns"])
+        elif name == "excel_read" and re.search(r"\b(show|read|display|xem|đọc)\b", self.question, re.I):
+            # Return exact rows. Never ask a small model to transcribe cell positions.
+            yield json.dumps(data["rows"], ensure_ascii=False, indent=2)
+        elif name == "pdf_inspect" and re.search(r"how many|page count|bao nhiêu", self.question, re.I):
+            yield f'{data["pages"]} page' + ("s" if data["pages"] != 1 else "")
         elif name == "file_info":
             yield f'{data["name"]} · {data["size"]:,} bytes · {data["kind"]}'
         else:
@@ -406,7 +476,7 @@ class OfficeChat:
                       {"role": "assistant", "content": "", "tool_calls": [call]},
                       {"role": "tool", "tool_call_id": call["id"],
                        "content": json.dumps(data, ensure_ascii=False)[:6000]}]
-            for chunk in backend.stream(prompt, cancel, **{**opts, "template_kwargs": {"enable_thinking": False}}):
+            for chunk in backend.stream(prompt, cancel, **{**opts, "temperature": 0, "template_kwargs": {"enable_thinking": False}}):
                 if isinstance(chunk, dict):
                     charge(chunk)
                     if chunk.get("finish_reason") == "length":

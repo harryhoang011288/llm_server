@@ -133,3 +133,21 @@ LLM_OFFICE_ENGINE=/path/to/llama-server LLM_OFFICE_MODEL=/path/to/model.gguf \
 The test uploads an XLSX, checks the ranked table and chart inside the downloaded DOCX and
 PDF, verifies the original bytes, asks about the resulting PDF and lists the saved files.
 Set `PLAYWRIGHT_CHROMIUM` to use an existing Chromium executable.
+
+### Run the full live catalog
+
+With the same dependencies, point both paths at a tool-capable llama.cpp build and a local
+GGUF. Run once per model. This explicit test always uses real inference on CPU and needs
+an 8192-token context. It is separate from the default suite so CI needs no model downloads.
+
+```sh
+LLM_OFFICE_ENGINE=/path/to/llama-server LLM_OFFICE_MODEL=/path/to/model.gguf \
+  python -m pytest -qs tests/office_live.py
+```
+
+The test enters 17 natural-language requests in Chromium. It checks the exact tool sequence,
+all 20 tool names, and the returned data. Workflows include filtering rows and plotting them,
+creating a Word report and reading its PDF, merging PDFs in a requested order, and ranking
+sales with an embedded chart and PDF export. It also checks that single-cell edits preserve
+other cells, templates contain the requested substitutions, slides have separate topics,
+and uploaded files remain unchanged. Prompts and tool results appear in the test log.
