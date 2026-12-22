@@ -217,6 +217,30 @@ $("checkUpdate").onclick = async () => {
   }
 };
 
+// Plans are a device preference independent of the active assistant and sampling profile.
+function loadPlanning() {
+  const mode = $("planningMode"), review = $("reviewPlan");
+  const hints = {
+    auto: "Skip simple requests and plan more complex work.",
+    fast: "Start answering immediately. Tools remain available.",
+    standard: "Show a short plan and check results as they arrive.",
+    deep: "Check a draft before showing it. One correction is possible."
+  };
+  mode.value = store.get("llm_planning_mode", "auto");
+  if (!mode.value) mode.value = "auto";
+  review.checked = store.get("llm_review_plan", "off") === "on";
+  const update = () => {
+    review.disabled = mode.value === "fast";
+    $("planningHint").textContent = review.checked && mode.value === "auto"
+      ? "Review every request, including simple ones." : hints[mode.value];
+    store.set("llm_planning_mode", mode.value);
+    store.set("llm_review_plan", review.checked ? "on" : "off");
+  };
+  mode.onchange = review.onchange = update;
+  update();
+}
+loadPlanning();
+
 // Keep sampling overrides local to this chat model, separate from saved assistants.
 const samplingIds = ["top_k", "min_p", "repeat_penalty", "kb_min_similarity"];
 let qualityModel = null;

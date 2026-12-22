@@ -711,3 +711,173 @@ def test_small_model_single_field_memory(browser, make_server):
     assert answers[0] == "Tệp cấu hình: /opt/test.cfg"
     assert all("4111" in v and "/opt/test.cfg" in v for v in answers[1:])
     assert "Stay offline" in answers[-1]
+
+
+def test_live_step_progress(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"), width=1100)
+    ready(pg)
+    pg.wait_for_function("!!current")
+    # Send one event at a time to inspect the DOM between model and tool responses.
+    pg.evaluate(r"""() => {
+      const realFetch = window.fetch;
+      window.fetch = (url, options) => {
+        if (url !== "/v1/chat/completions") return realFetch(url, options);
+        return Promise.resolve(new Response(new ReadableStream({
+          start(controller) {
+            window.emitStep = event => {
+              const data = event ? JSON.stringify(event) : "[DONE]";
+              controller.enqueue(new TextEncoder().encode("data: " + data + "\n\n"));
+              if (!event) controller.close();
+            };
+            options.signal.addEventListener("abort", () => controller.error(new DOMException("Stop", "AbortError")));
+          }
+        })));
+      };
+    }""")
+    pg.fill("#input", "Find the latest release and compare it with the previous one.")
+    pg.press("#input", "Enter")
+    pg.wait_for_function("!!window.emitStep")
+
+    def emit(event):
+        pg.evaluate("event => window.emitStep(event)", event)
+
+    panel = pg.locator(".taskPlan").last
+    emit({"plan": ["Identify the releases", "Check the release notes", "Compare the changes"],
+          "plan_tools": ["prepare", "web_search", "answer"]})
+    pg.wait_for_selector('[aria-current=step]:has-text("Identify the releases")')
+    assert panel.locator("[data-state=pending]").count() == 2
+    search = {"kind": "web", "query": "release notes"}
+    emit({"search": {**search, "status": "searching"}})
+    pg.wait_for_selector('[aria-current=step]:has-text("Check the release notes")')
+    assert panel.locator("[data-state=done]").count() == 1
+    assert panel.locator("[data-state=done] svg.stepBadge path").count() == 1
+    assert panel.locator("[aria-current=step] svg.stepBadge path").count() == 1
+    assert panel.locator("[data-state=pending] svg.stepBadge circle").count() == 1
+    assert all(not text for text in panel.locator(".stepBadge").all_text_contents())
+    assert pg.inner_text("#replyStatus") == "Check the release notes"
+    pg.set_viewport_size({"width": 390, "height": 820})
+    assert panel.evaluate("p => p.scrollWidth <= p.clientWidth")
+    emit({"search": {**search, "status": "done", "results": []}})
+    emit({"plan": ["Explain the missing evidence"], "plan_tools": ["answer"]})
+    pg.wait_for_selector('[aria-current=step]:has-text("Explain the missing evidence")')
+    assert panel.locator(":scope > details ol").first.evaluate("el => getComputedStyle(el).listStyleType") == "none"
+    assert panel.locator("[data-state=done]").count() == 1
+    assert panel.locator("[data-state=insufficient]").count() == 1
+    emit({"choices": [{"delta": {"content": "No sources were found."}}]})
+    emit({"choices": [{"delta": {}, "finish_reason": "stop"}]})
+    emit(None)
+    pg.wait_for_selector("#send.primary")
+    assert panel.evaluate("p => p.open")
+    assert "1 of 3 complete" in panel.inner_text()
+    assert panel.locator("[data-state=insufficient]").count() == 2
+    assert panel.locator("[aria-current=step]").count() == 0
+    pg.evaluate("delete window.emitStep")
+    pg.fill("#input", "Check again")
+    pg.press("#input", "Enter")
+    pg.wait_for_function("!!window.emitStep")
+    emit({"plan": ["Retry the search", "Summarize"], "plan_tools": ["web_search", "answer"]})
+    emit({"search": {**search, "status": "searching"}})
+    emit({"search": {**search, "status": "error", "error": "Unavailable"}})
+    pg.wait_for_selector('[data-state=failed]:has-text("Retry the search")')
+    pg.click("#send")
+    pg.wait_for_selector("[data-state=stopped]")
+    assert panel.evaluate("p => p.open")
+    assert panel.locator("[data-state=done]").count() == 0
+    assert not pg.errors
+
+
+def test_plan_editor_approval_and_modes(browser, make_server):
+    from conftest import FAKE_ENGINE
+    server = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
+    pg = page(browser, server, width=390)
+    ready(pg, "m.gguf")
+    pg.click("#web")
+    pg.click("#toggleSettings")
+    assert pg.input_value("#planningMode") == "auto"
+    pg.select_option("#planningMode", "fast")
+    assert pg.is_disabled("#reviewPlan")
+    pg.click("#toggleSettings")
+    send(pg, "Compare apples and pears")
+    assert pg.locator(".taskPlan:visible").count() == 0
+    assert len(server.engine_requests()) == 1
+    pg.click("#toggleSettings")
+    pg.select_option("#planningMode", "standard")
+    pg.check("#reviewPlan")
+    pg.click("#toggleSettings")
+    pg.fill("#input", "Any news?")
+    pg.press("#input", "Enter")
+    pg.wait_for_selector("#planEditor[open]")
+    assert pg.locator("#planEditor").evaluate("d => d.scrollWidth <= d.clientWidth")
+    assert len(server.engine_requests()) == 2
+    assert not server.get("/health").json()["active"]
+    pg.click("#cancelPlan")
+    pg.wait_for_selector("#send.primary")
+    assert len(server.engine_requests()) == 2
+    pg.fill("#input", "Any news?")
+    pg.press("#input", "Enter")
+    pg.wait_for_selector("#planEditor[open]")
+    pg.click("#addAction")
+    pg.locator("#planRows button").last.click()
+    pg.locator("#planRows button").first.click()
+    pg.locator('#planRows [data-tool="answer"] input').fill("Write a short response")
+    with pg.expect_request("**/v1/chat/completions") as request:
+        pg.click("#approvePlan")
+    pg.wait_for_selector("#send.primary")
+    assert request.value.post_data_json["approved_plan"][0] == {"tool":"answer", "label":"Write a short response"}
+    assert "Approved plan" in pg.locator(".taskPlan").last.inner_text()
+    plan = pg.locator(".taskPlan").last
+    if not plan.evaluate("p => p.open"):
+        plan.locator(":scope > summary").click()
+    assert "Write a short response" in plan.inner_text()
+    assert len(server.engine_requests()) == 4
+    assert not any(r["tool_text"] for r in server.engine_requests() if r.get("tool_text"))
+    pg.reload()
+    ready(pg, "m.gguf")
+    assert pg.input_value("#planningMode") == "standard" and pg.is_checked("#reviewPlan")
+    assert not pg.errors
+
+
+def test_deep_progress_states_and_results(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"), width=360)
+    ready(pg)
+    pg.wait_for_function("!!current")
+    pg.evaluate("""() => {
+        const m = {role:'assistant', answer:'', planningMode:'deep', searches:[]};
+        current.messages.push(m);
+        taskProgress.revise(m, ['Find totals','Summarize','Check'], ['calculator','answer','verify']);
+        const emit = (status, extra={}) => {
+          const event = {kind:'tool', tool:'calculator', status, ...extra};
+          const i = m.searches.length - (status === 'searching' ? 0 : 1);
+          m.searches[i] = event;
+          taskProgress.toolEvent(m,event,i);
+          renderMessages();
+        };
+        emit('searching');
+        emit('error',{error:'Invalid expression'});
+        emit('searching',{retry:true});
+        window.nextPlanEvent = () => {
+          emit('done',{retry:true, summary:'12 + 4 = 16',files:[{name:'total.txt',url:'/api/files/123',size:2}]});
+          taskProgress.stage(m,'checking');
+          taskProgress.stage(m,'correcting');
+          renderMessages();
+        };
+        window.endPlan = () => {
+          taskProgress.stage(m,'',{state:'done',kind:'model and local checks',notes:[],corrected:true});
+          m.answer = '16'; m.finish = 'stop';
+          taskProgress.finish(m);
+          renderMessages();
+        };
+    }""")
+    pg.wait_for_selector('[data-state=retrying]:has-text("Retrying")')
+    pg.evaluate("nextPlanEvent()")
+    pg.wait_for_selector('[data-state=retrying]:has-text("Correcting")')
+    pg.evaluate("endPlan()")
+    panel = pg.locator(".taskPlan").last
+    assert panel.locator("[data-state=failed]").count() == 1
+    assert panel.evaluate("p => p.open")
+    pg.locator('.taskPlan li:has-text("12 + 4") summary').first.click()
+    assert pg.is_visible('.taskPlan a[download="total.txt"]')
+    pg.locator('.taskPlan li:has-text("Corrected and checked") summary').click()
+    assert "Corrected and checked again." in pg.locator(".taskPlan").last.inner_text()
+    assert pg.locator(".taskPlan").last.evaluate("d => d.scrollWidth <= d.clientWidth")
+    assert not pg.errors

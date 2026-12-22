@@ -21,9 +21,12 @@ async function generate(cont = null, maxOverride = null) {
   const auto = !cont && !thinking && $("autoReason").checked && (!me || isAdmin() || lim().thinking) &&
     needsReasoning(chat.messages.at(-1)?.text || "");
   const messages = apiMessages();  // when continuing, ends with the partial answer
+  const planning = $("planningMode").value;
+  const review = !cont && planning !== "fast" && $("reviewPlan").checked;
   const m = cont || { role: "assistant", createdAt: Date.now(), answer: "", reasoning: null, stats: null };
   const base = cont ? { answer: m.answer, completion: (m.stats && m.stats.completion) || 0 } : null;
   if (!cont) chat.messages.push(m);
+  if (cont) taskProgress.answering(m);
   chat._generating = true;
   let complete = false;
   const started = performance.now();
@@ -31,6 +34,16 @@ async function generate(cont = null, maxOverride = null) {
   setBusy(true);
   renderMessages();
   replyStatus("Waiting for reply…");
+  // A progress frame can arrive before the browser dispatches the user's scroll event.
+  const viewport = $("chat");
+  let followedTop = viewport.scrollTop;
+  const respectScroll = () => {
+    if (followReply && viewport.scrollTop < followedTop - 1 &&
+        viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop >= 48) {
+      followReply = false;
+      $("latest").hidden = false;
+    }
+  };
   let raw = "", t0 = 0, pieces = 0, usage = null, tps = null, failed = null, timer = null, finish = null;
   const apply = () => {
     const p = splitThink(raw);
@@ -38,30 +51,62 @@ async function generate(cont = null, maxOverride = null) {
     else { m.reasoning = p.reasoning; m.answer = p.answer; }
     return p;
   };
+  let answering = false, answerStart = 0;
   const paint = () => {
     timer = null;
     const p = apply();
+    const visible = p.answer.slice(answerStart).trimStart();
+    if (!answering && visible && !"<think>".startsWith(visible)) {
+      answering = true;
+      taskProgress.answering(m);
+    }
     if (chat === current && controller === active) {
+      respectScroll();
       $("messages").lastElementChild?._update?.(true, p.thinking);
       scrollDown();
+      followedTop = viewport.scrollTop;
     }
   };
   paint();
   try {
-    const r = await fetch("/v1/chat/completions", {
-      method: "POST", headers: headers(), signal: active.signal,
-      body: JSON.stringify({
-        messages, stream: true, queue_updates: true,
+    const request = {
+        messages, stream: true, queue_updates: true, task_plan: !cont,
+        planning_mode: cont ? undefined : planning,
         verify_answers: !cont,
         ...answerOptions(chat),
+        chat_template_kwargs: { enable_thinking: !cont && !!(thinking || auto) },
         web_search: web && !cont,
         knowledge_base: docsOn && !cont ? (docsCols && docsCols.length ? docsCols : true) : false,
         server_tools: toolsOn && !cont && myTools.length ? toolsPicked() : false,
         timezone: userZone(),
         file_ids: chatFileIds(chat),
         max_tokens: maxOverride || parseInt($("maxTokens").value) || 4096,
-        chat_template_kwargs: { enable_thinking: !cont && !!(thinking || auto) },
-      }),
+    };
+    if (review) {
+      replyStatus("Preparing plan…");
+      const proposed = await fetch("/v1/chat/completions", {
+        method: "POST", headers: headers(), signal: active.signal,
+        body: JSON.stringify({...request, stream: false, plan_preview: true}),
+      });
+      if (needSignIn(proposed)) return;
+      if (!proposed.ok) throw new Error((await proposed.json()).detail || "Plan preview unavailable");
+      const preview = await proposed.json();
+      if (!preview.plan?.length) throw new Error("No plan received. Nothing was run.");
+      if (controller !== active || chat !== current || active.signal.aborted) return;
+      replyStatus("Waiting for approval");
+      const edited = await taskProgress.review(preview, active.signal);
+      if (!edited || active.signal.aborted || controller !== active || chat !== current) {
+        if (chat === current && controller === active) replyStatus("Plan cancelled");
+        return;
+      }
+      request.approved_plan = edited;
+      request.planning_mode = preview.mode;
+      m.approved = true;
+      replyStatus("Starting approved plan…");
+    }
+    const r = await fetch("/v1/chat/completions", {
+      method: "POST", headers: headers(), signal: active.signal,
+      body: JSON.stringify(request),
     });
     if (needSignIn(r)) return;
     if (!r.ok) {
@@ -86,19 +131,44 @@ async function generate(cont = null, maxOverride = null) {
         if (j.error) throw new Error(j.error.message);
         if (Array.isArray(j.verification)) m.verification = j.verification;
         if (controller === active && j.queue_position) replyStatus("Queue position " + j.queue_position);
-        if (controller === active && j.choices?.[0]?.delta?.role) replyStatus("Generating…");
+        if (controller === active && j.choices?.[0]?.delta?.role) replyStatus(cont ? "Continuing…" : "Starting…");
+        if (j.planning_mode) {
+          m.planningMode = j.planning_mode;
+          if (controller === active) replyStatus(j.planning_mode === "fast" ? "Generating…" : "Planning…");
+        }
+        if (j.stage || j.assessment) {
+          taskProgress.stage(m, j.stage, j.assessment);
+          clearTimeout(timer);
+          paint();
+        }
+        if (Array.isArray(j.plan)) {
+          if (j.plan.length) {
+            taskProgress.revise(m, j.plan, j.plan_tools);
+            answering = false;
+            clearTimeout(timer);
+            paint();
+          }
+          if (controller === active && !j.plan.length) replyStatus("Generating…");
+        }
         if (j.usage) usage = j.usage;
         if (j.tokens_per_second) tps = j.tokens_per_second;
         if (j.choices?.[0]?.finish_reason) finish = j.choices[0].finish_reason;
         if (j.search) {  // the model is searching the web
+          if (!m.progress && controller === active && j.search.status !== "searching") replyStatus("Reviewing results…");
+          answerStart = splitThink(raw).answer.length;
+          answering = false;
           m.searches = m.searches || [];
-          const sIdx = m.searches.findIndex(x => x.query === j.search.query && x.tool === j.search.tool && x.status === "searching");
+          const sIdx = m.searches.findIndex(x => x.status === "searching" && (j.search.event_id
+            ? x.event_id === j.search.event_id : x.query === j.search.query && x.tool === j.search.tool && x.kind === j.search.kind));
+          taskProgress.toolEvent(m, j.search, sIdx < 0 ? m.searches.length : sIdx);
           if (sIdx >= 0) m.searches[sIdx] = j.search; else m.searches.push(j.search);
-          if (!timer) timer = setTimeout(paint, 30);
+          clearTimeout(timer);
+          paint();
         }
         const piece = j.choices?.[0]?.delta?.content;
         if (piece) {
-          if (!t0) { t0 = performance.now(); if (controller === active) replyStatus(); }
+          if (!t0) t0 = performance.now();
+          if (!m.progress && controller === active && !$("replyStatus").hidden) replyStatus();
           pieces++; raw += piece;
           if (!timer) timer = setTimeout(paint, Math.min(300, 80 + raw.length / 50));
         }
@@ -112,25 +182,27 @@ async function generate(cont = null, maxOverride = null) {
     clearTimeout(timer);
     apply();
     const secs = t0 ? (performance.now() - t0) / 1000 : 0;
-    if (raw) {
+    if (raw || m.progress) {
       m.finish = active.signal.aborted ? "stopped" : failed ? "error" : finish || "stop";
+      taskProgress.finish(m);
       m.stats = {
         model: info.model || "",
         elapsedMs: Math.round(performance.now() - started),
         firstMs: t0 ? Math.round(t0 - started) : null,
         repeated: repeatedEnding(m.answer),
-        autoReason: !!auto,
+        autoReason: auto,
         tps: tps || (secs > 0.3 ? +(pieces / secs).toFixed(1) : null),
         completion: ((usage && usage.completion_tokens) || pieces || 0) + (base ? base.completion : 0) || null,
         total: (usage && usage.total_tokens) || null,
       };
     }
-    if (!raw && !base) chat.messages.splice(chat.messages.indexOf(m), 1);  // drop an empty reply
+    if (!raw && !base && !m.progress) chat.messages.splice(chat.messages.indexOf(m), 1);  // drop an empty reply
     if (controller !== active) { await save(chat); return; }
     controller = null;
     // Draw the finished reply before Send comes back, so the button never says "done"
     // while the last pieces are still unformatted (saving can take a moment).
     if (chat === current) {
+      respectScroll();
       renderMessages();
       if (raw) updateMeter(m.stats);
       if (raw && !active.signal.aborted && !failed && $("autoRead").checked && m.answer) toggleRead(m, null);

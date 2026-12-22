@@ -106,6 +106,19 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.flush()
             time.sleep(0.02)
 
+        if str(body["messages"][0].get("content")).startswith("Create a public task plan."):
+            task = json.loads(content)
+            steps = ["[answer] Check the request"]
+            if "news" in task["request"]:
+                steps = ["[web_search] Find release news", "[answer] Summarize the updates"]
+                if task["results"] and task["previous_plan"]:
+                    steps = ["[answer] Verify the release against the search results"]
+            send({"content": json.dumps(steps)})
+            send(finish="stop")
+            send(extra={"choices": [], "usage": {"prompt_tokens": 45, "completion_tokens": 10, "total_tokens": 55}})
+            self.wfile.write(b"data: [DONE]\n\n")
+            return
+
         def tool_call(name, args):
             send({"reasoning_content": "I should search."})
             send({"tool_calls": [{"index": 0, "id": "call_1", "type": "function",

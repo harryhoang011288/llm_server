@@ -4,7 +4,7 @@ import asyncio
 import json
 import time
 import uuid
-from typing import List, Optional, Union
+from typing import List, Literal, Optional, Union
 
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 
 from . import state as shared
 from .api_generation import GenerationResponse, collect
+from .planning import PlanOptions, approved_steps, choose_mode, plan_frame
 from .quality import PROFILES, Sampling, apply_profile
 from .tool_contract import ToolProtocolError, check_choice
 from .tools import ToolContext
@@ -43,6 +44,10 @@ def register(app, deps):
         temperature: float = 0.7
         top_p: float = 0.9
         stream: bool = False
+        task_plan: bool = False  # separate web chat plan events
+        planning_mode: Optional[Literal["auto", "fast", "standard", "deep"]] = None
+        plan_preview: bool = False
+        approved_plan: Optional[List[dict[str, str]]] = Field(None, min_length=1, max_length=8)
         queue_updates: bool = False  # optional web chat SSE extension
         chat_template_kwargs: Optional[dict] = None  # e.g. {"enable_thinking": true}
         web_search: bool = False  # let the model search the web (our extension)
@@ -79,7 +84,16 @@ def register(app, deps):
         purpose = request.headers.get("x-purpose", "")
         follow_up = bool(req.messages) and req.messages[-1].role == "tool"  # an app's tool results
         summary = purpose == "summary"
-        user, lim = await check_member(request, "extra" if summary or follow_up else "message",
+        review = req.plan_preview or req.approved_plan is not None
+        if review and (not req.task_plan or req.planning_mode in (None, "fast") or req.tools or summary
+                       or not req.messages or req.messages[-1].role != "user" or req.plan_preview == req.stream
+                       or (req.plan_preview and req.approved_plan) or req.tool_choice not in (None, "auto", "none")):
+            raise HTTPException(status_code=400, detail="Preview a plan separately, then stream the approved request")
+        try:
+            approved = approved_steps(req.approved_plan) if req.approved_plan else ()
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        user, lim = await check_member(request, "extra" if summary or follow_up or req.plan_preview else "message",
                                  [m.model_dump() for m in req.messages])
         if summary:  # the chat page condensing a long chat: plain text in, plain summary out
             req.web_search, req.knowledge_base, req.server_tools, req.tools = False, False, False, None
@@ -107,7 +121,8 @@ def register(app, deps):
             kb_colls = names if req.knowledge_base is True else [c for c in req.knowledge_base if c in names]
         srv_tools = server_tools_for(request, req.server_tools)
         client_tools = clean_client_tools(req.tools)
-        verify = req.verify_answers and not (summary or follow_up or client_tools)
+        verify = (req.verify_answers or review or (req.task_plan and req.planning_mode == "deep")) and not (
+            summary or follow_up or client_tools)
         checker = AnswerCheck(msgs[-1].get("content") if msgs else None,
                               req.tool_choice != "none" and any(t.name == "calculator" and t.source == "built-in"
                                                                for t in srv_tools or [])) if verify else None
@@ -126,7 +141,7 @@ def register(app, deps):
                     tool_ctx=ToolContext(user, req.timezone, user_text(msgs), files))
         cid = f"chatcmpl-{uuid.uuid4().hex[:12]}"
         created = int(time.time())
-        endpoint = ("summary" if summary else "tool result" if follow_up
+        endpoint = ("plan preview" if req.plan_preview else "summary" if summary else "tool result" if follow_up
                     else "documents chat" if req.knowledge_base
                     else "web search chat" if req.web_search else "tools chat" if srv_tools else "chat")
 
@@ -149,16 +164,49 @@ def register(app, deps):
         def chunk(delta, finish=None) -> str:
             return frame(choices=[{"index": 0, "delta": delta, "finish_reason": finish}])
 
+        mode = None
+        if ((req.stream or req.plan_preview) and req.task_plan and not summary and not client_tools
+                and msgs and msgs[-1]["role"] == "user"):
+            if req.planning_mode:
+                mode = choose_mode(msgs, req.planning_mode, bool(files), review)
+                if mode != "fast":
+                    opts["task_plan"] = PlanOptions(mode, req.plan_preview, approved, verify or mode == "deep")
+                    checker = None  # Worker checks the draft against the actual tool outcomes.
+            else:
+                opts["task_plan"] = True
+        if req.plan_preview:
+            # Return the slot to the queue while the user reviews. Never run an answer or a tool here.
+            preview_stats, preview = {}, None
+            try:
+                for piece in await collect(request, deps.state["sched"], msgs, opts):
+                    if isinstance(piece, dict) and "plan" in piece:
+                        preview = {**plan_frame(piece["plan"]), "available": piece["available"], "mode": mode}
+                    elif isinstance(piece, dict) and "usage" in piece:
+                        preview_stats = piece
+                if not preview:
+                    raise HTTPException(status_code=503, detail="Plan preview unavailable")
+                return {**preview, "usage": preview_stats.get("usage")}
+            finally:
+                await record(preview_stats, 0, bool(preview))
+
         if req.stream:
             async def events(pieces):
                 stats, n_chars, ok = {}, 0, False
                 try:
                     yield chunk({"role": "assistant"})
+                    if mode:
+                        yield frame(choices=[], planning_mode=mode)
                     async for piece in pieces:
                         if checker:
                             checker.add(piece)
                         if isinstance(piece, dict):
-                            if "search" in piece:  # tell the client what's being searched
+                            if "plan" in piece:
+                                yield frame(choices=[], **plan_frame(piece["plan"]))
+                            elif "assessment" in piece:
+                                yield frame(choices=[], verification=piece["assessment"]["notes"], **piece)
+                            elif "stage" in piece:
+                                yield frame(choices=[], **piece)
+                            elif "search" in piece:  # tell the client what's being searched
                                 yield frame(choices=[], search=piece["search"])
                             elif "tool_calls" in piece:  # calls to the app's own tools
                                 yield chunk({"tool_calls": openai_calls(piece["tool_calls"], True)})
