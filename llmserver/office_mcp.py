@@ -38,7 +38,8 @@ class OfficeTool(Tool):
         def invoke(args, store):
             return fn(store, **model.model_validate(args).model_dump())
 
-        super().__init__(fn.__name__, inspect.getdoc(fn), schema, invoke, source="Office MCP")
+        super().__init__(fn.__name__, inspect.getdoc(fn), schema, invoke, source="Office MCP",
+                         requires="web" if fn.__name__.startswith("web_") else None)
         self.writes = writes
 
 
@@ -50,7 +51,9 @@ def tool(fn=None, *, writes=False):
 def catalog():
     from office_tools import _mcp_files, _mcp_tables, _mcp_reports
     from office_tools import _mcp_archive, _mcp_word, _mcp_pdf, _mcp_ppt, _mcp_review
-    modules = (_mcp_files, _mcp_tables, _mcp_reports, _mcp_archive, _mcp_word, _mcp_pdf, _mcp_ppt, _mcp_review)
+    from office_tools import _mcp_research, _mcp_business, _mcp_finance
+    modules = (_mcp_research, _mcp_business, _mcp_finance,
+               _mcp_files, _mcp_tables, _mcp_reports, _mcp_archive, _mcp_word, _mcp_pdf, _mcp_ppt, _mcp_review)
     return tuple(t for module in modules
                  for t in vars(module).values() if isinstance(t, OfficeTool))
 
@@ -123,7 +126,7 @@ class OfficeEndpoint:
         async def discover():
             return [types.Tool(name=t.name, description=t.description, inputSchema=t.parameters,
                                annotations=types.ToolAnnotations(readOnlyHint=not t.writes,
-                                   destructiveHint=False, idempotentHint=not t.writes, openWorldHint=False))
+                                   destructiveHint=False, idempotentHint=not t.writes, openWorldHint=t.requires == "web"))
                     for t in shared.TOOLS.for_user(user, mcp=True)]
 
         @server.call_tool(validate_input=False)

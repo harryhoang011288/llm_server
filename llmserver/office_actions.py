@@ -132,7 +132,10 @@ def bindings(chat, name):
     if name == "office_package_files":
         if outputs:
             # Package final copies only. Never include a pre-redaction PDF or the source by default.
-            generated = {extension(d): d["file_id"] for _, d in outputs if "file_id" in d}
+            generated = {(n if n in ("invoice_extract", "expense_reconcile", "web_extract_table",
+                                      "web_save_sources", "extract_action_items", "project_timeline",
+                                      "meeting_minutes", "document_translate") else extension(d)): d["file_id"]
+                         for n, d in outputs if "file_id" in d}
             ids = list(generated.values())
         else:
             files = selected()

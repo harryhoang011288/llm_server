@@ -9,7 +9,7 @@ import re
 from pathlib import Path
 from time import perf_counter
 
-from . import office_actions, state as shared
+from . import office_actions, office_workflows, state as shared
 from .extract import TEXT_EXTS
 from .plan_execution import ExecutionPlan, LOCAL
 from .office_mcp import invoke, ranking_text
@@ -26,7 +26,7 @@ INPUTS = {
     "file_convert": {"docx", "pdf"}, "file_read_text": TEXT_EXTS,
 }
 LABELS = {
-    **office_actions.LABELS,
+    **office_actions.LABELS, **office_workflows.LABELS,
     "file_list": "List saved files", "file_search": "Find matching files", "file_info": "Check file details",
     "file_read_text": "Read the text file", "file_convert": "Convert the document",
     "excel_inspect": "Inspect workbook sheets and headers", "excel_read": "Read spreadsheet cells",
@@ -39,7 +39,7 @@ LABELS = {
 }
 
 
-def route(text, extensions):
+def route(text, extensions, workflow_extensions=None):
     """Ordered stages, with alternatives within a stage. Only explicit writes may create files."""
     def has(pattern):
         return bool(re.search(r"\b(?:" + pattern + r")\b", text))
@@ -48,7 +48,12 @@ def route(text, extensions):
         return []
     if has(r"how (?:do|can|to|would|should)|explain how|teach me|tutorial|do not|don’t|don't|never|"
            r"without (?:creating|making|writing|saving)|"
-           r"cách|hướng dẫn|làm sao|không cần|search the web|web search|tìm trên web"):
+           r"cách|hướng dẫn|làm sao|không cần"):
+        return []
+    workflow = office_workflows.actions(text, workflow_extensions or extensions)
+    if workflow:
+        return workflow
+    if has(r"search the web|web search|tìm trên web"):
         return []
     stages = office_actions.actions(text, extensions) or basic_actions(extensions, has)
     if office_actions.package_requested(text) and (not stages or stages[-1][0] in {
@@ -199,18 +204,19 @@ def requested_rows(rows, question):
 
 class OfficeChat:
     @classmethod
-    def for_request(cls, user, messages, ids):
+    def for_request(cls, user, messages, ids, web=False):
         tools = {t.name: t for t in shared.TOOLS.for_user(user, mcp=True)}
         if not tools:
             return None
         files = [m for fid in dict.fromkeys(ids) if (m := shared.FILES.get(user["id"], fid))]
         text = _latest(messages)
         named = [f for f in files if f["name"].casefold() in text]
-        stages = route(text, {ext(f) for f in named or files})
+        # Workflows can refer to one file by name and several others by format.
+        stages = route(text, {ext(f) for f in named or files}, {ext(f) for f in files})
         if not stages:
             return None
         # Never substitute a different action for an unavailable requested operation.
-        if any(group[0] not in tools for group in stages):
+        if any(group[0] not in tools or (tools[group[0]].requires == "web" and not web) for group in stages):
             return None
         from office_tools._mcp_files import Store
         instance = cls()
@@ -228,7 +234,9 @@ class OfficeChat:
         """Resolve inputs only from this chat and successful steps of the current request."""
         if name == "file_convert":
             for tool in reversed(self.results):
-                if tool in office_actions.WRITERS["docx"]:
+                if tool in office_actions.WRITERS["docx"] or (
+                        tool in ("meeting_minutes", "document_translate", "executive_report")
+                        and ext(self.results[tool]) == "docx"):
                     return [self.results[tool]]
         if name == "chart_create":
             for prior in ("data_aggregate", "data_filter"):
@@ -272,7 +280,11 @@ class OfficeChat:
         fields = dict(tool.parameters["properties"])
         required = list(tool.parameters.get("required", []))
         bound = {}
-        if name in office_actions.LABELS:
+        if name in office_workflows.LABELS:
+            bound.update(office_workflows.bindings(self, name))
+            if name == "document_translate":
+                fields.pop("translations")
+        elif name in office_actions.LABELS:
             bound.update(office_actions.bindings(self, name))
         elif "file_id" in fields or "file_ids" in fields:
             files = self.sources(name)
@@ -364,6 +376,8 @@ class OfficeChat:
         schema = {"type": "object", "properties": fields, "additionalProperties": False,
                   "required": [k for k in required if k in fields]}
         description = tool.description
+        if name == "document_translate":
+            description = "Translate the attached document into the requested language. The host processes its paragraphs."
         if "slides" in fields:
             description = "Create a presentation. Provide one slide per topic with a heading and a short explanation."
         if name in ("excel_create", "excel_write"):
@@ -378,6 +392,11 @@ class OfficeChat:
         for name, data in self.results.items():
             context[name] = {k: data[k] for k in ("sheets", "columns", "rows", "matched_rows") if k in data}
         request = self.question
+        if "email_draft" in names:
+            if "email_summarize_thread" in self.results:
+                context["thread"] = self.results["email_summarize_thread"]["summary"][:2500]
+            elif self.attached:
+                context["attachment"] = str(messages[-1]["content"]).partition("</file>")[0][:2000]
         if not context and any(n in names for n in ("word_create", "ppt_create", "excel_create", "data_aggregate",
                                                      "data_filter", "chart_create", "word_apply_template")):
             # The chat already supplies a table preview or text in its last user message.
@@ -470,7 +489,13 @@ class OfficeChat:
     def answer(self, backend, messages, cancel, opts, charge, call):
         name = next(reversed(self.results))
         data = self.results[name]
-        if self.tools[name].writes:
+        if any(n in office_workflows.LABELS for n in self.results):
+            lines = list(office_workflows.readout(self.results))
+            files = [d["name"] for d in self.results.values() if "file_id" in d]
+            if files:
+                lines.append("Created " + ", ".join(files) + ".")
+            yield "\n\n".join(lines)
+        elif self.tools[name].writes:
             if "data_aggregate" in self.results:
                 yield ranking_text(self.results["data_aggregate"]) + "\n\n"
             created = [d["name"] for n, d in self.results.items() if self.tools[n].writes]
@@ -542,6 +567,8 @@ class OfficeChat:
                 break
             try:
                 selected = self.select(backend, messages, cancel, group, opts, charge)
+                if selected and selected[0] == "document_translate":
+                    office_workflows.translate(self.store, selected[1], backend, cancel, opts, charge)
             except ValueError as exc:
                 yield {"stage": "waiting"}
                 yield str(exc)
@@ -570,9 +597,15 @@ class OfficeChat:
                 yield {"stage": "waiting"}
                 yield "Office operation failed. " + reason
                 break
+            existing = office_workflows.references(self.results)
             data = self.results[name] = result["data"]
             step.state = "done"
             event.update(status="done", outcome="done", results=[], result_count=1, summary=data.get("name") or LABELS[name])
+            if data.get("sources"):
+                refs = office_workflows.references(self.results)
+                event["results"] = [{"n": i, "title": s["title"] or url, "url": url}
+                                    for i, (url, s) in enumerate(refs.items(), 1) if url not in existing]
+                event["result_count"] = len(data["sources"])
             if writing:
                 event["files"] = [shared.FILES.public({**data, "id": data["file_id"]})]
             elif name in ("file_list", "file_search", "file_info"):

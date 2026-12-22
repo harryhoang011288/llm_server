@@ -1,0 +1,277 @@
+"""Select research and professional workflows. Models never choose file IDs or arbitrary links."""
+import re
+
+from .office_actions import DOCUMENTS, TABLES, extension, package_requested
+
+LABELS = {
+    "web_research": "Research the topic and collect evidence",
+    "web_search_advanced": "Search with the requested filters",
+    "web_extract_table": "Export the public HTML table",
+    "web_compare_sources": "Compare the published values",
+    "web_verify_claims": "Check statements against the sources",
+    "web_extract_data": "Read the requested fields from the pages",
+    "web_search_news": "Find recent dated news",
+    "web_search_documents": "Find public PDF documents",
+    "web_monitor_changes": "Check for page changes and save a snapshot",
+    "web_save_sources": "Save the source register",
+    "meeting_minutes": "Prepare meeting minutes",
+    "extract_action_items": "Export action items",
+    "email_draft": "Prepare an unsent email",
+    "email_summarize_thread": "Summarize the email thread",
+    "contract_review": "Locate contract terms for review",
+    "invoice_extract": "Extract invoice details",
+    "expense_reconcile": "Reconcile expenses and payments",
+    "document_translate": "Translate a document copy",
+    "project_timeline": "Create a weekly Gantt chart",
+    "executive_report": "Prepare a management briefing",
+}
+LINK = re.compile(r'https?://[^\s<>"“”]+', re.I)
+QUOTED = re.compile(r'["“]([^"”]+)["”]')
+LOOKUPS = {"web_search_advanced", "web_search_documents", "web_search_news", "web_research"}
+SINGLE = {"web_monitor_changes", "web_extract_table"}
+
+
+def actions(text, extensions):
+    urls = LINK.findall(text)
+    intent = LINK.sub(" ", QUOTED.sub(" ", text))
+
+    def has(pat):
+        return bool(re.search(r"\b(?:" + pat + r")\b", intent))
+
+    steps = []
+    if has(r"what is|what are|why|describe how|can you explain|là gì|without|avoid|do not|don't|don’t"):
+        return []
+    find = has(r"find|search|look up|get|gather|collect|tìm|tra cứu")
+    public = has(r"web|online|internet|public|published|trên mạng|trên web")
+    if has(r"research|investigate online|nghiên cứu") and not has(r"research papers?|research documents?"):
+        if has(r"web research|online|on the web|public sources|research on|nghiên cứu") or re.match(
+                r"^(?:please |can you |could you )?(?:research|investigate online)\b", intent):
+            steps.append("web_research")
+    elif find and has(r"news|headlines|tin tức"):
+        steps.append("web_search_news")
+    elif find and has(r"pdfs?|research papers?|public documents?|manuals?|regulations?") and has(
+            r"web|online|public|published|research papers?|site|trên mạng"):
+        steps.append("web_search_documents")
+    elif find and has(r"advanced (?:web )?search|search within|site|domain|only on|tìm kiếm nâng cao|"
+                       r"(?:search|web|online).{0,100}(?:\.\w{2,6}|after|before|since|language|country)"):
+        steps.append("web_search_advanced")
+    if extensions and steps and not public and has(r"attached|documents?|these files|my files|uploads?|đính kèm"):
+        steps.clear()
+    if urls:
+        if has(r"monitor|watch|snapshot|check (?:for )?changes|changed|theo dõi"):
+            steps.append("web_monitor_changes")
+        if has(r"extract|export|download|save|copy|trích xuất|xuất") and has(r"table|bảng"):
+            steps.append("web_extract_table")
+        elif has(r"extract|collect|pull|trích xuất") and has(r"fields?|data|prices?|values?|trường"):
+            steps.append("web_extract_data")
+    if urls or steps:
+        if has(r"compare|contrast|so sánh"):
+            steps.append("web_compare_sources")
+        if has(r"verify|fact.check|check (?:the )?claims?|xác minh"):
+            steps.append("web_verify_claims")
+        if has(r"save|archive|export|lưu") and has(r"sources?|references?|citations?|nguồn"):
+            steps.append("web_save_sources")
+    if extensions:
+        if has(r"meeting minutes|minutes (?:of|for|from)|biên bản") and has(
+                r"create|prepare|draft|make|turn|generate|write|produce|compile|record|tạo|soạn|lập"):
+            steps.append("meeting_minutes")
+        if has(r"action items?|task list|đầu việc") and has(r"identify|list|extract|export|create|find|pull|trích xuất|liệt kê"):
+            steps.append("extract_action_items")
+        if has(r"e-?mails?|mail thread|thư điện tử") and has(r"summarize|summarise|recap|summary|tóm tắt"):
+            steps.append("email_summarize_thread")
+        if has(r"contract|agreement|hợp đồng") and has(r"review|flag|check|analy[sz]e|audit|rà soát|kiểm tra"):
+            steps.append("contract_review")
+        if has(r"invoices?|hóa đơn") and has(r"extract|capture|read|trích xuất|đọc") and "pdf" in extensions:
+            steps.append("invoice_extract")
+        if has(r"reconcile|match|đối chiếu") and has(r"expenses?|receipts?|invoices?|payments?|chi phí|thanh toán"):
+            steps.append("expense_reconcile")
+        if has(r"translate|dịch") and extensions & {"docx", "pptx"}:
+            steps.append("document_translate")
+        if has(r"gantt|project timeline|project schedule|tiến độ dự án") and has(
+                r"create|make|build|draw|generate|prepare|turn|produce|export|tạo|vẽ|lập"):
+            steps.append("project_timeline")
+    if has(r"draft|compose|write|prepare|soạn") and has(r"e-?mail|reply|thư điện tử"):
+        steps.append("email_draft")
+    if (extensions or steps) and has(r"executive (?:summary|brief|report)|management (?:briefing|report)|báo cáo điều hành"):
+        steps.append("executive_report")
+    if not steps:
+        return []
+    if (set(steps) & {"executive_report", "meeting_minutes"} or
+            "document_translate" in steps and "docx" in extensions) and has(r"pdf") and has(
+                r"(?:export|convert|save|as|to|xuất|sang) (?:a |an |to |as )?pdf|pdf copy"):
+        steps.append("file_convert")
+    if package_requested(text):
+        steps.append("office_package_files")
+    return [(step,) for step in steps]
+
+
+def references(results):
+    return {s["url"]: s for data in results.values() for s in data.get("sources", [])}
+
+
+def web_bindings(chat, name, quoted):
+    request = chat.question
+    urls = list(dict.fromkeys(s.rstrip(".,;:!?)") for s in LINK.findall(request)))
+    prior = references(chat.results)
+    chat.store.evidence = prior
+    text = QUOTED.sub(" ", request).lower()
+    bound = {}
+    if name in LOOKUPS:
+        if quoted:
+            bound["query"] = quoted[0]
+        if name in ("web_search_advanced", "web_search_documents"):
+            domain = re.search(r"(?:\b(?:site|domain|on|from|within|to)\s*:?\s*)([a-z0-9.-]+\.\w+)\b", text)
+            bound["domain"] = domain[1] if domain else ""
+        if name == "web_search_advanced":
+            bound.update(after="", before="", country="", language="", file_type="")
+            for language, code in (("english", "en"), ("vietnamese", "vi"), ("french", "fr"), ("german", "de")):
+                if re.search(r"\bin "+language+r"\b", text):
+                    bound["language"] = code
+            if "html" in text:
+                bound["file_type"] = "html"
+            for key, pat in [("after", "(?:after|since)"), ("before", "before")]:
+                day = re.search(r"\b"+pat+r"\s+(\d{4}-\d\d-\d\d)", text)
+                if day:
+                    bound[key] = day[1]
+            for key in ("country", "language"):
+                code = re.search(r"\b"+key+r"\s*[:=]?\s*([a-z]{2})\b", text)
+                if code:
+                    bound[key] = code[1]
+        if name == "web_search_news":
+            days = re.search(r"(\d{1,4}) days?", text)
+            bound["days"] = int(days[1]) if days else 30
+        return bound
+    if name in SINGLE:
+        if len(urls) != 1:
+            raise ValueError("Paste one public URL in the request.")
+        bound["url"] = urls[0]
+        if name == "web_extract_table":
+            table = re.search(r"(?:table|bảng)\s*#?(\d{1,3})", text)
+            bound["table_number"] = int(table[1]) if table else 1
+    else:
+        # Never take a link from file content, model arguments or other web pages.
+        bound["urls"] = urls or list(prior)[:5]
+        if not bound["urls"]:
+            raise ValueError("Give public links or request a search first.")
+    if name == "web_compare_sources" and quoted:
+        bound["field"] = quoted[-1]
+    if name == "web_verify_claims" and quoted:
+        bound["claims"] = quoted[1:] if any(k in LOOKUPS for k in chat.results) and len(quoted) > 1 else quoted
+    if name == "web_extract_data" and quoted:
+        bound["fields"] = quoted
+    return bound
+
+
+def bindings(chat, name):
+    request = chat.question
+    quoted = QUOTED.findall(request)
+    if name.startswith("web_"):
+        return web_bindings(chat, name, quoted)
+
+    def files(types):
+        available = [f for f in chat.files if extension(f) in types]
+        named = [f for f in available if f["name"].casefold() in request.casefold()]
+        if named:
+            return sorted(named, key=lambda f: request.casefold().index(f["name"].casefold()))
+        if any(re.search(r"\w\." + re.escape(ext) + r"\b", request, re.I) for ext in types):
+            raise ValueError("Please attach the named file.")
+        return available
+
+    if name == "executive_report":
+        refs = list(references(chat.results).values())[:5]
+        ids = [f["id"] for f in files(DOCUMENTS | TABLES)] if not refs or chat.attached else []
+        ids.extend(r["file_id"] for k, r in chat.results.items() if k in ("web_extract_table", "expense_reconcile"))
+        return {"file_ids": ids, "references": refs, "title": "Executive report"}
+    if name == "email_draft":
+        confirm = re.search(r"\bconfirm(?:ing)? (?:that )?([^\n]+?)(?:[.!?]?$)", request, re.I)
+        if confirm:
+            fact = confirm[1].strip()
+            return {"body": f"Hello,\n\nI’m writing to confirm that {fact}.\n\nBest regards"}
+        return {}
+    if name == "invoice_extract":
+        return {"file_ids": [f["id"] for f in files({"pdf"})]}
+    if name == "expense_reconcile":
+        sheets = files(TABLES)
+        if "invoice_extract" in chat.results and len(sheets) == 1:
+            left, right = chat.results["invoice_extract"]["file_id"], sheets[0]["id"]
+        elif len(sheets) == 2:
+            if re.search(r"payment|paid", sheets[0]["name"], re.I):
+                sheets.reverse()
+            left, right = (s["id"] for s in sheets)
+        else:
+            raise ValueError("Attach an expense table and a payment table, or extract invoices first.")
+        return {"expense_file_id": left, "payment_file_id": right}
+    formats = {"project_timeline": TABLES, "document_translate": {"pptx", "docx"}}.get(name, DOCUMENTS-TABLES)
+    selected = files(formats)
+    if len(selected) != 1:
+        raise ValueError("Please attach or name one source document for this step.")
+    bound = {"file_id": selected[0]["id"]}
+    if name == "document_translate":
+        language = re.search(r"\b(?:into|to|sang)\s+((?:tiếng )?[\w-]+)", request, re.I)
+        if language:
+            bound["language"] = language[1]
+    return bound
+
+
+def text(value):
+    """Display untrusted excerpts as plain text, not Markdown links, images or counterfeit citations."""
+    return re.sub(r"([\\\[\]!*<>#_\x60|])", r"\\\1", str(value))
+
+
+def readout(results):
+    refs = references(results)
+    ids = {url: i for i, url in enumerate(refs, 1)}
+    for name, data in results.items():
+        if name not in LABELS:
+            continue
+        if data.get("summary"):
+            yield text(data["summary"])
+        sources = data.get("sources", [])
+        if name in LOOKUPS:
+            for s in sources:
+                label = s["published"] or s["kind"]
+                yield f'[{ids[s["url"]]}] {text(s["title"])} ({text(label)}) — {text(s["quote"])}'
+        for field in ("values", "records"):
+            for s, value in zip(sources, data.get(field, [])):
+                if isinstance(value, dict):
+                    value = ", ".join(f'{k} = {v or "missing"}' for k, v in value.items())
+                yield f'[{ids[s["url"]]}] {text(value or "missing")}'
+        for check in data.get("checks", []):
+            evidence = " ".join(f'[{ids[sources[n-1]["url"]]}]' for n in check["quoted_by"])
+            yield text(check["claim"]) + " — " + (evidence or "Exact statement not found")
+            for diff in check["different_numbers"]:
+                n = ids[sources[diff["source"]-1]["url"]]
+                yield f'Different figure [{n}] — {text(diff["quote"])}'
+        for finding in data.get("findings", []):
+            yield text(f'{finding["location"]} — {", ".join(finding["topics"])} — {finding["quote"]}')
+        for line in data.get("changes", []):
+            yield text(line)
+        if data.get("truncated"):
+            yield "Showing a selection of the matching excerpts."
+
+
+def translate(store, args, backend, cancel, opts, charge):
+    """Use ordinary, metered inference for text. Small models can loop when generating a JSON array."""
+    from office_tools._mcp_business import translation_input
+    _, parts, _ = translation_input(store, args["file_id"])
+    cache = {}
+    for p in parts:
+        if cancel.is_set():
+            return
+        if p.text in cache:
+            continue
+        target = args["language"]
+        prompt = [{"role": "system", "content": "You are a professional translator. Return only translated text, no commentary."},
+                  {"role": "user", "content": f"Translate the following text to {target}. Return only its translation.\n{p.text}"}]
+        tokens = min(opts.get("max_tokens") or 1024, max(64, 2*len(p.text)+32), 2048)
+        output = []
+        for piece in backend.stream(prompt, cancel, temperature=0, max_tokens=tokens,
+                                    template_kwargs={"enable_thinking": False}):
+            if isinstance(piece, dict):
+                charge(piece)
+                if piece.get("finish_reason") == "length":
+                    raise ValueError("Translation cut off. Use shorter paragraphs.")
+            elif isinstance(piece, str):
+                output.append(piece)
+        cache[p.text] = "".join(output).strip()
+    args["translations"] = [cache[p.text] for p in parts]

@@ -69,6 +69,10 @@ def render(page):
 @tool
 def pdf_ocr(store, file_id: FileId, page_number: int = 1):
     """Recognize text on a scanned PDF page locally. Pages start at 1. Check against the image."""
+    return recognize_page(store, file_id, page_number)
+
+
+def recognize_page(store, file_id, page_number):
     raw = store.read(file_id, {"pdf"})
     require(1 <= page_number <= len(pdf(store, file_id).pages), "Choose an existing page.")
     if os.name == "nt":

@@ -1185,3 +1185,19 @@ def test_specialist_roles_and_opt_out(browser, make_server):
         send(pg, q)
     assert not req.value.post_data_json["plan_specialists"]
     assert not pg.errors
+
+
+def test_office_workflows_browser(browser, make_server, tmp_path):
+    """Use the same public-source fixtures and file checks as the two explicit live runs."""
+    import json
+    from conftest import FAKE_ENGINE
+    from office_workflows_live import exercise
+    from test_office_mcp import WORKFLOWS
+    from workflow_examples import corpus
+
+    replies = dict.fromkeys(WORKFLOWS | {"office_package_files", "file_convert"}, {})
+    replies.update(email_draft={"subject": "Sample shipment"}, web_search_documents={"query": "Atlas shipping"})
+    with corpus() as site:
+        server = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf",
+                             env={**site.env, "FAKE_FUNCTIONS": json.dumps(replies), "FAKE_TRANSLATION": "Bonjour"})
+        exercise(browser, server, tmp_path, site)

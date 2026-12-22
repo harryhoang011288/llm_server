@@ -174,7 +174,9 @@ class Handler(BaseHTTPRequestHandler):
                 return tool_call("web_search", {"query": "llama.cpp latest release"})
             if last["role"] == "user" and "search_documents" in tools and "policy" in text:
                 return tool_call("search_documents", {"query": "vacation policy"})
-            if last["role"] == "tool":
+            if not tools and os.environ.get("FAKE_TRANSLATION") and text.startswith("translate the following"):
+                send({"content": os.environ["FAKE_TRANSLATION"]})
+            elif last["role"] == "tool":
                 send({"reasoning_content": "The results answer it."})
                 for w in ["The ", "answer ", "is ", "here ", "[1]."]:
                     send({"content": w})

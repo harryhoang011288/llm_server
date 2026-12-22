@@ -361,7 +361,7 @@ function assistantBubble(m, i) {
       a.textContent = `[${r.n}] ${r.title}`; a.title = r.url;
       srcs.appendChild(a);
     }
-    const searched = (m.searches || []).some(x => x.kind !== "tool");
+    const searched = (m.searches || []).some(x => x.kind !== "tool" || x.results?.length);
     const linked = m.answer;
     if (m.answer) {
       if (streaming || formatted.get(m)?.text !== linked) {

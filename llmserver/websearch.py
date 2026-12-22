@@ -121,9 +121,14 @@ class SearchBlocked(Exception):
     """The search engine answered with a bot check, not results (usually passes on a retry)."""
 
 
-def search_brave(query: str, key: str, n: int = 5) -> List[dict]:
+def search_brave(query: str, key: str, n: int = 5, *, country="", language="") -> List[dict]:
     import httpx
-    r = httpx.get(BRAVE_ENDPOINT, params={"q": query, "count": n},
+    params = {"q": query, "count": n}
+    if country:
+        params["country"] = country.upper()
+    if language:
+        params["search_lang"] = language.lower()
+    r = httpx.get(BRAVE_ENDPOINT, params=params,
                   headers={"Accept": "application/json", "X-Subscription-Token": key}, timeout=10)
     r.raise_for_status()
     return [{"title": x.get("title", ""), "url": x.get("url", ""),
@@ -131,10 +136,13 @@ def search_brave(query: str, key: str, n: int = 5) -> List[dict]:
             for x in (r.json().get("web") or {}).get("results", [])[:n]]
 
 
-def search_ddg(query: str, n: int = 5) -> List[dict]:
+def search_ddg(query: str, n: int = 5, *, country="", language="") -> List[dict]:
     import httpx
     from urllib.parse import parse_qs, unquote, urlparse
-    r = httpx.post(DDG_ENDPOINT, data={"q": query}, headers=UA, timeout=httpx.Timeout(10, connect=5),
+    params = {"q": query}
+    if country:
+        params["kl"] = country.lower() + "-" + (language or "en").lower()
+    r = httpx.post(DDG_ENDPOINT, data=params, headers=UA, timeout=httpx.Timeout(10, connect=5),
                    follow_redirects=True)
     r.raise_for_status()
     if r.status_code == 202 or "anomaly-modal" in r.text:
@@ -272,23 +280,23 @@ def fetch_page_text(url: str, limit: int = 1500) -> str:
         return ""
 
 
-def search_one(query: str) -> List[dict]:
+def search_one(query: str, **region) -> List[dict]:
     """Brave if a key is set (DuckDuckGo if Brave fails), else DuckDuckGo."""
     results, key = [], shared.SETTINGS.get("brave_api_key")
     if key:
         try:
-            results = search_brave(query, key)
+            results = search_brave(query, key, **region)
         except Exception as e:
             print("Brave search failed, using DuckDuckGo:", e)
     if not results:
         import httpx
         try:
-            results = search_ddg(query)
+            results = search_ddg(query, **region)
         except (SearchBlocked, httpx.ConnectError, httpx.ConnectTimeout):
             # A bot check, or a connection that didn't open (about 1 in 7 in testing), usually works
             # a moment later; anything else (a timeout mid-answer, an HTTP error) is reported as is.
             time.sleep(DDG_RETRY_PAUSE)
-            results = search_ddg(query)
+            results = search_ddg(query, **region)
     return results
 
 

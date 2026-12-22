@@ -17,5 +17,6 @@ pillow>=10                # tray icon image
 mcp>=1.30,<2             # Office tools over Streamable HTTP
 reportlab>=4              # DOCX report rendering
 defusedxml>=0.7           # hardened XML parsing for openpyxl
+beautifulsoup4>=4.12,<5   # public HTML tables and metadata
 pdfplumber>=0.11.6        # PDF table extraction
 pypdfium2>=4.30,<6        # bounded rendering for OCR and redaction

@@ -24,7 +24,11 @@ NEW_NAMES = set("""word_edit word_compare word_find_replace word_mail_merge word
 pdf_split pdf_extract_tables pdf_ocr pdf_fill_form pdf_redact ppt_read ppt_edit_slide ppt_apply_template
 ppt_insert_chart ppt_speaker_notes office_search_content office_extract_fields office_check_numbers
 office_check_document office_package_files""".split())
-NAMES = BASE_NAMES | NEW_NAMES
+WORKFLOWS = set("""web_research web_search_advanced web_extract_table web_compare_sources web_verify_claims
+web_extract_data web_search_news web_search_documents web_monitor_changes web_save_sources meeting_minutes
+extract_action_items email_draft email_summarize_thread contract_review invoice_extract expense_reconcile
+document_translate project_timeline executive_report""".split())
+NAMES = BASE_NAMES | NEW_NAMES | WORKFLOWS
 
 
 @pytest.fixture
@@ -90,7 +94,7 @@ def test_report_workflow(server):
     async def workflow():
         async with connect(server) as s:
             tools = (await s.list_tools()).tools
-            assert len(tools) == 40 and {t.name for t in tools} == NAMES
+            assert len(tools) == 60 and {t.name for t in tools} == NAMES
             assert all(t.description and not t.inputSchema["additionalProperties"] for t in tools)
             assert all(t.annotations.destructiveHint is False for t in tools)
             found = (await call(s, "file_search", query="sales"))["files"][0]
