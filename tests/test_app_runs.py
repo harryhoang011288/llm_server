@@ -102,3 +102,175 @@ def test_explicit_peer_and_capability_limits(make_server):
     assert reply["choices"][0]["message"]["content"] == "You said: test"
     assert peer.get("/health").json()["served"] == 1
     assert primary.get("/health").json()["served"] == 1
+
+
+def wait_for_result(s, rid):
+    deadline = time.monotonic() + 12
+    while True:
+        info = s.get("/app/v1/runs/" + rid).raise_for_status().json()
+        if info["status"] not in ("queued", "running"):
+            return info
+        assert time.monotonic() < deadline
+        time.sleep(.05)
+
+
+def test_detached_turn_and_idempotent_concurrent_start(make_server):
+    from concurrent.futures import ThreadPoolExecutor
+    s = make_server("--model", "echo")
+    url = "/app/v1/conversations/c"
+    data = {"message": "first question", "background": True}
+    headers = {"Idempotency-Key": "detached"}
+    with ThreadPoolExecutor(2) as pool:
+        requests = [pool.submit(s.post, url + "/runs", json=data, headers=headers) for _ in range(2)]
+        first, again = [r.result().raise_for_status().json() for r in requests]
+    rid = first["run_id"]
+    assert again["run_id"] == rid
+    assert wait_for_result(s, rid)["status"] == "completed"
+    chat = s.get(url).json()
+    assert chat["messages"][-1]["answer"] == "You said: first question"
+    assert "backgroundRun" not in chat["messages"][-1]
+    assert s.get(url + "/messages/" + rid).json() == chat["messages"][-1]
+    assert s.post(url + "/runs", json=data, headers=headers).json()["run_id"] == rid
+    assert s.get("/health").json()["served"] == 1
+    assert s.post(url + "/runs", json=data).status_code == 409
+    other = {"expected_revision": chat["revision"], "message": "second"}
+    rid2 = s.post(url + "/runs", json=other).raise_for_status().json()["run_id"]
+    assert wait_for_result(s, rid2)["status"] == "completed"
+    assert [m["role"] for m in s.get(url).json()["messages"]] == ["user", "assistant"] * 2
+    assert [r["run_id"] for r in s.get(url + "/runs").json()["runs"]] == [rid2, rid]
+
+
+def test_existing_conversation_waiting_and_limited_answers(make_server):
+    s = make_server("--model", "echo")
+    url = "/app/v1/conversations/pdf"
+    revision = s.client.put(url, json={"messages": [{"role": "user", "text": "Summarize the attached PDF"}]}).json()["revision"]
+    args = dict(conversation_id="pdf", revision=revision, task_plan=True, planning_mode="standard")
+    rid = s.post("/app/v1/runs", json=args).raise_for_status().json()["run_id"]
+    assert wait_for_result(s, rid)["status"] == "waiting_input"
+    chat = s.get(url).json()
+    assert chat["revision"] != revision and "attach" in chat["messages"][-1]["answer"]
+    data = {"message": "write a story", "expected_revision": chat["revision"], "max_tokens": 1}
+    rid = s.post(url + "/runs", json=data).json()["run_id"]
+    assert wait_for_result(s, rid)["status"] == "incomplete"
+    assert s.get(url).json()["messages"][-1]["finish"] == "length"
+    path = "/app/v1/runs/" + rid + "/events"
+    events = frames(s.get(path))
+    assert events[-1]["type"] == "run.incomplete"
+    assert [e["sequence"] for e in events] == list(range(1, len(events) + 1))
+    assert all(e["version"] == 1 and e["run_id"] == rid and e["timestamp"] for e in events)
+    assert frames(s.get(path + "?after=" + str(len(events)))) == []
+
+
+def test_approve_pause_resume_and_conflict(make_server):
+    s = make_server("--model", "echo")
+    url = "/app/v1/conversations/approval"
+    rid = s.post(url + "/runs", json={"message": "work " * 20, "require_approval": True}).json()["run_id"]
+    path = "/app/v1/runs/" + rid
+    assert s.get(path).json()["status"] == "waiting_approval"
+    assert s.get("/health").json()["served"] == 0
+    headers = {"Idempotency-Key": "approve"}
+    child = s.post(path + "/approve", headers=headers).raise_for_status().json()["run_id"]
+    assert s.post(path + "/approve", headers=headers).json()["run_id"] == child
+    assert s.post(path + "/approve").status_code == 409
+    path = "/app/v1/runs/" + child
+    current = s.get(url).json()
+    assert s.client.put(url, json={**current, "messages": []}).status_code == 409
+    assert s.get("/app/v1/runs?status=active").json()["runs"][0]["run_id"] == child
+    assert s.post(path + "/pause").json()["status"] == "paused"
+    retry = s.post(path + "/resume").raise_for_status().json()
+    assert retry["parent_run_id"] == child
+    assert wait_for_result(s, retry["run_id"])["status"] == "completed"
+    assert len(s.get(url).json()["messages"]) == 2
+    assert not s.get("/app/v1/runs?status=active").json()["runs"]
+
+
+def test_deleted_conversation_and_attachment_ownership(make_server):
+    s = make_server("--model", "echo")
+    set_password(s, "admin-pass-1")
+    s.post("/api/users", json={"username": "maria", "password": "maria-pass-1"})
+    member = s.login("maria", "maria-pass-1")
+    upload = s.post("/v1/files/extract", data={"keep": "true"}, files={"file": ("notes.txt", b"hello")}).json()
+    url = "/app/v1/conversations/doc"
+    data = {"message": "read " * 15, "attachment_ids": [upload["id"]]}
+    assert member.post(url + "/runs", json=data).status_code == 404
+    rid = s.post(url + "/runs", json=data).raise_for_status().json()["run_id"]
+    assert member.get(url + "/runs").json()["runs"] == []
+    assert member.post("/app/v1/runs/" + rid + "/retry").status_code == 404
+    assert s.get(url).json()["messages"][0]["files"][0]["text"] == "hello"
+    assert s.client.delete(url).is_success
+    wait_for_result(s, rid)
+    assert s.get(url).status_code == s.get(url + "/messages/" + rid).status_code == 404
+
+
+def test_journal_restart_and_pruning_preserve_turns(tmp_path):
+    import sqlite3
+    from llmserver.accounts import Accounts
+    from llmserver.app_events import event_frame
+    accounts = Accounts(str(tmp_path / "accounts.db"))
+    path = tmp_path / "runs.db"
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE runs(id TEXT PRIMARY KEY, owner TEXT, created REAL, status TEXT, request_id TEXT,"
+                   "signature TEXT, UNIQUE(owner, request_id))")
+    db.close()
+    log = Journal(path, accounts)
+    owner = accounts.admin()["id"]
+    rid, _ = log.create(owner, "once", "sig", {"conversation_id": "one"}, {"role": "user", "text": "hi"})
+    frame = event_frame(rid, 1, {"type": "text.delta", "text": "partial"})
+    log.append(rid, "running", [(rid, 1, json.dumps(frame))])
+    log.db.close()
+    log = Journal(path, accounts)
+    try:
+        assert log.read(owner, rid)["status"] == "interrupted"
+        for i in range(33):
+            job, _ = log.create(owner, str(i), "sig")
+            log.append(job, "completed")
+        assert not log.previous(owner, "once", "sig")
+        reply = accounts.get_chat(owner, "one")["messages"][-1]
+        assert reply["answer"] == "partial" and "backgroundRun" not in reply
+        assert reply["status"] == "interrupted"
+    finally:
+        log.db.close()
+        accounts.db.close()
+
+
+def test_app_events_queued_and_foreground_contract(make_server):
+    s = make_server("--model", "echo", "--parallel", 1)
+    body = {"messages": [{"role": "user", "content": "long " * 15}]}
+    rid = s.post("/app/v1/runs", json=body).json()["run_id"]
+    path = "/app/v1/chat/completions"
+    req = {"messages": [{"role": "user", "content": "hello"}]}
+    chunks = frames(s.post(path, json={**req, "stream": True, "queue_updates": True}))
+    assert chunks[0]["type"] == "run.queued" and chunks[0]["queue_position"] == 1
+    assert [e["sequence"] for e in chunks] == list(range(1, len(chunks) + 1))
+    assert len({e["run_id"] for e in chunks}) == 1
+    assert all(e["version"] == 1 and e["type"] for e in chunks)
+    assert wait_for_result(s, rid)["status"] == "completed"
+    app = s.post(path, json=req).json()
+    assert "choices" not in app and app["text"] == "You said: hello"
+    assert "choices" in s.post("/v1/chat/completions", json=req).json()
+
+
+def test_foreground_turn_and_declined_approval(make_server):
+    s = make_server("--model", "echo")
+    url = "/app/v1/conversations/instant"
+    events = frames(s.post(url + "/runs", json={"message": "hello", "background": False}))
+    assert events[-1]["status"] == "completed"
+    chat = s.get(url).json()
+    assert chat["messages"][-1]["answer"] == "You said: hello"
+    run = s.post(url + "/runs", json={"message": "do this", "expected_revision": chat["revision"],
+                                      "require_approval": True}).json()
+    path = "/app/v1/runs/" + run["run_id"]
+    assert s.post(path + "/cancel").json()["status"] == "cancelled"
+    assert s.post(path + "/approve").status_code == 409
+    assert s.get(url).json()["messages"][-1]["status"] == "cancelled"
+    assert s.get("/health").json()["served"] == 1
+
+
+def test_retry_requires_safe_tool_checkpoint(make_server):
+    s = make_server("--model", "echo")
+    run = s.post("/app/v1/runs", json={"messages": [{"role": "user", "content": "say hello"}],
+                                       "max_tokens": 1, "server_tools": True}).json()
+    rid = run["run_id"]
+    assert wait_for_result(s, rid)["status"] == "incomplete"
+    assert s.post("/app/v1/runs/" + rid + "/retry").status_code == 409
+    assert s.get("/health").json()["served"] == 1

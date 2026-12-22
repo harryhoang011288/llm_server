@@ -552,12 +552,14 @@ Web Chat uses the application API under `/app/v1`. Existing OpenAI, Ollama and M
 clients keep their current URLs. Ordinary replies stop when the client disconnects.
 
 For a long report, enable **Keep working when I leave this chat** in Settings.
-Wait for the run to start before closing the tab. Reopen the saved chat to catch up
-with its progress and answer. Stop cancels the run. A tool that already saved a file
+Once the server accepts the run, you can close the tab. The server saves the
+reply directly into the chat, even if no browser reconnects. Reopen it on any
+signed-in device to see progress or the saved answer. Stop cancels the run.
+A tool that already saved a file
 may have finished, so check your files before starting over. Use plan approval and
 pause as usual. Continue uses a foreground connection.
 
-The server keeps background events, including generated text and tool results, in
+The server keeps temporary recovery inputs, generated text and tool results in
 `runs.db` alongside the usage database. Completed runs can be replayed for up to
 24 hours and older runs can expire sooner as more work starts. A gateway restart
 interrupts active runs. Reopen the chat to inspect the last recorded progress and
@@ -575,6 +577,10 @@ embeddings. Enable Web search for research. For Office MCP, select `mcp:invoke`,
 `tools:office`, `files:read` and `files:write`. Enable `tools:web` for its web operations.
 For server tools in a chat completion, grant `tools:server` and both file scopes.
 Account permissions and limits still apply. Existing keys retain legacy access.
+The key creation API also accepts optional daily token, concurrency, rate and
+expiration limits. A member and their keys share the member's daily allowance.
+Requests reserve prompt and output credit before entering the queue. Near the
+daily limit, the server can shorten a reply or refuse a request with HTTP 429.
 To narrow an existing key, create a scoped replacement, switch the client and revoke
 the old key. See [API and execution details](TECHNICAL.md#application-protocol).
 

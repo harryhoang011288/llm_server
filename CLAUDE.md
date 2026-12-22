@@ -96,6 +96,9 @@ llmserver/               The application, one module per area:
   api_app.py               First-party chat and background generation
   conversations.py         Model transcript from a saved conversation revision
   runs.py                  Owner-scoped replay journal and background tasks
+  turns.py                 Atomic saved turns, attachments, independent assistant results
+  app_events.py            Versioned event envelope and task outcomes
+  quota.py                 Daily credits, per-round accounting and key limits
   scopes.py                App key grants and request checks
   routing.py               Model capabilities and optional text inference peer
   extract.py               extract_text (PDF/DOCX/XLSX/text)

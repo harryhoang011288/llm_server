@@ -47,7 +47,7 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
   const m = cont || { role: "assistant", createdAt: Date.now(), answer: "", reasoning: null, stats: null };
   const base = cont ? { answer: m.answer, completion: (m.stats && m.stats.completion) || 0 } : null;
   if (reconnect) {
-    m.backgroundRun = reconnect;
+    m.runId = m.messageId = m.backgroundRun = reconnect;
     m.approved = chat.messages.at(-1).approved;
     m.useSpecialists = chat.messages.at(-1).useSpecialists;
     chat.messages[chat.messages.length - 1] = m;
@@ -58,6 +58,8 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
   if (cont) taskProgress.answering(m);
   chat._generating = true;
   let complete = false, terminal = false;
+  const pendingKey = "llm_run_" + chat.id;
+  let durable = !!reconnect;
   const background = reconnect || (!cont && $("backgroundRuns").checked);
   const started = performance.now();
   const active = controller = new AbortController();
@@ -158,15 +160,34 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
     let r;
     if (background) {
       if (!reconnect) {
-        // Get a durable handle even if the user presses Stop during admission.
-        const created = await fetch("/app/v1/runs", {
-          method: "POST", headers: {...headers(), "Idempotency-Key": uid()}, body: JSON.stringify(request),
-        });
-        if (needSignIn(created)) return;
-        const result = await created.json();
-        if (!created.ok) throw new Error(result.detail || "Cannot start background work");
-        m.backgroundRun = result.run_id;
-        await save(chat);
+        // Persist the identity before sending. A lost response can be retried
+        // with the same body without duplicating inference or tool calls.
+        const prior = store.get(pendingKey, "").split("/");
+        const key = prior[0] === chat.revision && prior[1] ? prior[1] : uid();
+        store.set(pendingKey, chat.revision + "/" + key);
+        const start = async () => {
+          const created = await fetch("/app/v1/runs", {
+            method: "POST", headers: {...headers(), "Idempotency-Key": key}, body: JSON.stringify(request),
+          });
+          if (needSignIn(created)) return;
+          const result = await created.json();
+          if (!created.ok) {
+            if (created.status < 500) store.set(pendingKey, "");
+            throw new Error(result.detail || "Cannot start background work");
+          }
+          return result;
+        };
+        let result;
+        try { result = await start(); }
+        catch (e) {
+          if (!(e instanceof TypeError || e instanceof SyntaxError)) throw e;
+          result = await start();
+        }
+        if (!result) return;
+        durable = true;
+        m.runId = m.messageId = m.backgroundRun = result.run_id;
+        chat.revision = result.revision;
+        store.set(pendingKey, "");
       }
       r = await fetch("/app/v1/runs/" + encodeURIComponent(m.backgroundRun) + "/events",
                       {headers: headers(), signal: active.signal});
@@ -197,10 +218,16 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
         const data = line.slice(6).trim();
         if (data === "[DONE]") { complete = true; continue; }
         const j = JSON.parse(data);
-        if (j.error) { terminal = true; throw new Error(j.error.message); }
+        if (j.error) {
+          if (!durable) throw new Error(j.error.message);
+          failed = j.error.message;
+        }
         if (j.status && j.type === "run." + j.status) {
           terminal = true;
-          if (j.status !== "completed") throw new Error("Background run " + j.status);
+          m.status = j.status;
+          if (j.revision) chat.revision = j.revision;
+          if (!["completed", "incomplete", "waiting_input"].includes(j.status))
+            throw new Error(failed || "Background run " + j.status);
         }
         if (Array.isArray(j.verification)) m.verification = j.verification;
         if (controller === active && j.queue_position) replyStatus("Queue position " + j.queue_position);
@@ -224,7 +251,7 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
           if (j.plan.length) {
             if (j.plan_id) m.planId = j.plan_id;
             taskProgress.revise(m, j.plan, j.plan_tools, j.steps);
-            if (m.planId) void save(chat);
+            if (m.planId && !durable) void save(chat);
             answering = false;
             clearTimeout(timer);
             paint();
@@ -261,7 +288,10 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
   } finally {
     if (m.backgroundRun && active.signal.aborted && !active.detach && !terminal) {
       try {
-        await api("/app/v1/runs/" + encodeURIComponent(m.backgroundRun) + "/cancel", {method: "POST"});
+        const action = paused ? "/pause" : "/cancel";
+        const stoppedRun = await api("/app/v1/runs/" + encodeURIComponent(m.backgroundRun) + action, {method: "POST"});
+        if (stoppedRun.revision) chat.revision = stoppedRun.revision;
+        m.status = stoppedRun.status;
         terminal = true;
       } catch (e) { failed = "Could not confirm cancellation. Reopen this chat to check progress."; }
     }
@@ -286,9 +316,9 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
         total: (usage && usage.total_tokens) || null,
       };
     }
-    if (recovery && !m.planId && !raw) chat.messages[chat.messages.indexOf(m)] = recovery.previous;
-    else if (!raw && !base && !m.progress && !m.backgroundRun) chat.messages.splice(chat.messages.indexOf(m), 1);  // drop an empty reply
-    if (controller !== active) { await save(chat); return; }
+    if (!durable && recovery && !m.planId && !raw) chat.messages[chat.messages.indexOf(m)] = recovery.previous;
+    else if (!durable && !raw && !base && !m.progress && !m.backgroundRun) chat.messages.splice(chat.messages.indexOf(m), 1);  // drop an empty reply
+    if (controller !== active) { if (!durable) await save(chat); return; }
     controller = null;
     // Draw the finished reply before Send comes back, so the button never says "done"
     // while the last pieces are still unformatted (saving can take a moment).
@@ -301,7 +331,7 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
       if (followReply) $("input").focus({ preventScroll: true });
     }
     setBusy(false);
-    await save(chat);
+    if (!durable && !store.get(pendingKey, "")) await save(chat);
   }
 }
 

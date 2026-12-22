@@ -202,7 +202,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
         return wrapped
 
     app.add_middleware(quota_lifetime)
-    app.state.runs = Runs(usage_db.path, release)
+    app.state.runs = Runs(usage_db.path, release, auth.accounts)
     app.state.runs.register(app)
 
     async def enforce(request, kind: Optional[str] = None):

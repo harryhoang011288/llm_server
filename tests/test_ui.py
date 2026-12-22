@@ -1221,3 +1221,34 @@ def test_background_run_reconnects_after_reload(browser, make_server):
     assert pg.evaluate("current.messages.at(-1).answer") == "You said: " + ("hello " * 35).strip()
     assert s.get("/health").json()["served"] == 1
     assert not pg.errors
+
+
+def test_background_lost_receipt_then_next_message(browser, make_server):
+    s = make_server("--model", "echo")
+    pg = page(browser, s)
+    ready(pg)
+    pg.evaluate("""() => {
+      document.getElementById("backgroundRuns").checked = true;
+      const original = window.fetch;
+      window.runKeys = [];
+      window.fetch = async (url, init) => {
+        if (url !== "/app/v1/runs") return original(url, init);
+        runKeys.push(new Headers(init.headers).get("Idempotency-Key"));
+        const result = await original(url, init);
+        if (runKeys.length === 1) {
+          await result.text();
+          throw new TypeError("Lost acknowledgement");
+        }
+        return result;
+      };
+    }""")
+    send(pg, "first")
+    keys = pg.evaluate("runKeys")
+    assert len(keys) == 2 and keys[0] and keys[0] == keys[1]
+    assert s.get("/health").json()["served"] == 1
+    send(pg, "second")
+    cid = pg.evaluate("current.id")
+    saved = s.get("/app/v1/conversations/" + cid).json()
+    assert [m.get("answer") for m in saved["messages"][1::2]] == ["You said: first", "You said: second"]
+    assert pg.evaluate("current.revision") == saved["revision"]
+    assert not pg.errors

@@ -241,8 +241,12 @@ class Scheduler:
         def worker():
             try:
                 rounds = _Rounds(self.backend, send, opts.pop("quota", None))
-                gen = (stream_with_tools(rounds, messages, cancel, **tool_opts, **opts) if uses_tools
-                       else rounds.stream(messages, cancel, **opts))
+                if uses_tools:
+                    gen = stream_with_tools(rounds, messages, cancel, **tool_opts, **opts)
+                elif rounds.quota:
+                    gen = rounds.quota.stream(self.backend, messages, cancel, **opts)
+                else:
+                    gen = self.backend.stream(messages, cancel, **opts)
                 for piece in gen:
                     if isinstance(piece, dict) and "search" in piece:
                         # A deterministic Office operation may precede any inference.

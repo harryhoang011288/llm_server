@@ -1,55 +1,129 @@
 """First-party conversation, model capability and background generation endpoints."""
 import asyncio
 from typing import List, Optional
+from weakref import WeakValueDictionary
 
 from fastapi import HTTPException, Request
-from pydantic import Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError
+from starlette.background import BackgroundTask
 
 from .chat_service import ChatRequest, Message
 from .conversations import transcript
 from .plan_store import fingerprint
+from .turns import user_message
 
 
 class AppRequest(ChatRequest):
     messages: Optional[List[Message]] = None
-    conversation_id: Optional[str] = None
+    conversation_id: Optional[str] = Field(None, min_length=1)
     revision: Optional[str] = None
     system: str = ""
     continuation: bool = False
     notes: Optional[str] = None
     use_previews: bool = False
     table_tools: List[str] = Field(default_factory=list, max_length=64)
+    require_approval: bool = False
+
+
+class TurnRequest(AppRequest):
+    message: str
+    expected_revision: Optional[str] = None
+    attachment_ids: List[str] = Field(default_factory=list, max_length=20)
+    background: bool = True
+
+
+class Approval(BaseModel):
+    approved_plan: Optional[List[dict[str, str]]] = Field(None, min_length=1, max_length=8)
 
 
 def register(app, deps, complete):
+    journal = app.state.runs.journal
+    admissions = WeakValueDictionary()
+
     @app.get("/app/v1/models")
     def capabilities():
         return {"models": app.state.router.models()}
 
+    async def admit(request, body, build):
+        # Deduplicate before validating the old revision or reserving daily
+        # credit, including when the first HTTP response is still in flight.
+        key = request.headers.get("idempotency-key")
+        if key is None:
+            request.state.run_signature = None
+            return await build()
+        if not 1 <= len(key) <= 128:
+            raise HTTPException(400, "Invalid idempotency key")
+        owner = deps.user_of(request)["id"]
+        signature = await asyncio.to_thread(fingerprint, body)
+        async with admissions.setdefault((owner, key), asyncio.Lock()):
+            prior = await asyncio.to_thread(journal.previous, owner, key, signature)
+            if prior:
+                return await asyncio.to_thread(journal.read, owner, prior)
+            request.state.run_signature = signature
+            return await build()
+
     @app.post("/app/v1/runs", status_code=202)
     async def start_run(req: AppRequest, request: Request):
-        if req.plan_preview or req.tools or request.headers.get("x-purpose"):
-            raise HTTPException(400, "Preview separately and use only server tools for background runs")
         req.stream = True
-        request.state.run_signature = None
-        if key := request.headers.get("idempotency-key"):
-            signature = await asyncio.to_thread(fingerprint, req.model_dump(exclude_unset=True))
-            request.state.run_signature = signature
-            prior = await asyncio.to_thread(app.state.runs.journal.previous, request.state.user["id"], key, signature)
-            if prior:
-                return await asyncio.to_thread(app.state.runs.journal.read, request.state.user["id"], prior)
-        return await submit(req, request, durable=True)
+        return await admit(request, req.model_dump(exclude_unset=True), lambda: submit(req, request, True))
+
+    @app.post("/app/v1/conversations/{cid}/runs", status_code=202)
+    async def new_turn(cid: str, req: TurnRequest, request: Request):
+        if (req.messages is not None or req.continuation or req.resume_plan
+                or req.conversation_id is not None or req.revision is not None or req.file_ids or req.office_file_ids):
+            raise HTTPException(400, "Supply one new message, expected_revision and optional attachment_ids")
+
+        async def build():
+            request.state.new_message = await asyncio.to_thread(
+                user_message, deps, deps.user_of(request), req.message, req.attachment_ids)
+            args = req.model_dump(exclude_unset=True, exclude={"message", "expected_revision", "attachment_ids", "background"})
+            args.update(conversation_id=cid, revision=req.expected_revision, file_ids=req.attachment_ids, stream=True)
+            return await submit(AppRequest.model_validate(args), request, True)
+
+        info = await admit(request, [cid, req.model_dump(exclude_unset=True)], build)
+        if req.background:
+            return info
+        runs = app.state.runs
+        rid = info["run_id"]
+        # Only the original synchronous response owns cancellation. Replaying
+        # the same request after a lost acknowledgement is a read-only follower.
+        stop = BackgroundTask(runs.stop, rid) if getattr(request.state, "background_run", False) else None
+        return runs.stream(deps.user_of(request)["id"], rid, background=stop)
+
+    @app.post("/app/v1/runs/{rid}/resume", status_code=202)
+    @app.post("/app/v1/runs/{rid}/retry", status_code=202)
+    @app.post("/app/v1/runs/{rid}/approve", status_code=202)
+    async def recover(rid: str, request: Request, body: Optional[Approval] = None):
+        action = request.url.path.rsplit("/", 1)[-1]
+        plan = body.approved_plan if body else None
+
+        async def build():
+            args = await asyncio.to_thread(journal.recovery, deps.user_of(request)["id"], rid, action)
+            if plan:
+                if action != "approve":
+                    raise HTTPException(400, "Only approval accepts a plan")
+                args.update(approved_plan=plan, task_plan=True, planning_mode="standard", plan_checkpoint=True)
+            request.state.parent_run = rid
+            return await submit(AppRequest.model_validate(args), request, True)
+
+        return await admit(request, [rid, action, plan], build)
 
     @app.post("/app/v1/chat/completions")
     async def web_chat(req: AppRequest, request: Request):
-        return await submit(req, request, durable=False)
+        if req.require_approval:
+            raise HTTPException(400, "Approval requires a background run")
+        return await submit(req, request, False)
 
     async def submit(req, request, durable):
+        if durable:
+            if req.plan_preview or req.tools or request.headers.get("x-purpose"):
+                raise HTTPException(400, "Preview separately and use only server tools for background runs")
+            request.state.run_source = req.model_dump(exclude_unset=True)
         if req.conversation_id is not None:
             if req.messages is not None:
                 raise HTTPException(400, "Supply either messages or a saved chat")
             history = await asyncio.to_thread(transcript, deps.auth.accounts, deps.user_of(request)["id"], req,
-                                              deps.backend.vision)
+                                              deps.backend.vision, getattr(request.state, "new_message", None))
             try:
                 req.messages = [Message.model_validate(m) for m in history]
             except ValidationError as exc:

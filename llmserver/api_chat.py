@@ -14,7 +14,8 @@ from .generation import Kind
 from .office_metrics import measure
 from .plan_metrics import PlanMetrics, Sample
 from .planning import plan_frame
-from .runs import app_event, sse
+from .runs import app_event
+from .app_events import sse
 from .tool_contract import ToolProtocolError
 
 
@@ -168,13 +169,13 @@ def register(app, deps):
             async def stream(pieces):
                 async with aclosing(events(pieces)) as frames:
                     async for payload in frames:
-                        yield sse(payload)
+                        yield response.encode(payload)
                 yield "data: [DONE]\n\n"
 
-            return GenerationResponse(generation, stream, media_type="text/event-stream",
-                                      queue_updates=req.queue_updates,
-                                     headers={"Cache-Control": "no-cache",
-                                              "X-Accel-Buffering": "no"})
+            response = GenerationResponse(
+                generation, stream, media_type="text/event-stream", app_run_id=cid if application else None,
+                queue_updates=req.queue_updates, headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+            return response
 
         try:
             parts = await collect(request, generation)
@@ -199,6 +200,12 @@ def register(app, deps):
         if calls:
             message = {"role": "assistant", "content": text if text.strip() else None,
                        "tool_calls": openai_calls(calls)}
+        if application:
+            return {"version": 1, "type": "answer.finished", "run_id": cid, "model": backend.name,
+                    "text": text, "finish_reason": stats.get("finish_reason", "stop"),
+                    "usage": stats.get("usage"), "tokens_per_second": stats.get("tokens_per_second"),
+                    **({"tool_calls": message["tool_calls"]} if calls else {}),
+                    **({"verification": checker.report()} if checker else {}), **({"files": made} if made else {})}
         return {"id": cid, "object": "chat.completion", "created": created,
                 "model": backend.name,
                 "choices": [{"index": 0, "message": message,

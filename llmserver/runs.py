@@ -12,6 +12,8 @@ import uuid
 from fastapi import HTTPException, Request
 from fastapi.responses import StreamingResponse
 
+from . import turns
+from .app_events import event_frame, Outcome, sse
 from .scheduler import QueueFull
 
 LIVE = ("queued", "running")
@@ -39,24 +41,37 @@ def app_event(fields):
     return dict(type=kind, **fields)
 
 
-def sse(data):
-    return "data: " + json.dumps(data, ensure_ascii=False) + "\n\n"
-
-
 class Journal:
-    """One gateway owns this database. A crash interrupts work, never replays writes."""
-    def __init__(self, path):
+    """Only this gateway owns the journal. Never replay a write on startup."""
+    def __init__(self, path, accounts=None):
+        self.accounts = accounts
         self.lock = threading.RLock()
         self.db = sqlite3.connect(path, check_same_thread=False)
         with self.db as db:
-            db.execute("PRAGMA journal_mode=WAL")
+            # Rollback journals enable SQLite's atomic transactions across
+            # attached databases. Event batches only lock the journal.
+            db.execute("PRAGMA journal_mode=DELETE")
             db.execute("PRAGMA foreign_keys=ON")
+            if accounts:
+                db.execute("ATTACH DATABASE ? AS account", (accounts.path,))
             db.execute("""CREATE TABLE IF NOT EXISTS runs(
                 id TEXT PRIMARY KEY, owner TEXT, created REAL, status TEXT, request_id TEXT, signature TEXT,
                 UNIQUE(owner, request_id))""")
             db.execute("""CREATE TABLE IF NOT EXISTS events(
                 run TEXT REFERENCES runs(id) ON DELETE CASCADE, seq INTEGER, data TEXT, PRIMARY KEY(run, seq))""")
-            db.execute("UPDATE runs SET status='interrupted' WHERE status IN ('queued','running')")
+            columns = {r[1] for r in db.execute("PRAGMA table_info(runs)")}
+            for name in ("cid", "revision", "source", "parent", "phase", "checkpoint", "successor"):
+                if name not in columns:
+                    db.execute(f"ALTER TABLE runs ADD COLUMN {name} TEXT")
+            if "ended" not in columns:
+                db.execute("ALTER TABLE runs ADD COLUMN ended REAL")
+            db.execute("CREATE INDEX IF NOT EXISTS runs_by_chat ON runs(owner,cid,created)")
+            for rid, in db.execute("SELECT id FROM runs WHERE status IN ('queued','running')").fetchall():
+                self._finish(rid, "interrupted")
+            if accounts:
+                # A backup can contain an open turn without the temporary journal.
+                for rid, in db.execute("SELECT run_id FROM account.chat_turns WHERE status='active'").fetchall():
+                    turns.finish(db, rid, "interrupted")
             db.execute("DELETE FROM runs WHERE created < ?", (time.time() - 86400,))
 
     def previous(self, owner, request_id, signature):
@@ -68,42 +83,125 @@ class Journal:
                 raise HTTPException(409, "Request ID already used for another run")
             return old[0] if old else None
 
-    def create(self, owner, request_id, signature):
+    def create(self, owner, request_id, signature, source=None, new_message=None, parent=None):
+        source = source or {}
+        cid = source.get("conversation_id")
+        encoded = json.dumps(source, ensure_ascii=False)
+        if len(encoded.encode()) > MAX_BYTES:
+            raise HTTPException(413, "Use a saved conversation for large background requests")
         with self.lock, self.db as db:
+            db.execute("BEGIN IMMEDIATE")
             db.execute("DELETE FROM runs WHERE created < ? AND status NOT IN ('queued','running')",
                        (time.time() - 86400,))
             prior = self.previous(owner, request_id, signature)
             if prior:
                 return prior, False
+            rid = uuid.uuid4().hex
+            if parent:
+                updated = db.execute("""UPDATE runs SET successor=? WHERE id=? AND owner=? AND successor IS NULL
+                                      AND status NOT IN ('queued','running','cancelled','completed')""",
+                                     (rid, parent, owner))
+                if updated.rowcount != 1:
+                    raise HTTPException(409, "Run already recovered or unavailable")
             db.execute("""DELETE FROM runs WHERE id IN (SELECT id FROM runs WHERE owner=?
                        AND status NOT IN ('queued','running') ORDER BY created DESC LIMIT -1 OFFSET 31)""", (owner,))
-            rid = uuid.uuid4().hex
-            db.execute("INSERT INTO runs VALUES(?,?,?,'queued',?,?)",
-                       (rid, owner, time.time(), request_id, signature))
+            revision = None
+            if cid is not None:
+                revision = turns.begin(db, owner, cid, rid, request_id, source.get("revision"),
+                                       new_message, parent, source.get("continuation"))
+            db.execute("""INSERT INTO runs(id,owner,created,status,request_id,signature,cid,revision,source,parent)
+                          VALUES(?,?,?,'queued',?,?,?,?,?,?)""",
+                       (rid, owner, time.time(), request_id, signature, cid, revision, encoded, parent))
+            if source.get("require_approval"):
+                self._finish(rid, "waiting_approval")
             return rid, True
+
+    def _finish(self, rid, status):
+        revision = turns.finish(self.db, rid, status) if self.accounts else None
+        self.db.execute("UPDATE runs SET status=?,phase=NULL,ended=?,revision=COALESCE(?,revision) WHERE id=?",
+                        (status, time.time(), revision, rid))
 
     def append(self, rid, status, rows=()):
         with self.lock, self.db as db:
+            if not db.execute("SELECT 1 FROM runs WHERE id=? AND status IN ('queued','running')", (rid,)).fetchone():
+                return
             db.executemany("INSERT INTO events VALUES(?,?,?)", rows)
-            # A cancelled to_thread write can finish after the terminal commit.
-            db.execute("UPDATE runs SET status=? WHERE id=? AND status IN ('queued','running')", (status, rid))
+            if status not in LIVE:
+                self._finish(rid, status)
+                return
+            event = json.loads(rows[-1][2]) if rows else {}
+            phase = {"plan.mode": "planning", "plan.updated": "planning", "tool.started": "waiting_tool",
+                     "tool.completed": "running", "tool.failed": "running", "text.delta": "answering",
+                     "answer.checked": "verifying"}.get(event.get("type"), event.get("stage"))
+            db.execute("""UPDATE runs SET status=?, phase=COALESCE(?,phase),checkpoint=COALESCE(?,checkpoint)
+                          WHERE id=?""", (status, phase, event.get("plan_id"), rid))
 
     def read(self, owner, rid, after=None):
         with self.lock:
-            row = self.db.execute("SELECT status, created FROM runs WHERE owner=? AND id=?", (owner, rid)).fetchone()
+            row = self.db.execute("""SELECT status,created,cid,revision,parent,phase,checkpoint,successor,ended
+                                   FROM runs WHERE owner=? AND id=?""", (owner, rid)).fetchone()
             if not row or (row[0] not in LIVE and row[1] < time.time() - 86400):
                 raise HTTPException(404, "Run not found")
             info = dict(run_id=rid, status=row[0], created=row[1])
+            fields = ("conversation_id", "revision", "parent_run_id", "phase", "plan_id", "successor_run_id", "ended")
+            info.update((k, v) for k, v in zip(fields, row[2:]) if v is not None)
             if after is None:
                 return info
+            if row[0] not in LIVE:
+                info["sequence"] = self.db.execute("SELECT COALESCE(MAX(seq),0)+1 FROM events WHERE run=?", (rid,)).fetchone()[0]
             return info, self.db.execute("SELECT seq,data FROM events WHERE run=? AND seq>? ORDER BY seq LIMIT 128",
                                          (rid, after)).fetchall()
 
+    def listing(self, owner, cid=None, active=False):
+        with self.lock:
+            rows = self.db.execute("""SELECT id FROM runs WHERE owner=? AND (? IS NULL OR cid=?)
+                                    AND (status IN ('queued','running') OR (?=0 AND created>=?))
+                                    ORDER BY created DESC LIMIT 100""",
+                                   (owner, cid, cid, int(active), time.time() - 86400)).fetchall()
+            return {"runs": [self.read(owner, rid) for rid, in rows]}
+
+    def decline(self, owner, rid):
+        with self.lock, self.db as db:
+            changed = db.execute("""UPDATE runs SET status='cancelled',ended=? WHERE owner=? AND id=?
+                                  AND status='waiting_approval' AND successor IS NULL""", (time.time(), owner, rid))
+            if changed.rowcount:
+                db.execute("UPDATE account.chat_turns SET status='active' WHERE run_id=?", (rid,))
+                self._finish(rid, "cancelled")
+
+    def recovery(self, owner, rid, action):
+        with self.lock:
+            info = self.read(owner, rid)
+            allowed = {"approve": ("waiting_approval",), "resume": ("interrupted", "paused", "incomplete"),
+                       "retry": ("failed", "interrupted", "incomplete")}
+            if info["status"] not in allowed[action] or info.get("successor_run_id"):
+                raise HTTPException(409, "This run cannot be recovered with that action")
+            raw = self.db.execute("SELECT source FROM runs WHERE id=?", (rid,)).fetchone()[0]
+            if not raw:
+                raise HTTPException(409, "No recovery data for this run")
+            source = json.loads(raw)
+            if info.get("conversation_id"):
+                source["revision"] = info["revision"]
+                source["continuation"] = False
+            source.pop("require_approval", None)
+            if action != "approve":
+                if info.get("plan_id"):
+                    for data, in self.db.execute("SELECT data FROM events WHERE run=? ORDER BY seq", (rid,)):
+                        mode = json.loads(data).get("planning_mode")
+                        if mode in ("standard", "deep"):
+                            source["planning_mode"] = mode
+                            break
+                    source.pop("approved_plan", None)
+                    source.update(resume_plan={"id": info["plan_id"]}, plan_checkpoint=True)
+                elif source.get("server_tools") or source.get("office_tools"):
+                    raise HTTPException(409, "Cannot safely repeat tool work without a checkpoint")
+            return source
+
 
 class Runs:
-    def __init__(self, stats_path, release):
-        self.journal = Journal(os.path.join(os.path.dirname(stats_path), "runs.db"))
+    def __init__(self, stats_path, release, accounts):
+        self.journal = Journal(os.path.join(os.path.dirname(stats_path), "runs.db"), accounts)
         self.tasks = {}
+        self.stops = {}
         self.release = release
 
     async def start(self, request, generation, render, signature):
@@ -111,9 +209,22 @@ class Runs:
         key = request.headers.get("idempotency-key")
         if key is not None and not 1 <= len(key) <= 128:
             raise HTTPException(400, "Invalid idempotency key")
-        rid, created = await asyncio.to_thread(self.journal.create, owner, key, signature)
-        if created:
-            state = request.scope["state"]
+        state = request.scope["state"]
+        # A transport cancellation during the SQLite commit must not orphan a
+        # queued turn or release its quota before the task has taken ownership.
+        admission = asyncio.create_task(self._admit(owner, key, signature, state, generation, render))
+        try:
+            rid = await asyncio.shield(admission)
+        except asyncio.CancelledError:
+            await admission
+            raise
+        return await asyncio.to_thread(self.journal.read, owner, rid)
+
+    async def _admit(self, owner, key, signature, state, generation, render):
+        source = state["run_source"]
+        rid, created = await asyncio.to_thread(self.journal.create, owner, key, signature, source,
+                                               state.get("new_message"), state.get("parent_run"))
+        if created and not source.get("require_approval"):
             state["background_run"] = True
             task = asyncio.create_task(self._run(rid, generation, render))
             self.tasks[rid] = task
@@ -121,20 +232,22 @@ class Runs:
             def finish(_):
                 self.release(state)
                 self.tasks.pop(rid, None)
+                self.stops.pop(rid, None)
 
             task.add_done_callback(finish)
-        return await asyncio.to_thread(self.journal.read, owner, rid)
+        return rid
 
     async def _run(self, rid, generation, render):
         seq = size = 0
         rows = []
         last = time.monotonic()
         status = "failed"
+        outcome = Outcome()
 
         async def write(event, state="running"):
             nonlocal seq, size, last
             seq += 1
-            encoded = json.dumps(dict(event, sequence=seq, run_id=rid), ensure_ascii=False)
+            encoded = json.dumps(event_frame(rid, seq, event), ensure_ascii=False)
             size += len(encoded.encode())
             if size > MAX_BYTES or seq > 16384:
                 raise ValueError("Run output limit reached")
@@ -151,12 +264,13 @@ class Runs:
         try:
             async with generation.open(position) as events, aclosing(render(events)) as output:
                 async for frame in output:
+                    outcome.observe(frame)
                     await write(frame)
                     if "error" in frame:
                         return
-            status = "completed"
+            status = outcome.status
         except asyncio.CancelledError:
-            status = "cancelled"
+            status = self.stops.get(rid, "interrupted")
         except QueueFull:
             await write(dict(type="run.failed", error={"message": "Server busy, try again shortly"}))
         except Exception:
@@ -175,37 +289,73 @@ class Runs:
         async def lookup(rid, request, after=None):
             return await asyncio.to_thread(self.journal.read, request.state.user["id"], rid, after)
 
+        @app.get("/app/v1/runs")
+        def listing(request: Request, status: str = "all"):
+            if status not in ("all", "active"):
+                raise HTTPException(400, "Use all or active")
+            return self.journal.listing(request.state.user["id"], active=status == "active")
+
+        @app.get("/app/v1/conversations/{cid}/runs")
+        def by_conversation(cid: str, request: Request):
+            return self.journal.listing(request.state.user["id"], cid)
+
+        @app.get("/app/v1/conversations/{cid}/messages/{rid}")
+        def message(cid: str, rid: str, request: Request):
+            accounts = self.journal.accounts
+            with accounts.lock:
+                row = accounts.db.execute("SELECT assistant FROM chat_turns WHERE user_id=? AND cid=? AND run_id=?",
+                                          (request.state.user["id"], cid, rid)).fetchone()
+            if not row or not row[0]:
+                raise HTTPException(404, "Message unavailable")
+            return json.loads(row[0])
+
         @app.get("/app/v1/runs/{rid}")
         async def status(rid: str, request: Request):
             return await lookup(rid, request)
 
+        @app.post("/app/v1/runs/{rid}/pause")
         @app.post("/app/v1/runs/{rid}/cancel")
         async def cancel(rid: str, request: Request):
-            await lookup(rid, request)
-            task = self.tasks.get(rid)
-            if task:
-                if not task.done() and not getattr(task, "cancelling", lambda: False)():
-                    task.cancel()
-                await asyncio.shield(asyncio.gather(task, return_exceptions=True))
-                await asyncio.to_thread(self.journal.append, rid, "cancelled")
+            info = await lookup(rid, request)
+            pause = request.url.path.endswith("/pause")
+            if not pause and info["status"] == "waiting_approval":
+                await asyncio.to_thread(self.journal.decline, request.state.user["id"], rid)
+            if pause and info["status"] not in LIVE:
+                raise HTTPException(409, "Run is not active")
+            await self.stop(rid, "paused" if pause else "cancelled")
             return await lookup(rid, request)
 
         @app.get("/app/v1/runs/{rid}/events")
         async def replay(rid: str, request: Request, after: int = 0):
+            if after < 0:
+                raise HTTPException(400, "Use a non-negative event cursor")
             await lookup(rid, request)
+            return self.stream(request.state.user["id"], rid, after)
 
-            async def follow(cursor):
-                while True:
-                    info, rows = await lookup(rid, request, cursor)
-                    for cursor, data in rows:
-                        yield "data: " + data + "\n\n"
-                    if len(rows) == 128:
-                        continue
-                    if info["status"] not in LIVE:
-                        yield sse(dict(type="run." + info["status"], **info))
-                        yield "data: [DONE]\n\n"
-                        return
-                    await asyncio.sleep(.1)
+    async def stop(self, rid, target="cancelled"):
+        task = self.tasks.get(rid)
+        if task:
+            if not task.done() and not getattr(task, "cancelling", lambda: False)():
+                self.stops[rid] = target
+                task.cancel()
+            await asyncio.shield(asyncio.gather(task, return_exceptions=True))
+            await asyncio.to_thread(self.journal.append, rid, target)
 
-            return StreamingResponse(follow(after), media_type="text/event-stream",
-                                     headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+    def stream(self, owner, rid, after=0, background=None):
+        async def follow(cursor):
+            while True:
+                info, rows = await asyncio.to_thread(self.journal.read, owner, rid, cursor)
+                for cursor, data in rows:
+                    yield "data: " + data + "\n\n"
+                if len(rows) == 128:
+                    continue
+                if info["status"] not in LIVE:
+                    if cursor < info["sequence"]:
+                        end = dict(type="run." + info["status"], timestamp=info.get("ended", info["created"]), **info)
+                        yield sse(event_frame(rid, info["sequence"], end))
+                    yield "data: [DONE]\n\n"
+                    return
+                await asyncio.sleep(.1)
+
+        return StreamingResponse(follow(after), media_type="text/event-stream",
+                                 background=background, headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})

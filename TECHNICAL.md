@@ -333,12 +333,24 @@ Admin-only paths are enforced centrally in the middleware (`ADMIN_PATHS` =
 | `thinking` | on | If off, `enable_thinking` forced to `false`. |
 | `tools` | all (`null`) | Server tools this member may use: `null` = every tool the admin has switched on, or a list of names. Tools with `REQUIRES = "web"` (e.g. `read_url`) also need `web`. The app's own tools (`tools` in the request) are never limited: they run in the app. |
 
-Both chat APIs reserve message and extra allowances per account before queueing. Validation
-failures, rejected requests and cancelled waiters release their reservations. Recorded usage
-replaces a reservation when generation finishes. Token limits use recorded totals, so work
-already admitted can finish above the token threshold.
+The gateway reserves messages, extras and token allowances before queueing. It
+serializes admission and settlement per account. Each round of inference, including
+planning and verification, must fit within the remaining account and key budgets.
+The gateway shrinks the output cap or rejects admission with HTTP 429. A later
+round can exhaust the daily budget after streaming starts. The application then
+receives an error event. Embeddings and knowledge searches reserve their estimated
+usage. Cancelled waiters and rejected requests release credit. Once inference
+starts, usage is settled on the admission day and any unused credit is released.
 
-Days reset at local midnight (stats use the server's local date). The admin has no limits.
+Echo has an exact prompt counter. Other engines use a conservative UTF-8 estimate
+including template and tool overhead and a 2,048 token allowance per image.
+Actual model usage wins at settlement. Unusual tokenizers, vision projectors and
+engines ignoring output caps may exceed estimates. Reservations live in one
+gateway process and disappear on a hard crash. This is a usage control for a
+self-hosted server, unsuitable for financial billing.
+
+Days reset at local midnight. The admin has no member limits. Admin-owned keys
+can have their own limits.
 
 ### 5.4 Credentials
 
@@ -538,10 +550,11 @@ CREATE VIRTUAL TABLE chunks_fts USING fts5(text, content='chunks', content_rowid
 CREATE TABLE requests (
   ts REAL, day TEXT, client TEXT, model TEXT, endpoint TEXT,
   prompt_tokens INTEGER, completion_tokens INTEGER, ms INTEGER, tps REAL, ok INTEGER,
-  user_id TEXT          -- added with accounts (ALTER TABLE migration)
+  user_id TEXT, key_id TEXT  -- older tables gain these columns on startup
 );
 CREATE INDEX idx_day ON requests(day);
 CREATE INDEX idx_day_user ON requests(day, user_id);
+CREATE INDEX idx_day_key ON requests(day, key_id);
 ```
 
 `client` = API key name, `this PC` or `web chat`; `endpoint` ∈ `chat`, `web search chat`,
@@ -1146,42 +1159,67 @@ another machine with its own storage. Do not share a SQLite folder across hosts.
 | `GET /app/v1/models` | Local and configured peer capabilities, including context size when known |
 | `GET, PATCH /app/v1/conversations` | Same list filters and batch organization as `/api/chats` |
 | `GET, PUT, DELETE /app/v1/conversations/{id}` | GET and PUT return a revision. Omit it for creation and include the last revision in each subsequent PUT. A stale save returns 409. Legacy `/api/chats` writes remain unconditional and invalidate existing revisions. |
-| `POST /app/v1/chat/completions` | Supply messages, or a conversation ID and revision. Streamed frames use application types. A plan preview is a separate non-streaming request. |
-| `POST /app/v1/runs` | Start background generation with the same input. Accepts server tools and approved plans. Returns HTTP 202 and a run ID. |
-| `GET /app/v1/runs/{id}` | Account-owned status and creation time |
-| `GET /app/v1/runs/{id}/events?after=12` | SSE replay after a sequence number, followed by live events and a terminal status. Omit the cursor to read from the beginning. |
-| `POST /app/v1/runs/{id}/cancel` | Stop an active task and return its status. Disconnecting a reader leaves the task running. |
+| `POST /app/v1/chat/completions` | Send messages or a conversation ID and revision. Foreground only. Non-streaming replies expose `text`, `finish_reason` and `usage`. Preview plans separately. |
+| `POST /app/v1/runs` | Submit a background run with the same input. Saved conversations gain an assistant reply automatically. Raw messages produce a standalone journal entry. |
+| `POST /app/v1/conversations/{cid}/runs` | Append a user message and start a turn. Returns HTTP 202 and a run ID. With `background: false`, stream the response and cancel on disconnect. |
+| `GET /app/v1/conversations/{cid}/messages/{rid}` | Retrieve the saved assistant message after journal pruning. |
+| `GET /app/v1/runs?status=active` | List live jobs. Omit the filter for recent runs. |
+| `GET /app/v1/conversations/{cid}/runs` | Recent runs for this chat. |
+| `GET /app/v1/runs/{id}` | Owner-only status, phase, conversation revision and recovery links where available. |
+| `GET /app/v1/runs/{id}/events?after=12` | Replay events after a cursor and follow live output. Reader disconnect leaves the task running. |
+| `POST /app/v1/runs/{id}/cancel` | Stop active work or decline a pending approval. |
+| `POST /app/v1/runs/{id}/pause` | Stop a live task and preserve the latest safe checkpoint. |
+| `POST /app/v1/runs/{id}/approve` | Approve a run started with `require_approval: true`. Accepts an optional validated `approved_plan`. |
+| `POST /app/v1/runs/{id}/resume` | Recover a paused, interrupted or incomplete run. |
+| `POST /app/v1/runs/{id}/retry` | Retry a failed, interrupted or incomplete run. |
 
-For example, a client can PUT `{"messages":[{"role":"user","text":"Summarize the meeting"}]}`
-to `/app/v1/conversations/meeting`, then send the following to `/app/v1/runs`, using
-the returned revision.
+To start a new conversation, POST this body to `/app/v1/conversations/meeting/runs`.
+Include the current `expected_revision` on subsequent turns. Optional `attachment_ids`
+refer to retained uploads belonging to the caller.
 
 ```json
-{"conversation_id":"meeting","revision":"<revision>","task_plan":true,"planning_mode":"standard","plan_checkpoint":true}
+{"message":"Summarize the meeting","background":true,"task_plan":true,"planning_mode":"standard","plan_checkpoint":true}
 ```
 
-Use an `Idempotency-Key` header (1–128 characters) on run creation. The same owner,
-key and input refer to the original run while its journal entry exists. Different
-input with that key returns 409. Poll or subscribe using the returned `run_id`.
-A queued request can reach a failed terminal state if the scheduler rejects it.
-Preview with `plan_preview` and submit `approved_plan` to start approved work.
-Recovery starts another request with `resume_plan` and the existing checkpoint.
-The checkpoint still validates inputs, access and write receipts.
+Persist an `Idempotency-Key` (1–128 characters) before submission. Concurrent
+retries with the same owner, key and body return the original run before checking
+the conversation revision or reserving credit. Reusing a key with changed input
+returns 409. Once a chat run expires its key stays consumed until the chat is deleted.
+For standalone jobs idempotency lasts only as long as the journal entry.
 
-The gateway builds model messages from the account's saved snapshot. It includes
-assistant answers, excludes private reasoning and canvas edits, and inserts earlier
-notes as user context. The browser still selects the assistant, ranks memory notes,
-requests summaries and saves the displayed result. Reopening a chat with an active
-background handle replays its journal. A standalone API caller owns saving its result.
+A recovered run has a new ID linked to its parent. Admission rechecks permissions
+and budgets. Only one successor can claim the original. Safe plain text inference
+restarts from the submitted input. Server tools and Office work require a plan
+checkpoint after dispatch. The existing checkpoint verifies inputs, available
+tools and write receipts. Recovery never automatically repeats a dispatched write.
+A gateway restart marks open jobs interrupted and keeps journaled partial text.
 
-The journal stores ordered JSON events, including `plan.updated`, `tool.started`,
-`tool.completed`, `text.delta`, `answer.finished` and `usage.updated`. A terminal
-`run.completed`, `run.failed`, `run.cancelled` or `run.interrupted` status precedes
-`[DONE]`. Text writes are batched. Each run has a 2 MiB / 16,384-event ceiling.
-Finished entries expire after a day. Startup and new submissions prune expired
-entries, and a new submission retains at most 31 prior finished runs per account.
-The journal is separate from chat history and backups. Quota ownership transfers
-to the task until settlement or cancellation, including while no browser is connected.
+Each new SSE envelope has `version` 1, `type`, `run_id`, `sequence` and a Unix
+`timestamp`. Payload fields stay at the top level. Background jobs end with
+`run.completed`, `run.incomplete`, `run.waiting_input`, `run.waiting_approval`,
+`run.paused`, `run.failed`, `run.cancelled` or `run.interrupted`, followed by
+`[DONE]`. Terminal frames have stable sequence numbers. Clients can resume after
+the last displayed event without receiving it twice.
+
+The gateway attaches `accounts.db` to `runs.db` for SQLite transactions on local
+storage. It commits a turn's user message, assistant placeholder and run together.
+It then commits the terminal status, assistant record in `chat_turns` and updated
+snapshot together. Conflicting edits return 409. Deleting a chat removes the turn
+records and completion never recreates it. Existing JSON chats remain readable.
+The browser still ranks memory notes, requests summaries and saves ordinary
+foreground completions. Chat history and turn records are included in account backups.
+
+The separate temporary journal stores recovery options, standalone prompts and
+ordered events, including tool results. Text writes are batched. Input and event
+logs each have a 2 MiB ceiling per run, with at most 16,384 stored events.
+Entries expire after a day and a new submission keeps up to 31 previous finished
+runs per account. Deleting a chat does not immediately purge the separate journal.
+
+`POST /api/keys` accepts optional `expires_at` (future Unix seconds) and a `limits`
+object. Allowed positive integer fields are `tokens_per_day`, `concurrent` and
+`requests_per_minute`. Limits apply to model generation, embeddings and knowledge
+search. Rate and concurrency are process-local. Daily tokens use the key ID recorded
+in the usage database. Renewing a key under the same name does not inherit its usage.
 
 `POST /api/keys` accepts `scopes` as an array of grants. The admin key listing returns
 the supported names and each key's grants. An empty array grants nothing. Omitting

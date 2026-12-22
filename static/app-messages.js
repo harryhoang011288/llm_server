@@ -91,7 +91,7 @@ function newChat() {
 async function openChat(meta) {
   const token = ++opening;
   let c = loadedChats.get(meta.id);
-  if (!c) {
+  if (!c || (!c._dirty && (c.messages.at(-1)?.backgroundRun || store.get("llm_run_" + meta.id, "")))) {
     try { c = await Chats.get(meta.id); }
     catch (e) { showError("Couldn't open this chat: " + e.message); return; }
     c.messages = c.messages || [];
@@ -279,6 +279,21 @@ function compareAnswers(i) {
   dlg.showModal();
 }
 
+async function recoverRun(m, action) {
+  if (controller || current.messages.at(-1) !== m || !m.runId) return;
+  const chat = current;
+  try {
+    const url = "/app/v1/runs/" + encodeURIComponent(m.runId) + "/" + action;
+    const r = await fetch(url, {method: "POST", headers: {...headers(), "Idempotency-Key": action + "-" + m.runId}});
+    if (needSignIn(r)) return;
+    const result = await r.json();
+    if (!r.ok) throw new Error(result.detail || "Cannot recover this run");
+    if (controller || chat !== current || chat.messages.at(-1) !== m) return;
+    chat.revision = result.revision;
+    await generate(null, null, null, result.run_id);
+  } catch (e) { showError(e.message, false); }
+}
+
 function assistantBubble(m, i) {
   const wrap = document.createElement("div");
   wrap.className = "msg assistant";
@@ -310,11 +325,16 @@ function assistantBubble(m, i) {
   if (!controller && i === current.messages.length - 1) {
     if (current.messages.slice(0, i).some(x => x.role === "assistant" && x.answer))
       acts.appendChild(btn("Compare", () => compareAnswers(i), "Compare with an earlier answer in this chat"));
-    if (m.planId && (!m.finish || ["length","stopped","paused","error"].includes(m.finish))) {
+    if (m.runId && ["paused","interrupted","failed","waiting_approval"].includes(m.status)) {
+      const action = m.status === "waiting_approval" ? "approve" : m.status === "failed" ? "retry" : "resume";
+      const label = {approve:"Approve run", resume:"Resume run", retry:"Retry run"}[action];
+      acts.appendChild(btn(label, () => recoverRun(m, action)));
+    } else if (m.planId && (!m.finish || ["length","stopped","paused","error"].includes(m.finish))) {
       acts.appendChild(btn("Resume plan", () => changePlan(m, "resume"), "Reuse completed work"));
     } else if (m.finish === "length" || m.finish === "stopped")
       acts.appendChild(btn("Continue", () => continueLast(m), "Continue this reply"));
-    acts.appendChild(btn("Retry", retry, "Generate a new answer"));
+    if (!m.runId || !["paused","interrupted","failed","waiting_approval"].includes(m.status))
+      acts.appendChild(btn("Retry", retry, "Generate a new answer"));
   }
   wrap.append(b, acts);
   wrap._update = (streaming, isThinking) => {
@@ -380,6 +400,7 @@ function assistantBubble(m, i) {
       (Number.isFinite(m.stats?.firstMs) ? " · " + m.stats.firstMs + " ms to first output" : "") +
       (m.stats?.autoReason ? " · automatic reasoning" : "") +
       (m.stats?.repeated ? " · repeated ending detected" : "") +
+      (m.status && m.status !== "completed" ? " · " + m.status.replaceAll("_", " ") : "") +
       (m.finish === "error" ? " · incomplete reply" : "") +
       (m.finish === "stopped" ? " · stopped" : "") +
       (m.finish === "length" ? (m.stats ? " · " : "") + "cut off at max tokens" : "");
