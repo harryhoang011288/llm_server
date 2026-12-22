@@ -6,6 +6,43 @@ remotely. A direct, trusted loopback connection without credentials runs as the 
 Browser origins and cookie-only remote sessions cannot use this endpoint. Each request is
 stateless and rechecks account and tool permissions.
 
+## Use the tools in web chat
+
+Start the server with a model and chat template that support native tool calls. Attach a file
+with the paperclip or request a new document. Web chat uses these tools automatically.
+For example, try the following requests.
+
+- “List my saved files.” Then refer to a result by its full filename.
+- “Read cells A1:B5 of Sales.xlsx.”
+- “Rank the top five departments by total revenue in the attached Excel workbook. Create a
+  bar chart, a Word report with the top five table and chart, and a PDF copy.”
+- “How many pages are in the latest PDF?”
+- “Create a PowerPoint presentation about onboarding new hires.”
+
+For the ranking example use an XLSX with unique first-row headers, a Department column
+and numeric Revenue values. Check the selected columns, results and generated text.
+The reply includes download buttons for the summary workbook, chart, report and PDF.
+The original stays unchanged. Review the plan before execution if you want to check the
+proposed actions. A saved plan can reuse completed steps, including downloads that still
+exist. If a write was interrupted, check the saved files before starting over.
+
+The chat host recognizes common English and Vietnamese requests, narrows the available
+actions by file format and account permissions, and asks the model for one native call at a
+time. This keeps prompts small. The host binds file IDs, explicit ranges and supported
+ranking constraints and validates the remaining arguments. It offers one correction for a
+malformed call. A report passes real output IDs from one step to the next. Other requests
+use the existing chat tools. This covers specific workflows and individual actions.
+For more complex combinations, ask for one step at a time. Document reads can cover just
+one page or excerpt. The model can still choose an incorrect argument or miss an intent.
+
+The browser uses the normal authenticated chat API. The host invokes the same registered
+Office functions and validators as `/mcp` in-process. No MCP key is sent to the page.
+`POST /v1/chat/completions` clients can opt in with `server_tools: true` and `office_tools: true`
+and supply `office_file_ids` (up to 20 account-owned IDs, in order) or use the existing
+`file_ids` field. Stream for progress and download metadata. The browser prefers fresh
+attachments, then files in the current conversation. File listing and search cover the
+account. Client-provided functions and `tool_choice: "none"` bypass Office routing.
+
 ## Try it from source
 
 Use Python 3.10+ and install the current requirements. Start the usual server with a tool-capable
@@ -77,6 +114,22 @@ dedicated account for untrusted data. A small model may stop early or choose inc
 | `pdf_inspect`, `pdf_read`, `pdf_merge` | Check page count, read a 1-based page with character offsets, or concatenate 2–10 unencrypted PDFs in order. |
 | `ppt_create` | Produce a PPTX from Markdown with `##` slide headings. |
 
-Run `python -m pytest -q tests/test_office_mcp.py` with the dev requirements. Tests use the
-official MCP client over real HTTP, a scripted inference backend, and independent readback
-of the generated Office and PDF files. The example above exercises a live model separately.
+## Test the integration
+
+Install the dev requirements and Playwright Chromium. Run the catalog tests over HTTP
+and the browser test with a scripted inference engine.
+
+```sh
+python -m pytest -q tests/test_office_mcp.py tests/test_office_chat.py tests/test_ui.py::test_office_chat
+```
+
+For a real CPU model, run the same browser workflow with natural-language prompts.
+
+```sh
+LLM_OFFICE_ENGINE=/path/to/llama-server LLM_OFFICE_MODEL=/path/to/model.gguf \
+  python -m pytest -q tests/test_ui.py::test_office_chat
+```
+
+The test uploads an XLSX, checks the ranked table and chart inside the downloaded DOCX and
+PDF, verifies the original bytes, asks about the resulting PDF and lists the saved files.
+Set `PLAYWRIGHT_CHROMIUM` to use an existing Chromium executable.

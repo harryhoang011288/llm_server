@@ -73,6 +73,26 @@ def execute(selected, args, store):
     return {"success": False, "error": {"code": code, "message": message[:500]}}
 
 
+def invoke(user, name, arguments, store):
+    """Shared dispatch for Streamable HTTP and the in-process web chat host."""
+    selected = next((t for t in shared.TOOLS.for_user(user, mcp=True) if t.name == name), None)
+    if selected:
+        result = execute(selected, arguments, store)
+    else:
+        result = {"success": False, "error": {"code": "PERMISSION_DENIED",
+                                               "message": "Tool unavailable. Refresh tools/list."}}
+    log.info("Office MCP user=%s tool=%s success=%s", user["id"], selected.name if selected else "-",
+             result["success"])
+    return result
+
+
+def ranking_text(summary):
+    """Keep the narrative grounded in the data, including when no currency was specified."""
+    label, value = summary["rows"][0]
+    metric = summary["columns"][1]
+    return f"{label} ranks first in this selection with {value:,} ({metric})."
+
+
 class OfficeEndpoint:
     def __init__(self, deps):
         self.deps = deps
@@ -106,14 +126,7 @@ class OfficeEndpoint:
 
         @server.call_tool(validate_input=False)
         async def call(name, arguments):
-            selected = next((t for t in shared.TOOLS.for_user(user, mcp=True) if t.name == name), None)
-            if selected:
-                result = await anyio.to_thread.run_sync(execute, selected, arguments, store, limiter=self.workers)
-            else:
-                result = {"success": False, "error": {"code": "PERMISSION_DENIED",
-                                                       "message": "Tool unavailable. Refresh tools/list."}}
-            log.info("Office MCP user=%s tool=%s success=%s", user["id"], selected.name if selected else "-",
-                     result["success"])
+            result = await anyio.to_thread.run_sync(invoke, user, name, arguments, store, limiter=self.workers)
             return types.CallToolResult(isError=not result["success"], structuredContent=result,
                 content=[types.TextContent(type="text", text=json.dumps(result, ensure_ascii=False))])
 

@@ -68,6 +68,8 @@ def register(app, deps):
         parallel_tool_calls: Optional[bool] = None
         max_completion_tokens: Optional[int] = None  # newer OpenAI name for max_tokens
         server_tools: Union[bool, List[str]] = False  # our extension: True = all the user may use, or names
+        office_tools: bool = False  # web chat opts in, separate from external client tools
+        office_file_ids: Optional[List[str]] = Field(None, max_length=20)
         timezone: Optional[str] = None  # our extension: the user's IANA time zone (for get_datetime)
         file_ids: Optional[List[str]] = None  # our extension: files kept by /v1/files/extract (keep=true)
                                               # that server tools may read (e.g. analyze_table)
@@ -162,6 +164,14 @@ def register(app, deps):
                     server_tools=srv_tools or None, client_tools=client_tools,
                     tool_choice=req.tool_choice, parallel_tool_calls=req.parallel_tool_calls,
                     tool_ctx=ToolContext(user, req.timezone, user_text(msgs), files))
+        if (req.office_tools and req.server_tools is True and shared.TOOLS and shared.FILES
+                and not client_tools and not summary and req.tool_choice in (None, "auto")
+                and msgs and msgs[-1]["role"] == "user" and (not lim or lim.get("uploads"))):
+            from .office_chat import OfficeChat
+            ids = req.office_file_ids if req.office_file_ids is not None else (req.file_ids or [])[-20:]
+            office = await asyncio.to_thread(OfficeChat.for_request, user, msgs, ids)
+            if office:
+                opts["office"] = office
         cid = f"chatcmpl-{uuid.uuid4().hex[:12]}"
         created = int(time.time())
         endpoint = ("plan preview" if req.plan_preview else "summary" if summary else "tool result" if follow_up
@@ -197,7 +207,10 @@ def register(app, deps):
                 if mode != "fast":
                     checkpoint = None
                     if req.plan_checkpoint and not req.plan_preview and req.tool_choice in (None, "auto", "none"):
-                        checkpoint = Checkpoint(plans, user["id"], msgs, [f["id"] for f in files], kb_colls or [], resume)
+                        # Include ordered, account-validated Office inputs. A changed merge order or
+                        # an expired attachment must invalidate recovery, even with the same prompt.
+                        scope = [msgs, [f["id"] for f in opts["office"].files]] if "office" in opts else msgs
+                        checkpoint = Checkpoint(plans, user["id"], scope, [f["id"] for f in files], kb_colls or [], resume)
                     opts["task_plan"] = PlanOptions(mode, req.plan_preview, approved, verify or mode == "deep",
                                                     auto=req.planning_mode == "auto", checkpoint=checkpoint,
                                                     strategies=strategies, key=key, scores=scores,

@@ -344,9 +344,9 @@ function assistantBubble(m, i) {
       srch.appendChild(d);
     }
     srch.hidden = !srch.childElementCount || !!m.progress?.some(row => row.result !== undefined);
-    const made = (m.searches || []).flatMap(x => x.files || []);
+    const made = (m.searches || []).flatMap(x => x.files || x.matches || []);
     dls.innerHTML = ""; dls.hidden = !made.length;
-    for (const f of made) {  // files a tool made (Word, Excel, PowerPoint...): kept a few days
+    for (const f of made) {  // generated files and explicit search results
       const a = document.createElement("a");
       a.href = f.url; a.download = f.name; a.className = "dl";
       a.textContent = `⬇ ${f.name}`; a.title = `Download ${f.name} (${fmtBytes(f.size)})`;
@@ -393,6 +393,16 @@ function fmtBytes(n) {
 function chatFileIds(chat) {  // attachments the server kept, newest last (tools may read them)
   const ids = chat.messages.flatMap(m => (m.files || []).map(f => f.id)).filter(Boolean);
   return [...new Set(ids)].slice(-20);
+}
+
+function officeFileIds(chat) {
+  // Prefer fresh attachments. Otherwise include previous downloads for follow-up requests.
+  const latest = chat.messages.findLast(m => m.role === "user");
+  const question = (latest?.text || "").toLowerCase();
+  const files = latest?.files?.length ? latest.files : chat.messages.flatMap(m =>
+    [...(m.files || []), ...(m.searches || []).flatMap(s =>
+      s.files || (s.matches || []).filter(f => question.includes(f.name.toLowerCase())))]);
+  return [...new Set(files.map(f => f.id).filter(Boolean))].slice(-20);
 }
 
 function memoryNote(mem) {
