@@ -750,7 +750,7 @@ Bodies are parsed as JSON regardless of `Content-Type` (Ollama clients often omi
 | GET | `/api/connect` | admin | Public (server mode), local, LAN and Tailscale URLs, model, embeddings status. |
 | GET/POST | `/api/backups` | admin | List backups and the last result / make one now (`400` when backups are off). |
 | GET | `/api/remote` | admin | Tailscale installed/serving status and URL. |
-| GET/POST | `/api/settings` | admin | `brave_api_key`, `parallel` (1/2/4), `ctx` (2K–128K), `draft` (on/off), `draft_model` (path in the models folder, `""` = none); applying parallel/ctx/draft restarts the engine (`409` while busy). GET also returns `draft`: `{use, model, reason, enabled, drafted, accepted}` (§31). |
+| GET/POST | `/api/settings` | admin | `brave_api_key`, `parallel` (1/2/3/4), `ctx` (2K–128K), `draft` (on/off), `draft_model` (path in the models folder, `""` = none); applying parallel/ctx/draft restarts the engine (`409` while busy). GET also returns `draft`: `{use, model, reason, enabled, drafted, accepted}` (§31). |
 | GET | `/api/selfcheck` | admin (not key) | Runs the self-check (§31) → `{checks: [{id, name, status: ok/warn/fail/off, detail, fix, action?}], summary, time}`. |
 | GET | `/api/stats?days=30` | user | Totals, by day/model/client/endpoint/user; members get only their own (`mine: true`). |
 | GET | `/api/tools` | user | The server tools this account may use (`name`, `description`, `source`). The admin (not with a key) gets every tool with `enabled`, `available`, `requires`, `parameters`, `timeout`, plus `problems` (files that failed to load) and `folder`; `can_edit` says which. |
@@ -1316,7 +1316,7 @@ can revoke an individual key independently of its owner's sessions.
 
 | Mechanism | Detail |
 |---|---|
-| Slots | Weighted rotation with an event per waiter and a separate admission limit, default **2**; options 1/2/4. `LlamaServerBackend` and `EchoBackend` both run in parallel. |
+| Slots | Weighted rotation with an event per waiter and a separate admission limit. The default is **2** and the options are 1/2/3/4. `LlamaServerBackend` and `EchoBackend` both run in parallel. |
 | Queue | Up to `--max-queue` (16) waiting requests; beyond that `503 Server busy`. |
 | Context | `-c ctx` is one pool; with parallel > 1 `--kv-unified` lets a single conversation use the full context, but simultaneous long conversations share it. Default 16K. Stored at 8 bits (`q8_0`, §11.1). |
 | Long chats | Server selects notes and recent complete turns from saved chats. Browser summaries remain available (§14.3). |
@@ -1339,8 +1339,23 @@ occupy the entire pool. Later rounds refresh the estimate after tools return.
 Quota reservation uses separate conservative accounting.
 
 `context_blocked_seconds_total` counts time with a free permit while the
-winning request waits for context. The scheduler still drains capacity for
-that request to avoid starving long prompts.
+winning request waits for context. When that request is less than 30 seconds
+old and fits the full pool, one lower-ranked round may use spare capacity.
+The scheduler picks the first ready round in rotation order whose estimate fits
+the remaining context, one quarter of the pool and 2,048 tokens. A preparing
+workflow has no reliable size and cannot take this turn. After that grant the
+original winner has priority until it runs or leaves the queue. The workflow
+thread cap and adaptive permit limit still apply. The monitor reports
+`context_bypasses` and Prometheus exports `llm_server_context_bypasses_total`.
+
+For a repeatable GPU comparison, run `tools/load_peak.py` with the same model,
+context, queue and workload at each of `--parallel 2`, `--parallel 3` and
+`--parallel 4`. Keep batch defaults for the initial comparison. Repeat with
+`--batch-size 512 --ubatch-size 128` to test smaller prompt batches. Both
+options are also available on the server. A reduced context on reload caps
+both sizes. Health reports the explicit batch settings, or null when left
+to the engine. Record peak memory, correct completions, first text, throughput
+and tail latency before choosing settings. Keep enough room for other GPU jobs.
 
 The monitor's `storage` object and Prometheus expose pending finalizers,
 oldest finalizer age, write failures, pending usage and time in degraded
@@ -1699,7 +1714,7 @@ Each option can also be set via environment variable `LLM_<NAME>` (e.g. `LLM_POR
 | `--no-draft` | — | Don't use the draft model |
 | `--embed-model` | — | Embedding GGUF (or `echo`) |
 | `--ctx` | 16384 | Context pool |
-| `--parallel` | 2 | 1, 2 or 4 slots |
+| `--parallel` | 2 | 1, 2, 3 or 4 slots |
 | `--gpu-layers` | −1 | −1 = all (`-ngl 999`) |
 | `--kv-cache` | `q8_0` | Chat engine KV cache type: `f16`, `q8_0`, `q4_0` (§11.1) |
 | `--host` / `--port` | 127.0.0.1 / 8000 | |

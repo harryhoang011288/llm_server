@@ -176,6 +176,15 @@ def stage(client, keys, doc, users, spread, offset):
                 first_p95_ms=percentile([c["first_ms"] for c in completed if c["first_ms"]]), cases=cases)
 
 
+def engine_options(args):
+    options = ["--parallel", args.parallel, "--ctx", args.ctx, "--max-queue", args.queue]
+    if args.batch_size is not None or args.ubatch_size is not None:
+        if not (args.batch_size and args.ubatch_size and 1 <= args.ubatch_size <= args.batch_size <= args.ctx):
+            raise ValueError("Require 1 <= ubatch-size <= batch-size <= ctx")
+        options.extend(["--batch-size", args.batch_size, "--ubatch-size", args.ubatch_size])
+    return options
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", required=True)
@@ -183,10 +192,20 @@ def main():
     parser.add_argument("--expect-overload", action="store_true",
                         help="Require explicit queue refusals and validate every accepted request")
     parser.add_argument("--queue", type=int, default=64)
+    parser.add_argument("--parallel", type=int, choices=(1, 2, 3, 4), default=2)
+    parser.add_argument("--ctx", type=int, default=16384)
+    parser.add_argument("--batch-size", type=int, help="llama.cpp logical batch tokens, paired with --ubatch-size")
+    parser.add_argument("--ubatch-size", type=int, help="llama.cpp physical batch tokens")
     parser.add_argument("--users", type=int, nargs="+", default=[5, 10, 20, 30, 50])
     parser.add_argument("--spread", type=float, default=10)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    if not 2048 <= args.ctx <= 131072:
+        parser.error("Use a context of 2048–131072 tokens")
+    try:
+        options = engine_options(args)
+    except ValueError as exc:
+        parser.error(str(exc))
     if not all(1 <= n <= 50 for n in args.users) or args.queue < 0 or not 0 <= args.spread <= 120:
         parser.error("Use 1–50 members, a nonnegative queue and 0–120 seconds of arrival spread")
     sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
@@ -195,8 +214,12 @@ def main():
     results = []
     with tempfile.TemporaryDirectory() as tmp:
         server = Server(Path(tmp), ("--host", "127.0.0.1", "--model", args.model, "--llama-server", args.llama_server,
-                                    "--parallel", 2, "--ctx", 16384, "--max-queue", args.queue))
+                                    *options))
         try:
+            h = server.get("/health").raise_for_status().json()
+            if (h["parallel"] != args.parallel or h["ctx"] != args.ctx
+                    or h["batch_size"] != args.batch_size or h["ubatch_size"] != args.ubatch_size):
+                raise RuntimeError("Gateway capacity differs from requested profile")
             count = sum(args.users) * (2 if args.spread else 1)
             if count > 997:
                 parser.error("Use at most 997 total requests")
@@ -210,6 +233,8 @@ def main():
                         result = stage(client, keys, doc, n, spread, offset)
                         print({k: v for k, v in result.items() if k != "cases"}, flush=True)
                         result["queue"] = args.queue
+                        result["profile"] = dict(parallel=args.parallel, ctx=args.ctx,
+                                                 batch=args.batch_size, ubatch=args.ubatch_size)
                         result["monitor"] = server.get("/api/monitor").raise_for_status().json()
                         results.append(result)
                         args.output.write_text(json.dumps(results, indent=2), encoding="utf-8")

@@ -146,7 +146,7 @@
     <div id="settingsError" class="error" role="alert" hidden></div>
     <div id="perf" hidden>
       <label>Replies at once
-        <select id="perfParallel"><option value="1">1 (fastest per reply)</option><option value="2">2 (recommended)</option><option value="4">4</option></select>
+        <select id="perfParallel"><option value="1">1 (fastest per reply)</option><option value="2">2 (recommended)</option><option value="3">3</option><option value="4">4</option></select>
       </label>
       <label>Context size
         <select id="perfCtx"><option value="8192">8K</option><option value="16384">16K (recommended)</option><option value="24576">24K</option><option value="32768">32K</option><option value="65536">64K</option><option value="131072">128K</option></select>
@@ -155,7 +155,8 @@
         <label>Performance preset
           <select id="perfPreset"><option value="">Custom</option><option value="balanced">Balanced · 16K / 2</option>
             <option value="solo">Personal · 16K / 1</option><option value="long">Long documents · 32K / 1</option>
-            <option value="shared">Shared · 16K / 4</option></select>
+            <option value="concurrent">Concurrent chat · 16K / 4 · Q8</option>
+            <option value="shared">Shared · 16K / 4 · Q4</option></select>
         </label>
         <label>KV cache
           <select id="perfKV"><option value="q8_0">Q8</option><option value="q4_0">Q4 · lower memory</option>

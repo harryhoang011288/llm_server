@@ -141,7 +141,7 @@ def main():
                    help="Sign-in password for other devices (better: set-password with --config)")
     p.add_argument("--remove", action="store_true", help="With set-password: remove the password")
     p.add_argument("--user", default=None, help="With set-password: whose password (default: the admin)")
-    p.add_argument("--parallel", type=int, default=int(env("PARALLEL", 2)), choices=[1, 2, 4],
+    p.add_argument("--parallel", type=int, default=int(env("PARALLEL", 2)), choices=[1, 2, 3, 4],
                    help="Replies generated at the same time (llama-server engine; context becomes a shared pool)")
     p.add_argument("--max-queue", type=int, default=int(env("MAX_QUEUE", 16)),
                    help="Max requests waiting before new ones get HTTP 503")
@@ -171,6 +171,10 @@ def main():
                    help="Path to llama-server(.exe): use the official llama.cpp server as engine")
     p.add_argument("--llama-args", default=env("LLAMA_ARGS", ""),
                    help="Extra arguments passed to llama-server")
+    p.add_argument("--batch-size", type=int, default=env("BATCH_SIZE", None),
+                   help="llama.cpp prompt batch tokens (use with --ubatch-size)")
+    p.add_argument("--ubatch-size", type=int, default=env("UBATCH_SIZE", None),
+                   help="Physical prompt microbatch tokens (defaults to engine tuning)")
     p.add_argument("--mmproj", default=env("MMPROJ", None),
                    help="Vision projector .gguf for llama-server (enables images)")
     p.add_argument("--draft-model", default=env("DRAFT_MODEL", None),
@@ -215,6 +219,9 @@ def main():
     p.add_argument("--driver-major", type=int, default=0, help="With engine-pick: NVIDIA driver major version")
     p.add_argument("--arch", default="x64", help="With engine-pick: x64 or arm64")
     args = p.parse_args()
+    if args.batch_size is not None or args.ubatch_size is not None:
+        if not (args.batch_size and args.ubatch_size and 1 <= args.ubatch_size <= args.batch_size <= args.ctx):
+            p.error("Require 1 <= ubatch-size <= batch-size <= ctx")
     if not 1 <= args.shutdown_grace <= 15:
         p.error("--shutdown-grace must be between 1 and 15 seconds")
     if args.prompt_cache_mb is not None and args.prompt_cache_mb < 0:

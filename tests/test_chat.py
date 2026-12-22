@@ -150,9 +150,12 @@ def test_thinking_flag_and_settings_apply(make_server):
     s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", "--parallel", "2")
     s.stream("hi", chat_template_kwargs={"enable_thinking": False})
     assert s.engine_requests()[-1]["template_kwargs"] == {"enable_thinking": False}
-    assert s.post("/api/settings", json={"parallel": 3}).status_code == 400
-    assert s.post("/api/settings", json={"parallel": 4, "ctx": 24576}).status_code == 200
+    assert s.post("/api/settings", json={"parallel": 5}).status_code == 400
+    assert s.post("/api/settings", json={"parallel": 3}).status_code == 200
     from conftest import wait_http
+    assert wait_http(s.url + "/health")["parallel"] == 3
+    assert json.loads(s.config.read_text())["parallel"] == 3
+    assert s.post("/api/settings", json={"parallel": 4, "ctx": 24576}).status_code == 200
     h = wait_http(s.url + "/health")
     assert h["parallel"] == 4 and h["ctx"] == 24576
     cfg = json.loads(s.config.read_text())

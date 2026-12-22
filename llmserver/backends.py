@@ -697,8 +697,15 @@ def load_backend(args) -> Backend:
         ctx = tuning.fit_context(args.ctx, gpu_sample()) if auto_ctx else args.ctx
 
         def start(kv_cache, draft=None):
+            extra = args.llama_args
+            batch = getattr(args, "batch_size", None)
+            if batch:
+                # Recompute after automatic context reductions and settings reloads.
+                batch = min(batch, ctx)
+                micro = min(args.ubatch_size, batch)
+                extra = f"{extra} --batch-size {batch} --ubatch-size {micro}".strip()
             b = LlamaServerBackend(args.llama_server, args.model, ctx,
-                                   args.gpu_layers, args.llama_args, args.log_dir,
+                                   args.gpu_layers, extra, args.log_dir,
                                    args.mmproj, parallel=getattr(args, "parallel", 1),
                                    threads=getattr(args, "threads", 0),
                                    first_token_timeout=getattr(args, "first_token_timeout", None),
@@ -706,6 +713,8 @@ def load_backend(args) -> Backend:
                                    cache_ram_mb=cache_mb, kv_cache=kv_cache, draft=draft, draft_depth=depth)
             b.draft = dict(plan) if not draft else dict(plan, use=True)  # with its reason or note
             b.requested_kv_cache = getattr(args, "requested_kv_cache", kv)
+            b.batch_size = batch
+            b.ubatch_size = micro if batch else None
             return b
         if not plan["use"] and plan["model"] and plan["reason"]:
             print("Draft model not used:", plan["reason"])

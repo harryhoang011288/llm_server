@@ -31,7 +31,7 @@
 #                          install folder (desktop) or /var/lib/llm-server (server)
 #   --port <n>             default 8000 (on a server only reachable from the VM itself)
 #   --ctx <n>              context length (default: from GPU memory / RAM; kept on updates)
-#   --parallel <1|2|4>     replies at once (default: from GPU memory / RAM; kept on updates)
+#   --parallel <1|2|3|4>     replies at once (default: from GPU memory / RAM; kept on updates)
 #   --cpu                  run the engine on the processor even if there is an NVIDIA GPU
 #   --threads <n>          CPU threads for the engine (default: llama.cpp's choice)
 #   --model-url <url>      a different .gguf to download
@@ -209,7 +209,7 @@ main() {
     is_int "$PORT" && is_int "$PROXY_PORT" && is_int "$BACKUP_KEEP" || die "--port, --proxy-port and --backup-keep take numbers."
     [ -z "$CTX" ] || is_int "$CTX" || die "--ctx takes a number."
     [ -z "$THREADS" ] || is_int "$THREADS" || die "--threads takes a number."
-    case "$PARALLEL" in ""|1|2|4) ;; *) die "--parallel must be 1, 2 or 4." ;; esac
+    case "$PARALLEL" in ""|1|2|3|4) ;; *) die "--parallel must be 1, 2, 3 or 4." ;; esac
 
     # Folders
     if [ -z "$INSTALL_DIR" ]; then

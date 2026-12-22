@@ -235,6 +235,12 @@ def test_answer_comparison_and_profile_controls(browser, make_server):
     assert pg.input_value("#perfKV") == "q4_0"
     assert pg.input_value("#perfCtx") == "32768"
     assert pg.input_value("#perfParallel") == "1"
+    pg.select_option("#perfParallel", "3")
+    assert "Up to 3 replies" in pg.inner_text("#perfHint")
+    pg.select_option("#perfPreset", "concurrent")
+    assert pg.input_value("#perfKV") == "q8_0"
+    assert pg.input_value("#perfCtx") == "16384"
+    assert pg.input_value("#perfParallel") == "4"
     assert not pg.errors
 
 
