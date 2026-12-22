@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 
+import anyio
 import httpx
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
@@ -86,7 +87,88 @@ async def ranked_report(client, session, offered, prompt, source, trace):
     return {"answer": "Created the ranked table, chart, Word report and PDF.", "artifacts": artifacts}
 
 
-async def run(url, prompt, *, key="", upload=None, names=None, trace=None, max_rounds=12, report=False):
+async def planned_request(client, session, offered, prompt, files, trace, max_rounds, web):
+    """Use the chat planner with the actual remote catalog and MCP transport."""
+    from threading import Event
+    from types import SimpleNamespace
+    from .office_chat import OfficeChat
+    from .office_mcp import operations
+    from .office_pool import FAMILIES, MODE, PUBLIC, encode
+    from .office_workflows import translate_segments
+    from .planning import PlanOptions
+
+    tools = {}
+    for op, tool in operations().items():
+        name = PUBLIC[op]
+        if name not in offered:
+            continue
+        fields = offered[name]["function"]["parameters"]["properties"]
+        if len(FAMILIES[name]) == 1 or MODE[op] in fields.get("mode", {}).get("enum", ()):
+            tools[op] = tool
+
+    async def complete(body):
+        response = await client.post("/v1/chat/completions", json=body)
+        return response.raise_for_status().json()["choices"][0]
+
+    class RemoteBackend:
+        def stream(self, messages, cancel, **options):
+            body = dict(messages=messages, chat_template_kwargs=options.pop("template_kwargs", {}), **options)
+            choice = anyio.from_thread.run(complete, body)
+            message = choice["message"]
+            if message.get("content"):
+                yield message["content"]
+            yield {"finish_reason": choice["finish_reason"], "tool_calls": message.get("tool_calls")}
+
+    class RemoteChat(OfficeChat):
+        remaining = max_rounds
+
+        def dispatch(self, name, args):
+            if self.remaining <= 0:
+                raise RuntimeError("Office agent call limit reached")
+            self.remaining -= 1
+            reply = anyio.from_thread.run(session.call_tool, PUBLIC[name], encode(name, args))
+            result = reply.structuredContent
+            if not result or (reply.isError and result.get("success")):
+                raise RuntimeError("Invalid MCP reply for " + PUBLIC[name])
+            if trace:
+                trace(PUBLIC[name], result)
+            return result
+
+        def translate(self, args, backend, cancel, opts, charge):
+            result = self.dispatch("document_translate", args)
+            if not result["success"]:
+                raise ValueError(result["error"]["message"])
+            translate_segments(result["data"]["segments"], args, backend, cancel, opts, charge)
+
+    def execute():
+        messages = [{"role": "user", "content": prompt}]
+        chat = RemoteChat.from_inputs(messages, tools, files, web)
+        if not chat or chat.blocked:
+            raise ValueError("No permitted Office plan. Check the task, tools and web access.")
+        chat.store = SimpleNamespace()
+        chat.attached = bool(files)
+        output = {"answer": "", "artifacts": [], "events": []}
+        for piece in chat.stream(RemoteBackend(), messages, Event(), PlanOptions("standard"), {}, lambda *_: None):
+            if isinstance(piece, str):
+                output["answer"] += piece
+            elif "steps" in piece:
+                output["steps"] = piece["steps"]
+            elif "search" in piece and piece["search"]["status"] != "searching":
+                event = piece["search"]
+                output["events"].append(event)
+                for f in event.get("files", []):
+                    output["artifacts"].append(dict(file_id=f["id"], name=f["name"], url=f["url"]))
+            elif piece.get("finish_reason") == "length":
+                raise RuntimeError("Model response incomplete")
+        return output
+
+    return await anyio.to_thread.run_sync(execute)
+
+
+async def run(url, prompt, *, key="", upload=None, names=None, trace=None, max_rounds=12, report=False,
+              plan=False, web=False):
+    if report and plan:
+        raise ValueError("Choose either --report or --plan")
     if report:
         if not upload or names:
             raise ValueError("Use --report with --upload and without --tools")
@@ -101,7 +183,11 @@ async def run(url, prompt, *, key="", upload=None, names=None, trace=None, max_r
             for t in (await session.list_tools()).tools if not names or t.name in names}
         if not offered or (names and set(names) - offered.keys()):
             raise ValueError("Requested tools unavailable. Check the account's tool permissions.")
-        if upload:
+        files = []
+        uploads = upload if isinstance(upload, (tuple, list)) else [upload] if upload else []
+        if len(uploads) > 1 and not plan:
+            raise ValueError("Multiple uploads require --plan")
+        for upload in uploads:
             response = await client.post("/v1/files/extract", data={"keep": "true"},
                                          files={"file": (upload.name, upload.read_bytes())})
             info = response.raise_for_status().json()
@@ -109,7 +195,11 @@ async def run(url, prompt, *, key="", upload=None, names=None, trace=None, max_r
                 raise ValueError(info.get("keep_error", "Upload unavailable"))
             if report:
                 return await ranked_report(client, session, offered, prompt, info["id"], trace)
-            prompt += "\nUploaded file_id: " + info["id"]
+            files.append(dict(id=info["id"], name=upload.name))
+            if not plan:
+                prompt += "\nUploaded file_id: " + info["id"]
+        if plan:
+            return await planned_request(client, session, offered, prompt, files, trace, max_rounds, web)
         messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}]
         artifacts = {}
         receipts = {}
@@ -164,10 +254,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("prompt")
     parser.add_argument("--url", default="http://127.0.0.1:8000")
-    parser.add_argument("--upload", type=Path)
+    parser.add_argument("--upload", type=Path, action="append")
+    parser.add_argument("--plan", action="store_true", help="Use the shared answer planner over MCP")
+    parser.add_argument("--web", action="store_true", help="Allow public web tools in --plan mode")
     parser.add_argument("--report", action="store_true", help="Guided ranked XLSX → chart, Word and PDF")
     parser.add_argument("--tools", help="Comma-separated subset for a smaller model")
     args = parser.parse_args()
     result = asyncio.run(run(args.url, args.prompt, key=os.getenv("LLM_API_KEY"), upload=args.upload, report=args.report,
+                             plan=args.plan, web=args.web,
                              names=args.tools.split(",") if args.tools else None))
     print(json.dumps(result, ensure_ascii=False, indent=2))

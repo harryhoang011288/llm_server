@@ -9,7 +9,8 @@ import re
 from pathlib import Path
 from time import perf_counter
 
-from . import office_actions, office_workflows, state as shared
+from . import office_actions, office_plan, office_workflows, state as shared
+from .tool_files import FileStore
 from .extract import TEXT_EXTS
 from .plan_execution import ExecutionPlan, LOCAL
 from .office_mcp import invoke, ranking_text
@@ -77,6 +78,14 @@ def route(text, extensions, workflow_extensions=None):
     if has(r"search the web|web search|tìm trên web"):
         return []
     stages = office_actions.actions(text, extensions) or basic_actions(extensions, has)
+    if not stages and not office_workflows.LINK.search(text) and extensions in ({"txt"}, {"md"}) and has(r"which|where|when|what|khi nào|ở đâu"):
+        if not has(r"web|online|internet|search|create|write|tạo|tìm"):
+            return [("file_read_text",)]
+    if stages and stages[0] == ("data_filter",) and has(r"create|prepare|make|generate|tạo"):
+        if has(r"word report|báo cáo word"):
+            stages.append(("word_create",))
+            if has(r"pdf"):
+                stages.append(("file_convert",))
     if ("pdf_extract_tables",) in stages and has(r"chart|graph|plot|biểu đồ") and has(r"create|make|draw|plot|tạo|vẽ"):
         stages.append(("chart_create",))
     if office_actions.package_requested(text) and (not stages or stages[-1][0] in {
@@ -268,6 +277,16 @@ class OfficeChat:
     def for_request(cls, user, messages, ids, web=False):
         tools = shared.TOOLS.office_operations(user)
         files = [m for fid in dict.fromkeys(ids) if (m := shared.FILES.get(user["id"], fid))]
+        from office_tools._mcp_files import Store
+        instance = cls.from_inputs(messages, tools, files, web)
+        if instance:
+            instance.store = Store(shared.FILES, user["id"])
+            instance.user = user
+        return instance
+
+    @classmethod
+    def from_inputs(cls, messages, tools, files, web):
+        """Compile the same stages for in-process chat and a remote MCP session."""
         text = _latest(messages)
         named = [f for f in files if f["name"].casefold() in text]
         # Workflows can refer to one file by name and several others by format.
@@ -281,11 +300,8 @@ class OfficeChat:
                 blocked |= bool(row_comparison(text))
             except ValueError:
                 blocked = True
-        from office_tools._mcp_files import Store
         instance = cls()
         instance.blocked = blocked
-        instance.store = Store(shared.FILES, user["id"])
-        instance.user = user
         instance.files = files
         instance.tools = tools
         instance.stages = [tuple(n for n in group if n in tools) for group in stages]
@@ -401,6 +417,11 @@ class OfficeChat:
                          chart_file_id=self.results.get("chart_create", {}).get("file_id", ""))
             if summary:
                 bound["content"] = ranking_text(summary)
+            elif "data_filter" in self.results:
+                filtered = self.results["data_filter"]
+                bound["content"] = f'{filtered["saved_rows"]} rows saved from {filtered["matched_rows"]} matches.'
+                if filtered["saved_rows"] <= 100 and len(filtered.get("columns", ())) <= 8:
+                    bound["data_file_id"] = filtered["file_id"]
         if name == "chart_create" and ("pdf_extract_tables" in self.results or "web_extract_table" in self.results):
             bound.update(sheet="Data", label_column="", value_column="")
             bound["title"] = "Extracted table"
@@ -457,10 +478,11 @@ class OfficeChat:
             required.append("operation")
             if "excel_inspect" in self.results:
                 sheets = self.results["excel_inspect"]["sheets"]
-                if len(sheets) == 1:
-                    bound["sheet"] = sheets[0]["sheet"]
-                    self.constrain_columns(sheets[0], fields, bound)
-                elif not sheet_requested:
+                chosen = office_plan.sheet_choice(self.question, sheets)
+                if chosen:
+                    bound["sheet"] = chosen["sheet"]
+                    self.constrain_columns(chosen, fields, bound)
+                elif not sheet_requested or office_plan.SHEET.search(self.question):
                     raise ValueError("Specify one sheet from " + str([s["sheet"] for s in sheets[:20]]) + ".")
                 else:
                     required.append("sheet")
@@ -468,12 +490,18 @@ class OfficeChat:
                 if bound.get("limit", 0) > 20:
                     raise ValueError("Choose at most 20 groups for a chart.")
                 fields["limit"] = {"type": "integer", "minimum": 1, "maximum": 20}
-        if name == "ppt_create" and "content" not in bound and re.search(r"\bslides\b", self.question, re.I):
+        if name == "ppt_create":
+            fields.pop("expected_slide_count")
+            if count := office_plan.slide_count(self.question):
+                bound["expected_slide_count"] = count
+        if name == "ppt_create" and "content" not in bound and re.search(r"\b(?:slides|trang chiếu)\b", self.question, re.I):
             # A single free-form paragraph becomes only a subtitle in the PPTX renderer.
             fields.pop("content")
             slide = {"type": "object", "required": ["heading", "body"], "additionalProperties": False,
                      "properties": {k: {"type": "string", "minLength": 1} for k in ("heading", "body")}}
             fields["slides"] = {"type": "array", "items": slide, "minItems": 2, "maxItems": 20}
+            if count:
+                fields["slides"].update(minItems=count-1, maxItems=count-1)
             required.append("slides")
         if name == "excel_write":
             cell = re.search(r"\b(?:cell|ô)\s+([a-z]{1,3}[1-9]\d*)\b(?!:)", self.question, re.I)
@@ -580,20 +608,36 @@ class OfficeChat:
             self.stages = [(n,) for n in selected]
         frame = {"plan": [f"[{PUBLIC.get(s.tool, s.tool)}] {s.label}" for s in graph.steps],
                  "available": list(dict.fromkeys(PUBLIC[n] for n in available)),
-                 "steps": [dict(s, tool=PUBLIC.get(s["tool"], s["tool"])) for s in graph.frame()]}
+                 "steps": [office_plan.describe(s, s["tool"], self.tools) for s in graph.frame()]}
         if cp:
             cp.graph = graph
             cp.save()
             frame.update(plan_id=cp.token, resumed=bool(cp.resume))
         return graph, frame
 
-    def select(self, backend, messages, cancel, group, opts, charge):
+    def select(self, backend, messages, cancel, group, opts, charge, *, planned=False):
         names = {PUBLIC[n]: n for n in group}
+        if planned and group[0] in ("pdf_read", "excel_read", "pdf_inspect", "excel_inspect"):
+            group = group[:1]
+            names = {PUBLIC[group[0]]: group[0]}
         offers = {n: self.spec(n) for n in names.values()}
+        if planned and group[0] in ("excel_read", "data_profile") and (match := office_plan.SHEET.search(self.question)):
+            literal = match[1].strip()
+            if literal and " " not in literal:
+                spec, bound = offers[group[0]]
+                spec["function"]["parameters"]["properties"].pop("sheet", None)
+                bound["sheet"] = literal
         # A fully bound step only needs a function name and {}. Avoid long, invented
         # arguments (especially rows of a table) when a small model sees an empty schema.
         bound_step = len(group) == 1 and not (
             offers[group[0]][0]["function"]["parameters"]["properties"])
+        if planned and bound_step:
+            op = group[0]
+            bound = offers[op][1]
+            # The regular dispatcher still validates the full arguments and permissions.
+            call = {"id": "office_bound", "type": "function",
+                    "function": {"name": PUBLIC[op], "arguments": "{}"}}
+            return op, bound, call
         feedback = ""
         for _ in range(2):
             calls = []
@@ -625,7 +669,13 @@ class OfficeChat:
                 spec, bound = offers[name]
                 args = arguments(fn.get("arguments", "{}"), spec["function"]["parameters"])
                 if name == "ppt_create" and "slides" in args:
-                    args["content"] = "\n\n".join(f'## {s["heading"]}\n{s["body"]}' for s in args.pop("slides"))
+                    slides = args.pop("slides")
+                    count = office_plan.slide_count(self.question)
+                    if count and (len(slides) != count - 1 or any(
+                            s["heading"].strip().casefold() in {"title slide", "cover slide", args["title"].casefold()}
+                            for s in slides)):
+                        raise ValueError(f"Supply exactly {count - 1} content slides. Omit the automatic cover.")
+                    args["content"] = "\n\n".join(f'## {s["heading"]}\n{s["body"]}' for s in slides)
                 if name == "excel_create" and "rows" in args:
                     args["rows"] = requested_rows(args["rows"], self.question)
                 if name == "data_aggregate" and "excel_inspect" in self.results:
@@ -633,10 +683,8 @@ class OfficeChat:
                     sheet = next((s for s in sheets if s["sheet"] == {**args, **bound}["sheet"]), None)
                     if not sheet:
                         raise ValueError("Use an exact worksheet name.")
-                    if (sheet["columns"] or 0) <= 30 and any(
-                            value not in sheet["first_30_headers"] for key, value in args.items()
-                            if key in ("group_by", "column")):
-                        raise ValueError("Use exact column names from first_30_headers.")
+                    office_plan.align_columns(args, sheet)
+                    office_plan.align_columns(bound, sheet)
                 return name, {**args, **bound}, {**call, "id": call.get("id") or "office_call"}
             except ValueError as exc:
                 feedback = "\nCorrect the call: " + str(exc)[:200]
@@ -698,6 +746,12 @@ class OfficeChat:
                 else:
                     yield chunk
 
+    def dispatch(self, name, args):
+        return invoke(self.user, PUBLIC[name], encode(name, args), self.store)
+
+    def translate(self, args, backend, cancel, opts, charge):
+        office_workflows.translate(self.store, args, backend, cancel, opts, charge)
+
     def stream(self, backend, messages, cancel, policy, opts, add_usage):
         plan = policy if isinstance(policy, PlanOptions) else None
         cp = plan.checkpoint if plan else None
@@ -735,9 +789,9 @@ class OfficeChat:
                 yield "This step was cancelled or may have already run. Check the files before starting a new request."
                 break
             try:
-                selected = self.select(backend, messages, cancel, group, opts, charge)
+                selected = self.select(backend, messages, cancel, group, opts, charge, planned=bool(plan))
                 if selected and selected[0] == "document_translate":
-                    office_workflows.translate(self.store, selected[1], backend, cancel, opts, charge)
+                    self.translate(selected[1], backend, cancel, opts, charge)
             except ValueError as exc:
                 yield {"stage": "waiting"}
                 yield str(exc)
@@ -746,7 +800,8 @@ class OfficeChat:
                 return
             name, args, call = selected
             step.tool = name
-            event = dict(tool=PUBLIC[name], mode=MODE[name], kind="tool", step_id=step.id, event_id=step.id, query=OPERATIONS[name])
+            event = dict(tool=PUBLIC[name], mode=MODE[name], kind="tool", step_id=step.id, event_id=step.id,
+                         query=OPERATIONS[name], selection="bound" if call["id"] == "office_bound" else "model")
             yield {"search": dict(event, status="searching")}
             if cancel.is_set():
                 return
@@ -754,7 +809,21 @@ class OfficeChat:
             if cp:
                 cp.begin(step, safe=not writing)
             start = perf_counter()
-            result = invoke(self.user, PUBLIC[name], encode(name, args), self.store)
+            result = self.dispatch(name, args)
+            step.attempts += 1
+            # Approved or restored plans cannot acquire new permissions or insert steps.
+            if plan and not writing and not plan.approved and not (cp and cp.resume):
+                repair = office_plan.recover_read(name, args, result, self.question, self.tools, self.dispatch, cancel)
+                if repair and not cancel.is_set():
+                    name, args, reason = repair
+                    event.update(recovery=reason, retry=True, tool=PUBLIC[name], mode=MODE[name], query=OPERATIONS[name])
+                    yield {"stage": "recovery", "step_id": step.id, "reason": reason, "tool": PUBLIC[name], "mode": MODE[name]}
+                    if cancel.is_set():
+                        return
+                    result = self.dispatch(name, args)
+                    step.attempts += 1
+            if name == "pdf_read" and result["success"] and result["data"].get("characters") == 0:
+                result = {"success": False, "error": {"message": "No selectable text. Request OCR for this page."}}
             event["elapsed_ms"] = round((perf_counter()-start)*1000)
             if not result["success"]:
                 reason = result["error"]["message"]
@@ -775,11 +844,13 @@ class OfficeChat:
                 event["results"] = [{"n": i, "title": s["title"] or url, "url": url}
                                     for i, (url, s) in enumerate(refs.items(), 1) if url not in existing]
                 event["result_count"] = len(data["sources"])
+            if result.get("verification"):
+                event["verification"] = result["verification"]
             if writing:
-                event["files"] = [shared.FILES.public({**data, "id": data["file_id"]})]
+                event["files"] = [FileStore.public({**data, "id": data["file_id"]})]
             elif name in ("file_list", "file_search", "file_info"):
                 matches = data.get("files", [data])
-                event["matches"] = [shared.FILES.public({**f, "id": f["file_id"]}) for f in matches]
+                event["matches"] = [FileStore.public({**f, "id": f["file_id"]}) for f in matches]
                 event["result_count"] = len(matches)
             if cp:
                 # Record the output before observing cancellation, even if the client disconnected.

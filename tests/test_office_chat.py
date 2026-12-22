@@ -87,7 +87,8 @@ def test_office_chat_catalog(server):
     assert used == BASE_NAMES
 
 
-def test_preview_budget_and_resume(server):
+def test_preview_budget_and_resume(make_server):
+    server = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", env={"FAKE_TOOL_TOKENS": "20"})
     source = upload(server, "Sales.xlsx", sales())
     opts = dict(**PLANNED, office_file_ids=[source])
     prompt = REPORT + SCRIPT
@@ -98,19 +99,20 @@ def test_preview_budget_and_resume(server):
     approved = [dict(tool=n, label=l) for n, l in zip(preview["plan_tools"], preview["plan"])]
     text, events = server.stream(prompt, approved_plan=approved[-1:], **opts)
     assert "No Office actions" in text and not done(events)
-    # The scripted engine uses 10 completion tokens per call. Stop before PDF conversion.
+    # Two 20-token calls exhaust the budget before drafting the report.
     _, events = server.stream(prompt, approved_plan=approved, plan_tokens=40, **opts)
     token = next(e["plan_id"] for e in events if e.get("plan_id"))
     assert any(e.get("stage") == "budget" for e in events)
-    assert [operation(ev) for ev in done(events)] == STEPS[:-1]
+    assert [operation(ev) for ev in done(events)] == STEPS[:3]
     text, events = server.stream(prompt, resume_plan={"id": token}, **opts)
     assert "1,900" in text
     outputs = verify_files(server, done(events))
-    assert all(e.get("reused") for e in done(events)[:-1])
-    assert [r["tools"] for r in server.engine_requests()] == [[PUBLIC[n]] for n in STEPS]
+    assert all(e.get("reused") for e in done(events)[:3])
+    assert [r["tools"] for r in server.engine_requests()] == [[PUBLIC[n]] for n in STEPS[1:4]]
+    assert [e["selection"] for e in done(events)] == ["bound", "model", "model", "model", "bound"]
     server.client.delete(outputs[1]["url"]).raise_for_status()
     text, events = server.stream(prompt, resume_plan={"id": token}, **opts)
-    assert "already run" in text and len(server.engine_requests()) == 5
+    assert "already run" in text and len(server.engine_requests()) == 3
 
 
 def test_no_hidden_binding_or_implicit_office_calls(server):
