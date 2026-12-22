@@ -102,6 +102,8 @@ dedicated account for untrusted data. A small model may stop early or choose inc
 
 ## Tool catalog
 
+### File management, data analysis and document creation
+
 | Tools | Behavior |
 |---|---|
 | `file_list`, `file_search`, `file_info`, `file_read_text` | Newest files first, case-insensitive filename search, metadata and character paging with `next_offset`. |
@@ -114,6 +116,10 @@ dedicated account for untrusted data. A small model may stop early or choose inc
 | `pdf_inspect`, `pdf_read`, `pdf_merge` | Check page count, read a 1-based page with character offsets, or concatenate 2–10 unencrypted PDFs in order. |
 | `ppt_create` | Produce a PPTX from Markdown with `##` slide headings. |
 
+### Editing, review and packaging
+
+| Tools | Behavior |
+|---|---|
 | `word_edit`, `word_find_replace` | Replace a 1-based body paragraph, update the paragraphs under a unique named heading (one line per existing paragraph), or replace literal text across body runs and tables. The copy keeps paragraph formatting and uses the first affected run's style for the new text. Embedded objects and fields are unsupported edit targets. |
 | `word_compare`, `word_add_comments` | Compare body and table text as a unified diff or add a native review comment to a nonempty numbered paragraph. Paragraph numbers include headings and exclude table cells. |
 | `word_mail_merge` | Merge 1–100 CSV, TSV or XLSX records into a DOCX template. Match `{{Name}}` and similar body/table fields to exact column names. The ZIP contains a numbered letter for each row. Nothing is sent. |
@@ -130,7 +136,7 @@ dedicated account for untrusted data. A small model may stop early or choose inc
 ### Editing and review workflows
 
 Attach the sources to the same message. Quote exact text, name the files when several have
-the same format, and use plan review for bulk and sensitive changes. Examples include
+the same format, and use plan review for bulk and sensitive changes. Try these requests.
 
 - With a DOCX, “Update paragraph 2 to "Launch Friday", add a comment on paragraph 1 saying "Check date", export as PDF and zip the results.”
 - With a slide deck and sales table, “Create a chart of Revenue by Department from Totals.csv and insert it on slide 1 of Deck.pptx.”
@@ -176,8 +182,8 @@ Set `PLAYWRIGHT_CHROMIUM` to use an existing Chromium executable.
 ### Run the full live catalog
 
 With the same dependencies, point both paths at a tool-capable llama.cpp build and a local
-GGUF. Run once per model. These explicit tests always use real inference on CPU and needs
-an 8192-token context. It is separate from the default suite so CI needs no model downloads.
+GGUF. Run once per model. Both tests run real inference on CPU with an 8192-token
+context. Run them explicitly because the default suite does not download models.
 
 ```sh
 LLM_OFFICE_ENGINE=/path/to/llama-server LLM_OFFICE_MODEL=/path/to/model.gguf \
@@ -190,7 +196,6 @@ creating a Word report and reading its PDF, merging PDFs in a requested order, a
 sales with an embedded chart and PDF export. It also checks that single-cell edits preserve
 other cells, templates contain the requested substitutions, slides have separate topics,
 and uploaded files remain unchanged. Prompts and tool results appear in the test log.
-
 
 The second test enters 17 more natural-language requests for the 20 editing, PDF, slide
 and review tools. It requires OCR. Checks include a merged letter per recipient, redaction
