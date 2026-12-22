@@ -88,6 +88,7 @@ class Scheduler:
         self._blocked_time = 0.
         self._protected = None
         self.context_bypasses = 0
+        self._summaries = set()
         self.on_idle = self._idle_timer = None
         self.resize(parallel)
 
@@ -118,6 +119,10 @@ class Scheduler:
         return self.occupied < self.limit and (not self.capacity or
                 self.reserved + min(ticket.tokens, self.capacity) <= self.capacity)
 
+    @property
+    def busy(self):
+        return self.waiting + len(self._returning) >= max(4, 2 * self.limit)
+
     def _order(self):
         # A returning round already has a workflow thread. At the thread cap,
         # only those rounds can progress, regardless of age or priority.
@@ -125,7 +130,12 @@ class Scheduler:
         if self.active < self.parallel + 4:
             candidates.extend(self._queue)
         now = time.monotonic()
-        candidates.sort(key=lambda t: self.rotation.rank(t, now))
+        busy = self.busy
+        candidates.sort(key=lambda t: self.rotation.rank(t, now, busy))
+        if busy and self._summaries:
+            # Prefer another class over a second concurrent summary. Never
+            # idle a slot for this, or demote aged or protected requests.
+            candidates.sort(key=lambda t: t.workload == "summary" and now - t.since < AGING_SECONDS)
         # After a bypass the original winner owns the next eligible grant,
         # even when rotation has moved on to another workload.
         if self._protected in candidates:
@@ -200,6 +210,7 @@ class Scheduler:
                 yield piece
 
     def _release(self, ticket):
+        self._summaries.discard(ticket)
         self.reserved -= ticket.held
         ticket.held = None
         self.parked += 1
@@ -236,7 +247,9 @@ class Scheduler:
                         self.context_bypasses += 1
                     ticket.held = min(ticket.tokens, self.capacity)
                     self.reserved += ticket.held
-                    self.rotation.grant(ticket)
+                    self.rotation.grant(ticket, self.busy)
+                    if ticket.workload == "summary":
+                        self._summaries.add(ticket)
                     elapsed = time.monotonic() - ticket.since
                     self.metrics.samples[ticket.workload + "_queue_seconds"].append(elapsed)
                     if not returning or ticket.workload != "continuation":
@@ -275,6 +288,7 @@ class Scheduler:
         try:
             yield
         finally:
+            self._summaries.discard(ticket)
             if ticket.held is None:
                 self.parked -= 1
             else:
@@ -374,7 +388,11 @@ class Scheduler:
                         outcome = "timed_out" if isinstance(item, TimeoutError) else "failed"
                     raise item
                 if isinstance(item, dict):
-                    self.metrics.output(item)
+                    self.metrics.output(item, ticket.workload)
+                    if "_engine_ms" in item:
+                        item = {k: v for k, v in item.items() if k != "_engine_ms"}
+                        if not item:
+                            continue
                 if first and isinstance(item, str) and item:
                     now = time.monotonic()
                     self.metrics.samples["first_output_seconds"].append(now - started)

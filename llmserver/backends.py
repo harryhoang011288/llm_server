@@ -301,6 +301,8 @@ class CompletionStream(Backend):
             if j.get("usage"):
                 stats["usage"] = j["usage"]
             timings = j.get("timings") or {}
+            if "prompt_ms" in timings or "predicted_ms" in timings:
+                stats["_engine_ms"] = (timings.get("prompt_ms"), timings.get("predicted_ms"))
             tps = timings.get("predicted_per_second")
             if tps:
                 stats["tokens_per_second"] = round(tps, 1)

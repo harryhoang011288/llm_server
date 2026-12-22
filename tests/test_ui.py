@@ -614,10 +614,15 @@ def test_memory_rounds_and_reload(browser, make_server):
       current.messages.push({role:'user',text},
         {role:'assistant',answer:'long '.repeat(3900) + 'FINAL_TRACE', reasoning:'PRIVATE_THINK'},
         {role:'user',text:'Next'}, {role:'assistant',answer:'Okay'}, {role:'user',text:'Which port?'});
-      await ensureMemory(current, new AbortController().signal);
+      const stop = new AbortController();
+      const first = ensureMemory(current, stop.signal);
+      const second = ensureMemory(current, new AbortController().signal);
+      stop.abort();
+      await Promise.all([first, second]);
       return current.memory;
     }"""
     first = pg.evaluate(compact, "Goal: keep data\nDecision: stay offline\nPort: 7211\nMã lỗi: E-450")
+    assert len(requests) == 1
     assert first["version"] == 2 and first["upto"] == 2
     assert "FINAL_TRACE" in str(requests[0]) and "PRIVATE_THINK" not in str(requests)
     second = pg.evaluate(compact, "Đính chính: Port = 9327\nOpen question: Which driver?")

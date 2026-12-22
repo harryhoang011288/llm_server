@@ -113,12 +113,16 @@ class Measurements:
         self.samples = {name: deque(maxlen=512) for name in
                         ("queue_seconds", "ttft_seconds", "first_output_seconds", "generation_seconds", "tokens_per_second")}
         for name in ("first_answer_seconds", "tool_wait_seconds", "follower_read_seconds",
+                     *(w + phase for w in WORKLOADS for phase in ("_prefill_seconds", "_decode_seconds")),
                      *(w + "_queue_seconds" for w in WORKLOADS),
                      *(w + "_first_answer_seconds" for w in WORKLOADS if w != "continuation")):
             self.samples[name] = deque(maxlen=512)
         self.cached = self.prompt = self.cache_hits = self.measured_prompts = 0
 
-    def output(self, item):
+    def output(self, item, workload="interactive"):
+        for phase, ms in zip(("_prefill_seconds", "_decode_seconds"), item.get("_engine_ms", ())):
+            if type(ms) in (float, int) and math.isfinite(ms) and ms >= 0:
+                self.samples[workload + phase].append(ms / 1000)
         speed = item.get("tokens_per_second")
         if isinstance(speed, (int, float)) and math.isfinite(speed) and speed >= 0:
             self.samples["tokens_per_second"].append(speed)
