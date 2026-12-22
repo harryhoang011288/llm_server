@@ -176,6 +176,11 @@ def test_http_structured_plan_and_metrics(make_server):
 def test_benchmark_scoring_is_independent_of_model_review():
     from tools.benchmark_plans import CASES, MODES, correct, summary
     assert correct("17 × 23 = 391", 391)
+    assert correct("17 multiplied by 23 is 391.", 391)
+    assert correct("17 nhân với 23 bằng 391", 391)
+    assert not correct("17 times 22 is 391", 391)
+    assert not correct("17 multiplied by 23 is 390.", 391)
+    assert not correct("17 + 23 = 391", 391)
     assert not correct("3910", 391) and not correct("It is 390, or maybe 391", 391)
     assert correct('{"stock":27}', {"stock": 27})
     assert not correct('{"stock":"27"}', {"stock": 27})
@@ -184,3 +189,28 @@ def test_benchmark_scoring_is_independent_of_model_review():
     data = [dict(mode=m, correct=i % 2 == 0, planning_ms=0, first_ms=i, total_ms=i + 1)
             for m in MODES for i in range(len(CASES))]
     assert all(r["accuracy"] == 0.5 for r in summary(data).values())
+
+
+@pytest.mark.parametrize("question,target", [
+    ("Compare 120 units in Q1 and 150 in Q3. Calculate the percentage increase. Return only the percentage.", "25%"),
+    ("So sánh 40 sản phẩm quý 1 và 43 sản phẩm quý 2. Tính phần trăm tăng trưởng. Chỉ trả lời bằng tỷ lệ phần trăm.", "7.5%"),
+    ("Calculate the percentage decrease from 200 to 150. Output only the percentage.", "25%"),
+])
+def test_validate_percentage_only_requests(question, target):
+    events = run(Script("[]", "100%"), question)
+    assert [p for p in events if isinstance(p, str)] == [target]
+    assert assessment(events)["corrected"] and assessment(events)["state"] == "done"
+
+
+@pytest.mark.parametrize("question", [
+    "Calculate the percentage increase from 0 to 30.",
+    "Calculate the percentage increase from 3 to 4.",
+    "Calculate the percentage increase from 30 to 25.",
+    "Calculate the percentage increase from 17 items to 20 units.",
+    "Compare 12 units in Q3 and 18 in Q1. Calculate the percentage increase.",
+    "Calculate the annualized percentage increase from 20 to 27.",
+    "Calculate the percentage increase from 20 to 27. Explain the method.",
+])
+def test_avoid_guessing_ambiguous_percentages(question):
+    from llmserver.verification import percentage_target
+    assert percentage_target(question + " Return only the percentage.") is None

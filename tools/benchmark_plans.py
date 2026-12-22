@@ -39,8 +39,11 @@ def correct(answer, expected):
         except (ValueError, RecursionError):
             return False
     if isinstance(expected, int):
-        # Accept the exact equation or a direct result, never incidental substring matches.
-        return bool(re.fullmatch(r"(?:17\s*[×*x]\s*23\s*=\s*)?" + str(expected) + r"\.?", text))
+        # A verbal equation is also valid here. Require both exact operands,
+        # multiplication, equality and the entire result, or just the result.
+        equation = r"17(?:\s*[×*x]\s*|\s+(?:times|multiplied by|nhân(?: với)?)\s+)23"
+        equals = r"(?:\s*=\s*|\s+(?:is|equals|là|bằng)\s+)"
+        return bool(re.fullmatch(r"(?:" + equation + equals + r")?" + str(expected) + r"\.?", text, re.I))
     return text == expected
 
 

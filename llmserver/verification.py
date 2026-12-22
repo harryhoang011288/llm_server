@@ -24,6 +24,45 @@ def arithmetic(prompt):
         return None
 
 
+def percentage_target(prompt):
+    """Check exact percentage-only changes from an unambiguous pair of counts."""
+    if not isinstance(prompt, str) or len(prompt) > 320:
+        return None
+    text = unicodedata.normalize("NFC", prompt).casefold().strip()
+    only = (r"(?:return|give|reply with|show|output) only (?:the |a )?(?:percentage|percent)|"
+            r"chỉ (?:trả lời|trả về|ghi)(?: bằng)? (?:tỷ lệ )?phần trăm")
+    direction = (r"percent(?:age)? (?:increase|growth|decrease|decline)|"
+                 r"phần trăm (?:tăng trưởng|tăng|giảm|sụt giảm)")
+    request = r"(?:(?:calculate|compute|find|tính) (?:the )?)?(?P<change>" + direction + ")"
+    if not re.search(r"(?:" + only + r")[.!?]?$", text):
+        return None
+    # Remove quarter labels only for a chronological comparison. Do not
+    # silently discard another quantity, a year, or a mismatched unit.
+    quarters = re.findall(r"\b(?:q|quý\s*)([1-4])\b", text)
+    if quarters and (len(quarters) != 2 or quarters[0] >= quarters[1]):
+        return None
+    text = re.sub(r"\s+(?:in\s+)?(?:q|quý\s*)[1-4]\b", "", text)
+    units = r"units?|items?|products?|sản phẩm|đơn vị"
+    first = r"(?P<first>\d{1,12})(?: (?P<unit>" + units + r"))?"
+    last = r"(?P<last>\d{1,12})(?: (?P<other>" + units + r"))?"
+    comparison = (r"(?:compare|so sánh) " + first + r" (?:and|và|to) " + last + r"[.,] " + request)
+    explicit = request + r" (?:from|từ) " + first + r" (?:to|đến|lên|xuống) " + last
+    suffix = r"[.!?,] (?:" + only + r")[.!?]?"
+    pair = re.fullmatch(explicit + suffix, text)
+    if not pair and quarters:
+        pair = re.fullmatch(comparison + suffix, text)
+    if not pair or (pair["unit"] and pair["other"] and pair["unit"] != pair["other"]):
+        return None
+    start, end = int(pair["first"]), int(pair["last"])
+    up = re.search(r"increase|growth|tăng", pair["change"])
+    if not start or (end < start and up) or (end > start and not up):
+        return None
+    scaled, remainder = divmod(abs(end - start) * 100 * 10000, start)
+    if remainder:
+        return None
+    return format(Decimal(scaled) / 10000, "f") + "%"
+
+
 def clarification(prompt):
     if not isinstance(prompt, str) or len(prompt) > 180:
         return None
@@ -38,6 +77,7 @@ class AnswerCheck:
     def __init__(self, prompt, calculator):
         self.prompt = prompt if isinstance(prompt, str) else ""
         self.expected = arithmetic(prompt) if calculator else None
+        self.percentage = percentage_target(self.prompt)
         self.sources = {}
         self.files = []
         self.failed = set()
@@ -74,7 +114,7 @@ class AnswerCheck:
                 self.sources[row["n"]] = row.get("passage", "")
 
     def format_requested(self):
-        return re.search(r"\b(json|bullets?|gạch đầu dòng|sections?|mục|headings?|tiêu đề|"
+        return self.percentage is not None or re.search(r"\b(json|bullets?|gạch đầu dòng|sections?|mục|headings?|tiêu đề|"
                          r"cite|trích dẫn|sources?|nguồn|in vietnamese|in english|bằng tiếng)\b", self.prompt, re.I)
 
     def conflicts(self):
@@ -86,7 +126,7 @@ class AnswerCheck:
         return [values for values in facts.values() if len(set(values.values())) > 1]
 
     def needs_review(self, text):
-        return any(not n.startswith(("Calculator result:", "Calculation mismatch.")) for n in self.report(text))
+        return any(not n.startswith(("Calculator result:", "Calculation mismatch.", "Percentage mismatch.")) for n in self.report(text))
 
     def report(self, draft=None):
         if (draft is None and self.remaining < 0) or (draft is not None and len(draft) > 48000):
@@ -95,6 +135,8 @@ class AnswerCheck:
         if "<think>" in text:
             return []
         notes = []
+        if self.percentage and text.strip() != self.percentage:
+            notes.append(f"Percentage mismatch. The exact change is {self.percentage}.")
         prompt = self.prompt.casefold()
         if re.search(r"\b(?:json only|(?:only|valid|đúng|hợp lệ) json|json hợp lệ|chỉ (?:trả về |ghi )?json)\b", prompt):
             try:
@@ -253,6 +295,8 @@ def check_answer(check, backend, cancel, draft, deep, messages, budget, charge, 
         clean = visible
         if check.expected is not None and any(n.startswith("Calculation mismatch.") for n in warnings):
             clean = check.expected
+        elif check.percentage and any(n.startswith("Percentage mismatch.") for n in warnings):
+            clean = check.percentage
         elif "The response is not valid JSON." in warnings:
             fence = re.fullmatch(r"\x60{3}(?:json)?\s*(.*?)\s*\x60{3}", visible, re.S | re.I)
             if fence:
