@@ -8,7 +8,7 @@ from contextlib import aclosing
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from .backends import IncompleteGeneration
+from .backends import EngineError, IncompleteGeneration
 from .chat_service import GenerationContext
 from .generation import Generation, GenerationError
 from .app_events import event_frame, sse
@@ -37,6 +37,8 @@ def generation_error_status(exc):
         return 429
     if isinstance(exc, IncompleteGeneration):
         return 502
+    if isinstance(exc, EngineError) and 400 <= exc.status < 500:
+        return 400  # the engine refused this request (bad image, too long for the context, ...)
     return 504 if isinstance(exc, TimeoutError) else 500
 
 

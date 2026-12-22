@@ -85,6 +85,7 @@ class Handler(BaseHTTPRequestHandler):
         content = last.get("content")
         log("chat", cache_prompt=body.get("cache_prompt"), role=last["role"], content_type=type(content).__name__,
             sampling={k: body[k] for k in ("temperature", "top_k", "min_p", "repeat_penalty") if k in body},
+            extras={k: body[k] for k in ("stop", "seed", "response_format") if k in body},
             parts=[p.get("type") for p in content] if isinstance(content, list) else None,
             tools=[t["function"]["name"] for t in body.get("tools") or []],
             tool_choice=body.get("tool_choice"), parallel_tool_calls=body.get("parallel_tool_calls"),
@@ -96,6 +97,14 @@ class Handler(BaseHTTPRequestHandler):
             system=body["messages"][0].get("content") if body["messages"][0]["role"] == "system" else None,
             stream_options=body.get("stream_options"), max_tokens=body.get("max_tokens"),
             tool_text=content if last["role"] == "tool" else None)
+        if content == "engine rejects this":  # like llama-server's 400 for a bad image or a too-long prompt
+            b = json.dumps({"error": {"code": 400, "message": "Failed to load image", "type": "invalid_request_error"}}).encode()
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+            return
         if content == "stall before headers":
             time.sleep(15)
             return
