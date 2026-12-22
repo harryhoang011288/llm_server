@@ -1213,6 +1213,14 @@ on failure the old engine is restored.
 
 ## 12. Concurrency and performance
 
+For sustained tests, run `tools/load_peak.py` with the real model and engine paths,
+`--users 50 --spread 0 --soak-minutes 30 --output soak.jsonl`. Use a new output file.
+Ten rotating member groups accumulate saved chat history. Each wave records client timings,
+retry counts, host and engine samples where available, worker state, storage and WAL sizes.
+The driver stops on a wrong answer, an undrained queue, a database error or an unexpected
+restart. Use the separate `--expect-overload` run with a small queue to exercise refusal.
+Synthetic short answers do not predict throughput for long generations.
+
 ### GPU prompt batches and prefix reuse
 
 Opt in with `--auto-batch` or `LLM_AUTO_BATCH=1`. GPU starts with four slots or less than 8 GiB free use
