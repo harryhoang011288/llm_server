@@ -590,7 +590,7 @@ function Install-LLMServer {
     Invoke-Native $venvPy @("-m", "pip", "install", "--quiet", "--upgrade", "pip")
     Invoke-Native $venvPy @("-m", "pip", "install", "--quiet", "--upgrade",
         "fastapi>=0.110", "uvicorn>=0.29", "httpx>=0.27", "pydantic>=2", "python-multipart",
-        "mcp>=1.30,<2", "reportlab>=4", "defusedxml>=0.7", "pypdf>=4", "python-docx>=1.1", "openpyxl>=3.1", "pystray>=0.19", "pillow>=10", "numpy>=1.26",
+        "mcp>=1.30,<2", "reportlab>=4", "defusedxml>=0.7", "beautifulsoup4>=4.12,<5", "pdfplumber>=0.11.6", "pypdfium2>=4.30,<6", "pypdf>=6", "python-docx>=1.2", "openpyxl>=3.1", "pystray>=0.19", "pillow>=10", "numpy>=1.26",
         "tzdata", "python-pptx>=1.0", "pint>=0.24")
 
     # --- 5. llama.cpp engine -----------------------------------------------

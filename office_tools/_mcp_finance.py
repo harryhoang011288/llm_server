@@ -1,0 +1,154 @@
+"""Source-labelled invoice extraction, reconciliation and a bounded Excel Gantt chart."""
+import re
+from collections import defaultdict
+from datetime import date, timedelta
+from decimal import Decimal
+from typing import Annotated
+
+from pydantic import Field
+
+from llmserver.office_mcp import tool
+from ._mcp_files import FileId
+from ._mcp_pdf import recognize_page
+from ._mcp_reports import pdf
+from ._mcp_review import sources
+from ._mcp_tables import create, put, require, save_book, table
+
+
+def amount(value):
+    text = str(value).strip()
+    if re.fullmatch(r"-?(?:\d{1,14}|\d{1,3}(?:,\d{3}){1,3})(?:\.\d{1,4})?", text):
+        return Decimal(text.replace(",", ""))
+
+
+def labelled(text, pattern):
+    found = re.search(r"^[ \t]*(?:" + pattern + r")[ \t]*(?:[:=#][ \t]*|[ \t]+)([^\n]+)$", text, re.I | re.M)
+    return found[1].strip()[:300] if found else ""
+
+
+@tool(writes=True)
+def invoice_extract(store, file_ids: Annotated[list[FileId], Field(min_length=1, max_length=10)],
+                    filename: str = "Invoices.xlsx"):
+    """Extract labelled invoice number, vendor, date, total and currency. One invoice per PDF. OCR textless pages."""
+    rows = [["Invoice", "Vendor", "Date", "Total", "Currency", "Source", "Review"]]
+    scanned = 0
+    for f in sources(store, file_ids):
+        pages = pdf(store, f["id"]).pages
+        require(1 <= len(pages) <= 10, "Use invoices of up to 10 pages each.")
+        notes, parts = [], []
+        for n, page in enumerate(pages, 1):
+            text = page.extract_text() or ""
+            if not text.strip():
+                scanned += 1
+                require(scanned <= 5, "Use up to five scanned pages per batch.")
+                result = recognize_page(store, f["id"], n)
+                text = result["text"]
+                notes.append(f"Verify OCR page {n}")
+            parts.append(text)
+        text = "\n".join(parts)
+        key = labelled(text, r"invoice(?:\s+(?:number|no\.?|id)|(?=\s*[:=#]))|số hóa đơn")
+        vendor = labelled(text, r"vendor|supplier|seller|nhà cung cấp")
+        day = labelled(text, r"(?:invoice )?date|ngày")
+        raw = labelled(text, r"grand total|amount due|total due|tổng cộng") or labelled(text, r"total")
+        code = labelled(text, "currency").upper()
+        currency = re.search(r"\b[A-Z]{3}\b|[$€£]", raw)
+        if currency:
+            code = currency[0]
+            raw = raw.replace(code, "").strip()
+        money = amount(raw)
+        for label, value in zip(rows[0], [key, vendor, day, money, code]):
+            if value is None or value == "":
+                notes.append("Check " + label)
+        rows.append([key, vendor, day, str(money) if money is not None else raw, code, f["name"], ", ".join(notes)])
+    review = sum(bool(row[-1]) for row in rows[1:])
+    return {**create(store, rows, filename), "summary": f"{len(rows)-1} invoices, {review} flagged for review."}
+
+
+def ledger(store, fid):
+    headers, records = table(store, fid)
+    columns = [h.casefold() for h in headers]
+
+    def column(options):
+        matches = [i for i, h in enumerate(columns) if h in options]
+        require(len(matches) == 1, "Use one Invoice or Receipt column and one Total or Amount column.")
+        return matches[0]
+
+    key = column({"invoice", "invoice number", "invoice id", "receipt", "receipt id", "reference"})
+    value = column({"total", "amount", "paid", "payment"})
+    require(0 < len(records) <= 5000, "Use 1–5000 rows.")
+    grouped = defaultdict(list)
+    for row in records:
+        code = str(row[key]).strip()
+        require(row[key] is not None and code, "Every row needs a reference.")
+        currency = str(row[columns.index("currency")] or "").strip().upper() if "currency" in columns else ""
+        note = row[columns.index("review")] if "review" in columns else ""
+        grouped[code].append((row[value], currency, note))
+    return grouped
+
+
+@tool(writes=True)
+def expense_reconcile(store, expense_file_id: FileId, payment_file_id: FileId, filename: str = "Reconciliation.xlsx"):
+    """Match two tables by Invoice or Receipt ID. Report duplicate, unmatched, flagged and discrepant amounts."""
+    require(expense_file_id != payment_file_id, "Choose two different files.")
+    left, right = ledger(store, expense_file_id), ledger(store, payment_file_id)
+    rows = [["Reference", "Expense", "Payment", "Expense currency", "Payment currency", "Status", "Difference"]]
+    for key in dict.fromkeys([*left, *right]):
+        a, b = left[key], right[key]
+        x, u, note = a[0] if a else (None, "", "")
+        y, v, warning = b[0] if b else (None, "", "")
+        delta = None
+        if len(a) > 1 or len(b) > 1:
+            status = f"Duplicate ({len(a)} expenses, {len(b)} payments)"
+        elif not a or not b:
+            status = "Missing expense" if not a else "Missing payment"
+        elif u != v:
+            status = "Check currency"
+        elif note or warning or amount(x) is None or amount(y) is None:
+            status = "Review source"
+        else:
+            delta = amount(y)-amount(x)
+            status = "Matched" if delta == 0 else "Amount mismatch"
+        rows.append([key, x, y, u, v, status, str(delta) if delta is not None else None])
+    count = sum(row[5] != "Matched" for row in rows[1:])
+    return {**create(store, rows, filename), "summary": f"Checked {len(rows)-1} references. Flagged {count} for review."}
+
+
+@tool(writes=True)
+def project_timeline(store, file_id: FileId, filename: str = "Timeline.xlsx"):
+    """Create an Excel Gantt chart from the supplied project table with Task, Start, End and optional Owner columns."""
+    from openpyxl import Workbook
+    from openpyxl.styles import PatternFill, Font
+    from openpyxl.utils import get_column_letter
+    headers, records = table(store, file_id)
+    names = [h.casefold() for h in headers]
+    require({"task", "start", "end"} <= set(names) and 1 <= len(records) <= 300,
+            "Provide Task, Start, End and optionally Owner for 1–300 tasks.")
+    tasks = []
+    for i, values in enumerate(records, 2):
+        row = dict(zip(names, values))
+        try:
+            start, end = (date.fromisoformat(str(row[k]).split(" ")[0]) for k in ("start", "end"))
+        except ValueError:
+            require(False, f"Use YYYY-MM-DD dates on row {i}.")
+        require(row["task"] and start <= end, f"Check task or date order on row {i}.")
+        tasks.append([row["task"], row.get("owner"), start, end, (end-start).days+1])
+    first, last = min(t[2] for t in tasks), max(t[3] for t in tasks)
+    monday = first-timedelta(days=first.weekday())
+    weeks = (last-monday).days//7+1
+    require(weeks <= 104, "Use a project spanning up to 104 weeks.")
+    book = Workbook()
+    ws = book.active
+    ws.title = "Weekly timeline"
+    ws.freeze_panes = "F2"
+    put(ws, [["Task", "Owner", "Start", "End", "Days", *[monday+timedelta(weeks=i) for i in range(weeks)]], *tasks])
+    for i, cell in enumerate(ws[1], 1):
+        cell.fill = PatternFill("solid", fgColor="153957")
+        cell.font = Font(bold=True, color="FFFFFF")
+        ws.column_dimensions[get_column_letter(i)].width = 34 if i == 1 else 16
+    for i, (_, _, a, b, _) in enumerate(tasks, 2):
+        for w in range((a-monday).days//7, (b-monday).days//7+1):
+            cell = ws.cell(i, w+6)
+            cell.fill = PatternFill("solid", fgColor="ECB640" if a == b else "16857B")
+            if a == b:
+                cell.value = "Milestone"
+    return {**save_book(store, book, filename), "summary": f"{len(tasks)} tasks over {weeks} weeks."}

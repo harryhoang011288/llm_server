@@ -171,7 +171,7 @@ def register(app, deps):
                 and msgs and msgs[-1]["role"] == "user" and (not lim or lim.get("uploads"))):
             from .office_chat import OfficeChat
             ids = req.office_file_ids if req.office_file_ids is not None else (req.file_ids or [])[-20:]
-            office = await asyncio.to_thread(OfficeChat.for_request, user, msgs, ids)
+            office = await asyncio.to_thread(OfficeChat.for_request, user, msgs, ids, req.web_search)
             if office:
                 opts["office"] = office
         cid = f"chatcmpl-{uuid.uuid4().hex[:12]}"

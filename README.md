@@ -691,12 +691,18 @@ The server owner keeps a knowledge base in the chat page under **Settings > Know
 
 ## Tools
 
-**[Office MCP](OFFICE_MCP.md)** brings 40 file, spreadsheet, chart, Word, PDF and slide tools to
+**[Office MCP](OFFICE_MCP.md)** brings 60 tools for files, spreadsheets, charts, documents, web research and professional workflows to
 web chat. Attach a workbook with Department and Revenue columns and ask “Rank the top five
 departments by total revenue. Create a bar chart, a Word report and a PDF copy.” A tool-capable
 model can work through the steps and return downloads in the chat. Ask “How many pages are
 in the latest PDF?” to use the result. Admins can manage the tools in Settings → Tools.
 Native MCP clients can also use `/mcp`.
+
+For sourced reports, try “Research "solar manufacturing" on the web, save the sources,
+create an executive report, export to PDF and zip the results.” Web research uses the
+existing web permission and search provider. For local work, attach meeting notes and
+ask “Create meeting minutes, extract action items, export to PDF and zip the results.”
+See [workflow formats and limitations](OFFICE_MCP.md#research-and-professional-workflows).
 
 The model can call tools: the server's own (they run on the server), and an app's own (the call goes back to the app).
 

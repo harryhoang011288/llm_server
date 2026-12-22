@@ -145,7 +145,7 @@ the same format, and use plan review for bulk and sensitive changes. Try these r
 - With a text report and workbook, “Verify the figures in Report.txt against Totals.xlsx.”
 
 Each edit makes a copy. In a chained request, subsequent actions use the most recent copy.
-The ZIP contains the final version of each output format. Separate download links remain
+The ZIP contains final edited copies and separate workflow artifacts such as invoice and reconciliation sheets. Separate download links remain
 available for intermediate files. For a standalone ZIP, attach the desired files or name them.
 
 **OCR setup.** Windows uses its installed OCR language pack. Other hosts need the local
@@ -158,14 +158,75 @@ text layer. Repeated text in pictures, vector outlines or scans can remain visib
 originals, intermediate downloads, prompts and chat history private because they can contain
 the original information. Redaction creates a separate download and leaves those intact.
 
+## Research and professional workflows
+
+These tools use the same account, file retention, review and download controls. In chat,
+include the public topic or URLs in the latest question. Quote search topics, field names
+and exact statements for the most reliable results with small models. For instance,
+
+- “Research "solar manufacturing" on the web, save the sources, create an executive report, export to PDF and zip the results.”
+- “Find news about "freight rates" from the last 7 days.”
+- “Run an advanced web search for "energy data" on domain eia.gov after 2025-01-01.”
+- “Compare the "Price" on … and ….” Replace the ellipses with two public URLs.
+- “Create meeting minutes, extract action items, export to PDF and zip the results.”
+- “Extract the invoices from these PDFs, reconcile them against Payments.csv and zip the results.”
+
+### Public evidence
+
+The ten web tools require web access and the individual tool permissions. Chat API
+clients must also set `web_search: true`. Queries go to the configured Brave Search
+provider or DuckDuckGo. Keep confidential details out of the question. Chat binds
+links from the current question or search results. It does not build search prompts
+from uploaded documents. Native clients should send only approved queries and links.
+
+| Tool | Inputs and output |
+|---|---|
+| `web_research` | Search the public topic, refine the search based on domain coverage, then return up to five deduplicated sources and relevant excerpts. Inspect any results marked as search snippets. |
+| `web_search_advanced` | Restrict by domain, inclusive ISO publication dates, HTML language or PDF/HTML type. Two-letter country codes bias provider results. A date or language restriction excludes pages with missing metadata. |
+| `web_search_news` | Search for news with a publication date in the last 1–365 days, deduplicate identical excerpts and order by date. The default is 30 days. |
+| `web_search_documents` | Find public PDF manuals, research papers or reports. Extract text from up to the first six pages of readable PDFs. |
+| `web_extract_table` | Supply one link and a 1-based table number for an Excel copy of a rectangular HTML table up to 500 rows and 50 columns. Cells are literal text. |
+| `web_extract_data` | Extract up to ten named fields from labelled lines or two-column tables. Missing values are null. |
+| `web_compare_sources` | Compare a single field across 2–5 sources. Different values may use different units or periods. |
+| `web_verify_claims` | Check up to five statements for whole-sentence matches. Flag the same wording with different numbers. A match confirms the source contains the quote. Independently verify its accuracy and context. |
+| `web_monitor_changes` | Fetch on demand and compare text with the previous retained snapshot of this exact URL in the same account. The first run saves a baseline. Each run saves a new TXT snapshot. No background job is created. |
+| `web_save_sources` | Save a source register in Excel with URL, title, UTC retrieval time, publication date if available, evidence type and extract. In chained chat requests the register reuses the retrieved evidence. |
+
+Public fetches check the destination of each redirect and connect to a validated IP.
+Only public HTTP(S) pages are supported. The reader runs no JavaScript, performs no login
+and reads up to 1.5 MB of HTML or a PDF under 3 MB. Treat source text as untrusted.
+Review publication dates, excerpts and conflicting figures before relying on an answer.
+
+### Professional work
+
+| Tool | Inputs and output |
+|---|---|
+| `meeting_minutes` | Group transcript or note lines into discussion, decisions, actions and open questions in a Word draft. |
+| `extract_action_items` | Export explicit actions to Excel. For best results use lines such as “Action: Mia will call by Friday, priority High”. Check missing owners or dates. |
+| `email_summarize_thread` | Extract headers, highlights, decisions and questions from a saved conversation, such as a TXT file. |
+| `email_draft` | Create an unsent TXT draft with subject and body. Chat can use the preceding thread summary. Nothing connects to a mailbox. |
+| `contract_review` | Flag common obligations, payment terms, penalties and related keywords with locations and quoted text. Have counsel review the complete contract. |
+| `invoice_extract` | Process 1–10 PDFs with one invoice per file. Use labelled Invoice, Vendor, Date and Total fields. Textless pages use local OCR, up to five per batch. Review all flagged rows. |
+| `expense_reconcile` | Match two CSV, TSV or XLSX tables by Invoice or Receipt and Total or Amount. Currency values must agree. Flag duplicate, missing, ambiguous or mismatched entries. Use decimal points. |
+| `document_translate` | Translate short DOCX body paragraphs and table cells or PPTX slide text and table cells. Retain layout and the first run’s styling. Excludes notes, headers and images. Check translation quality and overflow. |
+| `project_timeline` | Create a weekly Excel Gantt chart from Task, Start, End and optional Owner. Use ISO dates. Equal start and end dates mark milestones. Limit 300 rows and 104 weeks. |
+| `executive_report` | Combine up to eight documents or tables and five research excerpts into a Word briefing. Check the short previews and numeric totals. Use a single currency per input. |
+
+For translation, chat uses the active model for each distinct paragraph, with limits of
+40 paragraphs and 3,000 source characters per request. Native MCP clients first call
+`document_translate` with `file_id` and `language` to obtain the ordered segments.
+Translate these in the client model, then call again with the same arguments and a
+`translations` array. The server validates segment counts and digit sequences before saving.
+All edits create copies. Review time commitments, financial amounts and translated text.
+
 ## Test the integration
 
 Install the dev requirements and Playwright Chromium. Run the catalog tests over HTTP
 and the browser test with a scripted inference engine.
 
 ```sh
-python -m pytest -q tests/test_office_mcp.py tests/test_office_chat.py tests/test_office_next.py \
-  tests/test_ui.py::test_office_chat tests/test_ui.py::test_office_extended_browser
+python -m pytest -q tests/test_office_mcp.py tests/test_office_chat.py tests/test_office_next.py tests/test_office_workflows.py \
+  tests/test_ui.py::test_office_chat tests/test_ui.py::test_office_extended_browser tests/test_ui.py::test_office_workflows_browser
 ```
 
 For a real CPU model, run the same browser workflow with natural-language prompts.
@@ -182,12 +243,12 @@ Set `PLAYWRIGHT_CHROMIUM` to use an existing Chromium executable.
 ### Run the full live catalog
 
 With the same dependencies, point both paths at a tool-capable llama.cpp build and a local
-GGUF. Run once per model. Both tests run real inference on CPU with an 8192-token
+GGUF. Run once per model. All three tests run real inference on CPU with an 8192-token
 context. Run them explicitly because the default suite does not download models.
 
 ```sh
 LLM_OFFICE_ENGINE=/path/to/llama-server LLM_OFFICE_MODEL=/path/to/model.gguf \
-  python -m pytest -qs tests/office_live.py tests/office_next_live.py
+  python -m pytest -qs tests/office_live.py tests/office_next_live.py tests/office_workflows_live.py
 ```
 
 The first test enters 17 natural-language requests in Chromium. It checks the exact tool sequence,
@@ -201,3 +262,9 @@ The second test enters 17 more natural-language requests for the 20 editing, PDF
 and review tools. It requires OCR. Checks include a merged letter per recipient, redaction
 pixels, field values, the applied master background, speaker notes, correct report figures,
 and the contents of a ZIP made after a Word edit, comment and PDF export.
+
+The third test uses 18 natural-language requests for research and professional workflows.
+The browser, model and file operations run locally. A controlled HTTP provider serves
+repeatable dated pages, changing prices and PDF content. Its only test exception is the
+temporary local server port. The test checks evidence and citations, downloads, literal
+spreadsheet cells, translated text and styling, Gantt bars, differences and ZIP contents.
