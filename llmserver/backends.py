@@ -186,135 +186,18 @@ class EmbeddingInputError(RuntimeError):
     """The engine rejected the input and a combined batch may need splitting."""
 
 
-class LlamaServerBackend(Backend):
-    """Runs the official llama.cpp server (llama-server) privately and streams from it.
-
-    Reasoning that llama-server returns separately (reasoning_content) is wrapped
-    in <think>...</think> so clients and the web page see one consistent format.
-    """
-
-    def __init__(self, exe: str, model: str, n_ctx: int, gpu_layers: int,
-                 extra_args: str = "", log_dir: Optional[str] = None,
-                 mmproj: Optional[str] = None, chat: bool = True,
-                 log_name: str = "llama-server.log", parallel: int = 1, threads: int = 0,
-                 cache_ram_mb: Optional[int] = None, first_token_timeout=None, idle_timeout=None,
-                 kv_cache: str = "f16", draft: Optional[str] = None,
-                 draft_depth: int = drafting.DRAFT_N_MAX):
-        import httpx
-
-        self.parallel = max(1, int(parallel or 1))
-        self.name = os.path.basename(model)
-        self.ctx = n_ctx
-        self.vision = bool(mmproj)
-        port = _free_port()
-        self.base = f"http://127.0.0.1:{port}"
-        launcher = [sys.executable, exe] if exe.lower().endswith(".py") else [exe]  # .py = test fake
-        cmd = launcher + ["-m", model, "-c", str(n_ctx),
-               "-ngl", str(999 if gpu_layers < 0 else gpu_layers),
-               "--host", "127.0.0.1", "--port", str(port)]
-        self.device = "cpu" if gpu_layers == 0 else "gpu"
-        self.first_token_timeout = first_token_timeout or (600 if self.device == "cpu" else 180)
-        self.idle_timeout = idle_timeout or (120 if self.device == "cpu" else 60)
-        if self.device == "cpu" and not threads:
-            threads = cpu_thread_limit()
-        if threads and threads > 0:
-            cmd += ["-t", str(threads)]
-        self.cache_prompt = chat and cache_ram_mb != 0
-        if cache_ram_mb is not None:  # llama-server keeps old prompts in RAM, up to 8 GB by default
-            cmd += ["--cache-ram", str(int(cache_ram_mb))]
-        self.kv_cache = kv_cache if kv_cache in KV_CACHE_TYPES else "f16"
-        if self.kv_cache != "f16":
-            # The KV cache (the conversation's memory) at 8 bits takes about half the memory of
-            # f16. A quantized V cache needs flash attention: llama.cpp's default (-fa auto) turns
-            # it on wherever the device supports it, and on its own for a quantized V cache.
-            cmd += ["-ctk", self.kv_cache, "-ctv", self.kv_cache]
-        if chat:
-            cmd.append("--jinja")
-            # Slots for replies at the same time. With more than one, the context is a
-            # shared pool (unified KV cache), so a single conversation can still use all of it.
-            cmd += ["-np", str(self.parallel)] + (["--kv-unified"] if self.parallel > 1 else [])
-        if mmproj and chat:  # vision projector: lets the model read images
-            cmd += ["--mmproj", mmproj]
-        if draft and chat:  # a small model guesses ahead, the main model checks (draft.py)
-            cmd += drafting.draft_args(draft, self.kv_cache, gpu=self.device == "gpu", depth=draft_depth)
-        self.draft = {"use": bool(draft and chat), "model": os.path.basename(draft) if draft else None, "reason": ""}
-        self.draft_window = tuning.DraftWindow(draft_depth) if chat and (draft or not draft_depth) else None
-        cmd += shlex.split(extra_args, posix=(os.name != "nt"))
-
-        log_dir = log_dir or os.path.join(HERE, "..", "logs")
-        os.makedirs(log_dir, exist_ok=True)
-        self.log_path = os.path.join(log_dir, log_name)
-        self._log = open(self.log_path, "w", encoding="utf-8", errors="replace")
-        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
-        print("Starting engine:", " ".join(cmd))
-        self.proc = subprocess.Popen(cmd, stdout=self._log, stderr=subprocess.STDOUT,
-                                     creationflags=flags)
-        _tie_to_this_process(self.proc)
-        _ENGINES.add(self)  # tracked even while still loading, so shutdown can stop it
-        atexit.register(self.close)
-        # Reuse the trust store, not sockets or event loops. Rebuilding it in
-        # each streaming worker adds latency even for plain loopback HTTP.
-        self._ssl_context = httpx.create_ssl_context(trust_env=False)
-        self.client = httpx.Client(timeout=120, trust_env=False, verify=self._ssl_context)
-
-        # Wait for the model to load (llama-server answers 503 while loading).
-        deadline = time.time() + 900
-        while True:
-            if self.proc.poll() is not None:
-                tail = self._log_tail()
-                self.close()
-                raise RuntimeError("llama-server exited while loading:\n" + tail)
-            try:
-                if self.client.get(self.base + "/health", timeout=2).status_code == 200:
-                    break
-            except httpx.HTTPError:
-                pass
-            if time.time() > deadline:
-                self.close()
-                raise RuntimeError("llama-server did not become ready in 15 minutes")
-            time.sleep(1)
-
-    def embed(self, texts: List[str]) -> List[List[float]]:
-        r = self.client.post(self.base + "/v1/embeddings", json={"input": texts}, timeout=120)
-        if r.status_code != 200:
-            error = EmbeddingInputError if r.status_code in (400, 413, 422) else RuntimeError
-            raise error(f"embedding engine error {r.status_code}: {r.text[:300]}")
-        # Never route vectors to callers using ambiguous or incomplete indices.
-        data = sorted(r.json()["data"], key=lambda d: d["index"])
-        if [d["index"] for d in data] != list(range(len(texts))):
-            raise RuntimeError("Embedding engine returned invalid indices")
-        return [d["embedding"] for d in data]
-
-    def _log_tail(self, n=25) -> str:
-        try:
-            with open(self.log_path, encoding="utf-8", errors="replace") as f:
-                return "".join(f.readlines()[-n:])
-        except OSError:
-            return "(no log)"
-
-    def close(self):
-        _ENGINES.discard(self)
-        if getattr(self, "proc", None) and self.proc.poll() is None:
-            self.proc.terminate()
-            try:
-                self.proc.wait(5)
-            except subprocess.TimeoutExpired:
-                self.proc.kill()  # e.g. a frozen engine
-                try:
-                    self.proc.wait(5)
-                except subprocess.TimeoutExpired:
-                    pass
-        if getattr(self, "_log", None):
-            self._log.close()  # the engine's output file (a new one per engine start)
+class CompletionStream(Backend):
+    """Streaming transport for a private llama.cpp child or a configured peer."""
+    headers = None
 
     async def _events(self, body):
         """Only model output counts as progress, never SSE comments or empty deltas."""
         import httpx
 
-        # This local connection belongs to one inference. Cancelling the pending
+        # This connection belongs to one inference. Cancelling the pending
         # read closes it without disturbing health checks or other requests.
         async with httpx.AsyncClient(timeout=None, trust_env=False, verify=self._ssl_context) as client:
-            async with client.stream("POST", self.base + "/v1/chat/completions", json=body) as response:
+            async with client.stream("POST", self.base + "/v1/chat/completions", json=body, headers=self.headers) as response:
                 if response.status_code != 200:
                     detail = (await response.aread()).decode(errors="replace")[:300]
                     raise RuntimeError(f"engine error {response.status_code}: {detail}")
@@ -448,6 +331,128 @@ class LlamaServerBackend(Backend):
             yield {"tool_calls": [calls[i] for i in sorted(calls)]}
         if stats:
             yield stats  # usage + speed, sent to the client at the end
+
+
+class LlamaServerBackend(CompletionStream):
+    """Runs the official llama.cpp server (llama-server) privately and streams from it.
+
+    Reasoning that llama-server returns separately (reasoning_content) is wrapped
+    in <think>...</think> so clients and the web page see one consistent format.
+    """
+
+    def __init__(self, exe: str, model: str, n_ctx: int, gpu_layers: int,
+                 extra_args: str = "", log_dir: Optional[str] = None,
+                 mmproj: Optional[str] = None, chat: bool = True,
+                 log_name: str = "llama-server.log", parallel: int = 1, threads: int = 0,
+                 cache_ram_mb: Optional[int] = None, first_token_timeout=None, idle_timeout=None,
+                 kv_cache: str = "f16", draft: Optional[str] = None,
+                 draft_depth: int = drafting.DRAFT_N_MAX):
+        import httpx
+
+        self.parallel = max(1, int(parallel or 1))
+        self.name = os.path.basename(model)
+        self.ctx = n_ctx
+        self.vision = bool(mmproj)
+        port = _free_port()
+        self.base = f"http://127.0.0.1:{port}"
+        launcher = [sys.executable, exe] if exe.lower().endswith(".py") else [exe]  # .py = test fake
+        cmd = launcher + ["-m", model, "-c", str(n_ctx),
+               "-ngl", str(999 if gpu_layers < 0 else gpu_layers),
+               "--host", "127.0.0.1", "--port", str(port)]
+        self.device = "cpu" if gpu_layers == 0 else "gpu"
+        self.first_token_timeout = first_token_timeout or (600 if self.device == "cpu" else 180)
+        self.idle_timeout = idle_timeout or (120 if self.device == "cpu" else 60)
+        if self.device == "cpu" and not threads:
+            threads = cpu_thread_limit()
+        if threads and threads > 0:
+            cmd += ["-t", str(threads)]
+        self.cache_prompt = chat and cache_ram_mb != 0
+        if cache_ram_mb is not None:  # llama-server keeps old prompts in RAM, up to 8 GB by default
+            cmd += ["--cache-ram", str(int(cache_ram_mb))]
+        self.kv_cache = kv_cache if kv_cache in KV_CACHE_TYPES else "f16"
+        if self.kv_cache != "f16":
+            # The KV cache (the conversation's memory) at 8 bits takes about half the memory of
+            # f16. A quantized V cache needs flash attention: llama.cpp's default (-fa auto) turns
+            # it on wherever the device supports it, and on its own for a quantized V cache.
+            cmd += ["-ctk", self.kv_cache, "-ctv", self.kv_cache]
+        if chat:
+            cmd.append("--jinja")
+            # Slots for replies at the same time. With more than one, the context is a
+            # shared pool (unified KV cache), so a single conversation can still use all of it.
+            cmd += ["-np", str(self.parallel)] + (["--kv-unified"] if self.parallel > 1 else [])
+        if mmproj and chat:  # vision projector: lets the model read images
+            cmd += ["--mmproj", mmproj]
+        if draft and chat:  # a small model guesses ahead, the main model checks (draft.py)
+            cmd += drafting.draft_args(draft, self.kv_cache, gpu=self.device == "gpu", depth=draft_depth)
+        self.draft = {"use": bool(draft and chat), "model": os.path.basename(draft) if draft else None, "reason": ""}
+        self.draft_window = tuning.DraftWindow(draft_depth) if chat and (draft or not draft_depth) else None
+        cmd += shlex.split(extra_args, posix=(os.name != "nt"))
+
+        log_dir = log_dir or os.path.join(HERE, "..", "logs")
+        os.makedirs(log_dir, exist_ok=True)
+        self.log_path = os.path.join(log_dir, log_name)
+        self._log = open(self.log_path, "w", encoding="utf-8", errors="replace")
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+        print("Starting engine:", " ".join(cmd))
+        self.proc = subprocess.Popen(cmd, stdout=self._log, stderr=subprocess.STDOUT,
+                                     creationflags=flags)
+        _tie_to_this_process(self.proc)
+        _ENGINES.add(self)  # tracked even while still loading, so shutdown can stop it
+        atexit.register(self.close)
+        # Reuse the trust store, not sockets or event loops. Rebuilding it in
+        # each streaming worker adds latency even for plain loopback HTTP.
+        self._ssl_context = httpx.create_ssl_context(trust_env=False)
+        self.client = httpx.Client(timeout=120, trust_env=False, verify=self._ssl_context)
+
+        # Wait for the model to load (llama-server answers 503 while loading).
+        deadline = time.time() + 900
+        while True:
+            if self.proc.poll() is not None:
+                tail = self._log_tail()
+                self.close()
+                raise RuntimeError("llama-server exited while loading:\n" + tail)
+            try:
+                if self.client.get(self.base + "/health", timeout=2).status_code == 200:
+                    break
+            except httpx.HTTPError:
+                pass
+            if time.time() > deadline:
+                self.close()
+                raise RuntimeError("llama-server did not become ready in 15 minutes")
+            time.sleep(1)
+
+    def embed(self, texts: List[str]) -> List[List[float]]:
+        r = self.client.post(self.base + "/v1/embeddings", json={"input": texts}, timeout=120)
+        if r.status_code != 200:
+            error = EmbeddingInputError if r.status_code in (400, 413, 422) else RuntimeError
+            raise error(f"embedding engine error {r.status_code}: {r.text[:300]}")
+        # Never route vectors to callers using ambiguous or incomplete indices.
+        data = sorted(r.json()["data"], key=lambda d: d["index"])
+        if [d["index"] for d in data] != list(range(len(texts))):
+            raise RuntimeError("Embedding engine returned invalid indices")
+        return [d["embedding"] for d in data]
+
+    def _log_tail(self, n=25) -> str:
+        try:
+            with open(self.log_path, encoding="utf-8", errors="replace") as f:
+                return "".join(f.readlines()[-n:])
+        except OSError:
+            return "(no log)"
+
+    def close(self):
+        _ENGINES.discard(self)
+        if getattr(self, "proc", None) and self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()  # e.g. a frozen engine
+                try:
+                    self.proc.wait(5)
+                except subprocess.TimeoutExpired:
+                    pass
+        if getattr(self, "_log", None):
+            self._log.close()  # the engine's output file (a new one per engine start)
 
 
 WATCHDOG_INTERVAL = float(os.environ.get("LLM_WATCHDOG_INTERVAL", 10))   # seconds between checks

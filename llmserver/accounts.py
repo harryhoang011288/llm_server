@@ -435,12 +435,18 @@ class Accounts:
             r = self.db.execute("SELECT data FROM chats WHERE user_id = ? AND id = ?", (uid, cid)).fetchone()
         return json.loads(r[0]) if r else None
 
-    def put_chat(self, uid: str, cid: str, chat: dict):
-        data = json.dumps(chat)
+    def put_chat(self, uid: str, cid: str, chat: dict, *, conditional=False):
+        revision = uuid.uuid4().hex
+        data = json.dumps({**chat, "revision": revision})
         if len(data) > 40 * 1024 * 1024:
             raise ValueError("This chat is too large to save (over 40 MB)")
         aid = chat.get("assistantId")
         with self.lock, self.db:
+            if conditional:
+                current = self.get_chat(uid, cid)
+                expected = current.get("revision", "legacy") if current is not None else None
+                if chat.get("revision") != expected:
+                    raise LookupError("This chat changed on another device. Reload before saving.")
             self.db.execute("INSERT INTO chats (id, user_id, title, updated, data) VALUES (?, ?, ?, ?, ?) "
                             "ON CONFLICT(user_id, id) DO UPDATE SET title=excluded.title, "
                             "updated=excluded.updated, data=excluded.data",
@@ -448,6 +454,8 @@ class Accounts:
             self.db.execute("INSERT INTO chat_meta(user_id, id, assistant) VALUES (?, ?, ?) "
                             "ON CONFLICT(user_id, id) DO UPDATE SET assistant=excluded.assistant",
                             (uid, cid, aid if isinstance(aid, str) else None))
+
+        return revision
 
     def delete_chat(self, uid: str, cid: str):
         with self.lock:
@@ -658,12 +666,14 @@ class Auth:
             return a[7:].strip()
         return request.headers.get("x-api-key")
 
-    def _key_user(self, key: str):
+    def _key_user(self, key: str, state):
         """(user, client name) for an API key, or (None, None)."""
         if self.api_key and hmac.compare_digest(key.encode(), self.api_key.encode()):
             return self.accounts.admin(), "API key"
         k = self.find_key(key)
         if k:
+            if k.get("scopes") is not None:
+                state.scopes = frozenset(k["scopes"])
             # Keys made before accounts existed have no owner and act as the admin. A key whose
             # owner was deleted stops working (it must never fall back to the admin).
             u = self.accounts.get(k["user"]) if k.get("user") else self.accounts.admin()
@@ -676,17 +686,19 @@ class Auth:
         st = request.state
         st.user, st.client, st.via = None, "web chat", "open"
         key = self.request_key(request)
-        # An expired MCP credential must never grant a client the local admin's file list.
-        explicit_mcp_key = request.url.path == "/mcp" and ("authorization" in request.headers or "x-api-key" in request.headers)
-        if self.is_local(request) and not explicit_mcp_key:
-            u, name = self._key_user(key) if key else (None, None)
-            st.user, st.client, st.via = u or self.accounts.admin(), name or "this PC", "local"
-            return True
+        st.scopes = None
         if key:
-            u, name = self._key_user(key)
+            u, name = self._key_user(key, st)
             if u:
                 st.user, st.client, st.via = u, name, "key"
                 return True
+            if key.startswith("sk-local-"):
+                return False
+        # SDKs on a trusted PC sometimes send a placeholder API key.
+        explicit_mcp_key = request.url.path == "/mcp" and ("authorization" in request.headers or "x-api-key" in request.headers)
+        if self.is_local(request) and not explicit_mcp_key:
+            st.user, st.client, st.via = self.accounts.admin(), "this PC", "local"
+            return True
         u = self.token_user(request.cookies.get("llm_session"))
         if u:
             st.user, st.client, st.via = u, "web chat", "session"

@@ -14,14 +14,15 @@ const MAX_IMAGES = 4;
 const serialize = c => JSON.stringify(c, (k, v) => (k.startsWith("_") ? undefined : v));
 const Chats = {
   async list() {
-    const result = await api("/api/chats");
+    const result = await api("/app/v1/conversations");
     setChatFolders(result.folders || []);
     return result.chats;
   },
-  async get(id) { return await api("/api/chats/" + encodeURIComponent(id)); },
+  async get(id) { return await api("/app/v1/conversations/" + encodeURIComponent(id)); },
   put(c) {  // saves in order, even when several saves overlap
     c._saving = (c._saving || Promise.resolve()).catch(() => {}).then(() =>
-      api("/api/chats/" + encodeURIComponent(c.id), { method: "PUT", body: serialize(c) }));
+      api("/app/v1/conversations/" + encodeURIComponent(c.id), { method: "PUT", body: serialize(c) })
+        .then(result => { c.revision = result.revision; return result; }));
     const pending = c._saving;
     c._dirty = true;
     return pending.then(result => {
@@ -29,7 +30,7 @@ const Chats = {
       return result;
     });
   },
-  async del(id) { await api("/api/chats/" + encodeURIComponent(id), { method: "DELETE" }); },
+  async del(id) { await api("/app/v1/conversations/" + encodeURIComponent(id), { method: "DELETE" }); },
 };
 
 // Chats from before accounts lived in this browser: move them into this account once.

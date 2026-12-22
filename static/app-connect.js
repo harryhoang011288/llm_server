@@ -35,6 +35,13 @@ function renderConnectSettings() {
 async function loadKeys() {
   const box = $("cKeys"); box.innerHTML = "";
   let j; try { j = await api("/api/keys"); } catch (e) { box.textContent = e.message; return; }
+  const scopes = $("cScopes"); scopes.replaceChildren();
+  for (const name of j.scopes) {
+    const label = document.createElement("label"), cb = document.createElement("input");
+    cb.type = "checkbox"; cb.value = name;
+    cb.checked = ["models:read", "generation:create", "embeddings:create"].includes(name);
+    label.append(cb, " " + name + " "); scopes.append(label);
+  }
   const us = $("cKeyUser"), keep = us.value; us.innerHTML = "";
   for (const u of j.users) us.appendChild(new Option("for " + u.username, u.id));
   if (keep) us.value = keep;
@@ -45,6 +52,7 @@ async function loadKeys() {
     const n = document.createElement("span"); n.className = "n"; n.textContent = k.name;
     const d = document.createElement("span"); d.className = "sz";
     d.textContent = `${k.user} · ${k.prefix} · ${k.last_used ? "used " + new Date(k.last_used * 1000).toLocaleString() : "never used"}`;
+    d.textContent += " · " + (k.scopes ? k.scopes.join(", ") || "no permissions" : "legacy access");
     row.append(n, d, btn("Revoke", async () => {
       if (!confirm(`Revoke the key for "${k.name}"? Apps using it stop working.`)) return;
       await api("/api/keys/" + k.id, { method: "DELETE" }); loadKeys(); }));
@@ -57,7 +65,8 @@ $("cKeyForm").onsubmit = async e => {
   try {
     const user = $("cKeyUser").value;
     if (!user) throw new Error("Select an account for this key.");
-    const j = await api("/api/keys", { method: "POST", body: JSON.stringify({ name, user }) });
+    const scopes = Array.from($("cScopes").querySelectorAll("input:checked"), el => el.value);
+    const j = await api("/api/keys", { method: "POST", body: JSON.stringify({ name, user, scopes }) });
     newKey = j.key; $("cKeyName").value = "";
     const box = $("cNewKey"); box.innerHTML = "";
     const d = document.createElement("div"); d.className = "newkey";

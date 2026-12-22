@@ -14,11 +14,48 @@ from .tool_loop import stream_with_tools
 
 
 _END = object()
+_RELEASE = object()
 _BUFFER_SIZE = 64
 
 
 class QueueFull(Exception):
     pass
+
+
+class _Rounds:
+    """Worker-side proxy. Only the event loop mutates permit counts.
+
+    A request arrives with its first permit. Hand it back between model calls,
+    including while Office or a web search owns the workflow. Control messages
+    share the bounded stream so disconnect and backpressure apply to them too.
+    """
+    def __init__(self, backend, send):
+        self.backend = backend
+        self.send = send
+        self.held = True
+
+    def __getattr__(self, name):
+        return getattr(self.backend, name)
+
+    def release(self):
+        if self.held:
+            self.held = False
+            self.send(_RELEASE)
+
+    def stream(self, messages, cancel, **opts):
+        if not self.held:
+            grant = threading.Event()
+            if not self.send(grant):
+                return
+            while not grant.wait(0.05):
+                if cancel.is_set():
+                    return
+            self.held = True
+        try:
+            if not cancel.is_set():
+                yield from self.backend.stream(messages, cancel, **opts)
+        finally:
+            self.release()
 
 
 class Scheduler:
@@ -28,6 +65,8 @@ class Scheduler:
         self.backend = backend
         self.max_queue = max_queue
         self.active = 0
+        self.parked = 0
+        self._returning = deque()
         self.served = 0
         self.metrics = Measurements()
         self._queue = deque()
@@ -50,8 +89,18 @@ class Scheduler:
         self.limit = max(1, min(self.parallel, limit))
         self._wake()
 
+    @property
+    def occupied(self):
+        return self.active - self.parked
+
+    def _available(self):
+        # Cap extra workflow threads independently of engine parallelism.
+        return not self._returning and self.occupied < self.limit and self.active < self.parallel + 4
+
     def _wake(self):
-        if self._queue and self.active < self.limit:
+        if self._returning and self.occupied < self.limit:
+            self._returning[0].set()
+        elif self._queue and self._available():
             self._queue[0].set()
 
     def _advance(self):
@@ -73,7 +122,7 @@ class Scheduler:
         self._expired = True
         if self._idle_timer:
             self._idle_timer.cancel()
-        for ready in self._queue:
+        for ready in (*self._returning, *self._queue):
             ready.set()
         for q in self._streams:
             q.put_nowait(RuntimeError("Server shutting down"))
@@ -81,7 +130,8 @@ class Scheduler:
     def check_capacity(self):
         if self._expired or getattr(self.backend, "configuring", False):
             raise QueueFull()
-        if (self.active >= self.limit or self.waiting) and self.waiting >= self.max_queue:
+        if ((not self._available() or self.waiting) and self.waiting >= self.max_queue
+                or self.active + self.waiting >= self.parallel + self.max_queue):
             self.metrics.counts["rejected"] += 1
             raise QueueFull()
 
@@ -100,14 +150,14 @@ class Scheduler:
             self._idle_timer.cancel()
             self._idle_timer = None
         start = time.monotonic()
-        if self.active >= self.limit or self.waiting:
+        if not self._available() or self.waiting:
             ready = asyncio.Event()
             self._queue.append(ready)
             if on_queue:
                 self._positions[ready] = len(self._queue)
             position = None
             try:
-                while not self._expired and (self._queue[0] is not ready or self.active >= self.limit):
+                while not self._expired and (self._queue[0] is not ready or not self._available()):
                     ready.clear()
                     if on_queue:
                         current = self._positions[ready]
@@ -142,6 +192,23 @@ class Scheduler:
                     and getattr(getattr(self.backend, "args", None), "adaptive_draft", False)):
                 self.defer_idle(tuning.IDLE_SECONDS)
 
+    async def _reacquire(self, grant):
+        # Already admitted. Give continuations priority over fresh admissions,
+        # otherwise a full workflow pool could deadlock waiting for itself.
+        ready = asyncio.Event()
+        self._returning.append(ready)
+        try:
+            while not self._expired and (self._returning[0] is not ready or self.occupied >= self.limit):
+                ready.clear()
+                await ready.wait()
+            if self._expired:
+                raise RuntimeError("Server shutting down")
+            self.parked -= 1
+            grant.set()
+        finally:
+            self._returning.remove(ready)
+            self._wake()
+
     async def generate(self, messages, opts, queued_at=None):
         """Runs the blocking backend in a thread and relays its output."""
         if self._expired:
@@ -159,6 +226,8 @@ class Scheduler:
         space = threading.Semaphore(_BUFFER_SIZE)
 
         def send(item):
+            if cancel.is_set():
+                return False
             space.acquire()
             if cancel.is_set():
                 return False
@@ -167,9 +236,13 @@ class Scheduler:
 
         def worker():
             try:
-                gen = (stream_with_tools(self.backend, messages, cancel, **tool_opts, **opts) if uses_tools
+                rounds = _Rounds(self.backend, send)
+                gen = (stream_with_tools(rounds, messages, cancel, **tool_opts, **opts) if uses_tools
                        else self.backend.stream(messages, cancel, **opts))
                 for piece in gen:
+                    if isinstance(piece, dict) and "search" in piece:
+                        # A deterministic Office operation may precede any inference.
+                        rounds.release()
                     if not send(piece):
                         return
             except Exception as e:  # pass errors to the request
@@ -183,11 +256,21 @@ class Scheduler:
         first = True
         outcome = "cancelled"
         t.start()
+        parked = False
         self._streams.add(q)
         try:
             while True:
                 item = await q.get()
                 space.release()
+                if item is _RELEASE:
+                    parked = True
+                    self.parked += 1
+                    self._wake()
+                    continue
+                if isinstance(item, threading.Event):
+                    await self._reacquire(item)
+                    parked = False
+                    continue
                 if item is _END:
                     outcome = "completed"
                     break
@@ -205,6 +288,8 @@ class Scheduler:
                     first = False
                 yield item
         finally:
+            if parked:
+                self.parked -= 1
             self._streams.discard(q)
             self.metrics.counts[outcome] += 1
             if outcome == "completed":

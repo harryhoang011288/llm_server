@@ -37,7 +37,7 @@ async function refreshChats() {
   if (filter === "none") params.set("folder", "");
   if (filter.startsWith("folder:")) params.set("folder", filter.slice(7));
   try {
-    const result = await api("/api/chats?" + params);
+    const result = await api("/app/v1/conversations?" + params);
     if (version !== searchVersion) return;
     setChatFolders(result.folders || []);
     if ($("chatFilter").value !== filter) return refreshChats();
@@ -63,7 +63,7 @@ async function organize(ids, change) {
   try {
     // A new conversation may still be making its first PUT.
     await Promise.all(ids.map(id => loadedChats.get(id)?._saving));
-    await api("/api/chats", {method: "PATCH", body: JSON.stringify({ids, ...change})});
+    await api("/app/v1/conversations", {method: "PATCH", body: JSON.stringify({ids, ...change})});
     const changed = new Set(ids);
     for (const c of chats) if (changed.has(c.id)) Object.assign(c, change);
     selectMode(false);

@@ -105,7 +105,7 @@ def test_reasoning_choice_and_memory_normalization(browser, make_server):
     ready(pg)
     assert pg.evaluate("memoryStatement('Hãy nhớ rằng Cổng: 1234'.normalize('NFD'), 1).key") == "cổng"
     assert pg.evaluate("repeatedEnding(('This is an identical line of text.\\n').repeat(3))")
-    with pg.expect_request("**/v1/chat/completions") as request:
+    with pg.expect_request("**/app/v1/chat/completions") as request:
         send(pg, "Compare two choices")
     assert "chat_template_kwargs" not in request.value.post_data_json
     assert not pg.errors
@@ -151,7 +151,7 @@ def test_member_sees_limited_page(browser, make_server):
     pg.wait_for_selector("#account:has-text('Signed in as maria')")  # filled in after Settings opens
     assert not pg.is_visible("#connectBtn") and not pg.is_visible("#kbBtn") and not pg.is_visible("#perf")
     pg.click("#toggleSettings")
-    with pg.expect_request("**/v1/chat/completions") as request:
+    with pg.expect_request("**/app/v1/chat/completions") as request:
         send(pg, "first")
     assert request.value.post_data_json["web_search"] is False
     assert request.value.post_data_json["chat_template_kwargs"] == {"enable_thinking": False}
@@ -567,7 +567,7 @@ def test_answer_settings_and_budget(browser, make_server):
     pg.reload()
     ready(pg)
     pg.wait_for_function("!!current")
-    with pg.expect_request("**/v1/chat/completions") as req:
+    with pg.expect_request("**/app/v1/chat/completions") as req:
         send(pg, "quality")
     body = req.value.post_data_json
     assert body["quality_profile"] == "precise" and "temperature" not in body
@@ -592,7 +592,7 @@ def test_memory_rounds_and_reload(browser, make_server):
         note = "Earlier setup used 7211.\nKeep file tests." if len(requests) == 2 else "Keep file tests."
         route.fulfill(json={"choices": [{"message": {"content": note}, "finish_reason": "stop"}]})
 
-    pg.route("**/v1/chat/completions", summary)
+    pg.route("**/app/v1/chat/completions", summary)
     compact = r"""async text => {
       if (current.messages.length) current.messages.pop();
       current.messages.push({role:'user',text},
@@ -643,7 +643,7 @@ def test_memory_failure_abort_and_legacy(browser, make_server):
       try { await ensureMemory(current, abort.signal); } finally { window.fetch = original; }
     }""")
     assert pg.evaluate("current.memory") == {"upto": 2, "text": "Legacy topic"}
-    pg.route("**/v1/chat/completions", lambda route: route.fulfill(status=503))
+    pg.route("**/app/v1/chat/completions", lambda route: route.fulfill(status=503))
     pg.evaluate("async () => { await ensureMemory(current,new AbortController().signal); renderMessages(); }")
     mem = pg.evaluate("current.memory")
     assert mem["fallback"] and "Legacy topic" in mem["text"] and "4010" in mem["text"]
@@ -731,7 +731,7 @@ def test_chat_starters_and_sidebar(browser, make_server):
     menu = pg.locator("#docsPop").bounding_box()
     assert 0 <= menu["y"] < menu["y"] + menu["height"] <= pg.locator("#form").bounding_box()["y"]
     pg.click("#input")
-    with pg.expect_request("**/v1/chat/completions") as request:
+    with pg.expect_request("**/app/v1/chat/completions") as request:
         send(pg, "hello")
     assert request.value.post_data_json["server_tools"] is True
     assert pg.is_hidden(".starters")
@@ -792,7 +792,7 @@ def test_automatic_web_search(browser, make_server, fake_search):
     pg.reload()
     ready(pg)
     assert pg.locator("#web, #aWeb").count() == 0
-    with pg.expect_request("**/v1/chat/completions") as request:
+    with pg.expect_request("**/app/v1/chat/completions") as request:
         send(pg, "hello")
     assert request.value.post_data_json["web_search"] is True
     assert "chat_template_kwargs" not in request.value.post_data_json
@@ -837,7 +837,7 @@ def test_live_step_progress(browser, make_server):
     pg.evaluate(r"""() => {
       const realFetch = window.fetch;
       window.fetch = (url, options) => {
-        if (url !== "/v1/chat/completions") return realFetch(url, options);
+        if (url !== "/app/v1/chat/completions") return realFetch(url, options);
         return Promise.resolve(new Response(new ReadableStream({
           start(controller) {
             window.emitStep = event => {
@@ -936,7 +936,7 @@ def test_plan_editor_approval_and_modes(browser, make_server):
     pg.locator("#planRows button").last.click()
     pg.locator("#planRows button").first.click()
     pg.locator('#planRows [data-tool="answer"] input').fill("Write a short response")
-    with pg.expect_request("**/v1/chat/completions") as request:
+    with pg.expect_request("**/app/v1/chat/completions") as request:
         pg.click("#approvePlan")
     pg.wait_for_selector("#send.primary")
     assert request.value.post_data_json["approved_plan"][0] == {"tool":"answer", "label":"Write a short response"}
@@ -1052,7 +1052,7 @@ def test_pause_reload_and_edit_plan(browser, make_server):
         const original = window.fetch;
         window.fetch = async (...args) => {
           const r = await original(...args);
-          if (args[0] !== "/v1/chat/completions") return r;
+          if (args[0] !== "/app/v1/chat/completions") return r;
           const text = await r.text();
           const frame = text.split("\\n").find(line => line.includes('"plan_id"'));
           return new Response(new ReadableStream({start(c) {
@@ -1061,7 +1061,7 @@ def test_pause_reload_and_edit_plan(browser, make_server):
           }}));
         };
     }""")
-    with pg.expect_request("**/v1/chat/completions") as req:
+    with pg.expect_request("**/app/v1/chat/completions") as req:
         pg.fill("#input", "Compare red and blue")
         pg.keyboard.press("Enter")
     body = req.value.post_data_json
@@ -1071,7 +1071,7 @@ def test_pause_reload_and_edit_plan(browser, make_server):
     pg.wait_for_function("!current._dirty")
     pg.reload()
     ready(pg)
-    with pg.expect_request("**/v1/chat/completions") as req:
+    with pg.expect_request("**/app/v1/chat/completions") as req:
         pg.get_by_role("button", name="Resume plan", exact=True).click()
     assert req.value.post_data_json["resume_plan"]["action"] == "resume"
     pg.wait_for_function("!controller && !!current.messages.at(-1).answer")
@@ -1081,7 +1081,7 @@ def test_pause_reload_and_edit_plan(browser, make_server):
     panel.locator("li details summary").first.click()
     panel.get_by_role("button", name="Edit step").first.click()
     pg.fill("#actionText", "Describe the colors")
-    with pg.expect_request("**/v1/chat/completions") as req:
+    with pg.expect_request("**/app/v1/chat/completions") as req:
         pg.get_by_role("button", name="Apply and resume").click()
     assert req.value.post_data_json["resume_plan"]["label"] == "Describe the colors"
     pg.wait_for_function("!controller && !!current.messages.at(-1).answer")
@@ -1166,7 +1166,7 @@ def test_specialist_roles_and_opt_out(browser, make_server):
     pg = page(browser, s, width=375)
     ready(pg)
     q = "Oak=8, Ash=10, Elm=-1. Order names by value, lowest first. Return only comma-separated names."
-    with pg.expect_request("**/v1/chat/completions") as req:
+    with pg.expect_request("**/app/v1/chat/completions") as req:
         send(pg, q)
     assert req.value.post_data_json["plan_specialists"]
     panel = pg.locator(".taskPlan").last
@@ -1182,7 +1182,7 @@ def test_specialist_roles_and_opt_out(browser, make_server):
     pg.uncheck("#planSpecialists")
     pg.reload()
     ready(pg)
-    with pg.expect_request("**/v1/chat/completions") as req:
+    with pg.expect_request("**/app/v1/chat/completions") as req:
         send(pg, q)
     assert not req.value.post_data_json["plan_specialists"]
     assert not pg.errors
@@ -1204,3 +1204,20 @@ def test_office_workflows_browser(browser, make_server, tmp_path):
         server = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf",
                              env={**site.env, "FAKE_FUNCTIONS": json.dumps(replies), "FAKE_TRANSLATION": "Bonjour"})
         exercise(browser, server, tmp_path, site)
+
+
+def test_background_run_reconnects_after_reload(browser, make_server):
+    s = make_server("--model", "echo")
+    pg = page(browser, s)
+    ready(pg)
+    pg.evaluate("document.getElementById('backgroundRuns').checked = true")
+    with pg.expect_request("**/app/v1/runs"):
+        pg.fill("#input", "hello " * 35)
+        pg.press("#input", "Enter")
+    pg.wait_for_function("!!current.messages.at(-1).backgroundRun && !current._dirty")
+    pg.reload()
+    ready(pg)
+    pg.wait_for_function("!controller && !!current?.messages.at(-1)?.answer && !current._dirty")
+    assert pg.evaluate("current.messages.at(-1).answer") == "You said: " + ("hello " * 35).strip()
+    assert s.get("/health").json()["served"] == 1
+    assert not pg.errors

@@ -142,7 +142,8 @@ class Measurements:
                 draft["next_depth"] = draft["depth"]
         return {
             "uptime_seconds": int(time.monotonic() - self.started),
-            "active": scheduler.active, "waiting": scheduler.waiting, "limit": scheduler.limit,
+            "active": scheduler.active, "inference_occupied": scheduler.occupied, "parked": scheduler.parked,
+            "waiting": scheduler.waiting, "limit": scheduler.limit,
             "parallel": scheduler.parallel, "adaptive": monitor.adaptive, "gpu": monitor.gpu,
             "host": monitor.host.read(),
             "embedding_waiting": len(batches.pending) if batches else 0,
@@ -163,7 +164,7 @@ def prometheus(snapshot):
         if value is not None:
             lines.extend((f"# TYPE llm_server_{name} {kind}", f"llm_server_{name} {value}"))
 
-    for key in ("uptime_seconds", "active", "waiting", "limit", "parallel", "embedding_waiting", "cache_ratio"):
+    for key in ("uptime_seconds", "active", "inference_occupied", "parked", "waiting", "limit", "parallel", "embedding_waiting", "cache_ratio"):
         emit(key, snapshot[key])
     for key in ("cache_hits", "measured_prompts", "cached_tokens", "measured_prompt_tokens"):
         emit(key + "_total", snapshot[key], "counter")

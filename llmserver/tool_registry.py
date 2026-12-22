@@ -169,7 +169,7 @@ class ToolRegistry:
             name = PUBLIC[op]
             if not self.enabled(t) or not self.enabled(self.mcp_tools[name]):
                 continue
-            if t.requires == "web" and limits and not limits.get("web"):
+            if t.requires == "web" and (user.get("restrict_web") or (limits and not limits.get("web"))):
                 continue
             # The previous research-only grant has the same spelling as the new family.
             grant = "web_research:*" if name == "web_research" else name
@@ -188,6 +188,8 @@ class ToolRegistry:
         lim = user.get("limits") or {} if user.get("role") != "admin" else {}
         for t in self.tools.values():
             if not self.enabled(t):
+                continue
+            if t.requires == "web" and user.get("restrict_web"):
                 continue
             if lim:
                 if lim.get("tools") is not None and t.name not in lim["tools"]:

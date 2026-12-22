@@ -269,8 +269,8 @@ Evaluated for every request except `/login`, `/logout` and `/static/*`:
 
 | Order | Condition | Identity | `via` |
 |---|---|---|---|
-| 1 | Client is `127.0.0.1`/`::1` **and** no `X-Forwarded-For`, `Forwarded`, `Tailscale-User-Login` or `X-Real-IP` header **and** the request wasn't sent by another website (§5.6) | Admin (or the key's owner if a key is sent) | `local` |
-| 2 | `Authorization: Bearer <key>` or `X-API-Key: <key>` matches the legacy `--api-key` or a stored key | Key owner (legacy key → admin) | `key` |
+| 1 | A valid bearer or X-API-Key credential, including on loopback | Key owner with applicable scopes | `key` |
+| 2 | A trusted local request without a recognized key. Invalid sk-local credentials and explicit MCP credentials cannot claim local trust. | Admin | `local` |
 | 3 | `llm_session` cookie with valid HMAC, unexpired, matching `token_version`, user not disabled | That user | `session` |
 | — | Otherwise | Rejected: `GET /` → redirect to `/login`; a loopback request refused only because of §5.6 → `403`; other API requests → `401` | — |
 
@@ -1135,6 +1135,63 @@ on failure the old engine is restored.
 
 ## 12. Concurrency and performance
 
+### Application protocol
+
+Keep one gateway process per data folder. It owns the live scheduler, quota
+reservations, Office worker and run tasks. The configured inference peer can run on
+another machine with its own storage. Do not share a SQLite folder across hosts.
+
+| Operation | Contract |
+|---|---|
+| `GET /app/v1/models` | Local and configured peer capabilities, including context size when known |
+| `GET, PATCH /app/v1/conversations` | Same list filters and batch organization as `/api/chats` |
+| `GET, PUT, DELETE /app/v1/conversations/{id}` | GET and PUT return a revision. Omit it for creation and include the last revision in each subsequent PUT. A stale save returns 409. Legacy `/api/chats` writes remain unconditional and invalidate existing revisions. |
+| `POST /app/v1/chat/completions` | Supply messages, or a conversation ID and revision. Streamed frames use application types. A plan preview is a separate non-streaming request. |
+| `POST /app/v1/runs` | Start background generation with the same input. Accepts server tools and approved plans. Returns HTTP 202 and a run ID. |
+| `GET /app/v1/runs/{id}` | Account-owned status and creation time |
+| `GET /app/v1/runs/{id}/events?after=12` | SSE replay after a sequence number, followed by live events and a terminal status. Omit the cursor to read from the beginning. |
+| `POST /app/v1/runs/{id}/cancel` | Stop an active task and return its status. Disconnecting a reader leaves the task running. |
+
+For example, a client can PUT `{"messages":[{"role":"user","text":"Summarize the meeting"}]}`
+to `/app/v1/conversations/meeting`, then send the following to `/app/v1/runs`, using
+the returned revision.
+
+```json
+{"conversation_id":"meeting","revision":"<revision>","task_plan":true,"planning_mode":"standard","plan_checkpoint":true}
+```
+
+Use an `Idempotency-Key` header (1–128 characters) on run creation. The same owner,
+key and input refer to the original run while its journal entry exists. Different
+input with that key returns 409. Poll or subscribe using the returned `run_id`.
+A queued request can reach a failed terminal state if the scheduler rejects it.
+Preview with `plan_preview` and submit `approved_plan` to start approved work.
+Recovery starts another request with `resume_plan` and the existing checkpoint.
+The checkpoint still validates inputs, access and write receipts.
+
+The gateway builds model messages from the account's saved snapshot. It includes
+assistant answers, excludes private reasoning and canvas edits, and inserts earlier
+notes as user context. The browser still selects the assistant, ranks memory notes,
+requests summaries and saves the displayed result. Reopening a chat with an active
+background handle replays its journal. A standalone API caller owns saving its result.
+
+The journal stores ordered JSON events, including `plan.updated`, `tool.started`,
+`tool.completed`, `text.delta`, `answer.finished` and `usage.updated`. A terminal
+`run.completed`, `run.failed`, `run.cancelled` or `run.interrupted` status precedes
+`[DONE]`. Text writes are batched. Each run has a 2 MiB / 16,384-event ceiling.
+Finished entries expire after a day. Startup and new submissions prune expired
+entries, and a new submission retains at most 31 prior finished runs per account.
+The journal is separate from chat history and backups. Quota ownership transfers
+to the task until settlement or cancellation, including while no browser is connected.
+
+`POST /api/keys` accepts `scopes` as an array of grants. The admin key listing returns
+the supported names and each key's grants. An empty array grants nothing. Omitting
+the field preserves the legacy key contract. Scoped keys use an allowlist for public
+inference, models, embeddings, file access, knowledge search, conversations and MCP.
+Web Chat generation and background runs are first-party surfaces. An administrator
+can revoke an individual key independently of its owner's sessions.
+
+### Model admission
+
 | Mechanism | Detail |
 |---|---|
 | Slots | FIFO waiters with an event per waiter and a separate admission limit, default **2**; options 1/2/4. `LlamaServerBackend` and `EchoBackend` both run in parallel. |
@@ -1143,8 +1200,15 @@ on failure the old engine is restored.
 | Long chats | Web client summarizes older messages when the estimated context exceeds the prompt budget (see 14.3). |
 | Resizing | Applying new parallel/ctx requires an idle server (`409` otherwise) and restarts the engine. |
 
-The admission limit can shrink below the active count. No more requests start until there is
-room. Raising the limit wakes queued work in FIFO order. `monitoring.py` polls NVIDIA device 0
+The scheduler tracks active workflows separately from occupied permits. A worker
+hands its permit back between backend calls and reacquires before invoking the model.
+Returning workflows have priority within a separate FIFO. New requests keep their
+original FIFO and queue position notifications. At most four additional workflow
+threads can run, and total admitted plus queued requests never exceed configured
+parallelism plus queue capacity. A zero-length queue preserves immediate admission
+only. Reconfiguration and idle tuning still check the entire workflow count.
+`/api/monitor` and Prometheus report `inference_occupied` and `parked` alongside `active`.
+Adaptive changes apply to model admission. `monitoring.py` polls NVIDIA device 0
 outside the event loop. The optional controller steps down after two samples at 95% or higher,
 up after three at 85% or lower, and restores configured parallelism after three probe failures.
 The configured value and the engine's KV cache stay unchanged.
@@ -1269,7 +1333,7 @@ base, Tools, Users, Connect an app, Usage, Assistants).
 
 | Data | Where |
 |---|---|
-| Chats | Server (`/api/chats`), saved after each message/reply; saves per chat are serialized with a promise chain; client-only fields start with `_`. |
+| Chats | Server (`/app/v1/conversations`), saved after each message/reply; saves per chat are serialized with a promise chain; client-only fields start with `_`. |
 | Preferences (toggles, voice, assistants, settings fields) | `localStorage` (wrapped in try/catch). |
 | Legacy chats (IndexedDB `llm-chat`) | Imported once into the signed-in account, then the database is deleted. |
 

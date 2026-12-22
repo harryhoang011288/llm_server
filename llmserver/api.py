@@ -10,7 +10,7 @@ from collections import Counter
 from typing import TYPE_CHECKING, List, Optional
 from weakref import WeakValueDictionary
 
-from . import state as shared
+from . import scopes, state as shared
 from .paths import HERE
 from .releases import VERSION
 from .accounts import Auth, EXTRAS_FREE, EXTRAS_PER_MESSAGE, MIN_PASSWORD
@@ -19,6 +19,8 @@ from .embeddings import EmbedHolder, EmbeddingBatcher
 from .models import ModelManager
 from .monitoring import ResourceMonitor, prometheus
 from .scheduler import Scheduler
+from .runs import Runs
+from .routing import Router
 from .stats import Stats
 from .tools import Tool
 
@@ -32,7 +34,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
               auth: Optional[Auth] = None, port: int = 8000,
               stats: Optional[Stats] = None, embedder: Optional[EmbedHolder] = None,
               host: str = "127.0.0.1", cors: bool = True, public_url: Optional[str] = None,
-              backups: Optional["Backups"] = None, embed_batch_ms: float = 4, adaptive_gpu: bool = False):
+              backups: Optional["Backups"] = None, embed_batch_ms: float = 4, adaptive_gpu: bool = False, peer=None):
     from fastapi import FastAPI, HTTPException, Request
     from fastapi.responses import JSONResponse, RedirectResponse, Response
     from fastapi.staticfiles import StaticFiles
@@ -51,6 +53,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
             yield
         finally:
             _app.state.draining = True
+            await _app.state.runs.close()
             if poller:
                 poller.cancel()
                 await asyncio.gather(poller, return_exceptions=True)
@@ -71,6 +74,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
     args = getattr(backend, "args", None)
     use_gpu = bool(getattr(args, "llama_server", None) and args.model != "echo" and args.gpu_layers != 0)
     app.state.scheduler = state["sched"]
+    app.state.router = Router(state["sched"], peer)
     monitor = ResourceMonitor(state["sched"], adaptive_gpu and use_gpu)
 
     auth = auth or Auth(None, api_key, None)
@@ -95,7 +99,13 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
                 response.headers["Cache-Control"] = "no-cache"
             return response
         if await asyncio.to_thread(auth.allowed, request):
+            if not scopes.allowed(request):
+                return JSONResponse(status_code=403, content={"detail": "API key does not grant this operation"})
             u = request.state.user
+            if request.state.scopes is not None and "tools:web" not in request.state.scopes:
+                # Restrict tool catalog discovery and invocation, including MCP, without
+                # changing account limits or mutating the stored user.
+                u = request.state.user = dict(u, restrict_web=True)
             if request.state.via == "session" and u.get("must_change") and path not in CHANGE_PATHS:
                 if request.method == "GET" and path == "/":
                     return RedirectResponse("/login?change=1")
@@ -156,10 +166,14 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
             try:
                 await app(scope, receive, send)
             finally:
-                release(scope.get("state", {}))  # validation, overload, disconnect
+                state = scope.get("state", {})
+                if not state.get("background_run"):
+                    release(state)  # validation, overload, disconnect
         return wrapped
 
     app.add_middleware(quota_lifetime)
+    app.state.runs = Runs(usage_db.path, release)
+    app.state.runs.register(app)
 
     async def enforce(request, kind: Optional[str] = None):
         """Daily limits for members (the admin has none). kind "message" counts against the message
@@ -259,7 +273,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
                 "Model is still loading, try again shortly" if status == "loading"
                 else f"Model failed to load: {backend.error}"))
 
-    def usage_recorder(request, endpoint: str, msgs: List[dict]):
+    def usage_recorder(request, endpoint: str, msgs: List[dict], model=None):
         """record(stats, reply_chars, ok) logs one reply; token counts are estimated
         (4 characters per token) when the engine didn't report them."""
         t0 = time.time()
@@ -268,7 +282,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
             u = st.get("usage") or {}
             prompt = u.get("prompt_tokens") or sum(len(str(m.get("content"))) for m in msgs) // 4
             completion = u.get("completion_tokens") or text_len // 4
-            args = (backend.name, endpoint, prompt, completion,
+            args = (model or backend.name, endpoint, prompt, completion,
                     int((time.time() - t0) * 1000), st.get("tokens_per_second"), ok)
             lock = getattr(request.state, "quota_lock", None)
             if lock is None:
@@ -308,7 +322,10 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
 
     @app.get("/api/monitor")
     async def live_metrics():
-        return JSONResponse({**snapshot(), "planning": app.state.plan_metrics.snapshot()}, headers={"Cache-Control": "no-store"})
+        peer_scheduler = app.state.router.remote
+        peer_state = ({"active": peer_scheduler.active, "waiting": peer_scheduler.waiting,
+                       "limit": peer_scheduler.limit} if peer_scheduler else None)
+        return JSONResponse({**snapshot(), "peer": peer_state, "planning": app.state.plan_metrics.snapshot()}, headers={"Cache-Control": "no-store"})
 
     @app.get("/metrics")
     async def export_metrics():

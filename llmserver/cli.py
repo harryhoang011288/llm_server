@@ -295,6 +295,14 @@ def main():
         if args.proxy_port == args.port:
             sys.exit("--proxy-port must differ from --port")
         Auth.proxy_port = args.proxy_port
+    peer = None
+    if env("INFERENCE_URL", None):
+        from .routing import Peer
+        try:
+            peer = Peer(env("INFERENCE_URL", ""), env("INFERENCE_MODEL", ""),
+                        os.environ.pop("LLM_INFERENCE_KEY", ""))
+        except ValueError as exc:
+            p.error(str(exc))
     backend = ModelHolder(args)  # loads in the background
     models_dir = args.models_dir or (os.path.dirname(os.path.abspath(args.model))
                                      if os.path.isfile(args.model) else os.path.join(HERE, "models"))
@@ -322,14 +330,14 @@ def main():
         backups.start_schedule()
     app = build_app(backend, args.api_key, args.max_queue, args.max_tokens, manager, parallel, auth, args.port,
                     stats, embedder, args.host, not args.no_cors, args.public_url, backups,
-                    embed_batch_ms=args.embed_batch_ms, adaptive_gpu=args.adaptive_gpu)
+                    embed_batch_ms=args.embed_batch_ms, adaptive_gpu=args.adaptive_gpu, peer=peer)
     print(f"LLM Server {VERSION}", flush=True)
     print(f"Web chat:  http://{args.host}:{args.port}/")
     # Forwarding headers are handled by Auth (only believed from the proxy's port), not by uvicorn.
     class Server(uvicorn.Server):
         async def shutdown(self, sockets=None):
             app.state.draining = True
-            timer = asyncio.get_running_loop().call_later(args.shutdown_grace, app.state.scheduler.expire)
+            timer = asyncio.get_running_loop().call_later(args.shutdown_grace, app.state.router.expire)
             try:
                 await super().shutdown(sockets=sockets)
             finally:

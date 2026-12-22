@@ -17,6 +17,7 @@ from . import state as shared
 from .accounts import Accounts, Auth, DEFAULT_LIMITS, MIN_PASSWORD, SESSION_DAYS, update_json, verify_password
 from .office_pool import FAMILIES
 from .paths import HERE
+from .scopes import SCOPES, parse_scopes
 
 
 def register(app, deps):
@@ -50,12 +51,14 @@ def register(app, deps):
                             max_age=SESSION_DAYS * 86400, httponly=True, samesite="lax", secure=secure)
         return resp
 
+    @app.get("/app/v1/conversations")
     @app.get("/api/chats")
     def list_chats(request: Request, q: Optional[str] = None, folder: Optional[str] = None, favorites: bool = False):
         uid = user_of(request)["id"]
         return {"chats": auth.accounts.list_chats(uid, q, folder, favorites),
                 "folders": auth.accounts.chat_folders(uid)}
 
+    @app.patch("/app/v1/conversations")
     @app.patch("/api/chats")
     def organize_chats(request: Request, body: dict):
         try:
@@ -66,13 +69,19 @@ def register(app, deps):
             raise HTTPException(status_code=404, detail=str(e))
         return {"ok": True}
 
+    @app.get("/app/v1/conversations/{cid}")
     @app.get("/api/chats/{cid}")
     def get_chat(cid: str, request: Request):
         c = auth.accounts.get_chat(user_of(request)["id"], cid)
         if c is None:
             raise HTTPException(status_code=404, detail="Chat not found")
+        if request.url.path.startswith("/app/"):
+            c.setdefault("revision", "legacy")
+        else:
+            c.pop("revision", None)
         return c
 
+    @app.put("/app/v1/conversations/{cid}")
     @app.put("/api/chats/{cid}")
     async def put_chat(cid: str, request: Request):
         try:
@@ -80,11 +89,18 @@ def register(app, deps):
             if not isinstance(chat, dict):
                 raise ValueError("expected an object")
             chat["id"] = cid
-            await asyncio.to_thread(auth.accounts.put_chat, user_of(request)["id"], cid, chat)
+            conditional = request.url.path.startswith("/app/")
+            revision = await asyncio.to_thread(auth.accounts.put_chat, user_of(request)["id"], cid, chat,
+                                               conditional=conditional)
+            if conditional:
+                return {"ok": True, "revision": revision}
+        except LookupError as e:
+            raise HTTPException(409, str(e)) from e
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
         return {"ok": True}
 
+    @app.delete("/app/v1/conversations/{cid}")
     @app.delete("/api/chats/{cid}")
     def delete_chat(cid: str, request: Request):
         auth.accounts.delete_chat(user_of(request)["id"], cid)
@@ -140,7 +156,7 @@ def register(app, deps):
         used = usage_db.last_used()
         names = {x["id"]: x["username"] for x in auth.accounts.all()}
         admin = auth.accounts.admin()
-        return {"keys": [{"id": k["id"], "name": k["name"], "prefix": k.get("prefix", ""),
+        return {"scopes": SCOPES, "keys": [{"scopes": k.get("scopes"), "id": k["id"], "name": k["name"], "prefix": k.get("prefix", ""),
                           "created": k.get("created"), "last_used": used.get(k["name"]),
                           "user": names.get(k["user"], "(deleted account)") if k.get("user") else admin["username"]}
                          for k in auth.keys],
@@ -161,13 +177,14 @@ def register(app, deps):
             owner = auth.accounts.admin()
         if not owner or owner["disabled"]:
             raise HTTPException(status_code=400, detail="Choose an existing, enabled key owner")
+        scopes = parse_scopes(body)
         key = "sk-local-" + secrets.token_urlsafe(24)
 
         def add(cfg):
             keys = cfg.setdefault("api_keys", [])
             if any(k["name"].lower() == name.lower() for k in keys):
                 raise HTTPException(status_code=400, detail="A key with that name already exists")
-            keys.append({"id": uuid.uuid4().hex[:8], "name": name, "prefix": key[:13] + "…", "user": owner["id"],
+            keys.append({"scopes": scopes, "id": uuid.uuid4().hex[:8], "name": name, "prefix": key[:13] + "…", "user": owner["id"],
                          "hash": hashlib.sha256(key.encode()).hexdigest(), "created": time.time()})
         update_json(auth.config_path, add)
         return {"key": key, "name": name, "user": owner["id"], "username": owner["username"]}
