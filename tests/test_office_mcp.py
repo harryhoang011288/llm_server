@@ -182,13 +182,15 @@ def test_guided_report_through_chat(make_server, tmp_path):
     prompt = ('tool:data_aggregate {"sheet":"Sales","column":"Revenue","group_by":"Department",'
               '"operation":"sum","limit":5,"order":"desc"} '
               'tool:chart_create {"title":"Revenue"} '
-              'tool:word_create {"title":"Quarterly report","content":"Design led with 1900."}')
+              'tool:word_create {"title":"Quarterly report"}')
     calls = []
     result = asyncio.run(run(server.url, prompt, upload=source, report=True,
                              trace=lambda name, result: calls.append(name)))
     assert calls == ["excel_inspect", "data_aggregate", "chart_create", "word_create", "file_convert"]
     assert [r["tools"] for r in server.engine_requests()] == [["data_aggregate"], ["chart_create"], ["word_create"]]
     verify_report(server, *result["artifacts"][-2:])
+    summary = Document(download(server, result["artifacts"][-2])).paragraphs[1].text
+    assert "Design" in summary and "1,900" in summary and "$" not in summary
 
 
 def test_input_limits_and_isolation(server):

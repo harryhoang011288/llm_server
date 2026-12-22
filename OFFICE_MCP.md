@@ -31,7 +31,8 @@ python -m llmserver.office_agent --tools file_search,file_info \
 
 **Guided report mode** accepts one XLSX with unique first-row headers and literal values.
 It inspects the workbook, then offers the model one function at a time for aggregation,
-chart title and report text. The client supplies the file IDs, embeds the ranked table and
+chart title and report title. The client supplies the file IDs, writes the first-ranked result from
+the data, embeds the ranked table and
 chart, and converts the document. Ask for 1–20 groups. The model sees up to 30 headers
 per sheet and a ten-row preview of the ranking. Check the model's choice of columns,
 aggregation and summary before relying on the report. Each model step uses a chat request
