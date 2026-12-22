@@ -21,13 +21,14 @@ class FileStore:
 
     MAX_NAME = 120
 
-    def __init__(self, root: str, keep_days: float = 7, quota_mb: float = 200):
+    def __init__(self, root: str, keep_days: float = 7, quota_mb: float = 200, *, purge_on_start=True):
         self.root = root
         self.keep = max(0.01, float(keep_days)) * 86400
         self.quota = max(1, float(quota_mb)) * 1024 * 1024
         self.lock = threading.Lock()
         os.makedirs(root, exist_ok=True)
-        self.purge()
+        if purge_on_start:
+            self.purge()
 
     def _dir(self, user_id) -> str:
         import hashlib

@@ -4,6 +4,7 @@ Shortlist by the user's request, then ask the backend for native function calls.
 Keep artifact IDs, authorization and dependency bindings out of the model's hands.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import re
 from pathlib import Path
@@ -13,6 +14,7 @@ from . import office_actions, office_plan, office_workflows, state as shared
 from .tool_files import FileStore
 from .extract import TEXT_EXTS
 from .plan_execution import ExecutionPlan, LOCAL
+from .office_metrics import measure
 from .office_mcp import invoke, ranking_text
 from .office_pool import DESCRIPTIONS, MODE, PUBLIC, encode
 from .planning import PlanOptions, request_text
@@ -750,7 +752,10 @@ class OfficeChat:
         return invoke(self.user, PUBLIC[name], encode(name, args), self.store)
 
     def translate(self, args, backend, cancel, opts, charge):
-        office_workflows.translate(self.store, args, backend, cancel, opts, charge)
+        result = self.dispatch("document_translate", args)
+        if not result["success"]:
+            raise ValueError(result["error"]["message"])
+        office_workflows.translate_segments(result["data"]["segments"], args, backend, cancel, opts, charge)
 
     def stream(self, backend, messages, cancel, policy, opts, add_usage):
         plan = policy if isinstance(policy, PlanOptions) else None
@@ -760,7 +765,8 @@ class OfficeChat:
             yield "An Office action is unavailable. Check tool permissions and web access."
             yield {"finish_reason": "stop"}
             return
-        graph, frame = self.prepare(plan)
+        with measure("plan_prepare"):
+            graph, frame = self.prepare(plan)
         if policy:
             yield frame
         if plan and plan.preview:
@@ -776,7 +782,7 @@ class OfficeChat:
             yield "No Office actions were approved."
         call = None
         steps = [s for s in graph.steps if s.tool not in LOCAL]
-        for step, group in zip(steps, self.stages):
+        for index, (step, group) in enumerate(zip(steps, self.stages)):
             if cancel.is_set():
                 return
             if cp and step.id in cp.records:
@@ -789,7 +795,8 @@ class OfficeChat:
                 yield "This step was cancelled or may have already run. Check the files before starting a new request."
                 break
             try:
-                selected = self.select(backend, messages, cancel, group, opts, charge, planned=bool(plan))
+                with measure("step_selection"):
+                    selected = self.select(backend, messages, cancel, group, opts, charge, planned=bool(plan))
                 if selected and selected[0] == "document_translate":
                     self.translate(selected[1], backend, cancel, opts, charge)
             except ValueError as exc:
@@ -809,7 +816,26 @@ class OfficeChat:
             if cp:
                 cp.begin(step, safe=not writing)
             start = perf_counter()
-            result = self.dispatch(name, args)
+            # These two exports read the same immutable attachment independently.
+            # Stage the second in memory. Its ordinary step still controls authorization,
+            # cancellation, durable write intent and publication, in that order.
+            if (type(self) is OfficeChat and plan and not plan.approved and not (cp and cp.resume)
+                    and name == "meeting_minutes" and call["id"] == "office_bound"
+                    and self.stages[index+1:index+2] == [("extract_action_items",)]):
+                from .office_verify import Pending
+                op = "extract_action_items"
+                spec, inputs = self.spec(op)
+                if (not spec["function"]["parameters"]["properties"] and inputs.get("file_id")
+                        and inputs["file_id"] == args.get("file_id")):
+                    pending = Pending(self.store)
+                    with measure("parallel_meeting"), ThreadPoolExecutor(max_workers=1) as pool:
+                        future = pool.submit(invoke, self.user, PUBLIC[op], encode(op, inputs), pending)
+                        result = self.dispatch(name, args)
+                        self.store.prepared = (op, inputs, future.result(), pending.output)
+                else:
+                    result = self.dispatch(name, args)
+            else:
+                result = self.dispatch(name, args)
             step.attempts += 1
             # Approved or restored plans cannot acquire new permissions or insert steps.
             if plan and not writing and not plan.approved and not (cp and cp.resume):

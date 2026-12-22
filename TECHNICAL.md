@@ -277,7 +277,12 @@ Evaluated for every request except `/login`, `/logout` and `/static/*`:
 Requests forwarded by Tailscale Serve arrive from loopback **with** forwarding headers, so they
 are never treated as local.
 
-**Server mode (behind Caddy).** The server listens on two loopback ports: the normal port
+**Office execution.** Both chat and the authenticated `/mcp` route dispatch authorized
+operations to a supervised Python child on `127.0.0.1:8002`. The gateway reserves the
+socket and passes it to the child. Only the child accepts requests there. See
+[private worker](OFFICE_MCP.md#private-worker) for configuration and recovery.
+
+**Server mode (behind Caddy).** The gateway listens on two loopback ports: the normal port
 (default 8000, for the VM itself) and the **proxy port** (`--proxy-port`, default 8001), which only
 Caddy uses. `Auth.proxied()` decides by the *socket the request arrived on*
 (`request.scope["server"]`), never by headers, and a proxied request is never `local`, whatever its
@@ -1670,7 +1675,7 @@ with `$LASTEXITCODE` checks, `ConvertTo-Json -Depth 10`, nested JSON edited via 
    public IP. Wait until `nslookup chat.example.com` shows it.
 3. **Cloud firewall** (security group / NSG / VPC firewall), inbound: allow **TCP 443** and **TCP
    80** from anywhere (80 is needed for certificate checks and redirects to HTTPS); allow **RDP
-   (TCP 3389) only from your own IP**; deny everything else. Don't open 8000/8001: the server
+   (TCP 3389) only from your own IP**. Deny everything else. Keep 8000/8001/8002 closed. The server
    only listens on 127.0.0.1. The installer doesn't touch the cloud firewall.
 4. **Install** (RDP in, PowerShell **as administrator**, copy `install.ps1` to the VM):
    `powershell -ExecutionPolicy Bypass -File install.ps1 -ServerMode -Domain chat.example.com -DataDir D:\LLMData`

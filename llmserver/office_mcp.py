@@ -211,20 +211,33 @@ def execute(selected, args, store):
 
 
 def invoke(user, name, arguments, store):
-    """Shared dispatch for Streamable HTTP and the in-process web chat host."""
-    selected = next((t for t in shared.TOOLS.for_user(user, mcp=True) if t.name == name), None)
-    if not selected and name in PUBLIC and name not in FAMILIES:
-        # Legacy calls stay callable but are never advertised. Apply the same permissions.
-        selected = shared.TOOLS.office_operations(user).get(name)
-        if name == "data_aggregate" and "filter" in arguments:
-            selected = None
-    if selected:
-        result = execute(selected, arguments, store)
-    else:
-        result = {"success": False, "error": {"code": "PERMISSION_DENIED",
-                                               "message": "Tool unavailable. Refresh tools/list."}}
-    log.info("Office MCP user=%s tool=%s success=%s", user["id"], selected.name if selected else "-",
-             result["success"])
+    """Resolve permissions in the gateway. Only an authorized operation crosses the boundary."""
+    allowed = shared.TOOLS.office_operations(user)
+    op = None
+    try:
+        modes = tuple(x for x in FAMILIES.get(name, {}).values() if x in allowed)
+        if modes:
+            op, arguments = resolve(name, arguments, store, modes)
+        elif name not in FAMILIES and name in allowed and not (name == "data_aggregate" and "filter" in arguments):
+            op = name  # Unadvertised legacy call, subject to the same permission checks.
+        else:
+            raise OfficeError("PERMISSION_DENIED", "Tool unavailable. Refresh tools/list.")
+        if not shared.OFFICE_WORKER:
+            raise OfficeError("WORKER_UNAVAILABLE", "Office worker unavailable.")
+        prepared = getattr(store, "prepared", None)
+        if prepared and prepared[:2] == (op, arguments):
+            store.prepared = None
+            _, _, result, output = prepared
+            if result["success"] and output:
+                try:
+                    result["data"].update(store.save(*output))
+                except OSError as exc:
+                    raise OfficeError("SAVE_FAILED", "Check file storage and available space.") from exc
+        else:
+            result = shared.OFFICE_WORKER.call(op, arguments, store)
+    except OfficeError as exc:
+        result = {"success": False, "error": {"code": exc.code, "message": str(exc)[:500]}}
+    log.info("Office MCP user=%s operation=%s success=%s", user["id"], op or "-", result["success"])
     return result
 
 

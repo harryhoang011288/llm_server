@@ -61,7 +61,7 @@ class Server:
         self.log_path = self.dir / "server.log"
         cmd = [sys.executable, str(SERVER), "serve", "--port", str(self.port), "--config", str(self.config),
                "--log-dir", str(self.dir / "logs"), "--kb-dir", str(self.dir / "knowledge"), *map(str, args)]
-        e = {**os.environ, "FAKE_LOAD_SECONDS": "0.3", **(env or {})}
+        e = {**os.environ, "FAKE_LOAD_SECONDS": "0.3", "LLM_MCP_WORKER_PORT": "0", **(env or {})}
         flags = subprocess.CREATE_NEW_PROCESS_GROUP if IS_WIN else 0
         self._log = open(self.log_path, "w")
         self.proc = subprocess.Popen(cmd, stdout=self._log, stderr=subprocess.STDOUT, env=e, creationflags=flags)
