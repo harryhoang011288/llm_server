@@ -233,12 +233,16 @@ function loadPlanning() {
   }
   $("keepPlan").checked = store.get("llm_keep_plan", "on") !== "off";
   $("keepPlan").onchange = () => store.set("llm_keep_plan", $("keepPlan").checked ? "on" : "off");
+  const specialists = $("planSpecialists");
+  specialists.checked = store.get("llm_plan_specialists", "on") !== "off";
+  specialists.onchange = () => store.set("llm_plan_specialists", specialists.checked ? "on" : "off");
   mode.value = store.get("llm_planning_mode", "auto");
   if (!mode.value) mode.value = "auto";
   review.checked = store.get("llm_review_plan", "off") === "on";
   const update = () => {
     review.disabled = mode.value === "fast";
     $("planLimits").hidden = review.disabled;
+    $("specialistSetting").hidden = review.disabled;
     $("planningHint").textContent = review.checked && mode.value === "auto"
       ? "Review every request, including simple ones." : hints[mode.value];
     store.set("llm_planning_mode", mode.value);

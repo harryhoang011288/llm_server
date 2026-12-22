@@ -14,6 +14,7 @@ from . import state as shared
 from .api_generation import GenerationResponse, collect
 from .plan_metrics import PlanMetrics, Sample
 from .plan_runtime import Strategies, task_type
+from .plan_roles import label_target
 from .plan_store import Checkpoint, PlanStore
 from .planning import PlanOptions, approved_steps, choose_mode, plan_frame, request_text
 from .quality import PROFILES, Sampling, apply_profile
@@ -55,6 +56,7 @@ def register(app, deps):
         planning_mode: Optional[Literal["auto", "fast", "standard", "deep"]] = None
         plan_preview: bool = False
         plan_checkpoint: bool = False
+        plan_specialists: bool = False
         resume_plan: Optional[dict[str, str]] = None
         plan_seconds: Optional[int] = Field(None, ge=1, le=1800, strict=True)
         plan_tokens: Optional[int] = Field(None, ge=32, le=65536, strict=True)
@@ -202,6 +204,9 @@ def register(app, deps):
                 and msgs and msgs[-1]["role"] == "user"):
             if req.planning_mode:
                 mode = choose_mode(msgs, req.planning_mode, bool(files), review)
+                if (req.plan_specialists and req.planning_mode == "auto" and mode == "fast"
+                        and label_target(request_text(msgs)) is not None):
+                    mode = "standard"
                 key = (str(user["id"]), backend.name, task_type(request_text(msgs)))
                 mode, estimate, scores = strategies.recommend(key, mode, req.planning_mode == "auto" and not review)
                 if mode != "fast":
@@ -214,7 +219,8 @@ def register(app, deps):
                     opts["task_plan"] = PlanOptions(mode, req.plan_preview, approved, verify or mode == "deep",
                                                     auto=req.planning_mode == "auto", checkpoint=checkpoint,
                                                     strategies=strategies, key=key, scores=scores,
-                                                    seconds=req.plan_seconds, tokens=req.plan_tokens)
+                                                    seconds=req.plan_seconds, tokens=req.plan_tokens,
+                                                    specialists=req.plan_specialists)
                     checker = None  # Worker checks the draft against the actual tool outcomes.
             else:
                 opts["task_plan"] = True

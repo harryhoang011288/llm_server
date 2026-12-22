@@ -58,7 +58,7 @@ def parse_steps(raw, limit=4):
     return list(dict.fromkeys(x.strip() for x in steps))
 
 
-def draft_task_plan(backend, messages, cancel, tools, previous, outcomes, deep=False):
+def draft_task_plan(backend, messages, cancel, tools, previous, outcomes, deep=False, specialists=False):
     recent = text_only([m for m in messages if m["role"] in ("user", "assistant")][-3:])
     data = {
         "context": [str(m.get("content") or "")[-280:] for m in recent[:-1]],
@@ -70,6 +70,10 @@ def draft_task_plan(backend, messages, cancel, tools, previous, outcomes, deep=F
     if isinstance(messages[-1].get("content"), list):
         data["image_count"] = sum(p.get("type") == "image_url" for p in messages[-1]["content"])
     instructions = _INSTRUCTIONS
+    if specialists:
+        instructions += (" Planner. Separate required evidence from calculations and the final deliverable. "
+                         "Plan only necessary, available tools. Keep independent lookups separate. "
+                         "Do not include role names or a review step.")
     if deep:
         instructions = instructions.replace("1 to 4", "2 to 7") + (
             " Break complex requests into specific actions. For research, plan distinct evidence "
@@ -175,6 +179,7 @@ class PlanOptions:
     scores: dict = None
     seconds: int = None
     tokens: int = None
+    specialists: bool = False
 
     def normalize(self, steps, tools, question, calculator=False, gap=False):
         """Bind display actions only to tools actually offered this round."""
