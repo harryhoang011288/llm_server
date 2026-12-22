@@ -17,6 +17,8 @@ class Stats:
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.lock = threading.Lock()
+        self._pending_lock = threading.Lock()
+        self._pending = []
         with self.lock:
             self.db.execute("""CREATE TABLE IF NOT EXISTS requests (
                 ts REAL, day TEXT, client TEXT, model TEXT, endpoint TEXT,
@@ -31,14 +33,22 @@ class Stats:
             self.db.commit()
 
     def record(self, client, model, endpoint, prompt=0, completion=0, ms=0, tps=None, ok=True, user_id=None):
+        # One embedding batch can finish many requests at once. Queue before
+        # waiting on SQLite so callers arriving during a commit share the next
+        # transaction. Everyone still waits for the commit before returning.
+        row = (time.time(), time.strftime("%Y-%m-%d"), client or "unknown", model or "", endpoint,
+               int(prompt or 0), int(completion or 0), int(ms or 0), tps, 1 if ok else 0, user_id)
+        with self._pending_lock:
+            self._pending.append(row)
         try:
             with self.lock:
-                self.db.execute("INSERT INTO requests (ts, day, client, model, endpoint, prompt_tokens, "
-                                "completion_tokens, ms, tps, ok, user_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                                (time.time(), time.strftime("%Y-%m-%d"), client or "unknown",
-                                 model or "", endpoint, int(prompt or 0), int(completion or 0),
-                                 int(ms or 0), tps, 1 if ok else 0, user_id))
-                self.db.commit()
+                with self._pending_lock:
+                    rows, self._pending = self._pending, []
+                if rows:
+                    with self.db:
+                        self.db.executemany("INSERT INTO requests (ts, day, client, model, endpoint, prompt_tokens, "
+                                            "completion_tokens, ms, tps, ok, user_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                                            rows)
         except sqlite3.Error as e:
             print("stats error:", e)
 
