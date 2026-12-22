@@ -4,7 +4,7 @@
 let docsOn = store.get("llm_docs", "off") === "on";
 let docsCols = null;
 try { docsCols = JSON.parse(store.get("llm_docs_cols", "null")); } catch { docsCols = null; }
-let kbCollections = [], kbCanEdit = false, kbTimer = null;
+let kbCollections = [], kbCanEdit = false, kbTimer = null, kbRender = 0;
 
 function showDocs() {
   const label = !docsOn ? "Off" : (docsCols && docsCols.length ? docsCols.join(", ") : "All");
@@ -71,8 +71,10 @@ async function openKb(select) {
 }
 async function renderKb(select) {
   clearTimeout(kbTimer);
+  const turn = ++kbRender;  // a newer call (another collection, the progress timer) takes over
   const prev = select || $("kbColl").value;
   const j0 = await refreshCollections();
+  if (turn !== kbRender) return;
   if (!j0) { $("kbDocs").textContent = "The knowledge base isn't available."; return; }
   const sel = $("kbColl"); sel.innerHTML = "";
   for (const c of kbCollections) sel.appendChild(new Option(`${c.name} (${c.docs} file${c.docs === 1 ? "" : "s"})`, c.name));
@@ -80,16 +82,20 @@ async function renderKb(select) {
   $("kbOwner").hidden = !kbCanEdit;
   $("kbDelColl").hidden = !kbCollections.length;
   $("kbDrop").hidden = !kbCanEdit || !kbCollections.length;
-  const box = $("kbDocs"); box.innerHTML = "";
+  const box = $("kbDocs");
   if (!kbCollections.length) {
     box.innerHTML = kbCanEdit ? '<div class="hint">Create a collection (for example "Work" or "Manuals"), then upload files into it.</div>'
                               : '<div class="hint">No documents yet. The server owner can add them from the PC.</div>';
     return;
   }
+  let j;
+  try { j = await api("/app/v1/kb?collection=" + encodeURIComponent(sel.value)); }
+  catch (e) { if (turn === kbRender) box.textContent = "Could not load the files: " + e.message; return; }
+  if (turn !== kbRender) return;
+  box.innerHTML = "";
   if (j0.embeddings !== "ok") box.appendChild(Object.assign(document.createElement("div"), { className: "hint",
     textContent: j0.embeddings === "loading" ? "The embedding model is loading; new files are indexed when it's ready."
                : "No embedding model is running, so documents are searched by keywords only." }));
-  const j = await api("/app/v1/kb?collection=" + encodeURIComponent(sel.value));
   let busy = false;
   if (!j.docs.length) box.appendChild(Object.assign(document.createElement("div"), { className: "hint",
     textContent: kbCanEdit ? "No files in this collection yet. Drop some above." : "No files in this collection." }));
@@ -144,12 +150,12 @@ $("kbNewColl").onclick = async () => {
   try { const j = await api("/app/v1/kb/collections", { method: "POST", body: JSON.stringify({ name }) }); renderKb(j.name); }
   catch (e) { alert(e.message); }
 };
-$("kbDelColl").onclick = async () => {
+$("kbDelColl").onclick = () => report(async () => {
   const c = $("kbColl").value;
   if (!c || !confirm(`Delete the collection "${c}" and all its files?`)) return;
   await api("/app/v1/kb/collections/" + encodeURIComponent(c), { method: "DELETE" });
   renderKb();
-};
+});
 $("kbDrop").onclick = () => $("kbFiles").click();
 $("kbFiles").onchange = () => { kbUpload([...$("kbFiles").files]); $("kbFiles").value = ""; };
 $("kbDrop").addEventListener("dragover", e => { e.preventDefault(); $("kbDrop").classList.add("over"); });

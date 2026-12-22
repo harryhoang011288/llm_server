@@ -175,7 +175,11 @@ function scrollDown() { if (followReply) $("chat").scrollTop = $("chat").scrollH
 function btn(label, fn, title) {
   const b = document.createElement("button");
   b.type = "button"; b.textContent = label; if (title) b.title = title;
-  b.onclick = () => fn(b); return b;
+  b.onclick = () => report(async () => fn(b)); return b;
+}
+// Runs an action a click started; if it fails, says so instead of leaving the page unchanged.
+async function report(action) {
+  try { await action(); } catch (e) { if (e?.name !== "AbortError") alert(e.message || e); }
 }
 
 const readinessLabels = new Map([

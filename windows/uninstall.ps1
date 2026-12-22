@@ -86,21 +86,45 @@ if ($cfg -and $cfg.backup_dir) { $backups = [string]$cfg.backup_dir }
 if (Test-Path $backups) {
     $ans = Read-Host "Also delete the backups in $backups ? (y/N)"
     $keepBackups = -not ($ans -match '^[yY]')
-    if (-not $keepBackups) { Remove-Item $backups -Recurse -Force -ErrorAction SilentlyContinue }
+    if (-not $keepBackups) {   # only our own files: -BackupDir may be a folder that holds other things too
+        Get-ChildItem -LiteralPath $backups -Force -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -like "llm-backup-*.zip" -or $_.Name -like "llm-backup-*.zip.part" } |
+            Remove-Item -Force -ErrorAction SilentlyContinue
+        if (-not (Get-ChildItem -LiteralPath $backups -Force -ErrorAction SilentlyContinue)) { Remove-Item -LiteralPath $backups -Force -ErrorAction SilentlyContinue }
+    }
 }
 
 Set-Location $env:TEMP
-# The data folder (when separate) first, then the install folder.
-foreach ($folder in @($Data, $Dir) | Select-Object -Unique) {
-    if (-not (Test-Path $folder)) { continue }
-    Get-ChildItem $folder -Force | Where-Object {
-            -not (($keepModels -and $_.Name -eq "models") -or ($keepKb -and $_.Name -eq "knowledge") -or
-                  ($keepAccounts -and $_.Name -in "accounts.db", "config.json") -or
-                  ($keepBackups -and $_.Name -eq "backups")) } |
-        Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-    if (-not (Get-ChildItem $folder -Force -ErrorAction SilentlyContinue)) { Remove-Item $folder -Force -ErrorAction SilentlyContinue }
+function Test-Kept($item) {
+    ($keepModels -and $item.Name -eq "models") -or ($keepKb -and $item.Name -eq "knowledge") -or
+    ($keepAccounts -and ($item.Name -like "accounts.db*" -or $item.Name -in "config.json", "tools")) -or
+    ($keepBackups -and ($item.Name -eq "backups" -or ($backups.TrimEnd("\") + "\").StartsWith($item.FullName + "\", [StringComparison]::OrdinalIgnoreCase)))
 }
-if ($keepAccounts) { Write-Host "Kept accounts, chats and settings (reinstalling picks them up again)" }
+# A separate data folder can be any folder the user named, even a whole drive (-DataDir D:\), so only
+# our own names go. If it holds other things, "logs" or "files" may be theirs: leave those and say so.
+$left = @()
+if ($Data -ne $Dir -and (Test-Path -LiteralPath $Data)) {
+    $always = "config.json", "config.json.*", "accounts.db", "accounts.db-*", "models"
+    $common = "logs", "tools", "files", "caddy", "backups"
+    if (Test-Path (Join-Path $kb "files")) { $always += "knowledge" } else { $common += "knowledge" }   # asked about, or not
+    $items = @(Get-ChildItem -LiteralPath $Data -Force)
+    $isAlways = { param($n) @($always | Where-Object { $n -like $_ }).Count -gt 0 }
+    $shared = @($items | Where-Object { -not (& $isAlways $_.Name) -and $_.Name -notin $common }).Count -gt 0
+    foreach ($item in $items) {
+        if (Test-Kept $item) { continue }
+        if ((& $isAlways $item.Name) -or ($item.Name -in $common -and -not $shared)) {
+            Remove-Item -LiteralPath $item.FullName -Recurse -Force -ErrorAction SilentlyContinue
+        } elseif ($item.Name -in $common) { $left += $item.FullName }
+    }
+    if (-not (Get-ChildItem -LiteralPath $Data -Force -ErrorAction SilentlyContinue)) { Remove-Item -LiteralPath $Data -Force -ErrorAction SilentlyContinue }
+}
+if (Test-Path -LiteralPath $Dir) {
+    Get-ChildItem -LiteralPath $Dir -Force | Where-Object { -not (Test-Kept $_) } |
+        Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+    if (-not (Get-ChildItem -LiteralPath $Dir -Force -ErrorAction SilentlyContinue)) { Remove-Item -LiteralPath $Dir -Force -ErrorAction SilentlyContinue }
+}
+if ($left) { Write-Host "$Data also holds other files, so these were left for you to check and delete: $($left -join ', ')" }
+if ($keepAccounts) { Write-Host "Kept accounts, chats, tool plugins and settings (reinstalling picks them up again)" }
 
 if ($keepModels -and (Test-Path $models)) { Write-Host "Kept models in $models" }
 if ($keepKb) { Write-Host "Kept the knowledge base in $kb (reinstalling picks it up again)" }

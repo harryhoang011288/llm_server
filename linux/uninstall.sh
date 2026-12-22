@@ -34,13 +34,40 @@ if [ -z "$DELETE" ]; then
         read -r -p "Also delete your data in $DATA${BACKUPS:+ and $BACKUPS} (settings, accounts, chats, models, backups)? [y/N] " DELETE
     else DELETE=n; fi
 fi
+
+# A separate data or backup folder can be any folder the user named, so only our own names go. If the
+# data folder holds other things, "models" or "files" may be theirs: those are left and listed.
+delete_data() {
+    local p n shared="" left=""
+    if [ -n "$BACKUPS" ]; then
+        rm -f "$BACKUPS"/llm-backup-*.zip "$BACKUPS"/llm-backup-*.zip.part
+        rmdir "$BACKUPS" 2>/dev/null
+    fi
+    if [ "$DATA" = "$DIR" ]; then rm -rf "$DATA"; echo "Data deleted."; return; fi
+    for p in "$DATA"/* "$DATA"/.[!.]*; do
+        n=${p##*/}
+        case "$n" in
+            config.json|config.json.*|accounts.db|accounts.db-*) rm -rf "$p" ;;
+            models|knowledge|logs|tools|files|caddy|backups|.cache|.config|.local|.nv|lost+found) ;;
+            *) if [ -e "$p" ] || [ -L "$p" ]; then shared=1; fi ;;
+        esac
+    done
+    for n in models knowledge logs tools files caddy backups .cache .config .local .nv; do
+        [ -e "$DATA/$n" ] || continue
+        if [ -z "$shared" ]; then rm -rf "${DATA:?}/$n"; else left="$left $DATA/$n"; fi
+    done
+    rmdir "$DATA" 2>/dev/null
+    echo "Data deleted."
+    [ -z "$left" ] || echo "$DATA also holds other files, so these were left for you to check and delete:$left"
+}
+
 if [ "$DATA" != "$DIR" ]; then
     rm -rf "$DIR"
 else  # one folder for both: keep the data files, remove the program
     rm -rf "$DIR/app" "$DIR/app.previous" "$DIR/rollback.py" "$DIR/venv" "$DIR/engine" "$DIR/caddy" "$DIR"/*.sh "$DIR/server-mode" "$DIR/data-dir.txt"
 fi
 case "$DELETE" in
-    y|Y|yes) rm -rf "$DATA"; [ -z "$BACKUPS" ] || rm -rf "$BACKUPS"; echo "Data deleted." ;;
+    y|Y|yes) delete_data ;;
     *) echo "Your data is kept in $DATA${BACKUPS:+ (backups: $BACKUPS)}." ;;
 esac
 if [ "$SERVER" = 1 ]; then

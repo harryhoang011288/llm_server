@@ -117,9 +117,20 @@ def references(results):
     return {s["url"]: s for data in results.values() for s in data.get("sources", [])}
 
 
+def links(text):
+    """The links in a request, without the punctuation of the sentence around them. A closing bracket
+    stays when the link opened it: .../wiki/Python_(programming_language)"""
+    out = []
+    for url in LINK.findall(text):
+        while url[-1] in ".,;:!?" or url[-1] == ")" and url.count(")") > url.count("("):
+            url = url[:-1]
+        out.append(url)
+    return list(dict.fromkeys(out))
+
+
 def web_bindings(chat, name, quoted):
     request = chat.question
-    urls = list(dict.fromkeys(s.rstrip(".,;:!?)") for s in LINK.findall(request)))
+    urls = links(request)
     prior = references(chat.results)
     chat.store.evidence = prior
     text = QUOTED.sub(" ", request).lower()
