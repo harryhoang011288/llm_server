@@ -178,3 +178,17 @@ def test_vietnamese_office_routing():
     assert route("kiểm tra số trang của pdf", {"pdf"})[0][0] == "pdf_inspect"
     stages = route("xếp hạng theo tổng doanh thu, tạo biểu đồ, báo cáo word và pdf", {"xlsx"})
     assert [stage[0] for stage in stages] == STEPS
+
+
+def test_worksheet_selection(server):
+    book = load_workbook(io.BytesIO(sales()))
+    book.create_sheet("Budget").append(["Amount"])
+    buf = io.BytesIO()
+    book.save(buf)
+    source = upload(server, "Quarterly.xlsx", buf.getvalue())
+    opts = dict(**CHAT, office_file_ids=[source])
+    prompt = "Profile missing values in Quarterly.xlsx. tool:data_profile {}"
+    text, events = server.stream(prompt, **opts)
+    assert not done(events) and "Specify one sheet" in text and "Budget" in text
+    text, events = server.stream('Profile missing values on sheet Sales. tool:data_profile {"sheet":"Sales"}', **opts)
+    assert done(events)[0]["tool"] == "data_profile" and "Revenue" in server.engine_requests()[-1]["tool_text"]

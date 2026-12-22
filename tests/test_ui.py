@@ -1132,6 +1132,9 @@ def test_office_chat(browser, make_server, tmp_path):
     assert followup["searches"][0]["tool"] == "pdf_inspect"
     if model:
         assert "1" in followup["answer"] or "one" in followup["answer"].lower()
+    profile = ask("Profile missing values in Sales.xlsx.", " tool:data_profile {}")
+    assert profile["searches"][0]["tool"] == "data_profile"
+    assert profile["searches"][0]["status"] == "done"
     listing = ask("List my saved files.", " tool:file_list {}")
     assert listing["searches"][0]["tool"] == "file_list"
     assert len(listing["searches"][0]["matches"]) == 5

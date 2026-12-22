@@ -237,6 +237,12 @@ class OfficeChat:
                 if len(ids) > 1:
                     raise ValueError("Which file should I use? Please specify one filename.")
                 bound["file_id"] = ids[0]
+        # An empty worksheet is resolved by the MCP reader only for single-sheet
+        # workbooks. For multiple sheets it returns the names for clarification.
+        sheet_requested = re.search(r"\b(?:work)?sheet(?:s|\d+)?\b|\b(?:tab|trang tính)\b|![a-z]{1,3}\d+",
+                                    self.question, re.I)
+        if "sheet" in fields and name != "excel_create" and not sheet_requested:
+            bound["sheet"] = ""
         summary = self.results.get("data_aggregate")
         if name == "word_create":
             bound.update(data_file_id=summary["file_id"] if summary else "",
@@ -245,6 +251,8 @@ class OfficeChat:
                 bound["content"] = ranking_text(summary)
         if name == "chart_create" and summary:
             bound.update(sheet="Data", label_column=summary["columns"][0], value_column=summary["columns"][1])
+        if name == "chart_create" and "data_filter" in self.results:
+            bound["sheet"] = "Data"
         if name == "file_convert":
             bound["target"] = "txt" if re.search(r"\b(txt|plain text|văn bản thuần)\b", self.question, re.I) else "pdf"
         if "filename" in fields and not re.search(r"\b(named|called|save as|tên|lưu thành)\b", self.question, re.I):
@@ -261,6 +269,8 @@ class OfficeChat:
                 if len(sheets) == 1:
                     bound["sheet"] = sheets[0]["sheet"]
                     self.constrain_columns(sheets[0], fields, bound)
+                elif not sheet_requested:
+                    raise ValueError("Specify one sheet from " + str([s["sheet"] for s in sheets[:20]]) + ".")
                 else:
                     required.append("sheet")
             if ("chart_create",) in self.stages:
