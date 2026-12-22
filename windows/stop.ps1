@@ -6,6 +6,13 @@ $app = Join-Path $Dir "app\llm_server.py"
 $supervisor = Join-Path $Dir "app\supervise.py"
 $engine = Join-Path $Dir "engine"
 
+# A process can exit by itself between being listed and being ended. Windows then reports "Not found",
+# which would stop the installer (its errors are fatal). Only a process that is still there is a problem.
+function Stop-Found($proc) {
+    try { Invoke-CimMethod -InputObject $proc -MethodName Terminate -ErrorAction Stop | Out-Null }
+    catch { if (Get-Process -Id $proc.ProcessId -ErrorAction SilentlyContinue) { throw } }
+}
+
 # Server install: stop the Windows service first, or its wrapper starts the server again.
 # (Needs an administrator; the installer and uninstaller run elevated.)
 $service = Get-Service -Name "LLMServer" -ErrorAction SilentlyContinue
@@ -35,22 +42,22 @@ if (Test-Path $logs) {
 # The watchdog first, so it doesn't restart the server we're stopping.
 Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'" -ErrorAction SilentlyContinue |
     Where-Object { $_.CommandLine -and $_.CommandLine.Contains($supervisor) } |
-    ForEach-Object { Invoke-CimMethod -InputObject $_ -MethodName Terminate | Out-Null }
+    ForEach-Object { Stop-Found $_ }
 Start-Sleep -Milliseconds 300
 
 Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'" -ErrorAction SilentlyContinue |
     Where-Object { $_.CommandLine -and $_.CommandLine.Contains($app) } |
-    ForEach-Object { Invoke-CimMethod -InputObject $_ -MethodName Terminate | Out-Null }
+    ForEach-Object { Stop-Found $_ }
 
 Get-CimInstance Win32_Process -Filter "Name='llama-server.exe'" -ErrorAction SilentlyContinue |
     Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($engine) } |
-    ForEach-Object { Invoke-CimMethod -InputObject $_ -MethodName Terminate | Out-Null }
+    ForEach-Object { Stop-Found $_ }
 
 if ($All) {
     $tray = Join-Path $Dir "app\tray.py"
     Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'" -ErrorAction SilentlyContinue |
         Where-Object { $_.CommandLine -and $_.CommandLine.Contains($tray) } |
-        ForEach-Object { Invoke-CimMethod -InputObject $_ -MethodName Terminate | Out-Null }
+        ForEach-Object { Stop-Found $_ }
 }
 
 Write-Host "LLM server stopped."

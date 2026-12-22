@@ -54,3 +54,33 @@ def test_engine_refusal_is_a_400(make_server):
     r = s.post("/api/chat", json={"messages": [{"role": "user", "content": "engine rejects this"}], "stream": False})
     assert r.status_code == 400, r.text
     assert s.chat().is_success  # the engine is still fine afterwards
+
+
+def test_unpaired_surrogates_are_refused(make_server):
+    """JSON can carry half of a surrogate pair (an emoji cut in two), UTF-8 can't: this was a crash."""
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "Qwen3-4B.gguf")
+    json_type = {"Content-Type": "application/json"}
+    ok = '{"messages":[{"role":"user","content":"hi"}],"stream":false%s}'
+    for path in ("/v1/chat/completions", "/api/chat"):
+        r = s.post(path, content=ok.replace("hi", "x\\ud800y") % "", headers=json_type)
+        assert r.status_code == 400 and "Unicode" in r.text, (path, r.text)
+    r = s.post("/v1/chat/completions", content=ok % ',"stop":["\\udc00"]', headers=json_type)
+    assert r.status_code == 400, r.text
+    assert not s.engine_requests()
+    for path in ("/v1/embeddings", "/api/embed", "/v1/kb/search"):
+        r = s.post(path, content='{"input":"x\\ud800y","query":"x\\ud800y"}', headers=json_type)
+        assert r.status_code == 400 and "Unicode" in r.text, (path, r.text)
+    r = s.post("/v1/chat/completions", content=ok.replace("hi", "\\ud83c\\udf89") % "", headers=json_type)
+    assert r.is_success, r.text  # a whole pair is an ordinary emoji
+
+
+def test_head_requests(make_server):
+    s = make_server()
+    for path in ("/", "/login", "/health"):
+        r, get = s.client.head(path), s.client.get(path)
+        assert r.status_code == get.status_code == 200 and not r.content, path
+        assert r.headers["content-type"] == get.headers["content-type"]
+    away = {"X-Forwarded-For": "8.8.8.8"}  # not this PC: HEAD gets no more than GET does
+    r = s.client.head("/", headers=away)
+    assert r.status_code == 307 and r.headers["location"] == "/login"
+    assert s.client.head("/health", headers=away).status_code == s.client.get("/health", headers=away).status_code == 401

@@ -234,6 +234,7 @@ def register(app, deps):
                 "font-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-src 'none'; "
                 "base-uri 'self'; form-action 'self'; frame-ancestors 'self'"}
 
+    @app.head("/login", include_in_schema=False)
     @app.get("/login")
     def login_page():
         return FileResponse(os.path.join(HERE, "static", "login.html"), headers=NO_STORE)
@@ -307,6 +308,7 @@ def register(app, deps):
     def service_worker():
         return FileResponse(os.path.join(HERE, "static", "sw.js"), media_type="text/javascript", headers=NO_CACHE)
 
+    @app.head("/", include_in_schema=False)
     @app.get("/")
     def index():
         return FileResponse(os.path.join(HERE, "static", "index.html"), headers=NO_STORE)

@@ -15,6 +15,7 @@ from .paths import HERE
 from .releases import VERSION
 from .accounts import Auth, EXTRAS_FREE, EXTRAS_PER_MESSAGE, MIN_PASSWORD
 from .backends import Backend, EmbeddingInputError, stop_all_engines, text_only
+from .chat_service import BAD_UNICODE, utf8_safe
 from .embeddings import EmbedHolder, EmbeddingBatcher
 from .models import ModelManager
 from .monitoring import ResourceMonitor, prometheus
@@ -167,7 +168,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
                 # changing account limits or mutating the stored user.
                 u = request.state.user = dict(u, restrict_web=True)
             if request.state.via == "session" and u.get("must_change") and path not in CHANGE_PATHS:
-                if request.method == "GET" and path == "/":
+                if request.method in ("GET", "HEAD") and path == "/":
                     return RedirectResponse("/login?change=1")
                 return JSONResponse(status_code=403, content={
                     "detail": f"Choose a new password of at least {MIN_PASSWORD} characters first",
@@ -178,7 +179,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
             if admin_area and (u["role"] != "admin" or request.state.via == "key"):
                 return JSONResponse(status_code=403, content={"detail": "Only the admin can do this"})
             return await call_next(request)
-        if request.method == "GET" and path == "/":
+        if request.method in ("GET", "HEAD") and path == "/":
             return RedirectResponse("/login")
         if Auth.from_this_pc(request) and Auth.cross_site_reason(request):
             return JSONResponse(status_code=403, content={"detail":
@@ -400,6 +401,8 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
             texts = [texts]
         if not isinstance(texts, list) or not texts or not all(isinstance(t, str) for t in texts):
             raise HTTPException(400, "'input' must be a string or a nonempty list of strings")
+        if not utf8_safe(texts):
+            raise HTTPException(400, BAD_UNICODE)
         if not embedder:
             raise HTTPException(status_code=501, detail="Embeddings are not enabled")
         await enforce(request)
@@ -438,6 +441,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
         return Response(prometheus(snapshot()), media_type="text/plain; version=0.0.4",
                         headers={"Cache-Control": "no-store"})
 
+    @app.head("/health", include_in_schema=False)  # uptime checkers often send HEAD
     @app.get("/health")
     def health(request: Request):
         s = state["sched"]
