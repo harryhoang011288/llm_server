@@ -79,6 +79,8 @@ class AnswerCheck:
         self.prompt = prompt if isinstance(prompt, str) else ""
         self.expected = arithmetic(prompt) if calculator else None
         self.percentage = percentage_target(self.prompt)
+        self.ranking = None
+        self.specialists = False
         self.units = []
         self.sources = {}
         self.files = []
@@ -118,7 +120,7 @@ class AnswerCheck:
                 self.sources[row["n"]] = row.get("passage", "")
 
     def format_requested(self):
-        return self.percentage is not None or self.units or coverage(self.prompt, "") or re.search(r"\b(json|bullets?|gạch đầu dòng|sections?|mục|headings?|tiêu đề|"
+        return self.ranking is not None or self.percentage is not None or self.units or coverage(self.prompt, "") or re.search(r"\b(json|bullets?|gạch đầu dòng|sections?|mục|headings?|tiêu đề|"
                          r"cite|trích dẫn|sources?|nguồn|in vietnamese|in english|bằng tiếng)\b", self.prompt, re.I)
 
     def conflicts(self):
@@ -130,7 +132,7 @@ class AnswerCheck:
         return [values for values in facts.values() if len(set(values.values())) > 1]
 
     def needs_review(self, text):
-        return any(not n.startswith(("Calculator result:", "Calculation mismatch.", "Percentage mismatch.")) for n in self.report(text))
+        return any(not n.startswith(("Calculator result:", "Calculation mismatch.", "Percentage mismatch.", "Ranking mismatch.")) for n in self.report(text))
 
     def report(self, draft=None):
         if (draft is None and self.remaining < 0) or (draft is not None and len(draft) > 48000):
@@ -139,6 +141,8 @@ class AnswerCheck:
         if "<think>" in text:
             return []
         notes = []
+        if self.ranking and re.sub(r"\s*,\s*", ",", text.strip()) != self.ranking:
+            notes.append("Ranking mismatch. Check label order against the supplied numeric values.")
         if self.percentage and text.strip() != self.percentage:
             notes.append(f"Percentage mismatch. The exact change is {self.percentage}.")
         prompt = self.prompt.casefold()
@@ -234,7 +238,7 @@ def visible_answer(text):
 
 def _generate(backend, cancel, messages, budget, charge):
     """Review and repair never receive tools. Do not publish a partial or malformed second pass."""
-    parts, finish = [], None
+    parts, finish, invalid = [], None, False
     if cancel.is_set():
         return ""
     try:
@@ -245,13 +249,13 @@ def _generate(backend, cancel, messages, budget, charge):
             if isinstance(part, str):
                 parts.append(part)
             elif isinstance(part, dict):
-                if part.get("tool_calls"):
-                    return ""
+                # Drain a rejected tool response for usage and budget accounting.
+                invalid |= bool(part.get("tool_calls"))
                 charge(part)
                 finish = part.get("finish_reason", finish)
     except (RuntimeError, ValueError, TimeoutError, OSError, httpx.HTTPError):
         return ""
-    return visible_answer("".join(parts)) if finish in (None, "stop") else ""
+    return visible_answer("".join(parts)) if not invalid and finish in (None, "stop") else ""
 
 
 def _review(check, backend, cancel, draft, charge, plan):
@@ -264,6 +268,9 @@ def _review(check, backend, cancel, draft, charge, plan):
               "and claimed files against saved_files. Only flag concrete errors. Honest caveats about "
               "unavailable data are appropriate. Use clarify only if essential user input is requested. "
               "Output ONLY a JSON array of applicable codes or [] if none. Allowed codes: " + ", ".join(_FLAGS))
+    if check.specialists:
+        system += (" Reviewer. Check direction of comparisons, units, missing evidence and omitted requests. "
+                   "Do not require explanations for exact-output tasks.")
     result = _generate(backend, cancel, [{"role": "system", "content": system},
                        {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}], 80, charge)
     try:
@@ -304,6 +311,8 @@ def check_answer(check, backend, cancel, draft, deep, messages, budget, charge, 
         clean = visible
         if check.expected is not None and any(n.startswith("Calculation mismatch.") for n in warnings):
             clean = check.expected
+        elif check.ranking and any(n.startswith("Ranking mismatch.") for n in warnings):
+            clean = check.ranking
         elif check.percentage and any(n.startswith("Percentage mismatch.") for n in warnings):
             clean = check.percentage
         elif "The response is not valid JSON." in warnings:

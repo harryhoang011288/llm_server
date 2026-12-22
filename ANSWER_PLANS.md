@@ -38,3 +38,21 @@ Open **Settings → Answer planning → Recovery and limits**. Standard, Deep an
 Auto uses the last 32 outcomes for the same account, model and task category. After at least five Standard observations, fewer than 70% clean completions can trigger a trial of Deep. Once three Deep results exist, Deep must outperform Standard for that escalation to continue. Explicit modes stay fixed. Comparable lookup histories prioritize the more reliable tool, breaking ties by time. An estimate appears after three successful runs in a category and mode. These local, bounded statistics reset when the process restarts.
 
 Expand the check step to review individual citation matches, possible contradictions, conflicting values, missing requested parts and confidence in the available evidence. Matching words, numbers and units cannot establish truth. These checks can miss paraphrases, indirect claims and complex calculations. File checks confirm ownership, presence and size and look for expected Office package entries.
+
+## Specialist roles
+
+**Settings → Answer planning → Use specialist roles for complex requests** is on by default in chat. The choice is saved in this browser. Expand a plan to see which roles ran. A label marked “local” indicates a server check. Fast mode stays direct. For streaming API calls, opt in with `task_plan: true`, `planning_mode: "auto"`, `plan_specialists: true` and `verify_answers: true`. Existing API clients default to roles off.
+
+The roles share one model, one queue slot, the existing tool permissions and a single time and token allowance. The Planner separates evidence gathering from calculations. The Researcher guides existing lookup rounds when a complex research request has search tools available. The Writer follows the requested format and retains references. The Reviewer uses the existing local checks and Deep audit. Previewing a plan never runs these additional actions.
+
+For multi-part comparisons the Analyst can add one tool-free model pass of up to 144 generated tokens. It can suggest source IDs and arithmetic operations. The server filters IDs, checks that numeric operands occur in the supplied data and recomputes results with decimal arithmetic. The Writer still has to check relevance, direction and units. The server discards free-form suggestions and never streams the intermediate model text. The extra pass is skipped for approved or resumed work, missing evidence, or when fewer than 512 tokens or 12 seconds remain. These thresholds reserve room for writing and review.
+
+For a short list of named numeric values followed by an explicit sort or minimum/maximum request, Auto can select Standard for a local comparison. The check can correct a labels-only answer without another model call. Tied values, repeated labels, units, additional instructions and edited plans are excluded.
+
+Run a paired comparison on an idle local server with the following command. It alternates the order of roles on and off, uses 14 English and Vietnamese requests and records separate scores, role events and timings.
+
+```sh
+python tools/benchmark_plans.py --role-cases --modes auto --output roles.json
+```
+
+Use `--specialists --modes auto` for the existing 112 prompts with selective roles enabled. Both suites use normal inference capacity and usage counters. No external search is involved.

@@ -16,13 +16,14 @@ from .grounding import (compact_passage, compact_sources, evidence_budget, focus
                         missing_evidence, select_evidence, source_excerpt)
 from .knowledge import docs_tool
 from .planning import PlanOptions, draft_task_plan, plan_frame, request_text, with_plan
-from .plan_execution import COMPUTE, INPUTS, LOCAL, ExecutionPlan, independent, level, timed_call
+from .plan_execution import COMPUTE, INPUTS, LOCAL, LOOKUPS, ExecutionPlan, independent, level, timed_call
 from .plan_runtime import Budget, LimitReached
+from .plan_roles import guide, select_roles
 from .plan_evidence import missing_input, valid_output, valid_measurement
 from .quality import compact_model
 from .tool_contract import ToolProtocolError, arguments, check_choice
 from .tool_recovery import Recovery
-from .verification import AnswerCheck, arithmetic, check_answer, clarification
+from .verification import AnswerCheck, arithmetic, check_answer, clarification, _generate
 from .tool_registry import ToolRegistry
 from .tool_routing import shortlist
 from .tool_schema import analysis_scope, server_spec
@@ -279,6 +280,15 @@ def _stream(backend: Backend, messages: List[dict], cancel: threading.Event,
         plugins = {name: tool for name, tool in plugins.items() if name in allowed}
     calculator = "calculator" in plugins and plugins["calculator"].source == "built-in"
     check = AnswerCheck(question_text, calculator) if policy and policy.verify and not preview else None
+    roles = None
+    if (policy and policy.specialists and not preview and not client_tools
+            and tool_choice in (None, "auto", "none")):
+        if not (check and (check.expected is not None or check.percentage)):
+            roles = select_roles(question_text, policy.mode, bool(approved or resuming or ctx.files))
+    facts = {}
+    if roles and check:
+        check.specialists = True
+        check.ranking = roles.target
     if check and deep:
         recent = text_only([m for m in messages if m.get("role") in ("user", "assistant")][-3:])
         check.context = [str(m.get("content") or "")[-500:] for m in recent[:-1]]
@@ -391,7 +401,12 @@ def _stream(backend: Backend, messages: List[dict], cancel: threading.Event,
             elif policy and calculator and arithmetic(question_text) is not None:
                 proposed, cost = [], {}
             else:
-                proposed, cost = draft_task_plan(backend, messages, cancel, available, steps, outcomes, deep)
+                if roles:
+                    yield {"stage": "specialist", "specialist": "planner"}
+                    if cancel.is_set():
+                        return
+                proposed, cost = draft_task_plan(backend, messages, cancel, available, steps, outcomes, deep,
+                                                 specialists=bool(roles))
             guided = bool(proposed)
             if policy and not approved:
                 proposed = policy.normalize(proposed, available, question_text, calculator, gap)
@@ -436,6 +451,29 @@ def _stream(backend: Backend, messages: List[dict], cancel: threading.Event,
         if resuming:
             steps = [f"[{s.tool}] {s.label}" for s in graph.steps if s.state == "pending"]
         prompt = with_plan(msgs, steps if guided else [], bool(approved or resuming))
+        if roles:
+            pending = {s.tool for s in graph.missing() if s.state == "pending"}
+            researching = (roles.research and (not rnd and not resuming or pending & LOOKUPS) and
+                           any(t["function"]["name"] in LOOKUPS for t in kw.get("tools", [])))
+            if researching:
+                yield {"stage": "specialist", "specialist": "researcher"}
+                prompt = guide(prompt, "researcher")
+            else:
+                if roles.target and check and not roles.attempted:
+                    roles.attempted = True
+                    yield {"stage": "specialist", "specialist": "analyst", "local": True}
+                elif roles.can_analyze(check, backend) and not pending and not (resuming or approved):
+                    yield {"stage": "specialist", "specialist": "analyst"}
+                    if cancel.is_set():
+                        return
+                    facts = roles.analyze_once(check, lambda data: _generate(
+                        backend, cancel, data, 144, lambda cost: _add_usage(total, cost)))
+                    if cancel.is_set():
+                        return
+                yield {"stage": "specialist", "specialist": "writer"}
+                prompt = guide(prompt, "writer", facts, compare=roles.analyze)
+            if cancel.is_set():
+                return
         for piece in backend.stream(prompt, cancel, **kw, **opts):
             if isinstance(piece, dict):
                 if piece.get("tool_calls"):
@@ -496,6 +534,10 @@ def _stream(backend: Backend, messages: List[dict], cancel: threading.Event,
                                     (missing or check.conflicts() or check.needs_review(text)))
                     if escalate:
                         yield {"stage": "escalating", "planning_mode": "deep"}
+                    if roles:
+                        yield {"stage": "specialist", "specialist": "reviewer", "local": not (deep or escalate)}
+                        if cancel.is_set():
+                            return
                     text, report = yield from check_answer(
                         check, backend, cancel, text, deep or escalate, prompt, opts.get("max_tokens") or 4096,
                         lambda cost: _add_usage(total, cost), plan_frame(steps)["plan"], repair=hold)

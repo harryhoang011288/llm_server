@@ -110,6 +110,7 @@ async function generate(cont = null, maxOverride = null, recovery = null) {
     };
     if (!cont && planning !== "fast") {
       request.plan_checkpoint = !!recovery || $("keepPlan").checked;
+      request.plan_specialists = m.useSpecialists = recovery?.previous.useSpecialists ?? $("planSpecialists").checked;
       for (const [id,key] of [["planSeconds","plan_seconds"],["planTokens","plan_tokens"]]) {
         if (!$(id).checkValidity()) throw new Error("Check the time and token limits in Settings.");
         if ($(id).value) request[key] = Number($(id).value);
@@ -174,7 +175,10 @@ async function generate(cont = null, maxOverride = null, recovery = null) {
         }
         if (j.limit) m.limit = j.limit;
         if (j.stage || j.assessment) {
-          taskProgress.stage(m, j.stage, j.assessment);
+          if (j.specialist) {
+            taskProgress.specialize(m, j.specialist, j.local);
+            if (controller === active && m.specialist) replyStatus(m.specialist + "…");
+          } else taskProgress.stage(m, j.stage, j.assessment);
           clearTimeout(timer);
           paint();
         }
