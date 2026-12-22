@@ -165,7 +165,7 @@ no-login admin access.
 2. **The domain.** Point a DNS `A` record such as `chat.example.com` at the VM's static public IP.
 3. **The cloud firewall** (security group / NSG): allow inbound **TCP 443** and **TCP 80** (80 is
    for certificate checks and the redirect to HTTPS), and **Remote Desktop (3389) only from your
-   own IP**. Nothing else is needed; don't open 8000 or 8001. The installer doesn't change the
+   own IP**. Keep ports 8000, 8001 and 8002 closed to external traffic. The installer doesn't change the
    cloud firewall.
 4. **Install.** Copy `llm-server-v1.0.0.ps1` to the VM, open PowerShell **as administrator**, and run:
    `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\llm-server-v1.0.0.ps1 -ServerMode -Domain chat.example.com -DataDir D:\LLMData`
@@ -480,6 +480,7 @@ Each flag can also be set with an environment variable (`LLM_` plus the name in 
 | `--threads` | 0 | CPU threads for the engine (0 = llama.cpp's choice); config.json `"threads"` |
 | `--kv-cache` | q8_0 | How the chat engine stores the conversation's memory (KV cache): `q8_0` takes about half the memory of `f16` for practically the same answers, `q4_0` less still; config.json `"kv_cache"` |
 | `--host` / `--port` | 127.0.0.1 / 8000 | Where to listen |
+| `--mcp-worker-port` | 8002 | Private Office worker on 127.0.0.1. Use 0 for an available port. |
 | `--config` | | Settings file. `accounts.db` is stored next to it |
 | `--kb-dir`, `--models-dir`, `--log-dir`, `--stats-db` | | Data folders |
 | `--api-key` | none | Legacy shared key (prefer per-app keys) |
@@ -699,6 +700,9 @@ in the latest PDF?” to use the result. Admins can manage the tools in Settings
 Native MCP clients can also use `/mcp`. The 35 entries cover 60 operations. Chat chooses
 a mode for each step and supplies only the relevant inputs to the model. Try “Filter Sales.xlsx
 to Revenue over 1000 and rank departments by total Revenue.”
+
+Keep using `/mcp` on port 8000. Chat and MCP share a supervised [private worker](OFFICE_MCP.md#private-worker)
+on loopback port 8002. The local `/health` response includes its status and PID.
 
 For sourced reports, try “Research "solar manufacturing" on the web, save the sources,
 create an executive report, export to PDF and zip the results.” Web research uses the

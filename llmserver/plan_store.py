@@ -1,5 +1,6 @@
 """Restart-safe plan checkpoints. Only the worker can create or reuse evidence."""
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
+from .office_metrics import measure
 from dataclasses import asdict
 import hashlib
 import json
@@ -23,6 +24,15 @@ class PlanStore:
         self.path = os.path.join(os.path.dirname(stats_path), "plan-checkpoints.db")
         self.lock = threading.Lock()
         self.active = set()
+        self._io = threading.Lock()
+        self._db = None
+        self._cleanup = 0
+
+    def close(self):
+        with self._io:
+            if self._db is not None:
+                self._db.close()
+                self._db = None
 
     @contextmanager
     def hold(self, token):
@@ -38,13 +48,27 @@ class PlanStore:
 
     @contextmanager
     def connection(self):
-        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
-            db.execute("CREATE TABLE IF NOT EXISTS plans (id TEXT PRIMARY KEY, owner TEXT, ts REAL, data TEXT)")
-            db.execute("DELETE FROM plans WHERE ts < ?", (time.time() - 86400,))
-            yield db
+        # Serialize access to one connection. Each save remains a durable transaction.
+        with measure("checkpoint_io"), self._io:
+            if self._db is None:
+                db = sqlite3.connect(self.path, timeout=5, check_same_thread=False)
+                try:
+                    db.execute("PRAGMA journal_mode=WAL")
+                    db.execute("PRAGMA synchronous=FULL")
+                    db.execute("CREATE TABLE IF NOT EXISTS plans (id TEXT PRIMARY KEY, owner TEXT, ts REAL, data TEXT)")
+                    db.execute("CREATE INDEX IF NOT EXISTS plans_owner ON plans(owner, ts DESC)")
+                except Exception:
+                    db.close()
+                    raise
+                self._db = db
+            with self._db as db:
+                if time.monotonic() >= self._cleanup:
+                    db.execute("DELETE FROM plans WHERE ts < ?", (time.time() - 86400,))
+                    self._cleanup = time.monotonic() + 300
+                yield db
 
     def save(self, token, owner, payload):
-        body = json.dumps(payload, ensure_ascii=False)
+        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         if len(body.encode()) > 524288:
             raise ToolProtocolError("Plan results exceed the checkpoint limit.")
         with self.connection() as db:
@@ -54,7 +78,8 @@ class PlanStore:
 
     def read(self, token, owner):
         with self.connection() as db:
-            row = db.execute("SELECT data FROM plans WHERE id=? AND owner=?", (token, owner)).fetchone()
+            row = db.execute("SELECT data FROM plans WHERE id=? AND owner=? AND ts>=?",
+                             (token, owner, time.time() - 86400)).fetchone()
         if not row:
             raise ToolProtocolError("Plan expired or unavailable. Start a new request.")
         return json.loads(row[0])

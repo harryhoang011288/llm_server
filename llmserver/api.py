@@ -42,7 +42,10 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
     @asynccontextmanager
     async def lifespan(_app):
         poller = asyncio.create_task(monitor.poll()) if use_gpu else None
+        worker = shared.OFFICE_WORKER
         try:
+            if worker:
+                await asyncio.to_thread(worker.start)
             yield
         finally:
             _app.state.draining = True
@@ -51,11 +54,12 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
                 await asyncio.gather(poller, return_exceptions=True)
             # Uvicorn has drained accepted work or cancelled it at the deadline.
             # Stop engines first so a stuck embedding read cannot delay cleanup.
-            closers = [obj.close for obj in (backend, embedder) if hasattr(obj, "close")]
+            closers = [obj.close for obj in (backend, embedder, worker) if hasattr(obj, "close")]
             await asyncio.gather(*(asyncio.to_thread(close) for close in closers))
             if batches:
                 await batches.close()
             await asyncio.to_thread(stop_all_engines)
+            await asyncio.to_thread(_app.state.plans.close)
 
     app = FastAPI(title="llm_server", version=VERSION, lifespan=lifespan)
     app.state.draining = False
@@ -265,6 +269,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
         s = state["sched"]
         status = getattr(backend, "status", "ok")
         return {"app_version": VERSION, "status": "draining" if app.state.draining else status, "error": getattr(backend, "error", None),
+                **({"mcp_worker": shared.OFFICE_WORKER.snapshot()} if shared.OFFICE_WORKER and Auth.is_local(request) else {}),
                 "embeddings": embedder.status if embedder else "off",
                 "embedding_model": getattr(embedder, "name", None),
                 "engine_pid": getattr(getattr(getattr(backend, "backend", None), "proc", None), "pid", None),

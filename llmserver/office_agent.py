@@ -94,7 +94,6 @@ async def planned_request(client, session, offered, prompt, files, trace, max_ro
     from .office_chat import OfficeChat
     from .office_mcp import operations
     from .office_pool import FAMILIES, MODE, PUBLIC, encode
-    from .office_workflows import translate_segments
     from .planning import PlanOptions
 
     tools = {}
@@ -133,12 +132,6 @@ async def planned_request(client, session, offered, prompt, files, trace, max_ro
             if trace:
                 trace(PUBLIC[name], result)
             return result
-
-        def translate(self, args, backend, cancel, opts, charge):
-            result = self.dispatch("document_translate", args)
-            if not result["success"]:
-                raise ValueError(result["error"]["message"])
-            translate_segments(result["data"]["segments"], args, backend, cancel, opts, charge)
 
     def execute():
         messages = [{"role": "user", "content": prompt}]
