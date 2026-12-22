@@ -143,7 +143,7 @@ function renderMessages() {
   if (!$("findBar").hidden) scheduleFind();
   box.innerHTML = "";
   if (!current || !current.messages.length) {
-    box.innerHTML = '<div class="empty">Send a message to start.</div>'; return;
+    box.innerHTML = '<div class="empty"></div>'; return;
   }
   current.messages.forEach((m, i) => {
     if (current.memory && i === current.memory.upto) box.appendChild(memoryNote(current.memory));
@@ -419,7 +419,7 @@ function contextEstimate(chat) {
 function promptBudget(ctx) {
   // Keep at least half the context for history. Reserve extra room for tool results.
   const answer = Math.max(16, Number($("maxTokens").value) || 4096);
-  const tools = (web || docsOn || toolsOn) ? Math.min(1536, ctx / 8) : 0;
+  const tools = (canSearchWeb() || docsOn || myTools.length) ? Math.min(1536, ctx / 8) : 0;
   return Math.floor(ctx - Math.min(ctx / 2, Math.max(ctx / 4, answer + tools)));
 }
 
@@ -446,8 +446,8 @@ function chatTemp(chat) {
 function usesPreview(f) { return !!f.preview && (f.previewOnly || tableToolOn()); }
 function fileText(f) {
   if (!usesPreview(f)) return f.text;
-  const selected = myTools.map(t => t.name).filter(n => !toolsOff.includes(n));
-  if (!toolsOn || !selected.some(n => tableExports.includes(n))) return f.preview;
+  const selected = myTools.map(t => t.name);
+  if (!selected.some(n => tableExports.includes(n))) return f.preview;
   const operations = selected.filter(n => n === "analyze_table" || tableExports.includes(n));
   return f.preview.replaceAll("use the analyze_table tool for totals, averages, counts, filters and other exact answers.",
     "Available spreadsheet tools: " + operations.join(", ") + ".");

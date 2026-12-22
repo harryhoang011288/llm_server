@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -7,8 +7,8 @@
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/static/icon-192.png" type="image/png">
 <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
-<meta id="bar-light" name="theme-color" content="#f7f7f5" media="(prefers-color-scheme: light)">
-<meta id="bar-dark" name="theme-color" content="#161615" media="(prefers-color-scheme: dark)">
+<meta id="bar-light" name="theme-color" content="#fffefa" media="(prefers-color-scheme: light)">
+<meta id="bar-dark" name="theme-color" content="#191918" media="(prefers-color-scheme: dark)">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="LLM Chat">
@@ -22,10 +22,13 @@
 </head>
 <body>
 <aside id="sidebar">
+  <div class="brand">
+    <h1><img class="brandMark" src="/static/ortholite.svg" width="201" height="52" alt="OrthoLite"></h1>
+    <button id="collapse" type="button" title="Close sidebar" aria-label="Close sidebar"><svg class="icon panel" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2M9 4v16"/></svg></button>
+  </div>
   <div class="top">
-    <button id="newChat" title="New chat (Ctrl/⌘ + Shift + O)" class="primary" type="button">+ New chat</button>
-    <button id="findOpen" type="button">Find in this chat</button>
-    <input id="search" aria-label="Search saved chats" type="search" placeholder="Search chats and files">
+    <button id="newChat" title="New chat (Ctrl/⌘ + Shift + O)" class="primary" type="button"><svg class="icon plus" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg>New chat</button>
+    <div class="searchBox"><svg class="icon search" aria-hidden="true" viewBox="0 0 24 24"><path d="M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0M15 15l6 6"/></svg><input id="search" aria-label="Search saved chats" type="search" placeholder="Search chats"></div>
     <div class="organize">
       <select id="chatFilter" aria-label="Filter chats">
         <option value="all">All chats</option><option value="favorites">★ Favorites</option>
@@ -45,26 +48,22 @@
     <div id="organizeError" role="alert" hidden></div>
   </div>
   <div id="chatList"></div>
+  <div class="sideActions">
+    <button id="modelsBtn" type="button" title="Download and switch models"><svg class="icon cube" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2 3 7v10l9 5 9-5V7L12 2ZM3 7l9 5 9-5M12 12v10M8 4.5l9 5"/></svg>Models</button>
+  </div>
 </aside>
 <div id="scrim"></div>
 
 <div id="col">
   <header>
-    <button id="menuBtn" type="button" aria-label="Chats">&#9776;</button>
-    <h1>LLM Chat</h1>
-    <span id="model">connecting&hellip;</span>
+    <button id="menuBtn" type="button" aria-label="Chats"><svg class="icon panel" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2M9 4v16"/></svg></button>
+    <span class="signal" aria-hidden="true"></span>
+    <span id="serverStatus" role="status" data-status="connecting">Connecting…</span>
     <span id="meter" title="Context used by the last reply, and generation speed"></span>
-    <select id="assistant" title="Assistant: a saved preset with its own instructions"></select>
-    <button id="docs" type="button" aria-pressed="false"
-            title="Docs: the model may search your knowledge base (uploaded documents)">Docs<span class="st">: Off</span></button>
-    <button id="tools" type="button" aria-pressed="false"
-            title="Tools: the model may use the server's tools (calculator, date and time, reading a link you paste)">Tools<span class="st">: Off</span></button>
-    <button id="web" type="button" aria-pressed="false"
-            title="Web: the model may search the web when a question needs current facts">Web: Off</button>
-    <button id="thinking" type="button" aria-pressed="false"
-            title="Thinking makes the model reason before answering: better for hard questions, slower">Thinking: Off</button>
-    <button id="modelsBtn" type="button" title="Download and switch models">Models</button>
-    <button id="toggleSettings" type="button">Settings</button>
+    <div class="preset"><svg class="icon bot" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v4M6 7h12q2 0 2 2v9q0 2-2 2H6q-2 0-2-2V9q0-2 2-2M9 12v3m6-3v3M2 12v3m20-3v3"/></svg><select aria-label="Assistant" id="assistant" title="Assistant: a saved preset with its own instructions"></select></div>
+    <button id="findOpen" type="button" aria-label="Find in this chat" title="Find in this chat"><svg class="icon search" aria-hidden="true" viewBox="0 0 24 24"><path d="M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0M15 15l6 6"/></svg></button>
+    <button id="appearance" type="button" aria-label="Toggle light or dark theme" title="Toggle light or dark theme"><svg class="icon moon" aria-hidden="true" viewBox="0 0 24 24"><path d="M21 13A9 9 0 1 1 11 3a8 8 0 0 0 10 10Z"/></svg><svg class="icon sun" aria-hidden="true" viewBox="0 0 24 24"><path d="M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/></svg></button>
+    <button id="toggleSettings" type="button" aria-label="Settings" aria-controls="settings" aria-expanded="false" title="Settings"><svg class="icon sliders" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h4m4 0h10M3 17h10m4 0h4M11 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M17 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0"/></svg></button>
   </header>
 
   <div id="settings">
@@ -104,8 +103,6 @@
     <label>Theme
       <select id="theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select>
     </label>
-    <label><span><input type="checkbox" id="autoReason"> Enable reasoning automatically for complex questions</span></label>
-    <div class="hint">When Thinking is off, comparison, debugging and multi-step prompts can still use reasoning. This may take longer.</div>
     <label>Reasoning
       <select id="reasoning">
         <option value="collapse">Collapsed</option>
@@ -183,23 +180,61 @@
   <main id="chat"><div class="wrap" id="messages"></div></main>
 
   <footer>
+    <div class="welcome">
+      <img class="brandMark" src="/static/ortholite.svg" width="201" height="52" alt="OrthoLite">
+      <svg class="dawn" viewBox="0 0 540 120" aria-hidden="true">
+        <defs>
+          <linearGradient id="light" x2="0" y2="1">
+            <stop stop-color="#ff743c"/><stop offset="1" stop-color="#ffbd73"/>
+          </linearGradient>
+          <linearGradient id="horizon">
+            <stop stop-color="#eb703b" stop-opacity="0"/><stop offset=".28" stop-color="#eb703b"/>
+            <stop offset=".72" stop-color="#eb703b"/><stop offset="1" stop-color="#eb703b" stop-opacity="0"/>
+          </linearGradient>
+          <clipPath id="sky"><path d="M0 90 Q100 30 200 74 T360 70 T540 76V0H0Z"/></clipPath>
+        </defs>
+        <circle cx="270" cy="62" r="48" fill="url(#light)" clip-path="url(#sky)"/>
+        <g fill="none" stroke="url(#horizon)" stroke-width="1.3">
+          <path d="M0 90 Q100 30 200 74 T360 70 T540 76"/>
+          <path d="M0 91 Q100 35 200 77 T360 73 T540 78"/>
+          <path d="M0 92 Q100 40 200 80 T360 76 T540 80"/>
+          <path d="M0 93 Q100 45 200 83 T360 79 T540 82"/>
+          <path d="M0 94 Q100 50 200 86 T360 82 T540 84"/>
+          <path d="M0 95 Q100 55 200 89 T360 85 T540 86"/>
+          <path d="M0 96 Q100 60 200 92 T360 88 T540 88"/>
+          <path d="M0 97 Q100 65 200 95 T360 91 T540 90"/>
+          <path d="M0 98 Q100 70 200 98 T360 94 T540 92"/>
+          <path d="M0 99 Q100 75 200 101 T360 97 T540 94"/>
+          <path d="M0 100 Q100 80 200 104 T360 100 T540 96"/>
+          <path d="M0 101 Q100 85 200 107 T360 103 T540 98"/>
+        </g>
+      </svg>
+      <h2>How can I help?</h2>
+    </div>
     <button type="button" id="latest" hidden>↓ Latest</button>
     <div id="replyStatus" role="status" hidden></div>
     <div id="attachments"></div>
     <form id="form">
-      <button id="attachBtn" type="button" title="Attach files (PDF, Word, Excel, text, code) or images. You can also paste or drop them.">+ Attach</button>
+      <textarea id="input" aria-label="Message" placeholder="Ask anything…" title="Enter to send, Shift+Enter for a new line"></textarea>
+      <button id="attachBtn" type="button" title="Attach files (PDF, Word, Excel, text, code) or images. You can also paste or drop them." aria-label="Attach files"><svg class="icon clip" aria-hidden="true" viewBox="0 0 24 24"><path d="M20 12 11 21a6 6 0 0 1-8-9l9-9a4 4 0 0 1 6 6l-9 9a2 2 0 0 1-3-3l9-9"/></svg></button>
       <input id="fileInput" type="file" multiple hidden
              accept="image/*,.pdf,.docx,.xlsx,.xlsm,.txt,.md,.markdown,.csv,.tsv,.json,.jsonl,.xml,.html,.htm,.yaml,.yml,.log,.ini,.toml,.py,.js,.ts,.jsx,.tsx,.java,.c,.cpp,.h,.hpp,.cs,.go,.rs,.rb,.php,.sh,.ps1,.bat,.sql,.css,.tex,.rst,.srt">
-      <textarea id="input" placeholder="Message&hellip; (Enter to send, Shift+Enter for new line)"></textarea>
-      <button id="micBtn" type="button" aria-pressed="false" hidden
-              title="Speak instead of typing (press again to stop). Your browser turns speech into text; Chrome and Edge use their makers' online speech service for this.">&#127908;</button>
+    <button id="docs" type="button" aria-pressed="false"
+            title="Docs: the model may search your knowledge base (uploaded documents)">Docs<span class="st">: Off</span></button>
+      <button aria-label="Voice input" id="micBtn" type="button" aria-pressed="false" hidden
+              title="Speak instead of typing (press again to stop). Your browser turns speech into text; Chrome and Edge use their makers' online speech service for this."><svg class="icon mic" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 6a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0ZM5 11a7 7 0 0 0 14 0M12 18v4"/></svg></button>
       <button id="send" class="primary" type="submit">Send</button>
     </form>
+    <div class="starters">
+      <button type="button" data-prompt="Help me write "><svg class="icon pen" aria-hidden="true" viewBox="0 0 24 24"><path d="m4 15-1 6 6-1L21 8q1-1 0-2l-3-3q-1-1-2 0ZM13 6l5 5"/></svg>Write</button>
+      <button type="button" data-prompt="Brainstorm ideas for "><svg class="icon bulb" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 17c0-4-4-4-4-9a7 7 0 0 1 14 0c0 5-4 5-4 9ZM10 21h4"/></svg>Brainstorm</button>
+      <button type="button" data-prompt="Help me write code to "><svg class="icon code" aria-hidden="true" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></svg>Code</button>
+      <button type="button" data-prompt="Summarize the key points of the following in bullet points.&#10;&#10;"><svg class="icon file" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5ZM14 3v6h5M9 13h6m-6 4h4"/></svg>Summarize</button>
+    </div>
   </footer>
 </div>
 <div id="viewer"><img alt=""></div>
 <div id="docsPop" hidden></div>
-<div id="toolsPop" hidden></div>
 <div id="exportPop" hidden></div>
 <div id="printView"></div>
 
@@ -208,8 +243,8 @@
     <div class="head"><h2>Tools</h2><span class="sp"></span>
       <button id="toolsReload" type="button" title="Read the tools folder again">Reload</button>
       <button id="toolsClose" type="button">Close</button></div>
-    <div class="hint">Tools the model may call when someone turns on <strong>Tools</strong> in a chat (and apps that
-      ask for <code>server_tools</code>). Only switched-on tools are offered; small models work best with a few.
+    <div class="hint">Chat automatically offers the model every enabled tool the user may access.
+      Apps can request these tools with <code>server_tools</code>.
       Choose what each member may use in Users. Add your own: put a Python file in the tools folder
       (see README.txt there), then press Reload. Tools run inside the server, so only add files you trust.</div>
     <div class="hint" id="toolsFolder"></div>
@@ -252,8 +287,7 @@
   <div class="panel">
     <div class="head"><h2>Assistants</h2><span class="sp"></span>
       <button id="assistantsClose" type="button">Close</button></div>
-    <div class="hint">An assistant is a saved preset: instructions (system prompt), creativity and default
-      Thinking/Web settings. Pick one from the menu in the header; each chat remembers its assistant.</div>
+    <div class="hint">An assistant saves instructions and a creativity setting. Each chat remembers its assistant. The model can search the web when needed if your account allows it.</div>
     <div class="alist" id="alist"></div>
     <button id="aNew" type="button" style="margin-top:8px">+ New assistant</button>
     <form class="aform" id="aform" hidden>
@@ -261,8 +295,6 @@
       <label>Temperature (0 = precise, 1+ = creative) <input id="aTemp" type="number" min="0" max="2" step="0.1"></label>
       <label class="wide">Instructions <textarea id="aSystem" placeholder="You are a ..."></textarea></label>
       <div class="row wide">
-        <label><input id="aThink" type="checkbox"> Thinking on</label>
-        <label><input id="aWeb" type="checkbox"> Web on</label>
         <span class="sp" style="flex:1"></span>
         <button type="button" id="aDelete">Delete</button>
         <button type="submit" class="primary">Save</button>

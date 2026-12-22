@@ -775,7 +775,7 @@ Two kinds of tools, one loop (`stream_with_tools()` in `llmserver/tool_loop.py`)
 
 | Kind | Examples | Who runs it | Asked for by |
 |---|---|---|---|
-| **Server tools** | `web_search`, `search_documents`, `calculator`, `get_datetime`, `read_url`, plugins | This server, in-process | `web_search`, `knowledge_base`, `server_tools` (our extensions; the web client's Web, Docs and Tools buttons) |
+| **Server tools** | `web_search`, `search_documents`, `calculator`, `get_datetime`, `read_url`, plugins | This server, in-process | `web_search`, `knowledge_base`, `server_tools` (Chat offers web search and server tools automatically when permitted. Docs is optional.) |
 | **App (client) tools** | Anything an app defines: Home Assistant actions, n8n nodes, an agent's functions | The app | OpenAI `tools` (`/v1/chat/completions`), Ollama `tools` (`/api/chat`) |
 
 The `Scheduler` worker calls `stream_with_tools()` whenever any tool is in play, else the backend
@@ -1694,7 +1694,7 @@ Fallback model: Qwen3.5-2B Q4_K_M (1.28 GB). File sizes: 2B Q4_K_M 1.28 GB, 4B Q
 **Speed** (real Qwen3.5-4B Q4_K_M, 4.21 B parameters, 2.54 GiB; 4 vCPU Xeon 2.3 GHz, 16 GB):
 llama-bench prompt 102 tokens/s, generation 7.3 tokens/s; through the server and Caddy 8.5 tokens/s for
 one reply (first text after 0.6 s) and 5.4 each with two at once. Thinking on: a simple arithmetic
-question used 674 tokens (88 s), so Thinking stays off by default. An image (vision file, BF16 on CPU)
+question used 674 tokens (88 s), so reasoning can add significant latency. An image (vision file, BF16 on CPU)
 added about 2 s. Real Qwen3.5-9B Q4_K_M (5.7 GB): 4.5 tokens/s for one reply, 3.1 each with two at once.
 Reading long prompts is the slow part on a CPU: the web page's long-chat summary of a 6,545-token chat
 took 99 s.
@@ -1963,7 +1963,7 @@ CLAUDE.md, when verification results or plans change; keep CLAUDE.md's "Open wor
 ### 27.2 What it does (full list)
 
 - **Chat web app** (`/`): streaming chat, Markdown/code highlighting, reasoning panel
-  (`<think>`), Thinking toggle, image input (vision), file attachments (PDF/DOCX/XLSX/text →
+  (`<think>`), model-managed reasoning, image input (vision), file attachments (PDF/DOCX/XLSX/text →
   text in context), edit/retry/copy/continue, read-aloud (browser voices), long-chat memory
   (summarizes old messages at ~75 % of context), assistants (saved presets), usage meter.
 - **Tools** (Tools toggle, off until switched on since §29; `server_tools` in the API): server tools run in-process:
@@ -1973,7 +1973,7 @@ CLAUDE.md, when verification results or plans change; keep CLAUDE.md's "Open wor
   (`tool_settings`), members get `limits.tools`. **App tools**: OpenAI `tools`/`tool_choice` (and
   Ollama `/api/chat` `tools`) pass through to llama-server; calls go back with
   `finish_reason: "tool_calls"`.
-- **Web search** (Web toggle): model decides via a `web_search` tool; Brave API if a key is set,
+- **Web search** is available automatically to permitted accounts. The model decides when to call `web_search`. Brave API if a key is set,
   else DuckDuckGo HTML scraping; top pages fetched; cited as [n] with sources.
 - **Knowledge base** (Docs toggle): admin uploads files into collections; chunked (~900 chars,
   PDF pages kept), indexed by embeddings (numpy cosine) + SQLite FTS5, fused with RRF; model
@@ -2069,7 +2069,7 @@ everything inside 0700/0600; `caddy/` owned by llmcaddy), units in `/etc/systemd
   in-process, on/off + per-member; starter tools calculator / get_datetime / read_url. Only enabled,
   permitted tools are offered (small models get confused by long lists). `read_url` only opens
   sites the user wrote (a page can't make the model exfiltrate the chat via a URL). Tools button
-  was on by default (with the real 4B, plain chats didn't trigger tool calls, §25); off by default since §29.
+  was on by default (with the real 4B, plain chats didn't trigger tool calls, §25); switched off by default in §29. The current chat requests all permitted tools automatically.
 - **Defaults: 2 parallel replies, 16K context, unified KV** (`-np 2 --kv-unified`) so one
   conversation can still use the whole context; queue is first-come-first-served.
 - **Limits enforced server-side**; hiding buttons in the UI is cosmetic.
