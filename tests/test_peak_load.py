@@ -4,7 +4,32 @@ from collections import Counter
 import httpx
 import pytest
 
-from tools.load_peak import MIX, Overloaded, percentile, request
+from tools.load_peak import MIX, Overloaded, drained, percentile, request, soak
+
+
+def test_soak_validates_drain_and_reuses_cohorts(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from tools import load_peak
+
+    state = dict(active=0, waiting=0, returning=0, inference_occupied=0, parked=0, storage={},
+                 engine_restarts=0, embedding_restarts=0, workers={"document": dict(active=0)}, database={})
+    assert drained(state)
+    assert not drained(dict(state, storage={"pending_usage": 1}))
+    assert not drained(dict(state, workers={"document": dict(active=0, waiting=1)}))
+    calls = []
+
+    def stage(client, keys, doc, users, spread, offset, turn):
+        calls.append((offset, turn))
+        return dict(correct=users, p95_ms=100)
+
+    response = httpx.Response(200, request=httpx.Request("GET", "http://localhost"), json=state)
+    server = SimpleNamespace(dir=tmp_path, get=lambda url: response)
+    monkeypatch.setattr(load_peak, "stage", stage)
+    monkeypatch.setattr(load_peak, "time", SimpleNamespace(monotonic=lambda: len(calls) * 5))
+    args = SimpleNamespace(users=[50], spread=0, output=tmp_path / "out", soak_minutes=1)
+    soak(server, None, [], None, args)
+    assert len(args.output.read_text().splitlines()) == 12
+    assert calls[9:11] == [(450, 0), (0, 1)]
 
 
 def test_mix_and_percentiles():

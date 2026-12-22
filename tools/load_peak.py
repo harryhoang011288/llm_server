@@ -70,7 +70,7 @@ class Overloaded(Exception):
     """An explicit queue refusal from the gateway."""
 
 
-def request(client, headers, kind, index, doc, row):
+def request(client, headers, kind, index, doc, row, turn=0):
     if kind == "knowledge":
         r = client.post("/v1/kb/search", json={"query": "CT73921"}, headers=headers).raise_for_status()
         return bool(r.json()["results"]), None
@@ -87,8 +87,14 @@ def request(client, headers, kind, index, doc, row):
     body = dict(temperature=0, chat_template_kwargs={"enable_thinking": False}, max_tokens=64, stream=True)
     if kind == "chat":
         path = f"/app/v1/conversations/peak-{index}/runs"
-        body.update(background=False, message=f"Reply with just the number {1000 + index}.")
-        expected = str(1000 + index)
+        expected = str(1000 + index + 1000 * turn)
+        body.update(background=False, message=f"Reply with just the number {expected}.")
+        if turn:
+            chat = client.get(path.removesuffix("/runs"), headers=headers)
+            if chat.status_code != 404:
+                saved = chat.raise_for_status().json()
+                body["expected_revision"] = saved["revision"]
+                row["history"] = len(saved["messages"])
     else:
         path = "/v1/chat/completions"
         if kind == "summary":
@@ -132,14 +138,14 @@ def request(client, headers, kind, index, doc, row):
     return expected in "".join(parts).lower().replace(",", "") and (kind != "calculator" or tool), first
 
 
-def stage(client, keys, doc, users, spread, offset):
+def stage(client, keys, doc, users, spread, offset, turn=0):
     barrier = threading.Barrier(users + 1, timeout=30)
     active = peak = 0
     lock = threading.Lock()
 
     def worker(i):
         nonlocal active, peak
-        kind = MIX[(offset + i) % len(MIX)]
+        kind = MIX[(offset + i + turn) % len(MIX)]
         barrier.wait()
         if spread:
             time.sleep(spread * i / users)
@@ -149,7 +155,7 @@ def stage(client, keys, doc, users, spread, offset):
         start = time.perf_counter()
         row = dict(kind=kind, user=offset + i)
         try:
-            ok, first = request(client, {"X-API-Key": keys[offset + i]}, kind, offset + i, doc, row)
+            ok, first = request(client, {"X-API-Key": keys[offset + i]}, kind, offset + i, doc, row, turn)
             row.update(correct=ok, first_ms=round(1000 * (first - start), 2) if first else None)
         except Overloaded:
             row["error"] = "queue_full"
@@ -176,6 +182,39 @@ def stage(client, keys, doc, users, spread, offset):
                 first_p95_ms=percentile([c["first_ms"] for c in completed if c["first_ms"]]), cases=cases)
 
 
+def drained(monitor):
+    return not (any(monitor[k] for k in ("active", "waiting", "returning", "inference_occupied", "parked"))
+                or any(monitor["storage"].values())
+                or any(w["active"] or w.get("waiting") for w in monitor["workers"].values()))
+
+
+def soak(server, client, keys, doc, args):
+    """Rotate ten cohorts through the same saved conversations and record each wave."""
+    users = args.users[0]
+    started = time.monotonic()
+    wave = 0
+    with args.output.open("x", encoding="utf-8") as output:
+        while time.monotonic() - started < args.soak_minutes * 60:
+            turn, cohort = divmod(wave, 10)
+            result = stage(client, keys, doc, users, args.spread, cohort * users, turn)
+            deadline = time.monotonic() + 10
+            while True:
+                monitor = server.get("/api/monitor").raise_for_status().json()
+                if drained(monitor) or time.monotonic() >= deadline:
+                    break
+                time.sleep(.1)
+            wave += 1
+            elapsed = round(time.monotonic() - started, 2)
+            result.update(wave=wave, elapsed=elapsed, monitor=monitor,
+                          wal_bytes=sum(p.stat().st_size for p in server.dir.rglob("*-wal") if p.is_file()))
+            print(json.dumps(result, separators=(",", ":")), file=output, flush=True)
+            print(wave, elapsed, result["correct"], result["p95_ms"], flush=True)
+            if (result["correct"] != users or not drained(monitor)
+                    or monitor["engine_restarts"] or monitor["embedding_restarts"]
+                    or any(row["errors_total"] for row in monitor["database"].values())):
+                raise RuntimeError(f"Wave {wave} failed. See {args.output}")
+
+
 def engine_options(args):
     options = ["--parallel", args.parallel, "--ctx", args.ctx, "--max-queue", args.queue]
     if args.batch_size is not None or args.ubatch_size is not None:
@@ -198,6 +237,8 @@ def main():
     parser.add_argument("--ubatch-size", type=int, help="llama.cpp physical batch tokens")
     parser.add_argument("--users", type=int, nargs="+", default=[5, 10, 20, 30, 50])
     parser.add_argument("--spread", type=float, default=10)
+    parser.add_argument("--soak-minutes", type=int, default=0,
+                        help="Repeat one group size for 1-60 minutes, saving one JSON line per wave")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if not 2048 <= args.ctx <= 131072:
@@ -208,6 +249,9 @@ def main():
         parser.error(str(exc))
     if not all(1 <= n <= 50 for n in args.users) or args.queue < 0 or not 0 <= args.spread <= 120:
         parser.error("Use 1–50 members, a nonnegative queue and 0–120 seconds of arrival spread")
+    if args.soak_minutes and (not 1 <= args.soak_minutes <= 60 or len(args.users) != 1
+                              or args.expect_overload or args.output.exists()):
+        parser.error("Soak requires 1-60 minutes, a single --users count, no overload and a new output file")
     sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
     from conftest import Server
 
@@ -221,6 +265,8 @@ def main():
                     or h["batch_size"] != args.batch_size or h["ubatch_size"] != args.ubatch_size):
                 raise RuntimeError("Gateway capacity differs from requested profile")
             count = sum(args.users) * (2 if args.spread else 1)
+            if args.soak_minutes:
+                count = 10 * args.users[0]
             if count > 997:
                 parser.error("Use at most 997 total requests")
             keys, doc = fixtures(server, count + 1)
@@ -228,7 +274,9 @@ def main():
                 if not request(client, {"X-API-Key": keys[-1]}, "chat", 99999, doc, {})[0]:
                     raise RuntimeError("Warmup failed")
                 offset = 0
-                for n in args.users:
+                if args.soak_minutes:
+                    soak(server, client, keys, doc, args)
+                for n in ([] if args.soak_minutes else args.users):
                     for spread in ([args.spread, 0] if args.spread else [0]):
                         result = stage(client, keys, doc, n, spread, offset)
                         print({k: v for k, v in result.items() if k != "cases"}, flush=True)
