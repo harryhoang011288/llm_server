@@ -104,6 +104,8 @@ async function generate(cont = null, maxOverride = null, recovery = null) {
         web_search: !cont && canSearchWeb(),
         knowledge_base: docsOn && !cont ? (docsCols && docsCols.length ? docsCols : true) : false,
         server_tools: !cont,
+        office_tools: !cont,
+        office_file_ids: cont ? [] : officeFileIds(chat),
         timezone: userZone(),
         file_ids: chatFileIds(chat),
         max_tokens: maxOverride || parseInt($("maxTokens").value) || 4096,
@@ -358,7 +360,13 @@ async function addDocument(f) {
     // A big spreadsheet the server kept comes with a preview (its first rows): with analyze_table on,
     // the model gets the preview and the tool reads the whole file. Too big for the context: preview always.
     const big = j.tokens_estimate > limit * 0.9;
-    if (big && !j.preview) {
+    // A kept document can still be read in slices or converted by the Office tools.
+    if (big && !j.preview && j.id && myTools.some(t => t.source === "Office MCP")) {
+      const chars = Math.min(3000, Math.floor(limit / 3));
+      j.text = j.text.slice(0, chars) + "\n[Preview only]";
+      j.tokens_estimate = chars;
+      j.truncated = true;
+    } else if (big && !j.preview) {
       throw new Error(`${f.name} is about ${fmtK(j.tokens_estimate)} tokens, more than the model's ` +
                       `${fmtK(limit)} context. Try a shorter file or a section of it.`);
     }

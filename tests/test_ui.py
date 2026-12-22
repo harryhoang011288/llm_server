@@ -1090,6 +1090,59 @@ def test_pause_reload_and_edit_plan(browser, make_server):
     assert not pg.errors
 
 
+def test_office_chat(browser, make_server, tmp_path):
+    """Optionally run unmarked natural-language prompts against a local GGUF instead of the fake."""
+    from conftest import FAKE_ENGINE
+    from test_office_chat import REPORT, SCRIPT, verify_files
+    from test_office_mcp import sales
+
+    model = os.environ.get("LLM_OFFICE_MODEL")
+    if model:
+        server = make_server("--model", model, "--llama-server", os.environ["LLM_OFFICE_ENGINE"],
+                             "--device", "cpu", "--parallel", "1", "--threads", "4", "--ctx", "8192")
+    else:
+        server = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
+    pg = page(browser, server)
+    ready(pg)
+    pg.wait_for_function("!!current")
+    source = tmp_path / "Sales.xlsx"
+    source.write_bytes(sales())
+    pg.set_input_files("#fileInput", str(source))
+    pg.wait_for_function("pendingFiles[0]?.id")
+    original = pg.evaluate("pendingFiles[0].id")
+
+    def ask(question, script):
+        pg.fill("#input", question if model else question + script)
+        pg.press("#input", "Enter")
+        pg.wait_for_function("document.querySelector('#send').textContent==='Send' && !document.querySelector('#send').disabled",
+                             timeout=350000 if model else 30000)
+        msg = pg.evaluate("current.messages.at(-1)")
+        assert msg.get("answer") and msg.get("searches"), msg
+        return msg
+
+    report = ask(REPORT, SCRIPT)
+    files = verify_files(server, report["searches"])
+    assert "1,900" in report["answer"]
+    assert pg.locator(".downloads .dl").count() == 4
+    with pg.expect_download() as download:
+        pg.locator(".downloads .dl").last.click()
+    assert download.value.path().read_bytes() == server.get(files[-1]["url"]).content
+    assert server.get("/api/files/" + original).content == source.read_bytes()
+    followup = ask("How many pages are in the latest PDF?", " tool:pdf_inspect {}")
+    assert followup["searches"][0]["tool"] == "pdf_inspect"
+    if model:
+        assert "1" in followup["answer"] or "one" in followup["answer"].lower()
+    profile = ask("Profile missing values in Sales.xlsx.", " tool:data_profile {}")
+    assert profile["searches"][0]["tool"] == "data_profile"
+    assert profile["searches"][0]["status"] == "done"
+    listing = ask("List my saved files.", " tool:file_list {}")
+    assert listing["searches"][0]["tool"] == "file_list"
+    assert len(listing["searches"][0]["matches"]) == 5
+    assert pg.locator(".downloads .dl").count() == 9
+    assert not pg.errors
+    pg.context.close()
+
+
 def test_specialist_roles_and_opt_out(browser, make_server):
     from conftest import FAKE_ENGINE
     s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")

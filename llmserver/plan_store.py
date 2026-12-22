@@ -85,9 +85,11 @@ class Checkpoint:
             self.locked.add(step.id)
             self.save()
 
-    def result(self, step, event, content):
+    def result(self, step, event, content, *, office_data=None):
         if step.state == "done":
             self.records[step.id] = dict(event=event, text=str(content)[:6000], ts=time.time())
+            if office_data is not None:  # bounded, structured inputs for a later Office step
+                self.records[step.id]["office_data"] = office_data
         self.save()
 
     def available(self, step):
@@ -169,4 +171,7 @@ class Checkpoint:
         for f in record["event"].get("files", []):
             if not shared.FILES or not shared.FILES.get(self.owner, f["id"]):
                 return False
+        # Workbook IDs are immutable and part of the Office request scope.
+        if step.tool == "excel_inspect" and "office_data" in record:
+            return True
         return step.tool in INPUTS | COMPUTE or bool(record["event"].get("files"))
