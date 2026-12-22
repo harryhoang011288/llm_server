@@ -76,6 +76,16 @@
       </label>
       <p id="planningHint" class="hint"></p>
       <label><span><input type="checkbox" id="reviewPlan"> Edit and approve before running</span></label>
+      <details id="planLimits">
+        <summary>Recovery and limits</summary>
+        <label><span><input type="checkbox" id="keepPlan" checked> Enable pause and recovery</span></label>
+        <p class="hint">Keep up to 32 plans and tool results per account for 24 hours on this server.</p>
+        <div class="planBudgets">
+          <label>Seconds<input type="number" id="planSeconds" min="1" max="1800" placeholder="No limit"></label>
+          <label>Tokens<input type="number" id="planTokens" min="32" max="65536" placeholder="No limit"></label>
+        </div>
+        <p class="hint">Per planned run, including draft and review. Fast replies skip these limits.</p>
+      </details>
     </div>
     <label>System prompt <textarea id="system" placeholder="You are a helpful assistant."></textarea></label>
     <label>Answer profile · Default assistant
@@ -370,6 +380,17 @@
 
 <!-- The page's script, one file per area. They share one global scope: code that runs while a file
      loads may only use names from files above it (tools/check_page.js checks this). -->
+<dialog id="editAction" aria-labelledby="editActionTitle">
+  <form method="dialog">
+    <h2 id="editActionTitle">Edit step</h2>
+    <label>Action<input id="actionText" type="text" maxlength="120" required pattern="[^&lt;]+"></label>
+    <p class="hint">Changing this step also updates work that depends on it. Other results are kept when still valid.</p>
+    <div class="planActions">
+      <button type="button" id="cancelEdit">Cancel</button>
+      <button class="primary" value="apply">Apply and resume</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="planEditor" aria-labelledby="planTitle" aria-describedby="planHelp">
   <form method="dialog" id="planForm">
     <h2 id="planTitle">Review your plan</h2>

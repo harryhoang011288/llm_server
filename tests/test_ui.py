@@ -1035,3 +1035,56 @@ def test_concurrent_plan_and_admin_quality(browser, make_server):
     assert "1 result" in plan.inner_text() and "45 ms" in plan.inner_text()
     assert "Find prices" in plan.locator("[data-state=active]").inner_text()
     assert not pg.errors
+
+
+def test_pause_reload_and_edit_plan(browser, make_server):
+    from conftest import FAKE_ENGINE
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
+    pg = page(browser, s, width=375)
+    ready(pg)
+    pg.click("#toggleSettings")
+    pg.select_option("#planningMode", "standard")
+    pg.click("#toggleSettings")
+    pg.evaluate("document.getElementById('planTokens').value = '400'")
+    pg.evaluate("document.getElementById('planSeconds').value = '60'")
+    # Keep the first transport open long enough to pause after the plan frame.
+    pg.evaluate("""() => {
+        const original = window.fetch;
+        window.fetch = async (...args) => {
+          const r = await original(...args);
+          if (args[0] !== "/v1/chat/completions") return r;
+          const text = await r.text();
+          const frame = text.split("\\n").find(line => line.includes('"plan_id"'));
+          return new Response(new ReadableStream({start(c) {
+            c.enqueue(new TextEncoder().encode(frame + "\\n\\n"));
+            args[1].signal.addEventListener("abort", () => c.error(new DOMException("Stopped", "AbortError")));
+          }}));
+        };
+    }""")
+    with pg.expect_request("**/v1/chat/completions") as req:
+        pg.fill("#input", "Compare red and blue")
+        pg.keyboard.press("Enter")
+    body = req.value.post_data_json
+    assert body["plan_checkpoint"] and body["plan_seconds"] == 60 and body["plan_tokens"] == 400
+    pg.get_by_role("button", name="Pause plan", exact=True).click()
+    pg.get_by_role("button", name="Resume plan", exact=True).wait_for()
+    pg.wait_for_function("!current._dirty")
+    pg.reload()
+    ready(pg)
+    with pg.expect_request("**/v1/chat/completions") as req:
+        pg.get_by_role("button", name="Resume plan", exact=True).click()
+    assert req.value.post_data_json["resume_plan"]["action"] == "resume"
+    pg.wait_for_function("!controller && !!current.messages.at(-1).answer")
+    panel = pg.locator(".taskPlan").last
+    if not panel.evaluate("p=>p.open"):
+        panel.locator(":scope > summary").click()
+    panel.locator("li details summary").first.click()
+    panel.get_by_role("button", name="Edit step").first.click()
+    pg.fill("#actionText", "Describe the colors")
+    with pg.expect_request("**/v1/chat/completions") as req:
+        pg.get_by_role("button", name="Apply and resume").click()
+    assert req.value.post_data_json["resume_plan"]["label"] == "Describe the colors"
+    pg.wait_for_function("!controller && !!current.messages.at(-1).answer")
+    assert "Describe the colors" in panel.text_content()
+    assert panel.evaluate("p => p.scrollWidth <= p.clientWidth")
+    assert not pg.errors

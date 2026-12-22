@@ -24,7 +24,7 @@ class Sample:
         if "planning_ms" in piece:
             self.planning = piece["planning_ms"]
         event = piece.get("search")
-        if event and event["status"] != "searching":
+        if event and event["status"] != "searching" and not event.get("reused"):
             self.tools += 1
             self.successes += int(event["status"] == "done" and event.get("outcome") != "insufficient"
                                   and (event["kind"] == "tool" or bool(event.get("results"))))

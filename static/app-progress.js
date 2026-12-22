@@ -119,8 +119,8 @@ const taskProgress = (() => {
       const upcoming = steps.filter(s => s.state === "pending" || !past.some(row => row.id === s.id));
       m.plans = [...(m.plans || []), labels];
       m.progress = [...past, ...upcoming.map(s => ({
-        id: s.id, label: s.label || human(s.tool), tool: s.tool,
-        state: s.state === "done" ? "done" : "pending", dependencies: s.depends_on
+        id: s.id, label: s.label || human(s.tool), tool: s.tool, criterion: s.criterion,
+        state: s.state === "active" ? "pending" : s.state, dependencies: s.depends_on
       }))];
       select(m.progress, m.progress.find(available));
       return;
@@ -148,7 +148,8 @@ const taskProgress = (() => {
     if (!rows) return;
     prepared(rows);
     const name = event.kind === "web" ? "web_search" : event.kind === "docs" ? "search_documents" : event.tool;
-    let step = rows.find(row => available(row) && row.tool === name && row.result === index)
+    let step = (event.reused && rows.find(row => row.id === event.step_id))
+      || rows.find(row => available(row) && row.tool === name && row.result === index)
       || rows.find(row => available(row) && row.result == null && event.step_id && row.id === event.step_id)
       || rows.find(row => available(row) && row.result == null && row.tool === name);
     if (!step) {
@@ -185,6 +186,10 @@ const taskProgress = (() => {
 
   function stage(m, name, report) {
     m.stage = name || "";
+    if (name === "budget") {
+      if (!m.progress) revise(m, ["Prepare the plan"], ["answer"]);
+      return;
+    }
     if (name === "waiting") {
       if (!m.progress) revise(m, ["Clarify the request"], ["answer"]);
       for (const row of m.progress) {
@@ -230,6 +235,7 @@ const taskProgress = (() => {
       if (!available(row)) continue;
       if (success && row.tool === "answer") row.state = m.assessment?.state || (gap ? "insufficient" : "done");
       else if (success) row.state = "skipped";
+      else if (m.finish === "paused" || m.limit) row.state = running(row) ? "paused" : "pending";
       else if (running(row)) {
         row.state = m.finish === "length" ? "paused" : m.finish === "stopped" ? "stopped" : "failed";
       } else row.state = "skipped";
@@ -240,6 +246,9 @@ const taskProgress = (() => {
     const event = m.searches?.[row.result];
     const box = document.createElement("details"), title = document.createElement("summary");
     const lines = [];
+    if (row.criterion) lines.push(row.criterion);
+    if (event?.cached) lines.push("Used a recent result for the same inputs.");
+    if (event?.reused) lines.push("Restored from the saved plan.");
     if (event && event.status !== "searching") {
       if (row.dependencies?.length) {
         const names = row.dependencies.map(id => m.progress.find(r => r.id === id)?.label).filter(Boolean);
@@ -272,11 +281,28 @@ const taskProgress = (() => {
       if (m.assessment.escalated) lines.push("Auto switched to Deep to check this answer.");
       lines.push("Review using " + m.assessment.kind + ".");
       if (m.assessment.corrected) lines.push("Corrected and checked again.");
+      const assessment = m.assessment;
+      if (assessment.confidence) {
+        const confidence = {matched:"Cited details match the excerpts", mixed:"Sources disagree",
+          limited:"Limited evidence", unassessed:"No claim-level confidence estimate"};
+        lines.push(confidence[assessment.confidence]);
+      }
+      for (const part of assessment.parts || []) {
+        lines.push("Part " + part.part + (part.matched ? " · matched" : " · check coverage"));
+      }
+      for (const row of assessment.claims || []) {
+        lines.push(row.status + " · " + row.claim + " " + row.sources.map(n => "[" + n + "]").join(" "));
+      }
+      for (const conflict of assessment.conflicts || []) {
+        lines.push("Sources disagree · " + Object.entries(conflict.values).map(([n,v]) => "[" + n + "] " + v).join(" vs "));
+      }
       lines.push(...m.assessment.notes);
       if (!m.assessment.notes.length) lines.push("No issues flagged by these checks.");
     } else if (row.tool === "answer" && m.finish && m.answer) lines.push(m.answer.slice(0, 320));
     else if (row.tool === "prepare" && row.state === "done") lines.push("Request reviewed. Work started.");
-    if (!lines.length) return null;
+    const controls = m.planId && row.id && m === current?.messages.at(-1) && (m._pause || !controller)
+      && m.progress.findLast(r => r.id === row.id) === row;
+    if (!lines.length && !controls) return null;
     title.textContent = row.label;
     box.append(title);
     for (const line of lines) {
@@ -284,14 +310,30 @@ const taskProgress = (() => {
       p.append(line);
       box.append(p);
     }
+    if (controls) {
+      const bar = document.createElement("div");
+      bar.className = "planTools";
+      const add = (text, action) => bar.append(btn(text, () => changePlan(m, action, row)));
+      const safe = ["web_search","search_documents","calculator","convert_units","get_datetime","analyze_table",
+        "inspect_workbook","audit_formulas","table_insights","answer","verify"].includes(row.tool);
+      if (running(row) && m._pause) add("Pause here", "pause");
+      if (row.tool !== "prepare" && (safe || (!event && row.state === "pending"))) add("Edit step", "edit");
+      if (safe && !available(row)) add("Retry step", "retry");
+      if (!local(row.tool) && available(row)) add("Cancel step", "cancel");
+      if (bar.childNodes.length) box.append(bar);
+    }
     return box;
   }
 
   function update(panel, m, streaming) {
     if (!m.plans?.length) return;
+    // A chat saved midstream may be opened after a server or browser restart.
+    if (m.planId && !m.finish && !m._pause && !streaming) {
+      for (const row of m.progress || []) if (running(row)) row.state = "paused";
+    }
     const version = m.plans.length - 1;
     const rows = m.progress || m.plans[version].map(label => ({label}));
-    const key = [version, m.stage, m.finish, ...rows.map(row => row.state)].join(",");
+    const key = [version, m.stage, m.finish, !!m._pause, m.planId, m.searches?.length, ...rows.map(row => row.state)].join(",");
     const active = rows.findIndex(running);
     if (streaming && active >= 0) {
       const status = {recovering:"Checking missing results", escalating:"Switching to Deep review",
@@ -324,7 +366,13 @@ const taskProgress = (() => {
     const count = m.progress ? done + " of " + rows.length + " complete" :
       rows.length + (rows.length === 1 ? " step" : " steps");
     const prefix = version ? "Updated plan" : m.approved ? "Approved plan" : m.planningMode === "deep" ? "Deep plan" : "Plan";
-    title.textContent = prefix + " · " + count;
+    const notice = m.limit ? " · " + (m.limit === "time" ? "Time limit" : "Token limit") :
+      m.planId && (m.finish === "paused" || (!m.finish && !m._pause)) ? " · Paused" : "";
+    title.textContent = prefix + " · " + count + notice;
+    if (!streaming && m.assessment?.confidence && m.assessment.confidence !== "unassessed") {
+      title.textContent += " · " + ({matched:"Evidence matched", limited:"Limited evidence",
+        mixed:"Conflicting sources"}[m.assessment.confidence] || "");
+    }
     const list = document.createElement("ol");
     list.setAttribute("aria-label", "Task steps");
     for (const [index, row] of rows.entries()) {
@@ -355,6 +403,22 @@ const taskProgress = (() => {
         }
       }
       list.appendChild(item);
+    }
+    if (m.planId && m._pause && m === current?.messages.at(-1)) {
+      const bar = document.createElement("li");
+      bar.className = "planBar";
+      bar.append(btn("Pause plan", () => changePlan(m, "pause")));
+      if (m.estimateEnd) {
+        const eta = document.createElement("small");
+        bar.append(eta);
+        const tick = () => {
+          const seconds = Math.ceil((m.estimateEnd - Date.now()) / 1000);
+          eta.textContent = seconds > 0 ? "About " + seconds + " s left" : "Taking longer than usual";
+          if (seconds > 0) setTimeout(() => { if (eta.isConnected && m._pause) tick(); }, 1000);
+        };
+        tick();
+      }
+      list.append(bar);
     }
     if (first) panel.append(title, list);
     else {

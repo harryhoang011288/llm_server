@@ -308,7 +308,9 @@ function assistantBubble(m, i) {
   if (!controller && i === current.messages.length - 1) {
     if (current.messages.slice(0, i).some(x => x.role === "assistant" && x.answer))
       acts.appendChild(btn("Compare", () => compareAnswers(i), "Compare with an earlier answer in this chat"));
-    if (m.finish === "length" || m.finish === "stopped")
+    if (m.planId && (!m.finish || ["length","stopped","paused","error"].includes(m.finish))) {
+      acts.appendChild(btn("Resume plan", () => changePlan(m, "resume"), "Reuse completed work"));
+    } else if (m.finish === "length" || m.finish === "stopped")
       acts.appendChild(btn("Continue", () => continueLast(m), "Continue this reply"));
     acts.appendChild(btn("Retry", retry, "Generate a new answer"));
   }

@@ -103,6 +103,8 @@ def choose_mode(messages, mode, files=False, review=False):
     if re.match(r"^(?:please |hãy )?(?:translate|rewrite|rephrase|paraphrase|dịch|viết lại)\b", text):
         if not re.search(r"\b(and then|then|also|sau đó|rồi|export|xuất)\b", text):
             return simple
+    if re.search(r"\b(?:attached|uploaded|đính kèm|tải lên|convert|đổi)\b", text):
+        return "standard" if not re.search(r"\b(?:then|sau đó|and create|và tạo)\b", text) else "deep"
     if arithmetic(text) is not None:
         return "standard"
     if (re.search(r"\b(research|cross.check|investigate|comprehensive|audit|in.depth|step.by.step|"
@@ -167,6 +169,12 @@ class PlanOptions:
     approved: tuple = ()
     verify: bool = True
     auto: bool = False
+    checkpoint: object = None
+    strategies: object = None
+    key: tuple = ()
+    scores: dict = None
+    seconds: int = None
+    tokens: int = None
 
     def normalize(self, steps, tools, question, calculator=False, gap=False):
         """Bind display actions only to tools actually offered this round."""
@@ -200,6 +208,16 @@ class PlanOptions:
                     re.search(r"\b(?:make|create|export|generate|tạo|xuất)\b.{0,100}\b"
                               r"(?:pptx|powerpoint|docx|xlsx|excel file|slide deck|word document|trình chiếu)\b", text)):
                 actions.append("[make_file] " + ("Tạo tệp để tải xuống" if vi else "Create the downloadable file"))
+        # Preserve explicitly distinct lookups while removing redundant steps.
+        actions = list(dict.fromkeys(actions))
+        if re.search(r"\b(?:do not search|no web|without (?:web|search)|không (?:tìm|tra cứu) trên web)\b", text):
+            actions = [a for a in actions if not a.startswith("[web_search]")]
+        if self.scores and len(self.scores) > 1:
+            positions = [i for i, a in enumerate(actions) if a[1:].partition("]")[0] in self.scores]
+            ordered = sorted((actions[i] for i in positions),
+                             key=lambda a: self.scores[a[1:].partition("]")[0]], reverse=True)
+            for i, action in zip(positions, ordered):
+                actions[i] = action
         if not actions and not gap and self.mode == "deep":
             actions.append("[prepare] " + prepare)
         if gap:
@@ -237,12 +255,26 @@ def approved_steps(rows):
     return tuple(steps)
 
 
+_STRICT_REPLY = re.compile(
+    r"\b(?:(?:return|reply|respond|output|give|show|answer|print|write|extract|copy) "
+    r"(?:(?:with|in) )?(?:only|just|exactly)|(?:json|csv|digits?|numbers?|code) only|nothing else|"
+    r"chỉ (?:trả lời|trả về|ghi|viết|xuất|in|hiển thị)|không thêm gì)\b", re.I)
+
+
 def with_plan(messages, steps, approved=False):
     """Keep suggestions out of saved history, tool routing and privileged instructions."""
     if not steps:
         return messages
-    steps = plan_frame(steps)["plan"]
+    frame = plan_frame(steps)
     last = messages[-1]
+    # A small model can echo preparation and review labels as section titles.
+    # Keep the visible plan and the independent audit, but let the user's exact
+    # output contract stand alone. Never drop edits or actual tool instructions.
+    if (not approved and last["role"] == "user" and
+            set(frame["plan_tools"]) <= {"prepare", "answer", "verify"} and
+            _STRICT_REPLY.search(request_text(messages))):
+        return messages
+    steps = frame["plan"]
     note = (("User-approved scope. Follow these edits, report blocked work. " if approved else
              "Suggested task steps. Adapt to the original request and results. ") +
             "Do not repeat the plan. Never claim a tool ran or a file exists without a result. "

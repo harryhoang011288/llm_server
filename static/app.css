@@ -604,3 +604,15 @@ footer { background: transparent; border: none; padding: 12px 24px max(24px,env(
   .taskPlan > ol > li { padding: 7px; gap: 7px }
   .taskPlan [aria-current=step] small { display: none }
 }
+
+/* Plan controls share the same keyboard and touch targets as the editor. */
+.planBudgets { display: flex; gap: 10px; margin: 8px 0 }
+.planBudgets label { flex: 1; min-width: 0 }
+.planBudgets input { width: 100%; min-width: 0; box-sizing: border-box }
+#planLimits summary { cursor: pointer; font-size: 13px; margin: 6px 0 }
+#editAction { max-width: min(420px, 85vw); color: var(--text); background: var(--panel);
+  border: 1px solid var(--border); border-radius: 16px; padding: 20px }
+#editAction input { display: block; margin-top: 6px; width: 100%; box-sizing: border-box }
+#editAction::backdrop { background: #0006 }
+.taskPlan .planTools, .taskPlan .planBar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center }
+.taskPlan .planTools button, .taskPlan .planBar button { font-size: 12px; padding: 6px 10px; min-height: 32px }

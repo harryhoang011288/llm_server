@@ -1,0 +1,152 @@
+"""Conservative local evidence checks. Lexical overlap alone never proves a fact."""
+from decimal import Decimal, InvalidOperation
+import os
+import re
+from zipfile import ZipFile, BadZipFile
+
+from . import state as shared
+
+
+def missing_input(question, ctx, messages):
+    """Ask only for a clearly required, absent input. Never inspect attachment instructions."""
+    if len(question) > 1500 or not question:
+        return None
+    text = question.casefold()
+    if re.match(r"(?:how |example|explain |cách |hướng dẫn |ví dụ)", text):
+        return None
+    vi = re.search(r"[đăâêôơưạ-ỹ]", text)
+    attached = bool(ctx.files or any("<file " in str(m.get("content")) or isinstance(m.get("content"), list)
+                                     for m in messages if m.get("role") == "user"))
+    if (not attached and re.fullmatch(r"(?:please )?(?:convert|đổi|chuyển)\s+[-+]?\d+(?:[.,]\d+)?(?:\s+(?:to|into|sang)\s+[\w°]+)?[?.]?", text)):
+        return "Bạn muốn đổi từ đơn vị nào sang đơn vị nào?" if vi else "Which units should I convert from and to?"
+    if not attached and re.search(
+            r"\b(?:the attached (?:file|report|spreadsheet|document|pdf)|my uploaded (?:file|report)|"
+            r"(?:tệp|bảng tính|tài liệu|file|báo cáo) (?:đã tải lên|đính kèm))\b", text):
+        return "Bạn có thể đính kèm tệp cần dùng không?" if vi else "Could you attach the file you want me to use?"
+    if not attached and re.fullmatch(r"(?:please )?(?:compare|so sánh)(?: these| the two| hai lựa chọn)[.?!]?", text):
+        if all(m["role"] == "system" for m in messages[:-1]):
+            return "Bạn muốn so sánh những gì?" if vi else "Which two things should I compare?"
+
+
+def valid_output(ctx, meta):
+    if not meta.get("name") or not meta.get("url"):
+        return False
+    if not shared.FILES or getattr(ctx, "_user_id", None) is None:
+        return True  # Embedders may supply a separate file store.
+    row = shared.FILES.get(ctx._user_id, meta.get("id"))
+    if (not row or row.get("kind") != "made" or row["name"] != meta["name"]
+            or meta["url"] != "/api/files/" + row["id"]):
+        return False
+    try:
+        if not row["size"] or row["size"] != os.path.getsize(row["path"]):
+            return False
+        part = {"pptx": "ppt/presentation.xml", "docx": "word/document.xml",
+                "xlsx": "xl/workbook.xml"}.get(row["name"].rsplit(".", 1)[-1].lower())
+        if part:
+            with ZipFile(row["path"]) as archive:
+                return {"[Content_Types].xml", part}.issubset(archive.namelist())
+        return True
+    except (OSError, BadZipFile):
+        return False
+
+
+def valid_measurement(question, args, result):
+    direct = re.fullmatch(r"(?:convert|đổi|chuyển|quy đổi)\s+(-?\d+(?:[.,]\d+)?)\s*([\w°]+)"
+                          r"\s+(?:to|into|sang|thành)\s+([\w°]+)[?.]?", question.strip(), re.I)
+    if not direct:
+        return True
+    try:
+        return (Decimal(direct[1].replace(",", ".")) == Decimal(str(args.get("value"))) and
+                direct[2].casefold() == str(args.get("from_unit")).casefold() and
+                direct[3].casefold() == str(args.get("to_unit")).casefold() and
+                result.casefold().endswith(" " + direct[3].casefold()))
+    except InvalidOperation:
+        return False
+
+
+def words(text):
+    return set(re.findall(r"[^\W\d_]{3,}", text.casefold())) - {
+        "the", "this", "that", "was", "are", "and", "from", "with", "for", "has", "had", "which",
+        "các", "của", "cho", "trong", "những", "này", "với", "một", "được", "có", "hay",
+    }
+
+
+def coverage(prompt, answer):
+    """Explicit requested parts only. Never count an attachment's checklist as a task."""
+    rows = re.findall(r"(?m)^\s*(?:[-*]|\d{1,2}[.)])\s+([^\n]{2,150})$", prompt)
+    if not 2 <= len(rows) <= 12:
+        return []
+    visible = words(answer)
+    result = []
+    for i, row in enumerate(rows):
+        terms = words(row) - {"explain", "include", "give", "list", "compare", "what", "describe",
+                              "nêu", "liệt", "giải", "thích", "trình", "bày"}
+        if terms:
+            result.append({"part": i + 1, "matched": bool(visible & terms)})
+    return result
+
+
+def numeric(text):
+    return set(re.findall(r"(?<![\w.])[-+]?\d+(?:[.,]\d+)*%?(?!\w)", text))
+
+
+def claims(text, sources):
+    """Check each cited statement separately, including conflicting key/value pairs."""
+    if not sources:
+        return []
+    rows = []
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+|;\s+", text[:12000]):
+        ids = sorted({int(i) for i in re.findall(r"\[(\d{1,6})\]", sentence)})
+        body = re.sub(r"\[\d+\]", "", sentence).strip(" *#")
+        if len(rows) == 48:
+            break
+        if not body:
+            continue
+        terms, figures = words(body), numeric(body)
+        if not ids:
+            if (figures and len(terms) >= 2) or (len(terms) >= 4 and re.search(
+                    r"\b(?:is|are|was|were|has|reported|includes|là|gồm|đạt|tăng|giảm)\b", body, re.I)):
+                rows.append({"claim": body[:180], "sources": [], "status": "uncited"})
+            continue
+        evidence = " ".join(sources.get(n, "") for n in ids)
+        if set(ids) - sources.keys():
+            status = "unknown citation"
+        elif not evidence.strip():
+            status = "unavailable"
+        elif figures - numeric(evidence):
+            status = "number missing"
+        elif len(terms) >= 3 and not (terms & words(evidence)):
+            status = "weak match"
+        elif len(terms) >= 2 and (terms & words(evidence)) and (
+                bool(re.search(r"\b(?:not|never|không)\b", body, re.I)) !=
+                bool(re.search(r"\b(?:not|never|không)\b", evidence, re.I))):
+            status = "possible contradiction"
+        else:
+            status = "matched" if terms & words(evidence) or figures else "unassessed"
+        rows.append({"claim": body[:180], "sources": ids[:12], "status": status})
+    return rows
+
+
+def evidence_report(check, text):
+    rows = claims(text, check.sources)
+    parts = coverage(check.prompt, text)
+    problems = {r["status"] for r in rows} - {"matched", "unassessed"}
+    notes = []
+    if any(not row["matched"] for row in parts):
+        notes.append("A requested part may be missing. Check each numbered or bulleted requirement.")
+    for problem in sorted(problems - {"unknown citation", "number missing", "unavailable"}):
+        notes.append("Evidence flag for a claim (" + problem + ").")
+    if "number missing" in problems:
+        notes.append("A number was not found in the cited passages. Check the source or calculation.")
+    conflicts = []
+    for values in check.conflicts():
+        paired = all(re.search(r"(?<!\d)" + re.escape(v) + r"(?!\d)\s*(?:\*\*)?\s*\[" + str(n) + r"\]",
+                               text) or any(r["sources"] == [n] and v in numeric(r["claim"]) for r in rows)
+                     for n, v in values.items())
+        conflicts.append({"values": values, "attributed": paired})
+        if not paired:
+            notes.append("Sources disagree. Report each conflicting value with its own citation.")
+    level = ("limited" if problems or any(not c["attributed"] for c in conflicts)
+             else "mixed" if conflicts else "matched" if rows and all(r["status"] == "matched" for r in rows)
+             else "unassessed")
+    return dict(claims=rows, parts=parts, conflicts=conflicts[:8], confidence=level), notes

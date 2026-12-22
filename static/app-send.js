@@ -6,13 +6,35 @@ function repeatedEnding(text) {
   return lines.length === 3 && lines[0].length >= 24 && new Set(lines).size === 1;
 }
 // cont: an assistant message to continue (it was cut off at max tokens).
-async function generate(cont = null, maxOverride = null) {
+async function changePlan(m, action, row = null) {
+  if (m !== current?.messages.at(-1) || !m.planId || (controller && !m._pause)) return;
+  const command = {id:m.planId, action};
+  if (row) command.step = row.id;
+  // Abort frees the slot. The server commits evidence before announcing it.
+  if (m._pause) await m._pause();
+  if (action === "pause" || controller || m !== current?.messages.at(-1)) return;
+  if (action === "edit") {
+    const dialog = $("editAction"), field = $("actionText");
+    field.value = row.label;
+    dialog.returnValue = "";
+    $("cancelEdit").onclick = () => dialog.close("cancel");
+    const result = new Promise(resolve => { dialog.onclose = () => resolve(dialog.returnValue); });
+    dialog.showModal();
+    field.select();
+    if (await result !== "apply" || controller || m !== current?.messages.at(-1) || !field.value.trim()) return;
+    command.label = field.value.trim();
+  }
+  await generate(null, null, {previous:m, command});
+}
+
+async function generate(cont = null, maxOverride = null, recovery = null) {
   followLatest();
   const chat = current;  // the reply belongs to this chat even if you switch away
-  const messages = apiMessages();  // when continuing, ends with the partial answer
+  const messages = apiMessages();
+  if (recovery && messages.at(-1)?.role === "assistant") messages.pop();  // when continuing, ends with the partial answer
   const options = answerOptions(chat);
-  const planning = $("planningMode").value;
-  const review = !cont && planning !== "fast" && $("reviewPlan").checked;
+  const planning = recovery?.previous.runMode || $("planningMode").value;
+  const review = !recovery && !cont && planning !== "fast" && $("reviewPlan").checked;
   // Leave the template's reasoning mode to the model for ordinary replies.
   if (cont || !(isAdmin() || lim().thinking)) {
     options.chat_template_kwargs = { enable_thinking: false };
@@ -24,12 +46,18 @@ async function generate(cont = null, maxOverride = null) {
   }
   const m = cont || { role: "assistant", createdAt: Date.now(), answer: "", reasoning: null, stats: null };
   const base = cont ? { answer: m.answer, completion: (m.stats && m.stats.completion) || 0 } : null;
-  if (!cont) chat.messages.push(m);
+  if (recovery) {
+    m.approved = recovery.previous.approved;
+    chat.messages[chat.messages.length - 1] = m;
+  } else if (!cont) chat.messages.push(m);
   if (cont) taskProgress.answering(m);
   chat._generating = true;
   let complete = false;
   const started = performance.now();
   const active = controller = new AbortController();
+  let release, paused = false;
+  const stopped = new Promise(resolve => { release = resolve; });
+  if (!cont) m._pause = () => { paused = true; active.abort(); return stopped; };
   setBusy(true);
   renderMessages();
   replyStatus("Waiting for reply…");
@@ -80,6 +108,14 @@ async function generate(cont = null, maxOverride = null) {
         file_ids: chatFileIds(chat),
         max_tokens: maxOverride || parseInt($("maxTokens").value) || 4096,
     };
+    if (!cont && planning !== "fast") {
+      request.plan_checkpoint = !!recovery || $("keepPlan").checked;
+      for (const [id,key] of [["planSeconds","plan_seconds"],["planTokens","plan_tokens"]]) {
+        if (!$(id).checkValidity()) throw new Error("Check the time and token limits in Settings.");
+        if ($(id).value) request[key] = Number($(id).value);
+      }
+      if (recovery) request.resume_plan = recovery.command;
+    }
     if (review) {
       replyStatus("Preparing plan…");
       const proposed = await fetch("/v1/chat/completions", {
@@ -132,8 +168,11 @@ async function generate(cont = null, maxOverride = null) {
         if (controller === active && j.choices?.[0]?.delta?.role) replyStatus(cont ? "Continuing…" : "Starting…");
         if (j.planning_mode) {
           m.planningMode = j.planning_mode;
+          m.runMode ||= j.planning_mode;
+          if (j.estimate_ms) m.estimateEnd = Date.now() + j.estimate_ms;
           if (controller === active) replyStatus(j.planning_mode === "fast" ? "Generating…" : "Planning…");
         }
+        if (j.limit) m.limit = j.limit;
         if (j.stage || j.assessment) {
           taskProgress.stage(m, j.stage, j.assessment);
           clearTimeout(timer);
@@ -141,7 +180,9 @@ async function generate(cont = null, maxOverride = null) {
         }
         if (Array.isArray(j.plan)) {
           if (j.plan.length) {
+            if (j.plan_id) m.planId = j.plan_id;
             taskProgress.revise(m, j.plan, j.plan_tools, j.steps);
+            if (m.planId) void save(chat);
             answering = false;
             clearTimeout(timer);
             paint();
@@ -177,11 +218,13 @@ async function generate(cont = null, maxOverride = null) {
     if (e.name !== "AbortError") failed = e.message;
   } finally {
     chat._generating = false;
+    delete m._pause;
+    release();
     clearTimeout(timer);
     apply();
     const secs = t0 ? (performance.now() - t0) / 1000 : 0;
     if (raw || m.progress) {
-      m.finish = active.signal.aborted ? "stopped" : failed ? "error" : finish || "stop";
+      m.finish = paused ? "paused" : active.signal.aborted ? "stopped" : failed ? "error" : finish || "stop";
       taskProgress.finish(m);
       m.stats = {
         model: info.model || "",
@@ -194,7 +237,8 @@ async function generate(cont = null, maxOverride = null) {
         total: (usage && usage.total_tokens) || null,
       };
     }
-    if (!raw && !base && !m.progress) chat.messages.splice(chat.messages.indexOf(m), 1);  // drop an empty reply
+    if (recovery && !m.planId && !raw) chat.messages[chat.messages.indexOf(m)] = recovery.previous;
+    else if (!raw && !base && !m.progress) chat.messages.splice(chat.messages.indexOf(m), 1);  // drop an empty reply
     if (controller !== active) { await save(chat); return; }
     controller = null;
     // Draw the finished reply before Send comes back, so the button never says "done"
