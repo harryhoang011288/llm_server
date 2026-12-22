@@ -1213,6 +1213,17 @@ on failure the old engine is restored.
 
 ## 12. Concurrency and performance
 
+### GPU prompt batches and prefix reuse
+
+Opt in with `--auto-batch` or `LLM_AUTO_BATCH=1`. GPU starts with four slots or less than 8 GiB free use
+512/128 logical/physical batches. Other starts use engine defaults. On GPU allocation failure the automatic
+profile tries 256/64 once before existing KV and context fallbacks. Explicit batch pairs take precedence.
+Use `--auto-ctx` for the separate free-memory context ceiling and `--adaptive-gpu` for runtime admission.
+Check effective batches in health. Profile thresholds are heuristics, especially for other GPUs and models.
+
+The monitor reports prompt tokens and cache hits by workload. When all memory records fit, follow-ups use
+stable priority order. Under pressure, query relevance still selects records. No shared response cache is used.
+
 ### Generation service
 
 `api_generation.prepare` binds the authenticated request to a `GenerationContext`.

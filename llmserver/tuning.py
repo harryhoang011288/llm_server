@@ -11,6 +11,16 @@ MIN_REPLIES = 8
 MIN_GUESSES = 512
 
 
+def gpu_batches(parallel, sample, reduced=False):
+    """Startup policy only. Keep native batches for light loads with ample VRAM."""
+    if reduced:
+        return 256, 64
+    free = sample["total_mib"] - sample["used_mib"] if sample else None
+    if parallel >= 4 or (free is not None and free < 8192):
+        return 512, 128
+    return None, None
+
+
 def fit_context(requested, sample):
     """Use the existing VRAM presets as a ceiling based on free memory at load time."""
     if not sample or requested <= 0:
