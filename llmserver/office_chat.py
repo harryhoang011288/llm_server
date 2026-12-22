@@ -379,7 +379,8 @@ class OfficeChat:
         if name == "document_translate":
             description = "Translate the attached document into the requested language. The host processes its paragraphs."
         if "slides" in fields:
-            description = "Create a presentation. Provide one slide per topic with a heading and a short explanation."
+            description = ("The title slide is automatic. Provide only content slides, one per topic "
+                           "with a heading and a short explanation. Omit any additional cover.")
         if name in ("excel_create", "excel_write"):
             description += " Use only the requested cells. Never prepend row numbers or column letters."
         if name == "data_aggregate":
@@ -507,6 +508,8 @@ class OfficeChat:
                 yield ranking_text(self.results["data_aggregate"]) + "\n\n"
             created = [d["name"] for n, d in self.results.items() if self.tools[n].writes]
             yield "Created " + ", ".join(created) + "."
+            if name == "ppt_create" and "slide_count" in data:
+                yield f' Slide count: {data["slide_count"]}.'
             if "pdf_redact" in self.results:
                 yield f' Redacted {self.results["pdf_redact"]["matches"]} text matches.'
                 yield " Inspect the copy before sharing. Text matching does not detect text inside images."

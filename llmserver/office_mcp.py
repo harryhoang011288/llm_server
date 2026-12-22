@@ -3,6 +3,7 @@
 import inspect
 import json
 import logging
+import re
 from functools import lru_cache
 
 import anyio
@@ -96,6 +97,63 @@ def ranking_text(summary):
     label, value = summary["rows"][0]
     metric = summary["columns"][1]
     return f"{label} ranks first in this selection with {value:,} ({metric})."
+
+
+def artifact_reply(name, data):
+    """Render a completed Office write without asking the model to copy paths or infer units."""
+    fid = data.get("file_id")
+    if not isinstance(fid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", fid):
+        return None
+    path = "/api/files/" + fid
+    if data.get("kind") != "made" or data.get("url") != path:
+        return None
+    lines = []
+    if name == "data_aggregate":
+        # Preserve the source column names, numeric values and order. Keep cell text inert.
+        cols, rows = data.get("columns"), data.get("rows")
+        if isinstance(cols, list) and isinstance(rows, list) and rows:
+            lines.append("Results (preview)" if data.get("preview_truncated") else "Results")
+            lines.append("")
+            for row in [cols, *rows[:10]]:
+                lines.append("    " + json.dumps(row, ensure_ascii=False))
+            lines.append("")
+    count = data.get("slide_count")
+    if name == "ppt_create" and type(count) is int and count > 0:
+        lines.append(f"Created a presentation with {count} slide" + ("s." if count != 1 else "."))
+    lines.append(f"Download file: {path}")
+    return "\n".join(lines)
+
+
+def completed_write(messages, files, user_id):
+    """Recognize one terminal, account-owned Office result. Leave other tool protocols alone."""
+    if len(messages) < 2 or messages[-2]["role"] != "assistant" or messages[-1]["role"] != "tool":
+        return None
+    calls = messages[-2].get("tool_calls")
+    reply = messages[-1]
+    if not isinstance(calls, list) or len(calls) != 1 or not isinstance(calls[0], dict):
+        return None
+    call = calls[0]
+    if not call.get("id") or call["id"] != reply.get("tool_call_id"):
+        return None
+    fn = call.get("function")
+    if not isinstance(fn, dict) or not isinstance(reply.get("content"), str) or len(reply["content"]) > 64000:
+        return None
+    name = fn.get("name")
+    if not any(t.name == name and t.writes for t in catalog()):
+        return None
+    try:
+        result = json.loads(reply["content"])
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(result, dict) or result.get("success") is not True:
+        return None
+    data = result.get("data")
+    if not isinstance(data, dict):
+        return None
+    meta = files.get(user_id, data.get("file_id"))
+    if not meta or meta["kind"] != "made" or any(meta[k] != data.get(k) for k in ("size", "name", "created")):
+        return None
+    return artifact_reply(name, data)
 
 
 class OfficeEndpoint:
