@@ -643,6 +643,10 @@ install_server_parts() {
         [ -z "$ACME_EMAIL" ] || printf '\temail %s\n' "$ACME_EMAIL"
         printf '\tservers {\n\t\tprotocols h1 h2\n\t}\n}\n\n'
         printf '%s {\n' "$DOMAIN"
+        # Local-only TLS sites should not claim 443 on other interfaces or loopback aliases.
+        if [[ "$TLS_INTERNAL" = 1 && "${DOMAIN,,}" == *.localhost ]]; then
+            printf '\tbind 127.0.0.1\n'
+        fi
         [ "$TLS_INTERNAL" = 0 ] || printf '\ttls internal\n'
         printf '\tencode zstd gzip\n'
         printf '\theader {\n\t\tStrict-Transport-Security "max-age=31536000"\n\t\tX-Content-Type-Options nosniff\n'
