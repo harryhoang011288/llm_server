@@ -82,6 +82,8 @@ def chat_checks(op, base, label):
     except (ValueError, KeyError, TypeError):
         ok = False
     check(f"{label}: favorite chat metadata", ok, f"HTTP {s}")
+    s, _, t = call(op, base + "/app/v1/runs?status=active")
+    check(f"{label}: background run journal", s == 200 and isinstance(json.loads(t).get("runs"), list), f"HTTP {s}")
     s, _, t = call(op, base + "/static/app-organize.js")
     check(f"{label}: chat organization script", s == 200 and "refreshChats" in t, f"HTTP {s}")
     s, _, t = call(op, base + "/static/app-messages.js")
@@ -89,6 +91,10 @@ def chat_checks(op, base, label):
     s, _, t = call(op, base + "/static/app-memory.js")
     check(f"{label}: long-chat memory script", s == 200 and "ensureMemory" in t, f"HTTP {s}")
     body = {"messages": [{"role": "user", "content": "Say hello."}], "max_tokens": 12, "temperature": 0}
+    s, _, t = call(op, base + "/app/v1/chat/completions", body)
+    response = json.loads(t) if s == 200 else {}
+    check(f"{label}: Web Chat application protocol", response.get("type") == "answer.finished"
+          and response.get("version") == 1 and "text" in response, f"HTTP {s}")
     s, _, t = call(op, base + "/v1/chat/completions", body)
     ok = s == 200
     try:

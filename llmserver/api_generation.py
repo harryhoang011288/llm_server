@@ -9,10 +9,14 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from .backends import IncompleteGeneration
 from .generation import Generation
+from .app_events import event_frame, sse
 from .scheduler import QueueFull
+from .quota import QuotaExceeded
 
 
 def generation_error_status(exc):
+    if isinstance(exc, QuotaExceeded):
+        return 429
     if isinstance(exc, IncompleteGeneration):
         return 502
     return 504 if isinstance(exc, TimeoutError) else 500
@@ -43,11 +47,19 @@ async def _until_disconnect(receive, generate):
 class GenerationResponse(StreamingResponse):
     """Reject overload before sending headers. Web clients can opt into queued SSE updates."""
 
-    def __init__(self, generation: Generation, render, queue_updates=False, **kwargs):
+    def __init__(self, generation: Generation, render, queue_updates=False, app_run_id=None, **kwargs):
+        self.app_run_id = app_run_id
+        self.sequence = 0
         self.queue_updates = queue_updates
         self.generation = generation
         self.pieces = generation.events(time.monotonic())
         super().__init__(render(self.pieces), **kwargs)
+
+    def encode(self, event):
+        if self.app_run_id:
+            self.sequence += 1
+            event = event_frame(self.app_run_id, self.sequence, event)
+        return sse(event)
 
     async def __call__(self, scope, receive, send):
         started = False
@@ -63,7 +75,8 @@ class GenerationResponse(StreamingResponse):
         async def position(number):
             if not started:
                 await forward({"type": "http.response.start", "status": 200, "headers": self.raw_headers})
-            data = 'data: {"queue_position":%d}\n\n' % number
+            data = (self.encode(dict(type="run.queued", queue_position=number)) if self.app_run_id
+                    else 'data: {"queue_position":%d}\n\n' % number)
             await send({"type": "http.response.body", "body": data.encode(), "more_body": True})
 
         async def run():
@@ -75,8 +88,11 @@ class GenerationResponse(StreamingResponse):
             await _until_disconnect(receive, run)
         except QueueFull:
             if started:  # the shutdown deadline expired while queued
+                error = {"error": {"message": "Server shutting down"}}
+                if self.app_run_id:
+                    error["type"] = "run.failed"
                 await send({"type": "http.response.body",
-                            "body": b'data: {"error":{"message":"Server shutting down"}}\n\ndata: [DONE]\n\n'})
+                            "body": (self.encode(error) + "data: [DONE]\n\n").encode()})
             else:
                 busy = JSONResponse({"detail": "Server busy, try again shortly"}, status_code=503)
                 await busy(scope, receive, send)

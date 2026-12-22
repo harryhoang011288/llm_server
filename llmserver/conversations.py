@@ -2,8 +2,10 @@
 from fastapi import HTTPException
 
 
-def transcript(accounts, owner, req, vision):
+def transcript(accounts, owner, req, vision, new_message=None):
     chat = accounts.get_chat(owner, req.conversation_id)
+    if chat is None and new_message and req.revision is None:
+        chat = {"messages": [], "revision": None}
     if chat is None:
         raise HTTPException(404, "Chat not found")
     if chat.get("revision", "legacy") != req.revision:
@@ -12,6 +14,8 @@ def transcript(accounts, owner, req, vision):
         history = chat["messages"]
         if not isinstance(history, list):
             raise ValueError()
+        if new_message:
+            history = [*history, new_message]
         if not req.continuation and history and history[-1]["role"] == "assistant":
             history = history[:-1]  # retry or recover an interrupted plan
         memory = chat.get("memory") or {}

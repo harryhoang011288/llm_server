@@ -20,6 +20,7 @@ from .models import ModelManager
 from .monitoring import ResourceMonitor, prometheus
 from .scheduler import Scheduler
 from .runs import Runs
+from .quota import Reservations
 from .routing import Router
 from .stats import Stats
 from .tools import Tool
@@ -144,16 +145,45 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
         return getattr(request.state, "user", None) or auth.accounts.admin()
 
     async def rec(request, model, endpoint, *a, **k):
-        # Wait for the commit so the next request sees its usage immediately.
-        await asyncio.to_thread(usage_db.record, client_of(request), model, endpoint, *a,
-                                user_id=user_of(request)["id"], **k)
+        # Serialize settlement with admissions and round extensions. Shield the
+        # commit so a late disconnect cannot free credit before SQLite sees it.
+        state = request.scope["state"]
+        budget = state.get("token_budget")
+        lock = state.get("quota_lock")
+
+        async def write():
+            await asyncio.to_thread(usage_db.record, client_of(request), model, endpoint, *a,
+                                    user_id=user_of(request)["id"], key_id=state.get("key_id"),
+                                    day=budget.day if budget else None, **k)
+
+        if lock is None:
+            return await write()
+
+        async def settle():
+            async with lock:
+                try:
+                    await write()
+                finally:
+                    release(state)
+
+        state["settling"] = asyncio.create_task(settle())
+        await asyncio.shield(state["settling"])
 
     # One event loop serves both APIs. Serialize only admission and settlement
     # for the same account, never a model run or the wait for a slot.
     locks = WeakValueDictionary()
     pending = Counter()
+    credits = Reservations(usage_db)
+
+    async def reserve(request, *args, **kwargs):
+        user = user_of(request)
+        lock = locks.setdefault(user["id"], asyncio.Lock())
+        await credits.reserve(request, lock, user, *args, **kwargs)
 
     def release(state):
+        if state.get("settling") and state["settling"] is not asyncio.current_task() and not state["settling"].done():
+            return
+        credits.release(state)
         key = state.pop("quota_reservation", None)
         if key is not None:
             pending[key] -= 1
@@ -172,7 +202,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
         return wrapped
 
     app.add_middleware(quota_lifetime)
-    app.state.runs = Runs(usage_db.path, release)
+    app.state.runs = Runs(usage_db.path, release, auth.accounts)
     app.state.runs.register(app)
 
     async def enforce(request, kind: Optional[str] = None):
@@ -282,15 +312,12 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
             u = st.get("usage") or {}
             prompt = u.get("prompt_tokens") or sum(len(str(m.get("content"))) for m in msgs) // 4
             completion = u.get("completion_tokens") or text_len // 4
+            budget = getattr(request.state, "token_budget", None)
+            if budget and (budget.prompt or budget.completion):
+                prompt, completion = budget.prompt, budget.completion
             args = (model or backend.name, endpoint, prompt, completion,
                     int((time.time() - t0) * 1000), st.get("tokens_per_second"), ok)
-            lock = getattr(request.state, "quota_lock", None)
-            if lock is None:
-                await rec(request, *args)
-            else:
-                async with lock:
-                    await rec(request, *args)
-                    release(request.scope["state"])
+            await rec(request, *args)
         return record
 
     def owner_only(request):
@@ -305,6 +332,8 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
         if not embedder:
             raise HTTPException(status_code=501, detail="Embeddings are not enabled")
         await enforce(request)
+        toks = sum(len(t) // 4 + 1 for t in texts)
+        await reserve(request, cost=toks)
         t0 = time.time()
         try:
             vecs = await batches.embed(texts)
@@ -312,7 +341,6 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
             await rec(request, embedder.name, endpoint, ok=False)
             status = 400 if isinstance(e, EmbeddingInputError) else 503
             raise HTTPException(status_code=status, detail=str(e)) from e
-        toks = sum(len(t) // 4 + 1 for t in texts)
         await rec(request, embedder.name, endpoint, toks, 0, int((time.time() - t0) * 1000))
         return vecs, toks
 
@@ -359,7 +387,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
     deps = SimpleNamespace(
         backend=backend, auth=auth, usage_db=usage_db, embedder=embedder, manager=manager, backups=backups,
         port=port, host=host, public_url=public_url, default_max_tokens=default_max_tokens, state=state,
-        client_of=client_of, user_of=user_of, rec=rec, enforce=enforce, allowed_collections=allowed_collections,
+        client_of=client_of, user_of=user_of, rec=rec, enforce=enforce, reserve=reserve, allowed_collections=allowed_collections,
         server_tools_for=server_tools_for, attached_files=attached_files, user_text=user_text,
         clean_client_tools=clean_client_tools, has_images=has_images, check_member=check_member,
         require_model=require_model, usage_recorder=usage_recorder,

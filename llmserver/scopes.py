@@ -29,6 +29,8 @@ def allowed(request):
     if scopes is None:
         return True
     path = request.url.path.rstrip("/")
+    if path.startswith("/app/v1/conversations/") and path.count("/") == 5 and path.endswith("/runs"):
+        return False
     if path == "/mcp":
         return {"mcp:invoke", "tools:office", "files:read", "files:write"} <= scopes
     for prefix, resource in (("/api/chats", "conversations"), ("/app/v1/conversations", "conversations"),

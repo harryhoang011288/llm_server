@@ -85,6 +85,8 @@ def register(app, deps):
                     template_kwargs={"enable_thinking": bool(body.get("think"))} if "think" in body else None)
         if body.get("tools"):  # the app's own tools (/api/chat)
             opts["client_tools"] = clean_client_tools(body["tools"])
+        if lim or getattr(getattr(request, "state", None), "key_limits", None):
+            await deps.reserve(request, backend, msgs, opts)
         generation = Generation(deps.state["sched"], msgs, opts)
         record = usage_recorder(request, endpoint, msgs)
         t0, split = time.time(), ThinkSplitter()

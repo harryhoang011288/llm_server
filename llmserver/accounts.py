@@ -172,6 +172,7 @@ class Accounts:
 
     def __init__(self, path: str, config_path: Optional[str] = None):
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        self.path = os.path.abspath(path)
         self.config_path = config_path
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.create_function("chat_matches", 2, chat_matches)
@@ -184,6 +185,12 @@ class Accounts:
                 CREATE TABLE IF NOT EXISTS chats (id TEXT, user_id TEXT, title TEXT, updated REAL,
                     data TEXT, PRIMARY KEY (user_id, id));
                 CREATE INDEX IF NOT EXISTS idx_chats_user ON chats(user_id, updated);
+                CREATE TABLE IF NOT EXISTS chat_turns (
+                    user_id TEXT, cid TEXT, run_id TEXT PRIMARY KEY, request_id TEXT,
+                    question_id TEXT, created REAL, status TEXT, assistant TEXT, UNIQUE(user_id, request_id));
+                CREATE INDEX IF NOT EXISTS idx_chat_turns ON chat_turns(user_id,cid,created);
+                CREATE TRIGGER IF NOT EXISTS remove_chat_turns AFTER DELETE ON chats
+                    BEGIN DELETE FROM chat_turns WHERE user_id=OLD.user_id AND cid=OLD.id; END;
                 CREATE TABLE IF NOT EXISTS login_failures (ip TEXT, t REAL);
                 CREATE INDEX IF NOT EXISTS idx_login_failures ON login_failures(ip, t);
             """)
@@ -442,6 +449,11 @@ class Accounts:
             raise ValueError("This chat is too large to save (over 40 MB)")
         aid = chat.get("assistantId")
         with self.lock, self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if self.db.execute("SELECT 1 FROM chat_turns WHERE user_id=? AND cid=? AND status='active'",
+                               (uid, cid)).fetchone():
+                if chat.get("messages") != self.get_chat(uid, cid).get("messages"):
+                    raise LookupError("A reply is still being generated in this chat.")
             if conditional:
                 current = self.get_chat(uid, cid)
                 expected = current.get("revision", "legacy") if current is not None else None
@@ -672,6 +684,10 @@ class Auth:
             return self.accounts.admin(), "API key"
         k = self.find_key(key)
         if k:
+            if k.get("expires_at") and k["expires_at"] <= time.time():
+                return None, None
+            state.key_id = k.get("id")
+            state.key_limits = k.get("limits", {})
             if k.get("scopes") is not None:
                 state.scopes = frozenset(k["scopes"])
             # Keys made before accounts existed have no owner and act as the admin. A key whose

@@ -155,8 +155,8 @@ async function ensureMemory(chat, signal) {
         max_tokens: Math.min(512, Math.floor(info.ctx / 6)), temperature: 0.1, chat_template_kwargs: {enable_thinking: false}
       })});
     if (!r.ok) throw new Error("Summary unavailable");
-    const choice = (await r.json()).choices[0];
-    overview = splitThink(choice.message.content || "").answer.trim();
+    const choice = await r.json();
+    overview = splitThink(choice.text || choice.choices?.[0]?.message?.content || "").answer.trim();
     if (!overview || choice.finish_reason === "length") throw new Error("Incomplete summary");
   } catch {
     // A missing summary must not erase the previous notes or skip every new turn.
