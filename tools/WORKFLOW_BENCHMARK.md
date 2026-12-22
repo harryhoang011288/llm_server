@@ -3,12 +3,12 @@
 Run from the repository root with the server dependencies installed.
 
 ```sh
-python tools/benchmark_workflows.py --output replay.json
+python tools/benchmark_workflows.py --output workflows-replay.json
 python tools/benchmark_workflows.py --port 8000 --seed 42 --output live.json
 ```
 
 Without a port the probe supplies reference calls and text. The replay checks
-the fixture, validation, real tool dispatch and scoring. Its answer score cannot
+the fixture, validation, real tool dispatch and scoring. Expect 72 successful cases, including six verified exports, and zero errors. Its answer score cannot
 measure a model. A live run sends requests to the local chat endpoint and counts
 toward usage. It uses temperature 0, thinking off and up to 512 generated tokens
 per round. Use an instruction model and keep the model, seed, engine and script

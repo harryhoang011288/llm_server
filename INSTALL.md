@@ -9,6 +9,8 @@ Install **v1.0.0** from the [GitHub release](https://github.com/harryhoang011288
 | [Windows Server 2019, 2022 or 2025](#windows-server) | Administrator | Your HTTPS domain |
 | [Ubuntu server](#ubuntu-server) | Root via sudo | Your HTTPS domain |
 
+For current source, use the matching checkout’s `dist/install.ps1` or `dist/install.sh` in place of the release filename below. Release checksums apply only to the published files. See [changes since v1.0.0](CHANGELOG.md#unreleased).
+
 Already installed? Read [Updates and recovery](#updates-and-recovery) before running an installer.
 
 ## Download and verify
@@ -68,7 +70,7 @@ Open [local chat](http://127.0.0.1:8000). The default folder is `~/.local/share/
 
 ## Shared HTTPS server
 
-For either server platform, replace `chat.example.com` with your DNS hostname, without a scheme, path or port. Point its DNS A record to the server's public IP. Allow inbound TCP 80 and 443 to Caddy in the cloud firewall. Restrict SSH or RDP to trusted administrators. Keep ports 8000 and 8001 private. Local access on 127.0.0.1 can grant admin privileges without a password.
+For either server platform, replace `chat.example.com` with your DNS hostname, without a scheme, path or port. Point its DNS A record to the server's public IP. Allow inbound TCP 80 and 443 to Caddy in the cloud firewall. Restrict SSH or RDP to trusted administrators. Keep the gateway (8000), proxy listener (8001) and current source’s Office worker (8002) private. Local access on 127.0.0.1 can grant admin privileges without a password.
 
 Use a persistent data directory outside the program folder. Replace the example path if necessary. On first install, choose an admin password of at least 12 characters when prompted.
 
@@ -99,7 +101,7 @@ The default program folder is `/opt/llm-server`. Omitting `--data-dir` on a new 
 1. Wait for the model to load. On the host, run `Invoke-RestMethod http://127.0.0.1:8000/health` in PowerShell or `curl -fsS http://127.0.0.1:8000/health` on Ubuntu. Expect `status` to be `ok` and `app_version` to be `1.0.0`. Substitute your configured port if different.
 2. Open local chat on a desktop. For server mode, open your HTTPS address from another device, check that the certificate is valid and sign in as **admin**.
 3. Send a short message and confirm that a reply streams. Run **Settings → Self-check** to inspect the model, engine, storage and backups.
-4. For a shared installation, add members under **Settings → Users**. For Excel workflows, enable the desired [office tools](README.md#tools), grant member access and turn on **Tools** in chat.
+4. For a shared installation, add members under **Settings → Users**. For Excel workflows, enable the desired [office tools](README.md#tools), grant member access and attach a sample workbook. Current web chat offers permitted tools automatically. On v1.0.0, turn on **Tools** in chat.
 
 ## Troubleshooting
 
@@ -113,6 +115,8 @@ The default program folder is `/opt/llm-server`. Omitting `--data-dir` on a new 
 See the [Windows options](README.md#windows-one-file-installer-nvidia-gpu), [Linux options](README.md#linux-ubuntu-2204--2404) and [CPU presets](README.md#cpu-mode-no-nvidia-gpu).
 
 ## Updates and recovery
+
+**Moving from v1.0.0 to current source** changes the data format from 1 to 2 even though both report `app_version` 1.0.0. Check `app/DATA_FORMAT` in the installation folder. The first write converts each legacy chat. To go back, restore the verified pre-upgrade backup into a separate format 1 installation. Application rollback cannot reverse this conversion. Keep the format 2 data separately to preserve later changes.
 
 1. Make a [backup](README.md#backups) before updating. Keep a copy off the machine. Server mode schedules daily backups at 03:00 and keeps 14 by default. Model files are excluded. Desktop backups require configuration.
 2. Download the desired release and verify it against that release's checksums. Rerun the installer in the original mode with the same program and data paths. Preserve explicit options such as forced CPU mode. The installer can update the engine as well as the app.
