@@ -11,7 +11,7 @@ from pypdf import PdfReader
 from reportlab.pdfgen.canvas import Canvas
 
 from test_office_chat import REPORT, STEPS, verify_files
-from test_office_mcp import NAMES, sales
+from test_office_mcp import BASE_NAMES, sales
 from test_ui import page, ready
 
 pytest_plugins = ["test_ui"]
@@ -110,6 +110,6 @@ def test_catalog(browser, make_server, tmp_path):
     assert {f["id"] for f in artifacts} <= {f["id"] for f in events[0]["matches"]}
     for key, data in originals.items():
         assert server.get("/api/files/" + key).content == data
-    assert seen == NAMES
+    assert seen == BASE_NAMES
     assert not pg.errors
     pg.context.close()

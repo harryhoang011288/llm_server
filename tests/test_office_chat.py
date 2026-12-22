@@ -9,7 +9,7 @@ from pypdf import PdfReader
 
 from conftest import FAKE_ENGINE, set_password
 from llmserver.office_chat import LABELS, route
-from test_office_mcp import NAMES, sales, upload, verify_report
+from test_office_mcp import BASE_NAMES, NAMES, sales, upload, verify_report
 
 CHAT = dict(office_tools=True, server_tools=True)
 PLANNED = dict(**CHAT, task_plan=True, planning_mode="standard", plan_checkpoint=True)
@@ -83,7 +83,7 @@ def test_office_chat_catalog(server):
     assert len(pages) == 2
     assert "Design" in pages[0].extract_text()
     assert server.get("/api/files/" + source).content == sales_bytes
-    assert used == NAMES
+    assert used == BASE_NAMES
 
 
 def test_preview_budget_and_resume(server):

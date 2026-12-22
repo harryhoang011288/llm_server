@@ -9,7 +9,7 @@ import re
 from pathlib import Path
 from time import perf_counter
 
-from . import state as shared
+from . import office_actions, state as shared
 from .extract import TEXT_EXTS
 from .plan_execution import ExecutionPlan, LOCAL
 from .office_mcp import invoke, ranking_text
@@ -26,6 +26,7 @@ INPUTS = {
     "file_convert": {"docx", "pdf"}, "file_read_text": TEXT_EXTS,
 }
 LABELS = {
+    **office_actions.LABELS,
     "file_list": "List saved files", "file_search": "Find matching files", "file_info": "Check file details",
     "file_read_text": "Read the text file", "file_convert": "Convert the document",
     "excel_inspect": "Inspect workbook sheets and headers", "excel_read": "Read spreadsheet cells",
@@ -43,10 +44,24 @@ def route(text, extensions):
     def has(pattern):
         return bool(re.search(r"\b(?:" + pattern + r")\b", text))
 
-    if not text or has(r"how (?:do|can|to|would|should)|explain how|teach me|tutorial|do not|don’t|don't|never|"
-                       r"without (?:creating|making|writing|saving)|"
-                       r"cách|hướng dẫn|làm sao|không cần|search the web|web search|tìm trên web"):
+    if not text or re.match(r"what is an? ", text):
         return []
+    if has(r"how (?:do|can|to|would|should)|explain how|teach me|tutorial|do not|don’t|don't|never|"
+           r"without (?:creating|making|writing|saving)|"
+           r"cách|hướng dẫn|làm sao|không cần|search the web|web search|tìm trên web"):
+        return []
+    stages = office_actions.actions(text, extensions) or basic_actions(extensions, has)
+    if office_actions.package_requested(text) and (not stages or stages[-1][0] in {
+        "file_convert", "word_edit", "word_find_replace", "word_add_comments", "word_create",
+        "ppt_create", "ppt_apply_template", "ppt_insert_chart", "ppt_speaker_notes", "ppt_edit_slide",
+        "chart_create", "excel_write", "excel_create", "pdf_fill_form", "pdf_redact", "pdf_extract_tables",
+        "pdf_merge", "data_aggregate", "data_filter", "word_apply_template",
+    }):
+        stages.append(("office_package_files",))
+    return stages
+
+
+def basic_actions(extensions, has):
     create = has(r"create|generate|prepare|build|make|write|draft|export|save|produce|give me|"
                  r"tạo|lập|làm|xuất|soạn|viết|lưu")
     word = has(r"docx|word (?:document|file|report|template|doc|memo|letter|proposal)|(?:in|to|as|microsoft|báo cáo) word")
@@ -205,13 +220,16 @@ class OfficeChat:
         instance.tools = tools
         instance.stages = [tuple(n for n in group if n in tools) for group in stages]
         instance.question = request_text(messages)
+        instance.attached = "</file>" in str(messages[-1].get("content", ""))
         instance.results = {}
         return instance
 
     def sources(self, name):
         """Resolve inputs only from this chat and successful steps of the current request."""
-        if name == "file_convert" and "word_create" in self.results:
-            return [self.results["word_create"]]
+        if name == "file_convert":
+            for tool in reversed(self.results):
+                if tool in office_actions.WRITERS["docx"]:
+                    return [self.results[tool]]
         if name == "chart_create":
             for prior in ("data_aggregate", "data_filter"):
                 if prior in self.results:
@@ -254,7 +272,9 @@ class OfficeChat:
         fields = dict(tool.parameters["properties"])
         required = list(tool.parameters.get("required", []))
         bound = {}
-        if "file_id" in fields or "file_ids" in fields:
+        if name in office_actions.LABELS:
+            bound.update(office_actions.bindings(self, name))
+        elif "file_id" in fields or "file_ids" in fields:
             files = self.sources(name)
             ids = [f.get("file_id") or f["id"] for f in files]
             if name == "pdf_merge":
@@ -455,6 +475,11 @@ class OfficeChat:
                 yield ranking_text(self.results["data_aggregate"]) + "\n\n"
             created = [d["name"] for n, d in self.results.items() if self.tools[n].writes]
             yield "Created " + ", ".join(created) + "."
+            if "pdf_redact" in self.results:
+                yield f' Redacted {self.results["pdf_redact"]["matches"]} text matches.'
+                yield " Inspect the copy before sharing. Text matching does not detect text inside images."
+        elif name in office_actions.LABELS:
+            yield office_actions.readout(name, data)
         elif name in ("file_list", "file_search"):
             yield f'Showing {len(data["files"])} of {data["total"]} saved files.'
         elif name == "data_profile" and re.search(r"\b(profile|missing|thiếu)\b", self.question, re.I):

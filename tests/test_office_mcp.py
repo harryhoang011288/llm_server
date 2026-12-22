@@ -17,9 +17,14 @@ from pypdf import PdfReader
 from conftest import FAKE_ENGINE, set_password
 from llmserver.office_agent import run
 
-NAMES = set("""file_list file_search file_info file_read_text file_convert excel_inspect excel_read
+BASE_NAMES = set("""file_list file_search file_info file_read_text file_convert excel_inspect excel_read
 excel_create excel_write data_profile data_filter data_aggregate chart_create word_read word_create
 word_apply_template pdf_inspect pdf_read pdf_merge ppt_create""".split())
+NEW_NAMES = set("""word_edit word_compare word_find_replace word_mail_merge word_add_comments
+pdf_split pdf_extract_tables pdf_ocr pdf_fill_form pdf_redact ppt_read ppt_edit_slide ppt_apply_template
+ppt_insert_chart ppt_speaker_notes office_search_content office_extract_fields office_check_numbers
+office_check_document office_package_files""".split())
+NAMES = BASE_NAMES | NEW_NAMES
 
 
 @pytest.fixture
@@ -29,7 +34,7 @@ def server(make_server):
 
 @asynccontextmanager
 async def connect(server, headers=None):
-    async with httpx.AsyncClient(headers=headers) as client, \
+    async with httpx.AsyncClient(headers=headers, timeout=45) as client, \
             streamable_http_client(server.url + "/mcp", http_client=client) as (r, w, _), ClientSession(r, w) as s:
         assert (await s.initialize()).capabilities.tools
         yield s
@@ -85,7 +90,7 @@ def test_report_workflow(server):
     async def workflow():
         async with connect(server) as s:
             tools = (await s.list_tools()).tools
-            assert len(tools) == 20 and {t.name for t in tools} == NAMES
+            assert len(tools) == 40 and {t.name for t in tools} == NAMES
             assert all(t.description and not t.inputSchema["additionalProperties"] for t in tools)
             assert all(t.annotations.destructiveHint is False for t in tools)
             found = (await call(s, "file_search", query="sales"))["files"][0]

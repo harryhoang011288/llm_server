@@ -17,7 +17,7 @@ MIME = {
     "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-    "pdf": "application/pdf", "png": "image/png", "txt": "text/plain",
+    "pdf": "application/pdf", "png": "image/png", "txt": "text/plain", "zip": "application/zip",
 }
 
 

@@ -691,7 +691,7 @@ The server owner keeps a knowledge base in the chat page under **Settings > Know
 
 ## Tools
 
-**[Office MCP](OFFICE_MCP.md)** brings 20 file, spreadsheet, chart, Word, PDF and slide tools to
+**[Office MCP](OFFICE_MCP.md)** brings 40 file, spreadsheet, chart, Word, PDF and slide tools to
 web chat. Attach a workbook with Department and Revenue columns and ask “Rank the top five
 departments by total revenue. Create a bar chart, a Word report and a PDF copy.” A tool-capable
 model can work through the steps and return downloads in the chat. Ask “How many pages are

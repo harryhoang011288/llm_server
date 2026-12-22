@@ -25,6 +25,10 @@ class FileError(Exception):
     pass
 
 
+class NoPdfText(FileError):
+    """A valid PDF that needs explicit scan processing."""
+
+
 def _decode_text(data: bytes) -> str:
     for enc in ("utf-8-sig", "utf-16") if data[:2] in (b"\xff\xfe", b"\xfe\xff") else ("utf-8-sig",):
         try:
@@ -85,13 +89,21 @@ def extract_text(filename: str, data: bytes) -> str:
                         pages[i] = "[OCR · check against original]\n" + text
             except ValueError as exc:
                 if not any(pages):
-                    raise FileError(f"PDF has no text layer. {exc}") from exc
+                    raise NoPdfText(f"PDF has no text layer. {exc}") from exc
                 for i in missing:
                     pages[i] = "[No text layer. OCR unavailable.]"
         if not any(pages):
-            raise FileError("This PDF has no text layer (it may be a scan); it can't be read as text")
+            raise NoPdfText("This PDF has no text layer (it may be a scan); it can't be read as text")
         return "\n\n".join(f"[Page {i + 1}]\n{t}" for i, t in enumerate(pages) if t)
 
+    if ext == "pptx":
+        from office_tools._mcp_ppt import presentation, slide_data
+        try:
+            deck = presentation(data)
+            return "\n".join(f"[Slide {n}]\n{info['text']}\n{info['notes']}"
+                             for n, info in enumerate(map(slide_data, deck.slides), 1)) or "[Empty presentation]"
+        except Exception as exc:
+            raise FileError("Could not read PowerPoint presentation.") from exc
     if ext == "docx":
         try:
             import docx
@@ -149,7 +161,7 @@ def extract_text(filename: str, data: bytes) -> str:
             raise FileError("The workbook is empty")
         return "\n\n".join(out)
 
-    if ext in ("doc", "xls", "ppt", "pptx", "zip", "exe", "dll", "png", "jpg", "jpeg", "gif"):
+    if ext in ("doc", "xls", "ppt", "zip", "exe", "dll", "png", "jpg", "jpeg", "gif"):
         raise FileError(f".{ext} files aren't supported; try PDF, Word (.docx), Excel (.xlsx) or text")
     if ext in TEXT_EXTS or b"\x00" not in data[:4096]:
         return _decode_text(data)

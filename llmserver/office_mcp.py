@@ -49,7 +49,9 @@ def tool(fn=None, *, writes=False):
 @lru_cache
 def catalog():
     from office_tools import _mcp_files, _mcp_tables, _mcp_reports
-    return tuple(t for module in (_mcp_files, _mcp_tables, _mcp_reports)
+    from office_tools import _mcp_archive, _mcp_word, _mcp_pdf, _mcp_ppt, _mcp_review
+    modules = (_mcp_files, _mcp_tables, _mcp_reports, _mcp_archive, _mcp_word, _mcp_pdf, _mcp_ppt, _mcp_review)
+    return tuple(t for module in modules
                  for t in vars(module).values() if isinstance(t, OfficeTool))
 
 

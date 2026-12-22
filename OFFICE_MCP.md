@@ -102,6 +102,8 @@ dedicated account for untrusted data. A small model may stop early or choose inc
 
 ## Tool catalog
 
+### File management, data analysis and document creation
+
 | Tools | Behavior |
 |---|---|
 | `file_list`, `file_search`, `file_info`, `file_read_text` | Newest files first, case-insensitive filename search, metadata and character paging with `next_offset`. |
@@ -114,13 +116,56 @@ dedicated account for untrusted data. A small model may stop early or choose inc
 | `pdf_inspect`, `pdf_read`, `pdf_merge` | Check page count, read a 1-based page with character offsets, or concatenate 2–10 unencrypted PDFs in order. |
 | `ppt_create` | Produce a PPTX from Markdown with `##` slide headings. |
 
+### Editing, review and packaging
+
+| Tools | Behavior |
+|---|---|
+| `word_edit`, `word_find_replace` | Replace a 1-based body paragraph, update the paragraphs under a unique named heading (one line per existing paragraph), or replace literal text across body runs and tables. The copy keeps paragraph formatting and uses the first affected run's style for the new text. Embedded objects and fields are unsupported edit targets. |
+| `word_compare`, `word_add_comments` | Compare body and table text as a unified diff or add a native review comment to a nonempty numbered paragraph. Paragraph numbers include headings and exclude table cells. |
+| `word_mail_merge` | Merge 1–100 CSV, TSV or XLSX records into a DOCX template. Match `{{Name}}` and similar body/table fields to exact column names. The ZIP contains a numbered letter for each row. Nothing is sent. |
+| `pdf_split`, `pdf_extract_tables` | Export up to 50 selected pages as separate PDFs in one ZIP, or convert a ruled, selectable-text table on a specified page into an XLSX. Page and table numbers start at 1. |
+| `pdf_ocr`, `pdf_fill_form` | Recognize one scanned page locally, or fill editable PDF text fields by their exact AcroForm names. Forms stay editable. |
+| `pdf_redact` | Remove literal, searchable phrases by covering matched characters and rendering all pages to a fresh image-only PDF. Up to 20 unrotated pages with selectable text and no interactive fields. All requested phrases must match. |
+| `ppt_read`, `ppt_edit_slide`, `ppt_speaker_notes` | Read slide text, tables and notes, change a title or single body placeholder, or set notes on a numbered slide. Slide numbers start at 1. |
+| `ppt_apply_template`, `ppt_insert_chart` | Attach a PPTX master, theme and matching named layouts from a same-size, single-master template or place a chart PNG on a blank or title-only slide. Explicit styling on individual shapes can override the theme. |
+| `office_search_content`, `office_extract_fields` | Search selected documents for a literal phrase with source locations, or extract labelled lines such as `City: Dublin` or `City = Dublin` and named PDF form values. Missing fields are null. |
+| `office_check_numbers` | Compare up to 50 labelled report rows against a spreadsheet with unique labels in column one. Put each label and its numbers on one line or Word table row in spreadsheet order. Only matched rows are verified. |
+| `office_check_document` | Flag unresolved `{{fields}}`, missing requested headings, skipped Word heading levels and inconsistent direct heading styles. |
+| `office_package_files` | Bundle up to 20 selected files in a flat ZIP. Names are sanitized and duplicates get suffixes. The archive is subject to the account quota and 30 MB output limit. |
+
+### Editing and review workflows
+
+Attach the sources to the same message. Quote exact text, name the files when several have
+the same format, and use plan review for bulk and sensitive changes. Try these requests.
+
+- With a DOCX, “Update paragraph 2 to "Launch Friday", add a comment on paragraph 1 saying "Check date", export as PDF and zip the results.”
+- With a slide deck and sales table, “Create a chart of Revenue by Department from Totals.csv and insert it on slide 1 of Deck.pptx.”
+- With a form, “Fill the PDF form by setting "City" to "Dublin".”
+- With two decks, “Apply the Brand.pptx template to Deck.pptx.”
+- With a text report and workbook, “Verify the figures in Report.txt against Totals.xlsx.”
+
+Each edit makes a copy. In a chained request, subsequent actions use the most recent copy.
+The ZIP contains the final version of each output format. Separate download links remain
+available for intermediate files. For a standalone ZIP, attach the desired files or name them.
+
+**OCR setup.** Windows uses its installed OCR language pack. Other hosts need the local
+Tesseract executable with English language data on the server path (on Debian/Ubuntu,
+`sudo apt-get install tesseract-ocr tesseract-ocr-eng`). OCR results can be inaccurate.
+An uploaded scan without selectable text stays available to authorized users for explicit OCR.
+
+**Redaction limits.** Review every output page before sharing. Matching reads the document's
+text layer. Repeated text in pictures, vector outlines or scans can remain visible. Keep
+originals, intermediate downloads, prompts and chat history private because they can contain
+the original information. Redaction creates a separate download and leaves those intact.
+
 ## Test the integration
 
 Install the dev requirements and Playwright Chromium. Run the catalog tests over HTTP
 and the browser test with a scripted inference engine.
 
 ```sh
-python -m pytest -q tests/test_office_mcp.py tests/test_office_chat.py tests/test_ui.py::test_office_chat
+python -m pytest -q tests/test_office_mcp.py tests/test_office_chat.py tests/test_office_next.py \
+  tests/test_ui.py::test_office_chat tests/test_ui.py::test_office_extended_browser
 ```
 
 For a real CPU model, run the same browser workflow with natural-language prompts.
@@ -137,17 +182,22 @@ Set `PLAYWRIGHT_CHROMIUM` to use an existing Chromium executable.
 ### Run the full live catalog
 
 With the same dependencies, point both paths at a tool-capable llama.cpp build and a local
-GGUF. Run once per model. This explicit test always uses real inference on CPU and needs
-an 8192-token context. It is separate from the default suite so CI needs no model downloads.
+GGUF. Run once per model. Both tests run real inference on CPU with an 8192-token
+context. Run them explicitly because the default suite does not download models.
 
 ```sh
 LLM_OFFICE_ENGINE=/path/to/llama-server LLM_OFFICE_MODEL=/path/to/model.gguf \
-  python -m pytest -qs tests/office_live.py
+  python -m pytest -qs tests/office_live.py tests/office_next_live.py
 ```
 
-The test enters 17 natural-language requests in Chromium. It checks the exact tool sequence,
-all 20 tool names, and the returned data. Workflows include filtering rows and plotting them,
+The first test enters 17 natural-language requests in Chromium. It checks the exact tool sequence,
+the first 20 tool names, and the returned data. Workflows include filtering rows and plotting them,
 creating a Word report and reading its PDF, merging PDFs in a requested order, and ranking
 sales with an embedded chart and PDF export. It also checks that single-cell edits preserve
 other cells, templates contain the requested substitutions, slides have separate topics,
 and uploaded files remain unchanged. Prompts and tool results appear in the test log.
+
+The second test enters 17 more natural-language requests for the 20 editing, PDF, slide
+and review tools. It requires OCR. Checks include a merged letter per recipient, redaction
+pixels, field values, the applied master background, speaker notes, correct report figures,
+and the contents of a ZIP made after a Word edit, comment and PDF export.

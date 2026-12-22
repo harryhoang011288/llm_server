@@ -6,7 +6,7 @@ from fastapi import File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 
 from . import state as shared
-from .extract import extract_text, FileError, MAX_FILE_CHARS, table_preview
+from .extract import extract_text, FileError, NoPdfText, MAX_FILE_CHARS, table_preview
 from .tool_files import FileStore
 
 
@@ -26,7 +26,11 @@ def register(app, deps):
         try:
             text = await asyncio.to_thread(extract_text, file.filename or "file", data)
         except FileError as e:
-            raise HTTPException(status_code=400, detail=str(e))
+            if (keep and shared.FILES and shared.TOOLS and isinstance(e, NoPdfText)
+                    and any(t.name == "pdf_ocr" for t in shared.TOOLS.for_user(user, mcp=True))):
+                text = "[PDF without selectable text. Use PDF OCR to read scanned pages.]"
+            else:
+                raise HTTPException(status_code=400, detail=str(e))
         truncated = len(text) > MAX_FILE_CHARS
         text = text[:MAX_FILE_CHARS].strip()
         out = {"name": file.filename, "text": text, "chars": len(text),
@@ -66,7 +70,7 @@ def register(app, deps):
         safe_types = {"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                       "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-                      "application/pdf", "text/csv", "text/calendar", "message/rfc822"}
+                      "application/pdf", "application/zip", "text/csv", "text/calendar", "message/rfc822"}
         mime = m.get("mime") if m.get("mime") in safe_types else "application/octet-stream"
         return FileResponse(m["path"], media_type=mime, filename=m["name"],
                             headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store",
