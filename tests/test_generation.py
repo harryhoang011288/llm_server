@@ -100,3 +100,94 @@ def test_opt_in_queue_updates_and_cancellation(make_server):
         assert time.monotonic() < deadline
         time.sleep(0.05)
     assert "queue_position" not in s.chat("normal", stream=True).text
+
+
+def test_incomplete_engine_reply_never_reports_success(make_server):
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", "--parallel", 1)
+    for path in ("/v1/chat/completions", "/api/chat", "/api/generate"):
+        for stream in (False, True):
+            body = ({"prompt": "early end"} if path == "/api/generate" else
+                    {"messages": [{"role": "user", "content": "early end"}]})
+            r = s.post(path, json={**body, "stream": stream})
+            assert r.status_code == (200 if stream else 502)
+            assert '"error"' in r.text and "ended before completion" in r.text
+            assert '"stop"' not in r.text
+            if stream:
+                assert "partial" in r.text
+                if path.startswith("/v1"):
+                    assert r.text.endswith("data: [DONE]\n\n")
+    r = s.chat("early tool end", server_tools=["calculator"])
+    assert r.status_code == 502 and "ended before completion" in r.text
+    assert len(s.engine_requests()) == 7  # no second model round after the unfinished call
+    assert s.get("/api/stats").json()["total"]["errors"] == 7
+    # Either terminal signal suffices, even without a final usage frame.
+    for prompt, reason in (("finish only", "length"), ("done only", "stop")):
+        choice = s.chat(prompt).raise_for_status().json()["choices"][0]
+        assert choice["message"]["content"] == "complete" and choice["finish_reason"] == reason
+
+
+def test_member_quota_spans_streams_queues_and_both_apis(make_server):
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", "--parallel", 1, "--max-queue", 1)
+    user = s.post("/api/users", json={"username": "reader", "password": "reader-test-123",
+                                      "limits": {"messages_per_day": 1}}).raise_for_status().json()
+    key = s.post("/api/keys", json={"name": "reader", "user": user["id"]}).json()["key"]
+    path = "/v1/chat/completions"
+    body = {"messages": [{"role": "user", "content": "stall after token"}], "stream": True}
+
+    def wait_idle():
+        deadline = time.monotonic() + 5
+        while (health := s.get("/health").json())["waiting"] or health["active"]:
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+
+    with s.remote(headers={"X-API-Key": key}) as member:
+        with s.client.stream("POST", path, json=body) as active:
+            lines = active.iter_lines()
+            assert any("started" in line for line in lines)
+            with s.client.stream("POST", path, json={**body, "queue_updates": True}) as queued:
+                positions = queued.iter_lines()
+                assert "queue_position" in next(positions)
+                assert s.chat(client=member).status_code == 503
+        wait_idle()
+        with s.client.stream("POST", path, json=body) as active:
+            lines = active.iter_lines()
+            assert any("started" in line for line in lines)
+            with member.stream("POST", path, json={**body, "queue_updates": True}) as queued:
+                positions = queued.iter_lines()
+                assert "queue_position" in next(positions)
+                assert member.post("/api/generate", json={"prompt": "second"}).status_code == 429
+            deadline = time.monotonic() + 5
+            while s.get("/health").json()["waiting"]:
+                assert time.monotonic() < deadline
+                time.sleep(0.05)
+        wait_idle()
+        assert member.get("/api/me").json()["usage_today"]["messages"] == 0
+        with member.stream("POST", "/api/chat", json=body) as active:
+            lines = active.iter_lines()
+            assert '"done": false' in next(lines)
+            assert s.chat(client=member).status_code == 429
+        wait_idle()
+        assert member.get("/api/me").json()["usage_today"]["messages"] == 1
+
+
+def test_simultaneous_member_requests_share_the_last_message(make_server):
+    s = make_server("--model", "echo", "--parallel", 1)
+    user = s.post("/api/users", json={"username": "writer", "password": "writer-test-123",
+                                      "limits": {"messages_per_day": 1}}).raise_for_status().json()
+    key = s.post("/api/keys", json={"name": "writer", "user": user["id"]}).json()["key"]
+
+    async def run():
+        async with httpx.AsyncClient(base_url=s.url, headers={"X-API-Key": key}) as client:
+            body = {"messages": [{"role": "user", "content": "one two three four five"}], "stream": False}
+            path = "/v1/chat/completions"
+            assert (await client.post(path, json={**body, "tool_choice": "invalid"})).status_code == 400
+            # Only two free summaries before the first message, even with a queued request.
+            summaries = await asyncio.gather(*(client.post(path, json=body, headers={"X-Purpose": "summary"})
+                                               for _ in range(3)))
+            assert sorted(r.status_code for r in summaries) == [200, 200, 429]
+            results = await asyncio.gather(client.post(path, json=body), client.post("/api/chat", json=body))
+            assert sorted(r.status_code for r in results) == [200, 429]
+            usage = (await client.get("/api/me")).json()["usage_today"]
+            assert (usage["messages"], usage["extras"]) == (1, 2)
+
+    asyncio.run(run())

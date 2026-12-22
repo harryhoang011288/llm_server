@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 
 from pydantic import ValidationError
 from .quality import Sampling
-from .api_generation import GenerationResponse, collect
+from .api_generation import GenerationResponse, collect, generation_error_status
 from .ollama import ollama_messages, ollama_time, ollama_tool_calls, ThinkSplitter
 
 
@@ -87,9 +87,22 @@ def register(app, deps):
         record = usage_recorder(request, endpoint, msgs)
         t0, split = time.time(), ThinkSplitter()
         stream = body.get("stream", True)
-        holder = {"stats": {}, "think": "", "text": "", "ok": False}
+        holder = {"stats": {}, "ok": False}
 
         async def gen(pieces):
+            thinking, answer = [], []
+            answer_chars = 0
+
+            def render(th, an):
+                nonlocal answer_chars
+                answer_chars += len(an)
+                if stream:
+                    return json.dumps(make_chunk(th, an)) + "\n" if th or an else None
+                if th:
+                    thinking.append(th)
+                if an:
+                    answer.append(an)
+
             try:
                 async for piece in pieces:
                     if isinstance(piece, dict):
@@ -103,37 +116,33 @@ def register(app, deps):
                         elif "search" not in piece:
                             holder["stats"] = piece
                         continue
-                    th, an = split.feed(piece)
-                    holder["think"] += th
-                    holder["text"] += an
-                    if stream and (th or an):
-                        yield json.dumps(make_chunk(th, an)) + "\n"
-                th, an = split.flush()
-                holder["think"] += th
-                holder["text"] += an
-                if stream and (th or an):
-                    yield json.dumps(make_chunk(th, an)) + "\n"
+                    if line := render(*split.feed(piece)):
+                        yield line
+                if line := render(*split.flush()):
+                    yield line
+                if not stream:
+                    holder.update(think="".join(thinking), text="".join(answer))
                 holder["ok"] = True
             except Exception as e:
-                holder["timeout"] = isinstance(e, TimeoutError)
-                yield json.dumps({"error": str(e)}) + "\n"
+                holder["status"] = generation_error_status(e)
+                error = {"error": str(e)}
+                yield json.dumps(error) + "\n" if stream else error
                 return
             finally:
-                await record(holder["stats"], len(holder["text"]), holder["ok"])
+                await record(holder["stats"], answer_chars, holder["ok"])
             st, ns = holder["stats"], int((time.time() - t0) * 1e9)
             u = st.get("usage") or {}
             final = {"done": True, "done_reason": "length" if st.get("finish_reason") == "length" else "stop",
                      "total_duration": ns, "load_duration": 0,
                      "prompt_eval_count": u.get("prompt_tokens", 0), "prompt_eval_duration": 0,
                      "eval_count": u.get("completion_tokens", 0), "eval_duration": ns}
-            yield json.dumps(make_final(final, holder)) + "\n"
+            result = make_final(final, holder)
+            yield json.dumps(result) + "\n" if stream else result
 
         if stream:
             return GenerationResponse(deps.state["sched"], msgs, opts, gen, media_type="application/x-ndjson")
-        lines = await collect(request, deps.state["sched"], msgs, opts, gen)
-        reply = json.loads(lines[-1])
-        status = 500 if "error" in reply else 200
-        return JSONResponse(reply, status_code=504 if holder.get("timeout") else status)
+        [reply] = await collect(request, deps.state["sched"], msgs, opts, gen)
+        return JSONResponse(reply, status_code=holder.get("status", 200))
 
     @app.post("/api/chat")
     async def ollama_chat(request: Request):
@@ -183,13 +192,14 @@ def register(app, deps):
     @app.post("/api/embed")
     async def ollama_embed(request: Request):
         body = await json_body(request)
-        inp = body.get("input")
-        texts = [inp] if isinstance(inp, str) else [str(x) for x in (inp or [])]
-        vecs, toks = await do_embed(texts, request, "ollama embed")
+        vecs, toks = await do_embed(body.get("input"), request, "ollama embed")
         return {"model": embedder.name, "embeddings": vecs, "prompt_eval_count": toks}
 
     @app.post("/api/embeddings")
     async def ollama_embeddings_legacy(request: Request):
         body = await json_body(request)
-        vecs, _ = await do_embed([str(body.get("prompt", ""))], request, "ollama embed")
+        prompt = body.get("prompt")
+        if not isinstance(prompt, str):
+            raise HTTPException(400, "'prompt' must be a string")
+        vecs, _ = await do_embed(prompt, request, "ollama embed")
         return {"embedding": vecs[0]}

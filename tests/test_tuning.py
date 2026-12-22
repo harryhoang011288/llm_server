@@ -199,7 +199,7 @@ def test_baselines_require_comparable_successful_runs():
     assert not compare_baseline(run, run, 10)
     slow = dict(run, requests_per_second=8, latency={"p95_ms": 120}, first_content={"p95_ms": 60})
     assert len(compare_baseline(slow, run, 10)) == 3
-    for bad in ({"clients": 3}, {"warmup": 3}, {"errors": {"503": 1}}, {"first_content": {}}):
+    for bad in ({"workload": "count"}, {"clients": 3}, {"warmup": 3}, {"errors": {"503": 1}}, {"first_content": {}}):
         with pytest.raises(ValueError):
             compare_baseline(run, dict(run, **bad), 10)
 

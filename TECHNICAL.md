@@ -328,6 +328,11 @@ Admin-only paths are enforced centrally in the middleware (`ADMIN_PATHS` =
 | `thinking` | on | If off, `enable_thinking` forced to `false`. |
 | `tools` | all (`null`) | Server tools this member may use: `null` = every tool the admin has switched on, or a list of names. Tools with `REQUIRES = "web"` (e.g. `read_url`) also need `web`. The app's own tools (`tools` in the request) are never limited: they run in the app. |
 
+Both chat APIs reserve message and extra allowances per account before queueing. Validation
+failures, rejected requests and cancelled waiters release their reservations. Recorded usage
+replaces a reservation when generation finishes. Token limits use recorded totals, so work
+already admitted can finish above the token threshold.
+
 Days reset at local midnight (stats use the server's local date). The admin has no limits.
 
 ### 5.4 Credentials
@@ -538,6 +543,11 @@ CREATE INDEX idx_day_user ON requests(day, user_id);
 `documents chat`, `summary`, `ollama chat`, `ollama generate`, `embeddings`, `ollama embed`,
 `kb search`. Token counts come from the engine's usage report, else estimated as chars ÷ 4.
 
+Daily limit checks cache each account’s totals after its first lookup. A successful batch
+commit updates the cached totals under the SQLite lock. Local midnight or a commit by
+another connection invalidates the cache on the next read. The request log remains the
+source of truth across restarts.
+
 ### 6.5 `watchdog-state.json` (written by the supervisor)
 
 ```json
@@ -592,6 +602,11 @@ Base URL: `http://127.0.0.1:8000` (or the LAN / Tailscale address). Auth per
 | POST | `/v1/embeddings` | `{"input": str \| [str]}` → OpenAI embedding list + usage. `501` if no embedding model. |
 | POST | `/v1/files/extract` | Multipart `file` (+ optional `keep=true`) → `{name, text, chars, tokens_estimate, truncated}` (+ `id` when kept, for `file_ids`; `keep_error` if it couldn't be kept; for a kept spreadsheet longer than 50 rows a sheet also `preview` + `preview_tokens`: the first rows of each sheet with a note that `analyze_table` reads the whole file). Max 30 MB, text capped at 1,000,000 chars; Word/Excel files that unpack to more than 200 MB (or hold a non-sheet part over 50 MB) are refused with `400`. |
 | POST | `/v1/kb/search` | `{query, collections?, k?=5 (max 20), min_similarity?}` → `{query, results:[{doc_id, name, collection, page, text, score}]}`. |
+
+Both `/v1/embeddings` and `/api/embed` accept a string or a nonempty array of strings.
+Invalid inputs and engine input rejections return 400. If the engine rejects a combined
+batch, the server retries smaller groups split at request boundaries. Temporary engine
+failures return 503.
 
 **`POST /v1/chat/completions` body**
 
@@ -652,7 +667,7 @@ Bodies are parsed as JSON regardless of `Content-Type` (Ollama clients often omi
 | GET/PUT/DELETE | `/api/chats/{id}` | user | Full chat JSON. |
 | GET/POST | `/api/users` | admin | List (with usage, chat counts, collections, default limits) / create `{username, password, role, limits}`. |
 | PATCH/DELETE | `/api/users/{id}` | admin | `{username?, limits?, role?, disabled?, password?}` / delete with chats. Last admin protected. |
-| GET/POST | `/api/keys` | admin | List (owner, prefix, last used) / create `{name, user?}` → key shown once. |
+| GET/POST | `/api/keys` | admin | List (owner, prefix, last used) / create `{name, user?}` → `{name, key, user, username}`, key shown once. Only omission defaults to admin. Unknown and disabled owners return 400. |
 | DELETE | `/api/keys/{id}` | admin | Revoke. |
 | GET | `/api/connect` | admin | Public (server mode), local, LAN and Tailscale URLs, model, embeddings status. |
 | GET/POST | `/api/backups` | admin | List backups and the last result / make one now (`400` when backups are off). |
@@ -761,7 +776,14 @@ One JSON object per line: `{"model","created_at","message":{"role":"assistant","
 final line `{"done":true,"done_reason":"stop|length","total_duration","prompt_eval_count","eval_count",…}`.
 `ThinkSplitter` separates `<think>` text from answer text, tolerating tags split across chunks.
 
+Streaming responses count answer characters for usage estimates and discard emitted text.
+Buffered responses collect the answer and thinking fragments separately and join each once.
+
 ### 8.3 Engine side (llm_server → llama-server)
+
+If the engine stream ends without either a finish reason or `[DONE]`, buffered requests return
+502 and open streams emit a protocol error instead of a successful finish. The server drops
+unfinished tool calls and records the generation as failed.
 
 Requests include `stream: true`, `stream_options: {include_usage: true}`, optional `tools`
 (+ `tool_choice`, `parallel_tool_calls`) and `chat_template_kwargs`. Parsed deltas: `reasoning_content`, `content`, `tool_calls` (fragments
@@ -1496,7 +1518,7 @@ for non-interactive use), `chat --model …` (terminal chat), `backup --config <
 | `server_mode`, `domain`, `public_url`, `proxy_port` | installer (server mode) | Marks a server install; Caddy forwards to `proxy_port` |
 | `backup_dir`, `backup_keep`, `backup_hour` | installer | Daily backups (§6.6) |
 | `device` | installer | `gpu` or `cpu` (CPU mode: `--device cpu`, `-ngl 0`; §22) |
-| `threads` | installer (`-Threads`/`--threads`), you | CPU threads for the engines (`-t`); absent/0 = llama.cpp's choice |
+| `threads` | installer (`-Threads`/`--threads`), you | CPU threads for the engines (`-t`); absent/0 = automatic with Linux CPU limits |
 | `kv_cache` | you | Chat engine KV cache: `f16`, `q8_0`, `q4_0`; absent = the server's default `q8_0` (§11.1) |
 | `tls_internal`, `acme_email` | Linux installer (`acme_email` also Windows) | Kept so updates write the same Caddyfile |
 | `gpu_layers` | you | Optional partial offload on a GPU (`--gpu-layers`) |
@@ -1674,8 +1696,10 @@ with `$LASTEXITCODE` checks, `ConvertTo-Json -Depth 10`, nested JSON edited via 
 The CPU builds contain every x86 variant (`GGML_CPU_ALL_VARIANTS`) and pick the best at run time.
 
 **Engine.** `supervise.py` passes `--device cpu`, which sets `gpu_layers = 0`, so both engines start
-with `-ngl 0`. `"threads": n` adds `-t n`; without it llama.cpp uses the physical cores (best for
-generation on hyper-threaded cloud vCPUs). `"gpu_layers": n` (GPU device) is passed as `--gpu-layers`
+with `-ngl 0`. A positive `"threads"` setting adds `-t n` for both CPU engines. In automatic
+mode, `cpu_thread_limit()` checks process affinity and visible cgroup v2 `cpu.max` files.
+When a quota limits physical cores, use whole CPUs (minimum one).
+Without a tighter limit, llama.cpp chooses its own thread count. `"gpu_layers": n` (GPU device) is passed as `--gpu-layers`
 for partial offload.
 
 **Defaults** (`recommend_cpu_settings`, `CPU_PRESETS`; RAM from `/proc/meminfo` or
@@ -1701,13 +1725,16 @@ took 99 s.
 
 **Concurrent requests.** Authentication, password verification, quota lookups, usage commits and
 collection lookups run in worker threads. Existing SQLite locks still serialize operations on each
-connection. Responses wait for their usage commit. Synchronous FastAPI routes already run in workers.
+connection. Each inference has its own cancellable connection and reuses the engine’s
+HTTP client TLS context to avoid reloading the trust store on every request.
+Responses wait for their usage commit. Synchronous FastAPI routes already run in workers.
 
 **Embedding batches.** The OpenAI and Ollama embedding endpoints share one FIFO queue. The
 oldest request starts a 4 ms window. A batch combines up to 16 inputs and 1536 UTF-8 bytes.
 Larger individual requests run alone. A full queue (128 pending requests) returns HTTP 503.
 Results are validated by index and split by original input counts. Input rejections (400, 413,
-422) retry each request separately. A cancelled request cannot shift another caller's vectors.
+422) split the failed group in half at request boundaries and retry each half. Successful
+groups stay together. A cancelled request cannot shift another caller's vectors.
 The knowledge base keeps its own indexing batches. Set `embed_batch_ms` to 0 to bypass the queue.
 
 **Prompt cache.** Set `prompt_cache_mb` to override the automatic budget. Zero also sends

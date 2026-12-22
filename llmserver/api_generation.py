@@ -7,7 +7,14 @@ from contextlib import aclosing
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from .backends import IncompleteGeneration
 from .scheduler import QueueFull
+
+
+def generation_error_status(exc):
+    if isinstance(exc, IncompleteGeneration):
+        return 502
+    return 504 if isinstance(exc, TimeoutError) else 500
 
 
 async def _until_disconnect(receive, generate):

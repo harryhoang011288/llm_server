@@ -128,7 +128,7 @@ def main():
     p.add_argument("--device", choices=["gpu", "cpu"], default=env("DEVICE", "gpu"),
                    help="cpu = no GPU: the engine runs on the processor (same as --gpu-layers 0)")
     p.add_argument("--threads", type=int, default=int(env("THREADS", 0)),
-                   help="CPU threads for the engine (0 = llama.cpp's default: the physical cores)")
+                   help="CPU threads for the engine (0 = automatic, respects Linux CPU limits)")
     p.add_argument("--kv-cache", choices=list(KV_CACHE_TYPES), default=env("KV_CACHE", DEFAULT_KV_CACHE),
                    help="KV cache type for the chat engine: q8_0 (default) takes about half the memory "
                         "of f16, so the same memory holds about twice the context")

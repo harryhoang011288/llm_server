@@ -38,7 +38,7 @@ async function loadKeys() {
   const us = $("cKeyUser"), keep = us.value; us.innerHTML = "";
   for (const u of j.users) us.appendChild(new Option("for " + u.username, u.id));
   if (keep) us.value = keep;
-  us.hidden = j.users.length < 2;
+  us.hidden = j.users.length === 1 && !!us.value;
   if (!j.keys.length) box.innerHTML = '<div class="hint">No keys yet.</div>';
   for (const k of j.keys) {
     const row = document.createElement("div"); row.className = "mrow";
@@ -55,12 +55,14 @@ $("cKeyForm").onsubmit = async e => {
   e.preventDefault();
   const name = $("cKeyName").value.trim(); if (!name) return;
   try {
-    const j = await api("/api/keys", { method: "POST", body: JSON.stringify({ name, user: $("cKeyUser").value || undefined }) });
+    const user = $("cKeyUser").value;
+    if (!user) throw new Error("Select an account for this key.");
+    const j = await api("/api/keys", { method: "POST", body: JSON.stringify({ name, user }) });
     newKey = j.key; $("cKeyName").value = "";
     const box = $("cNewKey"); box.innerHTML = "";
     const d = document.createElement("div"); d.className = "newkey";
     d.innerHTML = `<strong></strong><br>Copy it now: it is shown only once.<br>`;
-    d.querySelector("strong").textContent = `Key for ${j.name}:`;
+    d.querySelector("strong").textContent = `Key for ${j.name} (${j.username}):`;
     const c = document.createElement("code"); c.textContent = j.key; c.style.display = "inline-block"; c.style.margin = "6px 8px 0 0";
     d.append(c, btn("Copy", el => copyText(j.key, el)));
     box.appendChild(d);

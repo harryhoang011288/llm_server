@@ -14,7 +14,7 @@ import time
 from typing import Iterator, List, Optional
 
 from .paths import HERE
-from .models import system_memory
+from .models import cpu_thread_limit, system_memory
 from . import draft as drafting
 from . import tuning
 from .monitoring import gpu_sample, WindowsResources
@@ -178,6 +178,10 @@ def stop_all_engines():
         e.close()
 
 
+class IncompleteGeneration(RuntimeError):
+    """The engine closed its event stream without a terminal signal."""
+
+
 class EmbeddingInputError(RuntimeError):
     """The engine rejected the input and a combined batch may need splitting."""
 
@@ -211,7 +215,9 @@ class LlamaServerBackend(Backend):
         self.device = "cpu" if gpu_layers == 0 else "gpu"
         self.first_token_timeout = first_token_timeout or (600 if self.device == "cpu" else 180)
         self.idle_timeout = idle_timeout or (120 if self.device == "cpu" else 60)
-        if threads and threads > 0:  # 0 = llama.cpp's own choice (the physical cores)
+        if self.device == "cpu" and not threads:
+            threads = cpu_thread_limit()
+        if threads and threads > 0:
             cmd += ["-t", str(threads)]
         self.cache_prompt = chat and cache_ram_mb != 0
         if cache_ram_mb is not None:  # llama-server keeps old prompts in RAM, up to 8 GB by default
@@ -246,7 +252,10 @@ class LlamaServerBackend(Backend):
         _tie_to_this_process(self.proc)
         _ENGINES.add(self)  # tracked even while still loading, so shutdown can stop it
         atexit.register(self.close)
-        self.client = httpx.Client(timeout=120, trust_env=False)
+        # Reuse the trust store, not sockets or event loops. Rebuilding it in
+        # each streaming worker adds latency even for plain loopback HTTP.
+        self._ssl_context = httpx.create_ssl_context(trust_env=False)
+        self.client = httpx.Client(timeout=120, trust_env=False, verify=self._ssl_context)
 
         # Wait for the model to load (llama-server answers 503 while loading).
         deadline = time.time() + 900
@@ -304,22 +313,26 @@ class LlamaServerBackend(Backend):
 
         # This local connection belongs to one inference. Cancelling the pending
         # read closes it without disturbing health checks or other requests.
-        async with httpx.AsyncClient(timeout=None, trust_env=False) as client:
+        async with httpx.AsyncClient(timeout=None, trust_env=False, verify=self._ssl_context) as client:
             async with client.stream("POST", self.base + "/v1/chat/completions", json=body) as response:
                 if response.status_code != 200:
                     detail = (await response.aread()).decode(errors="replace")[:300]
                     raise RuntimeError(f"engine error {response.status_code}: {detail}")
                 metadata = {}
+                finished = False
                 async for line in response.aiter_lines():
                     if not line.startswith("data:"):
                         continue
                     data = line[5:].strip()
                     if data == "[DONE]":
+                        finished = True
                         break
                     event = json.loads(data)
                     if "error" in event:
                         raise RuntimeError(str(event["error"]))
                     choice = (event.get("choices") or [{}])[0]
+                    if choice.get("finish_reason"):
+                        finished = True
                     delta = choice.get("delta") or {}
                     for key in ("usage", "timings"):
                         if event.get(key):
@@ -327,6 +340,9 @@ class LlamaServerBackend(Backend):
                     if (delta.get("content") or delta.get("reasoning_content") or delta.get("tool_calls")
                             or choice.get("finish_reason")):
                         yield event
+                if not finished:
+                    # Fail before stream() can publish any buffered tool calls.
+                    raise IncompleteGeneration("Engine stream ended before completion")
                 if metadata:
                     yield metadata
 

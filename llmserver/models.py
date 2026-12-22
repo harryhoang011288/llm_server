@@ -1,6 +1,7 @@
 """Hardware detection, VRAM/CPU presets, llama.cpp release picking, ModelManager."""
 
 import os
+from pathlib import Path
 import re
 import subprocess
 import threading
@@ -82,6 +83,42 @@ def physical_cores() -> int:
         pass
     n = os.cpu_count() or 2
     return max(1, n // 2 if n > 2 else n)
+
+
+def cpu_thread_limit(root=Path("/sys/fs/cgroup"), membership=Path("/proc/self/cgroup")) -> int:
+    """Cap automatic CPU inference under Linux quotas. Zero leaves llama.cpp in charge."""
+    if not hasattr(os, "sched_getaffinity"):
+        return 0
+    cores = physical_cores()
+    limits = [cores]
+    try:
+        limits.append(len(os.sched_getaffinity(0)))
+    except OSError:
+        pass
+    # A cgroup namespace may expose only its root. Also check visible v2
+    # ancestors since a child can say "max" while its parent throttles it.
+    group = root
+    try:
+        for line in membership.read_text().splitlines():
+            if line.startswith("0::/"):
+                relative = Path(line[4:])
+                if not relative.is_absolute() and ".." not in relative.parts:
+                    group = root / relative
+                break
+    except (OSError, UnicodeError):
+        pass
+    while True:
+        try:
+            quota, period = (group / "cpu.max").read_text().split()
+            if quota != "max" and int(quota) > 0 and int(period) > 0:
+                limits.append(max(1, int(quota) // int(period)))
+        except (OSError, ValueError):
+            pass
+        if group == root:
+            break
+        group = group.parent
+    cap = min(limits)
+    return cap if 0 < cap < cores else 0
 
 
 def detect_hardware() -> dict:

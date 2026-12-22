@@ -75,6 +75,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/v1/embeddings":
             inp = body["input"] if isinstance(body["input"], list) else [body["input"]]
             log("embed", count=len(inp))
+            if "reject embedding input" in inp:
+                self.send_error(400, "Invalid embedding input")
+                return
             # Send indices out of order to check routing across coalesced requests.
             return self._json({"data": [{"index": i, "embedding": [float(len(inp[i])), 0.5, -0.5]}
                                         for i in reversed(range(len(inp)))]})
@@ -106,6 +109,20 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.flush()
             time.sleep(0.02)
 
+        if content in ("finish only", "done only"):
+            send({"content": "complete"})
+            if content == "finish only":
+                send(finish="length")
+            else:
+                self.wfile.write(b"data: [DONE]\n\n")
+            return
+        if content == "early end":
+            send({"content": "partial answer"})
+            return
+        if content == "early tool end":
+            send({"tool_calls": [{"index": 0, "id": "call_1", "type": "function",
+                                  "function": {"name": "calculator", "arguments": '{"expression":"2+2"}'}}]})
+            return
         if str(body["messages"][0].get("content")).startswith("Create a public task plan."):
             task = json.loads(content)
             steps = ["[answer] Check the request"]
