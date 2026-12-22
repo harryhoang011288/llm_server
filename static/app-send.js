@@ -141,7 +141,7 @@ async function generate(cont = null, maxOverride = null) {
         }
         if (Array.isArray(j.plan)) {
           if (j.plan.length) {
-            taskProgress.revise(m, j.plan, j.plan_tools);
+            taskProgress.revise(m, j.plan, j.plan_tools, j.steps);
             answering = false;
             clearTimeout(timer);
             paint();

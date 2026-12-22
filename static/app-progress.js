@@ -111,9 +111,20 @@ const taskProgress = (() => {
     }
   }
 
-  function revise(m, labels, tools) {
+  function revise(m, labels, tools, steps) {
     const previous = m.progress || [];
     const past = previous.filter(row => !available(row));
+    if (steps?.length) {
+      // Retain evidence on a revision, including the previous attempt at a failed lookup.
+      const upcoming = steps.filter(s => s.state === "pending" || !past.some(row => row.id === s.id));
+      m.plans = [...(m.plans || []), labels];
+      m.progress = [...past, ...upcoming.map(s => ({
+        id: s.id, label: s.label || human(s.tool), tool: s.tool,
+        state: s.state === "done" ? "done" : "pending", dependencies: s.depends_on
+      }))];
+      select(m.progress, m.progress.find(available));
+      return;
+    }
     const upcoming = labels.map((label, i) => ({
       label, tool: tools?.[i] || "", state: "pending"
     })).filter(row => !past.some(old => old.state === "done" && old.label === row.label && old.tool === row.tool));
@@ -138,7 +149,8 @@ const taskProgress = (() => {
     prepared(rows);
     const name = event.kind === "web" ? "web_search" : event.kind === "docs" ? "search_documents" : event.tool;
     let step = rows.find(row => available(row) && row.tool === name && row.result === index)
-      || rows.find(row => available(row) && row.tool === name);
+      || rows.find(row => available(row) && row.result == null && event.step_id && row.id === event.step_id)
+      || rows.find(row => available(row) && row.result == null && row.tool === name);
     if (!step) {
       step = rows.find(row => available(row) && !row.tool);
       if (step) step.tool = name;
@@ -150,14 +162,16 @@ const taskProgress = (() => {
         rows.splice(at < 0 ? rows.length : at, 0, step);
       }
     }
-    select(rows, step);
+    for (const row of rows) if (running(row) && row.result == null) row.state = "pending";
+    step.state = "active";
+    if (event.step_id) step.id = event.step_id;
     step.result = index;
     if (event.retry) step.state = "retrying";
     if (event.status !== "searching") {
       const empty = ["docs", "web"].includes(event.kind) && !event.results?.length;
       step.state = event.status !== "done" ? "failed" :
         empty || event.outcome === "insufficient" ? "insufficient" : "done";
-      select(rows, rows.find(available));
+      if (!rows.some(running)) select(rows, rows.find(available));
     }
   }
 
@@ -179,11 +193,20 @@ const taskProgress = (() => {
       return;
     }
     if (!m.progress) return;
+    if (name === "recovering") {
+      const next = m.progress.find(row => available(row) && !local(row.tool));
+      if (next) select(m.progress, next);
+      return;
+    }
     if (name === "drafting") { answering(m); return; }
     prepared(m.progress);
     if (report) {
       m.assessment = report;
       m.verification = report.notes;
+      for (const action of report.steps || []) {
+        const row = m.progress.find(r => r.id === action.id && available(r));
+        if (row && action.state === "skipped") row.state = "skipped";
+      }
     }
     const verify = m.progress.find(row => row.tool === "verify");
     if (!verify) return;
@@ -218,6 +241,10 @@ const taskProgress = (() => {
     const box = document.createElement("details"), title = document.createElement("summary");
     const lines = [];
     if (event && event.status !== "searching") {
+      if (row.dependencies?.length) {
+        const names = row.dependencies.map(id => m.progress.find(r => r.id === id)?.label).filter(Boolean);
+        if (names.length) lines.push("Depends on " + names.join(", "));
+      }
       if (event.query) lines.push(event.query);
       if (event.error) lines.push(event.error);
       if (event.summary) lines.push(event.summary);
@@ -242,6 +269,7 @@ const taskProgress = (() => {
       }
       if (!lines.length) lines.push("Tool finished.");
     } else if (row.tool === "verify" && m.assessment) {
+      if (m.assessment.escalated) lines.push("Auto switched to Deep to check this answer.");
       lines.push("Review using " + m.assessment.kind + ".");
       if (m.assessment.corrected) lines.push("Corrected and checked again.");
       lines.push(...m.assessment.notes);
@@ -266,7 +294,8 @@ const taskProgress = (() => {
     const key = [version, m.stage, m.finish, ...rows.map(row => row.state)].join(",");
     const active = rows.findIndex(running);
     if (streaming && active >= 0) {
-      const status = {correcting:"Correcting the draft", rechecking:"Checking the correction", checking:"Checking the draft"};
+      const status = {recovering:"Checking missing results", escalating:"Switching to Deep review",
+        correcting:"Correcting the draft", rechecking:"Checking the correction", checking:"Checking the draft"};
       const text = (status[m.stage] || rows[active].label);
       if ($("replyStatus").textContent !== text) replyStatus(text);
     }
@@ -310,6 +339,15 @@ const taskProgress = (() => {
         item.dataset.state = row.state;
         item.setAttribute("aria-label", row.label + ", " + stateNames[row.state]);
         if (index === active) item.setAttribute("aria-current", "step");
+        const result = m.searches?.[row.result];
+        if (Number.isFinite(result?.elapsed_ms)) {
+          const measure = document.createElement("small");
+          const count = result.result_count || 0;
+          const duration = result.elapsed_ms < 1000 ? Math.round(result.elapsed_ms) + " ms" :
+            (result.elapsed_ms / 1000).toFixed(1) + " s";
+          measure.textContent = (count ? count + (count === 1 ? " result · " : " results · ") : "") + duration;
+          item.appendChild(measure);
+        }
         if (row.state !== "done" && row.state !== "pending") {
           const state = document.createElement("small");
           state.textContent = index === active && m.stage === "correcting" ? "Correcting" : stateNames[row.state];

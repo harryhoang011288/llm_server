@@ -997,3 +997,41 @@ def test_deep_progress_states_and_results(browser, make_server):
     assert "Corrected and checked again." in pg.locator(".taskPlan").last.inner_text()
     assert pg.locator(".taskPlan").last.evaluate("d => d.scrollWidth <= d.clientWidth")
     assert not pg.errors
+
+
+def test_concurrent_plan_and_admin_quality(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"), width=375)
+    ready(pg)
+    send(pg, "hello")
+    pg.evaluate("openUsage()")
+    table = pg.locator('table[aria-label="Answer plans by requested mode"]')
+    table.wait_for()
+    assert "1/1" in table.inner_text()
+    assert "Corrections accepted" in table.inner_text() and "First token" in table.inner_text()
+    assert table.evaluate("t => t.getBoundingClientRect().right <= window.innerWidth")
+    pg.click("#usageClose")
+    pg.evaluate("""() => {
+        const m = {role:'assistant', answer:'', searches:[]};
+        current.messages.push(m);
+        const labels = ["Find prices","Find fees","Compare"];
+        const tools = ["web_search","web_search","answer"];
+        taskProgress.revise(m, labels, tools, labels.map((label,i) => ({
+          label, tool:tools[i], id:String(i+1), state:"pending", depends_on:[]
+        })));
+        window.readResult = (i, status) => {
+          const event = {kind:"web", status, query:labels[i], step_id:String(i+1),
+            results:[{n:i+1, title:"Source", url:"https://example.org"}]};
+          if (status === "done") Object.assign(event,{result_count:1, elapsed_ms:45});
+          m.searches[i] = event;
+          taskProgress.toolEvent(m, event, i);
+          renderMessages();
+        };
+        readResult(0, "searching"); readResult(1, "searching");
+    }""")
+    plan = pg.locator(".taskPlan").last
+    assert plan.locator("[data-state=active]").count() == 2
+    pg.evaluate("readResult(1, 'done')")
+    assert "Find fees" in plan.locator("[data-state=done]").inner_text()
+    assert "1 result" in plan.inner_text() and "45 ms" in plan.inner_text()
+    assert "Find prices" in plan.locator("[data-state=active]").inner_text()
+    assert not pg.errors

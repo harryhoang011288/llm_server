@@ -73,6 +73,21 @@ class AnswerCheck:
             for row in event.get("results") or []:
                 self.sources[row["n"]] = row.get("passage", "")
 
+    def format_requested(self):
+        return re.search(r"\b(json|bullets?|gạch đầu dòng|sections?|mục|headings?|tiêu đề|"
+                         r"cite|trích dẫn|sources?|nguồn|in vietnamese|in english|bằng tiếng)\b", self.prompt, re.I)
+
+    def conflicts(self):
+        """Only compare explicit, same-key measurements across different sources."""
+        facts = {}
+        for number, passage in self.sources.items():
+            for key, value in re.findall(r"(?im)^([\w][\w -]{1,60})\s*[:=]\s*([-+]?\d+(?:[.,]\d+)?%?)\s*$", passage):
+                facts.setdefault(key.strip().casefold(), {})[number] = value
+        return [values for values in facts.values() if len(set(values.values())) > 1]
+
+    def needs_review(self, text):
+        return any(not n.startswith(("Calculator result:", "Calculation mismatch.")) for n in self.report(text))
+
     def report(self, draft=None):
         if (draft is None and self.remaining < 0) or (draft is not None and len(draft) > 48000):
             return ["Verification skipped for this long response."]
@@ -86,6 +101,11 @@ class AnswerCheck:
                 json.loads(text)
             except (ValueError, RecursionError):
                 notes.append("The response is not valid JSON.")
+        sections = re.search(r"\b(?:sections?|headings?|các mục|tiêu đề)\s*:\s*([^\n.!?]{1,220})", prompt)
+        if sections:
+            labels = re.split(r",|;|\s+(?:and|và)\s+", sections[1])
+            if 2 <= len(labels) <= 8 and any(label.strip(" *#") not in text.casefold() for label in labels):
+                notes.append("A requested section is missing.")
         count = re.search(r"\b(\d{1,2}) (?:bullet(?:s| points?)?|gạch đầu dòng)\b", prompt)
         if count and len(re.findall(r"(?m)^\s*[-*•+]\s+", text)) != int(count[1]):
             notes.append("The bullet count differs from the request.")
@@ -119,6 +139,11 @@ class AnswerCheck:
             return notes
         if not self.sources:
             return notes + ["No sources were retrieved. Check factual claims independently."]
+        for values in self.conflicts():
+            if any(f"[{n}]" not in text or not re.search(r"(?<!\d)" + re.escape(v) + r"(?!\d)", text)
+                   for n, v in values.items()):
+                notes.append("Sources disagree. Report each conflicting value with its own citation.")
+                break
         cited = False
         for line in text.splitlines():
             ids = {int(i) for i in re.findall(r"\[(\d{1,6})\]", line)}
@@ -199,35 +224,69 @@ def _review(check, backend, cancel, draft, charge, plan):
     return None
 
 
-def check_answer(check, backend, cancel, draft, deep, messages, budget, charge, plan):
+def evidence_warning(notes):
+    return any(n.startswith(("A citation", "A number", "Sources ", "No sources", _FLAGS["evidence"])) for n in notes)
+
+
+def repair_guidance(check, problems):
+    hints = []
+    if evidence_warning(problems):
+        hints.append("Use only inline citations from these IDs " + str(sorted(check.sources)) +
+                     ". Remove unsupported claims. Keep conflicting values separate with their own references.")
+    if any("JSON" in w for w in problems):
+        hints.append("Output a single valid JSON value without markdown or commentary.")
+    if any("section" in w or "unanswered" in w for w in problems):
+        hints.append("Restore the missing requested sections in order, preserving the parts already answered.")
+    if check.expected is not None:
+        hints.append("Use the exact verified calculation result " + check.expected + ".")
+    if any("file" in w or "attachment" in w for w in problems):
+        hints.append("Remove references to unavailable downloads and explicitly state which file is missing.")
+    return " ".join(hints)
+
+
+def check_answer(check, backend, cancel, draft, deep, messages, budget, charge, plan, repair=True):
     """Return a single final draft. A repair must improve the audit without new warnings."""
     visible = visible_answer(draft)
-    corrected = False
+    attempted = corrected = False
     warnings = check.report(draft)
+    if repair and visible and len(visible) <= 12000 and not cancel.is_set():
+        clean = visible
+        if check.expected is not None and any(n.startswith("Calculation mismatch.") for n in warnings):
+            clean = check.expected
+        elif "The response is not valid JSON." in warnings:
+            fence = re.fullmatch(r"\x60{3}(?:json)?\s*(.*?)\s*\x60{3}", visible, re.S | re.I)
+            if fence:
+                clean = fence[1]
+        if clean != visible and not check.needs_review(clean):
+            yield {"stage": "correcting"}
+            draft = visible = clean
+            warnings = check.report(draft)
+            attempted = corrected = True
     if not visible or len(visible) > 12000 or len(check.prompt) > 2400:
         if deep:
             warnings.append("Full model review skipped for incomplete or long content.")
-    elif deep:
+    elif deep or (repair and not corrected and check.needs_review(draft)):
         yield {"stage": "checking"}
-        flags = _review(check, backend, cancel, visible, charge, plan)
+        flags = _review(check, backend, cancel, visible, charge, plan) if deep else []
         if flags is None:
             warnings.append("Model review was inconclusive.")
         else:
             warnings.extend(flags)
             problems = {w for w in warnings if not w.startswith("Calculator result:")}
             repairable = {w for w in problems if not w.startswith(("No generated", "No sources"))}
-            if repairable and _FLAGS["clarify"] not in problems and not cancel.is_set():
+            if repairable and repair and not attempted and _FLAGS["clarify"] not in problems and not cancel.is_set():
+                attempted = True
                 yield {"stage": "correcting"}
                 instruction = ("Revise the preceding draft once. Return only the corrected answer in the requested "
                                "language and format. Preserve supported facts and cover each requested part. "
                                "Never invent sources, tool results or files. Acknowledge missing evidence. "
-                               "Review findings: " + " ".join(warnings) +
+                               + repair_guidance(check, problems) + " Review findings: " + " ".join(warnings) +
                                " Saved files: " + json.dumps(check.files[:16], ensure_ascii=False))
                 candidate = _generate(backend, cancel, [*messages, {"role": "assistant", "content": visible},
                                       {"role": "user", "content": instruction}], min(budget, 4096), charge)
                 if candidate and len(candidate) <= 12000 and not cancel.is_set():
                     yield {"stage": "rechecking"}
-                    flags = _review(check, backend, cancel, candidate, charge, plan)
+                    flags = _review(check, backend, cancel, candidate, charge, plan) if deep else []
                     if flags is not None:
                         revised = check.report(candidate) + flags
                         if {w for w in revised if not w.startswith("Calculator result:")} < problems:
@@ -241,4 +300,5 @@ def check_answer(check, backend, cancel, draft, deep, messages, budget, charge, 
         warnings.append("A tool returned no usable result.")
     status = "waiting" if _FLAGS["clarify"] in issues else "insufficient" if issues else "done"
     return draft, {"state": status, "notes": list(dict.fromkeys(warnings)), "corrected": corrected,
+                   "attempted": attempted, "unsupported": evidence_warning(warnings),
                    "kind": "model and local checks" if deep else "local checks"}
