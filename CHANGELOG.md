@@ -4,6 +4,10 @@
 
 First versioned distribution of LLM Server.
 
+- Deliver saved run updates after commit, flush the first text immediately and bound later batches to 32 events or a 100 ms timer.
+- Store ordered chat messages incrementally (data format 2). Back up before upgrading. Older servers require a pre-upgrade restore.
+- Expose database timing and contention metrics and add an isolated mixed workload driver for up to 50 members.
+
 - Lower usage commit latency with fully synchronized SQLite write-ahead logging. Add controlled benchmarks for ordinary chat and memory summaries.
 
 - Keep the last indexed document available while replacing it. Apply the 30 MiB parser limit at upload.

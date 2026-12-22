@@ -13,10 +13,12 @@ from fastapi import HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from . import turns
+from .db_metrics import DbMetrics
 from .app_events import event_frame, Outcome, sse
 from .scheduler import QueueFull
 
 LIVE = ("queued", "running")
+HEARTBEAT = 15
 MAX_BYTES = 2 * 1024 * 1024
 log = logging.getLogger(__name__)
 
@@ -25,6 +27,7 @@ class Journal:
     """Only this gateway owns the journal. Never replay a write on startup."""
     def __init__(self, path, accounts=None):
         self.accounts = accounts
+        self.metrics = DbMetrics()
         self.lock = threading.RLock()
         self.db = sqlite3.connect(path, check_same_thread=False)
         with self.db as db:
@@ -46,6 +49,7 @@ class Journal:
             if "ended" not in columns:
                 db.execute("ALTER TABLE runs ADD COLUMN ended REAL")
             db.execute("CREATE INDEX IF NOT EXISTS runs_by_chat ON runs(owner,cid,created)")
+            db.execute("BEGIN IMMEDIATE")
             for rid, in db.execute("SELECT id FROM runs WHERE status IN ('queued','running')").fetchall():
                 self._finish(rid, "interrupted")
             if accounts:
@@ -69,7 +73,7 @@ class Journal:
         encoded = json.dumps(source, ensure_ascii=False)
         if len(encoded.encode()) > MAX_BYTES:
             raise HTTPException(413, "Use a saved conversation for large background requests")
-        with self.lock, self.db as db:
+        with self.metrics.measure("run_create", self.lock), self.db as db:
             db.execute("BEGIN IMMEDIATE")
             db.execute("DELETE FROM runs WHERE created < ? AND status NOT IN ('queued','running')",
                        (time.time() - 86400,))
@@ -102,7 +106,7 @@ class Journal:
                         (status, time.time(), revision, rid))
 
     def append(self, rid, status, rows=()):
-        with self.lock, self.db as db:
+        with self.metrics.measure("run_append" if status in LIVE else "run_finish", self.lock), self.db as db:
             if status not in LIVE:
                 db.execute("BEGIN IMMEDIATE")
             if not db.execute("SELECT 1 FROM runs WHERE id=? AND status IN ('queued','running')", (rid,)).fetchone():
@@ -121,7 +125,7 @@ class Journal:
                           WHERE id=?""", (status, phase, event.get("plan_id"), rid))
 
     def read(self, owner, rid, after=None):
-        with self.lock:
+        with self.metrics.measure("run_read", self.lock):
             row = self.db.execute("""SELECT status,created,cid,revision,parent,phase,checkpoint,successor,ended
                                    FROM runs WHERE owner=? AND id=?""", (owner, rid)).fetchone()
             if not row or (row[0] not in LIVE and row[1] < time.time() - 86400):
@@ -182,7 +186,7 @@ class Journal:
 
 
 class Runs:
-    def __init__(self, stats_path, release, accounts):
+    def __init__(self, stats_path, release, accounts, delivery_samples=None):
         self.journal = Journal(os.path.join(os.path.dirname(stats_path), "runs.db"), accounts)
         self.tasks = {}
         self.stops = {}
@@ -191,6 +195,20 @@ class Runs:
         self._recovery = None
         self._closing = False
         self.release = release
+        self._followers = {}
+        self.delivery_samples = delivery_samples
+
+    @property
+    def follower_count(self):
+        return sum(map(len, self._followers.values()))
+
+    async def _append(self, rid, status, rows):
+        await asyncio.to_thread(self.journal.append, rid, status, rows)
+        listeners = self._followers.get(rid, {})
+        for changed in listeners:
+            if not changed.is_set():
+                listeners[changed] = time.monotonic()
+                changed.set()
 
     async def start(self, request, generation, render, signature):
         owner = request.state.user["id"]
@@ -234,29 +252,67 @@ class Runs:
     async def _run(self, rid, generation, render):
         seq = size = 0
         rows = []
-        last = time.monotonic()
+        deadline = None
+        first_text = True
+        writer = asyncio.Lock()
         status = "failed"
         outcome = Outcome()
 
+        async def flush(state="running"):
+            nonlocal deadline
+            if rows:
+                await self._append(rid, state, rows.copy())
+                rows.clear()
+                deadline = None
+
         async def write(event, state="running"):
-            nonlocal seq, size, last
+            nonlocal seq, size, deadline, first_text
             seq += 1
             encoded = json.dumps(event_frame(rid, seq, event), ensure_ascii=False)
             size += len(encoded.encode())
             if size > MAX_BYTES or seq > 16384:
                 raise ValueError("Run output limit reached")
-            rows.append((rid, seq, encoded))
-            if event["type"] != "text.delta" or len(rows) >= 32 or time.monotonic() - last >= .1:
-                await asyncio.to_thread(self.journal.append, rid, state, rows.copy())
-                rows.clear()
-                last = time.monotonic()
+            async with writer:
+                rows.append((rid, seq, encoded))
+                text = event["type"] == "text.delta"
+                immediate = not text or first_text or len(rows) >= 32
+                if text:
+                    first_text = False
+                if immediate:
+                    await flush(state)
+                elif deadline is None:
+                    deadline = time.monotonic() + .1
+
+        async def frames(output):
+            # Leave the model read in flight when the batch timer fires.
+            pending = None
+            try:
+                while True:
+                    if deadline is None:
+                        frame = await anext(output)
+                    else:
+                        pending = asyncio.create_task(anext(output))
+                        done, _ = await asyncio.wait([pending], timeout=max(0, deadline - time.monotonic()))
+                        if not done or (deadline is not None and time.monotonic() >= deadline):
+                            async with writer:
+                                await flush()
+                        frame = await pending
+                        pending = None
+                    yield frame
+            except StopAsyncIteration:
+                return
+            finally:
+                if pending is not None:
+                    pending.cancel()
+                    await asyncio.gather(pending, return_exceptions=True)
 
         async def position(number):
             await write(dict(type="run.queued", queue_position=number), "queued")
 
         try:
-            async with generation.open(position) as events, aclosing(render(events)) as output:
-                async for frame in output:
+            async with (generation.open(position) as events, aclosing(render(events)) as output,
+                        aclosing(frames(output)) as timed):
+                async for frame in timed:
                     outcome.observe(frame)
                     await write(frame)
                     if "error" in frame:
@@ -273,7 +329,7 @@ class Runs:
 
     async def _finalize(self, rid, status, rows):
         try:
-            await asyncio.to_thread(self.journal.append, rid, status, rows)
+            await self._append(rid, status, rows)
         except sqlite3.Error:
             self.failures += 1
             log.exception("Cannot finalize run %s, retaining final batch", rid)
@@ -296,7 +352,7 @@ class Runs:
                 await asyncio.sleep(delay)
             for rid, (status, rows, _) in list(self.finalizers.items()):
                 try:
-                    await asyncio.to_thread(self.journal.append, rid, status, rows)
+                    await self._append(rid, status, rows)
                 except sqlite3.Error:
                     self.failures += 1
                 else:
@@ -312,6 +368,9 @@ class Runs:
 
     async def close(self):
         self._closing = True
+        for listeners in self._followers.values():
+            for changed in listeners:
+                changed.set()
         tasks = list(self.tasks.values())
         for task in tasks:
             task.cancel()
@@ -384,19 +443,36 @@ class Runs:
 
     def stream(self, owner, rid, after=0, background=None):
         async def follow(cursor):
-            while True:
-                info, rows = await asyncio.to_thread(self.journal.read, owner, rid, cursor)
-                for cursor, data in rows:
-                    yield "data: " + data + "\n\n"
-                if len(rows) == 128:
-                    continue
-                if info["status"] not in LIVE:
-                    if cursor < info["sequence"]:
-                        end = dict(type="run." + info["status"], timestamp=info.get("ended", info["created"]), **info)
-                        yield sse(event_frame(rid, info["sequence"], end))
-                    yield "data: [DONE]\n\n"
-                    return
-                await asyncio.sleep(.1)
+            changed = asyncio.Event()
+            listeners = self._followers.setdefault(rid, {})
+            listeners[changed] = None
+            try:
+                while not self._closing:
+                    # Clear before reading so a concurrent commit cannot be lost.
+                    notified = listeners[changed]
+                    listeners[changed] = None
+                    changed.clear()
+                    info, rows = await asyncio.to_thread(self.journal.read, owner, rid, cursor)
+                    if notified is not None and self.delivery_samples is not None:
+                        self.delivery_samples.append(time.monotonic() - notified)
+                    for cursor, data in rows:
+                        yield "data: " + data + "\n\n"
+                    if len(rows) == 128:
+                        continue
+                    if info["status"] not in LIVE:
+                        if cursor < info["sequence"]:
+                            end = dict(type="run." + info["status"], timestamp=info.get("ended", info["created"]), **info)
+                            yield sse(event_frame(rid, info["sequence"], end))
+                        yield "data: [DONE]\n\n"
+                        return
+                    try:
+                        await asyncio.wait_for(changed.wait(), HEARTBEAT)
+                    except asyncio.TimeoutError:
+                        yield ": heartbeat\n\n"
+            finally:
+                del listeners[changed]
+                if not listeners:
+                    del self._followers[rid]
 
         return StreamingResponse(follow(after), media_type="text/event-stream",
                                  background=background, headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})

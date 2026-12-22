@@ -24,6 +24,9 @@ def test_metrics_access_and_content(make_server):
     assert 0 < m["samples"]["first_output_seconds"]["p50"] <= m["samples"]["generation_seconds"]["p99"]
     assert m["samples"]["tokens_per_second"]["p50"] > 0
     r = s.get("/metrics")
+    assert m["database"]["usage_flush"]["calls_total"] >= 2
+    assert "llm_server_db_usage_flush_lock_wait_ms_p95 " in r.text
+    assert "llm_server_run_followers 0" in r.text
     assert "llm_server_generations_completed_total 2\n" in r.text
     assert "private-content" not in r.text and "maria" not in r.text
     assert "text/plain" in r.headers["content-type"] and r.headers["cache-control"] == "no-store"

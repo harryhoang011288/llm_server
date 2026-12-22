@@ -8,6 +8,7 @@ import time
 import uuid
 from typing import Optional
 
+from .db_metrics import DbMetrics
 from .accounts import EXTRA_ENDPOINTS, MESSAGE_ENDPOINTS
 
 
@@ -22,6 +23,7 @@ class Stats:
         self.path = path
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         self.db = sqlite3.connect(path, check_same_thread=False)
+        self.metrics = DbMetrics()
         self.lock = threading.Lock()
         self._pending_lock = threading.Lock()
         self._pending = []
@@ -71,7 +73,7 @@ class Stats:
             self._daily.clear()
 
     def reserve(self, operation, day, user, key, endpoint, amount):
-        with self.lock:
+        with self.metrics.measure("usage_reserve", self.lock):
             if self.degraded:
                 raise AccountingUnavailable("Usage storage unavailable")
             try:
@@ -80,6 +82,7 @@ class Stats:
                                ON CONFLICT(operation) DO UPDATE SET amount=excluded.amount""",
                                (operation, time.time(), day, user, key, endpoint, amount))
             except sqlite3.Error as exc:
+                self.metrics.failure("usage_reserve", exc)
                 self._failure()
                 raise AccountingUnavailable("Cannot persist usage reservation") from exc
 
@@ -113,7 +116,7 @@ class Stats:
     def flush(self):
         # Keep a failed prefix in place. All concurrent callers must either
         # observe a commit covering their own row or receive an explicit error.
-        with self.lock:
+        with self.metrics.measure("usage_flush", self.lock):
             with self._pending_lock:
                 rows = self._pending.copy()
             if not rows and not self.degraded:
@@ -128,6 +131,7 @@ class Stats:
                         db.executemany("DELETE FROM quota_holds WHERE operation=?", [(r[-1],) for r in rows])
                     break
                 except sqlite3.Error as exc:
+                    self.metrics.failure("usage_flush", exc)
                     self._failure()
                     # Python 3.10 has no sqlite_errorcode. Use the primary
                     # code for extended results such as SQLITE_BUSY_RECOVERY.
@@ -157,7 +161,7 @@ class Stats:
 
     def today(self, user_id: str) -> dict:
         """Messages, tokens and extras (tool results, summaries) a user has used today (for daily limits)."""
-        with self.lock:
+        with self.metrics.measure("usage_today", self.lock):
             # SQLite changes data_version only for commits by other connections.
             day = time.strftime("%Y-%m-%d")
             version = (day, self.db.execute("PRAGMA data_version").fetchone()[0])

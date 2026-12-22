@@ -14,6 +14,8 @@ import time
 import uuid
 from typing import List, Optional
 
+from . import chat_store
+from .db_metrics import DbMetrics
 from .paths import HERE
 
 
@@ -176,6 +178,7 @@ class Accounts:
         self.config_path = config_path
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.create_function("chat_matches", 2, chat_matches)
+        self.metrics = DbMetrics()
         self.lock = threading.RLock()
         with self.lock:
             self.db.executescript("""
@@ -194,6 +197,7 @@ class Accounts:
                 CREATE TABLE IF NOT EXISTS login_failures (ip TEXT, t REAL);
                 CREATE INDEX IF NOT EXISTS idx_login_failures ON login_failures(ip, t);
             """)
+            self.db.executescript(chat_store.SCHEMA)
             self._init_chat_metadata()
             cols = [r[1] for r in self.db.execute("PRAGMA table_info(users)")]
             if "must_change" not in cols:  # added for public servers (short old passwords)
@@ -369,7 +373,7 @@ class Accounts:
 
     # ---- chats (each user only ever sees their own)
     def _init_chat_metadata(self):
-        # Keep the original chats table readable by older versions. Backfill one
+        # Preserve legacy rows until the first change. Backfill one
         # record at a time, including chats added while running an older version.
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
@@ -399,8 +403,10 @@ class Accounts:
         if favorites:
             sql += " AND m.favorite = 1"
         if q:
-            sql += " AND (instr(lower(c.title), lower(?)) OR chat_matches(c.data, ?))"
-            args += [q, q]
+            sql += """ AND (instr(lower(c.title), lower(?)) OR chat_matches(c.data, ?) OR EXISTS (
+                SELECT 1 FROM chat_messages x WHERE x.user_id=c.user_id AND x.id=c.id
+                AND chat_matches('{"messages":[' || x.data || ']}', ?)))"""
+            args += [q, q, q]
         with self.lock:
             rows = self.db.execute(sql + " ORDER BY c.updated DESC LIMIT 500", args).fetchall()
         return [{"id": cid, "title": title, "updated": updated, "assistantId": aid,
@@ -438,31 +444,30 @@ class Accounts:
             return self.db.execute("SELECT COUNT(*) FROM chats WHERE user_id = ?", (uid,)).fetchone()[0]
 
     def get_chat(self, uid: str, cid: str) -> Optional[dict]:
-        with self.lock:
-            r = self.db.execute("SELECT data FROM chats WHERE user_id = ? AND id = ?", (uid, cid)).fetchone()
-        return json.loads(r[0]) if r else None
+        # Header and messages must belong to one SQLite snapshot. An active
+        # conditional write already owns the transaction.
+        with self.metrics.measure("chat_read", self.lock):
+            if self.db.in_transaction:
+                return chat_store.load(self.db, uid, cid)[0]
+            with self.db:
+                self.db.execute("BEGIN")
+                return chat_store.load(self.db, uid, cid)[0]
 
     def put_chat(self, uid: str, cid: str, chat: dict, *, conditional=False):
         revision = uuid.uuid4().hex
-        data = json.dumps({**chat, "revision": revision})
-        if len(data) > 40 * 1024 * 1024:
-            raise ValueError("This chat is too large to save (over 40 MB)")
         aid = chat.get("assistantId")
-        with self.lock, self.db:
+        with self.metrics.measure("chat_put", self.lock), self.db:
             self.db.execute("BEGIN IMMEDIATE")
             if self.db.execute("SELECT 1 FROM chat_turns WHERE user_id=? AND cid=? AND status='active'",
                                (uid, cid)).fetchone():
                 if chat.get("messages") != self.get_chat(uid, cid).get("messages"):
                     raise LookupError("A reply is still being generated in this chat.")
             if conditional:
-                current = self.get_chat(uid, cid)
+                current, _ = chat_store.load(self.db, uid, cid, tail=0)
                 expected = current.get("revision", "legacy") if current is not None else None
                 if chat.get("revision") != expected:
                     raise LookupError("This chat changed on another device. Reload before saving.")
-            self.db.execute("INSERT INTO chats (id, user_id, title, updated, data) VALUES (?, ?, ?, ?, ?) "
-                            "ON CONFLICT(user_id, id) DO UPDATE SET title=excluded.title, "
-                            "updated=excluded.updated, data=excluded.data",
-                            (cid, uid, str(chat.get("title", ""))[:200], float(chat.get("updated") or time.time()), data))
+            chat_store.write(self.db, uid, cid, {**chat, "revision": revision})
             self.db.execute("INSERT INTO chat_meta(user_id, id, assistant) VALUES (?, ?, ?) "
                             "ON CONFLICT(user_id, id) DO UPDATE SET assistant=excluded.assistant",
                             (uid, cid, aid if isinstance(aid, str) else None))

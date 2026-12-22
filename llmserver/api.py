@@ -231,7 +231,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
         return wrapped
 
     app.add_middleware(quota_lifetime)
-    app.state.runs = Runs(usage_db.path, release, auth.accounts)
+    app.state.runs = Runs(usage_db.path, release, auth.accounts, state["sched"].metrics.samples["follower_read_seconds"])
     app.state.runs.register(app)
 
     async def enforce(request, kind: Optional[str] = None):
@@ -385,6 +385,9 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
     def snapshot():
         s = state["sched"]
         return {**s.metrics.snapshot(s, monitor, batches, embedder),
+                "database": {**app.state.runs.journal.metrics.snapshot(), **usage_db.metrics.snapshot(),
+                             **auth.accounts.metrics.snapshot()},
+                "run_followers": app.state.runs.follower_count,
                 "storage": {**app.state.runs.storage(), **usage_db.storage()}}
 
     @app.get("/app/v1/monitor")

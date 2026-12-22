@@ -509,7 +509,7 @@ CREATE TABLE login_failures (ip TEXT, t REAL);   -- wrong passwords, for the loc
 CREATE INDEX idx_login_failures ON login_failures(ip, t);
 CREATE TABLE chats (
   id TEXT, user_id TEXT, title TEXT, updated REAL,
-  data TEXT,                         -- full chat JSON (messages, images, files, memory, ...)
+  data TEXT,                         -- header or legacy full chat JSON
   PRIMARY KEY (user_id, id)
 );
 CREATE INDEX idx_chats_user ON chats(user_id, updated);
@@ -518,14 +518,59 @@ CREATE TABLE chat_meta (
   favorite INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (user_id, id)
 );
 CREATE INDEX idx_chat_folder ON chat_meta(user_id, folder);
+CREATE TABLE chat_layout (
+  user_id TEXT, id TEXT, n INTEGER NOT NULL, size INTEGER NOT NULL, PRIMARY KEY(user_id,id)
+);
+CREATE TABLE chat_messages (
+  user_id TEXT, id TEXT, pos INTEGER, data TEXT NOT NULL, PRIMARY KEY(user_id,id,pos)
+);
 ```
 
 On first start an `admin` user is created, taking over a legacy `password_hash` from
-`config.json` if present. Chat JSON is limited to 40 MB per chat. Chat search uses `LIKE` over
-title and data. Ordinary lists skip the JSON column. Startup fills missing metadata in
+`config.json` if present. Chat JSON is limited to 40 MiB per chat. Search checks the
+title and Unicode-normalized text fields in either format. Ordinary lists skip the JSON column.
+Startup fills missing metadata in
 one transaction, parsing a single legacy record at a time. PUT updates the assistant
 alongside the chat and preserves folder and favorite. A delete trigger removes metadata
 even when deleting an entire account. Backups include this table in accounts.db.
+
+Data format 2 converts a legacy snapshot on its first write in the same transaction
+as the revision change. A layout row records message count and serialized message
+bytes excluding separators. New turns append a question and placeholder. Finalization
+reads and updates the last reply, with a full lookup for older approvals. All rows
+use the owner and chat ID. Deleting the chat removes the layout and messages.
+GET assembles a consistent snapshot. Transcript construction still reads the history,
+and a full client PUT still compares serialized messages. Keep a verified format 1
+backup for downgrades. Never open a converted database with an old gateway.
+
+### Saved run delivery and peak load testing
+
+One gateway owns each data directory. Each SSE reader subscribes before querying
+the journal and clears its wake flag before the next read. Commits wake every reader
+for that run. The persisted cursor supports reconnects and 128-row pages. A 15-second
+heartbeat also checks the journal. First text and control events commit immediately.
+Later text flushes at 32 events or on a 100 ms timer, plus SQLite commit time.
+
+Admin endpoints `/api/monitor` and `/metrics` expose active run followers and
+`follower_read_seconds` from notification to completed journal read. Database
+metrics separate Python lock wait from time holding the lock, including SQLite
+wait and commit. Each operation keeps 512 recent samples for p50/p95/p99 and
+lifetime calls, SQLite errors and busy/locked errors. Usage retries count each
+failed attempt. Names contain no member IDs, SQL, prompts or chat titles.
+
+From the repository root with development dependencies, run
+`python tools/load_peak.py --model /path/model.gguf --llama-server /path/llama-server --output peak.json`.
+Use a tool-capable model with enough free memory for two slots and 16K total context.
+The driver starts a temporary loopback gateway with 1,000 accounts and a queue of 64.
+It uses distinct members at 5, 10, 20, 30 and 50 arrivals spread over ten seconds
+and then synchronized. Each 20 requests includes ten saved chats, four calculator
+calls, three KB searches, two DOCX extractions and one summary. Office 503 responses
+get up to four retries included in latency. The report includes measured concurrency,
+per-request outcomes and first text, completion p95, throughput and cumulative
+monitor snapshots. The driver fails on incorrect answers, missing tool evidence,
+incomplete streams, rejected requests or live runs left in the journal.
+To test overload separately add `--users 50 --spread 0 --queue 16 --expect-overload`.
+This requires an explicit queue refusal and correct results for all accepted work.
 
 ### 6.3 `knowledge.db`
 
@@ -1830,7 +1875,7 @@ with `$LASTEXITCODE` checks, `ConvertTo-Json -Depth 10`, nested JSON edited via 
   servers yet.
 - Ollama-only clients on other devices must send an API key header, which many cannot.
 - Calibrate the optional cosine floor on representative documents for each embedding model.
-- Chats are stored as whole JSON blobs (images inflate them); chat search is a `LIKE` scan.
+- Chat search scans saved text. Images and extracted files increase snapshot size.
 - Server mode is untested on Windows Server: WinSW XML and Ctrl+C/Ctrl+Break stop path, virtual
   service accounts with CUDA, `icacls` permissions, Caddy certificates, the VC++ runtime install
   and the 24/40 GB presets' model file names all need a first real run.
@@ -2329,7 +2374,7 @@ install, all-users Python, 27B/35B-A3B GGUF file names and VRAM fit, WinSW SHA-2
 - Ollama-only apps on other devices must send a key header (many can't).
 - No UI for backups yet (API + CLI only); no restore command (manual copy, see README).
 - Validate KB thresholds across multilingual embedding models.
-- Chats stored as whole JSON blobs (fine at home scale; images inflate them).
+- Full chat reads assemble ordered messages, including embedded images.
 - (Done 2026-12-21, §30: a Windows server that is killed takes its engines with it, through a job object.)
 
 **Tools, later**: MCP client connections (admin-configured servers such as Home Assistant, GitHub,

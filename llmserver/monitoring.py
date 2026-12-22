@@ -112,7 +112,8 @@ class Measurements:
         self.counts = dict(completed=0, failed=0, timed_out=0, cancelled=0, rejected=0)
         self.samples = {name: deque(maxlen=512) for name in
                         ("queue_seconds", "ttft_seconds", "first_output_seconds", "generation_seconds", "tokens_per_second")}
-        for name in ("first_answer_seconds", "tool_wait_seconds", *(w + "_queue_seconds" for w in WORKLOADS),
+        for name in ("first_answer_seconds", "tool_wait_seconds", "follower_read_seconds",
+                     *(w + "_queue_seconds" for w in WORKLOADS),
                      *(w + "_first_answer_seconds" for w in WORKLOADS if w != "continuation")):
             self.samples[name] = deque(maxlen=512)
         self.cached = self.prompt = self.cache_hits = self.measured_prompts = 0
@@ -197,6 +198,10 @@ def prometheus(snapshot):
     for name, quantiles in snapshot["samples"].items():
         for quantile, value in quantiles.items():
             emit(name + "_" + quantile, value)
+    emit("run_followers", snapshot.get("run_followers", 0))
+    for operation, metrics in snapshot.get("database", {}).items():
+        for field, value in metrics.items():
+            emit(f"db_{operation}_{field}", value, "counter" if field.endswith("_total") else "gauge")
     for name, value in snapshot.get("storage", {}).items():
         if name.endswith("_failures"):
             emit(name + "_total", value, "counter")
