@@ -38,6 +38,18 @@ class Ticket:
     since: float = field(default_factory=time.monotonic)
     ready: asyncio.Event = field(default_factory=asyncio.Event)
     held: int | None = None
+    prepare: bool = False
+    notify: object = None
+
+    @classmethod
+    def for_request(cls, messages, options, owner="", workload="interactive"):
+        # The worker may narrow schemas, add instructions or avoid inference
+        # altogether. Only its actual backend invocation has a known cost.
+        prepare = any(options.get(key) for key in (
+            "task_plan", "web", "kb_collections", "server_tools", "client_tools", "office"))
+        if not prepare and options.get("quota"):
+            options = {**options, "max_tokens": options["quota"].initial_output}
+        return cls(owner, workload, 0 if prepare else estimate_tokens(messages, options), prepare=prepare)
 
 
 class Rotation:

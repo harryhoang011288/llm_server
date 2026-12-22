@@ -4,6 +4,10 @@
 
 First versioned distribution of LLM Server.
 
+- Keep the last indexed document available while replacing it. Apply the 30 MiB parser limit at upload.
+- Recover failed run commits and usage batches. Persist daily quota holds so interrupted work cannot silently free credit.
+- Reserve shared context after selecting tools and release inference slots before usage settlement. Report time blocked by context and storage recovery metrics.
+
 - Share generation policy, usage accounting and results across OpenAI, Ollama, Web Chat and background runs. Reconstruct saved prompts on the server with ranked memory and bounded older turns.
 - Schedule by workload, account and estimated context usage. Report inference slots separately from workflows, tool waits and time to the first visible answer.
 - Run uploaded document parsing and installed Python plugins in disposable workers with deadlines and memory limits. Reload changed plugins before using them.

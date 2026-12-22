@@ -678,6 +678,16 @@ Keep the workload and prompt cache state consistent when comparing runs.
 Open **Settings → Usage** as the admin to see live queue depth, response timings, speed, engine
 restarts, failures, timeouts and cancellations. The panel refreshes every five seconds while open.
 Counters reset on restart. Percentiles use the latest 512 samples for each measurement.
+
+If a run cannot finish saving, the gateway retries the database write without
+running tools again. Check `storage` in `/api/monitor` for pending writes.
+New requests can temporarily return 503 while storage recovers. Daily quotas
+survive a hard stop. A request whose final usage was lost counts at its last
+reserved limit for that day, which can be higher than actual usage.
+
+Knowledge uploads accept up to 30 MiB per file. When replacing a document,
+the original remains searchable until indexing succeeds. If the new copy
+fails, check the error and upload a corrected file with the same name.
 Time to first token measures from admission through the queue to first text, including
 reasoning. First output excludes queue time. First visible answer includes the queue
 and excludes reasoning inside `<think>` blocks. Tool wait covers the time between

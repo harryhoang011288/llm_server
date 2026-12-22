@@ -5,7 +5,7 @@ from typing import Callable
 from enum import Enum
 import time
 
-from .admission import Ticket, estimate_tokens
+from .admission import Ticket
 from .office_metrics import measure
 from .ollama import ThinkSplitter
 from .scheduler import Scheduler
@@ -64,7 +64,7 @@ class Generation:
     ticket: Ticket = field(init=False)
 
     def __post_init__(self):
-        self.ticket = Ticket(self.owner, self.workload, estimate_tokens(self.messages, self.options))
+        self.ticket = Ticket.for_request(self.messages, self.options, self.owner, self.workload)
 
     def slot(self, notify=None):
         return self.scheduler.slot(notify, self.ticket)
@@ -75,6 +75,8 @@ class Generation:
         stats, chars, ok, planned = {}, 0, False, False
         splitter = ThinkSplitter()
         try:
+            if self.options.get("quota"):
+                await self.options["quota"].persist()
             source = self.scheduler.generate(self.messages, self.options.copy(), queued_at, self.ticket)
             async with aclosing(source) as stream:
                 async for piece in stream:

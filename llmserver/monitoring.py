@@ -149,6 +149,7 @@ class Measurements:
         return {
             "uptime_seconds": int(time.monotonic() - self.started),
             "active": scheduler.active, "inference_occupied": scheduler.occupied, "parked": scheduler.parked,
+            "context_blocked_seconds": scheduler.context_blocked_seconds,
             "context_reserved": scheduler.reserved, "context_capacity": scheduler.capacity,
             "returning": len(scheduler._returning),
             "waiting": scheduler.waiting, "limit": scheduler.limit,
@@ -178,6 +179,7 @@ def prometheus(snapshot):
         emit(key + "_total", snapshot[key], "counter")
     for key in ("ctx", "requested_ctx", "context_reserved", "context_capacity", "returning"):
         emit(key, snapshot[key])
+    emit("context_blocked_seconds_total", snapshot["context_blocked_seconds"], "counter")
     for key in ("depth", "next_depth", "recent_acceptance"):
         emit("draft_" + key, (snapshot["draft"] or {}).get(key))
     emit("adaptive", int(snapshot["adaptive"]))
@@ -195,6 +197,11 @@ def prometheus(snapshot):
     for name, quantiles in snapshot["samples"].items():
         for quantile, value in quantiles.items():
             emit(name + "_" + quantile, value)
+    for name, value in snapshot.get("storage", {}).items():
+        if name.endswith("_failures"):
+            emit(name + "_total", value, "counter")
+        else:
+            emit(name, int(value) if isinstance(value, bool) else value)
     for name, value in (snapshot["gpu"] or {}).items():
         emit("gpu_" + name, value)
     return "\n".join(lines) + "\n"

@@ -22,7 +22,7 @@ from .scheduler import Scheduler
 from .runs import Runs
 from .quota import Reservations
 from .routing import Router
-from .stats import Stats
+from .stats import AccountingUnavailable, Stats
 from .tools import Tool
 
 if TYPE_CHECKING:  # only named in a quoted type hint
@@ -44,9 +44,19 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
 
     batches = EmbeddingBatcher(embedder, embed_batch_ms) if embedder else None
 
+    async def recover_usage():
+        while True:
+            await asyncio.sleep(1)
+            if usage_db.degraded:
+                try:
+                    await asyncio.to_thread(usage_db.flush)
+                except AccountingUnavailable:
+                    pass  # The retained batch still blocks new admissions.
+
     @asynccontextmanager
     async def lifespan(_app):
         poller = asyncio.create_task(monitor.poll()) if use_gpu else None
+        writer = asyncio.create_task(recover_usage())
         worker = shared.OFFICE_WORKER
         try:
             if worker:
@@ -56,6 +66,10 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
             _app.state.draining = True
             workers.shutdown()
             await _app.state.runs.close()
+            writer.cancel()
+            await asyncio.gather(writer, return_exceptions=True)
+            if usage_db.degraded:
+                await asyncio.gather(asyncio.to_thread(usage_db.flush), return_exceptions=True)
             if poller:
                 poller.cancel()
                 await asyncio.gather(poller, return_exceptions=True)
@@ -70,6 +84,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
 
     app = FastAPI(title="llm_server", version=VERSION, lifespan=lifespan)
 
+    @app.exception_handler(AccountingUnavailable)
     @app.exception_handler(workers.WorkerBusy)
     async def worker_busy(request, exc):
         return JSONResponse({"detail": str(exc)}, status_code=503)
@@ -147,6 +162,8 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
 
     usage_db = stats or Stats(os.path.join(HERE, "..", "logs", "stats.db"))
 
+    usage_db.recover()
+
     def client_of(request) -> str:
         return getattr(request.state, "client", "unknown")
 
@@ -163,7 +180,8 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
         async def write():
             await asyncio.to_thread(usage_db.record, client_of(request), model, endpoint, *a,
                                     user_id=user_of(request)["id"], key_id=state.get("key_id"),
-                                    day=budget.day if budget else None, **k)
+                                    day=budget.day if budget else None,
+                                    operation=budget.operation if budget else None, **k)
 
         if lock is None:
             return await write()
@@ -185,6 +203,8 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
     credits = Reservations(usage_db)
 
     async def reserve(request, *args, **kwargs):
+        if usage_db.degraded:
+            raise AccountingUnavailable("Usage storage unavailable")
         user = user_of(request)
         lock = locks.setdefault(user["id"], asyncio.Lock())
         await credits.reserve(request, lock, user, *args, **kwargs)
@@ -217,6 +237,8 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
     async def enforce(request, kind: Optional[str] = None):
         """Daily limits for members (the admin has none). kind "message" counts against the message
         limit; "extra" (tool results, summaries) is capped per message sent today. Returns (user, limits)."""
+        if usage_db.degraded and kind:
+            raise AccountingUnavailable("Usage storage unavailable")
         u = user_of(request)
         if u["role"] == "admin":
             return u, {}
@@ -324,6 +346,11 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
             budget = getattr(request.state, "token_budget", None)
             if budget and (budget.prompt or budget.completion):
                 prompt, completion = budget.prompt, budget.completion
+            # A routed workflow can be cancelled before its first model
+            # permit. Clear any durable hold without charging a message.
+            if budget and not budget.started and not ok and not text_len:
+                await rec(request, model or backend.name, "not started", ok=False)
+                return
             args = (model or backend.name, endpoint, prompt, completion,
                     int((time.time() - t0) * 1000), st.get("tokens_per_second"), ok)
             await rec(request, *args)
@@ -342,12 +369,14 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
             raise HTTPException(status_code=501, detail="Embeddings are not enabled")
         await enforce(request)
         toks = sum(len(t) // 4 + 1 for t in texts)
-        await reserve(request, cost=toks)
+        await reserve(request, cost=toks, endpoint=endpoint)
         t0 = time.time()
         try:
             vecs = await batches.embed(texts)
-        except RuntimeError as e:
+        except BaseException as e:
             await rec(request, embedder.name, endpoint, ok=False)
+            if not isinstance(e, RuntimeError):
+                raise
             status = 400 if isinstance(e, EmbeddingInputError) else 503
             raise HTTPException(status_code=status, detail=str(e)) from e
         await rec(request, embedder.name, endpoint, toks, 0, int((time.time() - t0) * 1000))
@@ -355,7 +384,8 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
 
     def snapshot():
         s = state["sched"]
-        return s.metrics.snapshot(s, monitor, batches, embedder)
+        return {**s.metrics.snapshot(s, monitor, batches, embedder),
+                "storage": {**app.state.runs.storage(), **usage_db.storage()}}
 
     @app.get("/app/v1/monitor")
     @app.get("/api/monitor")

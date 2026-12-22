@@ -27,15 +27,16 @@ class QueueFull(Exception):
 class _Rounds:
     """Worker-side proxy. Only the event loop mutates permit counts.
 
-    A request arrives with its first permit. Hand it back between model calls,
-    including while Office or a web search owns the workflow. Control messages
-    share the bounded stream so disconnect and backpressure apply to them too.
+    A plain request arrives with a permit. Routed requests ask for one
+    after preparing their first prompt. Hand it back between model calls,
+    including while Office or a web search owns the workflow. A release
+    bypasses the output buffer so a slow reader cannot pin an idle model.
     """
-    def __init__(self, backend, send, quota=None):
+    def __init__(self, backend, send, held, quota=None):
         self.quota = quota
         self.backend = backend
         self.send = send
-        self.held = True
+        self.held = held
 
     def __getattr__(self, name):
         return getattr(self.backend, name)
@@ -46,6 +47,8 @@ class _Rounds:
             self.send(_RELEASE)
 
     def stream(self, messages, cancel, **opts):
+        if self.quota:
+            prompt = self.quota.prepare(self.backend, messages, opts)
         if not self.held:
             grant = threading.Event()
             if not self.send((grant, estimate_tokens(messages, opts))):
@@ -57,7 +60,7 @@ class _Rounds:
         try:
             if not cancel.is_set():
                 if self.quota:
-                    yield from self.quota.stream(self.backend, messages, cancel, **opts)
+                    yield from self.quota.stream(self.backend, messages, cancel, prepared_prompt=prompt, **opts)
                 else:
                     yield from self.backend.stream(messages, cancel, **opts)
         finally:
@@ -81,6 +84,8 @@ class Scheduler:
         self._streams = set()
         self._positions = {}
         self._expired = False
+        self._blocked_at = None
+        self._blocked_time = 0.
         self.on_idle = self._idle_timer = None
         self.resize(parallel)
 
@@ -106,6 +111,8 @@ class Scheduler:
         return getattr(self.backend, "ctx", None) or 0
 
     def _fits(self, ticket):
+        if ticket.prepare:
+            return self.active < self.parallel + 4 and (self.max_queue > 0 or self.occupied < self.limit)
         return self.occupied < self.limit and (not self.capacity or
                 self.reserved + min(ticket.tokens, self.capacity) <= self.capacity)
 
@@ -118,8 +125,18 @@ class Scheduler:
         now = time.monotonic()
         return sorted(candidates, key=lambda t: self.rotation.rank(t, now))
 
+    @property
+    def context_blocked_seconds(self):
+        return self._blocked_time + (time.monotonic() - self._blocked_at if self._blocked_at is not None else 0.)
+
     def _wake(self):
         order = self._order()
+        if order and self.occupied < self.limit and not self._fits(order[0]):
+            if self._blocked_at is None:
+                self._blocked_at = time.monotonic()
+        elif self._blocked_at is not None:
+            self._blocked_time += time.monotonic() - self._blocked_at
+            self._blocked_at = None
         # Drain capacity for the winner instead of starving long prompts with
         # a succession of smaller ones that happen to fit.
         if order and self._fits(order[0]):
@@ -156,7 +173,7 @@ class Scheduler:
 
     async def stream(self, messages: List[dict], **opts):
         """Async generator of text pieces; waits for its turn first."""
-        ticket = Ticket(tokens=estimate_tokens(messages, opts))
+        ticket = Ticket.for_request(messages, opts)
         async with self.slot(ticket=ticket), aclosing(self.generate(messages, opts, ticket.since, ticket)) as pieces:
             async for piece in pieces:
                 yield piece
@@ -184,6 +201,12 @@ class Scheduler:
                         if getattr(self.backend, "configuring", False):
                             self.active -= 1
                             raise QueueFull()
+                        if ticket.prepare:
+                            # Workflow capacity is bounded separately. This ticket
+                            # competes in rotation only when its prompt is ready.
+                            self.parked += 1
+                            ticket.notify = notify
+                            return
                     else:
                         self.parked -= 1
                     ticket.held = min(ticket.tokens, self.capacity)
@@ -191,7 +214,7 @@ class Scheduler:
                     self.rotation.grant(ticket)
                     elapsed = time.monotonic() - ticket.since
                     self.metrics.samples[ticket.workload + "_queue_seconds"].append(elapsed)
-                    if not returning:
+                    if not returning or ticket.workload != "continuation":
                         self.metrics.samples["queue_seconds"].append(elapsed)
                     return
                 # An age boundary may change the winner between wake and claim.
@@ -253,9 +276,20 @@ class Scheduler:
         # Reserve space before scheduling a callback, so pending callbacks are bounded too.
         space = threading.Semaphore(_BUFFER_SIZE)
 
+        parked_at = None
+
+        def release_model():
+            nonlocal parked_at
+            if ticket.held is not None:
+                parked_at = time.monotonic()
+                self._release(ticket)
+
         def send(item):
             if cancel.is_set():
                 return False
+            if item is _RELEASE:
+                loop.call_soon_threadsafe(release_model)
+                return True
             space.acquire()
             if cancel.is_set():
                 return False
@@ -264,17 +298,12 @@ class Scheduler:
 
         def worker():
             try:
-                rounds = _Rounds(self.backend, send, opts.pop("quota", None))
+                rounds = _Rounds(self.backend, send, ticket.held is not None, opts.pop("quota", None))
                 if uses_tools:
                     gen = stream_with_tools(rounds, messages, cancel, **tool_opts, **opts)
-                elif rounds.quota:
-                    gen = rounds.quota.stream(self.backend, messages, cancel, **opts)
                 else:
-                    gen = self.backend.stream(messages, cancel, **opts)
+                    gen = rounds.stream(messages, cancel, **opts)
                 for piece in gen:
-                    if isinstance(piece, dict) and "search" in piece:
-                        # A deterministic Office operation may precede any inference.
-                        rounds.release()
                     if not send(piece):
                         return
             except Exception as e:  # pass errors to the request
@@ -295,16 +324,19 @@ class Scheduler:
             while True:
                 item = await q.get()
                 space.release()
-                if item is _RELEASE:
-                    parked_at = time.monotonic()
-                    self._release(ticket)
-                    continue
                 if isinstance(item, tuple) and isinstance(item[0], threading.Event):
                     grant, ticket.tokens = item
-                    ticket.since = time.monotonic()
-                    self.metrics.samples["tool_wait_seconds"].append(ticket.since - parked_at)
-                    ticket.workload = "continuation"
-                    await self._claim(ticket, returning=True)
+                    if ticket.prepare:
+                        ticket.prepare = False
+                        if self.max_queue == 0 and not self._fits(ticket):
+                            self.metrics.counts["rejected"] += 1
+                            raise QueueFull()
+                    else:
+                        ticket.since = time.monotonic()
+                        self.metrics.samples["tool_wait_seconds"].append(ticket.since - parked_at)
+                        ticket.workload = "continuation"
+                    await self._claim(ticket, returning=True, notify=ticket.notify)
+                    ticket.notify = None
                     grant.set()
                     continue
                 if item is _END:
@@ -336,3 +368,5 @@ class Scheduler:
             cancel.set()  # client left or finished: stop generating
             space.release()  # wake a producer blocked by a full buffer
             await asyncio.to_thread(t.join, 0.5 if self._expired else None)
+            if ticket.held is not None:
+                self._release(ticket)  # cancellation/error before the release frame

@@ -103,9 +103,13 @@ class Journal:
 
     def append(self, rid, status, rows=()):
         with self.lock, self.db as db:
+            if status not in LIVE:
+                db.execute("BEGIN IMMEDIATE")
             if not db.execute("SELECT 1 FROM runs WHERE id=? AND status IN ('queued','running')", (rid,)).fetchone():
                 return
-            db.executemany("INSERT INTO events VALUES(?,?,?)", rows)
+            # A cancelled to_thread call can still commit. The single producer
+            # assigns immutable sequence numbers, so a retry may overlap it.
+            db.executemany("INSERT INTO events VALUES(?,?,?) ON CONFLICT(run,seq) DO NOTHING", rows)
             if status not in LIVE:
                 self._finish(rid, status)
                 return
@@ -182,6 +186,10 @@ class Runs:
         self.journal = Journal(os.path.join(os.path.dirname(stats_path), "runs.db"), accounts)
         self.tasks = {}
         self.stops = {}
+        self.finalizers = {}
+        self.failures = 0
+        self._recovery = None
+        self._closing = False
         self.release = release
 
     async def start(self, request, generation, render, signature):
@@ -201,6 +209,8 @@ class Runs:
         return await asyncio.to_thread(self.journal.read, owner, rid)
 
     async def _admit(self, owner, key, signature, state, generation, render):
+        if self._closing or self.finalizers:
+            raise HTTPException(503, "Run storage is recovering. Try again shortly.")
         source = state["run_source"]
         rid, created = await asyncio.to_thread(self.journal.create, owner, key, signature, source,
                                                state.get("new_message"), state.get("parent_run"))
@@ -209,7 +219,11 @@ class Runs:
             task = asyncio.create_task(self._run(rid, generation, render))
             self.tasks[rid] = task
 
-            def finish(_):
+            def finish(done):
+                # A task cancelled before its first instruction never enters
+                # _run's finally block. Never leave its placeholder active.
+                if done.cancelled() or done.exception() is not None:
+                    self._defer(rid, self.stops.get(rid, "interrupted"), ())
                 self.release(state)
                 self.tasks.pop(rid, None)
                 self.stops.pop(rid, None)
@@ -233,9 +247,8 @@ class Runs:
                 raise ValueError("Run output limit reached")
             rows.append((rid, seq, encoded))
             if event["type"] != "text.delta" or len(rows) >= 32 or time.monotonic() - last >= .1:
-                batch = rows.copy()
+                await asyncio.to_thread(self.journal.append, rid, state, rows.copy())
                 rows.clear()
-                await asyncio.to_thread(self.journal.append, rid, state, batch)
                 last = time.monotonic()
 
         async def position(number):
@@ -256,13 +269,57 @@ class Runs:
         except Exception:
             log.exception("Run %s failed", rid)
         finally:
+            await self._finalize(rid, status, rows)
+
+    async def _finalize(self, rid, status, rows):
+        try:
             await asyncio.to_thread(self.journal.append, rid, status, rows)
+        except sqlite3.Error:
+            self.failures += 1
+            log.exception("Cannot finalize run %s, retaining final batch", rid)
+            self._defer(rid, status, rows)
+        except asyncio.CancelledError:
+            self._defer(rid, status, rows)
+            raise
+
+    def _defer(self, rid, status, rows):
+        self.finalizers.setdefault(rid, (status, tuple(rows), time.monotonic()))
+        if not self._closing and (self._recovery is None or self._recovery.done()):
+            self._recovery = asyncio.create_task(self._recover())
+
+    async def _recover(self):
+        # Retry only SQLite transactions. No model, renderer or external
+        # operation can run again. New submissions stop until the queue drains.
+        delay = .05
+        while self.finalizers:
+            if not self._closing:
+                await asyncio.sleep(delay)
+            for rid, (status, rows, _) in list(self.finalizers.items()):
+                try:
+                    await asyncio.to_thread(self.journal.append, rid, status, rows)
+                except sqlite3.Error:
+                    self.failures += 1
+                else:
+                    del self.finalizers[rid]
+            if self._closing:
+                break  # Startup reconciles remaining open rows as interrupted.
+            delay = min(5, delay * 2)
+
+    def storage(self):
+        now = time.monotonic()
+        return dict(pending_finalizers=len(self.finalizers), run_write_failures=self.failures,
+                    oldest_finalizer_seconds=max((now - x[2] for x in self.finalizers.values()), default=0))
 
     async def close(self):
+        self._closing = True
         tasks = list(self.tasks.values())
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        if self._recovery:
+            await self._recovery
+        if self.finalizers:
+            await self._recover()
         await asyncio.to_thread(self.journal.db.close)
 
     def register(self, app):
@@ -319,7 +376,11 @@ class Runs:
                 self.stops[rid] = target
                 task.cancel()
             await asyncio.shield(asyncio.gather(task, return_exceptions=True))
-            await asyncio.to_thread(self.journal.append, rid, target)
+            if task.cancelled() and rid in self.finalizers:
+                # Cancel before _run was scheduled. The caller expects to
+                # observe the terminal status immediately on a healthy DB.
+                status, rows, _ = self.finalizers[rid]
+                await self._finalize(rid, status, rows)
 
     def stream(self, owner, rid, after=0, background=None):
         async def follow(cursor):

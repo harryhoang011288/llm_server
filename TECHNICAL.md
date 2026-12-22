@@ -348,9 +348,11 @@ starts, usage is settled on the admission day and any unused credit is released.
 Echo has an exact prompt counter. Other engines use a conservative UTF-8 estimate
 including template and tool overhead and a 2,048 token allowance per image.
 Actual model usage wins at settlement. Unusual tokenizers, vision projectors and
-engines ignoring output caps may exceed estimates. Reservations live in one
-gateway process and disappear on a hard crash. This is a usage control for a
-self-hosted server, unsuitable for financial billing.
+engines ignoring output caps may exceed estimates. The owning gateway persists
+daily quota holds before dispatch and updates them before larger rounds. After
+a hard crash, an unresolved hold counts once as failed usage on its original day
+at the last reserved ceiling. This can overestimate consumption. These controls
+are unsuitable for financial billing.
 
 Days reset at local midnight. The admin has no member limits. Admin-owned keys
 can have their own limits.
@@ -553,7 +555,12 @@ CREATE VIRTUAL TABLE chunks_fts USING fts5(text, content='chunks', content_rowid
 CREATE TABLE requests (
   ts REAL, day TEXT, client TEXT, model TEXT, endpoint TEXT,
   prompt_tokens INTEGER, completion_tokens INTEGER, ms INTEGER, tps REAL, ok INTEGER,
-  user_id TEXT, key_id TEXT  -- older tables gain these columns on startup
+  user_id TEXT, key_id TEXT, operation TEXT
+);
+CREATE UNIQUE INDEX idx_operation ON requests(operation);
+CREATE TABLE quota_holds (
+  operation TEXT PRIMARY KEY, ts REAL, day TEXT, user_id TEXT, key_id TEXT,
+  endpoint TEXT, amount INTEGER
 );
 CREATE INDEX idx_day ON requests(day);
 CREATE INDEX idx_day_user ON requests(day, user_id);
@@ -1026,7 +1033,7 @@ the source number only. Raw response text stays unchanged. Document results link
 
 ```mermaid
 flowchart LR
-  U[Upload] --> V{supported ext?<br/>≤50 MB}
+  U[Upload] --> V{supported ext?<br/>≤30 MiB}
   V -- no --> X[reject]
   V -- yes --> Q[save file, docs row 'queued']
   Q --> W[worker thread]
@@ -1038,6 +1045,14 @@ flowchart LR
   E --> S[(chunks + FTS5)]
   K --> S
 ```
+
+Uploads and parsing share one size limit. A replacement gets a separate
+file under the collection's `.versions` directory. The indexed row,
+download and chunks remain available during extraction. The worker retries
+parser saturation four times. It publishes new chunks and removes the
+old document in one transaction, then retires the old bytes. A failed
+candidate is visible for diagnosis. A newer upload supersedes it, and
+deleting the current version cancels its pending replacement.
 
 - **Chunking**: split on blank lines; paragraphs accumulate up to 900 chars; oversized paragraphs
   cut at a sentence/space; next chunk starts with up to 150 chars of overlap; chunks < 20 chars
@@ -1257,8 +1272,12 @@ can revoke an individual key independently of its owner's sessions.
 | Long chats | Server selects notes and recent complete turns from saved chats. Browser summaries remain available (§14.3). |
 | Resizing | Applying new parallel/ctx requires an idle server (`409` otherwise) and restarts the engine. |
 
-The scheduler tracks active workflows separately from occupied permits. A worker
-hands its permit back between backend calls and reacquires before invoking the model.
+The scheduler tracks active workflows separately from occupied permits. Routed
+workflows prepare the first call without holding context. Each actual call uses
+the selected schemas, final messages and quota-adjusted output cap. Plain calls
+can reserve at admission. A worker releases its permit as the backend ends,
+independently of usage commits and buffered delivery. Office-only operations can
+finish without a model permit. A full output buffer still limits production.
 The rotation gives four turns to interactive work, three to internal tool continuations,
 two to background runs and one to summaries. Empty classes are skipped. Each class
 prefers the least recently served account, preserving arrival order within one account.
@@ -1268,6 +1287,20 @@ The engine context counter charges estimated text, tool schemas, 2,048 tokens pe
 image and requested output. A large winner waits for capacity to drain and may
 occupy the entire pool. Later rounds refresh the estimate after tools return.
 Quota reservation uses separate conservative accounting.
+
+`context_blocked_seconds_total` counts time with a free permit while the
+winning request waits for context. The scheduler still drains capacity for
+that request to avoid starving long prompts.
+
+The monitor's `storage` object and Prometheus expose pending finalizers,
+oldest finalizer age, write failures, pending usage and time in degraded
+accounting mode. A failed usage batch remains queued until an idempotent
+commit inserts the charges and clears the matching holds. New generation
+and accounting-dependent requests receive 503 during recovery. A failed
+terminal run write pauses new durable submissions and retries only the
+database transaction, with backoff capped at five seconds. Startup marks
+remaining open runs interrupted using committed events. No model or tool
+call is replayed to repair a database write.
 
 At most four additional workflow
 threads can run, and total admitted plus queued requests never exceed configured
