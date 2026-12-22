@@ -1,5 +1,8 @@
 """stream_with_tools: the tool-calling loop around a backend (server and app tools)."""
 
+from concurrent.futures import Future, ThreadPoolExecutor
+from time import perf_counter
+
 import threading
 import uuid
 from typing import List, Optional
@@ -10,6 +13,7 @@ from .grounding import (compact_passage, compact_sources, evidence_budget, focus
                         missing_evidence, select_evidence, source_excerpt)
 from .knowledge import docs_tool
 from .planning import PlanOptions, draft_task_plan, plan_frame, request_text, with_plan
+from .plan_execution import ExecutionPlan, independent, level, timed_call
 from .quality import compact_model
 from .tool_contract import ToolProtocolError, arguments, check_choice
 from .tool_recovery import Recovery
@@ -47,6 +51,92 @@ def _add_usage(total: dict, st: dict):
     for k in ("prompt_tokens", "completion_tokens", "total_tokens"):
         if isinstance(u.get(k), int):
             total[k] = total.get(k, 0) + u[k]
+
+
+
+def _read_docs(args, query, collections, similarity):
+    colls = collections or []
+    if args.get("collection") in colls:
+        colls = [args["collection"]]
+    return shared.KB.search(query, colls, min_similarity=similarity) if shared.KB and query and colls else []
+
+
+def _dispatch(calls, schemas, plugins, ctx, messages, cancel, recovery, rnd, graph, offset,
+              collections, similarity, parallel):
+    """Admit calls on the owning thread. Only independent reads share a worker pool."""
+    names = [c["function"]["name"] for c in calls]
+    # Arguments in a single model turn cannot use evidence from another call in that turn.
+    blocked = {name for name in names if graph and (not graph.ready(name)
+               or any(level(other) < level(name) for other in names))}
+    concurrent = (graph and parallel is not False and len(calls) > 1 and not blocked
+                  and all(independent(name, plugins) for name in names))
+    width = 3 if concurrent else 1
+    pool = ThreadPoolExecutor(max_workers=width) if concurrent else None
+    try:
+        for start in range(0, len(calls), width):
+            batch = []
+            for i, c in enumerate(calls[start:start + width], start):
+                if cancel.is_set():
+                    return
+                fn, name = c["function"], names[i]
+                raw = fn.get("arguments", "{}")
+                bad_args = None
+                try:
+                    args = arguments(raw, schemas[name], web=name == "web_search")
+                except ValueError as exc:
+                    args, bad_args = {}, str(exc)
+                query = str(args.get("query", "")).strip()
+                kind = "docs" if name == "search_documents" else "web" if name == "web_search" else "tool"
+                if kind == "docs":
+                    query = local_query(query, messages)
+                    job = (_read_docs, args, query, collections, similarity)
+                elif kind == "web":
+                    queries = plan_queries(args, ctx.now(), ctx.user_text)
+                    query = " · ".join(p["q"] for p in queries)
+                    job = (web_search, queries) if queries else (list,)
+                else:
+                    query = _arg_summary(name, args)
+                    job = (ToolRegistry.run, plugins[name], args, ctx)
+                ev = {"query": query, "kind": kind}
+                if kind == "tool":
+                    ev["tool"] = name
+                deferred = name in blocked
+                step = graph.bind(name) if graph and not deferred else None
+                if graph:
+                    ev["event_id"] = str(offset + i + 1)
+                    if step:
+                        ev["step_id"] = step.id
+                        if step.attempts > 1:
+                            ev["retry"] = True
+                if not deferred:
+                    yield {"search": {**ev, "status": "searching"}}
+                try:
+                    if bad_args:
+                        try:
+                            args = arguments(raw, None)
+                        except ValueError:
+                            c["function"] = {**fn, "arguments": "{}"}
+                    if deferred:
+                        raise ValueError("Wait for the required results. Recalculate arguments from returned evidence.")
+                    recovery.start(name, raw, args, bad_args, rnd)
+                    if bad_args:
+                        raise ValueError(bad_args)
+                    work = pool.submit(timed_call, cancel, *job) if pool else timed_call(cancel, *job)
+                except (RuntimeError, ValueError) as exc:
+                    work = (None, exc, 0)
+                batch.append((c, args, ev, step, deferred, work))
+            for c, args, ev, step, deferred, work in batch:
+                if cancel.is_set():
+                    return
+                value, error, elapsed = work.result() if isinstance(work, Future) else work
+                if cancel.is_set():
+                    return
+                if graph:
+                    ev["elapsed_ms"] = elapsed
+                yield c, args, ev, step, deferred, value, error
+    finally:
+        if pool:
+            pool.shutdown(wait=False, cancel_futures=True)
 
 
 def stream_with_tools(backend: Backend, messages: List[dict], cancel: threading.Event,
@@ -177,8 +267,18 @@ def stream_with_tools(backend: Backend, messages: List[dict], cancel: threading.
     steps, outcomes = [], []
     gap, revised, guided = False, False, True
     recovery = Recovery()
+    graph = ExecutionPlan() if policy else None
+    targeted = False
+    focus = None
+    plan_ms = 0
+    event_count = 0
     for rnd in range(TOOL_ROUNDS + 1):
+        if cancel.is_set():
+            return
         offer = [] if rnd == TOOL_ROUNDS else [s for s in own if s["function"]["name"] not in recovery.closed]
+        if focus:
+            offer = [s for s in offer if s["function"]["name"] == focus]
+            focus = None
         offer += client_tools
         kw = {}
         if offer:
@@ -191,8 +291,7 @@ def stream_with_tools(backend: Backend, messages: List[dict], cancel: threading.
         forced = rnd == 0 and tool_choice == "required"
         calls, stats = None, {}
         if task_plan and (not policy or not rnd or (gap and not approved and not revised)):
-            if cancel.is_set():
-                return
+            start = perf_counter()
             available = [t["function"]["name"] for t in offer]
             if approved:
                 proposed, cost = list(approved), {}
@@ -207,17 +306,30 @@ def stream_with_tools(backend: Backend, messages: List[dict], cancel: threading.
             _add_usage(total, cost)
             if cancel.is_set():
                 return
+            plan_ms += round(1000 * (perf_counter() - start), 1)
             if preview:
-                yield {"plan": proposed, "available": available}
+                yield {"plan": proposed, "available": available, "steps": graph.revise(proposed)}
                 yield {"finish_reason": "stop", "usage": total}
                 return
-            if proposed and proposed != steps:
+            if proposed and (proposed != steps or (graph and gap)):
                 steps = proposed
-                yield {"plan": steps}
+                metadata = {"steps": graph.revise(steps), "planning_ms": plan_ms} if graph else {}
+                yield {"plan": steps, **metadata}
             elif not steps:
                 yield {"plan": []}
             if cancel.is_set():
                 return
+        if cancel.is_set():
+            return
+        if graph and offer:
+            ready = [t for t in offer if graph.ready(t["function"]["name"])]
+            if ready:
+                kw["tools"] = ready
+            else:
+                kw.pop("tools", None)
+        # Hold only drafts that may need replacement. Ordinary Standard replies keep streaming.
+        hold = bool(check and (deep or graph.missing() or check.looked or check.expected is not None
+                               or check.format_requested()))
         draft = []
         thinking_draft = False
         drafting = False
@@ -231,7 +343,7 @@ def stream_with_tools(backend: Backend, messages: List[dict], cancel: threading.
                 continue
             if not forced:
                 if check:
-                    if deep and not drafting:
+                    if hold and not drafting:
                         if "<think>" in piece:
                             thinking_draft = True
                         if "</think>" in piece:
@@ -240,7 +352,7 @@ def stream_with_tools(backend: Backend, messages: List[dict], cancel: threading.
                             drafting = True
                             yield {"stage": "drafting"}
                     draft.append(piece)
-                if not (check and deep):
+                if not hold:
                     yield piece
         _add_usage(total, stats)
         if cancel.is_set():
@@ -251,13 +363,56 @@ def stream_with_tools(backend: Backend, messages: List[dict], cancel: threading.
             if check:
                 text = "".join(draft)
                 if stats.get("finish_reason", "stop") == "stop" and text.strip():
+                    # A literal expression can be checked locally without another model round.
+                    if (check.expected is not None and graph.ready("calculator") and
+                            any(s.tool == "calculator" and not s.attempts for s in graph.missing())):
+                        step = graph.bind("calculator")
+                        value, error, elapsed = timed_call(cancel, arithmetic, question_text)
+                        if not error and value is not None:
+                            step.state = "done"
+                            ev = dict(kind="tool", tool="calculator", query=question_text, step_id=step.id,
+                                      event_id=str(event_count + 1), status="done", outcome="done",
+                                      summary=str(value), results=[], elapsed_ms=elapsed, result_count=1)
+                            check.add({"search": ev})
+                            yield {"search": ev}
+                    missing = graph.missing()
+                    # Ask only for a skipped, authorized action. Never synthesize arguments
+                    # for a write, and never replay a dispatched writer or plugin.
+                    if missing and not targeted and rnd + 1 < TOOL_ROUNDS and not cancel.is_set():
+                        file_requested = approved or any(w.startswith("No generated") for w in check.report(text))
+                        focus = graph.recovery_target(schemas, file_requested)
+                    if focus:
+                        targeted = True
+                        yield {"stage": "recovering"}
+                        msgs.append({"role": "user", "content": "The planned " + focus +
+                                     " action has no result. Call it once if required by the original request. "
+                                     "Use only known inputs. Otherwise explain what is missing."})
+                        continue
+                    escalate = bool(policy.auto and hold and not deep and
+                                    (missing or check.conflicts() or check.needs_review(text)))
+                    if escalate:
+                        yield {"stage": "escalating", "planning_mode": "deep"}
                     text, report = yield from check_answer(
-                        check, backend, cancel, text, deep, prompt, opts.get("max_tokens") or 4096,
-                        lambda cost: _add_usage(total, cost), plan_frame(steps)["plan"])
+                        check, backend, cancel, text, deep or escalate, prompt, opts.get("max_tokens") or 4096,
+                        lambda cost: _add_usage(total, cost), plan_frame(steps)["plan"], repair=hold)
+                    if missing:
+                        if report["state"] != "waiting":
+                            report["state"] = "insufficient"
+                        report["notes"].append("Missing results for " + ", ".join(dict.fromkeys(s.tool for s in missing)) + ".")
+                    report["escalated"] = escalate
+                    for action in graph.steps:
+                        if action.tool in ("answer", "verify"):
+                            action.state = report["state"]
+                        elif action.state == "pending":
+                            action.state = "skipped"
+                    report["steps"] = graph.frame()
                     if cancel.is_set():
                         return
+                    if hold and not deep and not escalate:
+                        yield text
+                        text = ""
                     yield {"assessment": report}
-                if deep and text:
+                if hold and text:
                     yield text
             break
         if parallel_tool_calls is False and len(calls) > 1:
@@ -283,46 +438,25 @@ def stream_with_tools(backend: Backend, messages: List[dict], cancel: threading.
             break
         msgs.append({"role": "assistant", "content": "", "tool_calls": calls})
         gap = False
-        for c in calls:
-            name = c["function"].get("name", "")
-            bad_args = None
-            try:
-                args = arguments(c["function"].get("arguments", "{}"), schemas[name], web=name == "web_search")
-            except ValueError as exc:
-                args, bad_args = {}, str(exc)
-            query = str(args.get("query", "")).strip()
-            kind = "docs" if name == "search_documents" else "web" if name == "web_search" else "tool"
-            if kind == "docs" and kb_collections:
-                query = local_query(query, messages)
-            if kind == "web":  # one or two cleaned queries, dated when they ask for something recent
-                plan = plan_queries(args, ctx.now(), ctx.user_text)
-                query = " · ".join(p["q"] for p in plan)
-            ev = {"query": query, "kind": kind} if kind != "tool" else \
-                {"query": _arg_summary(name, args), "kind": "tool", "tool": name}
-            if policy:
-                ev["event_id"] = str(len(outcomes) + 1)
-                previous = next((o for o in reversed(outcomes) if o["tool"] == name), None)
-                if previous and not previous["success"]:
-                    ev["retry"] = True
-            yield {"search": {**ev, "status": "searching"}}
+        batch = _dispatch(calls, schemas, plugins, ctx, messages, cancel, recovery, rnd, graph, event_count,
+                          kb_collections, kb_min_similarity, parallel_tool_calls)
+        event_count += len(calls)
+        for item in batch:
+            if isinstance(item, dict):
+                yield item
+                continue
+            c, args, ev, step, deferred, value, error = item
+            name = c["function"]["name"]
+            kind, query = ev["kind"], ev["query"]
+            if deferred:
+                msgs.append({"role": "tool", "tool_call_id": c.get("id", ""), "content": str(error)})
+                continue
             succeeded = False
             try:
-                raw = c["function"].get("arguments")
-                if bad_args:
-                    # Preserve valid fields when a schema check failed. Only
-                    # sanitize data the next template cannot parse safely.
-                    try:
-                        args = arguments(raw, None)
-                    except ValueError:
-                        c["function"] = {**c["function"], "arguments": "{}"}
-                recovery.start(name, raw, args, bad_args, rnd)
-                if bad_args:
-                    raise ValueError(bad_args)
+                if error:
+                    raise error
                 if kind == "docs":
-                    colls = kb_collections or []
-                    if args.get("collection") in colls:
-                        colls = [args["collection"]]
-                    found = shared.KB.search(query, colls, min_similarity=kb_min_similarity) if (shared.KB and query and colls) else []
+                    found = value
                     budget = evidence_budget(getattr(backend, "ctx", None), msgs, opts.get("max_tokens"))
                     found = select_evidence(found, query, budget)
                     if compact:
@@ -349,7 +483,7 @@ def stream_with_tools(backend: Backend, messages: List[dict], cancel: threading.
                     else:
                         content = "\n\n".join(parts) or "No supporting passages found. Say that the documents do not establish the answer. Do not invent a citation."
                 elif kind == "web":
-                    found = web_search(plan) if plan else []
+                    found = value
                     results, parts = [], []
                     for r in found:
                         body = source_excerpt(r["snippet"] + ("\n" + r["text"] if r.get("text") else ""))
@@ -361,14 +495,21 @@ def stream_with_tools(backend: Backend, messages: List[dict], cancel: threading.
                                         **({"passage": body[:1800]} if policy else {})})
                     content = "\n\n".join(parts) or "No results found. Say the search provided no evidence. Do not invent a citation."
                 else:
-                    content = ToolRegistry.run(plugins[name], args, ctx)
+                    content = value
                     results = []
                 made = ctx.take_made() if hasattr(ctx, "take_made") else []
                 succeeded = bool(results) if kind != "tool" else bool(made or str(content or "").strip() not in ("", "null", "[]", "{}"))
-                if policy and name == "make_file" and not made:
-                    succeeded = False
+                if policy and name in {"make_file", "excel_template", "excel_dashboard", "edit_workbook",
+                                       "preserve_workbook", "workbook_charts"}:
+                    suffix = "." + str(args["format"]).casefold() if name == "make_file" and args.get("format") else ""
+                    succeeded = any(f.get("name") and f.get("url") and f["name"].casefold().endswith(suffix)
+                                    for f in made)
+                    # Do not retry a potentially completed write after an ambiguous result.
+                    if not succeeded or not any(s.tool == name and s.state == "pending" for s in graph.steps):
+                        recovery.closed.add(name)
                 event = {**ev, "status": "done", "results": results, **({"files": made} if made else {})}
                 if policy:
+                    event["result_count"] = (len(results) or len(made) or 1) if succeeded else 0
                     event["outcome"] = "done" if succeeded else "insufficient"
                     if kind == "tool" and name in ("calculator", "convert_units", "analyze_table") and succeeded:
                         event["summary"] = str(content)[:350]
@@ -381,6 +522,8 @@ def stream_with_tools(backend: Backend, messages: List[dict], cancel: threading.
                                "Tell the user you couldn't search, and don't present guesses as current facts.")
                     recovery.closed.add(name)
                 event = {**ev, "status": "error", "error": str(e)[:300]}
+            if step:
+                step.state = event.get("outcome", "failed")
             if check:
                 check.add({"search": event})
             yield {"search": event}

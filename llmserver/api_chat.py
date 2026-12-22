@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 
 from . import state as shared
 from .api_generation import GenerationResponse, collect
+from .plan_metrics import PlanMetrics, Sample
 from .planning import PlanOptions, approved_steps, choose_mode, plan_frame
 from .quality import PROFILES, Sampling, apply_profile
 from .tool_contract import ToolProtocolError, check_choice
@@ -28,6 +29,8 @@ def register(app, deps):
     attached_files, user_text, clean_client_tools = deps.attached_files, deps.user_text, deps.clean_client_tools
     check_member, require_model = deps.check_member, deps.require_model
     usage_recorder, do_embed = deps.usage_recorder, deps.do_embed
+
+    app.state.plan_metrics = PlanMetrics()
 
     class Message(BaseModel):
         model_config = {"extra": "allow"}  # e.g. tool_calls, tool_call_id
@@ -79,6 +82,7 @@ def register(app, deps):
 
     @app.post("/v1/chat/completions")
     async def chat(req: ChatRequest, request: Request):
+        started = time.perf_counter()
         if req.quality_profile is not None and req.quality_profile not in PROFILES:
             raise HTTPException(status_code=400, detail="Unknown quality profile")
         purpose = request.headers.get("x-purpose", "")
@@ -170,7 +174,8 @@ def register(app, deps):
             if req.planning_mode:
                 mode = choose_mode(msgs, req.planning_mode, bool(files), review)
                 if mode != "fast":
-                    opts["task_plan"] = PlanOptions(mode, req.plan_preview, approved, verify or mode == "deep")
+                    opts["task_plan"] = PlanOptions(mode, req.plan_preview, approved, verify or mode == "deep",
+                                                    auto=req.planning_mode == "auto")
                     checker = None  # Worker checks the draft against the actual tool outcomes.
             else:
                 opts["task_plan"] = True
@@ -180,7 +185,8 @@ def register(app, deps):
             try:
                 for piece in await collect(request, deps.state["sched"], msgs, opts):
                     if isinstance(piece, dict) and "plan" in piece:
-                        preview = {**plan_frame(piece["plan"]), "available": piece["available"], "mode": mode}
+                        preview = {**plan_frame(piece["plan"]), "available": piece["available"],
+                                   "steps": piece["steps"], "mode": mode}
                     elif isinstance(piece, dict) and "usage" in piece:
                         preview_stats = piece
                 if not preview:
@@ -191,17 +197,20 @@ def register(app, deps):
 
         if req.stream:
             async def events(pieces):
+                sample = Sample(started) if mode else None
                 stats, n_chars, ok = {}, 0, False
                 try:
                     yield chunk({"role": "assistant"})
                     if mode:
                         yield frame(choices=[], planning_mode=mode)
                     async for piece in pieces:
+                        if sample:
+                            sample.observe(piece)
                         if checker:
                             checker.add(piece)
                         if isinstance(piece, dict):
                             if "plan" in piece:
-                                yield frame(choices=[], **plan_frame(piece["plan"]))
+                                yield frame(choices=[], **{**piece, **plan_frame(piece["plan"])})
                             elif "assessment" in piece:
                                 yield frame(choices=[], verification=piece["assessment"]["notes"], **piece)
                             elif "stage" in piece:
@@ -216,7 +225,10 @@ def register(app, deps):
                         n_chars += len(piece)
                         yield chunk({"content": piece})
                     if checker:
-                        yield frame(choices=[], verification=checker.report())
+                        notes = checker.report()
+                        if sample:
+                            sample.observe({"verification": notes})
+                        yield frame(choices=[], verification=notes)
                     ok = True
                     yield chunk({}, stats.get("finish_reason", "stop"))
                     if stats:  # OpenAI-style usage chunk (+ our speed figure)
@@ -226,6 +238,9 @@ def register(app, deps):
                     ok = False
                     yield f"data: {json.dumps({'error': {'message': str(e)}})}\n\n"
                 finally:
+                    if sample:
+                        app.state.plan_metrics.record(req.planning_mode, sample,
+                                                      ok and stats.get("finish_reason", "stop") == "stop")
                     await record(stats, n_chars, ok)
                 yield "data: [DONE]\n\n"
             return GenerationResponse(deps.state["sched"], msgs, opts, events, media_type="text/event-stream",

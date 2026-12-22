@@ -115,7 +115,7 @@ def choose_mode(messages, mode, files=False, review=False):
         return "deep"
     if (files or "</file>" in str(messages[-1].get("content")) or
             re.search(r"\b(news|latest|current|search|find|sources?|citations?|verify|compare|analy[sz]e|"
-                      r"documents?|calculate|convert|debug|plan|export|download|look up|web|reports?|"
+                      r"documents?|calculate|convert|debug|plan|export|download|look up|web|reports?|json|sections?|headings?|"
                       r"mới nhất|hiện nay|tin tức|tìm|so sánh|phân tích|tài liệu|tính|đổi|kế hoạch|xuất)\b", text)
             or (len(text) > 320 and len(set(text.split())) >= 20)):
         return "standard"
@@ -166,6 +166,7 @@ class PlanOptions:
     preview: bool = False
     approved: tuple = ()
     verify: bool = True
+    auto: bool = False
 
     def normalize(self, steps, tools, question, calculator=False, gap=False):
         """Bind display actions only to tools actually offered this round."""
@@ -193,9 +194,11 @@ class PlanOptions:
                     re.search(r"\b(?:search the web|online research|tìm trên web|tra cứu trực tuyến)\b", text)):
                 actions.insert(int(bool(actions and actions[0].startswith("[prepare]"))),
                                "[web_search] " + ("Tra cứu nguồn trực tuyến" if vi else "Find online sources"))
-            if ("make_file" in tools and "make_file" not in names and
+            if ("make_file" in tools and not names.intersection({"make_file", "excel_template", "excel_dashboard",
+                    "transform_table", "edit_workbook", "preserve_workbook", "workbook_charts"}) and
+                    not re.match(r"(?:how (?:can|do|to)|explain|show me how|cách|hướng dẫn|làm sao)\b", text) and
                     re.search(r"\b(?:make|create|export|generate|tạo|xuất)\b.{0,100}\b"
-                              r"(?:pptx|powerpoint|docx|slide deck|word document|trình chiếu)\b", text)):
+                              r"(?:pptx|powerpoint|docx|xlsx|excel file|slide deck|word document|trình chiếu)\b", text)):
                 actions.append("[make_file] " + ("Tạo tệp để tải xuống" if vi else "Create the downloadable file"))
         if not actions and not gap and self.mode == "deep":
             actions.append("[prepare] " + prepare)
@@ -205,7 +208,11 @@ class PlanOptions:
             actions = ["[calculator] " + ("Tính biểu thức" if vi else "Evaluate the expression")]
             answer = "Tính kết quả" if vi else "Calculate the result"
             verify = "Đối chiếu với máy tính" if vi else "Check against the calculator"
-        steps = actions[:6 if self.mode == "deep" else 3] + ["[answer] " + answer]
+        # Preserve a requested deliverable when a long draft contains redundant searches.
+        limit = 6 if self.mode == "deep" else 3
+        if len(actions) > limit and actions[-1].startswith("[make_file]"):
+            actions = actions[:limit-1] + actions[-1:]
+        steps = actions[:limit] + ["[answer] " + answer]
         if self.verify:
             steps.append("[verify] " + verify)
         return steps

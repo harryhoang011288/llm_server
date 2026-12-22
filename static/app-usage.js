@@ -13,6 +13,37 @@ function openUsage() {
   loadUsage();
 }
 
+function planningStats(box, modes, info) {
+  const table = document.createElement("table");
+  table.className = "stats";
+  table.setAttribute("aria-label", "Answer plans by requested mode");
+  table.innerHTML = '<tr><th>Answer plans</th><th class="n">Fast</th><th class="n">Auto</th>' +
+    '<th class="n">Standard</th><th class="n">Deep</th></tr>';
+  const ratio = (a, b) => b ? a + "/" + b : "—";
+  const ms = n => n == null ? "—" : n < 1000 ? Math.round(n) + " ms" : (n / 1000).toFixed(2) + " s";
+  for (const [label, value] of [
+    ["Complete", m => ratio(m.complete, m.requests)],
+    ["Tools succeeded", m => ratio(m.successes, m.tools)],
+    ["Corrections accepted", m => ratio(m.repairs, m.attempts)],
+    ["Evidence flags", m => ratio(m.flagged, m.checked)],
+    ["Escalated to Deep", m => m.escalated || "—"],
+    ["Planning", m => ms(m.planning_ms)],
+    ["First token", m => ms(m.first_ms)],
+    ["Total time", m => ms(m.total_ms)]
+  ]) {
+    const row = table.insertRow();
+    row.insertCell().textContent = label;
+    for (const mode of ["fast", "auto", "standard", "deep"]) {
+      const cell = row.insertCell();
+      cell.className = "n";
+      cell.textContent = value(modes[mode]);
+    }
+  }
+  box.append(table, info("Last 128 chats per mode since startup · Median times · First token includes queue time."),
+    info("Complete means a finished reply with no unresolved checks. Evidence flags indicate possible unsupported claims. " +
+      "Use the bilingual benchmark to measure accuracy."));
+}
+
 async function refreshMonitor(session) {
   const visible = () => session === monitorSession && isAdmin() && $("usage").classList.contains("open");
   if (!visible()) return;
@@ -81,6 +112,7 @@ async function refreshMonitor(session) {
         g.used_mib + " / " + g.total_mib + " MiB used · " +
         (m.adaptive ? "Adaptive limit " + m.limit + " of " + m.parallel : "Fixed limit")));
     } else if (m.adaptive) box.append(info("GPU readings unavailable · Limit " + m.limit + " of " + m.parallel));
+    if (m.planning) planningStats(box, m.planning, info);
     $("liveStatus").textContent = "Updated " + new Date().toLocaleTimeString();
   } catch (e) {
     if (visible()) $("liveStatus").textContent = "Update failed";

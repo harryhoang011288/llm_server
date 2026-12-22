@@ -253,7 +253,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
 
     @app.get("/api/monitor")
     async def live_metrics():
-        return JSONResponse(snapshot(), headers={"Cache-Control": "no-store"})
+        return JSONResponse({**snapshot(), "planning": app.state.plan_metrics.snapshot()}, headers={"Cache-Control": "no-store"})
 
     @app.get("/metrics")
     async def export_metrics():
