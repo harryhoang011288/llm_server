@@ -327,6 +327,10 @@ const taskProgress = (() => {
 
   function update(panel, m, streaming) {
     if (!m.plans?.length) return;
+    // A chat saved midstream may be opened after a server or browser restart.
+    if (m.planId && !m.finish && !m._pause && !streaming) {
+      for (const row of m.progress || []) if (running(row)) row.state = "paused";
+    }
     const version = m.plans.length - 1;
     const rows = m.progress || m.plans[version].map(label => ({label}));
     const key = [version, m.stage, m.finish, !!m._pause, m.planId, m.searches?.length, ...rows.map(row => row.state)].join(",");

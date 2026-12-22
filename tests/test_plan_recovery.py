@@ -185,3 +185,18 @@ def test_expanded_cases():
         expected = en[2]
         assert correct(json.dumps(expected) if isinstance(expected, dict) else str(expected), expected)
         assert not correct("wrong", expected)
+
+
+def test_implicit_calculator_result_survives_restart(tmp_path):
+    question = "Calculate 32*13"
+    cp = session(tmp_path, text=question)
+    calculator = Tool("calculator", "Calculate", None, lambda *_: pytest.fail("duplicate call"))
+
+    def execute(checkpoint):
+        return list(stream_with_tools(Script("416"), messages(question), threading.Event(),
+                    task_plan=PlanOptions("standard", checkpoint=checkpoint), server_tools=[calculator]))
+    first = execute(cp)
+    restored = execute(session(tmp_path, cp.token, text=question))
+    result = [e["search"] for e in restored if "search" in e]
+    assert len(result) == 1 and result[0]["reused"]
+    assert result[0]["summary"] == next(e["search"]["summary"] for e in first if "search" in e)

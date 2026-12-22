@@ -476,6 +476,8 @@ def _stream(backend: Backend, messages: List[dict], cancel: threading.Event,
                                       event_id=str(event_count + 1), status="done", outcome="done",
                                       summary=str(value), results=[], elapsed_ms=elapsed, result_count=1)
                             check.add({"search": ev})
+                            if checkpoint:
+                                checkpoint.result(step, ev, value)
                             yield {"search": ev}
                     missing = graph.missing()
                     # Ask only for a skipped, authorized action. Never synthesize arguments
