@@ -676,7 +676,9 @@ class Auth:
         st = request.state
         st.user, st.client, st.via = None, "web chat", "open"
         key = self.request_key(request)
-        if self.is_local(request):
+        # An expired MCP credential must never grant a client the local admin's file list.
+        explicit_mcp_key = request.url.path == "/mcp" and ("authorization" in request.headers or "x-api-key" in request.headers)
+        if self.is_local(request) and not explicit_mcp_key:
             u, name = self._key_user(key) if key else (None, None)
             st.user, st.client, st.via = u or self.accounts.admin(), name or "this PC", "local"
             return True

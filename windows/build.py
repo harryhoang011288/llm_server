@@ -6,6 +6,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 
 FILES = {  # path inside install folder -> source
+    "OFFICE_MCP.md": os.path.join(ROOT, "OFFICE_MCP.md"),
     "app/VERSION": os.path.join(ROOT, "VERSION"),
     "app/DATA_FORMAT": os.path.join(ROOT, "DATA_FORMAT"),
     "rollback.py": os.path.join(ROOT, "tools", "rollback.py"),
