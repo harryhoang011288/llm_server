@@ -227,5 +227,15 @@ def file_convert(store, file_id: FileId, target: Literal["pdf", "txt"] = "pdf", 
 
 @tool(writes=True)
 def ppt_create(store, title: Title, content: Body, filename: str = "Presentation.pptx"):
-    """Create a PowerPoint from Markdown. Start each slide with ## Heading and use concise bullet points."""
-    return store.save(filename, "pptx", build_pptx(title, parse_markdown(content)))
+    """Create PowerPoint. The title automatically adds slide 1. Supply ONLY content slides in Markdown, one ## Heading per topic with short bullets. Never add a title or welcome slide."""
+    from pptx import Presentation
+
+    blocks = parse_markdown(content)
+    if blocks and blocks[0][0] == "heading":
+        heading = re.sub(r"^slide\s*1\s*[:.\-–—]\s*", "", blocks[0][2].strip().casefold())
+        if heading in {title.strip().casefold(), "title slide", "cover slide", "title page"}:
+            # The renderer uses leading text as the cover subtitle.
+            blocks.pop(0)
+    blob = build_pptx(title, blocks)
+    count = len(Presentation(io.BytesIO(blob)).slides)
+    return {**store.save(filename, "pptx", blob), "slide_count": count}
