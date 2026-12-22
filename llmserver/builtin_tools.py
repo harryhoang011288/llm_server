@@ -109,9 +109,11 @@ def _tool_datetime(args, ctx):
 def hosts_in(text: str) -> set:
     """Host names mentioned in a text (links and bare domains like example.com)."""
     out = {m.group(1).strip("[]").lower() for m in re.finditer(r"(?i)\bhttps?://(\[[0-9a-f:.]+\]|[^/\s:?#\[\]\"'<>]+)", text or "")}
-    for m in re.finditer(r"(?i)\b(?:https?://)?((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62})\b",
-                         text or ""):
-        out.add(m.group(1).lower())
+    # Whole runs first, then a check of each: one regex for both retries from every dot of a long run.
+    for run in re.findall(r"(?i)[a-z0-9.-]+", text or ""):
+        if "." in run and len(run) <= 300:  # a host name has at most 253 characters
+            for m in re.finditer(r"(?i)\b((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62})\b", run):
+                out.add(m.group(1).lower())
     return out
 
 
@@ -144,7 +146,7 @@ def _tool_read_url(args, ctx):
     path = httpx.URL(final).path.lower()
     title = ""
     if "html" in ctype or (not ctype and r.text.lstrip()[:1] == "<"):
-        m = re.search(r"(?is)<title[^>]*>(.*?)</title>", r.text[:200_000])
+        m = re.search(r"(?i)<title[^>]{0,200}>([^<]{0,1000})", r.text[:200_000])
         title = html_to_text(m.group(1))[:200] if m else ""
         text = html_to_text(r.text[:1_500_000])
     elif ctype == "application/pdf" or path.endswith(".pdf"):

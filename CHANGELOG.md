@@ -7,6 +7,9 @@ First versioned distribution of LLM Server.
 - Count sign-in attempts before checking the password and check at most two at a time, so a burst of wrong passwords cannot stall other requests. Refuse requests over 64 MB with HTTP 413 (knowledge base uploads are exempt).
 - Install a tested llama.cpp release instead of the newest one and check the engine's SHA-256, also for tray updates. Add `-EngineTag` on Windows. Newer installed engines are kept.
 - Read API keys again only when the settings file changes, so a briefly locked file no longer fails requests. Serialize user changes and model downloads that arrive at the same time.
+- Read web pages in one pass with a total time limit, so a hostile or very slow page cannot freeze the server or block searches. Load images in replies only from this server and show others as links.
+- Retry the embedding engine after a failed load, a failed daily backup after an hour, and a service start with an unreadable settings file. Keep indexing after a database error and wait for a free document worker.
+- Stop an update when config.json cannot be read instead of replacing it without the password and keys. Put the old engine back when a tray update cannot swap files. Allow accented letters in the Windows data folder's path.
 
 - Support three inference slots and explicit llama.cpp prompt batch sizes. Compare slot counts, context and batch settings with the peak load driver.
 - Allow one small model round to use otherwise idle context while protecting the next grant for the waiting request. Count these grants in the monitor and Prometheus.

@@ -40,11 +40,34 @@ DDG_RETRY_PAUSE = float(os.environ.get("LLM_DDG_RETRY_PAUSE", 1.5))  # seconds b
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) llm-server/1.0"}
 
 
+_TAG_NAME = re.compile(r"/?[a-z][a-z0-9]*", re.I)
+_SKIPPED = {name: re.compile(f"</{name}\\s*>", re.I) for name in
+            ("script", "style", "noscript", "svg", "head", "nav", "footer", "form")}
+_NEW_LINE = re.compile(r"br|/(?:p|div|li|h\d)", re.I)
+
+
 def html_to_text(html: str) -> str:
+    """The readable text of a page. One pass, never searching the same part twice: a regex such as
+    <form.*?</form> takes minutes on a page of unclosed tags, and stops every other request meanwhile."""
     import html as htmllib
-    html = re.sub(r"(?is)<(script|style|noscript|svg|head|nav|footer|form)[^>]*>.*?</\1>", " ", html)
-    html = re.sub(r"(?i)<br\s*/?>|</p>|</div>|</li>|</h\d>", "\n", html)
-    text = htmllib.unescape(re.sub(r"<[^>]+>", " ", html))
+    out, pos, unclosed = [], 0, set()
+    while (start := html.find("<", pos)) >= 0:
+        end = html.find(">", start)
+        if end < 0:
+            break
+        out.append(html[pos:start])
+        m = _TAG_NAME.match(html, start + 1, end)
+        name = m.group().lower() if m else ""
+        pos = end + 1
+        if name in _SKIPPED and name not in unclosed:
+            close = _SKIPPED[name].search(html, pos)
+            if close:
+                pos = close.end()
+            else:
+                unclosed.add(name)
+        out.append("\n" if _NEW_LINE.fullmatch(name) else " ")
+    out.append(html[pos:])
+    text = htmllib.unescape("".join(out))
     text = re.sub(r"[ \t\r\f\v]+", " ", text)
     return re.sub(r"\n\s*\n+", "\n", text).strip()
 
@@ -234,8 +257,10 @@ def safe_get(url: str, headers: Optional[dict] = None, timeout: float = 6, max_r
     private address between the check and the connection. Redirects are followed by hand and
     checked the same way. Connects directly (no system proxy): a proxy would connect to the
     address itself. Reads at most max_bytes of the body (the rest is dropped); the response's
-    final address is in .url_final."""
+    final address is in .url_final. timeout is per read; all of it together may take twice as long,
+    so a site that sends a few bytes at a time can't hold a chat's slot."""
     import httpx
+    deadline = time.monotonic() + 2 * timeout
     with httpx.Client(timeout=timeout, follow_redirects=False, trust_env=False) as client:
         for _ in range(max_redirects + 1):
             u = httpx.URL(url)
@@ -255,6 +280,8 @@ def safe_get(url: str, headers: Optional[dict] = None, timeout: float = 6, max_r
                 body = bytearray()
                 for part in r.iter_bytes():
                     body += part
+                    if time.monotonic() > deadline:
+                        raise httpx.ReadTimeout(f"{u.host} is too slow")
                     if len(body) >= max_bytes:
                         del body[max_bytes:]
                         break

@@ -241,6 +241,9 @@ main() {
 
     local cfg_path="$DATA_DIR/config.json" earlier_server="" earlier_domain=""
     if [ -f "$cfg_path" ] && [ -n "$SYS_PY" ]; then
+        # An update keeps the password, app keys and settings, so it must not go on without them.
+        "$SYS_PY" -c 'import json, sys; sys.exit(not isinstance(json.load(open(sys.argv[1], encoding="utf-8-sig")), dict))' "$cfg_path" 2>/dev/null \
+            || die "the settings file $cfg_path can't be read (a typo?). Fix it or restore it from a backup, then run this again. Nothing was changed."
         earlier_server=$(json_get "$cfg_path" server_mode); earlier_domain=$(json_get "$cfg_path" domain)
         # An update keeps the earlier HTTPS choices unless given again.
         [ "$TLS_INTERNAL" = 1 ] || [ "$(json_get "$cfg_path" tls_internal)" != "true" ] || TLS_INTERNAL=1
@@ -525,7 +528,7 @@ path = e["CFG"]
 try:
     with open(path, encoding="utf-8-sig") as f:
         cfg = json.load(f)
-except (OSError, ValueError):
+except FileNotFoundError:
     cfg = {}
 rec = json.loads(e["REC"])
 server = e["SERVER_MODE"] == "1"

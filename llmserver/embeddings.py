@@ -8,7 +8,7 @@ import threading
 import time
 from typing import List
 
-from .backends import EmbeddingInputError, LlamaServerBackend, WATCHDOG_INTERVAL, WATCHDOG_MAX, WATCHDOG_WINDOW
+from .backends import EmbeddingInputError, LlamaServerBackend, WATCHDOG_BACKOFF, WATCHDOG_INTERVAL, WATCHDOG_MAX, WATCHDOG_WINDOW
 
 
 class EmbedHolder:
@@ -20,6 +20,7 @@ class EmbedHolder:
         self.error = None
         self._closing = threading.Event()
         self.restarts = 0
+        self.gave_up = False
         if self.model == "echo":           # fake vectors, for testing without a GPU
             self.backend = "echo"
         elif self.model and args.llama_server:
@@ -30,16 +31,24 @@ class EmbedHolder:
         recent = []
         while not self._closing.wait(WATCHDOG_INTERVAL):
             b = self.backend
-            if isinstance(b, LlamaServerBackend) and b.proc.poll() is not None:
+            exited = isinstance(b, LlamaServerBackend) and b.proc.poll() is not None
+            # A failed load is retried as well: often the GPU memory was only full for a moment.
+            if exited or self.status == "error":
                 now = time.time()
                 recent = [t for t in recent if now - t < WATCHDOG_WINDOW]
                 if len(recent) >= WATCHDOG_MAX:
-                    self.backend, self.error = None, "The embedding engine keeps crashing; see logs"
+                    self.backend, self.gave_up = None, True
+                    self.error = "The embedding engine keeps failing; see logs. Last problem: " + (self.error or "it exited")
                     return
+                delay = WATCHDOG_BACKOFF[min(len(recent), len(WATCHDOG_BACKOFF) - 1)]
                 recent.append(now)
                 self.restarts += 1
-                print("Watchdog: the embedding engine exited; restarting it")
+                print(f"Watchdog: the embedding engine {'exited' if exited else 'failed to load'}; "
+                      f"restarting it in {delay:.0f} s")
                 self.backend = None
+                if self._closing.wait(delay):
+                    return
+                self.error = None
                 self._load(args)
 
     def _load(self, args):

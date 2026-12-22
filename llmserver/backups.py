@@ -87,6 +87,12 @@ class Backups:
             while os.path.exists(final):  # two in the same second
                 final = os.path.join(self.dest, f"{name[:-4]}-{n}.zip"); n += 1
             part = final + ".part"
+            for n in os.listdir(self.dest):  # left by a backup that was cut off (only one runs at a time)
+                if n.startswith(self.PREFIX) and n.endswith(".zip.part"):
+                    try:
+                        os.remove(os.path.join(self.dest, n))
+                    except OSError:
+                        pass
             try:
                 with tempfile.TemporaryDirectory() as tmp, \
                         zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED) as z:
@@ -96,7 +102,10 @@ class Backups:
                             self._copy_sqlite(src, copy)
                             z.write(copy, arc)
                         else:
-                            z.write(src, arc)
+                            try:
+                                z.write(src, arc)
+                            except FileNotFoundError:
+                                pass  # deleted since the list was made, e.g. a knowledge-base document
                     z.writestr("BACKUP.txt", "LLM Server backup made " + time.strftime("%Y-%m-%d %H:%M:%S") +
                                ".\nTo restore, stop the server and close reporting connections. Move the old "
                                "stats.db, stats.db-wal and stats.db-shm aside together if present.\n"
@@ -172,20 +181,24 @@ class Backups:
             target = time.mktime((t.tm_year, t.tm_mon, t.tm_mday + 1, self.hour, 0, 0, 0, 0, -1))
         return target - now
 
+    def _run_scheduled(self):
+        """A failed backup is tried again after an hour, up to 3 times, not only the next night."""
+        for wait in (3600, 3600, None):
+            try:
+                self.run()
+                return
+            except Exception:  # run() has logged it
+                if wait:
+                    time.sleep(wait)
+
     def start_schedule(self):
         def loop():
             # Catch up at start if the newest backup is more than a day old (the server was off).
             newest = self.list()[:1]
             if not newest or time.time() - newest[0]["time"] > 26 * 3600:
                 time.sleep(120)  # let the server settle first
-                try:
-                    self.run()
-                except Exception:
-                    pass
+                self._run_scheduled()
             while True:
                 time.sleep(max(60, self.seconds_until_next()))
-                try:
-                    self.run()
-                except Exception:
-                    pass
+                self._run_scheduled()
         threading.Thread(target=loop, daemon=True, name="backups").start()

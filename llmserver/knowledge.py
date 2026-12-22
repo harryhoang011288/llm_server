@@ -74,7 +74,8 @@ class KnowledgeBase:
         self.files = os.path.join(self.dir, "files")
         os.makedirs(self.files, exist_ok=True)
         self.embedder = embedder
-        self.db = sqlite3.connect(os.path.join(self.dir, "knowledge.db"), check_same_thread=False)
+        self.db = sqlite3.connect(os.path.join(self.dir, "knowledge.db"), check_same_thread=False,
+                                  timeout=30)  # a backup can hold the file for a while
         self.lock = threading.RLock()
         with self.lock:
             self.db.executescript("""
@@ -119,8 +120,10 @@ class KnowledgeBase:
 
     def _upgrade_embeddings(self):
         """Re-indexes documents made without (or with a different) embedding model."""
-        if not self._embed_ready(wait=900):
-            return
+        while not self._embed_ready(wait=900):
+            if not self.embedder or self.embedder.status == "off" or getattr(self.embedder, "gave_up", False):
+                return
+            time.sleep(5)  # its watchdog is retrying a failed load
         with self.lock:
             stale = [r[0] for r in self.db.execute(
                 "SELECT id FROM docs WHERE status = 'ready' AND IFNULL(embed_model, '') != ?",
@@ -297,80 +300,87 @@ class KnowledgeBase:
 
     # ---- indexing (one document at a time, in the background)
     def _worker(self):
-        import numpy as np
         while True:
             did = self.queue.get()
-            with self.lock:
-                row = self.db.execute("SELECT path, name, collection FROM docs WHERE id = ?", (did,)).fetchone()
-            if not row:
-                continue
-            path, name, coll = row
-            path = self._locate(path, coll, name)
             try:
+                self._index(did)
+            except Exception as e:  # e.g. a locked or full disk: this thread must go on to the next document
+                print(f"Indexing document {did} failed:", e)
+
+    def _index(self, did: str):
+        import numpy as np
+        with self.lock:
+            row = self.db.execute("SELECT path, name, collection FROM docs WHERE id = ?", (did,)).fetchone()
+        if not row:
+            return
+        path, name, coll = row
+        path = self._locate(path, coll, name)
+        try:
+            with self.lock:
+                self.db.execute("UPDATE docs SET status = 'indexing', error = NULL WHERE id = ?", (did,))
+                self.db.commit()
+            with open(path, "rb") as f:
+                data = f.read(MAX_FILE_BYTES + 1)
+            for attempt in range(5):
+                try:
+                    # With a cancel event it waits its turn; without one a busy moment is an error at once.
+                    pieces = document(name, data, cancel=threading.Event(), index=True)
+                    break
+                except WorkerBusy:
+                    if attempt == 4:
+                        raise
+                    time.sleep(.1 * 2**attempt)
+            del data
+            if not pieces:
+                raise FileError("No text found in this file")
+            self.progress[did] = [0, len(pieces)]
+            use_emb = self._embed_ready(wait=600)
+            embs = []
+            prior = {}
+            if use_emb:
                 with self.lock:
-                    self.db.execute("UPDATE docs SET status = 'indexing', error = NULL WHERE id = ?", (did,))
-                    self.db.commit()
-                with open(path, "rb") as f:
-                    data = f.read(MAX_FILE_BYTES + 1)
-                for attempt in range(5):
-                    try:
-                        pieces = document(name, data, index=True)
-                        break
-                    except WorkerBusy:
-                        if attempt == 4:
-                            raise
-                        time.sleep(.1 * 2**attempt)
-                del data
-                if not pieces:
-                    raise FileError("No text found in this file")
-                self.progress[did] = [0, len(pieces)]
-                use_emb = self._embed_ready(wait=600)
-                embs = []
-                prior = {}
+                    prior = dict(self.db.execute(
+                        "SELECT c.text,c.emb FROM chunks c JOIN docs d ON d.id=c.doc_id "
+                        "WHERE c.doc_id=? AND d.embed_model=? AND c.emb IS NOT NULL LIMIT 2048",
+                        (did, self.embedder.name)))
+            for i in range(0, len(pieces), 16):
+                batch = pieces[i:i + 16]
                 if use_emb:
-                    with self.lock:
-                        prior = dict(self.db.execute(
-                            "SELECT c.text,c.emb FROM chunks c JOIN docs d ON d.id=c.doc_id "
-                            "WHERE c.doc_id=? AND d.embed_model=? AND c.emb IS NOT NULL LIMIT 2048",
-                            (did, self.embedder.name)))
-                for i in range(0, len(pieces), 16):
-                    batch = pieces[i:i + 16]
-                    if use_emb:
-                        fresh = list(dict.fromkeys(t for _, t in batch if t not in prior))
-                        if fresh:
-                            vecs = self.embedder.embed([self._prefix("doc") + t[:2000] for t in fresh])
-                            for t, v in zip(fresh, vecs, strict=True):
-                                prior[t] = np.asarray(v, dtype=np.float32).tobytes()
-                        embs.extend(prior[t] for _, t in batch)
-                    else:
-                        embs += [None] * len(batch)
-                    self.progress[did] = [min(i + 16, len(pieces)), len(pieces)]
-                with self.lock, self.db:
-                    current = self.db.execute("SELECT chunks FROM docs WHERE id=?", (did,)).fetchone()
-                    if not current:
-                        continue  # superseded or deleted while indexing
-                    retired = [] if current[0] else self.db.execute(
-                        "SELECT id,path FROM docs WHERE collection=? AND name=? AND chunks>0",
-                        (coll, name)).fetchall()
-                    for old, _ in retired:
-                        self.db.execute("DELETE FROM chunks WHERE doc_id=?", (old,))
-                        self.db.execute("DELETE FROM docs WHERE id=?", (old,))
-                    self.db.execute("DELETE FROM chunks WHERE doc_id = ?", (did,))
-                    self.db.executemany(
-                        "INSERT INTO chunks (doc_id, collection, page, text, emb) VALUES (?, ?, ?, ?, ?)",
-                        [(did, coll, p, t, e) for (p, t), e in zip(pieces, embs)])
-                    self.db.execute("UPDATE docs SET status = 'ready', chunks = ?, embed_model = ? WHERE id = ?",
-                                    (len(pieces), self.embedder.name if use_emb else None, did))
-                    self.db.commit()
-                    self._invalidate(coll)
-                    for _, old_path in retired:
-                        self._unlink(self._locate(old_path, coll, name))
-            except Exception as e:
-                with self.lock:
-                    self.db.execute("UPDATE docs SET status = 'error', error = ? WHERE id = ?", (str(e)[:300], did))
-                    self.db.commit()
-            finally:
-                self.progress.pop(did, None)
+                    fresh = list(dict.fromkeys(t for _, t in batch if t not in prior))
+                    if fresh:
+                        vecs = self.embedder.embed([self._prefix("doc") + t[:2000] for t in fresh])
+                        for t, v in zip(fresh, vecs, strict=True):
+                            prior[t] = np.asarray(v, dtype=np.float32).tobytes()
+                    embs.extend(prior[t] for _, t in batch)
+                else:
+                    embs += [None] * len(batch)
+                self.progress[did] = [min(i + 16, len(pieces)), len(pieces)]
+            with self.lock, self.db:
+                current = self.db.execute("SELECT chunks FROM docs WHERE id=?", (did,)).fetchone()
+                if not current:
+                    return  # superseded or deleted while indexing
+                retired = [] if current[0] else self.db.execute(
+                    "SELECT id,path FROM docs WHERE collection=? AND name=? AND chunks>0",
+                    (coll, name)).fetchall()
+                for old, _ in retired:
+                    self.db.execute("DELETE FROM chunks WHERE doc_id=?", (old,))
+                    self.db.execute("DELETE FROM docs WHERE id=?", (old,))
+                self.db.execute("DELETE FROM chunks WHERE doc_id = ?", (did,))
+                self.db.executemany(
+                    "INSERT INTO chunks (doc_id, collection, page, text, emb) VALUES (?, ?, ?, ?, ?)",
+                    [(did, coll, p, t, e) for (p, t), e in zip(pieces, embs)])
+                self.db.execute("UPDATE docs SET status = 'ready', chunks = ?, embed_model = ? WHERE id = ?",
+                                (len(pieces), self.embedder.name if use_emb else None, did))
+                self.db.commit()
+                self._invalidate(coll)
+                for _, old_path in retired:
+                    self._unlink(self._locate(old_path, coll, name))
+        except Exception as e:
+            with self.lock:
+                self.db.execute("UPDATE docs SET status = 'error', error = ? WHERE id = ?", (str(e)[:300], did))
+                self.db.commit()
+        finally:
+            self.progress.pop(did, None)
 
     # ---- search
     def _matrix(self, coll: str):

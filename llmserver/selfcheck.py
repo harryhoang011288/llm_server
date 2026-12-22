@@ -158,7 +158,8 @@ def check_embeddings(embedder) -> dict:
     err = (getattr(embedder, "error", "") or "").strip()
     return item("embeddings", name, "fail", "Not running" + (f": {err[:300]}" if err else "."),
                 "Read logs/llama-server-embeddings.log in the data folder. Knowledge-base search falls back to "
-                "matching words until it runs again; restarting the server retries it.")
+                "matching words until it runs again. The server retries it up to 5 times in 10 minutes; "
+                "after that, restart the server.")
 
 
 def check_disk(folders: List[tuple]) -> dict:

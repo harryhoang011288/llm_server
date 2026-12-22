@@ -124,6 +124,13 @@ const hasMd = () => window.marked && window.DOMPurify;
 function renderMarkdown(el, text, streaming = false) {
   if (!hasMd()) { el.textContent = text; el.style.whiteSpace = "pre-wrap"; return; }
   el.innerHTML = DOMPurify.sanitize(marked.parse(text, { gfm: true, breaks: true }));
+  // The page's policy blocks images from other sites (their address could carry chat text out): show a link.
+  el.querySelectorAll("img").forEach(img => {
+    if (/^(data|blob):/i.test(img.src) || img.src.startsWith(location.origin + "/")) return;
+    const a = document.createElement("a");
+    a.href = img.src; a.textContent = img.alt || img.src;
+    img.replaceWith(a);
+  });
   el.querySelectorAll("a").forEach(a => { a.target = "_blank"; a.rel = "noopener noreferrer"; });
   if (streaming) return; // Highlight and attach actions only once the reply settles.
   el.querySelectorAll("pre > code").forEach(code => {

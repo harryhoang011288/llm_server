@@ -29,8 +29,8 @@ function Test-Admin {
 
 # Remembers the choice in config.json (the tray reads it to show the checkmark).
 function Set-BootFlag([bool]$on) {
-    $code = "import json,sys;p=sys.argv[1];c=json.load(open(p,encoding='utf-8-sig'));" +
-            "c['start_at_boot']=sys.argv[2]=='1';json.dump(c,open(p,'w',encoding='utf-8'),indent=2)"
+    $code = "import json,os,sys;p=sys.argv[1];c=json.load(open(p,encoding='utf-8-sig'));" +
+            "c['start_at_boot']=sys.argv[2]=='1';t=p+'.new';f=open(t,'w',encoding='utf-8');json.dump(c,f,indent=2);f.close();os.replace(t,p)"
     & $py -c $code $cfgPath $(if ($on) { "1" } else { "0" })
 }
 
