@@ -101,6 +101,112 @@ def test_login_lockout(make_server):
         "/login", json={"username": "admin", "password": "admin-pass-1"}).status_code == 200
 
 
+def test_parallel_sign_ins_cannot_pass_the_lockout(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from llmserver.accounts import Accounts, LOCKOUT_FAILURES
+    db = Accounts(tmp_path / "accounts.db")
+    with ThreadPoolExecutor(20) as pool:
+        assert sum(pool.map(lambda _: db.start_attempt("10.0.0.1"), range(60))) == LOCKOUT_FAILURES
+    assert db.start_attempt("10.0.0.2")
+    db.clear_failures("10.0.0.1")
+    assert db.start_attempt("10.0.0.1")
+
+
+def test_sign_in_burst_checks_two_passwords_at_a_time(tmp_path, monkeypatch):
+    import asyncio
+    import threading
+    import time
+    from llmserver import api_accounts
+    from llmserver.accounts import Accounts, Auth
+    from llmserver.api import build_app
+    from llmserver.backends import EchoBackend
+    from llmserver.stats import Stats
+    accounts = Accounts(tmp_path / "accounts.db")
+    accounts.set_password(accounts.admin()["id"], "admin-pass-12")
+    running, peak, checked, lock = 0, 0, 0, threading.Lock()
+
+    def slow_check(*_):
+        nonlocal running, peak, checked
+        with lock:
+            running += 1
+            checked += 1
+            peak = max(peak, running)
+        time.sleep(0.05)
+        with lock:
+            running -= 1
+        return False
+
+    monkeypatch.setattr(api_accounts, "verify_password", slow_check)
+    app = build_app(EchoBackend(), None, 4, 64, auth=Auth(None, None, None, accounts),
+                    stats=Stats(str(tmp_path / "stats.db")))
+
+    async def burst():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1") as c:
+            return await asyncio.gather(*(c.post("/login", json={"username": "admin", "password": "x"})
+                                          for _ in range(40)))
+    codes = [r.status_code for r in asyncio.run(burst())]
+    assert (codes.count(401), codes.count(429), checked, peak) == (10, 30, 10, 2)
+
+
+def test_oversized_requests_are_refused(make_server):
+    s = make_server("--model", "echo")
+
+    def body():
+        for _ in range(65):
+            yield b" " * (1 << 20)
+    # No Content-Length: the bytes are counted as they arrive.
+    for method, path in (("PUT", "/api/chats/big"), ("POST", "/v1/chat/completions"), ("POST", "/api/chat")):
+        r = s.client.request(method, path, content=body(), headers={"Content-Type": "application/json"})
+        assert r.status_code == 413 and "64 MB" in r.json()["detail"], path
+    r = s.client.put("/api/chats/ok", content=b'{"messages": []}' + b" " * (41 << 20))
+    assert r.status_code == 200
+    # Adding many documents at once is not limited.
+    files = [("files", (f"{i}.txt", b"x" * (23 << 20))) for i in range(3)]
+    assert s.post("/api/kb/upload", data={"collection": "none"}, files=files).status_code != 413
+
+
+def test_users_changed_at_the_same_time(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from llmserver.accounts import Accounts
+    db = Accounts(tmp_path / "accounts.db")
+
+    def attempt(change):
+        try:
+            change()
+            return "ok"
+        except ValueError as e:
+            return str(e)
+    with ThreadPoolExecutor(8) as pool:
+        made = list(pool.map(lambda _: attempt(lambda: db.create("maria", "maria-pass-1", "admin")), range(8)))
+        assert sorted(set(made)) == ["That username is taken", "ok"] and made.count("ok") == 1
+        # Two admins removing each other must leave one.
+        gone = list(pool.map(lambda u: attempt(lambda: db.update(u["id"], role="member")), db.all()))
+    assert gone.count("ok") == 1 and db.admin()
+
+
+def test_keys_are_read_only_when_the_settings_change(tmp_path, monkeypatch):
+    from llmserver import accounts
+    path = str(tmp_path / "config.json")
+    accounts.write_json(path, {"session_secret": "ab" * 32, "api_keys": [{"id": "1", "hash": "x"}]})
+    auth = accounts.Auth(path, None, None, accounts.Accounts(tmp_path / "accounts.db"))
+    real, calls = accounts._load_json, []
+    monkeypatch.setattr(accounts, "_load_json", lambda p: calls.append(p) or real(p))
+    for _ in range(5):
+        auth._reload()
+    assert not calls and [k["id"] for k in auth.keys] == ["1"]
+    accounts.update_json(path, lambda cfg: cfg.update(api_keys=[]))
+    calls.clear()
+
+    def locked(p):
+        raise PermissionError(p)
+    monkeypatch.setattr(accounts, "_load_json", locked)
+    auth._reload()                       # another program holds the file: no error, tried again next time
+    assert auth.keys
+    monkeypatch.setattr(accounts, "_load_json", real)
+    auth._reload()
+    assert auth.keys == []
+
+
 def test_api_keys(make_server):
     s = make_server("--model", "echo")
     key = s.post("/api/keys", json={"name": "VS Code"}).json()["key"]

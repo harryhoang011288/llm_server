@@ -1,5 +1,6 @@
 """Watchdog (engine + supervisor), tray logic, engine updater, installer/scripts checks."""
 import base64
+import hashlib
 import importlib.util
 import io
 import json
@@ -229,7 +230,9 @@ def test_tray_engine_update_and_rollback(tray, monkeypatch, tmp_path):
     base = f"http://127.0.0.1:{port}/"
     names = [p.name for p in site.iterdir()] + ["llama-b9999-bin-win-cpu-x64.zip"]
     (site / "releases.json").write_text(json.dumps([{"tag_name": "b9999", "draft": False, "assets": [
-        {"name": n, "browser_download_url": base + n} for n in names]}]))
+        {"name": n, "browser_download_url": base + n,
+         **({"digest": "sha256:" + hashlib.sha256((site / n).read_bytes()).hexdigest()} if (site / n).exists() else {})}
+        for n in names]}]))
     inst = Path(tray.INSTALL_DIR)
     (inst / "engine" / "bin").mkdir(parents=True)
     (inst / "engine" / "bin" / "llama-server.exe").write_text("OLD")
@@ -260,6 +263,11 @@ def test_tray_engine_update_and_rollback(tray, monkeypatch, tmp_path):
     msg = tray.install_update(tray.check_update())
     assert msg.startswith("Update failed: the settings file") and tray.installed_engine() == "b9500 cuda-13.4"
     assert (inst / "config.json").read_text() == good[:20] and not (inst / "engine.new").exists()
+    # a download that isn't the file GitHub lists is refused before anything changes
+    (inst / "config.json").write_text(good)
+    with pytest.raises(ValueError, match="checksum"):
+        tray.install_update(dict(tray.check_update(), cudart_digest="sha256:" + "0" * 64))
+    assert tray.installed_engine() == "b9500 cuda-13.4"
     httpd.shutdown()
 
 

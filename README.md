@@ -288,8 +288,10 @@ Linux installer options: `--install-dir`, `--data-dir`, `--port`, `--ctx`, `--pa
 `--engine-tag bNNNN`, `--engine-file <llama.cpp .tar.gz>`; server mode: `--server-mode`, `--domain`,
 `--acme-email`, `--tls-internal` (Caddy's own certificate authority, for testing or a private network),
 `--proxy-port`, `--caddy-version`, `--caddy-file`, `--no-systemd`. `bash ./llm-server-v1.0.0.sh --help` lists them.
-The installer finds the latest llama.cpp and Caddy releases through GitHub's API; if that is rate
-limited it uses the "latest release" redirect, and `--engine-tag` / `--caddy-version` pin a version.
+The installers use a tested llama.cpp release and check its download. `--engine-tag` (Windows:
+`-EngineTag`) chooses another release, which is not checked; an engine that is already newer is kept.
+Caddy's latest release comes from GitHub's API or, if that is rate limited, the "latest release"
+redirect; `--caddy-version` pins a version.
 
 In a container without systemd, server mode writes the units but starts the same commands with
 `run.sh` (as the same users), without restart after a crash of the supervisor or a reboot.

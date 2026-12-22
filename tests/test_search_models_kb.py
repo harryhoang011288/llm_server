@@ -163,6 +163,24 @@ def manager(make_server, fake_hf, tmp_path):
                        env={"HF_ENDPOINT": fake_hf.url}), models
 
 
+def test_one_download_per_file(tmp_path, monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from llmserver.models import ModelManager
+    manager = ModelManager(None, str(tmp_path), None)
+    release, runs = threading.Event(), []
+    monkeypatch.setattr(manager, "_download", lambda did: (runs.append(did), release.wait(10)))
+    with ThreadPoolExecutor(8) as pool:
+        ids = set(pool.map(lambda _: manager.start_download("a/b", "m.gguf"), range(8)))
+    assert len(ids) == 1 and runs == list(ids)
+    manager.cancel(runs[0])
+    with pytest.raises(ValueError, match="still stopping"):  # its thread may still be writing
+        manager.start_download("a/b", "m.gguf")
+    release.set()
+    manager.downloads[runs[0]]["thread"].join()
+    assert manager.start_download("a/b", "m.gguf") not in ids and len(manager.download_list()) == 1
+
+
 def wait_downloads(s, timeout=30):
     end = time.time() + timeout
     while time.time() < end:
@@ -206,8 +224,9 @@ def test_download_resumes(manager):
     folder.mkdir()
     (folder / "Tiny-Q8_0.gguf.part").write_bytes(b"GGUF" + bytes(1_000_000 - 4))
     s.post("/api/downloads", json={"repo": "tester/Tiny-GGUF", "file": "Tiny-Q8_0.gguf"})
-    time.sleep(0.3)
-    d = s.get("/api/models").json()["downloads"][0]
+    end = time.time() + 15
+    while not (d := s.get("/api/models").json()["downloads"][0])["done"] and time.time() < end:
+        time.sleep(0.02)
     assert d["done"] >= 1_000_000                       # continued from the partial file
     wait_downloads(s)
     assert (folder / "Tiny-Q8_0.gguf").stat().st_size == 3_000_000

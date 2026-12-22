@@ -10,6 +10,7 @@ The icon is green when ready, amber while loading, red on error, grey when stopp
 Once a day it checks for a newer llama.cpp engine; "Update engine" installs it and
 puts the old one back automatically if the new one fails to load the model.
 """
+import hashlib
 import json
 import os
 import re
@@ -180,6 +181,7 @@ def pick_release(releases, prefer_major, cpu=False):
             a = next((a for a in rel.get("assets", []) if CPU_ASSET.match(a.get("name", ""))), None)
             if a:
                 return {"tag": rel["tag_name"], "ver": "cpu", "main": a["browser_download_url"],
+                        "main_digest": a.get("digest"),
                         "cudart": None, "label": f"{rel['tag_name']} cpu"}
             continue
         found = []
@@ -192,7 +194,8 @@ def pick_release(releases, prefer_major, cpu=False):
                 r"^cudart-.*win-cuda-(?:cu)?" + re.escape(ver) + r"-x64\.zip$", c["name"])), None)
             if cud:
                 found.append({"tag": rel["tag_name"], "ver": ver, "main": a["browser_download_url"],
-                              "cudart": cud["browser_download_url"]})
+                              "cudart": cud["browser_download_url"],
+                              "main_digest": a.get("digest"), "cudart_digest": cud.get("digest")})
         for major in (prefer_major, 12):
             same = sorted((f for f in found if f["ver"].split(".")[0] == str(major)),
                           key=lambda f: vkey(f["ver"]), reverse=True)
@@ -221,9 +224,15 @@ def check_update():
     return None
 
 
-def _download(url, dest):
+def _download(url, dest, digest=None):
+    """digest: "sha256:<hex>" from GitHub's release data; a file that doesn't match is refused."""
+    sha = hashlib.sha256()
     with http_get(url, timeout=60) as r, open(dest, "wb") as f:
-        shutil.copyfileobj(r, f, 1024 * 1024)
+        while chunk := r.read(1024 * 1024):
+            sha.update(chunk)
+            f.write(chunk)
+    if digest and digest != "sha256:" + sha.hexdigest():
+        raise ValueError(f"{os.path.basename(url)} failed its checksum")
 
 
 def _read_config_strict() -> dict:
@@ -294,9 +303,9 @@ def install_update(pick) -> str:
     for d in (new, tmp):
         shutil.rmtree(d, ignore_errors=True)
     os.makedirs(tmp)
-    _download(pick["main"], os.path.join(tmp, "main.zip"))
+    _download(pick["main"], os.path.join(tmp, "main.zip"), pick.get("main_digest"))
     if pick.get("cudart"):
-        _download(pick["cudart"], os.path.join(tmp, "cudart.zip"))
+        _download(pick["cudart"], os.path.join(tmp, "cudart.zip"), pick.get("cudart_digest"))
     with zipfile.ZipFile(os.path.join(tmp, "main.zip")) as z:
         z.extractall(new)
     exe = next((os.path.join(r, f) for r, _, fs in os.walk(new) for f in fs

@@ -12,7 +12,7 @@
   Installs:
     * Python 3.12 (only if no suitable Python 3.10+ is found; from python.org, no winget needed)
     * The LLM server (web chat + OpenAI/Ollama-compatible API + request queue)
-    * The latest official llama.cpp CUDA engine (no NVIDIA GPU, or -Cpu: the CPU engine)
+    * The official llama.cpp CUDA engine, a tested release (no NVIDIA GPU, or -Cpu: the CPU engine)
     * A model picked for your GPU's memory (8 GB: Qwen3.5 9B; 16 GB: 9B Q8; 24 GB: 27B;
       40 GB+: 35B-A3B; CPU only: Qwen3.5 4B, or 2B with little RAM, or 9B on 12+ cores and 24 GB+)
       + its vision file for images, and a small embedding model (~140 MB)
@@ -47,6 +47,7 @@
     -NoEmbeddings        don't download the embedding model (no /v1/embeddings for apps)
     -BackupDir <path>    daily backups go here (server default: <DataDir>\backups; PC: off unless set)
     -BackupKeep <n>      backups to keep, default 14
+    -EngineTag <bNNNN>   a llama.cpp release tag (default: the tested release)
     Server mode:
     -ServerMode          install as Windows services behind Caddy (HTTPS on ports 80/443)
     -Domain <name>       the public name, e.g. chat.example.com (its DNS A record -> this VM)
@@ -83,6 +84,7 @@ param(
     [string]$Domain = "",
     [string]$AcmeEmail = "",
     [int]$ProxyPort = 8001,
+    [string]$EngineTag = "",
     [string]$WinSWVersion = "v2.12.0",
     [string]$WinSWSha256 = "",
     [switch]$NoPause
@@ -208,6 +210,14 @@ function Set-PrivateFolder {
 function Get-RepoFolder([string]$Url) {
     if ($Url -match '^https://huggingface\.co/([^/]+)/([^/]+)/resolve/') { return "$($Matches[1])__$($Matches[2])" }
     return ""
+}
+
+# Stops if a download isn't the file it should be. No hash: a release chosen with -EngineTag.
+function Confirm-Sha256([string]$File, [string]$Want) {
+    if (-not $Want) { Info "No known checksum for this engine file; not checked."; return }
+    if ((Get-FileHash $File -Algorithm SHA256).Hash -ne $Want.ToUpper()) {
+        throw "The engine download failed its checksum; not installing it."
+    }
 }
 
 # A GitHub release's assets ("latest" or a tag).
@@ -594,50 +604,18 @@ function Install-LLMServer {
         "tzdata", "python-pptx>=1.0", "pint>=0.24")
 
     # --- 5. llama.cpp engine -----------------------------------------------
-    if ($device -eq "cpu") { Step "Getting the latest llama.cpp CPU engine" }
-    else { Step "Getting the latest llama.cpp CUDA engine" }
-    $preferMajor = 12
-    if ($driverMajor -ge 580) { $preferMajor = 13 }
-    $headers = @{ "User-Agent" = "llm-server-installer"; "Accept" = "application/vnd.github+json" }
-    $releases = Invoke-RestMethod "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=15" -Headers $headers
-
-    $pick = $null
-    foreach ($rel in $releases) {
-        if ($rel.draft) { continue }
-        $found = @()
-        if ($device -eq "cpu") {
-            $cpuAsset = $rel.assets | Where-Object { $_.name -match '^llama-(b\d+)-bin-win-cpu-x64\.zip$' } | Select-Object -First 1
-            if ($cpuAsset) {
-                $pick = [pscustomobject]@{ Tag = $rel.tag_name; Ver = "cpu"; Main = $cpuAsset; Cudart = $null }
-                break
-            }
-            continue
-        }
-        foreach ($a in $rel.assets) {
-            if ($a.name -match '^llama-(b\d+)-bin-win-cuda-(?:cu)?(\d+(?:\.\d+)+)-x64\.zip$') {
-                $verStr = $Matches[2]
-                $cudart = $rel.assets | Where-Object {
-                    $_.name -match ('^cudart-.*win-cuda-(?:cu)?' + [regex]::Escape($verStr) + '-x64\.zip$') } |
-                    Select-Object -First 1
-                if ($cudart) {
-                    $found += [pscustomobject]@{ Tag = $rel.tag_name; Ver = [version]$verStr
-                                                 Main = $a; Cudart = $cudart }
-                }
-            }
-        }
-        if ($found.Count -gt 0) {
-            $pick = $found | Where-Object { $_.Ver.Major -eq $preferMajor } | Sort-Object Ver -Descending | Select-Object -First 1
-            if (-not $pick) { $pick = $found | Where-Object { $_.Ver.Major -eq 12 } | Sort-Object Ver -Descending | Select-Object -First 1 }
-            if ($pick) { break }
-        }
-    }
-    if (-not $pick) { throw "Could not find a Windows $device build in the latest llama.cpp releases." }
-
+    if ($device -eq "cpu") { Step "Getting the llama.cpp CPU engine" }
+    else { Step "Getting the llama.cpp CUDA engine" }
     $engineDir = Join-Path $InstallDir "engine"
     $versionFile = Join-Path $engineDir "VERSION.txt"
-    $wanted = "$($pick.Tag) cuda-$($pick.Ver)"
-    if ($device -eq "cpu") { $wanted = "$($pick.Tag) cpu" }
     $exe = Get-ChildItem $engineDir -Recurse -Filter "llama-server.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+    # The tested build, unless -EngineTag names another one or a newer one is already installed.
+    $pickArgs = @((Join-Path $InstallDir "app\llm_server.py"), "engine-pick", "--os", "windows", "--device", $device,
+                  "--driver-major", "$driverMajor")
+    if ($EngineTag) { $pickArgs += @("--tag", $EngineTag) }
+    elseif ($exe -and (Test-Path $versionFile)) { $pickArgs += @("--installed", (Get-Content $versionFile -Raw).Trim()) }
+    $pick = (Invoke-Native $venvPy $pickArgs | Out-String) | ConvertFrom-Json
+    $wanted = $pick.label
     if ($exe -and (Test-Path $versionFile) -and ((Get-Content $versionFile -Raw).Trim() -eq $wanted)) {
         Info "Engine $wanted is already installed."
     } else {
@@ -646,15 +624,19 @@ function Install-LLMServer {
         $tmp = Join-Path $env:TEMP "llmserver-engine"
         if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }
         New-Item -ItemType Directory $tmp | Out-Null
-        Get-File $pick.Main.browser_download_url (Join-Path $tmp "main.zip")
-        if ($pick.Cudart) { Get-File $pick.Cudart.browser_download_url (Join-Path $tmp "cudart.zip") }
+        Get-File $pick.main (Join-Path $tmp "main.zip")
+        Confirm-Sha256 (Join-Path $tmp "main.zip") $pick.main_sha256
+        if ($pick.cudart) {
+            Get-File $pick.cudart (Join-Path $tmp "cudart.zip")
+            Confirm-Sha256 (Join-Path $tmp "cudart.zip") $pick.cudart_sha256
+        }
         Remove-Item $engineDir -Recurse -Force -ErrorAction SilentlyContinue
         New-Item -ItemType Directory $engineDir | Out-Null
         Expand-Archive (Join-Path $tmp "main.zip") -DestinationPath $engineDir -Force
         $exe = Get-ChildItem $engineDir -Recurse -Filter "llama-server.exe" | Select-Object -First 1
         if (-not $exe) { throw "llama-server.exe was not found in the downloaded engine." }
         # CUDA runtime DLLs go next to llama-server.exe
-        if ($pick.Cudart) { Expand-Archive (Join-Path $tmp "cudart.zip") -DestinationPath $exe.DirectoryName -Force }
+        if ($pick.cudart) { Expand-Archive (Join-Path $tmp "cudart.zip") -DestinationPath $exe.DirectoryName -Force }
         Set-Content $versionFile $wanted
         Remove-Item $tmp -Recurse -Force
     }

@@ -17,7 +17,7 @@ from .backends import DEFAULT_KV_CACHE, KV_CACHE_TYPES, Backend, ModelHolder, lo
 from .backups import Backups
 from .embeddings import EmbedHolder
 from .knowledge import KnowledgeBase
-from .models import ModelManager, detect_hardware, engine_for_tag, pick_engine, recommend_cpu_settings, recommend_settings
+from .models import ModelManager, detect_hardware, engine_for_tag, recommend_cpu_settings, recommend_settings
 from .stats import Stats
 from .tool_files import FileStore
 from .tool_registry import ToolRegistry
@@ -213,9 +213,8 @@ def main():
     p.add_argument("--vram-mb", type=int, default=0, help="With recommend: GPU memory in MB")
     p.add_argument("--ram-mb", type=int, default=0, help="With recommend --device cpu: RAM in MB")
     p.add_argument("--cores", type=int, default=0, help="With recommend --device cpu: physical CPU cores")
-    p.add_argument("--releases", default=None,
-                   help="With engine-pick: a file with GitHub's llama.cpp release list (JSON)")
-    p.add_argument("--tag", default=None, help="With engine-pick: use this release tag (no release list needed)")
+    p.add_argument("--tag", default=None, help="With engine-pick: this release instead of the tested one")
+    p.add_argument("--installed", default="", help="With engine-pick: the installed build; a newer one is kept")
     p.add_argument("--os", dest="target_os", choices=["linux", "windows"],
                    default="windows" if os.name == "nt" else "linux",
                    help="With engine-pick: which operating system's build")
@@ -238,15 +237,9 @@ def main():
     if args.device == "cpu":
         args.gpu_layers = 0
 
-    if args.mode == "engine-pick":  # used by the Linux installer: which llama.cpp files to download
-        if args.tag:
-            pick = engine_for_tag(args.tag, args.target_os, args.device, args.driver_major, args.arch)
-        else:
-            with open(args.releases, encoding="utf-8") as f:
-                pick = pick_engine(json.load(f), args.target_os, args.device, args.driver_major, args.arch)
-        if not pick:
-            sys.exit(f"No {args.target_os} {args.device} build in these llama.cpp releases")
-        print(json.dumps(pick))
+    if args.mode == "engine-pick":  # used by the installers: which llama.cpp files to download
+        print(json.dumps(engine_for_tag(args.tag, args.target_os, args.device, args.driver_major, args.arch,
+                                        args.installed)))
         return
 
     if args.mode == "hardware":  # used by the installers: GPU or CPU, memory, cores
