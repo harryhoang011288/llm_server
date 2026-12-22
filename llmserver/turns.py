@@ -29,13 +29,12 @@ def user_message(deps, user, text, ids, cancel=None):
     return dict(role="user", text=text, files=files, createdAt=int(time.time() * 1000))
 
 
-def save(db, owner, cid, chat, prefix):
+def save(db, owner, cid, chat, prefix, limited=False):
     chat.update(revision=uuid.uuid4().hex, updated=int(time.time() * 1000))
     try:
-        chat_store.write(db, owner, cid, chat, attached=True, prefix=prefix)
+        chat_store.write(db, owner, cid, chat, attached=True, prefix=prefix, limited=limited)
     except ValueError as exc:
-        raise HTTPException(413, "Conversation exceeds 40 MB") from exc
-    db.execute("INSERT OR IGNORE INTO account.chat_meta(user_id,id) VALUES(?,?)", (owner, cid))
+        raise HTTPException(413, str(exc)) from exc
     return chat["revision"]
 
 
@@ -66,7 +65,7 @@ def begin(db, owner, cid, rid, key, revision, new_message, parent, continuation)
     messages.append(response)
     db.execute("""INSERT INTO account.chat_turns(user_id,cid,run_id,request_id,question_id,created,status)
                   VALUES(?,?,?,?,?,?,'active')""", (owner, cid, rid, key, str(question), time.time()))
-    return save(db, owner, cid, chat, prefix)
+    return save(db, owner, cid, chat, prefix, limited=True)
 
 
 def answer(events, status, current):

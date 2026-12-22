@@ -10,6 +10,7 @@ First versioned distribution of LLM Server.
 - Read web pages in one pass with a total time limit, so a hostile or very slow page cannot freeze the server or block searches. Load images in replies only from this server and show others as links.
 - Retry the embedding engine after a failed load, a failed daily backup after an hour, and a service start with an unreadable settings file. Keep indexing after a database error and wait for a free document worker.
 - Stop an update when config.json cannot be read instead of replacing it without the password and keys. Put the old engine back when a tray update cannot swap files. Allow accented letters in the Windows data folder's path.
+- Limit each member's saved chats to 500 MB (adjustable per member, empty for no limit). Limit wrong guesses when changing a password. Refuse to delete the draft model in use.
 
 - Support three inference slots and explicit llama.cpp prompt batch sizes. Compare slot counts, context and batch settings with the peak load driver.
 - Allow one small model round to use otherwise idle context while protecting the next grant for the waiting request. Count these grants in the monitor and Prometheus.

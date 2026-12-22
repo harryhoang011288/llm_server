@@ -37,9 +37,14 @@ def register(app, deps):
         u = user_of(request)
         if request.state.via == "key":
             raise HTTPException(status_code=403, detail="Not with an API key")
-        if not Auth.is_local(request) and u.get("pw_hash") and \
-                not verify_password(str(body.get("current", "")), u["pw_hash"]):
-            raise HTTPException(status_code=400, detail="Your current password is wrong")
+        if not Auth.is_local(request) and u.get("pw_hash"):
+            # A stolen session must not allow endless guesses at the password.
+            attempts = "password:" + u["id"]
+            if not auth.accounts.start_attempt(attempts):
+                raise HTTPException(status_code=429, detail="Too many attempts. Wait 15 minutes.")
+            if not verify_password(str(body.get("current", "")), u["pw_hash"]):
+                raise HTTPException(status_code=400, detail="Your current password is wrong")
+            auth.accounts.clear_failures(attempts)
         try:
             auth.accounts.set_password(u["id"], str(body.get("new", "")))
         except ValueError as e:

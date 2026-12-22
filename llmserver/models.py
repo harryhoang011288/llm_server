@@ -383,6 +383,9 @@ class ModelManager:
         full = self.safe_path(path)
         if self.can_switch and full == os.path.abspath(self.holder.args.model):
             raise ValueError("Can't delete the model in use; switch to another one first")
+        draft = getattr(self.holder.args, "draft_model", None) if self.can_switch else None
+        if draft and full == os.path.abspath(draft):
+            raise ValueError("Can't delete the draft model in use; choose No draft first")
         if not os.path.isfile(full):
             raise ValueError("Model file not found")
         os.remove(full)

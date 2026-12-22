@@ -218,6 +218,22 @@ def test_model_manager_flow(manager):
     assert s.post("/api/models/delete", json={"path": "Start-Q4.gguf"}).status_code == 200
 
 
+def test_the_draft_model_in_use_cannot_be_deleted(tmp_path):
+    from types import SimpleNamespace
+    from llmserver.models import ModelManager
+
+    for name in ("main.gguf", "draft.gguf", "other.gguf"):
+        (tmp_path / name).write_bytes(b"GGUF")
+    args = SimpleNamespace(model=str(tmp_path / "main.gguf"), draft_model=str(tmp_path / "draft.gguf"))
+    m = ModelManager(SimpleNamespace(args=args), str(tmp_path), None)
+    with pytest.raises(ValueError, match="draft model in use"):
+        m.delete("draft.gguf")
+    m.delete("other.gguf")
+    args.draft_model = ""
+    m.delete("draft.gguf")
+    assert [p.name for p in tmp_path.glob("*.gguf")] == ["main.gguf"]
+
+
 def test_download_resumes(manager):
     s, models = manager
     folder = models / "tester__Tiny-GGUF"
