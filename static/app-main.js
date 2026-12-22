@@ -4,7 +4,7 @@
 // Lets a phone add the page to its home screen as an app (sw.js caches nothing). HTTPS or localhost only.
 if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("/sw.js").catch(() => {});
 (async () => {
-  showThinking(); showWeb(); showDocs(); showTools();
+  showDocs();
   loadInfo();
   await loadMe();
   applyPermissions();

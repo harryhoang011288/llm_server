@@ -79,8 +79,7 @@ async function refreshModels() {
 async function useModel(m) {
   try {
     await api("/api/models/activate", { method: "POST", body: JSON.stringify({ path: m.path }) });
-    $("model").textContent = m.name + " (loading model, please wait…)";
-    setTimeout(loadInfo, 1500);
+    engineChanging("loading", loadInfo);
     refreshModels();
   } catch (e) { alert(e.message); }
 }

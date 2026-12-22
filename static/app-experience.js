@@ -1,10 +1,28 @@
 // Chat preferences and transient composer state. Drafts never leave this tab.
 "use strict";
 const theme = $("theme");
-theme.value = store.get("llm_theme", "system");
+theme.value = store.get("llm_theme", "dark");
+const systemDark = matchMedia("(prefers-color-scheme: dark)");
+function isDarkTheme() {
+  return theme.value === "dark" || (theme.value === "system" && systemDark.matches);
+}
+function updateThemeButton() {
+  const button = $("appearance");
+  const dark = isDarkTheme();
+  button.querySelector(".moon").toggleAttribute("hidden", dark);
+  button.querySelector(".sun").toggleAttribute("hidden", !dark);
+  button.title = dark ? "Switch to light mode" : "Switch to dark mode";
+  button.setAttribute("aria-label", button.title);
+}
+systemDark.addEventListener("change", updateThemeButton);
+$("appearance").onclick = () => {
+  theme.value = isDarkTheme() ? "light" : "dark";
+  theme.dispatchEvent(new Event("change"));
+};
 function applyTheme() {
   const choice = theme.value || "system";
   document.documentElement.dataset.theme = choice;
+  updateThemeButton();
   for (const scheme of ["light", "dark"]) {
     const media = choice === "system" ? "(prefers-color-scheme: " + scheme + ")" : choice === scheme ? "all" : "not all";
     $("syntax-" + scheme).media = media;
@@ -104,6 +122,7 @@ document.addEventListener("keydown", e => {
     if (controller || i < 0) return;
     openCanvas(i);
   } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && key === shortcut("searchKey")) {
+    document.body.classList.remove("compact");
     $("sidebar").classList.add("open");
     $("scrim").classList.add("open");
     $("search").focus();

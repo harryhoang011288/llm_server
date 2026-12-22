@@ -78,17 +78,16 @@ let controller = null;   // AbortController while generating
 let pendingImages = [];  // data URLs waiting to be sent
 let pendingFiles = [];   // {name, text, tokens} documents waiting to be sent
 let info = { vision: false, ctx: null, model: "" };
-let thinking = store.get("llm_thinking", "off") === "on";
-let web = store.get("llm_web", "off") === "on";
+const canSearchWeb = () => isAdmin() || !!lim().web;
 
 
 const DEFAULT_ASSISTANTS = [
-  { id: "default", name: "Default", system: "", temp: 0.7, thinking: false, web: false, builtin: true },
-  { id: "coder", name: "Coder", temp: 0.2, thinking: true, web: false,
+  { id: "default", name: "Default", system: "", temp: 0.7, builtin: true },
+  { id: "coder", name: "Coder", temp: 0.2,
     system: "You are an expert programmer. Give correct, complete, runnable code with short explanations. Point out bugs and edge cases. Ask for details only when they are really needed." },
-  { id: "translator", name: "Translator", temp: 0.2, thinking: false, web: false,
+  { id: "translator", name: "Translator", temp: 0.2,
     system: "You are a professional translator. Translate the user's text. If no target language is given, translate into English, or into the user's language if the text is already English. Keep the tone and formatting. Output only the translation." },
-  { id: "researcher", name: "Researcher", temp: 0.4, thinking: false, web: true,
+  { id: "researcher", name: "Researcher", temp: 0.4,
     system: "You answer questions accurately and concisely. Search the web for anything current or specific, compare sources, and cite them. Say clearly when you are not sure." },
 ];
 let assistants;
@@ -171,31 +170,53 @@ function btn(label, fn, title) {
   b.onclick = () => fn(b); return b;
 }
 
+const readinessLabels = new Map([
+  ["ok", "Ready"], ["loading", "Loading…"], ["restarting", "Restarting…"],
+  ["draining", "Stopping…"], ["error", "Unavailable"], ["offline", "Offline"]
+]);
+let healthTimer, healthRequest;
+function setReadiness(state) {
+  const el = $("serverStatus");
+  if (el.dataset.status === state) return;
+  el.dataset.status = state;
+  el.textContent = readinessLabels.get(state);
+}
+
+function engineChanging(state, refresh) {
+  clearTimeout(healthTimer);
+  healthRequest?.abort();
+  healthRequest = null;
+  setReadiness(state);
+  healthTimer = setTimeout(refresh, 1500);
+}
+
 async function loadInfo(afterLoad = null) {
+  clearTimeout(healthTimer);
+  healthRequest?.abort();
+  const request = healthRequest = new AbortController();
+  const timeout = setTimeout(() => request.abort(), 8000);
+  let state = "offline";
   try {
-    const hr = await fetch("/health");
+    const hr = await fetch("/health", { cache: "no-store", signal: request.signal });
     if (needSignIn(hr)) return;
+    if (!hr.ok) throw new Error("Health check failed");
     const j = await hr.json();
+    if (request !== healthRequest) return;
     $("appVersion").textContent = j.app_version ? "LLM Server v" + j.app_version : "";
-    info.local = j.local;
-    info = { ...info, vision: !!j.vision, ctx: j.ctx, model: j.model };
-    if (j.status === "loading") {
-      $("model").textContent = j.model + " (loading model, please wait…)";
-      setTimeout(() => loadInfo(afterLoad), 2000);
-      return;
-    } else if (j.status === "error") {
-      $("model").textContent = j.model + " (failed to load, see logs)";
-      showError("Model failed to load: " + (j.error || "unknown error"));
-    } else {
-      $("model").textContent = j.model;
-      loadQuality(j.model, j.embedding_model);
-    }
+    info = { ...info, local: j.local, vision: !!j.vision, ctx: j.ctx, model: j.model };
+    state = readinessLabels.has(j.status) ? j.status : "error";
+    if (state === "ok") loadQuality(j.model, j.embedding_model);
   } catch {
-    $("model").textContent = "server not reachable, retrying…";
-    setTimeout(() => loadInfo(afterLoad), 3000);
-    return;
+    if (request !== healthRequest) return;
+    state = "offline";
+  } finally {
+    clearTimeout(timeout);
   }
-  if (typeof afterLoad === "function") afterLoad();
+  setReadiness(state);
+  const retry = state === "loading" || state === "offline" || state === "draining";
+  const delay = state === "ok" ? 15000 : state === "loading" ? 2000 : 3000;
+  healthTimer = setTimeout(() => loadInfo(retry ? afterLoad : null), delay);
+  if (!retry && typeof afterLoad === "function") afterLoad();
 }
 
 function needSignIn(r) {
@@ -210,4 +231,14 @@ async function api(path, opts = {}) {
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.detail || r.statusText);
   return j;
+}
+
+// Keep the text field accessible, including when the composer is centered.
+function showComposerMenu(pop, button) {
+  const top = Math.max($("form").getBoundingClientRect().top, Math.min(190, button.getBoundingClientRect().top));
+  const left = button.getBoundingClientRect().left;
+  pop.style.bottom = (window.innerHeight - top + 6) + "px";
+  pop.style.maxHeight = Math.max(0, top - 14) + "px";
+  pop.style.left = Math.max(8, Math.min(left, window.innerWidth - 276)) + "px";
+  pop.hidden = false;
 }

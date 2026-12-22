@@ -36,8 +36,8 @@ def page(browser, s, width=1100, remote=False, ctx=None):
     return pg
 
 
-def ready(pg, model="echo"):
-    pg.wait_for_function(f"document.querySelector('#model').textContent.startsWith('{model}')", timeout=20000)
+def ready(pg):
+    pg.wait_for_selector('#serverStatus[data-status="ok"]', timeout=20000)
 
 
 def send(pg, text):
@@ -103,13 +103,11 @@ def test_canvas_branch_and_passage(browser, make_server):
 def test_reasoning_choice_and_memory_normalization(browser, make_server):
     pg = page(browser, make_server("--model", "echo"))
     ready(pg)
-    assert not pg.is_checked("#autoReason")
-    assert pg.evaluate("needsReasoning('So sánh hai phương án') && !needsReasoning('Hello')")
     assert pg.evaluate("memoryStatement('Hãy nhớ rằng Cổng: 1234'.normalize('NFD'), 1).key") == "cổng"
     assert pg.evaluate("repeatedEnding(('This is an identical line of text.\\n').repeat(3))")
-    pg.eval_on_selector("#autoReason", "e => e.click()")
-    send(pg, "Compare two choices")
-    assert pg.evaluate("current.messages.at(-1).stats.autoReason")
+    with pg.expect_request("**/v1/chat/completions") as request:
+        send(pg, "Compare two choices")
+    assert "chat_template_kwargs" not in request.value.post_data_json
     assert not pg.errors
 
 
@@ -118,11 +116,11 @@ def test_chat_page_renders_markdown_and_reasoning(browser, make_server):
     pg = page(browser, s)
     ready(pg)
     assert pg.evaluate("!!(window.marked && window.DOMPurify && window.hljs)"), "bundled libraries load offline"
-    pg.click("#thinking")
+    assert pg.locator("#thinking, #autoReason, #aThink").count() == 0
     send(pg, "Here is **bold**\n```python\nprint('hi')\n```")
     a = pg.locator(".msg.assistant").last
     assert a.locator(".md strong").count() == 1 and a.locator("pre code.hljs").count() == 1
-    assert a.locator("details.reasoning").is_visible()
+    assert a.locator("details.reasoning").is_hidden()  # Echo emits none by default.
     assert a.locator(".stats").inner_text()                    # speed / tokens shown
     import time
     end = time.time() + 10                                     # saved on the server...
@@ -153,7 +151,10 @@ def test_member_sees_limited_page(browser, make_server):
     pg.wait_for_selector("#account:has-text('Signed in as maria')")  # filled in after Settings opens
     assert not pg.is_visible("#connectBtn") and not pg.is_visible("#kbBtn") and not pg.is_visible("#perf")
     pg.click("#toggleSettings")
-    send(pg, "first")
+    with pg.expect_request("**/v1/chat/completions") as request:
+        send(pg, "first")
+    assert request.value.post_data_json["web_search"] is False
+    assert request.value.post_data_json["chat_template_kwargs"] == {"enable_thinking": False}
     send(pg, "second")
     assert "limit of 1 messages" in pg.locator(".error").last.inner_text()
     assert pg.errors == []
@@ -187,7 +188,7 @@ def test_phone_header_fits(browser, make_server, width):
     assert right <= width
 
 
-def test_tools_off_by_default_and_big_sheets_send_first_rows(browser, make_server, tmp_path):
+def test_tools_available_by_default_and_big_sheets_send_first_rows(browser, make_server, tmp_path):
     import openpyxl
     s = make_server("--model", "echo")
     wb = openpyxl.Workbook()
@@ -198,21 +199,19 @@ def test_tools_off_by_default_and_big_sheets_send_first_rows(browser, make_serve
     pg = page(browser, s)
     ready(pg)
     pg.wait_for_function("myTools.some(t => t.name === 'analyze_table')", timeout=20000)
-    assert pg.evaluate("toolsOn") is False                     # a new browser starts with Tools off
+    assert pg.locator("#tools, #toolsPop").count() == 0
     pg.set_input_files("#fileInput", str(tmp_path / "units.xlsx"))
     pg.wait_for_function("pendingFiles.length === 1 && !pendingFiles[0].loading", timeout=20000)
     f = "pendingFiles[0]"
     assert pg.evaluate(f"{f}.id && {f}.preview.includes('more rows not shown here')")
-    assert pg.evaluate(f"fileText({f}) === {f}.text")           # Tools off: the model reads every row
-    pg.evaluate("toolsOn = true")
     assert pg.evaluate(f"fileText({f}) === {f}.preview && fileTokens({f}) < {f}.tokens")
     pg.evaluate("renderAttachments()")
     assert pg.locator("#attachments .chip .k").first.inner_text().endswith("tokens, first rows")
     for tool in ("transform_table", "compare_tables", "merge_tables", "pivot_table", "validate_table", "edit_workbook", "excel_dashboard", "workbook_charts", "table_insights", "audit_formulas", "preserve_workbook", "inspect_workbook"):
-        pg.evaluate("name => { myTools = [{name}]; toolsOff = []; }", tool)
+        pg.evaluate("name => { myTools = [{name}]; }", tool)
         assert pg.evaluate(f"usesPreview({f}) && fileText({f}).includes('more rows not shown here')")
         assert pg.evaluate("fileText(pendingFiles[0]).includes('" + tool + "')")
-        pg.evaluate("name => { toolsOff = [name]; }", tool)
+        pg.evaluate("myTools = []")
         assert pg.evaluate(f"fileText({f}) === {f}.text")
     assert pg.errors == []
 
@@ -713,6 +712,123 @@ def test_small_model_single_field_memory(browser, make_server):
     assert "Stay offline" in answers[-1]
 
 
+def test_chat_starters_and_sidebar(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    pg.click("#collapse")
+    assert pg.is_hidden("#sidebar")
+    pg.keyboard.press("Control+k")
+    assert pg.evaluate("document.activeElement.id") == "search"
+    pg.set_viewport_size({"width": 360, "height": 780})
+    pg.click("#collapse")
+    pg.fill("#input", "my project")
+    pg.click(".starters button:has-text('Brainstorm')")
+    assert pg.input_value("#input") == "Brainstorm ideas for my project"
+    assert pg.locator(".msg").count() == 0
+    assert pg.evaluate("document.activeElement.id") == "input"
+    pg.click("#docs")
+    pg.wait_for_selector("#docsPop")
+    menu = pg.locator("#docsPop").bounding_box()
+    assert 0 <= menu["y"] < menu["y"] + menu["height"] <= pg.locator("#form").bounding_box()["y"]
+    pg.click("#input")
+    with pg.expect_request("**/v1/chat/completions") as request:
+        send(pg, "hello")
+    assert request.value.post_data_json["server_tools"] is True
+    assert pg.is_hidden(".starters")
+    assert not pg.errors
+
+
+def test_header_theme_switch(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"), width=360)
+    ready(pg)
+    pg.emulate_media(color_scheme="light")
+    assert pg.input_value("#theme") == "dark"
+    assert pg.is_visible("header #appearance .sun")
+    assert pg.evaluate("getComputedStyle(document.body).colorScheme") == "dark"
+    pg.click("#appearance")
+    pg.reload()
+    ready(pg)
+    assert pg.input_value("#theme") == "light"
+    assert pg.is_visible("header #appearance .moon")
+    pg.click("#appearance")
+    assert pg.get_attribute("#syntax-dark", "media") == "all"
+    pg.click("#toggleSettings")
+    pg.select_option("#theme", "system")
+    assert pg.is_visible("#appearance .moon")
+    pg.emulate_media(color_scheme="dark")
+    pg.wait_for_selector("#appearance .sun")
+    assert not pg.errors
+
+
+def test_chat_header_readiness(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"), width=360)
+    ready(pg)
+    status = pg.locator("#serverStatus")
+    assert status.inner_text() == "Ready"
+    assert "echo" not in pg.locator("header").inner_text()
+    for state, label in [("loading", "Loading…"), ("draining", "Stopping…"), ("error", "Unavailable")]:
+        pg.route("**/health", lambda route, request, value=state: route.fulfill(json={"status": value, "model": "private-name"}))
+        pg.evaluate("loadInfo()")
+        assert status.inner_text() == label
+        assert "private-name" not in pg.locator("header").inner_text()
+        pg.unroute("**/health")
+    pg.route("**/health", lambda route: route.abort())
+    pg.evaluate("loadInfo()")
+    assert status.inner_text() == "Offline"
+    pg.unroute("**/health")
+    ready(pg)
+    assert status.inner_text() == "Ready"
+    assert not pg.errors
+
+
+def test_automatic_web_search(browser, make_server, fake_search):
+    from conftest import FAKE_ENGINE
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf",
+                    env={"BRAVE_ENDPOINT": fake_search.url + "/brave", "DDG_ENDPOINT": fake_search.url + "/ddg",
+                         "LLM_FETCH_ALLOW_PRIVATE": f"127.0.0.1:{fake_search.port}"})
+    pg = page(browser, s)
+    ready(pg)
+    pg.evaluate("localStorage.setItem('llm_web', 'off'); localStorage.setItem('llm_thinking', 'on')")
+    pg.reload()
+    ready(pg)
+    assert pg.locator("#web, #aWeb").count() == 0
+    with pg.expect_request("**/v1/chat/completions") as request:
+        send(pg, "hello")
+    assert request.value.post_data_json["web_search"] is True
+    assert "chat_template_kwargs" not in request.value.post_data_json
+    assert pg.locator(".assistant details.reasoning").last.is_visible()
+    assert not any(r.get("tool_text") for r in s.engine_requests())
+    pg.select_option("#assistant", "coder")
+    send(pg, "any news on llama.cpp?")
+    assert any("release b9999" in (r.get("tool_text") or "") for r in s.engine_requests())
+    assert all(not r.get("template_kwargs") for r in s.engine_requests()
+               if not (r.get("system") or "").startswith("Create a public task plan."))
+    assert request.value.post_data_json["task_plan"] is True
+    plan = pg.locator(".assistant .taskPlan").last
+    assert request.value.post_data_json["planning_mode"] == "auto"
+    assert "Updated plan" not in plan.inner_text()
+    assert plan.locator(":scope > ol > li[data-state=done]").count() == 3
+    assert plan.locator("[aria-current=step]").count() == 0
+    assert "3 of 3 complete" in plan.inner_text()
+    assert not plan.evaluate("p => p.open")
+    plan.locator(":scope > summary").click()
+    assert plan.locator(":scope > ol").is_visible()
+    pg.evaluate("renderMessages()")
+    assert plan.evaluate("p => p.open")
+    assert "Find release news" in plan.inner_text()
+    assert "Check the answer" in plan.inner_text()
+    plan.locator("li details summary").first.click()
+    assert plan.locator("li details a").count() > 0
+    assert "Summarize the updates" in plan.inner_text()
+    assert "Verify the release" not in pg.locator(".assistant .md").last.inner_text()
+    pg.reload()
+    ready(pg)
+    pg.wait_for_selector(".taskPlan:has-text('3 of 3 complete')")
+    assert not plan.evaluate("p => p.open")
+    assert pg.errors == []
+
+
+
 def test_live_step_progress(browser, make_server):
     pg = page(browser, make_server("--model", "echo"), width=1100)
     ready(pg)
@@ -757,6 +873,7 @@ def test_live_step_progress(browser, make_server):
     assert pg.inner_text("#replyStatus") == "Check the release notes"
     pg.set_viewport_size({"width": 390, "height": 820})
     assert panel.evaluate("p => p.scrollWidth <= p.clientWidth")
+    assert pg.is_hidden("#sidebar .chat-item.active .star")
     emit({"search": {**search, "status": "done", "results": []}})
     emit({"plan": ["Explain the missing evidence"], "plan_tools": ["answer"]})
     pg.wait_for_selector('[aria-current=step]:has-text("Explain the missing evidence")')
@@ -790,8 +907,7 @@ def test_plan_editor_approval_and_modes(browser, make_server):
     from conftest import FAKE_ENGINE
     server = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
     pg = page(browser, server, width=390)
-    ready(pg, "m.gguf")
-    pg.click("#web")
+    ready(pg)
     pg.click("#toggleSettings")
     assert pg.input_value("#planningMode") == "auto"
     pg.select_option("#planningMode", "fast")
@@ -832,7 +948,7 @@ def test_plan_editor_approval_and_modes(browser, make_server):
     assert len(server.engine_requests()) == 4
     assert not any(r["tool_text"] for r in server.engine_requests() if r.get("tool_text"))
     pg.reload()
-    ready(pg, "m.gguf")
+    ready(pg)
     assert pg.input_value("#planningMode") == "standard" and pg.is_checked("#reviewPlan")
     assert not pg.errors
 

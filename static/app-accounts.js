@@ -16,10 +16,8 @@ function applyPermissions() {
   hide($("checkUpdate"), !admin || me?.via === "key");
   hide($("releases"), !admin);
   if (!admin && me) {
-    if (!l.web) { web = false; showWeb(); }
-    if (!l.thinking) { thinking = false; showThinking(); }
     if (!l.docs) { docsOn = false; showDocs(); }
-    hide($("web"), !l.web); hide($("thinking"), !l.thinking); hide($("docs"), !l.docs);
+    hide($("docs"), !l.docs);
     hide($("attachBtn"), !l.uploads);
   }
 }

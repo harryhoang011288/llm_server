@@ -58,10 +58,7 @@ async function openDocsPop() {
   pop.appendChild(cols);
   cb.onchange = () => { docsOn = cb.checked; if (docsOn && docsCols && !docsCols.length) docsCols = null; saveDocs(); };
   if (isAdmin()) pop.appendChild(btn("Manage knowledge base…", () => { pop.hidden = true; openKb(); }));
-  const r = $("docs").getBoundingClientRect();
-  pop.style.top = (r.bottom + 6) + "px";
-  pop.style.left = Math.max(8, Math.min(r.left, window.innerWidth - 276)) + "px";
-  pop.hidden = false;
+  showComposerMenu(pop, $("docs"));
 }
 $("docs").onclick = e => { e.stopPropagation(); openDocsPop(); };
 document.addEventListener("click", e => {
