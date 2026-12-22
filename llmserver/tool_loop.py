@@ -197,7 +197,7 @@ def _stream(backend: Backend, messages: List[dict], cancel: threading.Event,
                       web: bool = False, kb_collections: Optional[List[str]] = None,
                       server_tools: Optional[List[Tool]] = None, client_tools: Optional[List[dict]] = None,
                       tool_choice=None, parallel_tool_calls: Optional[bool] = None,
-                      tool_ctx: Optional[ToolContext] = None, kb_min_similarity=None, task_plan=False, **opts):
+                      tool_ctx: Optional[ToolContext] = None, kb_min_similarity=None, task_plan=False, office=None, **opts):
     """Runs the tool loop, then streams the answer.
 
     Server tools (web_search, search_documents, plugin tools) run here, up to TOOL_ROUNDS
@@ -206,6 +206,9 @@ def _stream(backend: Backend, messages: List[dict], cancel: threading.Event,
     calls one, this yields {"tool_calls": [...]} (only the client calls of that round) and ends
     with finish_reason "tool_calls"; the app runs them and sends the results in a new request.
     A client tool with the same name as a server tool replaces it."""
+    if office:
+        yield from office.stream(backend, messages, cancel, task_plan, opts, _add_usage)
+        return
     ctx = tool_ctx or ToolContext()
     policy = task_plan if isinstance(task_plan, PlanOptions) else None
     preview = policy and policy.preview

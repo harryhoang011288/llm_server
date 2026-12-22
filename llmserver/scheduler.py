@@ -151,9 +151,9 @@ class Scheduler:
         cancel = threading.Event()
 
         tool_opts = {k: opts.pop(k, None) for k in ("web", "kb_collections", "server_tools", "client_tools",
-                                                    "tool_choice", "parallel_tool_calls", "tool_ctx", "kb_min_similarity")}
+                                                    "tool_choice", "parallel_tool_calls", "tool_ctx", "kb_min_similarity", "office")}
         uses_tools = opts.get("task_plan") or any(
-            tool_opts[k] for k in ("web", "kb_collections", "server_tools", "client_tools"))
+            tool_opts[k] for k in ("web", "kb_collections", "server_tools", "client_tools", "office"))
 
         # Reserve space before scheduling a callback, so pending callbacks are bounded too.
         space = threading.Semaphore(_BUFFER_SIZE)

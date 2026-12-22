@@ -39,6 +39,8 @@ def register(app, deps):
             return {"tools": [], "can_edit": False}
         u = user_of(request)
         mine = {t.name for t in shared.TOOLS.for_user(u)}
+        if shared.FILES and (u["role"] == "admin" or (u.get("limits") or {}).get("uploads", True)):
+            mine.update(t.name for t in shared.TOOLS.for_user(u, mcp=True))
         if u["role"] == "admin" and request.state.via != "key":
             return {"tools": [dict(t, available=t["name"] in mine) for t in shared.TOOLS.listing()],
                     "problems": shared.TOOLS.problems, "folder": shared.TOOLS.folder, "can_edit": True}

@@ -691,10 +691,12 @@ The server owner keeps a knowledge base in the chat page under **Settings > Know
 
 ## Tools
 
-**[Office MCP](OFFICE_MCP.md)** exposes 20 file, spreadsheet, chart, Word, PDF and slide tools at
-`/mcp` when installed from current source. Use a native MCP host or run the included client with
-`python -m llmserver.office_agent --report --upload sales.xlsx "Rank the top five departments by total revenue"`.
-The client connects the server’s chat API to MCP. Ordinary chat keeps its existing tool set.
+**[Office MCP](OFFICE_MCP.md)** brings 20 file, spreadsheet, chart, Word, PDF and slide tools to
+web chat. Attach a workbook with Department and Revenue columns and ask “Rank the top five
+departments by total revenue. Create a bar chart, a Word report and a PDF copy.” A tool-capable
+model can work through the steps and return downloads in the chat. Ask “How many pages are
+in the latest PDF?” to use the result. Admins can manage the tools in Settings → Tools.
+Native MCP clients can also use `/mcp`.
 
 The model can call tools: the server's own (they run on the server), and an app's own (the call goes back to the app).
 
