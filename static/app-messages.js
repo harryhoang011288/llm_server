@@ -290,7 +290,10 @@ function assistantBubble(m, i) {
   const srch = document.createElement("div"); srch.className = "searches";
   const srcs = document.createElement("div"); srcs.className = "sources";
   const dls = document.createElement("div"); dls.className = "downloads";
-  b.append(det, srch, ans, dls, srcs);
+  const plan = document.createElement("details");
+  plan.className = "taskPlan";
+  plan.hidden = true;
+  b.append(plan, det, srch, ans, dls, srcs);
   const acts = document.createElement("div");
   acts.className = "actions";
   const stats = document.createElement("span");
@@ -311,6 +314,7 @@ function assistantBubble(m, i) {
   }
   wrap.append(b, acts);
   wrap._update = (streaming, isThinking) => {
+    taskProgress.update(plan, m, streaming);
     const mode = $("reasoning").value;
     det.hidden = !(m.reasoning && mode !== "hide");
     if (!det.hidden) {
@@ -337,7 +341,7 @@ function assistantBubble(m, i) {
           : x.status === "error" ? `⚠ Search failed (${x.query}): ${x.error}` : `${icon} Searched ${where}: ${x.query}`;
       srch.appendChild(d);
     }
-    srch.hidden = !srch.childElementCount;
+    srch.hidden = !srch.childElementCount || !!m.progress?.some(row => row.result !== undefined);
     const made = (m.searches || []).flatMap(x => x.files || []);
     dls.innerHTML = ""; dls.hidden = !made.length;
     for (const f of made) {  // files a tool made (Word, Excel, PowerPoint...): kept a few days

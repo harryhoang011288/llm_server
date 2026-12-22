@@ -97,6 +97,27 @@ finish the summary, the browser marks the notes as excerpts. Check critical valu
 against the original messages, especially if you rephrased a correction. Notes
 belong to one chat and are saved and backed up with it.
 
+### Answer planning
+
+Choose **Settings → Answer planning**. The browser remembers these choices on this device.
+
+| Mode | What happens |
+| --- | --- |
+| Auto | Simple questions and translations usually go directly to the model. More involved work uses Standard or Deep. |
+| Fast | Skip the planner. Permitted tools and local checks still work. |
+| Standard | Show a short plan, stream the reply and check applicable arithmetic, output constraints, files and source references. |
+| Deep | Review a draft for missing parts, evidence, calculations, language and formatting. Allow one correction and check it before showing the final reply. This takes longer. |
+
+Turn on **Edit and approve before running** to change labels or add and remove tools.
+Auto will also plan simple requests when review is on. Only the listed tools can run
+after approval. A listed tool can run more than once. Cancel to leave the request
+unanswered. Fast has no approval step.
+
+Expand a finished step to inspect its result, sources, files or warnings. An empty
+search shows **Insufficient evidence**. If the assistant needs clarification, reply in
+the chat. Unapproved automatic plans can update once after a problem. Approved plans
+keep their scope. Checks can miss errors and source passages may be incomplete.
+
 ### Answer quality
 
 In **Settings → Answer profile**, choose **Balanced** for general use, **Precise** for

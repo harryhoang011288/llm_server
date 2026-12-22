@@ -372,3 +372,77 @@ form { max-width: 800px; margin: 0 auto; display: flex; gap: 8px; align-items: f
 #qualityOptions { flex-basis: 100%; min-width: 0; }
 #qualityOptions summary { cursor: pointer; font-size: 14px; }
 #qualityOptions input { width: 9em; }
+
+.taskPlan { margin: 0 0 16px; font-size: 14px; line-height: 1.5; color: var(--muted) }
+.taskPlan summary { cursor: pointer; width: fit-content; font-weight: 550 }
+.taskPlan > ol { padding: 0; margin: 9px 0; list-style: none; display: grid; gap: 2px }
+.taskPlan > ol > li { position: relative; display: flex; align-items: flex-start; gap: 11px;
+  padding: 9px 11px; border-radius: 10px; overflow-wrap: anywhere }
+.taskPlan .stepBadge { width: 20px; height: 20px; flex: none; margin-top: 1px;
+  fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round }
+.taskPlan .stepBadge circle { opacity: .5; stroke-width: 1.6 }
+.taskPlan .stepBadge path { stroke-width: 2.5 }
+.taskPlan [data-state=done] .stepBadge { color: light-dark(#168461,#5bd7a4) }
+.taskPlan [data-state=done] circle { opacity: 1; fill: currentColor; stroke: none }
+.taskPlan [data-state=done] path { stroke: light-dark(white,#102b23) }
+.taskPlan [aria-current=step] { background: var(--user); color: var(--text); font-weight: 600 }
+.taskPlan [aria-current=step] .stepBadge { color: var(--accent) }
+.taskPlan [aria-current=step] circle { opacity: .22; stroke-width: 2.5 }
+.taskPlan [aria-current=step] path { transform-origin: center; animation: stepSpin 1.2s linear infinite }
+@keyframes stepSpin { to { transform: rotate(360deg) } }
+@media (prefers-reduced-motion: reduce) {
+  .taskPlan [aria-current=step] path { animation: none }
+}
+.taskPlan [data-state=stopped] path { fill: currentColor }
+.taskPlan [data-state=pending] circle { stroke-dasharray: 3 4; opacity: .8 }
+.taskPlan > details > ol { list-style: none; padding-left: 0 }
+.taskPlan > details > ol > li { display: flex; gap: 9px; padding: 4px 0; overflow-wrap: anywhere }
+.taskPlan > details .stepBadge { width: 15px; height: 15px; margin-top: 2px }
+.taskPlan small { margin-left: auto; padding-left: 4px; flex: none; color: var(--accent); font-size: 12px }
+.taskPlan [data-state=failed] :is(.stepBadge,small) { color: var(--err) }
+.taskPlan details { margin: 4px 0 0 10px; font-size: 13px }
+.taskPlan details ol { padding-left: 1.6em; margin: 6px 0 }
+.taskPlan li > details { margin: 0; font-size: inherit; min-width: 0; flex: 1 }
+.taskPlan li > details > summary { display: flex; align-items: center; gap: 9px; list-style: none }
+.taskPlan li > details > summary::-webkit-details-marker { display: none }
+.taskPlan li > details > summary::after { content: ""; flex: none; width: 5px; height: 5px;
+  border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); margin: -3px 2px 0 0 }
+.taskPlan li > details[open] > summary::after { transform: rotate(225deg); margin-top: 3px }
+.taskPlan li > details > div { color: var(--muted); font-size: 13px; font-weight: 400;
+  white-space: pre-wrap; margin: 6px 0 0; line-height: 1.55 }
+.taskPlan li > span:not(.stepBadge) { min-width: 0 }
+.taskPlan li > details a { color: var(--accent) }
+.taskPlan [data-state=insufficient] :is(.stepBadge,small),
+.taskPlan [data-state=waiting] :is(.stepBadge,small) { color: light-dark(#865005,#f6bf76) }
+.taskPlan li small { max-width: 38%; text-align: right; white-space: normal }
+.planSettings { display: grid; gap: 5px; align-content: start; max-width: min(270px,100%) }
+.planSettings .hint { font-size: 12px; margin: 0; color: var(--muted); line-height: 1.5 }
+#planEditor { width: min(610px,94vw); max-height: 90dvh; color: var(--text); background: var(--panel);
+  border-radius: 18px; border: 1px solid var(--border); padding: clamp(15px,4vw,26px);
+  box-shadow: 0 16px 70px #0003 }
+#planEditor::backdrop { background: #0007; backdrop-filter: blur(3px) }
+#planForm { display: block; width: 100%; min-width: 0 }
+#planTitle { font-size: 20px; margin: 0 }
+#planHelp { font-size: 14px; line-height: 1.55; color: var(--muted); margin: 8px 0 18px }
+#planRows { display: grid; grid-template-columns: minmax(0,1fr); gap: 9px; margin-bottom: 12px }
+#planRows > div { display: grid; grid-template-columns: minmax(0, 30%) minmax(0, 1fr) auto;
+  align-items: center; gap: 7px }
+#planRows input, #planRows select { font-size: 14px; min-width: 0; width: 100%; padding: 9px; color: var(--text) }
+#planRows > div > span { color: var(--muted); font-size: 13px; padding-left: 6px }
+#planRows > div > span + input { grid-column: 2/-1 }
+#planRows button { font-size: 18px; padding: 6px 10px }
+#addAction { color: var(--accent) }
+.planActions { display: flex; justify-content: flex-end; gap: 8px; padding-top: 16px; margin-top: 16px;
+  border-top: 1px solid var(--border) }
+@media (max-width: 520px) {
+  #planRows > div { grid-template-columns: minmax(0,1fr) auto; gap: 5px }
+  #planRows input { grid-row: 2; grid-column: 1/-1 !important; font-size: 16px }
+  #planRows select { font-size: 16px }
+  #planRows button { grid-row: 1; grid-column: 2 }
+}
+
+#replyStatus { max-width: 760px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+@media (max-width: 480px) {
+  .taskPlan > ol > li { padding: 7px; gap: 7px }
+  .taskPlan [aria-current=step] small { display: none }
+}

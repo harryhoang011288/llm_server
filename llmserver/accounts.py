@@ -133,7 +133,7 @@ MESSAGE_ENDPOINTS = ("chat", "web search chat", "documents chat", "tools chat", 
 # Requests that belong to a message already counted (an app sending tool results back, the chat page
 # summarizing a long chat). They don't count as messages, but a member gets at most EXTRAS_PER_MESSAGE
 # of them per message sent today (+ EXTRAS_FREE), so they can't be used to get past the message limit.
-EXTRA_ENDPOINTS = ("tool result", "summary")
+EXTRA_ENDPOINTS = ("tool result", "summary", "plan preview")
 EXTRAS_PER_MESSAGE, EXTRAS_FREE = 8, 2
 
 

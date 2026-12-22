@@ -5,14 +5,15 @@ import uuid
 from typing import List, Optional
 
 from . import state as shared
-from .backends import Backend
+from .backends import Backend, text_only
 from .grounding import (compact_passage, compact_sources, evidence_budget, focused_sources, local_query,
                         missing_evidence, select_evidence, source_excerpt)
 from .knowledge import docs_tool
+from .planning import PlanOptions, draft_task_plan, plan_frame, request_text, with_plan
 from .quality import compact_model
 from .tool_contract import ToolProtocolError, arguments, check_choice
 from .tool_recovery import Recovery
-from .verification import clarification
+from .verification import AnswerCheck, arithmetic, check_answer, clarification
 from .tool_registry import ToolRegistry
 from .tool_routing import shortlist
 from .tool_schema import analysis_scope, server_spec
@@ -52,7 +53,7 @@ def stream_with_tools(backend: Backend, messages: List[dict], cancel: threading.
                       web: bool = False, kb_collections: Optional[List[str]] = None,
                       server_tools: Optional[List[Tool]] = None, client_tools: Optional[List[dict]] = None,
                       tool_choice=None, parallel_tool_calls: Optional[bool] = None,
-                      tool_ctx: Optional[ToolContext] = None, kb_min_similarity=None, **opts):
+                      tool_ctx: Optional[ToolContext] = None, kb_min_similarity=None, task_plan=False, **opts):
     """Runs the tool loop, then streams the answer.
 
     Server tools (web_search, search_documents, plugin tools) run here, up to TOOL_ROUNDS
@@ -62,6 +63,11 @@ def stream_with_tools(backend: Backend, messages: List[dict], cancel: threading.
     with finish_reason "tool_calls"; the app runs them and sends the results in a new request.
     A client tool with the same name as a server tool replaces it."""
     ctx = tool_ctx or ToolContext()
+    policy = task_plan if isinstance(task_plan, PlanOptions) else None
+    preview = policy and policy.preview
+    approved = policy.approved if policy else ()
+    deep = bool(policy and policy.mode == "deep")
+    question_text = request_text(messages) if policy else ""
     client_tools = [t for t in (client_tools or []) if isinstance(t, dict)
                     and isinstance(t.get("function"), dict) and t["function"].get("name")]
     check_choice(tool_choice, client_tools, bool(web or kb_collections or server_tools))
@@ -77,9 +83,11 @@ def stream_with_tools(backend: Backend, messages: List[dict], cancel: threading.
     plugins = {t.name: t for t in (server_tools or []) if t.name not in names}
     if (not client_tools and tool_choice in (None, "auto") and messages and messages[-1]["role"] == "user"
             and "convert_units" in plugins and plugins["convert_units"].source == "built-in"
-            and not cancel.is_set() and all(m["role"] == "system" for m in messages[:-1])):
+            and not preview and not cancel.is_set() and all(m["role"] == "system" for m in messages[:-1])):
         question = clarification(messages[-1].get("content"))
         if question:
+            if policy:
+                yield {"stage": "waiting"}
             yield question
             yield {"finish_reason": "stop"}
             return
@@ -96,12 +104,31 @@ def stream_with_tools(backend: Backend, messages: List[dict], cancel: threading.
     scope = None
     if auto_analysis and "analyze_table" in plugins:
         scope = analysis_scope(routing_messages, ctx)
-        if scope and scope.question:
+        if scope and scope.question and not preview:
+            if policy:
+                yield {"stage": "waiting"}
             yield scope.question
             yield {"finish_reason": "stop"}
             return
     own = ([WEB_TOOL] if web else []) + ([docs_tool(kb_collections)] if kb_collections else []) + \
         [server_spec(t, routing_messages, ctx, scope) for t in plugins.values()]
+    if approved:
+        allowed = set(plan_frame(approved)["plan_tools"]) - {"answer", "prepare", "verify"}
+        if allowed - {t["function"]["name"] for t in own}:
+            raise ToolProtocolError("A selected tool is no longer available. Review the plan again.")
+        own = [t for t in own if t["function"]["name"] in allowed]
+        web = web and "web_search" in allowed
+        if "search_documents" not in allowed:
+            kb_collections = None
+        plugins = {name: tool for name, tool in plugins.items() if name in allowed}
+    calculator = "calculator" in plugins and plugins["calculator"].source == "built-in"
+    check = AnswerCheck(question_text, calculator) if policy and policy.verify and not preview else None
+    if check and deep:
+        recent = text_only([m for m in messages if m.get("role") in ("user", "assistant")][-3:])
+        check.context = [str(m.get("content") or "")[-500:] for m in recent[:-1]]
+        context, sep, _ = str(recent[-1].get("content") or "").rpartition("</file>")
+        if sep:
+            check.context.append(context[-1800:])
 
     msgs = [dict(m) for m in messages]
     compact = bool(kb_collections and compact_model(getattr(backend, "name", "")) and
@@ -147,6 +174,8 @@ def stream_with_tools(backend: Backend, messages: List[dict], cancel: threading.
             msgs.insert(0, {"role": "system", "content": say})
 
     n, total, stats = 0, {}, {}
+    steps, outcomes = [], []
+    gap, revised, guided = False, False, True
     recovery = Recovery()
     for rnd in range(TOOL_ROUNDS + 1):
         offer = [] if rnd == TOOL_ROUNDS else [s for s in own if s["function"]["name"] not in recovery.closed]
@@ -161,7 +190,39 @@ def stream_with_tools(backend: Backend, messages: List[dict], cancel: threading.
         schemas = {s["function"]["name"]: s["function"].get("parameters") for s in offer}
         forced = rnd == 0 and tool_choice == "required"
         calls, stats = None, {}
-        for piece in backend.stream(msgs, cancel, **kw, **opts):
+        if task_plan and (not policy or not rnd or (gap and not approved and not revised)):
+            if cancel.is_set():
+                return
+            available = [t["function"]["name"] for t in offer]
+            if approved:
+                proposed, cost = list(approved), {}
+            elif policy and calculator and arithmetic(question_text) is not None:
+                proposed, cost = [], {}
+            else:
+                proposed, cost = draft_task_plan(backend, messages, cancel, available, steps, outcomes, deep)
+            guided = bool(proposed)
+            if policy and not approved:
+                proposed = policy.normalize(proposed, available, question_text, calculator, gap)
+                revised = bool(rnd)
+            _add_usage(total, cost)
+            if cancel.is_set():
+                return
+            if preview:
+                yield {"plan": proposed, "available": available}
+                yield {"finish_reason": "stop", "usage": total}
+                return
+            if proposed and proposed != steps:
+                steps = proposed
+                yield {"plan": steps}
+            elif not steps:
+                yield {"plan": []}
+            if cancel.is_set():
+                return
+        draft = []
+        thinking_draft = False
+        drafting = False
+        prompt = with_plan(msgs, steps if guided else [], bool(approved))
+        for piece in backend.stream(prompt, cancel, **kw, **opts):
             if isinstance(piece, dict):
                 if piece.get("tool_calls"):
                     calls = piece["tool_calls"]
@@ -169,13 +230,35 @@ def stream_with_tools(backend: Backend, messages: List[dict], cancel: threading.
                     stats = piece
                 continue
             if not forced:
-                yield piece
+                if check:
+                    if deep and not drafting:
+                        if "<think>" in piece:
+                            thinking_draft = True
+                        if "</think>" in piece:
+                            thinking_draft = False
+                        if not thinking_draft and piece.rsplit("</think>", 1)[-1].strip():
+                            drafting = True
+                            yield {"stage": "drafting"}
+                    draft.append(piece)
+                if not (check and deep):
+                    yield piece
         _add_usage(total, stats)
         if cancel.is_set():
             break
         if not calls and forced:
             raise ToolProtocolError("Backend did not return a required tool call")
         if not calls:
+            if check:
+                text = "".join(draft)
+                if stats.get("finish_reason", "stop") == "stop" and text.strip():
+                    text, report = yield from check_answer(
+                        check, backend, cancel, text, deep, prompt, opts.get("max_tokens") or 4096,
+                        lambda cost: _add_usage(total, cost), plan_frame(steps)["plan"])
+                    if cancel.is_set():
+                        return
+                    yield {"assessment": report}
+                if deep and text:
+                    yield text
             break
         if parallel_tool_calls is False and len(calls) > 1:
             raise ToolProtocolError("Parallel tool calls are disabled")
@@ -199,6 +282,7 @@ def stream_with_tools(backend: Backend, messages: List[dict], cancel: threading.
         if rnd == TOOL_ROUNDS:  # no more server rounds
             break
         msgs.append({"role": "assistant", "content": "", "tool_calls": calls})
+        gap = False
         for c in calls:
             name = c["function"].get("name", "")
             bad_args = None
@@ -215,7 +299,13 @@ def stream_with_tools(backend: Backend, messages: List[dict], cancel: threading.
                 query = " · ".join(p["q"] for p in plan)
             ev = {"query": query, "kind": kind} if kind != "tool" else \
                 {"query": _arg_summary(name, args), "kind": "tool", "tool": name}
+            if policy:
+                ev["event_id"] = str(len(outcomes) + 1)
+                previous = next((o for o in reversed(outcomes) if o["tool"] == name), None)
+                if previous and not previous["success"]:
+                    ev["retry"] = True
             yield {"search": {**ev, "status": "searching"}}
+            succeeded = False
             try:
                 raw = c["function"].get("arguments")
                 if bad_args:
@@ -262,16 +352,26 @@ def stream_with_tools(backend: Backend, messages: List[dict], cancel: threading.
                     found = web_search(plan) if plan else []
                     results, parts = [], []
                     for r in found:
-                        n += 1
                         body = source_excerpt(r["snippet"] + ("\n" + r["text"] if r.get("text") else ""))
+                        if not body.strip():
+                            continue
+                        n += 1
                         parts.append(f"[{n}] {r['title']}\nURL: {r['url']}\n{body}")
-                        results.append({"n": n, "title": r["title"], "url": r["url"]})
+                        results.append({"n": n, "title": r["title"], "url": r["url"],
+                                        **({"passage": body[:1800]} if policy else {})})
                     content = "\n\n".join(parts) or "No results found. Say the search provided no evidence. Do not invent a citation."
                 else:
                     content = ToolRegistry.run(plugins[name], args, ctx)
                     results = []
                 made = ctx.take_made() if hasattr(ctx, "take_made") else []
-                yield {"search": {**ev, "status": "done", "results": results, **({"files": made} if made else {})}}
+                succeeded = bool(results) if kind != "tool" else bool(made or str(content or "").strip() not in ("", "null", "[]", "{}"))
+                if policy and name == "make_file" and not made:
+                    succeeded = False
+                event = {**ev, "status": "done", "results": results, **({"files": made} if made else {})}
+                if policy:
+                    event["outcome"] = "done" if succeeded else "insufficient"
+                    if kind == "tool" and name in ("calculator", "convert_units", "analyze_table") and succeeded:
+                        event["summary"] = str(content)[:350]
             except Exception as e:
                 if kind == "tool":
                     content = recovery.failure(name, plugins[name], e, rnd, args, messages, ctx)
@@ -280,7 +380,14 @@ def stream_with_tools(backend: Backend, messages: List[dict], cancel: threading.
                     content = (f"Search failed: {e}. The search isn't working right now, so don't search again. "
                                "Tell the user you couldn't search, and don't present guesses as current facts.")
                     recovery.closed.add(name)
-                yield {"search": {**ev, "status": "error", "error": str(e)[:300]}}
+                event = {**ev, "status": "error", "error": str(e)[:300]}
+            if check:
+                check.add({"search": event})
+            yield {"search": event}
+            if task_plan:
+                gap |= not succeeded
+                outcomes.append({"tool": name, "success": succeeded, "excerpt": str(content)[:360]
+                                 if not policy else event.get("outcome", "failed")})
             msgs.append({"role": "tool", "tool_call_id": c.get("id", ""), "content": content})
     if stats or total:
         if total:

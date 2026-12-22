@@ -692,6 +692,32 @@ Bodies are parsed as JSON regardless of `Content-Type` (Ollama clients often omi
 
 ## 8. Streaming protocol
 
+#### Adaptive plans in web chat
+
+For a fresh user turn, send `task_plan: true`, `stream: true`, `verify_answers: true`
+and a `planning_mode` of `auto`, `fast`, `standard` or `deep` to the chat completions endpoint.
+The mode field is optional. Omitting it preserves the original plan protocol. API clients
+that omit `task_plan` keep their regular generation path. Summaries, client tool requests
+and continuations bypass the web planner.
+
+Extra stream frames have empty choices and report the selected mode, plan labels and
+tool bindings, search outcomes, draft review stages and a final assessment. Search
+events share an event ID per call. Standard streams the answer as usual. Deep holds
+the draft until review ends. A tool-free verifier sees bounded excerpts and returns
+only issue codes. A single tool-free revision can replace the draft only if a second
+review finds strictly fewer issues and no new ones. The model review skips incomplete
+answers and requests over 2,400 characters or visible drafts over 12,000 characters.
+Local checks and model output are fallible. They do not certify a document's contents.
+
+To review a plan, first send the same request with `stream: false` and `plan_preview: true`.
+This bounded generation runs no tools and counts against the extra request and token limits.
+It returns `plan`, `plan_tools`, `available`, `mode` and usage. Send a new streaming request
+with `approved_plan` containing up to eight objects with string `tool` and `label` fields.
+Keep one final `answer` action and an optional `verify` action after it. Server permissions
+and the tool shortlist are checked again. Tool names in the edited list narrow the
+offer. Labels guide the model and cannot directly invoke tools. Automatic revisions
+are disabled for edited plans.
+
 #### Optional chat quality controls
 
 `quality_profile` accepts balanced (0.7), precise (0.2), coding (0.2), research (0.3)
