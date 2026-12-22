@@ -39,7 +39,7 @@ function renderAssistants() {
     const row = document.createElement("div"); row.className = "mrow";
     const n = document.createElement("span"); n.className = "n"; n.textContent = a.name;
     const d = document.createElement("span"); d.className = "sz";
-    d.textContent = a.builtin ? "uses Settings" : [a.thinking && "Thinking", a.web && "Web", "temp " + a.temp].filter(Boolean).join(" · ");
+    d.textContent = a.builtin ? "uses Settings" : "temp " + a.temp;
     row.append(n, d);
     if (!a.builtin) row.appendChild(btn("Edit", () => editAssistant(a)));
     box.appendChild(row);
@@ -49,7 +49,7 @@ function editAssistant(a) {
   editing = a;
   $("aform").hidden = false;
   $("aName").value = a ? a.name : ""; $("aSystem").value = a ? a.system : "";
-  $("aTemp").value = a ? a.temp : 0.7; $("aThink").checked = !!(a && a.thinking); $("aWeb").checked = !!(a && a.web);
+  $("aTemp").value = a ? a.temp : 0.7;
   $("aDelete").hidden = !a;
   $("aName").focus();
 }
@@ -57,8 +57,7 @@ $("aNew").onclick = () => editAssistant(null);
 $("aform").onsubmit = e => {
   e.preventDefault();
   const data = { name: $("aName").value.trim() || "Assistant", system: $("aSystem").value.trim(),
-                 temp: Math.min(2, Math.max(0, parseFloat($("aTemp").value) || 0)),
-                 thinking: $("aThink").checked, web: $("aWeb").checked };
+                 temp: Math.min(2, Math.max(0, parseFloat($("aTemp").value) || 0)) };
   if (editing) Object.assign(editing, data); else assistants.push({ id: uid(), ...data });
   saveAssistants(); renderAssistants(); showAssistant(); $("aform").hidden = true;
 };
@@ -120,8 +119,7 @@ $("perfApply").onclick = async () => {
   $("perfApply").disabled = true;
   try {
     await api("/api/settings", { method: "POST", body: JSON.stringify(body) });
-    $("model").textContent = (info.model || "Model") + " (restarting with new settings…)";
-    setTimeout(refreshEngineSettings, 1500);
+    engineChanging("restarting", refreshEngineSettings);
   } catch (e) { alert(e.message); }
   $("perfApply").disabled = false;
 };
@@ -169,8 +167,7 @@ $("draftOn").onchange = async () => {
   $("draftOn").disabled = true;
   try {
     await api("/api/settings", { method: "POST", body: JSON.stringify({ draft: $("draftOn").checked }) });
-    $("model").textContent = (info.model || "Model") + " (restarting with new settings…)";
-    setTimeout(refreshEngineSettings, 1500);
+    engineChanging("restarting", refreshEngineSettings);
   } catch (e) { alert(e.message); }
   loadSearchSettings();
 };

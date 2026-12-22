@@ -1,15 +1,6 @@
 // Sending: generating replies, attachments, the message box and the chat's toggles.
 // The chat page loads these scripts in order (see index.html); they share one global scope.
 "use strict";
-function needsReasoning(text) {
-  const prompt = text.slice(0, 2000).normalize("NFC").toLowerCase();
-  if (/^(?:translate|rewrite|dịch|viết lại)\s/u.test(prompt)) return false;
-  if (/(?:^|\s)(?:reconcile|audit|derive|đối chiếu|kiểm toán|phân tích|lập kế hoạch)(?:\s|$)/u.test(prompt) ||
-      (prompt.length > 60 && /\bthen\b|sau đó|tiếp theo/u.test(prompt))) return true;
-  return /(?:^|[^\p{L}])(?:compare|debug|prove|step.by.step|trade.offs|root cause|so sánh|gỡ lỗi|chứng minh|từng bước|nguyên nhân gốc)(?!\p{L})/u.test(prompt);
-}
-$("autoReason").checked = store.get("llm_auto_reason", "off") === "on";
-$("autoReason").onchange = () => store.set("llm_auto_reason", $("autoReason").checked ? "on" : "off");
 function repeatedEnding(text) {
   const lines = text.slice(-3000).trim().split(/\n+/).slice(-3).map(v => v.trim());
   return lines.length === 3 && lines[0].length >= 24 && new Set(lines).size === 1;
@@ -18,11 +9,19 @@ function repeatedEnding(text) {
 async function generate(cont = null, maxOverride = null) {
   followLatest();
   const chat = current;  // the reply belongs to this chat even if you switch away
-  const auto = !cont && !thinking && $("autoReason").checked && (!me || isAdmin() || lim().thinking) &&
-    needsReasoning(chat.messages.at(-1)?.text || "");
   const messages = apiMessages();  // when continuing, ends with the partial answer
+  const options = answerOptions(chat);
   const planning = $("planningMode").value;
   const review = !cont && planning !== "fast" && $("reviewPlan").checked;
+  // Leave the template's reasoning mode to the model for ordinary replies.
+  if (cont || !(isAdmin() || lim().thinking)) {
+    options.chat_template_kwargs = { enable_thinking: false };
+  } else if (!options.quality_profile) {
+    // A new system message would suppress the server's answer profile.
+    const guidance = "Answer straightforward questions directly. Use deeper reasoning only when the task needs it.";
+    if (messages[0]?.role === "system") messages[0].content += "\n\n" + guidance;
+    else messages.unshift({ role: "system", content: guidance });
+  }
   const m = cont || { role: "assistant", createdAt: Date.now(), answer: "", reasoning: null, stats: null };
   const base = cont ? { answer: m.answer, completion: (m.stats && m.stats.completion) || 0 } : null;
   if (!cont) chat.messages.push(m);
@@ -73,11 +72,10 @@ async function generate(cont = null, maxOverride = null) {
         messages, stream: true, queue_updates: true, task_plan: !cont,
         planning_mode: cont ? undefined : planning,
         verify_answers: !cont,
-        ...answerOptions(chat),
-        chat_template_kwargs: { enable_thinking: !cont && !!(thinking || auto) },
-        web_search: web && !cont,
+        ...options,
+        web_search: !cont && canSearchWeb(),
         knowledge_base: docsOn && !cont ? (docsCols && docsCols.length ? docsCols : true) : false,
-        server_tools: toolsOn && !cont && myTools.length ? toolsPicked() : false,
+        server_tools: !cont,
         timezone: userZone(),
         file_ids: chatFileIds(chat),
         max_tokens: maxOverride || parseInt($("maxTokens").value) || 4096,
@@ -190,7 +188,7 @@ async function generate(cont = null, maxOverride = null) {
         elapsedMs: Math.round(performance.now() - started),
         firstMs: t0 ? Math.round(t0 - started) : null,
         repeated: repeatedEnding(m.answer),
-        autoReason: auto,
+        autoReason: !cont && !!m.reasoning,
         tps: tps || (secs > 0.3 ? +(pieces / secs).toFixed(1) : null),
         completion: ((usage && usage.completion_tokens) || pieces || 0) + (base ? base.completion : 0) || null,
         total: (usage && usage.total_tokens) || null,
@@ -393,7 +391,7 @@ $("input").addEventListener("paste", e => {
 });
 $("attachBtn").onclick = () => $("fileInput").click();
 $("fileInput").onchange = () => { addFiles([...$("fileInput").files]); $("fileInput").value = ""; };
-const chatEl = $("chat");
+const chatEl = $("col");
 chatEl.addEventListener("dragover", e => { e.preventDefault(); chatEl.classList.add("drag"); });
 chatEl.addEventListener("dragleave", () => chatEl.classList.remove("drag"));
 chatEl.addEventListener("drop", e => {
@@ -403,18 +401,32 @@ chatEl.addEventListener("drop", e => {
 $("viewer").onclick = () => $("viewer").classList.remove("open");
 $("newChat").onclick = newChat;
 $("search").oninput = onSearch;
-$("menuBtn").onclick = () => { $("sidebar").classList.add("open"); $("scrim").classList.add("open"); };
+$("menuBtn").onclick = () => {
+  document.body.classList.remove("compact");
+  if (matchMedia("(max-width: 800px)").matches) {
+    $("sidebar").classList.add("open");
+    $("scrim").classList.add("open");
+  }
+};
+$("collapse").onclick = () => {
+  closeSidebar();
+  if (matchMedia("(min-width: 801px)").matches) document.body.classList.add("compact");
+  $("menuBtn").focus();
+};
+for (const starter of document.querySelectorAll(".starters button")) {
+  starter.onclick = () => {
+    const input = $("input");
+    input.value = starter.dataset.prompt + input.value;
+    input.dispatchEvent(new Event("input"));
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+  };
+}
 $("scrim").onclick = closeSidebar;
 $("toggleSettings").onclick = () => {
-  $("settings").classList.toggle("open");
+  $("toggleSettings").setAttribute("aria-expanded", String($("settings").classList.toggle("open")));
   if ($("settings").classList.contains("open")) { loadMe().then(renderAccount); loadPhone(); if (isAdmin()) loadSearchSettings(); }
 };
-
-function showWeb() {
-  $("web").innerHTML = 'Web<span class="st">: ' + (web ? "On" : "Off") + "</span>";
-  $("web").setAttribute("aria-pressed", String(web));
-}
-$("web").onclick = () => { web = !web; store.set("llm_web", web ? "on" : "off"); showWeb(); };
 
 function showAssistant() {
   const sel = $("assistant");
@@ -431,19 +443,5 @@ $("assistant").onchange = () => {
   current.assistantId = a.id;
   showQuality();
   store.set("llm_assistant", a.id);
-  thinking = !!a.thinking; web = !!a.web;            // the assistant's defaults
-  if (me && !isAdmin()) { thinking = thinking && lim().thinking; web = web && lim().web; }
-  store.set("llm_thinking", thinking ? "on" : "off"); store.set("llm_web", web ? "on" : "off");
-  showThinking(); showWeb();
   if (current.messages.length) save();
-};
-
-function showThinking() {
-  $("thinking").innerHTML = 'Thinking<span class="st">: ' + (thinking ? "On" : "Off") + "</span>";
-  $("thinking").setAttribute("aria-pressed", String(thinking));
-}
-$("thinking").onclick = () => {
-  thinking = !thinking;
-  store.set("llm_thinking", thinking ? "on" : "off");
-  showThinking();
 };

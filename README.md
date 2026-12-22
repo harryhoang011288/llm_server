@@ -15,13 +15,14 @@ and installs from a single script. The examples below use the v1.0.0 release fil
   - Markdown and code highlighting (works offline)
   - saved chats per account, with search
   - image input
-  - a Thinking switch
+  - adaptive answer plans, optional approval and expandable step results
+  - model-managed reasoning for permitted accounts, with controls for displaying reasoning
   - edit, retry, copy and **Continue** buttons
   - a speed and context meter
   - **file attachments**: PDF, Word (.docx), Excel (.xlsx), text and code; the text goes into the chat
-  - **Web** toggle: the model decides when to search the web (Brave Search API if a key is set in Settings, otherwise DuckDuckGo), writes one or two short queries (the server adds the month and year for news), reads the top pages, and cites them as [1], [2] with a source list
+  - **Automatic web search** lets the model decide when to search the web for accounts with permission (Brave Search API if a key is set in Settings, otherwise DuckDuckGo), writes one or two short queries (the server adds the month and year for news), reads the top pages, and cites them as [1], [2] with a source list
   - **Docs** toggle and **Knowledge base** panel: upload documents into collections; the model searches them when needed and cites file and page
-  - **Assistants**: saved presets (Coder, Translator, Researcher, or your own) with their own instructions, temperature and Thinking/Web defaults
+  - **Assistants**: saved presets (Coder, Translator, Researcher, or your own) with their own instructions, temperature settings
   - **Long-chat memory**: when the prompt exceeds its budget, the browser keeps notes for the model while you can still read the full chat
   - **Read aloud**: a Read button on answers (device voices, choosable voice and speed, optional auto-read)
   - **Models**, **Users**, **Connect an app** and **Usage** panels for the admin
@@ -62,8 +63,8 @@ Before committing changed engine settings, the app saves the previous explicitly
 in `config.json.engine-previous` beside your configuration. This partial snapshot excludes credentials.
 Use its values to reapply earlier settings. Do not replace the whole configuration with this file.
 
-In Settings, enable automatic reasoning to detect complex requests in English and Vietnamese. This is optional
-and respects member restrictions. Reply footers show timing and warn about interrupted streams and repeated
+Web chat lets the model manage reasoning for ordinary replies, subject to member permissions.
+Some models always reason or never reason, depending on their template. Reply footers show timing and warn about interrupted streams and repeated
 endings. **Compare** on the latest answer shows its text alongside an earlier answer in the same chat without
 generating another reply. Use the filter in Models to find installed files by name.
 
@@ -227,7 +228,7 @@ context and replies at once are picked from RAM and CPU cores:
 Measured with the real Qwen3.5 4B (Q4_K_M, 2.7 GB) on a 4-core 2.3 GHz Xeon cloud VM, through the
 server and Caddy: about **8 tokens (word pieces) per second** for one reply, about 5.4 each with two
 at once, and about 100 tokens per second reading the prompt. With Thinking on, a simple question can
-take a minute or more of thinking at this speed, so Thinking stays off by default. The 9B model gives
+take a minute or more of thinking at this speed. The 9B model gives
 about 4.5 tokens per second (3.1 each with two at once). Reading a long chat is slow on a CPU: the
 long-chat summary of a ~6,500-token chat took about 100 seconds. llama-server's memory for reusing
 earlier prompts is capped at an eighth of RAM on a CPU (at most 2 GB) and a quarter with a GPU. Speed grows with memory bandwidth and cores; a
@@ -675,7 +676,7 @@ The server owner keeps a knowledge base in the chat page under **Settings > Know
 
 - Create **collections** (for example "Work" or "Manuals") and drop files into them: PDF, Word (.docx), Excel (.xlsx), text, Markdown, CSV or code, up to 50 MB each. Files and their index are stored on the server in `knowledge/`.
 - Each file is split into passages of about 900 characters, keeping PDF page numbers. Passages are indexed by meaning, using the embedding model, and by keywords, using SQLite's full-text search. Search combines both. Without an embedding model it uses keywords only, and documents are upgraded automatically once one is available.
-- In a chat, turn on **Docs** and pick the collections to use. The model calls `search_documents` when a question needs your files, and its answer cites them as [1], [2]. The citation links open the file at the right page. Docs works together with Web.
+- In a chat, turn on **Docs** and pick the collections to use. The model calls `search_documents` when a question needs your files, and its answer cites them as [1], [2]. The citation links open the file at the right page. Docs works alongside automatic web search.
 - Include exact identifiers such as `E731` or `v3.1.4` in the question. The server favors literal matches. If the document tool cannot find the requested identifier, try a broader description. Short follow-ups can reuse a single technical subject from the previous user turn or a labeled chat note. This automatic expansion only applies to document searches.
 - A long passage may appear as an excerpt. After streaming, the chat marks unknown source numbers as **unverified**. A valid number opens the returned source. Check that the passage supports the claim, especially when two sources disagree.
 - **API:** add `"knowledge_base": true` (all collections) or `"knowledge_base": ["Work"]` to a chat request, or call `POST /v1/kb/search {"query", "collections"?, "k"?}` to get matching passages with their file, page and collection. App keys can search but can't upload or delete.
@@ -692,7 +693,7 @@ The server owner keeps a knowledge base in the chat page under **Settings > Know
 
 The model can call tools: the server's own (they run on the server), and an app's own (the call goes back to the app).
 
-**In the chat page**, the **Tools** button (off until you switch it on; the page remembers your choice) lets the model use the server's tools. Its menu shows each tool with a checkbox. When the model uses one, the reply shows it, for example "🛠 Used calculator: 48213 * 3917". These tools come with the server:
+**Web chat** automatically makes all enabled tools available to the model within each user’s permissions. When the model uses one, the reply shows it, for example "🛠 Used calculator: 48213 * 3917". These tools come with the server:
 
 - **calculator**: exact arithmetic, percentages, powers, square roots, logarithms and trigonometry. It never runs code: anything that isn't plain math is refused.
 - **get_datetime**: the date and time in your time zone (your browser sends it), or in a city's zone ("what time is it in Tokyo?").
@@ -720,7 +721,7 @@ The model can call tools: the server's own (they run on the server), and an app'
 - **convert_units**: length, weight, area, volume, temperature, speed, fuel use, data size and more.
 - **convert_currency**: today's exchange rate from a free rates feed (only for people allowed to use Web search). If the feed can't be reached, the model says so instead of guessing a rate.
 
-**To enable spreadsheet exports**, an admin turns on the desired tool under Settings → Tools and grants access to the member. Switch on Tools in chat, attach the originals and specify filenames, sheets and column names exactly. For example, “Export all rows from sales.csv where Amount > 100, sort Amount numerically descending and keep ID and Amount.” Or “Đối chiếu tháng1.xlsx với tháng2.xlsx theo cột Mã, xuất các thay đổi ra Excel.”
+**To enable spreadsheet exports**, an admin turns on the desired tool under Settings → Tools and grants access to the member. Attach the originals and specify filenames, sheets and column names exactly. For example, “Export all rows from sales.csv where Amount > 100, sort Amount numerically descending and keep ID and Amount.” Or “Đối chiếu tháng1.xlsx với tháng2.xlsx theo cột Mã, xuất các thay đổi ra Excel.”
 
 For dashboards, use up to 100,000 input cells and 500 categories. Each repeated category is summed in order of first appearance. Scatter plots require unique numeric X coordinates. Pie charts require one nonnegative measure with a positive total. Blank margins and growth rates indicate a zero denominator or no prior period. Currency formats affect display only.
 
@@ -750,7 +751,7 @@ Use a single header row with unique names and a values-only .xlsx, UTF-8 .csv or
 
 Attachments and made files are kept on the server for 7 days, then deleted (`files_keep_days`), at most 200 MB per person (`files_quota_mb`; the oldest go first). Each person can download only their own files. In the API, send `"keep": "true"` with `/v1/files/extract` to get an `id`, put it in `"file_ids"` in the chat request, and read made files from the `files` list (`GET /api/files/{id}`).
 
-**Manage tools** (admin, Tools menu > Manage tools…, or Settings > Tools…): switch each tool on or off for everyone, see tools that failed to load, and reload the tools folder. In **Users**, choose which tools each member may use. Only switched-on tools that someone may use are offered to the model. Small models (4B, 9B) choose better from a short list.
+**Manage tools** (admin, Settings > Tools…): switch each tool on or off for everyone, see tools that failed to load, and reload the tools folder. In **Users**, choose which tools each member may use. Only switched-on tools that someone may use are offered to the model. Small models (4B, 9B) choose better from a short list.
 
 **Your own tools**: put a Python file in the `tools` folder in the data folder (next to `config.json`: `%LOCALAPPDATA%\LLMServer\tools`, `C:\LLMData\tools` on a server, `/var/lib/llm-server/tools` or `~/.local/share/llm-server/tools` on Linux), then press **Reload** in Manage tools. `README.txt` in that folder shows the format:
 
