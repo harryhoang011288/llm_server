@@ -7,7 +7,7 @@ import uuid
 from typing import List, Literal, Optional, Union
 
 from fastapi import HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import state as shared
@@ -198,6 +198,23 @@ def register(app, deps):
 
         def chunk(delta, finish=None) -> str:
             return frame(choices=[{"index": 0, "delta": delta, "finish_reason": finish}])
+
+        # A native client may close the tool loop by omitting tools on its last request.
+        # Never short-circuit an active agent that can still issue another call.
+        if (follow_up and not summary and shared.FILES and not (client_tools or srv_tools or kb_colls
+                or req.web_search or req.task_plan) and (not lim or lim.get("uploads"))):
+            from .office_mcp import completed_write
+            receipt = await asyncio.to_thread(completed_write, msgs, shared.FILES, user["id"])
+            if receipt:
+                await record({}, len(receipt))
+                message = {"role": "assistant", "content": receipt}
+                if req.stream:
+                    return StreamingResponse(iter([chunk(message), chunk({}, "stop"), "data: [DONE]\n\n"]),
+                                             media_type="text/event-stream",
+                                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+                return {"id": cid, "object": "chat.completion", "created": created, "model": backend.name,
+                        "choices": [{"index": 0, "message": message, "finish_reason": "stop"}],
+                        "usage": None, "tokens_per_second": None}
 
         mode = estimate = key = None
         if ((req.stream or req.plan_preview) and req.task_plan and not summary and not client_tools
