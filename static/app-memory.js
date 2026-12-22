@@ -102,6 +102,9 @@ function memoryText(mem, query = "", limit = memoryLimit()) {
   }
   const lines = [];
   let left = limit;
+  const fits = ranked.reduce((n, {r}) => n + memoryKinds[r.kind].length + r.text.length + 4, 0) <= limit;
+  if (fits) ranked.sort((a, b) => memoryPriority[b.r.kind] - memoryPriority[a.r.kind] ||
+    mem.records.indexOf(a.r) - mem.records.indexOf(b.r));
   for (const {r} of ranked) {
     const line = memoryKinds[r.kind] + " · " + r.text;
     if (line.length + 1 <= left) { lines.push(line); left -= line.length + 1; }

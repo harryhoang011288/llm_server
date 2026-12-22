@@ -696,15 +696,22 @@ def load_backend(args) -> Backend:
             if host:
                 free = max(0, host["total_mib"] - host["used_mib"])
                 cache_mb = min(cache_mb, free // 4)
-        ctx = tuning.fit_context(args.ctx, gpu_sample()) if auto_ctx else args.ctx
+        auto_batch = (getattr(args, "auto_batch", False) and args.gpu_layers != 0 and args.ctx > 0
+                      and not getattr(args, "batch_size", None))
+        sample = gpu_sample() if auto_ctx or auto_batch else None
+        ctx = tuning.fit_context(args.ctx, sample) if auto_ctx else args.ctx
+        reduced_batch = False
 
         def start(kv_cache, draft=None):
             extra = args.llama_args
             batch = getattr(args, "batch_size", None)
+            micro = getattr(args, "ubatch_size", None)
+            if auto_batch:
+                batch, micro = tuning.gpu_batches(getattr(args, "parallel", 1), sample, reduced_batch)
             if batch:
                 # Recompute after automatic context reductions and settings reloads.
                 batch = min(batch, ctx)
-                micro = min(args.ubatch_size, batch)
+                micro = min(micro, batch)
                 extra = f"{extra} --batch-size {batch} --ubatch-size {micro}".strip()
             b = LlamaServerBackend(args.llama_server, args.model, ctx,
                                    args.gpu_layers, extra, args.log_dir,
@@ -739,6 +746,10 @@ def load_backend(args) -> Backend:
                 backend = start(kv)
             except RuntimeError as e:
                 if any(reason in str(e).lower() for reason in ("out of memory", "failed to allocate", "cannot allocate memory")):
+                    if auto_batch and not reduced_batch:
+                        reduced_batch = True
+                        print("GPU allocation failed. Retrying with smaller prompt batches.")
+                        continue
                     if auto_ctx and kv == "q8_0" and not tried_compact:
                         tried_compact = True
                         kv = "q4_0"

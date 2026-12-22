@@ -271,8 +271,13 @@ def _stream(backend: Backend, messages: List[dict], cancel: threading.Event,
             yield scope.question
             yield {"finish_reason": "stop"}
             return
+    # Stabilize the template prefix for equivalent sets of server built-ins.
+    # Leave client definitions, plugins and explicit tool choices in caller order.
+    offered_tools = list(plugins.values())
+    if not client_tools and tool_choice in (None, "auto") and all(t.source == "built-in" for t in offered_tools):
+        offered_tools.sort(key=lambda t: t.name)
     own = ([WEB_TOOL] if web else []) + ([docs_tool(kb_collections)] if kb_collections else []) + \
-        [server_spec(t, routing_messages, ctx, scope) for t in plugins.values()]
+        [server_spec(t, routing_messages, ctx, scope) for t in offered_tools]
     if approved:
         allowed = set(plan_frame(approved)["plan_tools"]) - {"answer", "prepare", "verify"}
         if allowed - {t["function"]["name"] for t in own}:

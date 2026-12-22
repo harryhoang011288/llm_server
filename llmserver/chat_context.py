@@ -38,7 +38,10 @@ def select_notes(memory, query, model, limit):
         if len(fields) == 1 and len(fields[0]) <= limit:
             return fields[0]
     lines = []
-    for _, _, line in sorted(ranked, key=lambda item: -item[0]):
+    # Stable KV prefix across follow-ups when no record needs to be dropped.
+    # Keep query ranking whenever notes compete for space.
+    fits = sum(len(line) + 1 for _, _, line in ranked) <= limit
+    for _, _, line in sorted(ranked, key=lambda item: -KINDS[item[1]["kind"]][1] if fits else -item[0]):
         if len(line) + 1 <= limit:
             lines.append(line)
             limit -= len(line) + 1

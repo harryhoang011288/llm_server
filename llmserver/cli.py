@@ -171,6 +171,9 @@ def main():
                    help="Path to llama-server(.exe): use the official llama.cpp server as engine")
     p.add_argument("--llama-args", default=env("LLAMA_ARGS", ""),
                    help="Extra arguments passed to llama-server")
+    p.add_argument("--auto-batch", action=argparse.BooleanOptionalAction,
+                   default=env("AUTO_BATCH", "0").lower() in ("1", "true", "yes", "on"),
+                   help="Choose GPU prompt batches on startup and reduce them on allocation failure")
     p.add_argument("--batch-size", type=int, default=env("BATCH_SIZE", None),
                    help="llama.cpp prompt batch tokens (use with --ubatch-size)")
     p.add_argument("--ubatch-size", type=int, default=env("UBATCH_SIZE", None),

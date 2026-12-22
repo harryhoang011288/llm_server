@@ -117,6 +117,7 @@ class Measurements:
                      *(w + "_queue_seconds" for w in WORKLOADS),
                      *(w + "_first_answer_seconds" for w in WORKLOADS if w != "continuation")):
             self.samples[name] = deque(maxlen=512)
+        self.by_workload = {w: dict(prompts=0, hits=0, tokens=0, cached=0) for w in WORKLOADS}
         self.cached = self.prompt = self.cache_hits = self.measured_prompts = 0
 
     def output(self, item, workload="interactive"):
@@ -133,6 +134,11 @@ class Measurements:
         if type(cached) is int and type(total) is int and total > 0 and 0 <= cached <= total:
             self.measured_prompts += 1
             self.cache_hits += int(cached > 0)
+            usage_counts = self.by_workload[workload]
+            usage_counts["prompts"] += 1
+            usage_counts["hits"] += int(cached > 0)
+            usage_counts["tokens"] += total
+            usage_counts["cached"] += cached
             self.cached += cached
             self.prompt += total
 
@@ -164,6 +170,7 @@ class Measurements:
             "embedding_waiting": len(batches.pending) if batches else 0,
             "engine_restarts": watch.get("restarts", 0), "embedding_restarts": getattr(embedder, "restarts", 0),
             "draft": draft, "ctx": getattr(engine, "ctx", None), "requested_ctx": getattr(args, "ctx", None),
+            "cache_by_workload": {w: dict(counts) for w, counts in self.by_workload.items()},
             "cache_hits": self.cache_hits, "measured_prompts": self.measured_prompts,
             "cached_tokens": self.cached, "measured_prompt_tokens": self.prompt,
             "cache_ratio": self.cached / self.prompt if self.prompt else None,
@@ -183,6 +190,9 @@ def prometheus(snapshot):
         emit(key, snapshot[key])
     for key in ("cache_hits", "measured_prompts", "cached_tokens", "measured_prompt_tokens"):
         emit(key + "_total", snapshot[key], "counter")
+    for workload, counts in snapshot.get("cache_by_workload", {}).items():
+        for key, value in counts.items():
+            emit(f"{workload}_cache_{key}_total", value, "counter")
     for key in ("ctx", "requested_ctx", "context_reserved", "context_capacity", "returning"):
         emit(key, snapshot[key])
     emit("context_blocked_seconds_total", snapshot["context_blocked_seconds"], "counter")
