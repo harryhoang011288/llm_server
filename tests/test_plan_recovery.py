@@ -9,7 +9,7 @@ from llmserver.plan_execution import ExecutionPlan
 from llmserver.plan_evidence import evidence_report, missing_input, valid_measurement, valid_output
 from llmserver.plan_runtime import Strategies
 from llmserver.plan_store import Checkpoint, PlanStore
-from llmserver.planning import PlanOptions
+from llmserver.planning import PlanOptions, with_plan
 from llmserver.tool_contract import ToolProtocolError
 from llmserver.tool_loop import stream_with_tools
 from llmserver.tools import Tool, ToolContext
@@ -200,3 +200,17 @@ def test_implicit_calculator_result_survives_restart(tmp_path):
     result = [e["search"] for e in restored if "search" in e]
     assert len(result) == 1 and result[0]["reused"]
     assert result[0]["summary"] == next(e["search"]["summary"] for e in first if "search" in e)
+
+
+@pytest.mark.parametrize("prompt", ["Write only the initials.", "Chỉ ghi tên viết tắt."])
+def test_exact_output_does_not_receive_advisory_headings(prompt):
+    original = messages(prompt)
+    script = Script('["[prepare] Identify names", "[answer] Write initials"]', "MK", "[]")
+    stream = list(stream_with_tools(script, original, threading.Event(), task_plan=PlanOptions("deep")))
+    assert stream[0]["steps"] and len(script.calls) == 3
+    assert script.calls[1][0] == messages(prompt)
+    assert stream[-2] == "MK"
+    edited = with_plan(original, ["[answer] Use lowercase letters"], approved=True)
+    assert "Use lowercase letters" in edited[0]["content"]
+    lookup = with_plan(original, ["[web_search] Find the author", "[answer] Give initials"])
+    assert "Find the author" in lookup[0]["content"]

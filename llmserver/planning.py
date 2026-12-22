@@ -255,12 +255,26 @@ def approved_steps(rows):
     return tuple(steps)
 
 
+_STRICT_REPLY = re.compile(
+    r"\b(?:(?:return|reply|respond|output|give|show|answer|print|write|extract|copy) "
+    r"(?:(?:with|in) )?(?:only|just|exactly)|(?:json|csv|digits?|numbers?|code) only|nothing else|"
+    r"chỉ (?:trả lời|trả về|ghi|viết|xuất|in|hiển thị)|không thêm gì)\b", re.I)
+
+
 def with_plan(messages, steps, approved=False):
     """Keep suggestions out of saved history, tool routing and privileged instructions."""
     if not steps:
         return messages
-    steps = plan_frame(steps)["plan"]
+    frame = plan_frame(steps)
     last = messages[-1]
+    # A small model can echo preparation and review labels as section titles.
+    # Keep the visible plan and the independent audit, but let the user's exact
+    # output contract stand alone. Never drop edits or actual tool instructions.
+    if (not approved and last["role"] == "user" and
+            set(frame["plan_tools"]) <= {"prepare", "answer", "verify"} and
+            _STRICT_REPLY.search(request_text(messages))):
+        return messages
+    steps = frame["plan"]
     note = (("User-approved scope. Follow these edits, report blocked work. " if approved else
              "Suggested task steps. Adapt to the original request and results. ") +
             "Do not repeat the plan. Never claim a tool ran or a file exists without a result. "
