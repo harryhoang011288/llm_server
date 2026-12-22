@@ -30,8 +30,13 @@ async def chat(client, index, start, workload="summary"):
         prefix = "The field team measured soil moisture at dawn. " * 64
         payload = {"messages": [{"role": "user", "content": prefix + f"Summarize in one sentence. Trial {index}."}],
                    "stream": True, "max_tokens": 32, "chat_template_kwargs": {"enable_thinking": False}}
+    # Preserve the original sampled summary for existing baselines. For
+    # paired runs vary neither the prompt nor sampling between builds.
+    if workload in ("summary-greedy", "memory"):
+        payload["temperature"] = 0
+    headers = {"X-Purpose": "summary"} if workload == "memory" else {}
     first = tokens = None
-    async with client.stream("POST", "/v1/chat/completions", json=payload) as response:
+    async with client.stream("POST", "/v1/chat/completions", json=payload, headers=headers) as response:
         response.raise_for_status()
         async for line in response.aiter_lines():
             if not line.startswith("data:"):
@@ -137,8 +142,8 @@ def compare_baseline(result, baseline, tolerance):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("chat", "embeddings"))
-    parser.add_argument("--workload", choices=("summary", "count"), default="summary",
-                        help="Chat prompt style. Use count for short, repeatable 24-token generations.")
+    parser.add_argument("--workload", choices=("summary", "summary-greedy", "memory", "count"), default="summary",
+                        help="Sampled summary, greedy summary, greedy X-Purpose summary or 24-token count.")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--clients", type=int, default=4)
     parser.add_argument("--requests", type=int, default=20)
@@ -162,7 +167,7 @@ if __name__ == "__main__":
         parser.error("use 1 to 100 clients and at least one request per client")
     if args.warmup:
         warm = asyncio.run(measure(args.mode, args.port, min(args.clients, args.warmup), args.warmup,
-                                   args.workload, offset=max(1000, args.requests) if args.workload == "count" else 0))
+                                   args.workload, offset=max(1000, args.requests) if args.workload != "summary" else 0))
         if check_budget(warm):
             parser.error("warmup failed: " + str(warm["errors"]))
     result = asyncio.run(measure(args.mode, args.port, args.clients, args.requests, args.workload))

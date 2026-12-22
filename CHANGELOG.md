@@ -4,6 +4,8 @@
 
 First versioned distribution of LLM Server.
 
+- Lower usage commit latency with fully synchronized SQLite write-ahead logging. Add controlled benchmarks for ordinary chat and memory summaries.
+
 - Keep the last indexed document available while replacing it. Apply the 30 MiB parser limit at upload.
 - Recover failed run commits and usage batches. Persist daily quota holds so interrupted work cannot silently free credit.
 - Reserve shared context after selecting tools and release inference slots before usage settlement. Report time blocked by context and storage recovery metrics.
