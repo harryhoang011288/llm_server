@@ -1,5 +1,6 @@
 """Bounded gateway work. Each parser or installed plugin gets a fresh interpreter."""
 import asyncio
+from collections import deque
 from contextlib import contextmanager
 import json
 import os
@@ -20,6 +21,12 @@ _lock = threading.Lock()
 _counts = {name: dict(limit=n, active=0, completed=0, failed=0, timed_out=0, cancelled=0, rejected=0)
            for name, n in _LIMITS.items()}
 _live = set()
+_available = threading.Condition(_lock)
+_documents = deque()
+_counts["document"].update(waiting=0, queued=0, waiting_bytes=0)
+DOCUMENT_WAIT = 5.0
+DOCUMENT_QUEUE = 4
+DOCUMENT_BYTES = 64 << 20
 
 
 class WorkerBusy(RuntimeError):
@@ -39,16 +46,51 @@ def shutdown():
     with _lock:
         for event in _live:
             event.set()
+        _available.notify_all()
+
+
+def _wait_document(stats, stop, cancel, size):
+    """Called with _lock held. Bound queued processes, memory and wait time."""
+    if len(_documents) >= DOCUMENT_QUEUE or stats["waiting_bytes"] + size > DOCUMENT_BYTES:
+        stats["rejected"] += 1
+        raise WorkerBusy("Document queue full. Try again shortly.")
+    deadline = time.monotonic() + DOCUMENT_WAIT
+    _documents.append(stop)
+    _live.add(stop)
+    stats["queued"] += 1
+    stats["waiting"] += 1
+    stats["waiting_bytes"] += size
+    try:
+        while True:
+            if stop.is_set() or cancel.is_set():
+                stats["cancelled"] += 1
+                raise Cancelled("Worker cancelled")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                stats["rejected"] += 1
+                raise WorkerBusy("Document queue timed out. Try again shortly.")
+            if _documents[0] is stop and stats["active"] < stats["limit"]:
+                return
+            _available.wait(min(remaining, .1))
+    finally:
+        _documents.remove(stop)
+        _live.discard(stop)
+        stats["waiting"] -= 1
+        stats["waiting_bytes"] -= size
+        _available.notify_all()
 
 
 @contextmanager
-def capacity(name):
+def capacity(name, cancel=None, size=0):
     stats = _counts[name]
     stop = threading.Event()
     with _lock:
-        if stats["active"] >= stats["limit"]:
-            stats["rejected"] += 1
-            raise WorkerBusy(f"No free {name} worker. Try again shortly.")
+        if stats["active"] >= stats["limit"] or (name == "document" and _documents):
+            if name == "document" and cancel is not None:
+                _wait_document(stats, stop, cancel, size)
+            else:
+                stats["rejected"] += 1
+                raise WorkerBusy(f"No free {name} worker. Try again shortly.")
         stats["active"] += 1
         _live.add(stop)
     outcome = "failed"
@@ -66,6 +108,8 @@ def capacity(name):
             stats["active"] -= 1
             stats[outcome] += 1
             _live.discard(stop)
+            if name == "document":
+                _available.notify_all()
 
 
 def lookup(fn, *args):
@@ -113,7 +157,7 @@ def _execute(folder, timeout, stop, cancel):
 
 
 def run_job(name, request, timeout, cancel=None, data=None, ctx=None):
-    with capacity(name) as stop, TemporaryDirectory(prefix="llm-job-") as tmp:
+    with capacity(name, cancel, len(data or b"")) as stop, TemporaryDirectory(prefix="llm-job-") as tmp:
         folder = Path(tmp)
         (folder / "request").write_text(json.dumps(request, ensure_ascii=False), encoding="utf-8")
         if data is not None:
