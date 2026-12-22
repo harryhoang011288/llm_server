@@ -334,7 +334,7 @@ main() {
     "$VENV_PY" -m pip install --quiet --disable-pip-version-check --upgrade pip
     "$VENV_PY" -m pip install --quiet --disable-pip-version-check --upgrade \
         "fastapi>=0.110" "uvicorn>=0.29" "httpx>=0.27" "pydantic>=2" python-multipart \
-        "pypdf>=4" "python-docx>=1.1" "openpyxl>=3.1" "numpy>=1.26" tzdata "python-pptx>=1.0" "pint>=0.24"
+        "mcp>=1.30,<2" "reportlab>=4" "defusedxml>=0.7" "pillow>=10" "pypdf>=4" "python-docx>=1.1" "openpyxl>=3.1" "numpy>=1.26" tzdata "python-pptx>=1.0" "pint>=0.24"
     "$VENV_PY" -m compileall -q "$INSTALL_DIR/app" >/dev/null || true
     APP="$INSTALL_DIR/app/llm_server.py"
 
@@ -643,6 +643,10 @@ install_server_parts() {
         [ -z "$ACME_EMAIL" ] || printf '\temail %s\n' "$ACME_EMAIL"
         printf '\tservers {\n\t\tprotocols h1 h2\n\t}\n}\n\n'
         printf '%s {\n' "$DOMAIN"
+        # Local-only TLS sites should not claim 443 on other interfaces or loopback aliases.
+        if [[ "$TLS_INTERNAL" = 1 && "${DOMAIN,,}" == *.localhost ]]; then
+            printf '\tbind 127.0.0.1\n'
+        fi
         [ "$TLS_INTERNAL" = 0 ] || printf '\ttls internal\n'
         printf '\tencode zstd gzip\n'
         printf '\theader {\n\t\tStrict-Transport-Security "max-age=31536000"\n\t\tX-Content-Type-Options nosniff\n'

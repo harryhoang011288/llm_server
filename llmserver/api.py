@@ -293,4 +293,6 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
         owner_only=owner_only, do_embed=do_embed)
     for area in (api_accounts, api_kb, api_admin, api_ollama, api_files, api_chat):
         area.register(app, deps)
+    from .office_mcp import OfficeEndpoint
+    app.add_route("/mcp", OfficeEndpoint(deps), methods=["POST"])
     return app
