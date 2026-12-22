@@ -1,23 +1,6 @@
 // Step changes follow the chat stream. A revision replaces only future work.
 "use strict";
 const taskProgress = (() => {
-  const stateNames = {
-    active: "In progress", done: "Completed", pending: "Pending", failed: "Failed",
-    stopped: "Stopped", paused: "Paused", skipped: "Skipped", insufficient: "Insufficient evidence",
-    waiting: "Waiting for clarification", retrying: "Retrying"
-  };
-  const glyphs = {
-    done: "M6.5 12.5l3.5 3.6 7.7-8",
-    active: "M12 2a10 10 0 0 1 9.5 13",
-    retrying: "M20 10a8 8 0 1 0-1 6M20 5v5h-5",
-    failed: "M8 8l8 8m0-8-8 8",
-    paused: "M9 8v8m6-8v8",
-    stopped: "M9 9h6v6H9Z",
-    skipped: "M7 12h10",
-    insufficient: "M12 6.8v6.4m0 3.5v.1",
-    waiting: "M9 9a3 3 0 1 1 4.5 2.6Q12 12.5 12 14m0 3v.1"
-  };
-
   function indicator(state) {
     const ns = "http://www.w3.org/2000/svg";
     const icon = document.createElementNS(ns, "svg");
@@ -29,9 +12,9 @@ const taskProgress = (() => {
     ring.setAttribute("cy", "12");
     ring.setAttribute("r", "10");
     icon.appendChild(ring);
-    if (Object.hasOwn(glyphs, state)) {
+    if (state === "done") {
       const path = document.createElementNS(ns, "path");
-      path.setAttribute("d", glyphs[state]);
+      path.setAttribute("d", "M6.5 12.5l3.5 3.6 7.7-8");
       icon.appendChild(path);
     }
     return icon;
@@ -188,7 +171,7 @@ const taskProgress = (() => {
     if (!rows || m.stage === "waiting" || m.assessment) return;
     prepared(rows);
     const answer = rows.find(row => row.tool === "answer");
-    if (answer && answer.state !== "active") select(rows, answer);
+    if (answer && available(answer) && !running(answer)) select(rows, answer);
   }
 
   function specialize(m, role, localCheck) {
@@ -198,6 +181,16 @@ const taskProgress = (() => {
     if (!m.specialists.includes(label)) m.specialists.push(label);
     m.specialist = label;
     m.stage = "specialist";
+  }
+
+  function applyStepReport(rows, report) {
+    for (const action of report.steps || []) {
+      // A retry can share an ID with an earlier failed attempt.
+      const row = rows.findLast(r => r.id === action.id);
+      if (row && ["done", "skipped", "insufficient", "failed", "waiting"].includes(action.state)) {
+        row.state = action.state;
+      }
+    }
   }
 
   function stage(m, name, report) {
@@ -221,19 +214,24 @@ const taskProgress = (() => {
     }
     if (name === "drafting") { answering(m); return; }
     prepared(m.progress);
+    const verify = m.progress.find(row => row.tool === "verify");
+    const draft = m.progress.find(row => row.tool === "answer");
     if (report) {
       m.assessment = report;
       m.verification = report.notes;
-      for (const action of report.steps || []) {
-        const row = m.progress.find(r => r.id === action.id && available(r));
-        if (row && action.state === "skipped") row.state = "skipped";
-      }
+      // Older reports only give an overall verdict.
+      if (verify) verify.state = report.state;
+      if (draft) draft.state = report.state;
+      applyStepReport(m.progress, report);
+      return;
     }
-    const verify = m.progress.find(row => row.tool === "verify");
     if (!verify) return;
+    // The draft is ready when review starts, even if its text is held until after review.
+    if (draft && available(draft) && ["checking", "correcting", "rechecking", "escalating"].includes(name)) {
+      draft.state = "done";
+    }
     select(m.progress, verify);
     if (name === "correcting") verify.state = "retrying";
-    if (report) verify.state = report.state;
   }
 
   function finish(m) {
@@ -266,6 +264,12 @@ const taskProgress = (() => {
     if (event?.cached) lines.push("Used a recent result for the same inputs.");
     if (event?.reused) lines.push("Restored from the saved plan.");
     if (event && event.status !== "searching") {
+      if (Number.isFinite(event.elapsed_ms)) {
+        const count = event.result_count || 0;
+        const duration = event.elapsed_ms < 1000 ? Math.round(event.elapsed_ms) + " ms" :
+          (event.elapsed_ms / 1000).toFixed(1) + " s";
+        lines.push((count ? count + (count === 1 ? " result · " : " results · ") : "") + duration);
+      }
       if (row.dependencies?.length) {
         const names = row.dependencies.map(id => m.progress.find(r => r.id === id)?.label).filter(Boolean);
         if (names.length) lines.push("Depends on " + names.join(", "));
@@ -341,15 +345,26 @@ const taskProgress = (() => {
     return box;
   }
 
+  function displayState(m, row) {
+    // A completed review can flag limited evidence. Preserve that verdict in the
+    // report and step details without treating the draft or review as unfinished.
+    if (row.state === "insufficient" && m.finish === "stop" && m.answer?.trim()) {
+      if (row.tool === "answer" || (row.tool === "verify" && m.assessment)) return "done";
+    }
+    return row.state || "pending";
+  }
+
   function update(panel, m, streaming) {
     if (!m.plans?.length) return;
     // A chat saved midstream may be opened after a server or browser restart.
     if (m.planId && !m.finish && !m._pause && !streaming) {
       for (const row of m.progress || []) if (running(row)) row.state = "paused";
     }
+    if (m.finish && m.progress && m.assessment?.steps) applyStepReport(m.progress, m.assessment);
     const version = m.plans.length - 1;
     const rows = m.progress || m.plans[version].map(label => ({label}));
-    const key = [version, m.stage, m.specialist, m.finish, !!m._pause, m.planId, m.searches?.length, ...rows.map(row => row.state)].join(",");
+    const states = rows.map(row => displayState(m, row));
+    const key = [version, m.stage, m.specialist, m.finish, !!m._pause, m.planId, m.searches?.length, ...states].join(",");
     const active = rows.findIndex(running);
     if (streaming && active >= 0) {
       const status = {specialist:m.specialist, recovering:"Checking missing results", escalating:"Switching to Deep review",
@@ -361,7 +376,8 @@ const taskProgress = (() => {
     const first = panel.hidden;
     panel.hidden = false;
     // Collapse once on completion. A manual review survives subsequent redraws.
-    const complete = rows.length > 0 && rows.every(row => row.state === "done");
+    const done = states.filter(state => state === "done").length;
+    const complete = rows.length > 0 && done === rows.length;
     const previous = history.get(m);
     if (first || previous?.complete !== complete) {
       const expanded = !complete && (streaming || (m === current?.messages.at(-1) && !!m.progress));
@@ -378,7 +394,6 @@ const taskProgress = (() => {
     }
     panel.dataset.version = key;
     const title = document.createElement("summary");
-    const done = rows.filter(row => row.state === "done").length;
     const count = m.progress ? done + " of " + rows.length + " complete" :
       rows.length + (rows.length === 1 ? " step" : " steps");
     const prefix = version ? "Updated plan" : m.approved ? "Approved plan" : m.planningMode === "deep" ? "Deep plan" : "Plan";
@@ -399,31 +414,15 @@ const taskProgress = (() => {
     list.setAttribute("aria-label", "Task steps");
     for (const [index, row] of rows.entries()) {
       const item = document.createElement("li");
-      const badge = indicator(row.state);
+      const badge = indicator(states[index]);
       const label = document.createElement("span");
       label.textContent = row.label;
       const box = details(m, row);
       if (box) box.open = !!panel.querySelector(":scope > ol > li:nth-child(" + (index + 1) + ") details[open]");
       item.append(badge, box || label);
-      if (row.state) {
-        item.dataset.state = row.state;
-        item.setAttribute("aria-label", row.label + ", " + stateNames[row.state]);
-        if (index === active) item.setAttribute("aria-current", "step");
-        const result = m.searches?.[row.result];
-        if (Number.isFinite(result?.elapsed_ms)) {
-          const measure = document.createElement("small");
-          const count = result.result_count || 0;
-          const duration = result.elapsed_ms < 1000 ? Math.round(result.elapsed_ms) + " ms" :
-            (result.elapsed_ms / 1000).toFixed(1) + " s";
-          measure.textContent = (count ? count + (count === 1 ? " result · " : " results · ") : "") + duration;
-          item.appendChild(measure);
-        }
-        if (row.state !== "done" && row.state !== "pending") {
-          const state = document.createElement("small");
-          state.textContent = index === active && m.stage === "correcting" ? "Correcting" : stateNames[row.state];
-          item.appendChild(state);
-        }
-      }
+      item.dataset.state = states[index];
+      const status = states[index] === "done" ? "Done" : running(row) ? "In progress" : "Not done";
+      item.setAttribute("aria-label", row.label + ", " + status);
       list.appendChild(item);
     }
     if (m.planId && m._pause && m === current?.messages.at(-1)) {

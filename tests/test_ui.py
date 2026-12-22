@@ -862,14 +862,18 @@ def test_live_step_progress(browser, make_server):
     panel = pg.locator(".taskPlan").last
     emit({"plan": ["Identify the releases", "Check the release notes", "Compare the changes"],
           "plan_tools": ["prepare", "web_search", "answer"]})
-    pg.wait_for_selector('[aria-current=step]:has-text("Identify the releases")')
+    pg.wait_for_selector('[data-state=active]:has-text("Identify the releases")')
     assert panel.locator("[data-state=pending]").count() == 2
     search = {"kind": "web", "query": "release notes"}
     emit({"search": {**search, "status": "searching"}})
-    pg.wait_for_selector('[aria-current=step]:has-text("Check the release notes")')
+    pg.wait_for_selector('[data-state=active]:has-text("Check the release notes")')
     assert panel.locator("[data-state=done]").count() == 1
     assert panel.locator("[data-state=done] svg.stepBadge path").count() == 1
-    assert panel.locator("[aria-current=step] svg.stepBadge path").count() == 1
+    assert panel.locator('[aria-label$=", Not done"]').count() == 1
+    spinner = panel.locator('[aria-label$=", In progress"] .stepBadge circle')
+    assert spinner.evaluate("el => getComputedStyle(el).animationName") == "stepSpin"
+    assert panel.locator('[aria-label$=", Done"]').count() == 1
+    assert panel.locator("li:not([data-state=done]) svg.stepBadge path").count() == 0
     assert panel.locator("[data-state=pending] svg.stepBadge circle").count() == 1
     assert all(not text for text in panel.locator(".stepBadge").all_text_contents())
     assert pg.inner_text("#replyStatus") == "Check the release notes"
@@ -878,7 +882,7 @@ def test_live_step_progress(browser, make_server):
     assert pg.is_hidden("#sidebar .chat-item.active .star")
     emit({"search": {**search, "status": "done", "results": []}})
     emit({"plan": ["Explain the missing evidence"], "plan_tools": ["answer"]})
-    pg.wait_for_selector('[aria-current=step]:has-text("Explain the missing evidence")')
+    pg.wait_for_selector('[data-state=active]:has-text("Explain the missing evidence")')
     assert panel.locator(":scope > details ol").first.evaluate("el => getComputedStyle(el).listStyleType") == "none"
     assert panel.locator("[data-state=done]").count() == 1
     assert panel.locator("[data-state=insufficient]").count() == 1
@@ -887,8 +891,8 @@ def test_live_step_progress(browser, make_server):
     emit(None)
     pg.wait_for_selector("#send.primary")
     assert panel.evaluate("p => p.open")
-    assert "1 of 3 complete" in panel.inner_text()
-    assert panel.locator("[data-state=insufficient]").count() == 2
+    assert "2 of 3 complete" in panel.inner_text()
+    assert panel.locator("[data-state=insufficient]").count() == 1
     assert panel.locator("[aria-current=step]").count() == 0
     pg.evaluate("delete window.emitStep")
     pg.fill("#input", "Check again")
@@ -986,9 +990,14 @@ def test_deep_progress_states_and_results(browser, make_server):
           renderMessages();
         };
     }""")
-    pg.wait_for_selector('[data-state=retrying]:has-text("Retrying")')
+    retry = pg.wait_for_selector('[data-state=retrying]')
+    assert retry.get_attribute("aria-label").endswith(", In progress")
+    assert not retry.query_selector("small, .stepBadge path")
     pg.evaluate("nextPlanEvent()")
-    pg.wait_for_selector('[data-state=retrying]:has-text("Correcting")')
+    retry = pg.wait_for_selector('[data-state=retrying]')
+    assert retry.get_attribute("aria-label").endswith(", In progress")
+    assert not retry.query_selector("small, .stepBadge path")
+    assert pg.locator('[aria-label="Summarize, Done"] .stepBadge path').is_visible()
     pg.evaluate("endPlan()")
     panel = pg.locator(".taskPlan").last
     assert panel.locator("[data-state=failed]").count() == 1
@@ -1034,8 +1043,68 @@ def test_concurrent_plan_and_admin_quality(browser, make_server):
     assert plan.locator("[data-state=active]").count() == 2
     pg.evaluate("readResult(1, 'done')")
     assert "Find fees" in plan.locator("[data-state=done]").inner_text()
+    assert "45 ms" not in plan.inner_text()
+    plan.locator("[data-state=done] summary").click()
     assert "1 result" in plan.inner_text() and "45 ms" in plan.inner_text()
     assert "Find prices" in plan.locator("[data-state=active]").inner_text()
+    pg.evaluate("""() => {
+        const m = current.messages.at(-1);
+        taskProgress.stage(m, "", {state:"done", notes:[], steps:[
+          {id:"1", state:"done"}, {id:"2", state:"done"}, {id:"3", state:"done"}
+        ]});
+        m.finish = "stop";
+        m.answer = "Compared";
+        taskProgress.finish(m);
+        renderMessages();
+    }""")
+    assert "3 of 3 complete" in plan.inner_text()
+    plan.locator(":scope > summary").click()
+    assert plan.locator('[aria-label$=", Done"] .stepBadge path').count() == 3
+    assert plan.locator('[aria-label$=", In progress"]').count() == 0
+    # A saved chat from an older client can contain stale step states.
+    pg.evaluate("""() => {
+        const saved = JSON.parse(JSON.stringify(current.messages.at(-1)));
+        saved.progress[0].state = "skipped";
+        current.messages[current.messages.length - 1] = saved;
+        renderMessages();
+    }""")
+    assert "3 of 3 complete" in plan.inner_text()
+    assert plan.locator('[aria-label="Find prices, Done"] .stepBadge path').count() == 1
+    assert not pg.errors
+
+
+def test_completed_review_with_limited_evidence(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    send(pg, "hello")
+    pg.evaluate("""() => {
+        const steps = ["web_search", "answer", "verify"].map((tool, i) => ({
+          id: String(i + 1), tool, label: ["Search", "Write answer", "Check answer"][i],
+          state: i === 0 ? "done" : "insufficient"
+        }));
+        const m = {role:"assistant", answer:"Here is the answer.", finish:"stop",
+          plans:[steps.map(s => s.label)], progress:steps, searches:[],
+          assessment:{state:"insufficient", confidence:"limited", kind:"model and local checks",
+            notes:["Missing citation"], steps:structuredClone(steps)}};
+        current.messages.push(m);
+        renderMessages();
+    }""")
+    plan = pg.locator(".taskPlan").last
+    assert "3 of 3 complete" in plan.inner_text()
+    assert "Limited evidence" in plan.inner_text()
+    plan.locator(":scope > summary").click()
+    assert plan.locator('[aria-label$=", Done"] .stepBadge path').count() == 3
+    last = plan.locator(":scope > ol > li").last
+    assert last.locator(".stepBadge path").is_visible()
+    colors = last.evaluate("""li => ["circle", "path"].map(tag => {
+        const style = getComputedStyle(li.querySelector(tag));
+        return tag === "circle" ? style.fill : style.stroke;
+    })""")
+    assert colors in (["rgb(22, 132, 97)", "rgb(255, 255, 255)"],
+                      ["rgb(91, 215, 164)", "rgb(16, 43, 35)"])
+    last.locator("summary").click()
+    assert "Missing citation" in last.inner_text()
+    assert pg.evaluate("current.messages.at(-1).progress.at(-1).state") == "insufficient"
     assert not pg.errors
 
 
