@@ -11,7 +11,7 @@ ROUTES = {
     "generation:create": {"/api/chat", "/api/generate", "/v1/chat/completions"},
     "embeddings:create": {"/api/embed", "/api/embeddings", "/v1/embeddings"},
     "knowledge:search": {"/v1/kb/search"},
-    "files:write": {"/v1/files/extract"},
+    "files:write": {"/v1/files/extract", "/app/v1/files/extract"},
 }
 
 
@@ -34,15 +34,15 @@ def allowed(request):
     if path == "/mcp":
         return {"mcp:invoke", "tools:office", "files:read", "files:write"} <= scopes
     for prefix, resource in (("/api/chats", "conversations"), ("/app/v1/conversations", "conversations"),
-                             ("/api/files", "files")):
+                             ("/api/files", "files"), ("/app/v1/files", "files")):
         if path == prefix or path.startswith(prefix + "/"):
             op = "read" if request.method in ("GET", "HEAD") else "write"
             return f"{resource}:{op}" in scopes
     return any(path in paths and scope in scopes for scope, paths in ROUTES.items())
 
 
-def check_features(request, req):
-    scopes = request.state.scopes
+def check_features(scopes, req):
+    from .generation import GenerationError
     if scopes is None:
         return
     needed = set()
@@ -57,4 +57,4 @@ def check_features(request, req):
     if req.office_tools:
         needed.update(("tools:office", "files:read", "files:write"))
     if needed - scopes:
-        raise HTTPException(403, "Missing key scopes: " + ", ".join(sorted(needed - scopes)))
+        raise GenerationError(403, "Missing key scopes: " + ", ".join(sorted(needed - scopes)))

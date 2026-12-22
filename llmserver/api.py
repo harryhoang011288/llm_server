@@ -10,7 +10,7 @@ from collections import Counter
 from typing import TYPE_CHECKING, List, Optional
 from weakref import WeakValueDictionary
 
-from . import scopes, state as shared
+from . import scopes, state as shared, workers
 from .paths import HERE
 from .releases import VERSION
 from .accounts import Auth, EXTRAS_FREE, EXTRAS_PER_MESSAGE, MIN_PASSWORD
@@ -54,6 +54,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
             yield
         finally:
             _app.state.draining = True
+            workers.shutdown()
             await _app.state.runs.close()
             if poller:
                 poller.cancel()
@@ -68,6 +69,11 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
             await asyncio.to_thread(_app.state.plans.close)
 
     app = FastAPI(title="llm_server", version=VERSION, lifespan=lifespan)
+
+    @app.exception_handler(workers.WorkerBusy)
+    async def worker_busy(request, exc):
+        return JSONResponse({"detail": str(exc)}, status_code=503)
+
     app.state.draining = False
     app.mount("/static", StaticFiles(directory=os.path.join(HERE, "static")), name="static")
     state = {"sched": Scheduler(backend, max_queue, parallel)}  # needs Python 3.10+
@@ -90,6 +96,9 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
     @app.middleware("http")
     async def guard(request: Request, call_next):
         path = request.url.path
+        # Both spellings go through the same admin, API-key and password checks.
+        if path.startswith(("/app/v1/monitor", "/app/v1/settings", "/app/v1/users", "/app/v1/kb")):
+            path = "/api/" + path.removeprefix("/app/v1/")
         if app.state.draining and request.method == "POST":
             return JSONResponse({"detail": "Server shutting down"}, status_code=503)
         if path in ("/login", "/logout", "/sw.js", "/manifest.webmanifest") or path.startswith("/static/"):
@@ -348,6 +357,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
         s = state["sched"]
         return s.metrics.snapshot(s, monitor, batches, embedder)
 
+    @app.get("/app/v1/monitor")
     @app.get("/api/monitor")
     async def live_metrics():
         peer_scheduler = app.state.router.remote
@@ -392,6 +402,8 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
         clean_client_tools=clean_client_tools, has_images=has_images, check_member=check_member,
         require_model=require_model, usage_recorder=usage_recorder,
         owner_only=owner_only, do_embed=do_embed)
+    from .chat_service import GenerationService
+    deps.generation = GenerationService(app.state.router, deps)
     for area in (api_accounts, api_kb, api_admin, api_ollama, api_files, api_chat):
         area.register(app, deps)
     from .office_mcp import OfficeEndpoint

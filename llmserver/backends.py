@@ -118,13 +118,13 @@ DEFAULT_KV_CACHE = "q8_0"
 _JOB = None  # Windows: the job object every engine is put in (see _tie_to_this_process)
 
 
-def _windows_job():
+def _windows_job(memory_limit=None):
     """A Windows job object that kills every process in it when its last handle closes. Only this
     process holds the handle, so when the server ends in any way (even killed from Task Manager or
     taskkill /F), Windows closes it and stops the engines with it. On POSIX, supervise.py does the
     same by killing the server's process group."""
     global _JOB
-    if _JOB is None:
+    if _JOB is None or memory_limit:
         import ctypes
         from ctypes import wintypes
 
@@ -154,8 +154,16 @@ def _windows_job():
             raise ctypes.WinError(ctypes.get_last_error())
         info = EXTENDED_LIMITS()
         info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        if memory_limit:
+            info.BasicLimitInformation.LimitFlags |= 0x200  # JOB_OBJECT_LIMIT_JOB_MEMORY
+            info.JobMemoryLimit = memory_limit
         if not k32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):  # 9 = extended limits
-            raise ctypes.WinError(ctypes.get_last_error())
+            error = ctypes.get_last_error()
+            k32.CloseHandle(job)
+            raise ctypes.WinError(error)
+        if memory_limit:
+            return k32, job
         _JOB = (k32, job)
     return _JOB
 

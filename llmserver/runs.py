@@ -21,26 +21,6 @@ MAX_BYTES = 2 * 1024 * 1024
 log = logging.getLogger(__name__)
 
 
-def app_event(fields):
-    """The application protocol has no dependency on OpenAI chunk metadata."""
-    choices = fields.pop("choices", [])
-    if choices:
-        choice = choices[0]
-        if choice.get("finish_reason"):
-            return dict(type="answer.finished", finish_reason=choice["finish_reason"])
-        delta = choice["delta"]
-        if "content" in delta:
-            return dict(type="text.delta", text=delta["content"])
-        return dict(type="tool.calls" if "tool_calls" in delta else "run.started", **delta)
-    if "search" in fields:
-        kind = {"searching": "tool.started", "done": "tool.completed"}.get(fields["search"]["status"], "tool.failed")
-    else:
-        kind = next((name for key, name in (("plan", "plan.updated"), ("assessment", "answer.checked"),
-                     ("stage", "run.stage"), ("planning_mode", "plan.mode"), ("usage", "usage.updated"),
-                     ("verification", "answer.checked")) if key in fields), "run.progress")
-    return dict(type=kind, **fields)
-
-
 class Journal:
     """Only this gateway owns the journal. Never replay a write on startup."""
     def __init__(self, path, accounts=None):

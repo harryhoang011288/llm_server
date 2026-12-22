@@ -4,6 +4,10 @@
 
 First versioned distribution of LLM Server.
 
+- Share generation policy, usage accounting and results across OpenAI, Ollama, Web Chat and background runs. Reconstruct saved prompts on the server with ranked memory and bounded older turns.
+- Schedule by workload, account and estimated context usage. Report inference slots separately from workflows, tool waits and time to the first visible answer.
+- Run uploaded document parsing and installed Python plugins in disposable workers with deadlines and memory limits. Reload changed plugins before using them.
+
 - Reserve daily token budgets across concurrent requests and tool rounds. Add optional per-key rate, concurrency, daily token and expiration limits.
 - Save background replies without an open browser. Web Chat can recover lost acknowledgements and distinguish waiting, interrupted and incomplete runs. Add conversation turn submission, run history, approval, pause and checkpoint recovery.
 - Version Web Chat streaming events and return a direct answer object for non-streaming application requests. OpenAI and Ollama clients retain their existing response formats.

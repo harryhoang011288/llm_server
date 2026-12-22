@@ -38,7 +38,7 @@ server: `accounts.db` lives next to it.
 - **Chat web app** (`/`): streaming, Markdown, `<think>` panel, images, file attachments, edit/retry,
   read-aloud, voice input, save a chat as Markdown/PDF, long-chat summary, assistants, usage meter.
   Installable on a phone's home screen (manifest + a service worker that caches nothing, §14.5).
-- **Tools**: server tools in-process (`calculator`, `get_datetime`, `read_url`, plugins in
+- **Tools**: gateway tools (`calculator`, `get_datetime`, `read_url`, isolated plugins in
   `<data>/tools/*.py`), admin on/off + per-member; **app tools** (OpenAI `tools`, Ollama `tools`) pass
   through and come back as `tool_calls`. **Office tools** bundled in `office_tools/`: `make_file`
   (docx/xlsx/pptx from Markdown, download button), `analyze_table` (exact sums/group/pivot over an
@@ -91,6 +91,9 @@ llmserver/               The application, one module per area:
   tool_registry.py         plugin loading (data folder + office_tools/), ToolRegistry
   tool_loop.py             stream_with_tools (server + app tool rounds)
   scheduler.py             Workflow admission and per-round model permits
+  admission.py             Weighted rotation and shared context estimates
+  workers.py, worker_job.py  Disposable document and plugin workers
+  chat_context.py          Saved memory ranking and prompt budgets
   generation.py            Typed events and shared execution for all chat protocols
   chat_service.py          Shared chat policy, tool selection and plan preparation
   api_app.py               First-party chat and background generation
@@ -184,7 +187,7 @@ README.md                User-facing docs for every feature
 - **Request path**: middleware `guard` → `Auth.allowed()` sets `request.state.user/client/via`
   (`local` = loopback without forwarding headers and not cross-site = admin; `key`; `session`) → admin-only check
   (`ADMIN_PATHS`, KB mutations; keys never pass) → endpoint → `enforce()` member limits →
-  `Scheduler.stream()` (semaphore = slots, `max_queue` 16 → 503) → worker thread runs the
+  `GenerationService` → scheduler (`max_queue` 16 → 503) → worker thread runs the
   backend (or `stream_with_tools` when Web/Docs/Tools or app tools are on) → SSE; `rec()` logs usage per user.
 - Backends yield **str** pieces plus **dict** metadata (`usage`, `tokens_per_second`,
   `finish_reason`, `tool_calls`, `search`). Reasoning is normalized to `<think>…</think>`;
@@ -196,8 +199,8 @@ README.md                User-facing docs for every feature
   `tool_choice` required/named → only app tools, plus a system line (llama.cpp b13528 doesn't force
   the call with Qwen3.5). Last message `role: tool` → endpoint `tool result`, not counted as a message.
 - **Plugins** (`ToolRegistry`): imported at start and on `POST /api/tools/reload`; any failure is a
-  `problems` entry, never a crash; run in a daemon thread with `join(timeout)` (a stuck call keeps
-  running), output capped; no `__pycache__` written into the data folder. No shell/code tool on purpose.
+  `problems` entry. Installed plugins run in disposable workers with deadlines and capped output.
+  Only install trusted code. Workers retain the service account's privileges.
 - **Files for tools** (`FileStore`, `<data>/files/<sha256(user id)[:16]>/`): `/v1/files/extract`
   with `keep=true` keeps the original (kind `upload`); chat requests name them in `file_ids` →
   `ctx.files`. `ctx.save_file()` → kind `made`, listed in the tool's `done` event `files` (and the
@@ -265,7 +268,7 @@ README.md                User-facing docs for every feature
   updates keep the model. CPU presets favour small models (speed ≈ memory bandwidth / model size).
 - **The model decides when to search or call tools**; only enabled, permitted tools are offered
   (small models get confused by long lists). `read_url` only opens sites the user wrote.
-- **2 parallel replies, 16K unified KV at 8 bits** (`q8_0`: about half of f16's memory); FIFO queue;
+- **2 parallel replies, 16K unified KV at 8 bits** (`q8_0`: about half of f16's memory); weighted queue,
   prompt cache capped (`prompt_cache_mb`).
 - **The service worker caches nothing** (no stale app.js/app.css after an update, no private data on
   phones); it only adds an offline page for page loads.

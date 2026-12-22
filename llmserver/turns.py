@@ -7,16 +7,17 @@ import uuid
 
 from fastapi import HTTPException
 
-from .extract import extract_text, FileError, MAX_FILE_CHARS
+from .workers import document
+from .extract import FileError, MAX_FILE_CHARS
 
 
-def user_message(deps, user, text, ids):
+def user_message(deps, user, text, ids, cancel=None):
     if ids and user["role"] != "admin" and not user["limits"]["uploads"]:
         raise HTTPException(403, "Uploads disabled for this account")
     files = []
     for meta in deps.attached_files(user, ids):
         try:
-            content = extract_text(meta["name"], Path(meta["path"]).read_bytes())
+            content = document(meta["name"], Path(meta["path"]).read_bytes(), cancel)
         except (OSError, FileError) as exc:
             raise HTTPException(400, "Cannot read attachment") from exc
         files.append(dict(name=meta["name"], id=meta["id"], text=content[:MAX_FILE_CHARS]))

@@ -165,7 +165,7 @@ working for tests and scripts.
 | `knowledge.py` | `KnowledgeBase`, `chunk_text()`, `docs_tool()` | Collections, upload, background indexing, hybrid search. |
 | `tools.py`, `tool_files.py`, `builtin_tools.py`, `tool_registry.py` | `Tool`, `ToolContext`, `AttachedFile`, `FileStore`, `ToolRegistry` | Tool limits and context, files tools read and write, calculator / get_datetime / read_url, plugin loading (data folder + `office_tools/`). |
 | `tool_loop.py` | `stream_with_tools()` | Multi-round tool calling: server tools in-process, app tools returned as `tool_calls`. |
-| `scheduler.py` | `Scheduler`, `QueueFull` | FIFO admission, adaptive limit, thread bridge, cancellation. |
+| `scheduler.py` | `Scheduler`, `QueueFull` | Weighted admission, shared context, adaptive limit, thread bridge, cancellation. |
 | `extract.py` | `extract_text()`, `table_preview()`, `check_zip_size()`, `FileError` | PDF (pypdf), DOCX (python-docx), XLSX (openpyxl), text/code; first rows of big sheets; zip-bomb guard. |
 | `models.py` | `ModelManager`, `gpu_memory()`, `fit_label()`, presets, engine release picking | Hardware, VRAM/CPU presets, local models, Hugging Face search/files, resumable downloads. |
 | `accounts.py` | `Accounts`, `Auth`, `DEFAULT_LIMITS`, `write_json()`, `update_json()` | Users, roles, limits, passwords, chats; identity (local/key/session), sessions, lockout; atomic settings writes. |
@@ -212,6 +212,7 @@ sequenceDiagram
   participant M as guard middleware
   participant A as Auth
   participant E as Endpoint
+  participant G as GenerationService
   participant S as Scheduler
   participant W as Worker thread
   participant L as llama-server
@@ -220,17 +221,19 @@ sequenceDiagram
   A-->>M: user, client, via (local | key | session)
   M->>M: admin-only path check
   M->>E: forward
-  E->>E: enforce() limits, feature filters, KB collection filter
-  E->>S: stream(messages, opts)
+  E->>G: prepare(request, context)
+  G->>G: permissions, model, tools, quota
+  G->>S: slot(ticket)
   S->>S: queue full? -> 503
-  S->>S: await slot (semaphore = parallel)
+  S->>S: await permit and context capacity
   S->>W: run backend / tool loop
   W->>L: POST /v1/chat/completions (stream)
   L-->>W: SSE deltas (reasoning_content, content, tool_calls, usage)
   W-->>S: text pieces + metadata
-  S-->>E: async pieces
+  S-->>G: async pieces
+  G-->>E: typed events
   E-->>C: SSE chunks (OpenAI format + search events)
-  E->>E: record usage (stats.db)
+  G->>G: record usage (stats.db)
 ```
 
 Key properties:
@@ -815,7 +818,7 @@ Two kinds of tools, one loop (`stream_with_tools()` in `llmserver/tool_loop.py`)
 
 | Kind | Examples | Who runs it | Asked for by |
 |---|---|---|---|
-| **Server tools** | `web_search`, `search_documents`, `calculator`, `get_datetime`, `read_url`, plugins | This server, in-process | `web_search`, `knowledge_base`, `server_tools` (Chat offers web search and server tools automatically when permitted. Docs is optional.) |
+| **Server tools** | `web_search`, `search_documents`, `calculator`, `get_datetime`, `read_url`, plugins | Gateway built-ins and isolated plugin workers | `web_search`, `knowledge_base`, `server_tools` (Chat offers web search and server tools automatically when permitted. Docs is optional.) |
 | **App (client) tools** | Anything an app defines: Home Assistant actions, n8n nodes, an agent's functions | The app | OpenAI `tools` (`/v1/chat/completions`), Ollama `tools` (`/api/chat`) |
 
 The `Scheduler` worker calls `stream_with_tools()` whenever any tool is in play, else the backend
@@ -903,15 +906,12 @@ Files starting with `_` or `.` are skipped. `ctx` (`ToolContext`): `user`, `role
 - **Who gets what** (`for_user()`): the admin gets every enabled tool; a member those in
   `limits.tools` (`null` = all enabled), minus `REQUIRES = "web"` tools without `limits.web`. Only
   these are offered, so small models see a short list (each tool costs ~100–150 prompt tokens).
-- **Running** (`ToolRegistry.run()`): own daemon thread, `join(timeout)`; on timeout the model gets
-  an error at once and the thread is left to finish (Python can't kill threads). Exceptions become
-  "The X tool failed: … Don't call it again with the same input". Results longer than `MAX_OUTPUT`
-  are cut with a note. Arguments that aren't a JSON object → error result.
-- **Trust**: plugins run in the server process with its rights (service account on a server).
-  Only the admin installs them; the folder is in the data folder (on Linux server mode
-  `/var/lib/llm-server` is root/llmserver only; on Windows server mode the data folder ACL). There
-  is deliberately no shell or code-execution tool: on a public server a tool acts for everyone who
-  may use it.
+- `ToolRegistry.run()` dispatches installed plugins to a fresh interpreter. The gateway
+  checks that the file still matches its discovery digest and publishes staged downloads
+  through the caller's file store after a successful return. Built-ins retain a bounded
+  thread slot until they finish, including after a timeout.
+- Plugins retain the service account's rights. Install only trusted files. A fresh
+  worker limits failures and resets module state. It provides no security sandbox.
 - Backups include `tools/*.py|txt|json` (§6.6).
 
 | Built-in | Parameters | What it does |
@@ -1148,7 +1148,22 @@ on failure the old engine is restored.
 
 ## 12. Concurrency and performance
 
+### Generation service
+
+`api_generation.prepare` binds the authenticated request to a `GenerationContext`.
+`GenerationService` applies feature grants, daily limits, model routing, sampling,
+tools and token reservations. Each admitted generation records usage once on exit.
+Streaming clients consume typed events. Non-streaming clients share a
+`GenerationResult` with text, calls, attachments, plan and usage. The application
+stream and replay journal use native events without an OpenAI choices envelope.
+Ollama stays local and rejects explicit peer names.
+
 ### Application protocol
+
+The Web Chat routes for files, KB management, settings, users and monitoring
+use the same handlers and access checks as their original `/api` counterparts.
+Use the prefix `/app/v1` with `/files`, `/kb`, `/settings`, `/users` or `/monitor`.
+The upload route is `/app/v1/files/extract`. Existing client URLs remain supported.
 
 Keep one gateway process per data folder. It owns the live scheduler, quota
 reservations, Office worker and run tasks. The configured inference peer can run on
@@ -1206,8 +1221,12 @@ storage. It commits a turn's user message, assistant placeholder and run togethe
 It then commits the terminal status, assistant record in `chat_turns` and updated
 snapshot together. Conflicting edits return 409. Deleting a chat removes the turn
 records and completion never recreates it. Existing JSON chats remain readable.
-The browser still ranks memory notes, requests summaries and saves ordinary
-foreground completions. Chat history and turn records are included in account backups.
+The browser requests optional model summaries and saves ordinary foreground
+completions. The server ranks version 2 memory records for the latest user query,
+keeps legacy notes readable and compacts older turns into user-level excerpts when
+space is tight. System instructions and the latest turn are preserved. A caller
+that supplies raw messages keeps control over the complete prompt. Chat history
+and turn records are included in account backups.
 
 The separate temporary journal stores recovery options, standalone prompts and
 ordered events, including tool results. Text writes are batched. Input and event
@@ -1232,16 +1251,25 @@ can revoke an individual key independently of its owner's sessions.
 
 | Mechanism | Detail |
 |---|---|
-| Slots | FIFO waiters with an event per waiter and a separate admission limit, default **2**; options 1/2/4. `LlamaServerBackend` and `EchoBackend` both run in parallel. |
-| Queue | Up to `--max-queue` (16) waiting requests; beyond that `503 Server busy`. FIFO. |
+| Slots | Weighted rotation with an event per waiter and a separate admission limit, default **2**; options 1/2/4. `LlamaServerBackend` and `EchoBackend` both run in parallel. |
+| Queue | Up to `--max-queue` (16) waiting requests; beyond that `503 Server busy`. |
 | Context | `-c ctx` is one pool; with parallel > 1 `--kv-unified` lets a single conversation use the full context, but simultaneous long conversations share it. Default 16K. Stored at 8 bits (`q8_0`, §11.1). |
-| Long chats | Web client summarizes older messages when the estimated context exceeds the prompt budget (see 14.3). |
+| Long chats | Server selects notes and recent complete turns from saved chats. Browser summaries remain available (§14.3). |
 | Resizing | Applying new parallel/ctx requires an idle server (`409` otherwise) and restarts the engine. |
 
 The scheduler tracks active workflows separately from occupied permits. A worker
 hands its permit back between backend calls and reacquires before invoking the model.
-Returning workflows have priority within a separate FIFO. New requests keep their
-original FIFO and queue position notifications. At most four additional workflow
+The rotation gives four turns to interactive work, three to internal tool continuations,
+two to background runs and one to summaries. Empty classes are skipped. Each class
+prefers the least recently served account, preserving arrival order within one account.
+After 30 seconds, older eligible requests go first. When the workflow limit is reached,
+only returning rounds are eligible. Positions are estimates that can change as requests arrive.
+The engine context counter charges estimated text, tool schemas, 2,048 tokens per
+image and requested output. A large winner waits for capacity to drain and may
+occupy the entire pool. Later rounds refresh the estimate after tools return.
+Quota reservation uses separate conservative accounting.
+
+At most four additional workflow
 threads can run, and total admitted plus queued requests never exceed configured
 parallelism plus queue capacity. A zero-length queue preserves immediate admission
 only. Reconfiguration and idle tuning still check the entire workflow count.
@@ -1250,6 +1278,16 @@ Adaptive changes apply to model admission. `monitoring.py` polls NVIDIA device 0
 outside the event loop. The optional controller steps down after two samples at 95% or higher,
 up after three at 85% or lower, and restores configured parallelism after three probe failures.
 The configured value and the engine's KV cache stay unchanged.
+
+Document parsing and knowledge chunking use two disposable workers with a
+60-second deadline. Plugin discovery and execution have two independent slots.
+Linux limits worker address space and Windows limits job memory to 1.5 GiB.
+The gateway caps built-ins and tool lookups at four concurrent calls each.
+Saturated upload requests receive 503. The monitor exposes worker capacity,
+failures and cancellations. Prometheus uses fixed series without user labels.
+`first_answer_seconds` measures queue-inclusive latency to visible answer text.
+Per-workload queue and answer timings, `tool_wait_seconds`, `context_reserved`
+and `context_capacity` complement the workflow and inference counts.
 
 Timing gauges use nearest-rank P50, P95 and P99 over 512 recent observations per series.
 Queue time ends at admission. Generation time starts at worker launch and includes tool waits
@@ -1747,8 +1785,7 @@ with `$LASTEXITCODE` checks, `ConvertTo-Json -Depth 10`, nested JSON edited via 
   exercised against fakes; several download file names were inferred.
 - **Model-dependent**: per-request `enable_thinking`, tool-calling quality of a 9B model, and VRAM
   fit with vision + 16K + 2 slots are unmeasured (the 4B's tool use is measured, §25).
-- **Tools**: plugins run in the server process with its rights; a call that times out keeps running
-  in a background thread (Python can't stop threads). In a round where the model calls both a
+- Plugin workers inherit the server account's privileges. In a round where the model calls both a
   server tool and an app tool, only the app's call is returned and the server call is dropped; the
   app never sees the server tool rounds. llama-server (b13528) doesn't strictly enforce
   `tool_choice: "required"` with Qwen3.5, so the server adds a one-line instruction (§9.1). No MCP
@@ -2200,12 +2237,12 @@ everything inside 0700/0600; `caddy/` owned by llmcaddy), units in `/etc/systemd
 - **Model decides when to search** (Web and Docs) — user's choice; small models may under-use it.
 - **Tools (user chose items 1–3 of the proposal; MCP later)**: app tools pass through (agent apps,
   n8n, Home Assistant, Open WebUI); server tools are Python plugins in the data folder, admin-only,
-  in-process, on/off + per-member; starter tools calculator / get_datetime / read_url. Only enabled,
+  separate workers, on/off + per-member, starter tools calculator / get_datetime / read_url. Only enabled,
   permitted tools are offered (small models get confused by long lists). `read_url` only opens
   sites the user wrote (a page can't make the model exfiltrate the chat via a URL). Tools button
   was on by default (with the real 4B, plain chats didn't trigger tool calls, §25); switched off by default in §29. The current chat requests all permitted tools automatically.
 - **Defaults: 2 parallel replies, 16K context, unified KV** (`-np 2 --kv-unified`) so one
-  conversation can still use the whole context; queue is first-come-first-served.
+  conversation can still use the whole context. The queue rotates by workload and account.
 - **Limits enforced server-side**; hiding buttons in the UI is cosmetic.
 - **Knowledge base edits admin-only**; keys can search but never modify, nor manage keys/users.
 - **Chat history on the server per account** (privacy on shared browsers, PC↔phone sync).

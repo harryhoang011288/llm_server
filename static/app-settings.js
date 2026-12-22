@@ -118,7 +118,7 @@ $("perfApply").onclick = async () => {
   if (!$("adaptiveDraftLabel").hidden) body.adaptive_draft = $("adaptiveDraft").checked;
   $("perfApply").disabled = true;
   try {
-    await api("/api/settings", { method: "POST", body: JSON.stringify(body) });
+    await api("/app/v1/settings", { method: "POST", body: JSON.stringify(body) });
     engineChanging("restarting", refreshEngineSettings);
   } catch (e) { alert(e.message); }
   $("perfApply").disabled = false;
@@ -126,7 +126,7 @@ $("perfApply").onclick = async () => {
 
 async function loadSearchSettings(keepInput = false) {
   try {
-    const j = await api("/api/settings");
+    const j = await api("/app/v1/settings");
     $("settingsError").hidden = !j.settings_error;
     $("settingsError").textContent = j.settings_error || "";
     $("perf").hidden = !j.can_parallel;
@@ -166,18 +166,18 @@ function showDraft(d) {
 $("draftOn").onchange = async () => {
   $("draftOn").disabled = true;
   try {
-    await api("/api/settings", { method: "POST", body: JSON.stringify({ draft: $("draftOn").checked }) });
+    await api("/app/v1/settings", { method: "POST", body: JSON.stringify({ draft: $("draftOn").checked }) });
     engineChanging("restarting", refreshEngineSettings);
   } catch (e) { alert(e.message); }
   loadSearchSettings();
 };
 $("braveKey").addEventListener("change", async () => {
-  await api("/api/settings", { method: "POST", body: JSON.stringify({ brave_api_key: $("braveKey").value }) });
+  await api("/app/v1/settings", { method: "POST", body: JSON.stringify({ brave_api_key: $("braveKey").value }) });
   loadSearchSettings();
 });
 $("braveKey").addEventListener("keydown", async e => {
   if (e.key === "Enter" && !$("braveKey").value) {
-    await api("/api/settings", { method: "POST", body: JSON.stringify({ brave_api_key: "" }) });
+    await api("/app/v1/settings", { method: "POST", body: JSON.stringify({ brave_api_key: "" }) });
     loadSearchSettings();
   }
 });
@@ -205,7 +205,7 @@ $("checkUpdate").onclick = async () => {
   button.disabled = true;
   result.textContent = "Checking GitHub…";
   try {
-    const release = await api("/api/settings/check-update", { method: "POST" });
+    const release = await api("/app/v1/settings/check-update", { method: "POST" });
     result.textContent = release.available ? "Update available · v" + release.latest : "No newer release";
   } catch (e) {
     result.textContent = e.message;

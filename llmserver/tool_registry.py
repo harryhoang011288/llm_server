@@ -8,6 +8,7 @@ import threading
 from typing import List, Optional
 
 from .paths import HERE
+from .workers import capacity, run_job
 from .office_pool import FAMILIES, PUBLIC
 from .accounts import read_json, update_json
 from .builtin_tools import builtin_tools
@@ -18,7 +19,7 @@ from .tools import RESERVED_TOOLS, TOOL_OUTPUT, TOOL_TIMEOUT, Tool, ToolContext
 
 TOOLS_README = """Tools for llm_server: put one Python file per tool in this folder, then press Reload
 in Manage tools (or restart the server). Only the admin should be able to write here: a tool
-runs inside the server with its rights.
+runs in a fresh worker with the server’s rights. Module state is not shared between calls.
 
 Example (dice.py):
 
@@ -46,7 +47,7 @@ description=..., parameters=..., run=...), ...]. Files starting with _ are skipp
 """
 
 
-def load_plugin(path: str) -> List[Tool]:
+def load_plugin(path: str, source=None) -> List[Tool]:
     """Imports one plugin file and returns its tools (raises on any problem)."""
     import importlib.util
     stem = os.path.splitext(os.path.basename(path))[0]
@@ -54,7 +55,10 @@ def load_plugin(path: str) -> List[Tool]:
     mod = importlib.util.module_from_spec(spec)
     old, sys.dont_write_bytecode = sys.dont_write_bytecode, True  # no __pycache__ in the data folder
     try:
-        spec.loader.exec_module(mod)
+        if source is None:
+            spec.loader.exec_module(mod)
+        else:
+            exec(compile(source, path, "exec"), mod.__dict__)
     finally:
         sys.dont_write_bytecode = old
     src = os.path.basename(path)
@@ -75,6 +79,37 @@ def load_plugin(path: str) -> List[Tool]:
                         it.get("timeout", TOOL_TIMEOUT), it.get("max_output", TOOL_OUTPUT), it.get("requires"),
                         it.get("enabled", True)))
     return out
+
+
+def format_result(tool, out):
+    text = out if isinstance(out, str) else json.dumps(out, ensure_ascii=False, default=str)
+    if len(text) > tool.max_output:
+        text = text[:tool.max_output] + "\n... (cut: the result was longer)"
+    return text
+
+
+def discover(path):
+    path = os.path.abspath(path)
+    digest, definitions = run_job("plugin", {"path": path}, TOOL_TIMEOUT)
+    tools = []
+    for definition in definitions:
+        tool = Tool(**definition, run=_isolated)
+        tool.plugin = (path, digest)
+        tools.append(tool)
+    return tools
+
+
+def _isolated(*args):
+    raise RuntimeError("Use the tool registry to execute an installed plugin")
+
+
+def run_plugin(tool, args, ctx, cancel):
+    path, digest = tool.plugin
+    files = [dict(id=f.id, name=f.name, size=f.size, mime=f.mime, path=f._path) for f in ctx.files]
+    context = dict(user=dict(id=ctx._user_id, username=ctx.user, role=ctx.role),
+                   timezone=ctx.timezone, user_text=ctx.user_text, files=files)
+    job = dict(path=path, digest=digest, name=tool.name, context=context, args=args)
+    return run_job("plugin", job, tool.timeout, cancel, ctx=ctx)
 
 
 class ToolRegistry:
@@ -124,7 +159,7 @@ class ToolRegistry:
                 if not fn.endswith(".py") or fn.startswith(("_", ".")):
                     continue
                 try:
-                    found = load_plugin(os.path.join(self.folder, fn))
+                    found = discover(os.path.join(self.folder, fn))
                 except BaseException as e:  # a broken plugin must never stop the server
                     problems.append({"file": fn, "error": f"{type(e).__name__}: {e}"[:500]})
                     continue
@@ -200,15 +235,17 @@ class ToolRegistry:
         return out
 
     @staticmethod
-    def run(tool: Tool, args: dict, ctx: ToolContext) -> str:
-        """Runs a tool in its own thread with a time limit; returns its result as text (cut to
-        max_output). A call that times out keeps running in the background (Python can't stop
-        a thread); the model gets an error at once."""
+    def run(tool: Tool, args: dict, ctx: ToolContext, cancel=None) -> str:
+        if getattr(tool, "plugin", None):
+            return run_plugin(tool, args, ctx, cancel)
+        # Lightweight built-ins share gateway state. Hold capacity in the
+        # executing thread until it exits, even after a caller timeout.
         box = {}
 
         def target():
             try:
-                box["out"] = tool.func(args, ctx)
+                with capacity("builtin"):
+                    box["out"] = tool.func(args, ctx)
             except BaseException as e:
                 box["err"] = e
 
@@ -219,8 +256,4 @@ class ToolRegistry:
             raise TimeoutError(f"no answer within {tool.timeout:g} s")
         if "err" in box:
             raise box["err"]
-        out = box.get("out")
-        text = out if isinstance(out, str) else json.dumps(out, ensure_ascii=False, default=str)
-        if len(text) > tool.max_output:
-            text = text[:tool.max_output] + "\n... (cut: the result was longer)"
-        return text
+        return format_result(tool, box.get("out"))

@@ -7,6 +7,9 @@ import subprocess
 import time
 from collections import deque
 
+from .admission import WORKLOADS
+from . import workers
+
 
 def gpu_sample():
     """Read the first NVIDIA device in one call. Missing telemetry is not zero usage."""
@@ -109,6 +112,9 @@ class Measurements:
         self.counts = dict(completed=0, failed=0, timed_out=0, cancelled=0, rejected=0)
         self.samples = {name: deque(maxlen=512) for name in
                         ("queue_seconds", "ttft_seconds", "first_output_seconds", "generation_seconds", "tokens_per_second")}
+        for name in ("first_answer_seconds", "tool_wait_seconds", *(w + "_queue_seconds" for w in WORKLOADS),
+                     *(w + "_first_answer_seconds" for w in WORKLOADS if w != "continuation")):
+            self.samples[name] = deque(maxlen=512)
         self.cached = self.prompt = self.cache_hits = self.measured_prompts = 0
 
     def output(self, item):
@@ -143,9 +149,11 @@ class Measurements:
         return {
             "uptime_seconds": int(time.monotonic() - self.started),
             "active": scheduler.active, "inference_occupied": scheduler.occupied, "parked": scheduler.parked,
+            "context_reserved": scheduler.reserved, "context_capacity": scheduler.capacity,
+            "returning": len(scheduler._returning),
             "waiting": scheduler.waiting, "limit": scheduler.limit,
             "parallel": scheduler.parallel, "adaptive": monitor.adaptive, "gpu": monitor.gpu,
-            "host": monitor.host.read(),
+            "host": monitor.host.read(), "workers": workers.snapshot(),
             "embedding_waiting": len(batches.pending) if batches else 0,
             "engine_restarts": watch.get("restarts", 0), "embedding_restarts": getattr(embedder, "restarts", 0),
             "draft": draft, "ctx": getattr(engine, "ctx", None), "requested_ctx": getattr(args, "ctx", None),
@@ -168,7 +176,7 @@ def prometheus(snapshot):
         emit(key, snapshot[key])
     for key in ("cache_hits", "measured_prompts", "cached_tokens", "measured_prompt_tokens"):
         emit(key + "_total", snapshot[key], "counter")
-    for key in ("ctx", "requested_ctx"):
+    for key in ("ctx", "requested_ctx", "context_reserved", "context_capacity", "returning"):
         emit(key, snapshot[key])
     for key in ("depth", "next_depth", "recent_acceptance"):
         emit("draft_" + key, (snapshot["draft"] or {}).get(key))
@@ -177,6 +185,13 @@ def prometheus(snapshot):
         emit(key + "_total", snapshot[key], "counter")
     for name, value in snapshot["counts"].items():
         emit("generations_" + name + "_total", value, "counter")
+    for worker, counts in snapshot["workers"].items():
+        for key, value in counts.items():
+            name = "worker_" + worker + "_" + key
+            if key in ("active", "limit"):
+                emit(name, value)
+            else:
+                emit(name + "_total", value, "counter")
     for name, quantiles in snapshot["samples"].items():
         for quantile, value in quantiles.items():
             emit(name + "_" + quantile, value)

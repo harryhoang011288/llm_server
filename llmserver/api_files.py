@@ -6,7 +6,9 @@ from fastapi import File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 
 from . import state as shared
-from .extract import extract_text, FileError, NoPdfText, MAX_FILE_CHARS, table_preview
+from .api_generation import prepare_input
+from .workers import document
+from .extract import MAX_FILE_BYTES, FileError, NoPdfText, MAX_FILE_CHARS, table_preview
 from .tool_files import FileStore
 
 
@@ -15,6 +17,7 @@ def register(app, deps):
     user_of, enforce = deps.user_of, deps.enforce
 
     # ---------------------------------------------------------- files
+    @app.post("/app/v1/files/extract")
     @app.post("/v1/files/extract")
     async def extract(request: Request, file: UploadFile = File(...), keep: bool = Form(False)):
         """Returns the text of an uploaded document, for putting into a chat. With keep=true the
@@ -22,9 +25,9 @@ def register(app, deps):
         user, lim = await enforce(request)
         if lim and not lim["uploads"]:
             raise HTTPException(status_code=403, detail="Your account can't upload files")
-        data = await file.read()
+        data = await file.read(MAX_FILE_BYTES + 1)
         try:
-            text = await asyncio.to_thread(extract_text, file.filename or "file", data)
+            text = await prepare_input(request, document, file.filename or "file", data)
         except FileError as e:
             if (keep and shared.FILES and shared.TOOLS and isinstance(e, NoPdfText)
                     and "pdf_ocr" in shared.TOOLS.office_operations(user)):
@@ -53,6 +56,7 @@ def register(app, deps):
             raise HTTPException(status_code=404, detail="File storage is off on this server")
         return shared.FILES
 
+    @app.get("/app/v1/files")
     @app.get("/api/files")
     def my_files(request: Request):
         """Files this account has: attachments kept for tools and files tools made."""
@@ -60,6 +64,7 @@ def register(app, deps):
         return {"files": [FileStore.public(m) for m in store.list(user_of(request)["id"])],
                 "keep_days": round(store.keep / 86400, 2), "quota_mb": round(store.quota / 1048576)}
 
+    @app.get("/app/v1/files/{fid}")
     @app.get("/api/files/{fid}")
     def get_file(fid: str, request: Request):
         """Downloads one of this account's files (never someone else's). Always as an attachment,
@@ -76,6 +81,7 @@ def register(app, deps):
                             headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store",
                                      "Content-Security-Policy": "sandbox; default-src 'none'"})
 
+    @app.delete("/app/v1/files/{fid}")
     @app.delete("/api/files/{fid}")
     def delete_file(fid: str, request: Request):
         if not files_on().delete(user_of(request)["id"], fid):

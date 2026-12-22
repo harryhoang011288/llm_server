@@ -9,7 +9,8 @@ import uuid
 from typing import TYPE_CHECKING, List, Optional
 
 from .grounding import normalize, rerank
-from .extract import FileError, TEXT_EXTS, extract_text
+from .extract import FileError, TEXT_EXTS
+from .workers import document
 
 if TYPE_CHECKING:  # only named in a quoted type hint
     from .embeddings import EmbedHolder
@@ -271,8 +272,7 @@ class KnowledgeBase:
                     self.db.execute("UPDATE docs SET status = 'indexing', error = NULL WHERE id = ?", (did,))
                     self.db.commit()
                 with open(path, "rb") as f:
-                    text = extract_text(name, f.read())
-                pieces = chunk_text(text)
+                    pieces = document(name, f.read(), index=True)
                 if not pieces:
                     raise FileError("No text found in this file")
                 self.progress[did] = [0, len(pieces)]

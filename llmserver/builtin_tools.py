@@ -4,7 +4,7 @@ import re
 from typing import List
 
 from . import state as shared
-from .extract import extract_text
+from .workers import document
 from .tools import Tool
 from .websearch import html_to_text
 
@@ -148,7 +148,7 @@ def _tool_read_url(args, ctx):
         title = html_to_text(m.group(1))[:200] if m else ""
         text = html_to_text(r.text[:1_500_000])
     elif ctype == "application/pdf" or path.endswith(".pdf"):
-        text = extract_text("page.pdf", r.content)
+        text = document("page.pdf", r.content)
     elif ctype.startswith("text/") or ctype in ("application/json", "application/xml") or ctype.endswith(("+json", "+xml")):
         text = r.text
     else:
