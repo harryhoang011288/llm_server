@@ -6,6 +6,7 @@ the helpers can be checked in a second instead of a full server run.
 import importlib.util
 import io
 import sys
+import time
 
 import pytest
 
@@ -488,3 +489,63 @@ def test_top_indices_matches_stable_sort():
     for size in (0, 1, 19, 20, 21, 10000):
         for scores in (rng.normal(size=size), rng.integers(-4, 4, size=size), np.ones(size)):
             np.testing.assert_array_equal(_top_indices(scores), np.argsort(-scores, kind="stable")[:20])
+
+
+@pytest.mark.parametrize("expr,value", [
+    ("gcd(12,180)", "12"), ("lcm(4,150)", "300"), ("hypot(300,400)", "500"), ("max(100,200,300)", "300"),
+    ("max(1,200, 3,400)", "3400"), ("max(1,000, 5)", "1000"), ("max(2,050,3)", "2050"), ("min((1,500+1), 9,000)", "1501"),
+    ("1,234,567 + 1", "1234568"), ("sqrt(1,000,000)", "1000"), ("round(1,234.567)", "1235"), ("log(1000, 10)", "3"),
+])
+def test_calculator_commas(expr, value):
+    """A comma can separate thousands or arguments; the wrong guess gives a wrong number without an error."""
+    from llmserver.builtin_tools import calculate
+    assert calculate(expr) == value
+
+
+def test_calculator_refuses_an_unclear_log():
+    from llmserver.builtin_tools import calculate
+    with pytest.raises(ValueError, match="space after the comma"):
+        calculate("log(1,500)")
+
+
+def test_chunks_keep_every_word():
+    from llmserver.knowledge import chunk_text
+    assert chunk_text("Door PIN: 4821") == [(None, "Door PIN: 4821")]
+    assert chunk_text("4821") == [(None, "4821")]
+    assert chunk_text("[Page 1]\nAnnex B\n\n[Page 2]\n17")[0] == (1, "Annex B") and chunk_text(" \n ") == []
+    for n in range(150, 700):
+        words = [f"w{i}" for i in range(n)]
+        chunks = [t for _, t in chunk_text(" ".join(words))]
+        assert " ".join(chunks).split() == words and max(map(len, chunks)) <= 900
+
+
+@pytest.mark.parametrize("data,text", [
+    ('<meta charset="windows-1252"><p>Caf\u00e9 \u2013 5 \u20ac'.encode("cp1252"), "Caf\u00e9 \u2013 5 \u20ac"),
+    ('<meta http-equiv="Content-Type" content="text/html; charset=Shift_JIS">\u6771\u4eac'.encode("cp932"), "\u6771\u4eac"),
+    ('<meta charset="utf-8"><p>Caf\u00e9'.encode("cp1252"), "Caf\u00e9"),
+    ('<meta charset="no-such">Caf\u00e9'.encode("cp1252"), "Caf\u00e9"),
+    ("<p>Xin ch\u00e0o \u20ac".encode(), "Xin ch\u00e0o \u20ac"),
+])
+def test_page_encodings(data, text):
+    from llmserver.websearch import page_encoding
+    assert text in data.decode(page_encoding(data), "replace")
+    assert page_encoding("ch\u00e0o \u20ac".encode()[:-1], cut=True) == "utf-8"
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="needs a settable time zone")
+def test_usage_days_when_the_clocks_change(tmp_path, monkeypatch):
+    import calendar
+    from llmserver import stats as stats_module
+    monkeypatch.setenv("TZ", "Europe/Berlin")
+    time.tzset()
+    stats = stats_module.Stats(str(tmp_path / "stats.db"))
+    try:
+        for utc, since in [((2026, 3, 29, 22, 30, 0), "2026-03-29"),     # 00:30 on the 30th; the 29th had 23 hours
+                           ((2026, 10, 25, 22, 30, 0), "2026-10-24")]:   # 23:30 on the 25th, which had 25
+            now = calendar.timegm(utc)
+            monkeypatch.setattr(stats_module.time, "time", lambda: now)
+            assert stats.summary(2)["since"] == since
+    finally:
+        stats.db.close()
+        monkeypatch.undo()
+        time.tzset()

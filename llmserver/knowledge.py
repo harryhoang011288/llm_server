@@ -50,8 +50,9 @@ def chunk_text(text: str, size: int = 900, overlap: int = 150):
             if not para:
                 continue
             while len(para) > size:  # very long paragraph: cut at a sentence or space
-                cut = max(para.rfind(". ", 0, size), para.rfind(" ", 0, size))
-                cut = cut + 1 if cut > size // 2 else size
+                limit = min(size, len(para) - overlap)  # never leave a few words behind on their own
+                cut = max(para.rfind(". ", 0, limit), para.rfind(" ", 0, limit))
+                cut = cut + 1 if cut > size // 2 else limit
                 piece, para = para[:cut].strip(), para[cut:].strip()
                 if cur:
                     out.append((page, cur))
@@ -65,7 +66,8 @@ def chunk_text(text: str, size: int = 900, overlap: int = 150):
                 cur = (cur + "\n\n" + para) if cur else para
         if cur.strip():
             out.append((page, cur.strip()))
-    return [(p, t) for p, t in out if len(t) >= 20]
+    # Skip bare page numbers and lines of dashes, unless the document has nothing else ("PIN: 4821" is kept).
+    return [(p, t) for p, t in out if len(t) >= 20 or re.search(r"[^\W\d_]", t)] or out
 
 
 class KnowledgeBase:

@@ -402,11 +402,21 @@ class ModelManager:
                     os.rmdir(folder)
 
     # ---- downloads
+    @staticmethod
+    def local_name(file: str) -> str:
+        """The name a repo file gets here. Repos may hold Q4/model.gguf and Q8/model.gguf: keep the folder
+        in the name unless the file name says it already. Vision files are found by how their name starts."""
+        *folders, name = [p for p in file.replace("\\", "/").split("/") if p]
+        if not folders or name.lower().startswith("mmproj") or folders[-1].lower() in name.lower():
+            return name
+        return "-".join([*folders, name])
+
     def start_download(self, repo: str, file: str) -> str:
         if not re.fullmatch(r"[\w.\-]+/[\w.\-]+", repo) or ".." in file or not file.lower().endswith(".gguf"):
             raise ValueError("Invalid repo or file name")
         folder = self.safe_path(repo.replace("/", "__"))
-        dest = os.path.join(folder, os.path.basename(file))
+        name = self.local_name(file)
+        dest = os.path.join(folder, name)
         with self._dl_lock:  # two threads must never write the same .part file
             for d in self.downloads.values():
                 if d["dest"] == dest and d["thread"].is_alive():
@@ -416,14 +426,13 @@ class ModelManager:
             did = uuid.uuid4().hex[:8]
             thread = threading.Thread(target=self._download, args=(did,), daemon=True)
             self.downloads[did] = {"id": did, "repo": repo, "file": file, "dest": dest,
-                                   "name": os.path.basename(file), "status": "queued",
+                                   "name": name, "status": "queued",
                                    "done": 0, "total": 0, "speed": 0, "error": None,
                                    "cancel": threading.Event(), "thread": thread}
             thread.start()
         return did
 
     def _download(self, did: str):
-        import httpx
         d = self.downloads[did]
         url = f"{HF_ENDPOINT}/{d['repo']}/resolve/main/{d['file']}"
         part = d["dest"] + ".part"
@@ -431,44 +440,74 @@ class ModelManager:
         headers = {"User-Agent": "llm-server"}
         if os.environ.get("HF_TOKEN"):
             headers["Authorization"] = f"Bearer {os.environ['HF_TOKEN']}"
-        have = os.path.getsize(part) if os.path.exists(part) else 0
-        if have:
-            headers["Range"] = f"bytes={have}-"
         try:
             d["status"] = "downloading"
-            with httpx.stream("GET", url, headers=headers, follow_redirects=True,
-                              timeout=httpx.Timeout(60, connect=20)) as r:
-                if r.status_code == 416:  # already complete
-                    pass
-                elif r.status_code not in (200, 206):
-                    raise RuntimeError(f"HTTP {r.status_code}")
-                else:
-                    if r.status_code == 200:
-                        have = 0  # server ignored the range: start over
-                    d["total"] = have + int(r.headers.get("content-length", 0))
-                    d["done"] = have
-                    t_last, b_last = time.time(), have
-                    with open(part, "ab" if have else "wb") as f:
-                        for chunk in r.iter_bytes(1024 * 1024):
-                            if d["cancel"].is_set():
-                                d["status"] = "cancelled"
-                                return
-                            f.write(chunk)
-                            d["done"] += len(chunk)
-                            now = time.time()
-                            if now - t_last >= 1:
-                                d["speed"] = (d["done"] - b_last) / (now - t_last)
-                                t_last, b_last = now, d["done"]
+            if not self._fetch(d, url, part, headers):  # the partial file is of an older version
+                self._drop_part(part)
+                self._fetch(d, url, part, headers)
+            if d["cancel"].is_set():
+                d["status"] = "cancelled"
+                return
             with open(part, "rb") as f:
                 if f.read(4) != b"GGUF":
                     raise RuntimeError("Downloaded file is not a valid GGUF model")
             os.replace(part, d["dest"])
+            self._drop_part(part)
             d["status"], d["done"] = "done", d["total"] or os.path.getsize(d["dest"])
         except Exception as e:
             d["status"], d["error"] = "cancelled" if d["cancel"].is_set() else "error", str(e)
         finally:
-            if d["cancel"].is_set() and os.path.exists(part):
-                os.remove(part)
+            if d["cancel"].is_set():
+                self._drop_part(part)
+
+    @staticmethod
+    def _drop_part(part: str):
+        for path in (part + ".etag", part):
+            if os.path.exists(path):
+                os.remove(path)
+
+    @staticmethod
+    def _fetch(d: dict, url: str, part: str, headers: dict) -> bool:
+        """Downloads into part, continuing what is there (a cancel stops it). False if the file changed on
+        the server since part was started: joining the two would give a broken model."""
+        import httpx
+        have = os.path.getsize(part) if os.path.exists(part) else 0
+        started = ""  # the version part belongs to; unknown for one an older release left
+        if have and os.path.exists(part + ".etag"):
+            with open(part + ".etag", encoding="utf-8") as f:
+                started = f.read()
+        if have:
+            headers = {**headers, "Range": f"bytes={have}-"}
+        with httpx.stream("GET", url, headers=headers, follow_redirects=True,
+                          timeout=httpx.Timeout(60, connect=20)) as r:
+            if r.status_code not in (200, 206, 416):
+                raise RuntimeError(f"HTTP {r.status_code}")
+            # Hugging Face names the version on its own answer, before sending us to its file servers.
+            version = next((x.headers["x-linked-etag"] for x in [*r.history, r] if "x-linked-etag" in x.headers),
+                           "" if r.history else r.headers.get("etag", ""))
+            if r.status_code != 200 and started and version and version != started:
+                return False
+            if r.status_code == 416:  # already complete, unless the file is another size now
+                size = r.headers.get("content-range", "").rpartition("/")[2]
+                return not size.isdigit() or int(size) == have
+            if r.status_code == 200:
+                have = 0  # server ignored the range: start over
+            d["total"] = have + int(r.headers.get("content-length", 0))
+            d["done"] = have
+            t_last, b_last = time.time(), have
+            with open(part, "ab" if have else "wb") as f:
+                with open(part + ".etag", "w", encoding="utf-8") as v:
+                    v.write(version)
+                for chunk in r.iter_bytes(1024 * 1024):
+                    if d["cancel"].is_set():
+                        break
+                    f.write(chunk)
+                    d["done"] += len(chunk)
+                    now = time.time()
+                    if now - t_last >= 1:
+                        d["speed"] = (d["done"] - b_last) / (now - t_last)
+                        t_last, b_last = now, d["done"]
+        return True
 
     def cancel(self, did: str):
         d = self.downloads.get(did)
@@ -478,9 +517,8 @@ class ModelManager:
             d["cancel"].set()  # a running download removes its own .part file when it stops
             d["status"] = "cancelled"
             part = d["dest"] + ".part"
-            if not any(x["dest"] == d["dest"] and x["thread"].is_alive() for x in self.downloads.values()) \
-                    and os.path.exists(part):
-                os.remove(part)
+            if not any(x["dest"] == d["dest"] and x["thread"].is_alive() for x in self.downloads.values()):
+                self._drop_part(part)
 
     def download_list(self) -> List[dict]:
         return [{k: v for k, v in d.items() if k not in ("cancel", "thread")} for d in list(self.downloads.values())

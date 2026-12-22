@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import sys
+import threading
 import time
 
 import pytest
@@ -205,7 +206,7 @@ def test_model_manager_flow(manager):
     s.post(f"/api/downloads/{q8}/cancel")
     wait_downloads(s)
     folder = models / "tester__Tiny-GGUF"
-    assert sorted(p.name for p in folder.iterdir() if not p.name.endswith(".part")) == ["Tiny-Q4_K_M.gguf", "mmproj-F16.gguf"]
+    assert sorted(p.name for p in folder.iterdir() if ".part" not in p.name) == ["Tiny-Q4_K_M.gguf", "mmproj-F16.gguf"]
     # safety
     assert s.post("/api/models/delete", json={"path": "../config.json"}).status_code == 400
     assert s.post("/api/models/delete", json={"path": "Start-Q4.gguf"}).status_code == 400   # in use
@@ -232,6 +233,69 @@ def test_the_draft_model_in_use_cannot_be_deleted(tmp_path):
     args.draft_model = ""
     m.delete("draft.gguf")
     assert [p.name for p in tmp_path.glob("*.gguf")] == ["main.gguf"]
+
+
+def test_download_restarts_when_the_file_changed(tmp_path, monkeypatch):
+    """Continuing an old partial file with the new version's bytes gives a broken model."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from types import SimpleNamespace
+    from llmserver import models
+
+    new = b"GGUF" + b"n" * 996
+
+    class Hub(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path.startswith("/a/b/"):  # like Hugging Face: names the version, then redirects
+                self.send_response(302)
+                self.send_header("X-Linked-Etag", '"new"')
+                self.send_header("Location", "/cdn")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            start = int((self.headers.get("Range") or "bytes=0-")[6:-1])
+            if start >= len(new):
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{len(new)}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self.send_response(206 if start else 200)
+            self.send_header("ETag", '"differs-per-server"')
+            self.send_header("Content-Length", str(len(new) - start))
+            self.end_headers()
+            self.wfile.write(new[start:])
+
+        def log_message(self, *a):
+            pass
+
+    site = ThreadingHTTPServer(("127.0.0.1", 0), Hub)
+    threading.Thread(target=site.serve_forever, daemon=True).start()
+    monkeypatch.setattr(models, "HF_ENDPOINT", f"http://127.0.0.1:{site.server_port}")
+    m = models.ModelManager(SimpleNamespace(args=SimpleNamespace(model="echo")), str(tmp_path), None)
+    folder = tmp_path / "a__b"
+    folder.mkdir()
+    old = b"GGUF" + b"o" * 496
+    try:
+        for part, etag, want in [(old, '"old"', new), (old, '"new"', old + new[500:]), (old, None, old + new[500:]),
+                                 (new, '"new"', new), (new + b"x", None, new)]:
+            (folder / "m.gguf.part").write_bytes(part)
+            if etag:
+                (folder / "m.gguf.part.etag").write_text(etag)
+            d = m.downloads[m.start_download("a/b", "m.gguf")]
+            d["thread"].join(20)
+            assert (d["status"], d["error"]) == ("done", None)
+            assert (folder / "m.gguf").read_bytes() == want
+            assert [p.name for p in folder.iterdir()] == ["m.gguf"]
+    finally:
+        site.shutdown()
+
+
+def test_same_file_name_in_two_repo_folders():
+    from llmserver.models import ModelManager
+    name = ModelManager.local_name
+    assert name("Q4/model.gguf") == "Q4-model.gguf" and name("Q8/model.gguf") == "Q8-model.gguf"
+    assert name("Q4/model-q4.gguf") == "model-q4.gguf" and name("model.gguf") == "model.gguf"
+    assert name("vision/mmproj-F16.gguf") == "mmproj-F16.gguf"
 
 
 def test_download_resumes(manager):

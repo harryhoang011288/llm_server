@@ -987,7 +987,7 @@ Files starting with `_` or `.` are skipped. `ctx` (`ToolContext`): `user`, `role
 
 | Built-in | Parameters | What it does |
 |---|---|---|
-| `calculator` | `expression` | `calculate()`: parses with `ast` and evaluates only numbers, `+ - * / // % **` (`^` = power, `×`, `÷`, `1,234` and `15%` understood), parentheses, `pi/e/tau`, `abs/min/max/round` and `math` functions (sqrt, log, log10, log2, exp, trig, factorial ≤ 400, gcd, lcm, hypot…). No names, attributes, strings, lists or lambdas. Results over ~1000 digits, huge powers, 500+ characters or 300+ syntax nodes are refused. Returns `"<expr> = <result>"` (floats to 12 significant digits). |
+| `calculator` | `expression` | `calculate()`: parses with `ast` and evaluates only numbers, `+ - * / // % **` (`^` = power, `×`, `÷`, `1,234` and `15%` understood; `gcd(12,180)` keeps two numbers), parentheses, `pi/e/tau`, `abs/min/max/round` and `math` functions (sqrt, log, log10, log2, exp, trig, factorial ≤ 400, gcd, lcm, hypot…). No names, attributes, strings, lists or lambdas. Results over ~1000 digits, huge powers, 500+ characters or 300+ syntax nodes are refused. Returns `"<expr> = <result>"` (floats to 12 significant digits). |
 | `get_datetime` | `timezone` (optional IANA) | Day, date, time, zone and UTC offset, plus ISO 8601. Default zone: the request's `timezone`, else the server's. Uses `zoneinfo` (+ `tzdata` package on Windows, installed by both installers). |
 | `read_url` | `url` | Fetches with `safe_get()` (12 s, 3 MB), reads HTML (title + text), text/JSON/XML, and PDF (via `extract_text`); other types refused. Only links/sites in the user's own messages (§5.7). `REQUIRES = "web"`. |
 
@@ -1119,7 +1119,7 @@ candidate is visible for diagnosis. A newer upload supersedes it, and
 deleting the current version cancels its pending replacement.
 
 - **Chunking**: split on blank lines; paragraphs accumulate up to 900 chars; oversized paragraphs
-  cut at a sentence/space; next chunk starts with up to 150 chars of overlap; chunks < 20 chars
+  cut at a sentence/space; next chunk starts with up to 150 chars of overlap; bare numbers < 20 chars
   dropped; `[Page n]` markers from PDF extraction become the chunk's page.
 - **Search** (`KnowledgeBase.search`): vector top-20 per collection (cosine on L2-normalized
   float32 matrices, cached per collection) merged to a global top-20; FTS5 `MATCH` on up to 12
@@ -1209,7 +1209,10 @@ process exits (last 25 log lines reported).
 
 - Source `{HF_ENDPOINT}/{repo}/resolve/main/{file}`; optional `HF_TOKEN`.
 - Destination `models/<owner>__<repo>/<file>`; written to `.part`, resumed with `Range`, verified
-  by the `GGUF` magic bytes, then renamed.
+  by the `GGUF` magic bytes, then renamed. `.part.etag` holds the version being downloaded
+  (`X-Linked-Etag`): if it changed on Hugging Face, the download starts over instead of resuming.
+- `Q4/model.gguf` is saved as `Q4-model.gguf` (`ModelManager.local_name`), so files with the same
+  name in different repo folders don't replace each other.
 - Split GGUFs (`-0000n-of-0000m`) are hidden; a vision projector (`mmproj*.gguf`) in the same
   folder is used automatically on activation.
 - **Fit label**: need = file size + 1.2 GB (+0.9 GB with vision) vs total VRAM from `nvidia-smi`:

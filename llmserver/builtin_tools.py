@@ -21,6 +21,34 @@ _CALC_FUNCS = {
 _CALC_CONSTS = {"pi": "pi", "e": "e", "tau": "tau"}
 
 
+_SEVERAL = {"max", "min", "gcd", "lcm", "hypot", "atan2", "log"}  # functions that take more than one number
+
+
+def _drop_thousands(text: str) -> str:
+    """1,234,567 -> 1234567, but gcd(12,180) keeps its two numbers. In a call that takes several, a
+    comma belongs to a number only if zeros follow (1,050) or ", " separates the arguments there."""
+    group = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
+    calls, inside = [], {}  # open brackets: [function name, has a ", "]; comma position -> its bracket
+    for i, c in enumerate(text):
+        if c == "(":
+            name = re.search(r"([a-z]\w*)\s*$", text[:i], re.I)
+            calls.append([name[1] if name else "", False])
+        elif c == ")" and calls:
+            calls.pop()
+        elif c == "," and calls:
+            inside[i] = calls[-1]
+            calls[-1][1] |= text[i + 1:i + 2].isspace()
+
+    def fix(m):
+        name, spaced = inside.get(m.start(), ("", False))
+        if name not in _SEVERAL or spaced or text[m.end()] == "0":
+            return ""
+        if name == "log":
+            raise ValueError("write log(number, base) with a space after the comma, and numbers without commas")
+        return ","
+    return group.sub(fix, text)
+
+
 def calculate(expr: str):
     """Evaluates arithmetic safely (no eval): numbers, + - * / // % ** (or ^), parentheses and a
     few math functions. Refuses anything else, and numbers that would get huge."""
@@ -33,7 +61,7 @@ def calculate(expr: str):
     if len(text) > 500:
         raise ValueError("expression too long (max 500 characters)")
     text = text.replace("^", "**").replace("\u00d7", "*").replace("\u00f7", "/").replace("\u2212", "-")
-    text = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", text)  # 1,234,567 -> 1234567
+    text = _drop_thousands(text)
     text = re.sub(r"(\d+(?:\.\d+)?)\s*%(?!\s*[\d(a-z])", r"(\1/100)", text)  # 15% -> (15/100)
     tree = ast.parse(text, mode="eval")
     if sum(1 for _ in ast.walk(tree)) > 300:
