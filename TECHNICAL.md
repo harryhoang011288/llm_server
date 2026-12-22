@@ -841,6 +841,11 @@ no extra generation pass or new sampler settings.
 
 The chat endpoint and Ollama options accept top_k (integer 0–100000), min_p (0–1)
 and repeat_penalty (0–10). Unset parameters are omitted from engine requests.
+They also accept stop (a string or up to 16 strings) and seed (integer), and the chat endpoint
+accepts response_format (text, json_object or json_schema); all three go to the engine as is.
+max_tokens and max_completion_tokens must be at least 1, temperature 0–2, top_p 0–1 (NaN refused).
+Refused with 400: empty messages, an unknown role, no user message, n > 1, logprobs true, and any
+request the engine itself refuses with a 4xx (bad image, prompt longer than the context).
 For document tools use kb_min_similarity, or min_similarity on /v1/kb/search
 (−1 to 1, zero-similarity vectors excluded). The filter has no effect on access checks.
 Health includes embedding_model so the browser can scope thresholds.

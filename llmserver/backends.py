@@ -190,6 +190,14 @@ class IncompleteGeneration(RuntimeError):
     """The engine closed its event stream without a terminal signal."""
 
 
+class EngineError(RuntimeError):
+    """The engine refused the request. `status` is the engine's HTTP status (4xx = the request's fault)."""
+
+    def __init__(self, status: int, detail: str):
+        super().__init__(f"engine error {status}: {detail}")
+        self.status = status
+
+
 class EmbeddingInputError(RuntimeError):
     """The engine rejected the input and a combined batch may need splitting."""
 
@@ -208,7 +216,7 @@ class CompletionStream(Backend):
             async with client.stream("POST", self.base + "/v1/chat/completions", json=body, headers=self.headers) as response:
                 if response.status_code != 200:
                     detail = (await response.aread()).decode(errors="replace")[:300]
-                    raise RuntimeError(f"engine error {response.status_code}: {detail}")
+                    raise EngineError(response.status_code, detail)
                 metadata = {}
                 finished = False
                 async for line in response.aiter_lines():
@@ -277,14 +285,17 @@ class CompletionStream(Backend):
 
     def stream(self, messages, cancel, max_tokens=512, temperature=0.7, top_p=0.9,
                template_kwargs=None, tools=None, tool_choice=None, parallel_tool_calls=None,
-               top_k=None, min_p=None, repeat_penalty=None):
+               top_k=None, min_p=None, repeat_penalty=None, stop=None, seed=None, response_format=None):
         if not self.vision:
             messages = text_only(messages)
         body = {"messages": messages, "stream": True, "max_tokens": max_tokens,
                 "cache_prompt": self.cache_prompt,
                 "temperature": temperature, "top_p": top_p,
                 "stream_options": {"include_usage": True}}
-        for key, value in (("top_k", top_k), ("min_p", min_p), ("repeat_penalty", repeat_penalty)):
+        if isinstance(stop, str):
+            stop = [stop]
+        for key, value in (("top_k", top_k), ("min_p", min_p), ("repeat_penalty", repeat_penalty),
+                           ("stop", stop or None), ("seed", seed), ("response_format", response_format)):
             if value is not None:
                 body[key] = value
         stats, calls = {}, {}

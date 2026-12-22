@@ -140,7 +140,8 @@ still make mistakes. Check important claims against the cited passages.
   testing known matches and misses with your embedding model. The floor is stored for
   the chat and embedding model pair. Exact keyword hits remain eligible.
 - In OpenAI chat requests, set `"quality_profile": "research"` to opt in. The optional
-  `top_k`, `min_p` and `repeat_penalty` fields also work inside Ollama `options`.
+  `top_k`, `min_p`, `repeat_penalty`, `stop` and `seed` fields also work inside Ollama `options`.
+  `response_format` (`json_object` or `json_schema`) asks the engine for JSON.
 
 ### Organize and find chats
 

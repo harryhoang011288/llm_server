@@ -92,6 +92,18 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
     async def worker_busy(request, exc):
         return JSONResponse({"detail": str(exc)}, status_code=503)
 
+    from fastapi.exceptions import RequestValidationError
+    from fastapi.exception_handlers import request_validation_exception_handler
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(request, exc):
+        """FastAPI's own 422, but without echoing an input JSON can't hold (NaN, Infinity): that crashed into a 500."""
+        try:
+            return await request_validation_exception_handler(request, exc)
+        except ValueError:
+            errors = [{k: v for k, v in e.items() if k not in ("input", "ctx")} for e in exc.errors()]
+            return JSONResponse({"detail": errors}, status_code=422)
+
     app.state.draining = False
     app.mount("/static", StaticFiles(directory=os.path.join(HERE, "static")), name="static")
     state = {"sched": Scheduler(backend, max_queue, parallel)}  # needs Python 3.10+
