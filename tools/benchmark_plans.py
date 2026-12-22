@@ -70,6 +70,33 @@ def extended():
 CASES = (*QUICK, *extended())
 
 
+# Held separately so the existing 112-case series and its scoring stay comparable.
+ROLE_CASES = (
+    ("en-change-two", "Compare sales of 320 and 400. Calculate the increase and percent growth. "
+     "Return JSON only with integer keys gain and percent.", {"gain": 80, "percent": 25}),
+    ("vi-change-two", "So sánh doanh số 320 và 400. Tính mức tăng và phần trăm tăng trưởng. "
+     "Chỉ trả về JSON với khóa gain và percent là số nguyên.", {"gain": 80, "percent": 25}),
+    ("en-fees", "Compare 3 payments of 42 to 4 payments of 28. Calculate the difference in totals. "
+     "Return only the absolute difference in digits.", "14"),
+    ("vi-fees", "So sánh 3 lần trả 42 với 4 lần trả 28. Tính chênh lệch giữa hai tổng. "
+     "Chỉ ghi số dương.", "14"),
+    ("en-rates", "Compare 18 items in 3 hours with 35 items in 5 hours. Calculate both hourly rates. "
+     "Return JSON only with integer values first and second.", {"first": 6, "second": 7}),
+    ("vi-rates", "So sánh 18 món trong 3 giờ với 35 món trong 5 giờ. Tính số món mỗi giờ. "
+     "Chỉ trả về JSON với giá trị số nguyên first và second.", {"first": 6, "second": 7}),
+    ("en-delta", "Compare -14 and 9. Calculate the distance between them. Return only the number.", "23"),
+    ("vi-delta", "So sánh -14 và 9. Tính khoảng cách giữa chúng. Chỉ ghi số.", "23"),
+    ("en-rank", "Blue=3.4, Red=-5, Green=12, Gold=0. Order names by value, highest first. "
+     "Output only comma-separated names.", "Green,Blue,Gold,Red"),
+    ("vi-rank", "Blue=3.4, Red=-5, Green=12, Gold=0. Xếp tên theo giá trị giảm dần. "
+     "Chỉ ghi các tên ngăn cách bằng dấu phẩy.", "Green,Blue,Gold,Red"),
+    ("en-min", "North=91, East=11, South=110, West=12. Give only the name with the smallest value.", "East"),
+    ("vi-min", "North=91, East=11, South=110, West=12. Chỉ trả về tên có giá trị nhỏ nhất.", "East"),
+    ("en-simple", "Reply only with OK.", "OK"),
+    ("vi-simple", "Chỉ trả lời OK.", "OK"),
+)
+
+
 def correct(answer, expected):
     text = answer.strip()
     if isinstance(expected, dict):
@@ -89,14 +116,14 @@ def correct(answer, expected):
     return text == expected
 
 
-def run(client, case, mode):
+def run(client, case, mode, specialists=False):
     name, prompt, expected = case
     body = dict(messages=[{"role": "user", "content": prompt}], stream=True, temperature=0,
-                task_plan=True, planning_mode=mode, verify_answers=True, max_tokens=256,
+                task_plan=True, planning_mode=mode, verify_answers=True, max_tokens=256, plan_specialists=specialists,
                 server_tools=["calculator"] if isinstance(expected, int) else False,
                 web_search=False, knowledge_base=False, chat_template_kwargs={"enable_thinking": False})
     answer, first, selected, finish, planning, stages = "", None, None, None, 0, []
-    report = {}
+    report, roles = {}, []
     start = perf_counter()
     with client.stream("POST", "/v1/chat/completions", json=body) as response:
         response.raise_for_status()
@@ -110,6 +137,8 @@ def run(client, case, mode):
                 raise RuntimeError(event["error"])
             selected = event.get("planning_mode", selected)
             planning = event.get("planning_ms", planning)
+            if event.get("specialist"):
+                roles.append(event["specialist"] + (" (local)" if event.get("local") else ""))
             if event.get("stage"):
                 stages.append(event["stage"])
             report = event.get("assessment", report)
@@ -124,7 +153,7 @@ def run(client, case, mode):
     if not selected or first is None or not finish:
         raise RuntimeError(f"Missing mode, answer or finish reason for {name} in {mode}")
     answer = answer.rsplit("</think>", 1)[-1].strip()
-    return dict(case=name, mode=mode, selected=selected, answer=answer, finish=finish,
+    return dict(case=name, mode=mode, specialists=specialists, roles=roles, selected=selected, answer=answer, finish=finish,
                 correct=finish == "stop" and correct(answer, expected), planning_ms=planning, first_ms=first,
                 total_ms=round(1000 * (perf_counter() - start)), stages=stages,
                 assessment=report.get("state"), corrected=report.get("corrected", False))
@@ -146,25 +175,33 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--output", type=Path, default=Path("plans.json"))
-    parser.add_argument("--quick", action="store_true", help="Run the original eight prompts")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--quick", action="store_true", help="Run the original eight prompts")
+    group.add_argument("--role-cases", action="store_true", help="Run short specialist tasks with roles off and on")
+    parser.add_argument("--specialists", action="store_true", help="Enable selective roles in the original suites")
     parser.add_argument("--modes", nargs="+", choices=MODES, default=MODES)
     args = parser.parse_args()
     modes = tuple(dict.fromkeys(args.modes))
     rows = []
+    cases = ROLE_CASES if args.role_cases else QUICK if args.quick else CASES
     with httpx.Client(base_url=f"http://127.0.0.1:{args.port}", trust_env=False, timeout=180) as client:
         health = client.get("/health").raise_for_status().json()
         if health["status"] != "ok" or health["active"] or health["waiting"]:
             raise RuntimeError("Start with an idle, healthy server")
-        for index, case in enumerate(QUICK if args.quick else CASES):
+        for index, case in enumerate(cases):
             # Rotate the first mode so warm-up and prompt caching do not always favor the same one.
             offset = index % len(modes)
             for mode in modes[offset:] + modes[:offset]:
-                row = run(client, case, mode)
-                rows.append(row)
-                print(row["case"], mode, row["correct"], row["total_ms"], flush=True)
-                report = dict(model=health["model"], summary=summary(rows), cases=rows)
-                args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(json.dumps(summary(rows), indent=2))
+                order = (True, False) if index % 2 else (False, True)
+                for enabled in order if args.role_cases else (args.specialists,):
+                    row = run(client, case, mode, enabled)
+                    rows.append(row)
+                    print(row["case"], mode, enabled, row["correct"], row["total_ms"], flush=True)
+                    scores = ({k: summary([r for r in rows if r["specialists"] == flag])
+                               for k, flag in (("off", False), ("on", True))} if args.role_cases else summary(rows))
+                    report = dict(model=health["model"], summary=scores, cases=rows)
+                    args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(json.dumps(scores, indent=2))
 
 
 if __name__ == "__main__":

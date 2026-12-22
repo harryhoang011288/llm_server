@@ -129,6 +129,12 @@ class Checkpoint:
                 invalid.add(s.id)
             if s.tool in ("answer", "verify"):
                 invalid.add(s.id)
+        # A two-query web lookup shares one evidence record. Expiration, retry
+        # or editing either half invalidates both before checking dependents.
+        for key, record in self.records.items():
+            sibling = record["event"].get("also_completed")
+            if sibling and (key in invalid or sibling in invalid):
+                invalid.update((key, sibling))
         for s in sorted(graph.steps, key=lambda x: level(x.tool)):
             if any(p.id in invalid for p in graph.prerequisites(s.tool)):
                 invalid.add(s.id)

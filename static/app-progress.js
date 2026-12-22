@@ -172,6 +172,13 @@ const taskProgress = (() => {
       const empty = ["docs", "web"].includes(event.kind) && !event.results?.length;
       step.state = event.status !== "done" ? "failed" :
         empty || event.outcome === "insufficient" ? "insufficient" : "done";
+      if (event.also_completed && step.state === "done") {
+        const sibling = rows.find(row => row.id === event.also_completed);
+        if (sibling) {
+          sibling.result = index;
+          sibling.state = "done";
+        }
+      }
       if (!rows.some(running)) select(rows, rows.find(available));
     }
   }
@@ -182,6 +189,15 @@ const taskProgress = (() => {
     prepared(rows);
     const answer = rows.find(row => row.tool === "answer");
     if (answer && answer.state !== "active") select(rows, answer);
+  }
+
+  function specialize(m, role, localCheck) {
+    if (!["planner", "researcher", "analyst", "writer", "reviewer"].includes(role)) return;
+    const label = role[0].toUpperCase() + role.slice(1) + (localCheck ? " (local)" : "");
+    m.specialists ||= [];
+    if (!m.specialists.includes(label)) m.specialists.push(label);
+    m.specialist = label;
+    m.stage = "specialist";
   }
 
   function stage(m, name, report) {
@@ -333,10 +349,10 @@ const taskProgress = (() => {
     }
     const version = m.plans.length - 1;
     const rows = m.progress || m.plans[version].map(label => ({label}));
-    const key = [version, m.stage, m.finish, !!m._pause, m.planId, m.searches?.length, ...rows.map(row => row.state)].join(",");
+    const key = [version, m.stage, m.specialist, m.finish, !!m._pause, m.planId, m.searches?.length, ...rows.map(row => row.state)].join(",");
     const active = rows.findIndex(running);
     if (streaming && active >= 0) {
-      const status = {recovering:"Checking missing results", escalating:"Switching to Deep review",
+      const status = {specialist:m.specialist, recovering:"Checking missing results", escalating:"Switching to Deep review",
         correcting:"Correcting the draft", rechecking:"Checking the correction", checking:"Checking the draft"};
       const text = (status[m.stage] || rows[active].label);
       if ($("replyStatus").textContent !== text) replyStatus(text);
@@ -372,6 +388,12 @@ const taskProgress = (() => {
     if (!streaming && m.assessment?.confidence && m.assessment.confidence !== "unassessed") {
       title.textContent += " · " + ({matched:"Evidence matched", limited:"Limited evidence",
         mixed:"Conflicting sources"}[m.assessment.confidence] || "");
+    }
+    if (m.specialists?.length) {
+      const roles = document.createElement("span");
+      roles.className = "planRoles";
+      roles.textContent = m.specialists.join(" › ");
+      title.append(roles);
     }
     const list = document.createElement("ol");
     list.setAttribute("aria-label", "Task steps");
@@ -422,7 +444,7 @@ const taskProgress = (() => {
     }
     if (first) panel.append(title, list);
     else {
-      panel.firstElementChild.textContent = title.textContent;
+      panel.firstElementChild.replaceChildren(...title.childNodes);
       panel.querySelector("ol").replaceWith(list);
     }
     // Keep an expanded revision open while later steps stream in.
@@ -440,6 +462,6 @@ const taskProgress = (() => {
       panel.appendChild(earlier);
     }
   }
-  return {revise, toolEvent, answering, finish, update, review, stage};
+  return {revise, toolEvent, answering, finish, update, review, stage, specialize};
 })();
 

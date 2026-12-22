@@ -533,6 +533,9 @@ footer { background: transparent; border: none; padding: 12px 24px max(24px,env(
 
 .taskPlan { margin: 0 0 16px; font-size: 14px; line-height: 1.5; color: var(--muted) }
 .taskPlan summary { cursor: pointer; width: fit-content; font-weight: 550 }
+.taskPlan .planRoles { display: none; font-size: 12px; font-weight: 400; color: var(--muted);
+  line-height: 1.6; margin-top: 3px; overflow-wrap: anywhere }
+.taskPlan[open] > summary .planRoles { display: block }
 .taskPlan > ol { padding: 0; margin: 9px 0; list-style: none; display: grid; gap: 2px }
 .taskPlan > ol > li { position: relative; display: flex; align-items: flex-start; gap: 11px;
   padding: 9px 11px; border-radius: 10px; overflow-wrap: anywhere }

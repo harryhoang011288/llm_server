@@ -1157,3 +1157,31 @@ def test_office_extended_browser(browser, make_server, tmp_path):
     server = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf",
                          env={"FAKE_FUNCTIONS": json.dumps(replies)})
     exercise_catalog(browser, server, tmp_path, ocr_available=bool(shutil.which("tesseract") or os.name == "nt"))
+
+
+def test_specialist_roles_and_opt_out(browser, make_server):
+    from conftest import FAKE_ENGINE
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
+    pg = page(browser, s, width=375)
+    ready(pg)
+    q = "Oak=8, Ash=10, Elm=-1. Order names by value, lowest first. Return only comma-separated names."
+    with pg.expect_request("**/v1/chat/completions") as req:
+        send(pg, q)
+    assert req.value.post_data_json["plan_specialists"]
+    panel = pg.locator(".taskPlan").last
+    if not panel.evaluate("p=>p.open"):
+        panel.locator(":scope > summary").click()
+    trail = panel.locator(".planRoles")
+    assert trail.is_visible() and "Analyst (local)" in trail.text_content()
+    assert "Reviewer" in trail.text_content() and panel.evaluate("p=>p.scrollWidth<=p.clientWidth")
+    pg.click("#toggleSettings")
+    pg.select_option("#planningMode", "fast")
+    assert not pg.locator("#specialistSetting").is_visible()
+    pg.select_option("#planningMode", "auto")
+    pg.uncheck("#planSpecialists")
+    pg.reload()
+    ready(pg)
+    with pg.expect_request("**/v1/chat/completions") as req:
+        send(pg, q)
+    assert not req.value.post_data_json["plan_specialists"]
+    assert not pg.errors
