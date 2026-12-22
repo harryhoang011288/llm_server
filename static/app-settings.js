@@ -223,11 +223,22 @@ function loadPlanning() {
     standard: "Show a short plan and check results as they arrive.",
     deep: "Check a draft before showing it. One correction is possible."
   };
+  for (const id of ["planTokens", "planSeconds"]) {
+    const el = $(id);
+    el.value = store.get("llm_" + id, "");
+    el.onchange = () => {
+      if (!el.checkValidity()) { el.reportValidity(); return; }
+      store.set("llm_" + id, el.value);
+    };
+  }
+  $("keepPlan").checked = store.get("llm_keep_plan", "on") !== "off";
+  $("keepPlan").onchange = () => store.set("llm_keep_plan", $("keepPlan").checked ? "on" : "off");
   mode.value = store.get("llm_planning_mode", "auto");
   if (!mode.value) mode.value = "auto";
   review.checked = store.get("llm_review_plan", "off") === "on";
   const update = () => {
     review.disabled = mode.value === "fast";
+    $("planLimits").hidden = review.disabled;
     $("planningHint").textContent = review.checked && mode.value === "auto"
       ? "Review every request, including simple ones." : hints[mode.value];
     store.set("llm_planning_mode", mode.value);

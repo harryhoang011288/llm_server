@@ -103,6 +103,8 @@ def choose_mode(messages, mode, files=False, review=False):
     if re.match(r"^(?:please |hãy )?(?:translate|rewrite|rephrase|paraphrase|dịch|viết lại)\b", text):
         if not re.search(r"\b(and then|then|also|sau đó|rồi|export|xuất)\b", text):
             return simple
+    if re.search(r"\b(?:attached|uploaded|đính kèm|tải lên|convert|đổi)\b", text):
+        return "standard" if not re.search(r"\b(?:then|sau đó|and create|và tạo)\b", text) else "deep"
     if arithmetic(text) is not None:
         return "standard"
     if (re.search(r"\b(research|cross.check|investigate|comprehensive|audit|in.depth|step.by.step|"
@@ -167,6 +169,12 @@ class PlanOptions:
     approved: tuple = ()
     verify: bool = True
     auto: bool = False
+    checkpoint: object = None
+    strategies: object = None
+    key: tuple = ()
+    scores: dict = None
+    seconds: int = None
+    tokens: int = None
 
     def normalize(self, steps, tools, question, calculator=False, gap=False):
         """Bind display actions only to tools actually offered this round."""
@@ -200,6 +208,16 @@ class PlanOptions:
                     re.search(r"\b(?:make|create|export|generate|tạo|xuất)\b.{0,100}\b"
                               r"(?:pptx|powerpoint|docx|xlsx|excel file|slide deck|word document|trình chiếu)\b", text)):
                 actions.append("[make_file] " + ("Tạo tệp để tải xuống" if vi else "Create the downloadable file"))
+        # Preserve explicitly distinct lookups while removing redundant steps.
+        actions = list(dict.fromkeys(actions))
+        if re.search(r"\b(?:do not search|no web|without (?:web|search)|không (?:tìm|tra cứu) trên web)\b", text):
+            actions = [a for a in actions if not a.startswith("[web_search]")]
+        if self.scores and len(self.scores) > 1:
+            positions = [i for i, a in enumerate(actions) if a[1:].partition("]")[0] in self.scores]
+            ordered = sorted((actions[i] for i in positions),
+                             key=lambda a: self.scores[a[1:].partition("]")[0]], reverse=True)
+            for i, action in zip(positions, ordered):
+                actions[i] = action
         if not actions and not gap and self.mode == "deep":
             actions.append("[prepare] " + prepare)
         if gap:

@@ -23,6 +23,19 @@ def independent(name, plugins):
     return name in LOOKUPS or (name in COMPUTE | {"get_datetime"} and plugins[name].source == "built-in")
 
 
+def criterion(tool):
+    return {
+        "prepare": "Identify the inputs and requested outputs.",
+        "web_search": "Return at least one usable source with a link.",
+        "search_documents": "Find a relevant passage in an accessible document.",
+        "calculator": "Produce a numeric result for the requested expression.",
+        "convert_units": "Match the requested quantity and target unit.",
+        "make_file": "Verify a downloadable file in the requested format.",
+        "answer": "Address the requested parts and respect the output format.",
+        "verify": "Resolve or flag evidence, calculation and coverage issues.",
+    }.get(tool, "Return a usable result without an execution error.")
+
+
 @dataclass
 class Step:
     id: str
@@ -70,6 +83,7 @@ class ExecutionPlan:
 
     def frame(self):
         return [{"id": s.id, "tool": s.tool, "label": s.label, "state": s.state,
+                 "criterion": criterion(s.tool),
                  "depends_on": [p.id for p in self.prerequisites(s.tool)]} for s in self.steps]
 
     def ready(self, name):

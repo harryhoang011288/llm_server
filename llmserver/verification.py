@@ -7,6 +7,7 @@ from decimal import Decimal
 import httpx
 
 from .builtin_tools import calculate
+from .plan_evidence import coverage, evidence_report
 
 
 def arithmetic(prompt):
@@ -78,6 +79,7 @@ class AnswerCheck:
         self.prompt = prompt if isinstance(prompt, str) else ""
         self.expected = arithmetic(prompt) if calculator else None
         self.percentage = percentage_target(self.prompt)
+        self.units = []
         self.sources = {}
         self.files = []
         self.failed = set()
@@ -108,13 +110,15 @@ class AnswerCheck:
                 self.missing.discard(name)
             if event.get("summary"):
                 self.results.append(event["summary"][:350])
+                if name == "convert_units" and " = " in event["summary"]:
+                    self.units.append(event["summary"].rsplit(" = ", 1)[1].strip())
         if event.get("kind") in ("docs", "web"):
             self.looked = True
             for row in event.get("results") or []:
                 self.sources[row["n"]] = row.get("passage", "")
 
     def format_requested(self):
-        return self.percentage is not None or re.search(r"\b(json|bullets?|gạch đầu dòng|sections?|mục|headings?|tiêu đề|"
+        return self.percentage is not None or self.units or coverage(self.prompt, "") or re.search(r"\b(json|bullets?|gạch đầu dòng|sections?|mục|headings?|tiêu đề|"
                          r"cite|trích dẫn|sources?|nguồn|in vietnamese|in english|bằng tiếng)\b", self.prompt, re.I)
 
     def conflicts(self):
@@ -175,6 +179,11 @@ class AnswerCheck:
                 notes.append(f"Calculation mismatch. The calculator gives {self.expected}.")
             else:
                 notes.append(f"Calculator result: {self.expected}")
+        for expected in self.units:
+            if expected.casefold() not in text.casefold():
+                notes.append("Check the converted quantity and unit against the tool result " + expected + ".")
+        _, flags = evidence_report(self, text)
+        notes.extend(flags)
         if not self.looked:
             if re.search(r"\b(?:search the web|look up online|cite (?:your |the )?sources|tìm trên web|trích dẫn nguồn)\b", prompt):
                 notes.append("No sources were retrieved for the requested lookup.")
@@ -267,7 +276,7 @@ def _review(check, backend, cancel, draft, charge, plan):
 
 
 def evidence_warning(notes):
-    return any(n.startswith(("A citation", "A number", "Sources ", "No sources", _FLAGS["evidence"])) for n in notes)
+    return any(n.startswith(("A citation", "A number", "Sources ", "No sources", "Evidence flag", _FLAGS["evidence"])) for n in notes)
 
 
 def repair_guidance(check, problems):
@@ -343,6 +352,9 @@ def check_answer(check, backend, cancel, draft, deep, messages, budget, charge, 
         issues.append("A tool returned no usable result.")
         warnings.append("A tool returned no usable result.")
     status = "waiting" if _FLAGS["clarify"] in issues else "insufficient" if issues else "done"
-    return draft, {"state": status, "notes": list(dict.fromkeys(warnings)), "corrected": corrected,
+    evidence, _ = evidence_report(check, visible_answer(draft))
+    if evidence_warning(warnings) and evidence["confidence"] != "mixed":
+        evidence["confidence"] = "limited"
+    return draft, {**evidence, "state": status, "notes": list(dict.fromkeys(warnings)), "corrected": corrected,
                    "attempted": attempted, "unsupported": evidence_warning(warnings),
                    "kind": "model and local checks" if deep else "local checks"}

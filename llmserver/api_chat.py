@@ -13,7 +13,9 @@ from pydantic import BaseModel, Field
 from . import state as shared
 from .api_generation import GenerationResponse, collect
 from .plan_metrics import PlanMetrics, Sample
-from .planning import PlanOptions, approved_steps, choose_mode, plan_frame
+from .plan_runtime import Strategies, task_type
+from .plan_store import Checkpoint, PlanStore
+from .planning import PlanOptions, approved_steps, choose_mode, plan_frame, request_text
 from .quality import PROFILES, Sampling, apply_profile
 from .tool_contract import ToolProtocolError, check_choice
 from .tools import ToolContext
@@ -31,6 +33,8 @@ def register(app, deps):
     usage_recorder, do_embed = deps.usage_recorder, deps.do_embed
 
     app.state.plan_metrics = PlanMetrics()
+    strategies = Strategies()
+    plans = PlanStore(deps.usage_db.path)
 
     class Message(BaseModel):
         model_config = {"extra": "allow"}  # e.g. tool_calls, tool_call_id
@@ -50,6 +54,10 @@ def register(app, deps):
         task_plan: bool = False  # separate web chat plan events
         planning_mode: Optional[Literal["auto", "fast", "standard", "deep"]] = None
         plan_preview: bool = False
+        plan_checkpoint: bool = False
+        resume_plan: Optional[dict[str, str]] = None
+        plan_seconds: Optional[int] = Field(None, ge=1, le=1800, strict=True)
+        plan_tokens: Optional[int] = Field(None, ge=32, le=65536, strict=True)
         approved_plan: Optional[List[dict[str, str]]] = Field(None, min_length=1, max_length=8)
         queue_updates: bool = False  # optional web chat SSE extension
         chat_template_kwargs: Optional[dict] = None  # e.g. {"enable_thinking": true}
@@ -88,7 +96,18 @@ def register(app, deps):
         purpose = request.headers.get("x-purpose", "")
         follow_up = bool(req.messages) and req.messages[-1].role == "tool"  # an app's tool results
         summary = purpose == "summary"
-        review = req.plan_preview or req.approved_plan is not None
+        resume = req.resume_plan
+        if resume is not None:
+            if (req.approved_plan or req.plan_preview or not req.stream or not req.plan_checkpoint
+                    or req.planning_mode not in ("standard", "deep") or set(resume) - {"id", "action", "step", "label"}
+                    or len(resume.get("id", "")) != 32 or resume.get("action", "resume") not in ("resume", "retry", "edit", "cancel")):
+                raise HTTPException(400, "Invalid plan recovery request")
+            if resume.get("action") == "edit":
+                label = resume.get("label", "").strip()
+                if not label or len(label) > 120 or not label.isprintable() or "<" in label:
+                    raise HTTPException(400, "Use a short, plain action label")
+                resume["label"] = label
+        review = req.plan_preview or req.approved_plan is not None or resume is not None
         if review and (not req.task_plan or req.planning_mode in (None, "fast") or req.tools or summary
                        or not req.messages or req.messages[-1].role != "user" or req.plan_preview == req.stream
                        or (req.plan_preview and req.approved_plan) or req.tool_choice not in (None, "auto", "none")):
@@ -168,14 +187,21 @@ def register(app, deps):
         def chunk(delta, finish=None) -> str:
             return frame(choices=[{"index": 0, "delta": delta, "finish_reason": finish}])
 
-        mode = None
+        mode = estimate = key = None
         if ((req.stream or req.plan_preview) and req.task_plan and not summary and not client_tools
                 and msgs and msgs[-1]["role"] == "user"):
             if req.planning_mode:
                 mode = choose_mode(msgs, req.planning_mode, bool(files), review)
+                key = (str(user["id"]), backend.name, task_type(request_text(msgs)))
+                mode, estimate, scores = strategies.recommend(key, mode, req.planning_mode == "auto" and not review)
                 if mode != "fast":
+                    checkpoint = None
+                    if req.plan_checkpoint and not req.plan_preview and req.tool_choice in (None, "auto", "none"):
+                        checkpoint = Checkpoint(plans, user["id"], msgs, [f["id"] for f in files], kb_colls or [], resume)
                     opts["task_plan"] = PlanOptions(mode, req.plan_preview, approved, verify or mode == "deep",
-                                                    auto=req.planning_mode == "auto")
+                                                    auto=req.planning_mode == "auto", checkpoint=checkpoint,
+                                                    strategies=strategies, key=key, scores=scores,
+                                                    seconds=req.plan_seconds, tokens=req.plan_tokens)
                     checker = None  # Worker checks the draft against the actual tool outcomes.
             else:
                 opts["task_plan"] = True
@@ -198,11 +224,12 @@ def register(app, deps):
         if req.stream:
             async def events(pieces):
                 sample = Sample(started) if mode else None
+                actions = []
                 stats, n_chars, ok = {}, 0, False
                 try:
                     yield chunk({"role": "assistant"})
                     if mode:
-                        yield frame(choices=[], planning_mode=mode)
+                        yield frame(choices=[], planning_mode=mode, estimate_ms=estimate)
                     async for piece in pieces:
                         if sample:
                             sample.observe(piece)
@@ -216,7 +243,12 @@ def register(app, deps):
                             elif "stage" in piece:
                                 yield frame(choices=[], **piece)
                             elif "search" in piece:  # tell the client what's being searched
-                                yield frame(choices=[], search=piece["search"])
+                                event = piece["search"]
+                                if sample and event.get("status") != "searching" and not event.get("reused"):
+                                    name = {"web": "web_search", "docs": "search_documents"}.get(event["kind"])
+                                    if name:
+                                        actions.append((name, event.get("outcome") == "done", event.get("elapsed_ms", 0)))
+                                yield frame(choices=[], search=event)
                             elif "tool_calls" in piece:  # calls to the app's own tools
                                 yield chunk({"tool_calls": openai_calls(piece["tool_calls"], True)})
                             else:
@@ -239,6 +271,9 @@ def register(app, deps):
                     yield f"data: {json.dumps({'error': {'message': str(e)}})}\n\n"
                 finally:
                     if sample:
+                        if ok and sample.checked and not sample.waiting and stats.get("finish_reason", "stop") == "stop":
+                            strategies.remember(key, mode, not sample.incomplete and not sample.escalated,
+                                                round(1000 * (time.perf_counter() - started)), actions)
                         app.state.plan_metrics.record(req.planning_mode, sample,
                                                       ok and stats.get("finish_reason", "stop") == "stop")
                     await record(stats, n_chars, ok)

@@ -1,0 +1,166 @@
+"""Restart-safe plan checkpoints. Only the worker can create or reuse evidence."""
+from contextlib import closing, contextmanager
+from dataclasses import asdict
+import hashlib
+import json
+import os
+import sqlite3
+import threading
+import time
+import uuid
+
+from . import state as shared
+from .plan_execution import COMPUTE, INPUTS, LOCAL, Step, level
+from .tool_contract import ToolProtocolError
+
+
+def fingerprint(value):
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+class PlanStore:
+    def __init__(self, stats_path):
+        self.path = os.path.join(os.path.dirname(stats_path), "plan-checkpoints.db")
+        self.lock = threading.Lock()
+        self.active = set()
+
+    @contextmanager
+    def hold(self, token):
+        with self.lock:
+            if token in self.active:
+                raise ToolProtocolError("Plan still stopping. Resume again in a moment.")
+            self.active.add(token)
+        try:
+            yield
+        finally:
+            with self.lock:
+                self.active.discard(token)
+
+    @contextmanager
+    def connection(self):
+        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
+            db.execute("CREATE TABLE IF NOT EXISTS plans (id TEXT PRIMARY KEY, owner TEXT, ts REAL, data TEXT)")
+            db.execute("DELETE FROM plans WHERE ts < ?", (time.time() - 86400,))
+            yield db
+
+    def save(self, token, owner, payload):
+        body = json.dumps(payload, ensure_ascii=False)
+        if len(body.encode()) > 524288:
+            raise ToolProtocolError("Plan results exceed the checkpoint limit.")
+        with self.connection() as db:
+            db.execute("INSERT OR REPLACE INTO plans VALUES (?,?,?,?)", (token, owner, time.time(), body))
+            db.execute("DELETE FROM plans WHERE id IN (SELECT id FROM plans WHERE owner=? "
+                       "ORDER BY ts DESC LIMIT -1 OFFSET 32)", (owner,))
+
+    def read(self, token, owner):
+        with self.connection() as db:
+            row = db.execute("SELECT data FROM plans WHERE id=? AND owner=?", (token, owner)).fetchone()
+        if not row:
+            raise ToolProtocolError("Plan expired or unavailable. Start a new request.")
+        return json.loads(row[0])
+
+
+class Checkpoint:
+    def __init__(self, store, owner, messages, files, collections, resume=None):
+        self.store, self.owner = store, str(owner)
+        self.resume = resume or {}
+        self.token = self.resume.get("id") or uuid.uuid4().hex
+        self.scope = fingerprint([messages, sorted(files), sorted(collections)])
+        self.records = {}
+        self.locked = set()
+        self.cancelled = set()
+        self.graph = None
+
+    def save(self):
+        self.store.save(self.token, self.owner, dict(scope=self.scope,
+                        steps=[asdict(s) for s in self.graph.steps], locked=sorted(self.locked),
+                        cancelled=sorted(self.cancelled), records=self.records))
+
+    def begin(self, step, safe):
+        if not safe:
+            # Persist BEFORE dispatch. Even a hard restart cannot silently repeat
+            # a write whose result may never have reached the browser.
+            if step.id in self.locked:
+                raise ToolProtocolError("This action may already have run. Check the output first.")
+            self.locked.add(step.id)
+            self.save()
+
+    def result(self, step, event, content):
+        if step.state == "done":
+            self.records[step.id] = dict(event=event, text=str(content)[:6000], ts=time.time())
+        self.save()
+
+    def available(self, step):
+        return (step.id not in self.locked and step.id not in self.cancelled and step.state != "done")
+
+    def restore(self, graph, offered):
+        self.graph = graph
+        data = self.store.read(self.token, self.owner)
+        if data["scope"] != self.scope:
+            raise ToolProtocolError("The request, files or document access changed. Start a new plan.")
+        self.records = data["records"]
+        self.locked, self.cancelled = set(data["locked"]), set(data["cancelled"])
+        graph.steps = [Step(**row) for row in data["steps"]]
+        graph.serial = max(int(s.id) for s in graph.steps)
+        if any(s.tool not in LOCAL and s.tool not in offered for s in graph.steps):
+            raise ToolProtocolError("A planned tool is no longer available. Check permissions.")
+        target = self.resume.get("step")
+        action = self.resume.get("action", "resume")
+        selected = next((s for s in graph.steps if s.id == target), None)
+        if action != "resume" and not selected:
+            raise ToolProtocolError("That step is no longer available.")
+        if selected and selected.id in self.locked and action != "cancel":
+            raise ToolProtocolError("Cannot replay a dispatched write or plugin.")
+        if selected and selected.tool in LOCAL and action == "cancel":
+            raise ToolProtocolError("Cancel the reply to stop the final answer or verification.")
+        if action == "edit":
+            selected.label = self.resume["label"]
+        if action == "cancel":
+            self.cancelled.add(target)
+        elif action in ("retry", "edit"):
+            self.cancelled.discard(target)
+        invalid = set()
+        for s in graph.steps:
+            if s.id in self.records and not self.fresh(s):
+                invalid.add(s.id)
+            if s.id == target and action != "resume":
+                invalid.add(s.id)
+            if s.tool in ("answer", "verify"):
+                invalid.add(s.id)
+        for s in sorted(graph.steps, key=lambda x: level(x.tool)):
+            if any(p.id in invalid for p in graph.prerequisites(s.tool)):
+                invalid.add(s.id)
+            if s.id in invalid or s.state != "done":
+                self.records.pop(s.id, None)
+                if s.id in self.cancelled:
+                    s.state = "skipped"
+                elif s.id in self.locked:
+                    s.state = "insufficient"
+                elif s.tool == "prepare":
+                    s.state = "done"
+                else:
+                    s.state = "pending"
+                    s.attempts = 0
+        return [f"[{s.tool}] {s.label}" for s in graph.steps if s.state == "pending"]
+
+    def fresh(self, step):
+        record = self.records[step.id]
+        age = time.time() - record["ts"]
+        if step.tool == "get_datetime":
+            return False
+        if step.tool == "web_search" and age > 300:
+            return False
+        if step.tool == "search_documents":
+            if not shared.KB or age > 300:
+                return False
+            for source in record["event"].get("results", []):
+                try:
+                    path, _ = shared.KB.doc_file(source["url"].split("#")[0].rsplit("/", 1)[-1])
+                    if os.path.getmtime(path) > record["ts"]:
+                        return False
+                except (ValueError, OSError):
+                    return False
+        for f in record["event"].get("files", []):
+            if not shared.FILES or not shared.FILES.get(self.owner, f["id"]):
+                return False
+        return step.tool in INPUTS | COMPUTE or bool(record["event"].get("files"))

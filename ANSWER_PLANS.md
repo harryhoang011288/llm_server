@@ -20,4 +20,21 @@ For a matched accuracy comparison, run this against an idle local server.
 python tools/benchmark_plans.py --output plans.json
 ```
 
-The benchmark sends eight English and Vietnamese prompts in each mode, rotating the order. It checks answers against fixed targets for exact copying, arithmetic, JSON types and percentage change. The JSON report includes each synthetic answer, selected mode, review status, and median timings. It uses normal inference capacity and usage counters. This small suite measures specific tasks and cannot estimate general model accuracy.
+The benchmark sends 112 English and Vietnamese prompts in each mode (448 requests), rotating the order. Use --quick for the original eight prompts or --modes auto to evaluate just Auto. It checks fixed targets across paired tasks including exact copying, arithmetic, unit conversion, JSON types, percentage changes, corrections, filtering, missing fields and Unicode. The JSON report includes each synthetic answer, selected mode, review status, and median timings. It uses normal inference capacity and usage counters. This small suite measures specific tasks and cannot estimate general model accuracy.
+
+## Recovery and limits
+
+Open **Settings → Answer planning → Recovery and limits**. Standard, Deep and planned Auto replies can be paused. Expand a step to see its completion criterion and actions. Pause stops generation and releases the inference slot. Use **Resume plan** on the latest reply after stopping or reopening a chat. Recovery is deliberate, so a restart never triggers an unattended tool call.
+
+- Editing a step changes its instructions and invalidates dependent work. Retrying a read refreshes its result. Cancelling a prerequisite leaves dependent steps blocked. The answer and its verification are regenerated on resume.
+- A tool already running may finish after a stop. File writes and unknown plugins are marked before dispatch. If interrupted they cannot be replayed by recovery. Check downloads before starting another request.
+- The web chat enables recovery by default. Disable it before sending to omit the extra checkpoint. The server stores step labels, tool events and bounded tool results in plan-checkpoints.db beside stats.db. It keeps the latest 32 checkpoints per account. Entries expire after 24 hours and are removed on the next database access. This is independent of chat history. The checkpoint excludes raw messages and private reasoning. An input fingerprint, account and current tool permissions guard reuse. Changed files, conversation, profile or access may require a fresh plan.
+- Search evidence older than five minutes refreshes on resume. The clock always refreshes. Completed exports are checked for availability. Deterministic calculator and unit results have a separate five-minute in-memory cache, scoped by account, model, task type and exact arguments. Explicit retries bypass it.
+- Seconds bound worker time after queue admission. Tokens cap generated tokens shared across planning, tool rounds and review. Each resume has a fresh budget. The interactive preview is separate. Existing per-call token limits still apply. Leave the fields empty for normal operation.
+- API clients can set plan_checkpoint to true on a streaming planned request. Save plan_id from the plan event. Resend the same input with its selected standard or deep mode and resume_plan containing id and action (resume, edit, retry or cancel). Include step for a step action and label for edit. Do not resubmit approved_plan with resume_plan.
+
+## Feedback and evidence
+
+Auto uses the last 32 outcomes for the same account, model and task category. After at least five Standard observations, fewer than 70% clean completions can trigger a trial of Deep. Once three Deep results exist, Deep must outperform Standard for that escalation to continue. Explicit modes stay fixed. Comparable lookup histories prioritize the more reliable tool, breaking ties by time. An estimate appears after three successful runs in a category and mode. These local, bounded statistics reset when the process restarts.
+
+Expand the check step to review individual citation matches, possible contradictions, conflicting values, missing requested parts and confidence in the available evidence. Matching words, numbers and units cannot establish truth. These checks can miss paraphrases, indirect claims and complex calculations. File checks confirm ownership, presence and size and look for expected Office package entries.
