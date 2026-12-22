@@ -84,14 +84,21 @@ class ToolRegistry:
         self.folder, self.config_path = folder, config_path
         self.lock = threading.Lock()
         self.tools: dict = {}
+        self.mcp_tools: dict = {}
         self.problems: List[dict] = []
         self._settings = (read_json(config_path).get("tool_settings") or {}) if config_path else {}
         self.load()
 
     def load(self) -> dict:
         tools, problems = {t.name: t for t in builtin_tools()}, []
+        mcp_tools = {}
         bundled = os.path.join(HERE, "office_tools")   # tools that ship with the app
         if os.path.isdir(bundled):
+            from .office_mcp import catalog
+            try:
+                mcp_tools = {t.name: t for t in catalog()}
+            except Exception as exc:
+                problems.append({"file": "Office MCP", "error": str(exc)[:500]})
             for fn in sorted(os.listdir(bundled)):
                 if not fn.endswith(".py") or fn.startswith(("_", ".")):
                     continue
@@ -121,21 +128,21 @@ class ToolRegistry:
                     problems.append({"file": fn, "error": f"{type(e).__name__}: {e}"[:500]})
                     continue
                 for t in found:
-                    if t.name in RESERVED_TOOLS or t.name in tools:
+                    if t.name in RESERVED_TOOLS or t.name in tools or t.name in mcp_tools:
                         problems.append({"file": fn, "error": f"the name {t.name} is already taken"})
                         continue
                     tools[t.name] = t
         with self.lock:
-            self.tools, self.problems = tools, problems
+            self.tools, self.mcp_tools, self.problems = tools, mcp_tools, problems
         if problems:
             print("Tool problems:", "; ".join(f"{p['file']}: {p['error']}" for p in problems))
-        return {"tools": len(tools), "problems": problems}
+        return {"tools": len(tools) + len(mcp_tools), "problems": problems}
 
     def enabled(self, t: Tool) -> bool:
         return bool((self._settings.get(t.name) or {}).get("enabled", t.default_on))
 
     def set_enabled(self, name: str, on: bool):
-        if name not in self.tools:
+        if name not in self.tools and name not in self.mcp_tools:
             raise KeyError(name)
         with self.lock:
             self._settings[name] = {**(self._settings.get(name) or {}), "enabled": bool(on)}
@@ -145,13 +152,13 @@ class ToolRegistry:
     def listing(self) -> List[dict]:
         return [{"name": t.name, "description": t.description, "source": t.source, "enabled": self.enabled(t),
                  "requires": t.requires, "parameters": t.parameters, "timeout": t.timeout}
-                for t in self.tools.values()]
+                for t in (*self.tools.values(), *self.mcp_tools.values())]
 
-    def for_user(self, user: dict) -> List[Tool]:
+    def for_user(self, user: dict, *, mcp=False) -> List[Tool]:
         """Enabled tools this account may use."""
         out = []
         lim = user.get("limits") or {} if user.get("role") != "admin" else {}
-        for t in self.tools.values():
+        for t in (self.mcp_tools if mcp else self.tools).values():
             if not self.enabled(t):
                 continue
             if lim:

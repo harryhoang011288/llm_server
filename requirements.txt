@@ -14,3 +14,6 @@ pint>=0.24                # unit conversion (convert_units tool)
 pystray>=0.19             # Windows tray icon (windows/tray.py)
 pillow>=10                # tray icon image
 
+mcp>=1.30,<2             # Office tools over Streamable HTTP
+reportlab>=4              # DOCX report rendering
+defusedxml>=0.7           # hardened XML parsing for openpyxl
