@@ -226,7 +226,8 @@ def file_convert(store, file_id: FileId, target: Literal["pdf", "txt"] = "pdf", 
 
 
 @tool(writes=True)
-def ppt_create(store, title: Title, content: Body, filename: str = "Presentation.pptx"):
+def ppt_create(store, title: Title, content: Body, filename: str = "Presentation.pptx",
+               expected_slide_count: Annotated[int, Field(ge=1)] | None = None):
     """Create PowerPoint. The title automatically adds slide 1. Supply ONLY content slides in Markdown, one ## Heading per topic with short bullets. Never add a title or welcome slide."""
     from pptx import Presentation
 

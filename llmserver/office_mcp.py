@@ -38,7 +38,8 @@ class OfficeTool(Tool):
             field.pop("title", None)
 
         def invoke(args, store):
-            return fn(store, **model.model_validate(args).model_dump())
+            from .office_verify import run
+            return run(fn, store, model.model_validate(args).model_dump(), writes)
 
         super().__init__(fn.__name__, inspect.getdoc(fn), schema, invoke, source="Office MCP",
                          requires="web" if fn.__name__.startswith("web_") else None)
@@ -191,6 +192,8 @@ def execute(selected, args, store):
     try:
         data = selected.func(args, store)
         result = {"success": True, "data": data}
+        if getattr(data, "checks", None):
+            result["verification"] = data.checks
         if len(json.dumps(result, ensure_ascii=False, allow_nan=False)) > 16000:
             raise OfficeError("OUTPUT_TOO_LARGE", "Request fewer rows, columns or characters.")
         return result
