@@ -8,6 +8,9 @@ import time
 # A weighted rotation skips empty classes without accumulating idle credits.
 ROTATION = ("interactive", "continuation", "background", "interactive", "continuation",
             "interactive", "summary", "background", "continuation", "interactive")
+# Under pressure, shift one background turn to memory work blocking a chat.
+BUSY = ("interactive", "continuation", "summary", "interactive", "continuation",
+        "interactive", "background", "summary", "continuation", "interactive")
 WORKLOADS = tuple(dict.fromkeys(ROTATION))
 AGING_SECONDS = 30
 
@@ -57,14 +60,16 @@ class Rotation:
         self.cursor = self.turn = 0
         self.served = OrderedDict()
 
-    def rank(self, ticket, now):
+    def rank(self, ticket, now, busy=False):
         if now - ticket.since >= AGING_SECONDS:
             return -1, 0, ticket.since
-        distance = (ROTATION * 2).index(ticket.workload, self.cursor) - self.cursor
+        cycle = BUSY if busy else ROTATION
+        distance = (cycle * 2).index(ticket.workload, self.cursor) - self.cursor
         return distance, self.served.get(ticket.owner, 0), ticket.since
 
-    def grant(self, ticket):
-        self.cursor = ((ROTATION * 2).index(ticket.workload, self.cursor) + 1) % len(ROTATION)
+    def grant(self, ticket, busy=False):
+        cycle = BUSY if busy else ROTATION
+        self.cursor = ((cycle * 2).index(ticket.workload, self.cursor) + 1) % len(ROTATION)
         self.turn += 1
         self.served[ticket.owner] = self.turn
         self.served.move_to_end(ticket.owner)
