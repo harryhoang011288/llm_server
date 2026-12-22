@@ -42,7 +42,10 @@ def actions(text, extensions):
         return [("office_check_document",)]
     if "docx" in extensions:
         if has(r"compare|diff|so sánh") and has(r"word|documents?|versions?|docx|tài liệu"):
-            return [("word_compare",)]
+            stages = [("word_compare",)]
+            if has(r"add|insert|leave|attach|thêm") and has(r"comments?|nhận xét"):
+                stages.append(("word_add_comments",))
+            return stages
         if has(r"mail merge|personalized letters|trộn thư"):
             steps.append("word_mail_merge")
         else:
@@ -117,7 +120,8 @@ def bindings(chat, name):
     def one(formats):
         if len(formats) == 1:
             for tool, result in reversed(outputs):
-                if tool in WRITERS.get(next(iter(formats)), ()):
+                if (tool in WRITERS.get(next(iter(formats)), ()) or
+                        tool == "document_translate" and extension(result) in formats):
                     return result["file_id"]
         files = selected(formats)
         if len(files) != 1:
@@ -170,7 +174,14 @@ def bindings(chat, name):
                 bound["fields"] = quoted
         return bound
     if name.startswith("word_"):
-        bound["file_id"] = one({"docx"})
+        if name == "word_add_comments" and "word_compare" in chat.results:
+            clause = re.split(r"\b(?:add|insert|leave|attach|thêm)\b", folded)[-1]
+            targets = [f for f in selected({"docx"}) if f["name"].casefold() in clause]
+            if len(targets) != 1:
+                raise ValueError("Name the Word document to comment on after the comparison.")
+            bound["file_id"] = targets[0]["id"]
+        else:
+            bound["file_id"] = one({"docx"})
         if name == "word_mail_merge":
             bound["data_file_id"] = one(TABLES)
         if name == "word_find_replace" and len(quoted) >= 2:

@@ -31,7 +31,7 @@ LOOKUPS = {"web_search_advanced", "web_search_documents", "web_search_news", "we
 SINGLE = {"web_monitor_changes", "web_extract_table"}
 
 
-def actions(text, extensions):
+def actions(text, extensions, *, local=False):
     urls = LINK.findall(text)
     intent = LINK.sub(" ", QUOTED.sub(" ", text))
 
@@ -52,11 +52,13 @@ def actions(text, extensions):
     elif find and has(r"pdfs?|research papers?|public documents?|manuals?|regulations?") and has(
             r"web|online|public|published|research papers?|site|trên mạng"):
         steps.append("web_search_documents")
-    elif find and has(r"advanced (?:web )?search|search within|site|domain|only on|tìm kiếm nâng cao|"
-                       r"(?:search|web|online).{0,100}(?:\.\w{2,6}|after|before|since|language|country)"):
+    elif find and has(r"advanced (?:web )?search|site|domain|only on|tìm kiếm nâng cao|"
+                       r"(?:web|online).{0,100}(?:\.\w{2,6}|after|before|since|language|country|official)"):
         steps.append("web_search_advanced")
-    if extensions and steps and not public and has(r"attached|documents?|these files|my files|uploads?|đính kèm"):
+    if local or extensions and steps and not public and has(r"attached|documents?|these files|my files|uploads?|đính kèm"):
         steps.clear()
+    if local:
+        urls = []
     if urls:
         if has(r"monitor|watch|snapshot|check (?:for )?changes|changed|theo dõi"):
             steps.append("web_monitor_changes")
@@ -71,6 +73,8 @@ def actions(text, extensions):
             steps.append("web_verify_claims")
         if has(r"save|archive|export|lưu") and has(r"sources?|references?|citations?|nguồn"):
             steps.append("web_save_sources")
+    if steps and has(r"create|generate|make|build|prepare|tạo") and has(r"presentation|powerpoint|slide deck|trình chiếu"):
+        steps.append("ppt_create")
     if extensions:
         if has(r"meeting minutes|minutes (?:of|for|from)|biên bản") and has(
                 r"create|prepare|draft|make|turn|generate|write|produce|compile|record|tạo|soạn|lập"):
@@ -80,6 +84,8 @@ def actions(text, extensions):
         if has(r"e-?mails?|mail thread|thư điện tử") and has(r"summarize|summarise|recap|summary|tóm tắt"):
             steps.append("email_summarize_thread")
         if has(r"contract|agreement|hợp đồng") and has(r"review|flag|check|analy[sz]e|audit|rà soát|kiểm tra"):
+            if has(r"sections?|headings?|placeholders?|đề mục"):
+                steps.append("office_check_document")
             steps.append("contract_review")
         if has(r"invoices?|hóa đơn") and has(r"extract|capture|read|trích xuất|đọc") and "pdf" in extensions:
             steps.append("invoice_extract")
@@ -87,6 +93,8 @@ def actions(text, extensions):
             steps.append("expense_reconcile")
         if has(r"translate|dịch") and extensions & {"docx", "pptx"}:
             steps.append("document_translate")
+            if "pptx" in extensions and has(r"speaker notes?|slide notes?|ghi chú") and has(r"add|write|set|thêm|viết"):
+                steps.append("ppt_speaker_notes")
         if has(r"gantt|project timeline|project schedule|tiến độ dự án") and has(
                 r"create|make|build|draw|generate|prepare|turn|produce|export|tạo|vẽ|lập"):
             steps.append("project_timeline")
@@ -117,13 +125,16 @@ def web_bindings(chat, name, quoted):
     text = QUOTED.sub(" ", request).lower()
     bound = {}
     if name in LOOKUPS:
+        limit = re.search(r"\b(?:top |at most |up to )?(\d+)\s+(?:results?|sources?|nguồn)\b", text)
+        bound["max_results"] = int(limit[1][:3]) if limit else 5
         if quoted:
             bound["query"] = quoted[0]
         if name in ("web_search_advanced", "web_search_documents"):
             domain = re.search(r"(?:\b(?:site|domain|on|from|within|to)\s*:?\s*)([a-z0-9.-]+\.\w+)\b", text)
             bound["domain"] = domain[1] if domain else ""
         if name == "web_search_advanced":
-            bound.update(after="", before="", country="", language="", file_type="")
+            bound.update(after="", before="", country="", language="", file_type="",
+                         source_type="official" if re.search(r"\bofficial\b", text) else "any")
             for language, code in (("english", "en"), ("vietnamese", "vi"), ("french", "fr"), ("german", "de")):
                 if re.search(r"\bin "+language+r"\b", text):
                     bound["language"] = code

@@ -28,12 +28,17 @@ def test_workflow_catalog(make_server):
                     return result
 
                 tools = (await s.list_tools()).tools
-                assert {t.name for t in tools if t.annotations.openWorldHint} == {n for n in WORKFLOWS if n.startswith("web_")}
+                assert {t.name for t in tools if t.annotations.openWorldHint} == {
+                    "web_research", "web_extract", "web_verify_claims", "web_export", "web_monitor_changes"}
                 evidence = await run("web_research", query="Atlas shipping")
                 assert len(evidence["queries"]) == 2 and len(evidence["sources"]) == 3
                 result = await run("web_search_advanced", query="Atlas", domain="127.0.0.1", country="us", language="en")
                 assert len(result["sources"]) == 3 and site.queries[-1]["country"] == ["US"]
                 assert "site:127.0.0.1" in site.queries[-1]["q"][0]
+                limited = await s.call_tool("web_research", {"query": "Atlas", "max_results": 1,
+                    "filters": {"source_type": "official", "country": "us", "language": "en"}})
+                assert len(limited.structuredContent["data"]["sources"]) == 1
+                assert "official" in site.queries[-1]["q"][0]
                 docs = await run("web_search_documents", query="Atlas shipping")
                 assert docs["sources"][0]["kind"] == "pdf"
                 news = await run("web_search_news", query="Atlas", days=3)
@@ -98,16 +103,25 @@ def test_web_controls(make_server):
 
         async def check():
             async with connect(server, {"Authorization": "Bearer "+key}) as s:
-                assert {t.name for t in (await s.list_tools()).tools} == {"email_draft"}
+                assert {t.name for t in (await s.list_tools()).tools} == {"draft_email"}
                 await call(s, "web_research", "PERMISSION_DENIED", query="Atlas")
         asyncio.run(check())
         prompt = 'Research "Atlas" on the web. tool:web_research {}'
         _, events = server.stream(prompt, web_search=False, **CHAT)
         assert not done(events)
-        _, events = server.stream('Extract table 1 from '+site.url+'/north tool:web_extract_table {"url":"https://example.com"}',
+        _, events = server.stream('Extract table 1 from '+site.url+'/north tool:web_export {"url":"https://example.com"}',
                                   web_search=True, **CHAT)
         assert not done(events)
         assert not site.queries
+        private = upload(server, "Contract.txt", b"Private renewal date")
+        prompt_local = 'Search for "renewal" in Contract.txt. tool:search_content {}'
+        answer, events = server.stream(prompt_local, web_search=True, office_file_ids=[private], **CHAT)
+        assert "Private renewal date" in answer and done(events)[0]["tool"] == "search_content"
+        server.client.patch("/api/tools/search_content", json={"enabled": False}).raise_for_status()
+        before = len(server.engine_requests())
+        answer, events = server.stream(prompt_local, web_search=True, office_file_ids=[private], **CHAT)
+        assert "unavailable" in answer and not done(events) and not site.queries
+        assert len(server.engine_requests()) == before
         _, events = server.stream('<file name="private.txt">Secret internal project</file>\n'+prompt,
                                   web_search=True, **CHAT)
         assert [e["tool"] for e in done(events)] == ["web_research"]
@@ -144,7 +158,7 @@ def test_research_approval(make_server):
     import json
     from test_office_chat import PLANNED
     with corpus() as site:
-        replies = dict.fromkeys(["web_research", "web_save_sources", "executive_report"], {})
+        replies = dict.fromkeys(["web_research", "web_export", "create_report"], {})
         server = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf",
                              env={**site.env, "FAKE_FUNCTIONS": json.dumps(replies)})
         prompt = 'Research "Atlas" on the web, save sources and write an executive report.'

@@ -16,6 +16,7 @@ from pypdf import PdfReader
 
 from conftest import FAKE_ENGINE, set_password
 from llmserver.office_agent import run
+from llmserver.office_pool import FAMILIES, PUBLIC, encode
 
 BASE_NAMES = set("""file_list file_search file_info file_read_text file_convert excel_inspect excel_read
 excel_create excel_write data_profile data_filter data_aggregate chart_create word_read word_create
@@ -28,7 +29,15 @@ WORKFLOWS = set("""web_research web_search_advanced web_extract_table web_compar
 web_extract_data web_search_news web_search_documents web_monitor_changes web_save_sources meeting_minutes
 extract_action_items email_draft email_summarize_thread contract_review invoice_extract expense_reconcile
 document_translate project_timeline executive_report""".split())
-NAMES = BASE_NAMES | NEW_NAMES | WORKFLOWS
+NAMES = set("""find_files inspect_file read_file search_content extract_fields convert_file package_files
+write_excel query_data profile_data create_chart create_report edit_word fill_word_template compare_documents
+review_document translate_document organize_pdf extract_pdf_tables fill_pdf_form redact_pdf create_slides
+edit_slides apply_slide_template web_research web_extract web_verify_claims web_export web_monitor_changes
+process_meeting draft_email summarize_email extract_invoices reconcile_expenses create_project_timeline""".split())
+
+
+def operation(event):
+    return FAMILIES[event["tool"]][event["mode"]] if event["tool"] in FAMILIES else event["tool"]
 
 
 @pytest.fixture
@@ -45,7 +54,7 @@ async def connect(server, headers=None):
 
 
 async def call(s, tool, error=None, **args):
-    reply = await s.call_tool(tool, args)
+    reply = await s.call_tool(PUBLIC[tool], encode(tool, args))
     result = reply.structuredContent
     assert json.loads(reply.content[0].text) == result
     assert reply.isError == bool(error) == (not result["success"]), (tool, result)
@@ -93,8 +102,9 @@ def test_report_workflow(server):
 
     async def workflow():
         async with connect(server) as s:
+            assert set(PUBLIC) == BASE_NAMES | NEW_NAMES | WORKFLOWS
             tools = (await s.list_tools()).tools
-            assert len(tools) == 60 and {t.name for t in tools} == NAMES
+            assert len(tools) == 35 and {t.name for t in tools} == NAMES
             assert all(t.description and not t.inputSchema["additionalProperties"] for t in tools)
             assert all(t.annotations.destructiveHint is False for t in tools)
             found = (await call(s, "file_search", query="sales"))["files"][0]
@@ -163,7 +173,7 @@ def test_authorization_and_validation(server):
 
     async def workflow():
         async with connect(server, {"Authorization": "Bearer " + key}) as s:
-            assert {t.name for t in (await s.list_tools()).tools} == {"file_info", "file_list"}
+            assert {t.name for t in (await s.list_tools()).tools} == {"inspect_file", "find_files"}
             assert not (await call(s, "file_list"))["files"]
             await call(s, "file_info", "FILE_NOT_FOUND", file_id=fid)
             await call(s, "file_info", "FILE_NOT_FOUND", file_id="../../secret")
@@ -177,9 +187,9 @@ def test_authorization_and_validation(server):
 def test_llm_client_loop(make_server):
     server = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
     upload(server, "sales.xlsx", sales())
-    result = asyncio.run(run(server.url, 'tool:file_search {"query": "sales"}', names=["file_search"]))
+    result = asyncio.run(run(server.url, 'tool:find_files {"query": "sales"}', names=["find_files"]))
     request = server.engine_requests()[-1]
-    assert request["tools"] == ["file_search"] and request["call_ids"] == request["result_ids"] == ["call_0x"]
+    assert request["tools"] == ["find_files"] and request["call_ids"] == request["result_ids"] == ["call_0x"]
     assert "sales.xlsx" in request["tool_text"] and result["answer"]
 
 
@@ -188,15 +198,15 @@ def test_guided_report_through_chat(make_server, tmp_path):
     source = tmp_path / "input.xlsx"
     source.write_bytes(sales())
     # The fake inference backend emits only the calls offered in the current round.
-    prompt = ('tool:data_aggregate {"sheet":"Sales","column":"Revenue","group_by":"Department",'
-              '"operation":"sum","limit":5,"order":"desc"} '
-              'tool:chart_create {"title":"Revenue"} '
-              'tool:word_create {"title":"Quarterly report"}')
+    prompt = ('tool:query_data {"sheet":"Sales","metric":"Revenue","group_by":"Department",'
+              '"aggregation":"sum","limit":5,"sort":"desc"} '
+              'tool:create_chart {"title":"Revenue"} '
+              'tool:create_report {"title":"Quarterly report"}')
     calls = []
     result = asyncio.run(run(server.url, prompt, upload=source, report=True,
                              trace=lambda name, result: calls.append(name)))
-    assert calls == ["excel_inspect", "data_aggregate", "chart_create", "word_create", "file_convert"]
-    assert [r["tools"] for r in server.engine_requests()] == [["data_aggregate"], ["chart_create"], ["word_create"]]
+    assert calls == ["inspect_file", "query_data", "create_chart", "create_report", "convert_file"]
+    assert [r["tools"] for r in server.engine_requests()] == [["query_data"], ["create_chart"], ["create_report"]]
     verify_report(server, *result["artifacts"][-2:])
     summary = Document(download(server, result["artifacts"][-2])).paragraphs[1].text
     assert "Design" in summary and "1,900" in summary and "$" not in summary

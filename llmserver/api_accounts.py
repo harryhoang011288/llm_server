@@ -15,6 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse
 
 from . import state as shared
 from .accounts import Accounts, Auth, DEFAULT_LIMITS, MIN_PASSWORD, SESSION_DAYS, update_json, verify_password
+from .office_pool import FAMILIES
 from .paths import HERE
 
 
@@ -99,7 +100,8 @@ def register(app, deps):
             out.append(x)
         return {"users": out, "default_limits": DEFAULT_LIMITS,
                 "collections": [c["name"] for c in shared.KB.collections()] if shared.KB else [],
-                "tools": [t["name"] for t in shared.TOOLS.listing()] if shared.TOOLS else []}
+                "tools": [t["name"] for t in shared.TOOLS.listing()] if shared.TOOLS else [],
+                "office_modes": FAMILIES if shared.TOOLS and shared.TOOLS.mcp_tools else {}}
 
     @app.post("/api/users")
     def create_user(body: dict):

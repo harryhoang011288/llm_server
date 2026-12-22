@@ -184,7 +184,7 @@ def test_scan(make_server):
 def test_extended_routing_and_approval(make_server):
     from conftest import FAKE_ENGINE
     from llmserver.office_chat import route
-    from test_office_chat import PLANNED, done
+    from test_office_chat import PLANNED, done, operation, PUBLIC
 
     assert not route("what is a zip file?", {"docx"})
     assert route("rank by sum and create a chart, then zip the results", {"csv"}) == [
@@ -196,18 +196,18 @@ def test_extended_routing_and_approval(make_server):
     fid = upload(server, "Draft.docx", fixtures()["Draft.docx"])
     opts = dict(**PLANNED, office_file_ids=[fid])
     prompt = ('Edit paragraph 2 to "Reviewed", add a comment on paragraph 1 saying "Check", '
-              'export to PDF and zip the results. tool:word_edit {} tool:word_add_comments {} '
-              'tool:file_convert {} tool:office_package_files {}')
+              'export to PDF and zip the results. tool:edit_word {} '
+              'tool:convert_file {} tool:package_files {}')
     plan = server.chat(prompt, plan_preview=True, **opts).raise_for_status().json()
     actions = ["word_edit", "word_add_comments", "file_convert", "office_package_files"]
-    assert plan["plan_tools"] == actions + ["answer"]
+    assert plan["plan_tools"] == [PUBLIC[n] for n in actions] + ["answer"]
     assert not server.engine_requests()
     _, events = server.stream(prompt, **opts)
     token = next(e["plan_id"] for e in events if e.get("plan_id"))
-    assert [ev["tool"] for ev in done(events)] == actions
+    assert [operation(ev) for ev in done(events)] == actions
     _, replay = server.stream(prompt, resume_plan={"id": token}, **opts)
     assert len(done(replay)) == 4 and all(e["reused"] for e in done(replay))
     assert len(server.engine_requests()) == 4
     server.client.patch("/api/tools/word_add_comments", json={"enabled": False}).raise_for_status()
     _, denied = server.stream(prompt, **opts)
-    assert not NEW_NAMES.intersection(e["tool"] for e in done(denied))
+    assert not NEW_NAMES.intersection(operation(e) for e in done(denied))

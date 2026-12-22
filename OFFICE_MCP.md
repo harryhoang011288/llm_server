@@ -62,7 +62,7 @@ downloads. The default base URL is `http://127.0.0.1:8000`. Set `--url` and the 
 python -m llmserver.office_agent --upload sales.xlsx --report \
   "Rank the top five departments by total revenue and prepare a chart, Word report and PDF."
 
-python -m llmserver.office_agent --tools file_search,file_info \
+python -m llmserver.office_agent --tools find_files,inspect_file \
   "Which files have sales in the filename? Include their sizes."
 ```
 
@@ -102,36 +102,79 @@ dedicated account for untrusted data. A small model may stop early or choose inc
 
 ## Tool catalog
 
+Discovery lists **35 public tools** for an unrestricted account. The 15 multi-mode tools
+cover the related operations described below. Parentheses in a table indicate a separate
+`mode` value. For example, call `edit_word` with `"mode":"comment"`, a file ID,
+a 1-based paragraph and a comment. Send only the fields for that mode.
+The chat host binds the mode and file IDs and offers at most three functions at once.
+It passes outputs directly to the next step, including a PDF table to a chart, research
+excerpts and links to slides, or translated slides to the speaker notes editor.
+
+| Area | Public tools |
+|---|---|
+| Files | `find_files`, `inspect_file`, `read_file`, `search_content`, `extract_fields`, `convert_file`, `package_files` |
+| Data | `write_excel`, `query_data`, `profile_data`, `create_chart` |
+| Documents | `create_report`, `edit_word`, `fill_word_template`, `compare_documents`, `review_document`, `translate_document` |
+| PDF | `organize_pdf`, `extract_pdf_tables`, `fill_pdf_form`, `redact_pdf` |
+| Slides | `create_slides`, `edit_slides`, `apply_slide_template` |
+| Web | `web_research`, `web_extract`, `web_verify_claims`, `web_export`, `web_monitor_changes` |
+| Professional work | `process_meeting`, `draft_email`, `summarize_email`, `extract_invoices`, `reconcile_expenses`, `create_project_timeline` |
+
+**Migration.** Existing native clients can call legacy names while migrating to the public
+names in [the mode mapping](llmserver/office_pool.py). Old allowlists still authorize only
+their original operations. Existing disabled operations stay disabled. Turning a family off
+also blocks its aliases. The member editor preserves partial grants until the admin changes
+the checkbox. For API-managed allowlists, grant the public name for all modes. The exception
+is `web_research`, which keeps the old research-only grant. Use `web_research:*` for all four
+search modes. Web access and uploads must also be permitted.
+
+**Example MCP calls.** Replace the sample ID with one from an upload. The query filters
+before grouping and writes one workbook. For an ungrouped table, use `sort_by` with
+`sort` and an optional `limit` to order rows by a column.
+
+```json
+{"name":"query_data","arguments":{"file_id":"sample_id","filter":{"column":"Revenue","operator":"gt","value":1000},"group_by":"Department","metric":"Revenue","aggregation":"sum","sort":"descending","limit":5}}
+```
+
+```json
+{"name":"web_research","arguments":{"mode":"advanced","query":"electricity demand","filters":{"country":"us","language":"en","domain":"eia.gov","source_type":"official"},"max_results":3}}
+```
+
+The official-source preference adds a search term. Use a specific domain to enforce a site
+restriction. Search returns at most five results. For local requests such as “Search for
+"renewal" in Contract.docx”, chat keeps document contents out of web search. If an action
+is unavailable, chat stops the workflow before writing any files.
+
 ### File management, data analysis and document creation
 
 | Tools | Behavior |
 |---|---|
-| `file_list`, `file_search`, `file_info`, `file_read_text` | Newest files first, case-insensitive filename search, metadata and character paging with `next_offset`. |
-| `excel_inspect`, `excel_read` | Sheet names, dimensions, first headers and A1 ranges up to 100 rows by 30 columns. Formulas are shown as text. |
-| `excel_create`, `excel_write` | Supply a two-dimensional `rows` array. Strings stay literal. Edits produce a copy for simple worksheets. Advanced workbook features may be lost. |
-| `data_profile`, `data_filter`, `data_aggregate` | XLSX, CSV or TSV with up to 100 columns and 250,000 cells. Analysis rejects formulas and errors. Filter and aggregate save reusable XLSX files. Rank by sum, mean, min, max or count of nonblank values in one column per group. |
-| `chart_create` | PNG horizontal bar chart of 1–20 rows. Pass the aggregation's file ID and a title. |
-| `word_read`, `word_create`, `word_apply_template` | Read paragraphs and tables, generate reports with an optional table and PNG, or fill `{{field}}` placeholders in body paragraphs and tables. Replacement resets inline formatting in changed paragraphs. |
-| `file_convert` | Reflow DOCX body text, basic tables and inline PNG/JPEG images into PDF. Complex layouts, headers, footers and exact pagination are unsupported. Also extracts DOCX or PDF to TXT. |
-| `pdf_inspect`, `pdf_read`, `pdf_merge` | Check page count, read a 1-based page with character offsets, or concatenate 2–10 unencrypted PDFs in order. |
-| `ppt_create` | Produce a PPTX from Markdown with `##` slide headings. |
+| `find_files (list)`, `find_files (search)`, `inspect_file (metadata)`, `read_file (text)` | Newest files first, case-insensitive filename search, metadata and character paging with `next_offset`. |
+| `inspect_file (excel)`, `read_file (excel)` | Sheet names, dimensions, first headers and A1 ranges up to 100 rows by 30 columns. Formulas are shown as text. |
+| `write_excel (create)`, `write_excel (update)` | Supply a two-dimensional `rows` array. Strings stay literal. Edits produce a copy for simple worksheets. Advanced workbook features may be lost. |
+| `profile_data`, `query_data (filter)`, `query_data (aggregate)` | XLSX, CSV or TSV with up to 100 columns and 250,000 cells. Analysis rejects formulas and errors. Filter and aggregate save reusable XLSX files. Rank by sum, mean, min, max or count of nonblank values in one column per group. |
+| `create_chart` | PNG horizontal bar chart of 1–20 rows. Pass the aggregation's file ID and a title. |
+| `read_file (word)`, `create_report (word)`, `fill_word_template (fill)` | Read paragraphs and tables, generate reports with an optional table and PNG, or fill `{{field}}` placeholders in body paragraphs and tables. Replacement resets inline formatting in changed paragraphs. |
+| `convert_file` | Reflow DOCX body text, basic tables and inline PNG/JPEG images into PDF. Complex layouts, headers, footers and exact pagination are unsupported. Also extracts DOCX or PDF to TXT. |
+| `inspect_file (pdf)`, `read_file (pdf)`, `organize_pdf (merge)` | Check page count, read a 1-based page with character offsets, or concatenate 2–10 unencrypted PDFs in order. |
+| `create_slides` | Produce a PPTX from Markdown with `##` slide headings. |
 
 ### Editing, review and packaging
 
 | Tools | Behavior |
 |---|---|
-| `word_edit`, `word_find_replace` | Replace a 1-based body paragraph, update the paragraphs under a unique named heading (one line per existing paragraph), or replace literal text across body runs and tables. The copy keeps paragraph formatting and uses the first affected run's style for the new text. Embedded objects and fields are unsupported edit targets. |
-| `word_compare`, `word_add_comments` | Compare body and table text as a unified diff or add a native review comment to a nonempty numbered paragraph. Paragraph numbers include headings and exclude table cells. |
-| `word_mail_merge` | Merge 1–100 CSV, TSV or XLSX records into a DOCX template. Match `{{Name}}` and similar body/table fields to exact column names. The ZIP contains a numbered letter for each row. Nothing is sent. |
-| `pdf_split`, `pdf_extract_tables` | Export up to 50 selected pages as separate PDFs in one ZIP, or convert a ruled, selectable-text table on a specified page into an XLSX. Page and table numbers start at 1. |
-| `pdf_ocr`, `pdf_fill_form` | Recognize one scanned page locally, or fill editable PDF text fields by their exact AcroForm names. Forms stay editable. |
-| `pdf_redact` | Remove literal, searchable phrases by covering matched characters and rendering all pages to a fresh image-only PDF. Up to 20 unrotated pages with selectable text and no interactive fields. All requested phrases must match. |
-| `ppt_read`, `ppt_edit_slide`, `ppt_speaker_notes` | Read slide text, tables and notes, change a title or single body placeholder, or set notes on a numbered slide. Slide numbers start at 1. |
-| `ppt_apply_template`, `ppt_insert_chart` | Attach a PPTX master, theme and matching named layouts from a same-size, single-master template or place a chart PNG on a blank or title-only slide. Explicit styling on individual shapes can override the theme. |
-| `office_search_content`, `office_extract_fields` | Search selected documents for a literal phrase with source locations, or extract labelled lines such as `City: Dublin` or `City = Dublin` and named PDF form values. Missing fields are null. |
-| `office_check_numbers` | Compare up to 50 labelled report rows against a spreadsheet with unique labels in column one. Put each label and its numbers on one line or Word table row in spreadsheet order. Only matched rows are verified. |
-| `office_check_document` | Flag unresolved `{{fields}}`, missing requested headings, skipped Word heading levels and inconsistent direct heading styles. |
-| `office_package_files` | Bundle up to 20 selected files in a flat ZIP. Names are sanitized and duplicates get suffixes. The archive is subject to the account quota and 30 MB output limit. |
+| `edit_word (edit)`, `edit_word (replace)` | Replace a 1-based body paragraph, update the paragraphs under a unique named heading (one line per existing paragraph), or replace literal text across body runs and tables. The copy keeps paragraph formatting and uses the first affected run's style for the new text. Embedded objects and fields are unsupported edit targets. |
+| `compare_documents`, `edit_word (comment)` | Compare body and table text as a unified diff or add a native review comment to a nonempty numbered paragraph. Paragraph numbers include headings and exclude table cells. |
+| `fill_word_template (mail_merge)` | Merge 1–100 CSV, TSV or XLSX records into a DOCX template. Match `{{Name}}` and similar body/table fields to exact column names. The ZIP contains a numbered letter for each row. Nothing is sent. |
+| `organize_pdf (split)`, `extract_pdf_tables` | Export up to 50 selected pages as separate PDFs in one ZIP, or convert a ruled, selectable-text table on a specified page into an XLSX. Page and table numbers start at 1. |
+| `read_file (ocr)`, `fill_pdf_form` | Recognize one scanned page locally, or fill editable PDF text fields by their exact AcroForm names. Forms stay editable. |
+| `redact_pdf` | Remove literal, searchable phrases by covering matched characters and rendering all pages to a fresh image-only PDF. Up to 20 unrotated pages with selectable text and no interactive fields. All requested phrases must match. |
+| `read_file (slides)`, `edit_slides (edit)`, `edit_slides (notes)` | Read slide text, tables and notes, change a title or single body placeholder, or set notes on a numbered slide. Slide numbers start at 1. |
+| `apply_slide_template`, `edit_slides (chart)` | Attach a PPTX master, theme and matching named layouts from a same-size, single-master template or place a chart PNG on a blank or title-only slide. Explicit styling on individual shapes can override the theme. |
+| `search_content`, `extract_fields` | Search selected documents for a literal phrase with source locations, or extract labelled lines such as `City: Dublin` or `City = Dublin` and named PDF form values. Missing fields are null. |
+| `review_document (numbers)` | Compare up to 50 labelled report rows against a spreadsheet with unique labels in column one. Put each label and its numbers on one line or Word table row in spreadsheet order. Only matched rows are verified. |
+| `review_document (structure)` | Flag unresolved `{{fields}}`, missing requested headings, skipped Word heading levels and inconsistent direct heading styles. |
+| `package_files` | Bundle up to 20 selected files in a flat ZIP. Names are sanitized and duplicates get suffixes. The archive is subject to the account quota and 30 MB output limit. |
 
 ### Editing and review workflows
 
@@ -173,7 +216,7 @@ and exact statements for the most reliable results with small models. For instan
 
 ### Public evidence
 
-The ten web tools require web access and the individual tool permissions. Chat API
+The five web tools require web access and the individual tool permissions. Chat API
 clients must also set `web_search: true`. Queries go to the configured Brave Search
 provider or DuckDuckGo. Keep confidential details out of the question. Chat binds
 links from the current question or search results. It does not build search prompts
@@ -181,16 +224,16 @@ from uploaded documents. Native clients should send only approved queries and li
 
 | Tool | Inputs and output |
 |---|---|
-| `web_research` | Search the public topic, refine the search based on domain coverage, then return up to five deduplicated sources and relevant excerpts. Inspect any results marked as search snippets. |
-| `web_search_advanced` | Restrict by domain, inclusive ISO publication dates, HTML language or PDF/HTML type. Two-letter country codes bias provider results. A date or language restriction excludes pages with missing metadata. |
-| `web_search_news` | Search for news with a publication date in the last 1–365 days, deduplicate identical excerpts and order by date. The default is 30 days. |
-| `web_search_documents` | Find public PDF manuals, research papers or reports. Extract text from up to the first six pages of readable PDFs. |
-| `web_extract_table` | Supply one link and a 1-based table number for an Excel copy of a rectangular HTML table up to 500 rows and 50 columns. Cells are literal text. |
-| `web_extract_data` | Extract up to ten named fields from labelled lines or two-column tables. Missing values are null. |
-| `web_compare_sources` | Compare a single field across 2–5 sources. Different values may use different units or periods. |
+| `web_research (research)` | Search the public topic, refine the search based on domain coverage, then return up to five deduplicated sources and relevant excerpts. Inspect any results marked as search snippets. |
+| `web_research (advanced)` | Restrict by domain, inclusive ISO publication dates, HTML language or PDF/HTML type. Two-letter country codes bias provider results. A date or language restriction excludes pages with missing metadata. |
+| `web_research (news)` | Search for news with a publication date in the last 1–365 days, deduplicate identical excerpts and order by date. The default is 30 days. |
+| `web_research (documents)` | Find public PDF manuals, research papers or reports. Extract text from up to the first six pages of readable PDFs. |
+| `web_export (table)` | Supply one link and a 1-based table number for an Excel copy of a rectangular HTML table up to 500 rows and 50 columns. Cells are literal text. |
+| `web_extract (fields)` | Extract up to ten named fields from labelled lines or two-column tables. Missing values are null. |
+| `web_extract (compare)` | Compare a single field across 2–5 sources. Different values may use different units or periods. |
 | `web_verify_claims` | Check up to five statements for whole-sentence matches. Flag the same wording with different numbers. A match confirms the source contains the quote. Independently verify its accuracy and context. |
 | `web_monitor_changes` | Fetch on demand and compare text with the previous retained snapshot of this exact URL in the same account. The first run saves a baseline. Each run saves a new TXT snapshot. No background job is created. |
-| `web_save_sources` | Save a source register in Excel with URL, title, UTC retrieval time, publication date if available, evidence type and extract. In chained chat requests the register reuses the retrieved evidence. |
+| `web_export (sources)` | Save a source register in Excel with URL, title, UTC retrieval time, publication date if available, evidence type and extract. In chained chat requests the register reuses the retrieved evidence. |
 
 Public fetches check the destination of each redirect and connect to a validated IP.
 Only public HTTP(S) pages are supported. The reader runs no JavaScript, performs no login
@@ -201,20 +244,20 @@ Review publication dates, excerpts and conflicting figures before relying on an 
 
 | Tool | Inputs and output |
 |---|---|
-| `meeting_minutes` | Group transcript or note lines into discussion, decisions, actions and open questions in a Word draft. |
-| `extract_action_items` | Export explicit actions to Excel. For best results use lines such as “Action: Mia will call by Friday, priority High”. Check missing owners or dates. |
-| `email_summarize_thread` | Extract headers, highlights, decisions and questions from a saved conversation, such as a TXT file. |
-| `email_draft` | Create an unsent TXT draft with subject and body. Chat can use the preceding thread summary. Nothing connects to a mailbox. |
-| `contract_review` | Flag common obligations, payment terms, penalties and related keywords with locations and quoted text. Have counsel review the complete contract. |
-| `invoice_extract` | Process 1–10 PDFs with one invoice per file. Use labelled Invoice, Vendor, Date and Total fields. Textless pages use local OCR, up to five per batch. Review all flagged rows. |
-| `expense_reconcile` | Match two CSV, TSV or XLSX tables by Invoice or Receipt and Total or Amount. Currency values must agree. Flag duplicate, missing, ambiguous or mismatched entries. Use decimal points. |
-| `document_translate` | Translate short DOCX body paragraphs and table cells or PPTX slide text and table cells. Retain layout and the first run’s styling. Excludes notes, headers and images. Check translation quality and overflow. |
-| `project_timeline` | Create a weekly Excel Gantt chart from Task, Start, End and optional Owner. Use ISO dates. Equal start and end dates mark milestones. Limit 300 rows and 104 weeks. |
-| `executive_report` | Combine up to eight documents or tables and five research excerpts into a Word briefing. Check the short previews and numeric totals. Use a single currency per input. |
+| `process_meeting (minutes)` | Group transcript or note lines into discussion, decisions, actions and open questions in a Word draft. |
+| `process_meeting (actions)` | Export explicit actions to Excel. For best results use lines such as “Action: Mia will call by Friday, priority High”. Check missing owners or dates. |
+| `summarize_email` | Extract headers, highlights, decisions and questions from a saved conversation, such as a TXT file. |
+| `draft_email` | Create an unsent TXT draft with subject and body. Chat can use the preceding thread summary. Nothing connects to a mailbox. |
+| `review_document (contract)` | Flag common obligations, payment terms, penalties and related keywords with locations and quoted text. Have counsel review the complete contract. |
+| `extract_invoices` | Process 1–10 PDFs with one invoice per file. Use labelled Invoice, Vendor, Date and Total fields. Textless pages use local OCR, up to five per batch. Review all flagged rows. |
+| `reconcile_expenses` | Match two CSV, TSV or XLSX tables by Invoice or Receipt and Total or Amount. Currency values must agree. Flag duplicate, missing, ambiguous or mismatched entries. Use decimal points. |
+| `translate_document` | Translate short DOCX body paragraphs and table cells or PPTX slide text and table cells. Retain layout and the first run’s styling. Excludes notes, headers and images. Check translation quality and overflow. |
+| `create_project_timeline` | Create a weekly Excel Gantt chart from Task, Start, End and optional Owner. Use ISO dates. Equal start and end dates mark milestones. Limit 300 rows and 104 weeks. |
+| `create_report (executive)` | Combine up to eight documents or tables and five research excerpts into a Word briefing. Check the short previews and numeric totals. Use a single currency per input. |
 
 For translation, chat uses the active model for each distinct paragraph, with limits of
 40 paragraphs and 3,000 source characters per request. Native MCP clients first call
-`document_translate` with `file_id` and `language` to obtain the ordered segments.
+`translate_document` with `file_id` and `language` to obtain the ordered segments.
 Translate these in the client model, then call again with the same arguments and a
 `translations` array. The server validates segment counts and digit sequences before saving.
 All edits create copies. Review time commitments, financial amounts and translated text.
@@ -225,7 +268,7 @@ Install the dev requirements and Playwright Chromium. Run the catalog tests over
 and the browser test with a scripted inference engine.
 
 ```sh
-python -m pytest -q tests/test_office_mcp.py tests/test_office_chat.py tests/test_office_next.py tests/test_office_workflows.py \
+python -m pytest -q tests/test_office_pool.py tests/test_office_mcp.py tests/test_office_chat.py tests/test_office_next.py tests/test_office_workflows.py \
   tests/test_ui.py::test_office_chat tests/test_ui.py::test_office_extended_browser tests/test_ui.py::test_office_workflows_browser
 ```
 
@@ -251,19 +294,24 @@ LLM_OFFICE_ENGINE=/path/to/llama-server LLM_OFFICE_MODEL=/path/to/model.gguf \
   python -m pytest -qs tests/office_live.py tests/office_next_live.py tests/office_workflows_live.py
 ```
 
-The first test enters 17 natural-language requests in Chromium. It checks the exact tool sequence,
-the first 20 tool names, and the returned data. Workflows include filtering rows and plotting them,
+The default suite also covers a separate 200-case regression set with 70 single actions
+and 40 workflows in English and Vietnamese, 25 easily confused requests, 20 malformed
+calls with scripted correction, 20 no-tool prompts and 25 privacy and permission cases.
+These deterministic checks run independently of the live model tests.
+
+The first test enters 21 natural-language requests in Chromium. It checks the exact tool sequence,
+the selected modes, and the returned data. Workflows include filtering rows and plotting them,
 creating a Word report and reading its PDF, merging PDFs in a requested order, and ranking
 sales with an embedded chart and PDF export. It also checks that single-cell edits preserve
 other cells, templates contain the requested substitutions, slides have separate topics,
 and uploaded files remain unchanged. Prompts and tool results appear in the test log.
 
-The second test enters 17 more natural-language requests for the 20 editing, PDF, slide
+The second test enters 20 more natural-language requests for editing, PDF, slide
 and review tools. It requires OCR. Checks include a merged letter per recipient, redaction
 pixels, field values, the applied master background, speaker notes, correct report figures,
 and the contents of a ZIP made after a Word edit, comment and PDF export.
 
-The third test uses 18 natural-language requests for research and professional workflows.
+The third test uses 21 natural-language requests for research and professional workflows.
 The browser, model and file operations run locally. A controlled HTTP provider serves
 repeatable dated pages, changing prices and PDF content. Its only test exception is the
 temporary local server port. The test checks evidence and citations, downloads, literal

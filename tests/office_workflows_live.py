@@ -8,7 +8,7 @@ from openpyxl import load_workbook
 from pptx import Presentation
 from pypdf import PdfReader
 
-from test_office_mcp import WORKFLOWS
+from test_office_mcp import operation, WORKFLOWS
 from test_ui import page, ready
 from workflow_examples import fixtures, corpus
 
@@ -50,7 +50,7 @@ def exercise(browser, server, tmp_path, site):
         events = message.get("searches", [])
         reply = message.get("answer") or ""
         print([(e.get("tool"), e["status"]) for e in events], reply[:650], flush=True)
-        called = [e.get("tool") for e in events if e["status"] == "done"]
+        called = [operation(e) for e in events if e["status"] == "done"]
         if called != tools.split() or len(called) != len(events) or not reply:
             failures.append((prompt, called, reply))
         seen.update(called)
@@ -59,7 +59,7 @@ def exercise(browser, server, tmp_path, site):
             for f in event.get("files", []):
                 with pg.expect_download() as download:
                     pg.locator(f'.downloads a[href="{f["url"]}"]').last.click()
-                downloads[event["tool"]] = download.value.path().read_bytes()
+                downloads[operation(event)] = download.value.path().read_bytes()
         return reply, downloads
 
     a, b = site.url+"/north", site.url+"/west"
@@ -91,6 +91,16 @@ def exercise(browser, server, tmp_path, site):
     _, timeline = ask("Create a project timeline with a Gantt chart.", "project_timeline", "Project.csv")
     _, report = ask("Create an executive report combining these notes and revenue data.", "executive_report",
                     "Revenue.csv", "Notes.txt")
+    _, deck = ask('Research "Atlas shipping" and create a PowerPoint presentation.', "web_research ppt_create")
+    content = " ".join(shape.text for s in Presentation(io.BytesIO(deck["ppt_create"])).slides
+                       for shape in s.shapes if shape.has_text_frame)
+    assert a in content and "145 USD" in content
+    _, annotated = ask('Translate my presentation to French and add speaker notes "Merci" to slide 1.',
+                       "document_translate ppt_speaker_notes", "Slides.pptx")
+    first = Presentation(io.BytesIO(annotated["ppt_speaker_notes"])).slides[0]
+    assert "bonjour" in first.shapes.title.text.lower() and first.notes_slide.notes_text_frame.text == "Merci"
+    summary, _ = ask("Summarize this email thread without sending anything.", "email_summarize_thread", "Thread.txt")
+    assert "When do we ship" in summary
     assert not failures, failures
     assert WORKFLOWS <= seen
     assert not pg.errors

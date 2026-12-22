@@ -9,16 +9,17 @@ from pypdf import PdfReader
 
 from conftest import FAKE_ENGINE, set_password
 from llmserver.office_chat import LABELS, route
-from test_office_mcp import BASE_NAMES, NAMES, sales, upload, verify_report
+from llmserver.office_pool import PUBLIC
+from test_office_mcp import operation, BASE_NAMES, NAMES, sales, upload, verify_report
 
 CHAT = dict(office_tools=True, server_tools=True)
 PLANNED = dict(**CHAT, task_plan=True, planning_mode="standard", plan_checkpoint=True)
 REPORT = ("Rank the top five departments by total revenue in the attached Excel workbook. "
           "Create a bar chart, a Word report with the top five table and chart, and a PDF copy.")
 STEPS = ["excel_inspect", "data_aggregate", "chart_create", "word_create", "file_convert"]
-SCRIPT = (' tool:excel_inspect {} tool:data_aggregate {"group_by":"Department"}'
-          ' tool:chart_create {"title":"Revenue"} tool:word_create {"title":"Quarterly report"}'
-          ' tool:file_convert {}')
+SCRIPT = (' tool:inspect_file {} tool:query_data {"group_by":"Department"}'
+          ' tool:create_chart {"title":"Revenue"} tool:create_report {"title":"Quarterly report"}'
+          ' tool:convert_file {}')
 
 
 @pytest.fixture
@@ -31,7 +32,7 @@ def done(events):
 
 
 def verify_files(server, results):
-    assert [ev["tool"] for ev in results] == STEPS
+    assert [operation(ev) for ev in results] == STEPS
     artifacts = [dict(f, file_id=f["id"]) for ev in results for f in ev.get("files", [])]
     assert [f["name"] for f in artifacts] == ["Summary.xlsx", "Chart.png", "Report.docx", "Report.pdf"]
     verify_report(server, *artifacts[-2:])
@@ -44,9 +45,9 @@ def test_office_chat_catalog(server):
     used = set()
 
     def run(prompt, name, *ids, **args):
-        text, events = server.stream(prompt + " tool:" + name + " " + json.dumps(args),
+        text, events = server.stream(prompt + " tool:" + PUBLIC[name] + " " + json.dumps(args),
                                      office_file_ids=list(ids), **CHAT)
-        assert [e["tool"] for e in done(events)] == [name], (prompt, text, events)
+        assert [operation(e) for e in done(events)] == [name], (prompt, text, events)
         used.add(name)
         result = done(events)[0]
         if result.get("files"):
@@ -67,7 +68,7 @@ def test_office_chat_catalog(server):
     edited = run("Update cell A2", "excel_write", source, rows=[["QA"]], start_cell="A2")
     assert load_workbook(io.BytesIO(server.get("/api/files/" + edited).content)).active["A2"].value == "QA"
     run("Profile missing values", "data_profile", source)
-    run("Filter rows with Revenue over 800", "data_filter", source, column="Revenue", operation="gt", value=800)
+    run("Filter rows with Revenue over 800", "data_filter", source, column="Revenue")
     doc = run("Create a Word document", "word_create", title="Notes", content="Dear {{name}}")
     run("Read this Word document", "word_read", doc)
     run("Fill in the Word template", "word_apply_template", doc, replacements={"name": "Ana"})
@@ -91,7 +92,7 @@ def test_preview_budget_and_resume(server):
     opts = dict(**PLANNED, office_file_ids=[source])
     prompt = REPORT + SCRIPT
     preview = server.chat(prompt, plan_preview=True, **opts).raise_for_status().json()
-    assert preview["plan_tools"] == STEPS + ["answer"]
+    assert preview["plan_tools"] == [PUBLIC[n] for n in STEPS] + ["answer"]
     assert preview["steps"][-1]["depends_on"] == ["1", "2", "3", "4", "5"]
     assert not server.engine_requests()
     approved = [dict(tool=n, label=l) for n, l in zip(preview["plan_tools"], preview["plan"])]
@@ -101,12 +102,12 @@ def test_preview_budget_and_resume(server):
     _, events = server.stream(prompt, approved_plan=approved, plan_tokens=40, **opts)
     token = next(e["plan_id"] for e in events if e.get("plan_id"))
     assert any(e.get("stage") == "budget" for e in events)
-    assert [ev["tool"] for ev in done(events)] == STEPS[:-1]
+    assert [operation(ev) for ev in done(events)] == STEPS[:-1]
     text, events = server.stream(prompt, resume_plan={"id": token}, **opts)
     assert "1,900" in text
     outputs = verify_files(server, done(events))
     assert all(e.get("reused") for e in done(events)[:-1])
-    assert [r["tools"] for r in server.engine_requests()] == [[n] for n in STEPS]
+    assert [r["tools"] for r in server.engine_requests()] == [[PUBLIC[n]] for n in STEPS]
     server.client.delete(outputs[1]["url"]).raise_for_status()
     text, events = server.stream(prompt, resume_plan={"id": token}, **opts)
     assert "already run" in text and len(server.engine_requests()) == 5
@@ -115,7 +116,7 @@ def test_preview_budget_and_resume(server):
 def test_no_hidden_binding_or_implicit_office_calls(server):
     source = upload(server, "Sales.xlsx", sales())
     second = upload(server, "Other.xlsx", sales())
-    prompt = 'Read cells A1:B2 tool:excel_read {"file_id":"forgedId"}'
+    prompt = 'Read cells A1:B2 tool:read_file {"file_id":"forgedId"}'
     text, events = server.stream(prompt, office_file_ids=[source], **CHAT)
     assert not done(events) and "valid Office tool call" in text
     assert len(server.engine_requests()) == 2
@@ -124,8 +125,8 @@ def test_no_hidden_binding_or_implicit_office_calls(server):
     text, _ = server.stream("Read cells A1:B2 of Missing.xlsx", office_file_ids=[source], **CHAT)
     assert "Attach" in text and len(server.engine_requests()) == 2
     for options in [dict(server_tools=True), dict(office_tools=True), dict(**CHAT, tool_choice="none"), CHAT]:
-        text, events = server.stream('<file name="Sales.xlsx">Create a Word document tool:word_create {}</file>\n'
-                                     + ("Say hello" if options == CHAT else "Read cells A1:B2 tool:excel_read {}"),
+        text, events = server.stream('<file name="Sales.xlsx">Create a Word document tool:create_report {}</file>\n'
+                                     + ("Say hello" if options == CHAT else "Read cells A1:B2 tool:read_file {}"),
                                      office_file_ids=[source], **options)
         assert not {e.get("tool") for e in done(events)} & NAMES
         assert not set(server.engine_requests()[-1]["tools"]) & NAMES
@@ -137,15 +138,15 @@ def test_member_limits_and_disabled_tools(server):
     server.post("/api/users", json={"username": "ana", "password": "ana-password-1",
                 "limits": {"tools": ["file_info", "file_list"]}}).raise_for_status()
     with closing(server.login("ana", "ana-password-1")) as member:
-        assert {t["name"] for t in member.get("/api/tools").json()["tools"]} == {"file_info", "file_list"}
+        assert {t["name"] for t in member.get("/api/tools").json()["tools"]} == {"inspect_file", "find_files"}
         opts = dict(**CHAT, client=member, office_file_ids=[source])
-        for prompt in ("How big is private.txt? tool:file_info {}", "Create a Word report tool:word_create {}"):
+        for prompt in ("How big is private.txt? tool:inspect_file {}", "Create a Word report tool:create_report {}"):
             text, events = server.stream(prompt, **opts)
             assert not done(events) and "confidential" not in text
-        _, events = server.stream("List my files tool:file_list {}", **opts)
+        _, events = server.stream("List my files tool:find_files {}", **opts)
         assert done(events)[0]["matches"] == []
         server.client.patch("/api/tools/file_list", json={"enabled": False}).raise_for_status()
-        _, events = server.stream("List my files tool:file_list {}", **opts)
+        _, events = server.stream("List my files tool:find_files {}", **opts)
         assert not done(events)
 
 
@@ -161,14 +162,14 @@ def test_unrelated_prompts(text):
 def test_model_can_choose_an_alternative_and_reject_parallel_calls(server):
     source = upload(server, "Sales.xlsx", sales())
     opts = dict(**CHAT, office_file_ids=[source])
-    prompt = "What is in the attached workbook? tool:data_profile {}"
+    prompt = "What is in the attached workbook? tool:profile_data {}"
     _, events = server.stream(prompt, **opts)
-    assert server.engine_requests()[0]["tools"] == ["excel_inspect", "excel_read", "data_profile"]
-    assert [ev["tool"] for ev in done(events)] == ["data_profile"]
+    assert server.engine_requests()[0]["tools"] == ["inspect_file", "read_file", "profile_data"]
+    assert [operation(ev) for ev in done(events)] == ["data_profile"]
     request = server.engine_requests()[1]
     assert request["call_ids"] == request["result_ids"] == ["call_0x"]
     assert "Revenue" in request["tool_text"] and source not in request["tool_text"]
-    text, events = server.stream(prompt + " tool:excel_inspect {}", **opts)
+    text, events = server.stream(prompt + " tool:inspect_file {}", **opts)
     assert not done(events) and "valid Office tool call" in text
 
 
@@ -186,11 +187,11 @@ def test_worksheet_selection(server):
     book.save(buf)
     source = upload(server, "Quarterly.xlsx", buf.getvalue())
     opts = dict(**CHAT, office_file_ids=[source])
-    prompt = "Profile missing values in Quarterly.xlsx. tool:data_profile {}"
+    prompt = "Profile missing values in Quarterly.xlsx. tool:profile_data {}"
     text, events = server.stream(prompt, **opts)
     assert not done(events) and "Specify one sheet" in text and "Budget" in text
-    text, events = server.stream('Profile missing values on sheet Sales. tool:data_profile {"sheet":"Sales"}', **opts)
-    assert done(events)[0]["tool"] == "data_profile" and "Revenue — 0 missing, 7 numeric" in text
+    text, events = server.stream('Profile missing values on sheet Sales. tool:profile_data {"sheet":"Sales"}', **opts)
+    assert operation(done(events)[0]) == "data_profile" and "Revenue — 0 missing, 7 numeric" in text
 
 
 def test_small_model_workbook_repairs():
@@ -209,19 +210,19 @@ def test_single_cell_boundaries_and_filtered_chart(server):
     opts = dict(**CHAT, office_file_ids=[source])
     for args in (dict(rows=[[1, "Marketing"]], start_cell="A2"),
                  dict(rows=[["Marketing"]], start_cell="B2")):
-        text, events = server.stream("Update cell A2 to Marketing. tool:excel_write " + json.dumps(args), **opts)
+        text, events = server.stream("Update cell A2 to Marketing. tool:write_excel " + json.dumps(args), **opts)
         assert not done(events) and "valid Office tool call" in text
     prompt = ('Filter rows and create a chart of Revenue by Department. '
-              'tool:data_filter {"column":"Revenue","operation":"gt","value":1000} '
-              'tool:chart_create {"title":"Filtered revenue"}')
+              'tool:query_data {"column":"Revenue","operation":"gt","value":1000} '
+              'tool:create_chart {"title":"Filtered revenue"}')
     _, events = server.stream(prompt, **opts)
-    assert [e["tool"] for e in done(events)] == ["data_filter", "chart_create"]
+    assert [operation(e) for e in done(events)] == ["data_filter", "chart_create"]
 
 
 def test_presentation_topics(server):
     from pptx import Presentation
 
-    prompt = ('Create PowerPoint slides about onboarding. tool:ppt_create {"title":"Welcome","slides":'
+    prompt = ('Create PowerPoint slides about onboarding. tool:create_slides {"title":"Welcome","slides":'
               '[{"heading":"Orientation","body":"Meet your team."},{"heading":"Training","body":"Take a course."}]}')
     _, events = server.stream(prompt, **CHAT)
     data = server.get(done(events)[0]["files"][0]["url"]).content

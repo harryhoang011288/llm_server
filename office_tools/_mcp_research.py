@@ -6,7 +6,7 @@ import json
 import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import urldefrag, urlsplit
 
 from pydantic import Field
@@ -17,6 +17,7 @@ from ._mcp_tables import create, require
 
 Url = Annotated[str, Field(min_length=8, max_length=800)]
 Urls = Annotated[list[Url], Field(min_length=1, max_length=5)]
+MaxResults = Annotated[int, Field(ge=1, le=5)]
 Query = Annotated[str, Field(min_length=2, max_length=200)]
 Fields = Annotated[list[Annotated[str, Field(min_length=1, max_length=70)]], Field(min_length=1, max_length=10)]
 
@@ -114,7 +115,8 @@ def pages(urls):
         return list(pool.map(read, urls))
 
 
-def search(query, *, domain="", after="", before="", country="", language="", file_type="", follow=False, news=False):
+def search(query, *, domain="", after="", before="", country="", language="", file_type="", follow=False,
+           news=False, source_type="any", max_results=5):
     topic = websearch.clean_query(query)
     require(len(topic) >= 2, "Give a public search topic.")
     domain = domain.lower().strip(".")
@@ -125,6 +127,8 @@ def search(query, *, domain="", after="", before="", country="", language="", fi
             and (not after or not before or after <= before), "Give a valid ISO date interval.")
     filters = (" site:"+domain if domain else "") + (" filetype:pdf" if file_type == "pdf" else "")
     filters += (" after:"+after if after else "") + (" before:"+before if before else "")
+    if source_type == "official":
+        filters += " official"
     terms = [topic + (" news" if news else "") + filters]
 
     def lookup(q):
@@ -194,7 +198,7 @@ def search(query, *, domain="", after="", before="", country="", language="", fi
             sources.append(item)
     if not sources:
         raise OfficeError("NO_EVIDENCE", "No matching evidence. Check the filters or try a different source.")
-    sources = sources[:5]
+    sources = sources[:max_results]
     summary = "Matching sources"
     if follow:
         pages_read = sum(s["kind"] != "snippet" for s in sources)
@@ -208,30 +212,32 @@ def search(query, *, domain="", after="", before="", country="", language="", fi
 
 
 @tool
-def web_research(store, query: Query):
+def web_research(store, query: Query, max_results: MaxResults = 5):
     """Research a public topic using two complementary searches. Return deduplicated, attributed extracts."""
-    return search(query, follow=True)
+    return search(query, follow=True, max_results=max_results)
 
 
 @tool
 def web_search_advanced(store, query: Query, domain: str = "", after: str = "", before: str = "",
-                        country: str = "", language: str = "", file_type: str = ""):
+                        country: str = "", language: str = "", file_type: str = "",
+                        source_type: Literal["any", "official"] = "any", max_results: MaxResults = 5):
     """Search a domain with optional ISO dates, two-letter country preference and language, or pdf/html type."""
     return search(query, domain=domain, after=after, before=before, country=country, language=language,
-                  file_type=file_type.lower())
+                  file_type=file_type.lower(), source_type=source_type, max_results=max_results)
 
 
 @tool
-def web_search_news(store, query: Query, days: Annotated[int, Field(ge=1, le=365)] = 30):
+def web_search_news(store, query: Query, days: Annotated[int, Field(ge=1, le=365)] = 30, max_results: MaxResults = 5):
     """Find dated news on a topic within the last N days. Return unique excerpts, newest first."""
     today = datetime.now(timezone.utc).date()
-    return search(query, after=(today-timedelta(days=days-1)).isoformat(), before=today.isoformat(), news=True)
+    return search(query, after=(today-timedelta(days=days-1)).isoformat(), before=today.isoformat(), news=True,
+                  max_results=max_results)
 
 
 @tool
-def web_search_documents(store, query: Query, domain: str = ""):
+def web_search_documents(store, query: Query, domain: str = "", max_results: MaxResults = 5):
     """Find public PDF documents, including reports, papers, manuals or regulations."""
-    return search(query, domain=domain, file_type="pdf")
+    return search(query, domain=domain, file_type="pdf", max_results=max_results)
 
 
 @tool(writes=True)

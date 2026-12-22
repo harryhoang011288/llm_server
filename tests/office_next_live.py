@@ -8,7 +8,7 @@ from openpyxl import load_workbook
 from pptx import Presentation
 from pypdf import PdfReader
 
-from test_office_mcp import NEW_NAMES
+from test_office_mcp import operation, NEW_NAMES
 from test_office_next import fixtures, check_redaction
 from test_ui import page, ready
 
@@ -46,7 +46,7 @@ def exercise_catalog(browser, server, tmp_path, ocr_available=True):
         msg = pg.evaluate("current.messages.at(-1)")
         events = msg.get("searches", [])
         print([(e.get("tool"), e["status"]) for e in events], msg.get("answer", "")[:350], flush=True)
-        actual = [e.get("tool") for e in events if e["status"] == "done"]
+        actual = [operation(e) for e in events if e["status"] == "done"]
         if actual != tools.split() or len(events) != len(actual) or not msg.get("answer"):
             failures.append((prompt, actual, msg.get("answer")))
         seen.update(actual)
@@ -55,7 +55,7 @@ def exercise_catalog(browser, server, tmp_path, ocr_available=True):
             for f in e.get("files", []):
                 with pg.expect_download() as download:
                     pg.locator(f'.downloads a[href="{f["url"]}"]').last.click()
-                results[e["tool"]] = download.value.path().read_bytes()
+                results[operation(e)] = download.value.path().read_bytes()
         return msg.get("answer", ""), results
 
     _, revised = ask('Update paragraph 2 to "Launch Friday", add a comment to paragraph 2 saying "Confirm date", '
@@ -82,6 +82,14 @@ def exercise_catalog(browser, server, tmp_path, ocr_available=True):
     numbers, _ = ask("Verify the figures in Report.txt against Totals.csv.", "office_check_numbers", "Report.txt", "Totals.csv")
     review, _ = ask('Check the document for unresolved placeholders and missing sections "Schedule" and "Budget".',
                     "office_check_document", "Draft.docx")
+    local, _ = ask('Search for "Monday" in Draft.docx.', "office_search_content", "Draft.docx")
+    assert "Meet on Monday" in local
+    count, _ = ask("How many slides are in this presentation?", "file_info", "Deck.pptx")
+    assert "2 slides" in count
+    _, plotted = ask("Extract a table from this PDF and create a bar chart.", "pdf_extract_tables chart_create",
+                     "Records.pdf")
+    from PIL import Image
+    assert Image.open(io.BytesIO(plotted["chart_create"])).size == (1280, 210)
     assert not failures, failures
     assert seen & NEW_NAMES == (NEW_NAMES if ocr_available else NEW_NAMES - {"pdf_ocr"})
     assert not pg.errors

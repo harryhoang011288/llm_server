@@ -27,7 +27,7 @@ def register(app, deps):
             text = await asyncio.to_thread(extract_text, file.filename or "file", data)
         except FileError as e:
             if (keep and shared.FILES and shared.TOOLS and isinstance(e, NoPdfText)
-                    and any(t.name == "pdf_ocr" for t in shared.TOOLS.for_user(user, mcp=True))):
+                    and "pdf_ocr" in shared.TOOLS.office_operations(user)):
                 text = "[PDF without selectable text. Use PDF OCR to read scanned pages.]"
             else:
                 raise HTTPException(status_code=400, detail=str(e))

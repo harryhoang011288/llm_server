@@ -13,6 +13,7 @@ from starlette.responses import JSONResponse
 
 from . import state as shared
 from .tools import Tool
+from .office_pool import DESCRIPTIONS, FAMILIES, MODE, PUBLIC
 
 log = logging.getLogger(__name__)
 
@@ -49,14 +50,141 @@ def tool(fn=None, *, writes=False):
 
 
 @lru_cache
-def catalog():
+def operations():
     from office_tools import _mcp_files, _mcp_tables, _mcp_reports
     from office_tools import _mcp_archive, _mcp_word, _mcp_pdf, _mcp_ppt, _mcp_review
     from office_tools import _mcp_research, _mcp_business, _mcp_finance
     modules = (_mcp_research, _mcp_business, _mcp_finance,
                _mcp_files, _mcp_tables, _mcp_reports, _mcp_archive, _mcp_word, _mcp_pdf, _mcp_ppt, _mcp_review)
-    return tuple(t for module in modules
-                 for t in vars(module).values() if isinstance(t, OfficeTool))
+    return {t.name: t for module in modules
+            for t in vars(module).values() if isinstance(t, OfficeTool)}
+
+
+def compact(field):
+    """Omit repeated help and implementation defaults. Keep actual input constraints."""
+    if isinstance(field, dict):
+        return {k: compact(v) for k, v in field.items() if k not in ("default", "description", "title")}
+    if isinstance(field, list):
+        return [compact(v) for v in field]
+    return field
+
+
+WEB_FILTERS = ("domain", "after", "before", "country", "language", "file_type", "source_type")
+
+
+def public_schema(name, allowed):
+    fields, required = {}, None
+    for op in allowed:
+        schema = operations()[op].parameters
+        props = {k: compact(v) for k, v in schema["properties"].items()}
+        needed = set(schema.get("required", ()))
+        if name == "query_data":
+            if op == "data_filter":
+                items = {("operator" if k == "operation" else k): props.pop(k) for k in ("column", "operation", "value")}
+                items["value"]["anyOf"] = [t for t in items["value"]["anyOf"] if t["type"] != "null"]
+                props["filter"] = {"type": "object", "additionalProperties": False,
+                                   "properties": items, "required": list(items)}
+                needed = {"file_id"}
+            else:
+                props["metric"] = props.pop("column")
+                props["aggregation"] = props.pop("operation")
+                props.pop("filter")
+                props.pop("order")
+                props["sort"] = {"enum": ["ascending", "descending", "asc", "desc"], "type": "string"}
+                needed = {"file_id", "group_by", "metric"}
+        fields.update(props)
+        required = needed if required is None else required & needed
+    if name == "web_research" and "web_search_advanced" in allowed:
+        fields["filters"] = {"type": "object", "additionalProperties": False,
+                             "properties": {k: fields[k] for k in WEB_FILTERS}}
+    if len(FAMILIES[name]) > 1:
+        fields["mode"] = {"type": "string", "enum": [MODE[op] for op in allowed]}
+        if name not in {"web_research", "query_data", "find_files", "inspect_file", "read_file", "write_excel"}:
+            required.add("mode")
+    return dict(type="object", properties=fields, required=sorted(required), additionalProperties=False)
+
+
+def resolve(name, args, store, allowed):
+    """Select a mode without falling back to a different operation on denial."""
+    params = dict(args)
+    modes = FAMILIES[name]
+    if name == "web_research" and "filters" in params:
+        filters = params.pop("filters")
+        if (not isinstance(filters, dict) or filters.keys() - set(WEB_FILTERS)
+                or filters.keys() & params.keys()):
+            raise OfficeError("INVALID_ARGUMENT", "Use distinct supported research filters.")
+        params.update(filters)
+    mode = params.pop("mode", None) if len(modes) > 1 else next(iter(modes))
+    if mode is None and "mode" not in args:
+        if name in ("inspect_file", "read_file"):
+            metadata = store.get(params["file_id"]) if isinstance(params.get("file_id"), str) else {}
+            suffix = metadata.get("name", "").lower().split(".")[-1]
+            mode = {"xlsx": "excel", "pdf": "pdf"}.get(suffix)
+            if not mode:
+                mode = "metadata" if name == "inspect_file" else {"docx": "word", "pptx": "slides"}.get(suffix, "text")
+        elif name == "find_files":
+            mode = "search" if "query" in params else "list"
+        elif name == "write_excel":
+            mode = "update" if "file_id" in params else "create"
+        elif name == "query_data":
+            mode = "aggregate" if "group_by" in params else "filter"
+        elif name == "web_research":
+            mode = "advanced" if set(WEB_FILTERS) & params.keys() else "research"
+    if not isinstance(mode, str) or mode not in modes:
+        raise OfficeError("INVALID_ARGUMENT", "Choose a mode: " + ", ".join(MODE[o] for o in allowed))
+    op = modes[mode]
+    if op not in allowed:
+        raise OfficeError("PERMISSION_DENIED", "Operation unavailable. Refresh tools/list.")
+    if name == "query_data":
+        if "filter" in params and not params["filter"]:
+            raise OfficeError("INVALID_ARGUMENT", "Specify a non-empty row filter.")
+        if {"column", "operation", "order", "value"} & params.keys():
+            raise OfficeError("INVALID_ARGUMENT", "Use filter, metric, aggregation and sort.")
+        if op == "data_filter":
+            if "sort" in params and not params.get("sort_by"):
+                raise OfficeError("INVALID_ARGUMENT", "Choose a sort_by column.")
+            if "filter" in params:
+                clause = params.pop("filter")
+                if (not isinstance(clause, dict) or set(clause) != {"column", "operator", "value"}
+                        or not clause["column"] or clause["value"] is None):
+                    raise OfficeError("INVALID_ARGUMENT", "Supply filter with column, operator and value.")
+                params.update(column=clause["column"], operation=clause["operator"], value=clause["value"])
+            elif not params.get("sort_by"):
+                raise OfficeError("INVALID_ARGUMENT", "Supply a filter or sort_by column.")
+        else:
+            if "filter" in params and "data_filter" not in allowed:
+                raise OfficeError("PERMISSION_DENIED", "Filtering unavailable.")
+            if "metric" in params:
+                params["column"] = params.pop("metric")
+            if "aggregation" in params:
+                params["operation"] = params.pop("aggregation")
+            if "sort" in params:
+                order = params.pop("sort")
+                params["order"] = "asc" if order == "ascending" else "desc" if order == "descending" else order
+    return op, params
+
+
+@lru_cache(maxsize=160)
+def family(name, allowed):
+    first = operations()[allowed[0]]
+    if any((operations()[op].writes, operations()[op].requires) != (first.writes, first.requires) for op in allowed):
+        raise RuntimeError("Incompatible operations in " + name)
+
+    def dispatch(args, store):
+        op, params = resolve(name, args, store, allowed)
+        return operations()[op].func(params, store)
+
+    selected = Tool(name, DESCRIPTIONS[name], public_schema(name, allowed), dispatch,
+                    source="Office MCP", requires=first.requires)
+    selected.writes = first.writes
+    return selected
+
+
+@lru_cache
+def catalog():
+    if set(operations()) != PUBLIC.keys():
+        raise RuntimeError("Office operations and public mapping differ")
+    return tuple(family(name, tuple(modes.values())) for name, modes in FAMILIES.items())
 
 
 def execute(selected, args, store):
@@ -82,6 +210,11 @@ def execute(selected, args, store):
 def invoke(user, name, arguments, store):
     """Shared dispatch for Streamable HTTP and the in-process web chat host."""
     selected = next((t for t in shared.TOOLS.for_user(user, mcp=True) if t.name == name), None)
+    if not selected and name in PUBLIC and name not in FAMILIES:
+        # Legacy calls stay callable but are never advertised. Apply the same permissions.
+        selected = shared.TOOLS.office_operations(user).get(name)
+        if name == "data_aggregate" and "filter" in arguments:
+            selected = None
     if selected:
         result = execute(selected, arguments, store)
     else:
@@ -108,7 +241,7 @@ def artifact_reply(name, data):
     if data.get("kind") != "made" or data.get("url") != path:
         return None
     lines = []
-    if name == "data_aggregate":
+    if name in ("data_aggregate", "query_data"):
         # Preserve the source column names, numeric values and order. Keep cell text inert.
         cols, rows = data.get("columns"), data.get("rows")
         if isinstance(cols, list) and isinstance(rows, list) and rows:
@@ -118,7 +251,7 @@ def artifact_reply(name, data):
                 lines.append("    " + json.dumps(row, ensure_ascii=False))
             lines.append("")
     count = data.get("slide_count")
-    if name == "ppt_create" and type(count) is int and count > 0:
+    if name in ("ppt_create", "create_slides") and type(count) is int and count > 0:
         lines.append(f"Created a presentation with {count} slide" + ("s." if count != 1 else "."))
     lines.append(f"Download file: {path}")
     return "\n".join(lines)
@@ -139,7 +272,7 @@ def completed_write(messages, files, user_id):
     if not isinstance(fn, dict) or not isinstance(reply.get("content"), str) or len(reply["content"]) > 64000:
         return None
     name = fn.get("name")
-    if not any(t.name == name and t.writes for t in catalog()):
+    if not isinstance(name, str) or not any(t.name == PUBLIC.get(name, name) and t.writes for t in catalog()):
         return None
     try:
         result = json.loads(reply["content"])

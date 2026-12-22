@@ -8,6 +8,7 @@ import threading
 from typing import List, Optional
 
 from .paths import HERE
+from .office_pool import FAMILIES, PUBLIC
 from .accounts import read_json, update_json
 from .builtin_tools import builtin_tools
 from .tools import RESERVED_TOOLS, TOOL_OUTPUT, TOOL_TIMEOUT, Tool, ToolContext
@@ -128,7 +129,7 @@ class ToolRegistry:
                     problems.append({"file": fn, "error": f"{type(e).__name__}: {e}"[:500]})
                     continue
                 for t in found:
-                    if t.name in RESERVED_TOOLS or t.name in tools or t.name in mcp_tools:
+                    if t.name in RESERVED_TOOLS or t.name in tools or t.name in mcp_tools or t.name in PUBLIC:
                         problems.append({"file": fn, "error": f"the name {t.name} is already taken"})
                         continue
                     tools[t.name] = t
@@ -142,7 +143,7 @@ class ToolRegistry:
         return bool((self._settings.get(t.name) or {}).get("enabled", t.default_on))
 
     def set_enabled(self, name: str, on: bool):
-        if name not in self.tools and name not in self.mcp_tools:
+        if name not in self.tools and name not in self.mcp_tools and name not in PUBLIC:
             raise KeyError(name)
         with self.lock:
             self._settings[name] = {**(self._settings.get(name) or {}), "enabled": bool(on)}
@@ -154,11 +155,38 @@ class ToolRegistry:
                  "requires": t.requires, "parameters": t.parameters, "timeout": t.timeout}
                 for t in (*self.tools.values(), *self.mcp_tools.values())]
 
+    def office_operations(self, user):
+        """Intersect member and admin grants before building the visible schema and on every call."""
+        if not self.mcp_tools:
+            return {}
+        from .office_mcp import operations
+        limits = (user.get("limits") or {}) if user.get("role") != "admin" else {}
+        granted = limits.get("tools")
+        if not limits.get("uploads", True):
+            return {}
+        permitted = {}
+        for op, t in operations().items():
+            name = PUBLIC[op]
+            if not self.enabled(t) or not self.enabled(self.mcp_tools[name]):
+                continue
+            if t.requires == "web" and limits and not limits.get("web"):
+                continue
+            # The previous research-only grant has the same spelling as the new family.
+            grant = "web_research:*" if name == "web_research" else name
+            if granted is None or op in granted or grant in granted:
+                permitted[op] = t
+        return permitted
+
     def for_user(self, user: dict, *, mcp=False) -> List[Tool]:
         """Enabled tools this account may use."""
+        if mcp:
+            from .office_mcp import family
+            permitted = self.office_operations(user)
+            return [family(name, allowed) for name, modes in FAMILIES.items()
+                    if (allowed := tuple(op for op in modes.values() if op in permitted))]
         out = []
         lim = user.get("limits") or {} if user.get("role") != "admin" else {}
-        for t in (self.mcp_tools if mcp else self.tools).values():
+        for t in self.tools.values():
             if not self.enabled(t):
                 continue
             if lim:

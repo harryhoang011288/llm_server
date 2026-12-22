@@ -169,9 +169,14 @@ def register(app, deps):
         if (req.office_tools and req.server_tools is True and shared.TOOLS and shared.FILES
                 and not client_tools and not summary and req.tool_choice in (None, "auto")
                 and msgs and msgs[-1]["role"] == "user" and (not lim or lim.get("uploads"))):
-            from .office_chat import OfficeChat
+            from .office_chat import OfficeChat, local_scope
+            from .tool_routing import _latest
             ids = req.office_file_ids if req.office_file_ids is not None else (req.file_ids or [])[-20:]
             office = await asyncio.to_thread(OfficeChat.for_request, user, msgs, ids, req.web_search)
+            if local_scope(_latest(msgs)):
+                # Also suppress ordinary web fallback when an Office operation is unavailable.
+                opts["web"] = False
+                opts["server_tools"] = [t for t in srv_tools or [] if t.requires != "web"] or None
             if office:
                 opts["office"] = office
         cid = f"chatcmpl-{uuid.uuid4().hex[:12]}"
