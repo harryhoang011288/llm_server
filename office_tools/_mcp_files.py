@@ -34,7 +34,7 @@ class Store:
     def get(self, file_id):
         meta = self.files.get(self.user, file_id)
         if not meta:
-            raise OfficeError("FILE_NOT_FOUND", "Use file_list to find a current file_id.")
+            raise OfficeError("FILE_NOT_FOUND", "Use find_files to find a current file_id.")
         return meta
 
     def read(self, file_id, extensions):
@@ -79,7 +79,11 @@ def file_search(store, query: str, offset: Offset = 0, limit: PageSize = 10):
 @tool
 def file_info(store, file_id: FileId):
     """Get a file's name, size in bytes, kind, timestamp and download URL."""
-    return public(store.get(file_id))
+    info = public(store.get(file_id))
+    if info["name"].lower().endswith(".pptx"):
+        from ._mcp_ppt import load
+        info["slide_count"] = len(load(store, file_id).slides)
+    return info
 
 
 @tool

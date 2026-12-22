@@ -199,11 +199,37 @@ def data_profile(store, file_id: FileId, sheet: str = ""):
 
 
 @tool(writes=True)
-def data_filter(store, file_id: FileId, column: str, operation: Literal["eq", "ne", "gt", "lt", "gte", "lte", "contains"],
-                value: str | int | float, sheet: str = "", filename: str = "Filtered.xlsx"):
+def data_filter(store, file_id: FileId, column: str = "",
+                operation: Literal["eq", "ne", "gt", "lt", "gte", "lte", "contains"] = "eq",
+                value: str | int | float | None = None, sheet: str = "", filename: str = "Filtered.xlsx",
+                sort_by: str = "", sort: Literal["ascending", "descending", "asc", "desc"] = "ascending",
+                limit: Annotated[int, Field(ge=1, le=100)] | None = None):
     """Filter XLSX/CSV/TSV rows by one column. Comparisons gt/lt/gte/lte are numeric. Return a new XLSX file_id."""
-    import operator
     headers, rows = table(store, file_id, sheet)
+    if column or value is not None:
+        require(column and value is not None, "Supply a filter column and value.")
+        filtered = matching_rows(headers, rows, column, operation, value)
+    else:
+        require(sort_by, "Specify a filter or a sort column.")
+        filtered = rows
+    matched = len(filtered)
+    if sort_by:
+        pos = index(headers, sort_by)
+        filled = [row for row in filtered if row[pos] not in (None, "")]
+        numeric = all(number(row[pos]) is not None for row in filled)
+        filled.sort(key=lambda r: number(r[pos]) if numeric else str(r[pos]).casefold(),
+                    reverse=sort in ("descending", "desc"))
+        filtered = filled + [row for row in filtered if row[pos] in (None, "")]
+    if limit is not None:
+        filtered = filtered[:limit]
+    result = {**create(store, [headers, *filtered], filename), "matched_rows": matched, "saved_rows": len(filtered)}
+    if len(str(headers)) <= 3000:
+        result["columns"] = headers
+    return result
+
+
+def matching_rows(headers, rows, column, operation, value):
+    import operator
     pos = index(headers, column)
 
     def matches(v):
@@ -215,20 +241,21 @@ def data_filter(store, file_id: FileId, column: str, operation: Literal["eq", "n
         require(a is not None and b is not None, "Comparison needs numeric values.")
         return {"gt": operator.gt, "lt": operator.lt, "gte": operator.ge, "lte": operator.le}[operation](a, b)
 
-    filtered = [r for r in rows if matches(r[pos])]
-    result = {**create(store, [headers, *filtered], filename), "matched_rows": len(filtered)}
-    if len(str(headers)) <= 3000:
-        result["columns"] = headers
-    return result
+    return [r for r in rows if matches(r[pos])]
 
 
 @tool(writes=True)
 def data_aggregate(store, file_id: FileId, group_by: str, column: str,
                    operation: Literal["sum", "mean", "min", "max", "count"] = "sum",
                    sheet: str = "", limit: Annotated[int, Field(ge=1, le=100)] = 100,
-                   order: Literal["desc", "asc"] = "desc", filename: str = "Summary.xlsx"):
+                   order: Literal["desc", "asc"] = "desc", filename: str = "Summary.xlsx", filter: dict | None = None):
     """Group XLSX/CSV/TSV by one header and rank numeric results. Set limit=5 for top five. Pass returned file_id to chart_create and word_create."""
     headers, rows = table(store, file_id, sheet)
+    if filter:
+        require(set(filter) == {"column", "operator", "value"} and isinstance(filter["column"], str)
+                and filter["operator"] in ("eq", "ne", "gt", "lt", "gte", "lte", "contains")
+                and type(filter["value"]) in (str, int, float), "Use a column, operator and value for filter.")
+        rows = matching_rows(headers, rows, filter["column"], filter["operator"], filter["value"])
     key, metric = index(headers, group_by), index(headers, column)
     groups = defaultdict(list)
     for row in rows:
@@ -257,7 +284,7 @@ def chart_create(store, file_id: FileId, title: str, label_column: str = "", val
     from office_tools._mcp_reports import font_path
 
     headers, rows = table(store, file_id, sheet)
-    require(len(headers) >= 2 and 1 <= len(rows) <= 20, "Use data_aggregate or data_filter for 1–20 rows.")
+    require(len(headers) >= 2 and 1 <= len(rows) <= 20, "Use query_data for 1–20 rows.")
     x, y = index(headers, label_column or headers[0]), index(headers, value_column or headers[1])
     nums = [number(row[y]) for row in rows]
     require(all(n is not None and math.isfinite(n) for n in nums), "Choose a numeric value_column.")

@@ -1128,15 +1128,15 @@ def test_office_chat(browser, make_server, tmp_path):
         pg.locator(".downloads .dl").last.click()
     assert download.value.path().read_bytes() == server.get(files[-1]["url"]).content
     assert server.get("/api/files/" + original).content == source.read_bytes()
-    followup = ask("How many pages are in the latest PDF?", " tool:pdf_inspect {}")
-    assert followup["searches"][0]["tool"] == "pdf_inspect"
+    followup = ask("How many pages are in the latest PDF?", " tool:inspect_file {}")
+    assert followup["searches"][0]["tool"] == "inspect_file"
     if model:
         assert "1" in followup["answer"] or "one" in followup["answer"].lower()
-    profile = ask("Profile missing values in Sales.xlsx.", " tool:data_profile {}")
-    assert profile["searches"][0]["tool"] == "data_profile"
+    profile = ask("Profile missing values in Sales.xlsx.", " tool:profile_data {}")
+    assert profile["searches"][0]["tool"] == "profile_data"
     assert profile["searches"][0]["status"] == "done"
-    listing = ask("List my saved files.", " tool:file_list {}")
-    assert listing["searches"][0]["tool"] == "file_list"
+    listing = ask("List my saved files.", " tool:find_files {}")
+    assert listing["searches"][0]["tool"] == "find_files"
     assert len(listing["searches"][0]["matches"]) == 5
     assert pg.locator(".downloads .dl").count() == 9
     assert not pg.errors
@@ -1151,9 +1151,10 @@ def test_office_extended_browser(browser, make_server, tmp_path):
     from office_next_live import exercise_catalog
     from test_office_mcp import NEW_NAMES
 
-    replies = dict.fromkeys(NEW_NAMES | {"file_convert"}, {})
-    replies.update(pdf_split={"pages": [1, 2]}, office_extract_fields={"fields": ["City", "Project"]},
-                   chart_create={"title": "Revenue", "label_column": "Department", "value_column": "Revenue"})
+    from llmserver.office_pool import PUBLIC
+    replies = dict.fromkeys({PUBLIC[n] for n in NEW_NAMES} | {"convert_file", "inspect_file"}, {})
+    replies.update(organize_pdf={"pages": [1, 2]}, extract_fields={"fields": ["City", "Project"]},
+                   create_chart={"title": "Revenue", "label_column": "Department", "value_column": "Revenue"})
     server = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf",
                          env={"FAKE_FUNCTIONS": json.dumps(replies)})
     exercise_catalog(browser, server, tmp_path, ocr_available=bool(shutil.which("tesseract") or os.name == "nt"))
@@ -1195,8 +1196,10 @@ def test_office_workflows_browser(browser, make_server, tmp_path):
     from test_office_mcp import WORKFLOWS
     from workflow_examples import corpus
 
-    replies = dict.fromkeys(WORKFLOWS | {"office_package_files", "file_convert"}, {})
-    replies.update(email_draft={"subject": "Sample shipment"}, web_search_documents={"query": "Atlas shipping"})
+    from llmserver.office_pool import PUBLIC
+    replies = dict.fromkeys({PUBLIC[n] for n in WORKFLOWS} | {"package_files", "convert_file", "edit_slides"}, {})
+    replies.update(draft_email={"subject": "Sample shipment"}, create_slides={"title": "Atlas shipping"},
+                   web_research={"query": "Atlas shipping"})
     with corpus() as site:
         server = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf",
                              env={**site.env, "FAKE_FUNCTIONS": json.dumps(replies), "FAKE_TRANSLATION": "Bonjour"})

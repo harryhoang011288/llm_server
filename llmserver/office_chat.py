@@ -13,6 +13,7 @@ from . import office_actions, office_workflows, state as shared
 from .extract import TEXT_EXTS
 from .plan_execution import ExecutionPlan, LOCAL
 from .office_mcp import invoke, ranking_text
+from .office_pool import DESCRIPTIONS, MODE, PUBLIC, encode
 from .planning import PlanOptions, request_text
 from .tool_contract import ToolProtocolError, arguments
 from .tool_routing import _latest
@@ -25,7 +26,8 @@ INPUTS = {
     "pdf_inspect": {"pdf"}, "pdf_read": {"pdf"}, "pdf_merge": {"pdf"},
     "file_convert": {"docx", "pdf"}, "file_read_text": TEXT_EXTS,
 }
-LABELS = {
+LABELS = DESCRIPTIONS
+OPERATIONS = {
     **office_actions.LABELS, **office_workflows.LABELS,
     "file_list": "List saved files", "file_search": "Find matching files", "file_info": "Check file details",
     "file_read_text": "Read the text file", "file_convert": "Convert the document",
@@ -39,6 +41,17 @@ LABELS = {
 }
 
 
+def local_scope(text):
+    """A filename is never a public domain or an implicit search query."""
+    intent = office_workflows.LINK.sub(" ", text)
+    return bool(re.search(r"\b(?:inside|within|in|trong)\s+(?:the |my |this |these )?(?:files?|documents?|attachments?)\b|"
+                          r"\b(?:inside|in|trong)\s+[\w-]+\.[\w]{2,8}\b|"
+                          r"\.(?:docx?|xlsx?|pptx?|csv|tsv|pdf|txt|md|rtf|json|log)\b|"
+                          r"\b(?:attached|uploaded|uploads?|attachments?|my files?|these files|"
+                          r"(?:this|the|my) (?:word |excel )?(?:file|document|workbook|spreadsheet|pdf)|"
+                          r"đính kèm|tài liệu này)\b", intent, re.I))
+
+
 def route(text, extensions, workflow_extensions=None):
     """Ordered stages, with alternatives within a stage. Only explicit writes may create files."""
     def has(pattern):
@@ -50,12 +63,22 @@ def route(text, extensions, workflow_extensions=None):
            r"without (?:creating|making|writing|saving)|"
            r"cách|hướng dẫn|làm sao|không cần"):
         return []
-    workflow = office_workflows.actions(text, workflow_extensions or extensions)
+    text = re.sub(r"\bwithout sending(?: (?:it|anything|an? e-?mail))?\b", "", text)
+    local = local_scope(text)
+    if not has(r"replace|thay thế") and has(r"find|search|locate|tìm") and (
+            local and has(r"in|inside|within|across|contents?|trong") or
+            extensions and has(r"inside|within|across|trong") and not has(r"web|online|domain|site")):
+        return [("office_search_content",)]
+    if "pptx" in extensions and has(r"slides?|trang chiếu") and has(r"how many|number of|slide count|bao nhiêu"):
+        return [("file_info",)]
+    workflow = office_workflows.actions(text, workflow_extensions or extensions, local=local)
     if workflow:
         return workflow
     if has(r"search the web|web search|tìm trên web"):
         return []
     stages = office_actions.actions(text, extensions) or basic_actions(extensions, has)
+    if ("pdf_extract_tables",) in stages and has(r"chart|graph|plot|biểu đồ") and has(r"create|make|draw|plot|tạo|vẽ"):
+        stages.append(("chart_create",))
     if office_actions.package_requested(text) and (not stages or stages[-1][0] in {
         "file_convert", "word_edit", "word_find_replace", "word_add_comments", "word_create",
         "ppt_create", "ppt_apply_template", "ppt_insert_chart", "ppt_speaker_notes", "ppt_edit_slide",
@@ -82,9 +105,9 @@ def basic_actions(extensions, has):
         return [("file_info",)]
     if has(r"files?|uploads?|attachments?|documents|tệp|tập tin") and not create:
         if has(r"find|search|named|containing|matching|tìm"):
-            return [("file_search", "file_list")]
+            return [("file_search",)]
         if has(r"(?:list|show|which|what|liệt kê|xem).{0,35}(?:files|uploads|documents|các tệp|tập tin)"):
-            return [("file_list", "file_search")]
+            return [("file_list",)]
     if (pdf or "pdf" in extensions and reference) and has(r"merge|combine|join|concatenate|gộp|ghép|nối"):
         return [("pdf_merge",)]
     if "docx" in extensions and has(r"fill|populate|template|điền|biểu mẫu") and has(r"fill|populate|apply|điền|áp dụng"):
@@ -95,6 +118,8 @@ def basic_actions(extensions, has):
     if create and has(r"powerpoint|pptx?|slide deck|presentation|slides|trình chiếu"):
         return [("ppt_create",)]
     grouping = has(r"by|per|theo|groups?|grouped")
+    if table and has(r"sort|sắp xếp") and not has(r"group by|by total|per|aggregate|nhóm theo"):
+        return [("data_filter",)] + ([("chart_create",)] if chart else [])
     if table and (rank and (grouping or chart or has(r"aggregate|xếp hạng|group by|table|workbook|spreadsheet")) or
                   grouping and has(r"sum|total|average|count|tổng|trung bình|đếm")):
         stages = [("excel_inspect",)] if "xlsx" in extensions else []
@@ -114,10 +139,10 @@ def basic_actions(extensions, has):
         return [("word_create",)] + ([("file_convert",)] if pdf else [])
     if "xlsx" in extensions and has(r"write|set|update|edit|change|ghi|sửa|cập nhật") and has(r"cells?|[a-z]{1,3}\d+|ô"):
         return [("excel_write",)]
+    if table and has(r"profile|missing values|data types|missing data|kiểu dữ liệu|dữ liệu thiếu"):
+        return [("data_profile",)] + ([("excel_create",)] if create and has(r"export|save|xuất|lưu") else [])
     if create and has(r"excel|xlsx|workbook|spreadsheet|bảng tính"):
         return [("excel_create",)]
-    if table and has(r"profile|missing values|data types|missing data|kiểu dữ liệu|dữ liệu thiếu"):
-        return [("data_profile",)]
     if "xlsx" in extensions and (read or has(r"range|cells?|sheets?|worksheets?|headers?|trang tính|ô")):
         if has(r"[a-z]{1,3}\d+|range|cells?|ô"):
             return [("excel_read", "excel_inspect")]
@@ -135,6 +160,35 @@ def basic_actions(extensions, has):
                                             or reference and len(extensions) == 1):
         return [("file_read_text",)]
     return []
+
+
+def row_comparison(question):
+    """Bind a single literal predicate before ranking. Reject ambiguous compound filters."""
+    pattern = (r'(?:"([^"]+)"|\b(\w+))\s+(?:is\s+)?(greater than|over|above|more than|less than|below|under|'
+               r'at least|at most|trên|dưới|>=|<=|>|<)\s*([+-]?\d+(?:\.\d+)?)(?!\w|[.,]\d)')
+    matches = list(re.finditer(pattern, question, re.I))
+    if len(matches) > 1:
+        raise ValueError("Use one comparison per query.")
+    if matches:
+        match = matches[0]
+        operators = {"lt": ("less than", "below", "under", "dưới", "<"),
+                     "gte": ("at least", ">="), "lte": ("at most", "<=")}
+        op = next((k for k, v in operators.items() if match[3].casefold() in v), "gt")
+        return {"column": match[1] or match[2], "operator": op, "value": match[4]}
+
+
+def cell_literal(text):
+    """Only accept a quoted value, plain word or unambiguous number at the end of an edit."""
+    match = re.fullmatch(r'\s+(?:to|as|thành|=)\s+(?:"([^"]*)"|([\w-]+(?:\.\d+)?))'
+                         r'(?:\s+(?:in|trong)\s+[^/\\\n]+\.xlsx)?[.!]?\s*', text, re.I)
+    if match:
+        if match[1] is not None:
+            return match[1]
+        if re.fullmatch(r"-?(?:0|[1-9]\d{0,14})", match[2]):
+            return int(match[2])
+        if re.fullmatch(r"-?(?:0|[1-9]\d*)\.\d+", match[2]) and len(match[2]) <= 15:
+            return float(match[2])
+        return match[2]
 
 
 def ranking_constraints(question):
@@ -181,6 +235,13 @@ def requested_rows(rows, question):
     headers = re.split(r",\s*(?:and )?| and ", match[1], flags=re.I)
     if len(headers) < 2 or not all(re.fullmatch(r"[\w -]+", h) for h in headers):
         return rows
+    # Some small models transpose a literal row into an index/value table.
+    literal = re.fullmatch(r"\s*(?:and |with )?(?:a |one |the )?(?:data )?row:?\s+"
+                           r"([\w -]+(?:,\s*[\w -]+)+)\.?\s*", question[match.end():], re.I)
+    if literal:
+        values = [v.strip() for v in literal[1].split(",")]
+        if len(values) == len(headers) and all(values):
+            rows = [headers, values]
     if rows[0][1:] == headers and all(str(row[0]) == str(i) for i, row in enumerate(rows, 1)):
         rows = [row[1:] for row in rows]
     if any(len(row) != len(headers) for row in rows):
@@ -205,9 +266,7 @@ def requested_rows(rows, question):
 class OfficeChat:
     @classmethod
     def for_request(cls, user, messages, ids, web=False):
-        tools = {t.name: t for t in shared.TOOLS.for_user(user, mcp=True)}
-        if not tools:
-            return None
+        tools = shared.TOOLS.office_operations(user)
         files = [m for fid in dict.fromkeys(ids) if (m := shared.FILES.get(user["id"], fid))]
         text = _latest(messages)
         named = [f for f in files if f["name"].casefold() in text]
@@ -216,10 +275,15 @@ class OfficeChat:
         if not stages:
             return None
         # Never substitute a different action for an unavailable requested operation.
-        if any(group[0] not in tools or (tools[group[0]].requires == "web" and not web) for group in stages):
-            return None
+        blocked = any(group[0] not in tools or (tools[group[0]].requires == "web" and not web) for group in stages)
+        if ("data_aggregate",) in stages and "data_filter" not in tools:
+            try:
+                blocked |= bool(row_comparison(text))
+            except ValueError:
+                blocked = True
         from office_tools._mcp_files import Store
         instance = cls()
+        instance.blocked = blocked
         instance.store = Store(shared.FILES, user["id"])
         instance.user = user
         instance.files = files
@@ -239,7 +303,7 @@ class OfficeChat:
                         and ext(self.results[tool]) == "docx"):
                     return [self.results[tool]]
         if name == "chart_create":
-            for prior in ("data_aggregate", "data_filter"):
+            for prior in ("data_aggregate", "data_filter", "pdf_extract_tables", "web_extract_table"):
                 if prior in self.results:
                     return [self.results[prior]]
         formats = INPUTS.get(name)
@@ -267,6 +331,11 @@ class OfficeChat:
         headers = sheet["first_30_headers"]
         if not headers or not sheet["columns"] or sheet["columns"] > len(headers):
             return
+        if "filter" in bound:
+            clause = bound["filter"]
+            actual = [h for h in headers if h.casefold() == clause["column"].casefold()]
+            if len(actual) == 1:
+                clause["column"] = actual[0]
         pattern = r"\b(?:total|sum|average|mean|min(?:imum)?|max(?:imum)?|tổng|trung bình) (?:of )?"
         metrics = [h for h in headers if h and re.search(pattern + re.escape(h) + r"(?!\w)", self.question, re.I)]
         if len(metrics) == 1 and bound.get("operation") in ("sum", "mean", "min", "max"):
@@ -306,11 +375,35 @@ class OfficeChat:
         if "sheet" in fields and name != "excel_create" and not sheet_requested:
             bound["sheet"] = ""
         summary = self.results.get("data_aggregate")
+        if name == "file_search":
+            literal = re.search(r'\b(?:containing|named|matching|chứa)\s+"?([\w.-]+?)"?[.!?]?\s*$',
+                                self.question, re.I)
+            if literal:
+                bound["query"] = literal[1]
+        if name == "word_apply_template":
+            pairs = re.findall(r'\{\{([^{}]+)\}\}\s+(?:with|to|bằng)\s+(?:"([^"]+)"|([\w-]+)(?=[,.!?]|$))',
+                               self.question, re.I)
+            if pairs and len(pairs) == self.question.count("{{") == len({key for key, _, _ in pairs}):
+                bound["replacements"] = {key: quoted or value for key, quoted, value in pairs}
+        if name == "excel_create" and "data_profile" in self.results:
+            columns = self.results["data_profile"]["columns"]
+            bound["rows"] = [["Column", "Missing", "Numeric"], *[[c["name"], c["missing"], c["numeric"]] for c in columns]]
+            bound["sheet"] = "Profile"
+        if name == "ppt_create" and office_workflows.references(self.results):
+            refs = office_workflows.references(self.results).values()
+            # No model-authored citations. Strip markup from titles, quotes and source URLs.
+            def clean(value):
+                return " ".join(re.sub(r"[#*<>]", "", value).split())
+            bound["content"] = "\n\n".join(
+                f'## {clean(s["title"]) or "Source"}\n{clean(s["quote"])}\n\n{clean(s["url"])}' for s in refs)
         if name == "word_create":
             bound.update(data_file_id=summary["file_id"] if summary else "",
                          chart_file_id=self.results.get("chart_create", {}).get("file_id", ""))
             if summary:
                 bound["content"] = ranking_text(summary)
+        if name == "chart_create" and ("pdf_extract_tables" in self.results or "web_extract_table" in self.results):
+            bound.update(sheet="Data", label_column="", value_column="")
+            bound["title"] = "Extracted table"
         if name == "chart_create" and summary:
             bound.update(sheet="Data", label_column=summary["columns"][0], value_column=summary["columns"][1])
         if name == "chart_create" and "data_filter" in self.results:
@@ -327,7 +420,35 @@ class OfficeChat:
             bound["target"] = "txt" if re.search(r"\b(txt|plain text|văn bản thuần)\b", self.question, re.I) else "pdf"
         if "filename" in fields and not re.search(r"\b(named|called|save as|tên|lưu thành)\b", self.question, re.I):
             bound["filename"] = fields["filename"]["default"]
+        if name == "data_filter":
+            clause = row_comparison(self.question)
+            sorting = re.search(r"\b(sort|sắp xếp)\b", self.question, re.I)
+            if not sorting or clause or re.search(r"\b(filter|lọc)\b", self.question, re.I):
+                required.extend(("column", "operation", "value"))
+                if clause:
+                    # Keep header selection open for multi-word columns and exact capitalization.
+                    bound.update(operation=clause["operator"], value=clause["value"])
+            else:
+                for key in ("column", "operation", "value"):
+                    fields.pop(key)
+            if sorting:
+                required.append("sort_by")
+                constraints = ranking_constraints(self.question)
+                bound["sort"] = constraints.get("order", "asc")
+                if "limit" in constraints:
+                    bound["limit"] = constraints["limit"]
+                else:
+                    fields.pop("limit")
+            else:
+                for key in ("sort_by", "sort", "limit"):
+                    fields.pop(key)
         if name == "data_aggregate":
+            fields.pop("filter")
+            threshold = row_comparison(self.question)
+            if threshold:
+                bound["filter"] = threshold
+            elif re.search(r"\b(filter|lọc)\b", self.question, re.I):
+                raise ValueError("Specify the filter as a column and numeric comparison before ranking.")
             bound.update(ranking_constraints(self.question))
             if "order" not in bound:
                 bound["order"] = "desc"
@@ -347,7 +468,7 @@ class OfficeChat:
                 if bound.get("limit", 0) > 20:
                     raise ValueError("Choose at most 20 groups for a chart.")
                 fields["limit"] = {"type": "integer", "minimum": 1, "maximum": 20}
-        if name == "ppt_create" and re.search(r"\bslides\b", self.question, re.I):
+        if name == "ppt_create" and "content" not in bound and re.search(r"\bslides\b", self.question, re.I):
             # A single free-form paragraph becomes only a subtitle in the PPTX renderer.
             fields.pop("content")
             slide = {"type": "object", "required": ["heading", "body"], "additionalProperties": False,
@@ -357,6 +478,9 @@ class OfficeChat:
         if name == "excel_write":
             cell = re.search(r"\b(?:cell|ô)\s+([a-z]{1,3}[1-9]\d*)\b(?!:)", self.question, re.I)
             if cell and not re.search(r"\b(?:starting|start|from|beginning|range)\b", self.question, re.I):
+                value = cell_literal(self.question[cell.end():])
+                if value is not None:
+                    bound.update(start_cell=cell[1].upper(), rows=[[value]])
                 fields["start_cell"] = {"type": "string", "enum": [cell[1].upper()]}
                 rows = fields["rows"]
                 fields["rows"] = {**rows, "maxItems": 1, "items": {**rows["items"], "maxItems": 1}}
@@ -372,7 +496,7 @@ class OfficeChat:
             if page:
                 bound["page_number"] = int(page[1])
         for key in bound:
-            fields.pop(key)
+            fields.pop(key, None)
         schema = {"type": "object", "properties": fields, "additionalProperties": False,
                   "required": [k for k in required if k in fields]}
         description = tool.description
@@ -383,15 +507,18 @@ class OfficeChat:
                            "with a heading and a short explanation. Omit any additional cover.")
         if name in ("excel_create", "excel_write"):
             description += " Use only the requested cells. Never prepend row numbers or column letters."
+        if name == "data_filter":
+            description = "Use exact column headers for the requested filter or sort."
         if name == "data_aggregate":
             description = "Group by a category header (group_by) and aggregate a numeric header (column)."
-        return {"type": "function", "function": {"name": name, "description": description,
+        description = re.sub(r"\b\w+_\w+\b", lambda m: PUBLIC.get(m[0], m[0]), description)
+        return {"type": "function", "function": {"name": PUBLIC[name], "description": description,
                                                   "parameters": schema}}, bound
 
     def prompt(self, names, messages, feedback):
         context = {}
         for name, data in self.results.items():
-            context[name] = {k: data[k] for k in ("sheets", "columns", "rows", "matched_rows") if k in data}
+            context[PUBLIC[name]] = {k: data[k] for k in ("sheets", "columns", "rows", "matched_rows") if k in data}
         request = self.question
         if "email_draft" in names:
             if "email_summarize_thread" in self.results:
@@ -427,15 +554,33 @@ class OfficeChat:
         if cp and cp.resume:
             cp.restore(graph, available)
         else:
-            labels = [f"[{group[0]}] {LABELS[group[0]]}" for group in self.stages] + ["[answer] Report the results"]
-            graph.revise(policy.approved if policy and policy.approved else labels)
+            labels = [f"[{group[0]}] {OPERATIONS[group[0]]}" for group in self.stages] + ["[answer] Report the results"]
+            if policy and policy.approved:
+                # Resolve repeated family names by original stage, never by a user-edited label.
+                labels = []
+                index = 0
+                for row in policy.approved:
+                    prefix, _, label = row.partition("]")
+                    public = prefix[1:]
+                    if public in LOCAL:
+                        labels.append(row)
+                        continue
+                    group = self.stages[index] if index < len(self.stages) else ()
+                    op = next((n for n in group if PUBLIC[n] == public), None)
+                    if not op:
+                        raise ToolProtocolError("Review the Office plan and permissions again.")
+                    labels.append(f"[{op}]{label}")
+                    index += 1
+            graph.revise(labels)
         if (policy and policy.approved) or (cp and cp.resume):
             selected = [s.tool for s in graph.steps if s.tool not in LOCAL]
             # The browser may end early, but cannot insert, reorder or bypass prerequisites.
             if len(selected) > len(self.stages) or any(n not in group for n, group in zip(selected, self.stages)):
                 raise ToolProtocolError("The approved Office steps or permissions changed. Review the plan again.")
             self.stages = [(n,) for n in selected]
-        frame = {"plan": [f"[{s.tool}] {s.label}" for s in graph.steps], "available": available, "steps": graph.frame()}
+        frame = {"plan": [f"[{PUBLIC.get(s.tool, s.tool)}] {s.label}" for s in graph.steps],
+                 "available": list(dict.fromkeys(PUBLIC[n] for n in available)),
+                 "steps": [dict(s, tool=PUBLIC.get(s["tool"], s["tool"])) for s in graph.frame()]}
         if cp:
             cp.graph = graph
             cp.save()
@@ -443,17 +588,19 @@ class OfficeChat:
         return graph, frame
 
     def select(self, backend, messages, cancel, group, opts, charge):
-        offers = {n: self.spec(n) for n in group}
+        names = {PUBLIC[n]: n for n in group}
+        offers = {n: self.spec(n) for n in names.values()}
         # A fully bound step only needs a function name and {}. Avoid long, invented
         # arguments (especially rows of a table) when a small model sees an empty schema.
-        bound_step = len(group) == 1 and group[0] in office_workflows.LABELS and not (
+        bound_step = len(group) == 1 and not (
             offers[group[0]][0]["function"]["parameters"]["properties"])
         feedback = ""
         for _ in range(2):
             calls = []
             truncated = False
             prompt = self.prompt(group, messages, feedback)
-            if bound_step and (feedback or group[0] == "project_timeline"):
+            if bound_step and (feedback or group[0] in ("project_timeline", "word_apply_template", "excel_create",
+                                                         "excel_write")):
                 prompt[0]["content"] = ("Call the offered tool once using {} for its arguments. "
                                         "The host has already supplied all inputs. Do not write any text.")
             for piece in backend.stream(prompt, cancel, tools=[spec for spec, _ in offers.values()],
@@ -472,13 +619,14 @@ class OfficeChat:
                 call = calls[0]
                 fn = call.get("function") if isinstance(call, dict) else None
                 name = fn.get("name") if isinstance(fn, dict) else None
-                if not isinstance(name, str) or name not in offers:
+                if not isinstance(name, str) or name not in names:
                     raise ValueError("Choose an offered tool.")
+                name = names[name]
                 spec, bound = offers[name]
                 args = arguments(fn.get("arguments", "{}"), spec["function"]["parameters"])
                 if name == "ppt_create" and "slides" in args:
                     args["content"] = "\n\n".join(f'## {s["heading"]}\n{s["body"]}' for s in args.pop("slides"))
-                if name == "excel_create":
+                if name == "excel_create" and "rows" in args:
                     args["rows"] = requested_rows(args["rows"], self.question)
                 if name == "data_aggregate" and "excel_inspect" in self.results:
                     sheets = self.results["excel_inspect"]["sheets"]
@@ -498,12 +646,16 @@ class OfficeChat:
         name = next(reversed(self.results))
         data = self.results[name]
         if any(n in office_workflows.LABELS for n in self.results):
-            lines = list(office_workflows.readout(self.results))
+            lines = [office_actions.readout(n, data) for n, data in self.results.items()
+                     if n in office_actions.LABELS and not self.tools[n].writes]
+            lines.extend(office_workflows.readout(self.results))
             files = [d["name"] for d in self.results.values() if "file_id" in d]
             if files:
                 lines.append("Created " + ", ".join(files) + ".")
             yield "\n\n".join(lines)
         elif self.tools[name].writes:
+            if "word_compare" in self.results:
+                yield office_actions.readout("word_compare", self.results["word_compare"]) + "\n\n"
             if "data_aggregate" in self.results:
                 yield ranking_text(self.results["data_aggregate"]) + "\n\n"
             created = [d["name"] for n, d in self.results.items() if self.tools[n].writes]
@@ -525,6 +677,8 @@ class OfficeChat:
             yield json.dumps(data["rows"], ensure_ascii=False, indent=2)
         elif name == "pdf_inspect" and re.search(r"how many|page count|bao nhiêu", self.question, re.I):
             yield f'{data["pages"]} page' + ("s" if data["pages"] != 1 else "")
+        elif name == "file_info" and "slide_count" in data:
+            yield f'{data["slide_count"]} slides'
         elif name == "file_info":
             yield f'{data["name"]} · {data["size"]:,} bytes · {data["kind"]}'
         else:
@@ -547,6 +701,11 @@ class OfficeChat:
     def stream(self, backend, messages, cancel, policy, opts, add_usage):
         plan = policy if isinstance(policy, PlanOptions) else None
         cp = plan.checkpoint if plan else None
+        if self.blocked:
+            yield {"stage": "waiting"}
+            yield "An Office action is unavailable. Check tool permissions and web access."
+            yield {"finish_reason": "stop"}
+            return
         graph, frame = self.prepare(plan)
         if policy:
             yield frame
@@ -587,7 +746,7 @@ class OfficeChat:
                 return
             name, args, call = selected
             step.tool = name
-            event = dict(tool=name, kind="tool", step_id=step.id, event_id=step.id, query=LABELS[name])
+            event = dict(tool=PUBLIC[name], mode=MODE[name], kind="tool", step_id=step.id, event_id=step.id, query=OPERATIONS[name])
             yield {"search": dict(event, status="searching")}
             if cancel.is_set():
                 return
@@ -595,7 +754,7 @@ class OfficeChat:
             if cp:
                 cp.begin(step, safe=not writing)
             start = perf_counter()
-            result = invoke(self.user, name, args, self.store)
+            result = invoke(self.user, PUBLIC[name], encode(name, args), self.store)
             event["elapsed_ms"] = round((perf_counter()-start)*1000)
             if not result["success"]:
                 reason = result["error"]["message"]
@@ -610,7 +769,7 @@ class OfficeChat:
             existing = office_workflows.references(self.results)
             data = self.results[name] = result["data"]
             step.state = "done"
-            event.update(status="done", outcome="done", results=[], result_count=1, summary=data.get("name") or LABELS[name])
+            event.update(status="done", outcome="done", results=[], result_count=1, summary=data.get("name") or OPERATIONS[name])
             if data.get("sources"):
                 refs = office_workflows.references(self.results)
                 event["results"] = [{"n": i, "title": s["title"] or url, "url": url}

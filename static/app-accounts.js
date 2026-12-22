@@ -121,8 +121,19 @@ function userForm(u) {
     tls.innerHTML = '<div class="hint" style="margin:0 0 4px">Tools this person may use (when switched on):</div><div class="checks"></div>';
     for (const name of usersData.tools) {
       const lab = document.createElement("label"), x = document.createElement("input");
-      x.type = "checkbox"; x.value = name; x.checked = !l.tools || l.tools.includes(name);
-      lab.append(x, document.createTextNode(name)); tls.querySelector(".checks").appendChild(lab);
+      const modes = usersData.office_modes?.[name];
+      const grant = name === "web_research" && modes ? "web_research:*" : name;
+      const scoped = Object.entries(modes || {}).filter(([, op]) => l.tools?.includes(op));
+      x.type = "checkbox"; x.value = grant; x.checked = !l.tools || l.tools.includes(grant);
+      const caption = document.createTextNode(name);
+      if (!x.checked && scoped.length) {
+        // Preserve the exact legacy subset until the admin explicitly toggles this family.
+        x.indeterminate = true;
+        x.dataset.grants = JSON.stringify(scoped.map(([, op]) => op));
+        caption.data += " (" + scoped.map(([mode]) => mode).join(", ") + ")";
+        x.onchange = () => { caption.data = name; };
+      }
+      lab.append(x, caption); tls.querySelector(".checks").appendChild(lab);
     }
   }
   const showLimits = () => f.querySelectorAll(".lim").forEach(x => x.hidden = el("role").value === "admin");
@@ -131,13 +142,14 @@ function userForm(u) {
   f.onsubmit = async e => {
     e.preventDefault();
     const picked = [...colls.querySelectorAll("input")].filter(x => x.checked).map(x => x.value);
-    const pickedTools = [...tls.querySelectorAll("input")].filter(x => x.checked).map(x => x.value);
+    const toolInputs = [...tls.querySelectorAll("input")];
+    const pickedTools = toolInputs.flatMap(x => x.indeterminate ? JSON.parse(x.dataset.grants) : x.checked ? [x.value] : []);
     const body = { username: el("username").value.trim(), role: el("role").value,
       limits: { messages_per_day: el("messages_per_day").value ? +el("messages_per_day").value : null,
                 tokens_per_day: el("tokens_per_day").value ? +el("tokens_per_day").value : null,
                 web: el("web").checked, docs: el("docs").checked, uploads: el("uploads").checked, thinking: el("thinking").checked,
                 collections: picked.length === usersData.collections.length ? null : picked,
-                tools: pickedTools.length === (usersData.tools || []).length ? null : pickedTools } };
+                tools: toolInputs.every(x => x.checked) ? null : pickedTools } };
     if (el("password").value) body.password = el("password").value;
     if (!isNew) body.disabled = el("disabled").checked;
     try {

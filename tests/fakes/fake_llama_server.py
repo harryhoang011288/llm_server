@@ -154,7 +154,9 @@ class Handler(BaseHTTPRequestHandler):
             if last["role"] == "user" and len(tools) == 1 and os.environ.get("FAKE_FUNCTIONS"):
                 scripted = json.loads(os.environ["FAKE_FUNCTIONS"])
                 if tools[0] in scripted:
-                    return tool_calls([(tools[0], scripted[tools[0]])])
+                    # Families can have different host-bound parameters at each step.
+                    fields = body["tools"][0]["function"]["parameters"]["properties"]
+                    return tool_calls([(tools[0], {k: v for k, v in scripted[tools[0]].items() if k in fields})])
             text = str(content).lower()
             if last["role"] == "user" and tools and "tool:" in str(content):
                 import re
