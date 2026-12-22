@@ -1,0 +1,247 @@
+"""Shortlists and server-side bindings for review, copy and multi-file actions."""
+import re
+from pathlib import Path
+
+from .extract import TEXT_EXTS
+
+LABELS = {
+    "word_edit": "Edit the Word copy", "word_compare": "Compare the Word documents",
+    "word_find_replace": "Replace text in a copy", "word_mail_merge": "Create personalized letters",
+    "word_add_comments": "Add a Word comment", "pdf_split": "Export individual PDF pages",
+    "pdf_extract_tables": "Extract a PDF table", "pdf_ocr": "Recognize a scanned page",
+    "pdf_fill_form": "Complete the PDF form", "pdf_redact": "Redact a PDF copy",
+    "ppt_read": "Read slides and notes", "ppt_edit_slide": "Edit the presentation",
+    "ppt_apply_template": "Apply the slide master", "ppt_insert_chart": "Insert the chart",
+    "ppt_speaker_notes": "Set speaker notes", "office_search_content": "Search document contents",
+    "office_extract_fields": "Extract labelled fields", "office_check_numbers": "Verify report figures",
+    "office_check_document": "Check document structure", "office_package_files": "Package selected files",
+}
+TABLES = {"xlsx", "csv", "tsv"}
+DOCUMENTS = {"docx", "pptx", "pdf"} | TEXT_EXTS
+WRITERS = {"docx": {"word_edit", "word_find_replace", "word_add_comments", "word_create", "word_apply_template"},
+           "pptx": {"ppt_edit_slide", "ppt_apply_template", "ppt_insert_chart", "ppt_speaker_notes", "ppt_create"},
+           "pdf": {"file_convert", "pdf_fill_form", "pdf_redact", "pdf_merge"}}
+
+
+def actions(text, extensions):
+    """Keep quoted replacement text, notes and field values out of intent selection."""
+    text = re.sub(r'["“][^"”]*["”]', " ", text)
+
+    def has(pattern):
+        return bool(re.search(r"\b(?:" + pattern + r")\b", text))
+
+    steps = []
+    if has(r"what is|what are|why|describe how|can you explain|là gì"):
+        return []
+    if (has(r"search|find|locate|tìm") and has(r"across|inside|contents?|within|trong các|nội dung")
+            and not has(r"replace|thay thế")):
+        return [("office_search_content",)]
+    if has(r"check|verify|validate|reconcile|đối chiếu|kiểm tra") and has(r"figures|numbers|amounts|số liệu"):
+        return [("office_check_numbers",)]
+    if has(r"check|review|audit|kiểm tra") and has(r"placeholders?|formatting|headings?|sections?|định dạng|đề mục"):
+        return [("office_check_document",)]
+    if "docx" in extensions:
+        if has(r"compare|diff|so sánh") and has(r"word|documents?|versions?|docx|tài liệu"):
+            return [("word_compare",)]
+        if has(r"mail merge|personalized letters|trộn thư"):
+            steps.append("word_mail_merge")
+        else:
+            if has(r"replace|thay thế") and not has(r"template|biểu mẫu|replace (?:the )?(?:paragraph|section)"):
+                steps.append("word_find_replace")
+            if not steps and has(r"edit|update|rewrite|change|set|replace|sửa|viết lại") and has(r"paragraph|section|đoạn|mục"):
+                steps.append("word_edit")
+            if has(r"add|insert|leave|attach|thêm") and has(r"comments?|nhận xét"):
+                steps.append("word_add_comments")
+            if steps and has(r"pdf") and has(r"convert|export|save|xuất|chuyển"):
+                steps.append("file_convert")
+    if "pdf" in extensions:
+        if has(r"ocr|recognize|nhận dạng") or has(r"scanned|bản quét") and has(r"read|extract|đọc"):
+            steps.append("pdf_ocr")
+        if has(r"fill|complete|populate|điền") and has(r"forms?|fields?|biểu mẫu"):
+            steps.append("pdf_fill_form")
+        if has(r"redact|black out|che thông tin"):
+            steps.append("pdf_redact")
+        if has(r"split|separate|tách|extract pages?") and has(r"pages?|pdf|trang"):
+            steps.append("pdf_split")
+        if has(r"extract|export|convert|trích xuất|xuất") and has(r"tables?|bảng"):
+            steps.append("pdf_extract_tables")
+    if has(r"extract|identify|trích xuất") and has(r"fields?|labels?|trường"):
+        steps.append("office_extract_fields")
+    if "pptx" in extensions:
+        if has(r"apply|use|áp dụng") and (has(r"template|theme|master|mẫu") or text.count(".pptx") == 2):
+            steps.append("ppt_apply_template")
+        if has(r"edit|rename|retitle|set|change|update|sửa|đổi") and has(r"title|body|heading|tiêu đề"):
+            steps.append("ppt_edit_slide")
+        if has(r"insert|add|place|put|chèn|thêm") and has(r"chart|graph|biểu đồ"):
+            if extensions & TABLES and ("png" not in extensions or has(r"create|make|generate|tạo")):
+                steps.append("chart_create")
+            steps.append("ppt_insert_chart")
+        if has(r"add|set|write|update|replace|insert|thêm|viết") and has(r"speaker notes?|slide notes?|ghi chú"):
+            steps.append("ppt_speaker_notes")
+        if not steps and has(r"read|list|show|what|summari[sz]e|đọc|xem") and has(
+                r"slides?|presentation|deck|pptx|powerpoint|trang chiếu"):
+            steps.append("ppt_read")
+    return [(step,) for step in steps]
+
+
+def package_requested(text):
+    text = re.sub(r'["“][^"”]*["”]', "", text)
+    return bool(re.search(r"\b(?:zip (?:the |these |all |my )?(?:files|documents|results|outputs|them)|"
+                          r"(?:save|create|make|put)\b.{0,80}\b(?:zip|archive)|"
+                          r"(?:package|bundle|archive|compress|nén)\b.{0,80}\b"
+                          r"(?:zip|archive|files|outputs|documents|results|tệp))\b", text))
+
+
+def extension(file):
+    return Path(file["name"]).suffix.casefold().lstrip(".")
+
+
+def bindings(chat, name):
+    """Only current-account files and successful outputs may be used as arguments."""
+    request = chat.question
+    folded = request.casefold()
+    quoted = re.findall(r'["“]([^"”]+)["”]', request)
+    outputs = list(chat.results.items())
+
+    def selected(formats=None):
+        files = [f for f in chat.files if formats is None or extension(f) in formats]
+        named = [f for f in files if f["name"].casefold() in folded]
+        if named:
+            return sorted(named, key=lambda f: folded.index(f["name"].casefold()))
+        if formats and any(re.search(r"\w\." + re.escape(ext) + r"\b", folded) for ext in formats):
+            return []
+        if re.search(r"\b(latest|last|mới nhất)\b", folded):
+            return files[-1:]
+        return files
+
+    def one(formats):
+        if len(formats) == 1:
+            for tool, result in reversed(outputs):
+                if tool in WRITERS.get(next(iter(formats)), ()):
+                    return result["file_id"]
+        files = selected(formats)
+        if len(files) != 1:
+            raise ValueError("Attach or name one file of type " + ", ".join(sorted(formats)) + ".")
+        return files[0]["id"]
+
+    def number(pattern, default=None):
+        found = re.search(pattern + r"\s*#?\s*(\d{1,5})\b", folded)
+        return int(found[1]) if found else default
+
+    bound = {}
+    if name == "office_package_files":
+        if outputs:
+            # Package final copies only. Never include a pre-redaction PDF or the source by default.
+            generated = {extension(d): d["file_id"] for _, d in outputs if "file_id" in d}
+            ids = list(generated.values())
+        else:
+            files = selected()
+            if not chat.attached and "attached" not in folded and not any(
+                    f["name"].casefold() in folded for f in files):
+                raise ValueError("Attach or name the files to include in the ZIP.")
+            ids = [f["id"] for f in files]
+        if not ids:
+            raise ValueError("Choose files to package.")
+        return {"file_ids": ids}
+    if name in ("word_compare", "ppt_apply_template"):
+        files = selected({"docx" if name == "word_compare" else "pptx"})
+        if len(files) != 2:
+            raise ValueError("Attach two files, original first, or name both files in order.")
+        key = "other_file_id" if name == "word_compare" else "template_file_id"
+        if name == "ppt_apply_template":
+            templates = [f for f in files if re.search(r"(?:apply|use|template)\s+(?:the\s+)?"
+                                                       + re.escape(f["name"].casefold()), folded)]
+            if len(templates) == 1 and templates[0] == files[0]:
+                files.reverse()
+        return {"file_id": files[0]["id"], key: files[1]["id"]}
+    if name in ("office_search_content", "office_extract_fields"):
+        ids = [f["id"] for f in selected(DOCUMENTS | TABLES)]
+        if not ids:
+            raise ValueError("Attach the documents to read.")
+        bound["file_ids"] = ids
+        if name == "office_search_content" and len(quoted) == 1:
+            bound["query"] = quoted[0]
+        if name == "office_extract_fields":
+            bound["recognized_text"] = chat.results.get("pdf_ocr", {}).get("text", "")
+            if quoted:
+                bound["fields"] = quoted
+        return bound
+    if name.startswith("word_"):
+        bound["file_id"] = one({"docx"})
+        if name == "word_mail_merge":
+            bound["data_file_id"] = one(TABLES)
+        if name == "word_find_replace" and len(quoted) >= 2:
+            bound.update(find=quoted[0], replacement=quoted[1])
+        if name in ("word_edit", "word_add_comments"):
+            indices = re.findall(r"(?:paragraph|đoạn)\s*#?\s*(\d{1,5})\b", folded)
+            index = int(indices[-1 if name == "word_add_comments" else 0]) if indices else None
+            if index is not None:
+                bound["paragraph"] = index
+                if name == "word_edit":
+                    bound["section"] = ""
+            if name == "word_add_comments" and quoted:
+                bound["comment"] = quoted[-1]
+            if name == "word_edit" and quoted and index is not None:
+                bound["text"] = quoted[0]
+    elif name.startswith("pdf_"):
+        bound["file_id"] = one({"pdf"})
+        if name in ("pdf_ocr", "pdf_extract_tables"):
+            bound["page_number"] = number(r"(?:page|trang)", 1)
+        if name == "pdf_extract_tables":
+            bound["table_number"] = number(r"(?:table|bảng)", 1)
+        if name == "pdf_redact" and quoted:
+            bound["terms"] = quoted
+        if name == "pdf_fill_form":
+            pairs = re.findall(r'["“]([^"”]+)["”]\s*(?:=|:|to|with|as)\s*["“]([^"”]+)["”]', request, re.I)
+            if pairs:
+                bound["fields"] = dict(pairs)
+    elif name.startswith("ppt_"):
+        bound["file_id"] = one({"pptx"})
+        indices = re.findall(r"(?:slide|trang chiếu)\s*#?\s*(\d{1,5})\b", folded)
+        index = int(indices[-1 if name == "ppt_speaker_notes" else 0]) if indices else None
+        if index is not None:
+            bound["slide"] = index
+        if name == "ppt_read" and index is None and re.search(r"\bslides\b", folded):
+            bound.update(slide=1, count=10)
+        if name == "ppt_insert_chart":
+            chart = chat.results.get("chart_create")
+            bound["chart_file_id"] = chart["file_id"] if chart else one({"png"})
+        if name == "ppt_edit_slide" and quoted:
+            if re.search(r"\b(title|heading|rename|tiêu đề)\b", folded):
+                bound.update(title=quoted[0], body="")
+            elif "body" in folded:
+                bound.update(title="", body=quoted[0])
+        if name == "ppt_speaker_notes" and quoted:
+            bound["notes"] = quoted[-1]
+    elif name == "office_check_numbers":
+        bound.update(file_id=one(DOCUMENTS - TABLES), data_file_id=one(TABLES))
+    elif name == "office_check_document":
+        bound["file_id"] = one(DOCUMENTS)
+        if quoted:
+            bound["required_sections"] = quoted
+    return bound
+
+
+def readout(name, data):
+    if name == "word_compare":
+        return (data["diff"] or "No text differences.") + ("\nDiff truncated." if data["truncated"] else "")
+    if name == "pdf_ocr":
+        return data["text"] + ("\nText truncated." if data["truncated"] else "") + "\n\nCheck OCR against the original."
+    if name == "ppt_read":
+        return "\n\n".join(f'Slide {s["slide"]}\n{s["text"]}\nSpeaker notes\n{s["notes"]}' for s in data["slides"])
+    if name == "office_search_content":
+        text = "\n\n".join(f'{m["file"]} · {m["location"]}\n{m["snippet"]}' for m in data["matches"])
+        return (text or "No matches.") + ("\nFirst 25 matches shown." if data["truncated"] else "")
+    if name == "office_extract_fields":
+        return "\n\n".join(r["file"] + "\n" + "\n".join(f'- {k} — {v or "missing"}' for k, v in r["fields"].items())
+                            for r in data["records"])
+    if name == "office_check_numbers":
+        if not data["checked"]:
+            return "No matching labelled rows. No figures were verified."
+        mismatch = "mismatch" if data["mismatches"] == 1 else "mismatches"
+        return f'{data["checked"]} rows checked, {data["mismatches"]} {mismatch}.\n' + "\n".join(
+            f'- {c["location"]} · {c["label"]} reported {", ".join(c["reported"])}, '
+            f'expected {", ".join(map(str, c["expected"]))}' for c in data["checks"] if not c["match"])
+    if name == "office_check_document":
+        return "\n".join(["Missing heading — " + h for h in data["missing_sections"]] + data["issues"]) or (
+            "No issues found in the checked headings and placeholders.")

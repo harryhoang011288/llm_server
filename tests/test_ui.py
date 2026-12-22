@@ -1141,3 +1141,19 @@ def test_office_chat(browser, make_server, tmp_path):
     assert pg.locator(".downloads .dl").count() == 9
     assert not pg.errors
     pg.context.close()
+
+
+def test_office_extended_browser(browser, make_server, tmp_path):
+    """Same prompts and artifact checks as the live catalog, with deterministic inference."""
+    import json
+    import shutil
+    from conftest import FAKE_ENGINE
+    from office_next_live import exercise_catalog
+    from test_office_mcp import NEW_NAMES
+
+    replies = dict.fromkeys(NEW_NAMES | {"file_convert"}, {})
+    replies.update(pdf_split={"pages": [1, 2]}, office_extract_fields={"fields": ["City", "Project"]},
+                   chart_create={"title": "Revenue", "label_column": "Department", "value_column": "Revenue"})
+    server = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf",
+                         env={"FAKE_FUNCTIONS": json.dumps(replies)})
+    exercise_catalog(browser, server, tmp_path, ocr_available=bool(shutil.which("tesseract") or os.name == "nt"))
