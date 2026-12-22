@@ -115,7 +115,7 @@ def expense_reconcile(store, expense_file_id: FileId, payment_file_id: FileId, f
 
 @tool(writes=True)
 def project_timeline(store, file_id: FileId, filename: str = "Timeline.xlsx"):
-    """Build a weekly Gantt chart from Task, Start, End and optional Owner. Use ISO dates and equal dates for milestones."""
+    """Create an Excel Gantt chart from the supplied project table with Task, Start, End and optional Owner columns."""
     from openpyxl import Workbook
     from openpyxl.styles import PatternFill, Font
     from openpyxl.utils import get_column_letter

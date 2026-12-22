@@ -443,14 +443,21 @@ class OfficeChat:
 
     def select(self, backend, messages, cancel, group, opts, charge):
         offers = {n: self.spec(n) for n in group}
+        # A fully bound step only needs a function name and {}. Avoid long, invented
+        # arguments (especially rows of a table) when a small model sees an empty schema.
+        bound_step = len(group) == 1 and group[0] in office_workflows.LABELS and not (
+            offers[group[0]][0]["function"]["parameters"]["properties"])
         feedback = ""
         for _ in range(2):
             calls = []
             truncated = False
             prompt = self.prompt(group, messages, feedback)
+            if bound_step and (feedback or group[0] == "project_timeline"):
+                prompt[0]["content"] = ("Call the offered tool once using {} for its arguments. "
+                                        "The host has already supplied all inputs. Do not write any text.")
             for piece in backend.stream(prompt, cancel, tools=[spec for spec, _ in offers.values()],
                                         tool_choice="required", parallel_tool_calls=False, temperature=0,
-                                        max_tokens=min(opts.get("max_tokens") or 1024, 2048),
+                                        max_tokens=min(opts.get("max_tokens") or 1024, 64 if bound_step else 2048),
                                         template_kwargs={"enable_thinking": False}):
                 if isinstance(piece, dict):
                     truncated |= piece.get("finish_reason") == "length"

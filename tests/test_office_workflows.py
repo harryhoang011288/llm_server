@@ -157,3 +157,6 @@ def test_research_approval(make_server):
         assert [e["tool"] for e in done(events)] == list(replies)
         assert len(site.queries) == 2
         assert len(done(events)[0]["results"]) == 3
+        calls = server.engine_requests()
+        assert [r["tools"] for r in calls] == [[name] for name in replies]
+        assert all(0 < r["max_tokens"] <= 64 for r in calls)
