@@ -330,6 +330,7 @@ Admin-only paths are enforced centrally in the middleware (`ADMIN_PATHS` =
 |---|---|---|
 | `messages_per_day` | 100 | `429` when reached; counts chat endpoints (`chat`, `web search chat`, `documents chat`, `tools chat`, `ollama chat`, `ollama generate`); memory summaries (`X-Purpose: summary`) and requests whose last message is a tool result (`tool result`: an app sending back its tools' results for the same question) don't count, but a member gets at most 8 of these "extras" per message sent today, plus 2 (`EXTRAS_PER_MESSAGE`, `EXTRAS_FREE`), so they can't be used to get past the limit (`429` "Send a new message first"). |
 | `tokens_per_day` | 200,000 | `429` when today's prompt+completion tokens reach the limit. |
+| `chats_mb` | 500 | Total size of the member's saved chats (`chat_meta.bytes`, `chat_store.check_room`). A save or a new background turn that would grow past it is refused (`400` / `413`); shrinking, deleting and the end of a reply already being written always work. `null` = no limit. |
 | `web` | on | If off, `web_search` is silently disabled. |
 | `docs` / `collections` | on / all | KB tool and search restricted to allowed collections. |
 | `uploads` | on | If off, image parts → `403`; `/v1/files/extract` → `403`. |
@@ -366,7 +367,7 @@ can have their own limits.
 | Sessions | Cookie `llm_session` | `<uid>.<token_version>.<expiry>.<HMAC-SHA256>`; key = `session_secret` in `config.json`; 30 days; `HttpOnly`, `SameSite=Lax`, `Secure` when forwarded/HTTPS. |
 | Sign-out everywhere | `users.token_version` | Incremented on password change and on disabling a user. |
 | API keys | `config.json` `api_keys[]` | Format `sk-local-<32 chars>`; stored as SHA-256 hex; shown once at creation; display prefix only. |
-| Brute force | `accounts.db` `login_failures` | 10 failed logins per client address (§5.1, `Auth.client_ip`) in 15 min → `429`; each failure delayed 1 s. An attempt counts before its password is checked, so parallel attempts can't pass, and at most 2 passwords are checked at a time. Stored in SQLite, so restarts don't reset it; rows older than a day are pruned. A success clears that address. |
+| Brute force | `accounts.db` `login_failures` | 10 failed logins per client address (§5.1, `Auth.client_ip`) in 15 min → `429`; each failure delayed 1 s. An attempt counts before its password is checked, so parallel attempts can't pass, and at most 2 passwords are checked at a time. Stored in SQLite, so restarts don't reset it; rows older than a day are pruned. A success clears that address. Changing a password counts wrong current passwords the same way, per account (`password:<user id>`). |
 
 ### 5.5 Network exposure
 
@@ -513,7 +514,7 @@ CREATE TABLE users (
   token_version INTEGER DEFAULT 0,
   must_change INTEGER DEFAULT 0      -- must choose a new password first (added by ALTER TABLE)
 );
-CREATE TABLE login_failures (ip TEXT, t REAL);   -- wrong passwords, for the lockout
+CREATE TABLE login_failures (ip TEXT, t REAL);   -- wrong passwords, for the lockout (address or password:<user id>)
 CREATE INDEX idx_login_failures ON login_failures(ip, t);
 CREATE TABLE chats (
   id TEXT, user_id TEXT, title TEXT, updated REAL,
@@ -523,7 +524,9 @@ CREATE TABLE chats (
 CREATE INDEX idx_chats_user ON chats(user_id, updated);
 CREATE TABLE chat_meta (
   user_id TEXT, id TEXT, assistant TEXT, folder TEXT NOT NULL DEFAULT '',
-  favorite INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (user_id, id)
+  favorite INTEGER NOT NULL DEFAULT 0,
+  bytes INTEGER,                     -- size of the saved chat, for the member's chats_mb limit
+  PRIMARY KEY (user_id, id)
 );
 CREATE INDEX idx_chat_folder ON chat_meta(user_id, folder);
 CREATE TABLE chat_layout (
@@ -750,7 +753,7 @@ Bodies are parsed as JSON regardless of `Content-Type` (Ollama clients often omi
 | GET | `/metrics` | admin | Same measurements as Prometheus text. Metric names start with `llm_server_`. |
 | GET | `/health` | signed in | Status, model, vision, ctx, parallel, effective_parallel, queue, `engine_pid`, `watchdog`, embeddings status. |
 | GET | `/api/me` | any user | Profile, limits, `usage_today` (`messages`, `tokens`, `extras`), `local`, `via`. |
-| POST | `/api/me/password` | user (not key) | `{current, new}`; current not required on the PC. Re-issues the cookie for this device. |
+| POST | `/api/me/password` | user (not key) | `{current, new}`; current not required on the PC, `429` after 10 wrong ones in 15 min. Re-issues the cookie for this device. |
 | GET | `/api/chats?q=` | user | Own chat metadata and folder names. Optional q, folder (empty for unfiled) and favorites=true apply before the newest 500 limit. |
 | PATCH | `/api/chats` | user | 1–500 distinct ids plus folder (≤64 printable characters, empty to unfile) and/or boolean favorite. Atomic, 404 if any chat is unavailable. |
 | GET/PUT/DELETE | `/api/chats/{id}` | user | Full chat JSON. |
@@ -786,7 +789,7 @@ Bodies are parsed as JSON regardless of `Content-Type` (Ollama clients often omi
 |---|---|---|
 | GET | `/api/models` | Local models (active, vision), downloads, VRAM, status. |
 | POST | `/api/models/activate` | `{path}` relative to models dir → engine restart; persisted to `config.json`. |
-| POST | `/api/models/delete` | `{path}`; refuses the active model and paths outside the folder. |
+| POST | `/api/models/delete` | `{path}`; refuses the active model, the draft model and paths outside the folder. |
 | POST | `/api/downloads` | `{repo, file, mmproj?}` → download ids. |
 | POST | `/api/downloads/{id}/cancel` | |
 | GET | `/api/hf/search?q=` | GGUF models sorted by downloads (25). |

@@ -3,6 +3,7 @@ import json
 import time
 
 MAX_SIZE = 40 * 1024 * 1024
+MEMBER_MB = 500  # all saved chats of one member, unless the admin sets another limit (chats_mb)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS chat_layout(
@@ -44,8 +45,22 @@ def load(db, uid, cid, *, attached=False, tail=None):
     return chat, (start, size)
 
 
-def write(db, uid, cid, chat, *, attached=False, prefix=(0, 0)):
-    """Only replace changed rows. Preserve arbitrary legacy JSON without a message list."""
+def check_room(db, schema, uid, cid, total):
+    """Refuse to grow a chat past the member's storage limit. Shrinking and same-size saves always pass."""
+    role, limits = db.execute(f"SELECT role,limits FROM {schema}.users WHERE id=?", (uid,)).fetchone() or ("admin", "")
+    limit = json.loads(limits or "{}").get("chats_mb", MEMBER_MB)
+    if role == "admin" or not limit:
+        return
+    old, others = db.execute(f"""SELECT COALESCE(SUM(CASE WHEN id=? THEN bytes END),0),
+        COALESCE(SUM(CASE WHEN id<>? THEN bytes END),0) FROM {schema}.chat_meta WHERE user_id=?""",
+                             (cid, cid, uid)).fetchone()
+    if total > old and others + total > limit * 1024 * 1024:
+        raise ValueError(f"Your saved chats have reached the limit of {limit} MB. Delete some old chats first.")
+
+
+def write(db, uid, cid, chat, *, attached=False, prefix=(0, 0), limited=True):
+    """Only replace changed rows. Preserve arbitrary legacy JSON without a message list.
+    limited=False skips the member's storage limit (a finished reply must always be saved)."""
     schema = "account" if attached else "main"
     start, size = prefix
     header = dict(chat)
@@ -55,11 +70,16 @@ def write(db, uid, cid, chat, *, attached=False, prefix=(0, 0)):
     size += sum(map(len, encoded))
     n = start + len(encoded)
     # json.dumps defaults to ASCII and two bytes between list elements.
-    if len(json.dumps({**header, "messages": []} if split else header)) + size + 2 * max(0, n - 1) > MAX_SIZE:
+    total = len(json.dumps({**header, "messages": []} if split else header)) + size + 2 * max(0, n - 1)
+    if total > MAX_SIZE:
         raise ValueError("This chat is too large to save (over 40 MB)")
+    if limited:
+        check_room(db, schema, uid, cid, total)
     db.execute(f"""INSERT INTO {schema}.chats(user_id,id,title,updated,data) VALUES(?,?,?,?,?)
         ON CONFLICT(user_id,id) DO UPDATE SET title=excluded.title,updated=excluded.updated,data=excluded.data""",
                (uid, cid, str(chat.get("title", ""))[:200], float(chat.get("updated") or time.time()), json.dumps(header)))
+    db.execute(f"""INSERT INTO {schema}.chat_meta(user_id,id,bytes) VALUES(?,?,?)
+        ON CONFLICT(user_id,id) DO UPDATE SET bytes=excluded.bytes""", (uid, cid, total))
     db.execute(f"DELETE FROM {schema}.chat_messages WHERE user_id=? AND id=? AND pos>=?", (uid, cid, n))
     if not split:
         db.execute(f"DELETE FROM {schema}.chat_layout WHERE user_id=? AND id=?", (uid, cid))

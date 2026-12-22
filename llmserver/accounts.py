@@ -129,7 +129,8 @@ def update_json(path: str, change, *, snapshot=False) -> dict:
 
 
 DEFAULT_LIMITS = {"messages_per_day": 100, "tokens_per_day": 200000, "web": True, "docs": True,
-                  "collections": None, "uploads": True, "thinking": True, "tools": None}
+                  "collections": None, "uploads": True, "thinking": True, "tools": None,
+                  "chats_mb": chat_store.MEMBER_MB}
 # Requests that count as a message. "tool result" (an app sending back its tools' results) doesn't:
 # it continues the same question. Its tokens still count.
 MESSAGE_ENDPOINTS = ("chat", "web search chat", "documents chat", "tools chat", "ollama chat", "ollama generate")
@@ -270,7 +271,7 @@ class Accounts:
     @staticmethod
     def clean_limits(lim: dict) -> dict:
         out = {}
-        for k in ("messages_per_day", "tokens_per_day"):
+        for k in ("messages_per_day", "tokens_per_day", "chats_mb"):
             v = lim.get(k, DEFAULT_LIMITS[k])
             out[k] = None if v in (None, "", 0) else max(1, int(v))
         for k in ("web", "docs", "uploads", "thinking"):
@@ -365,7 +366,8 @@ class Accounts:
             self.db.execute("UPDATE users SET must_change = 1 WHERE id = ?", (uid,))
             self.db.commit()
 
-    # ---- wrong-password counts per address (kept in the database, so a restart doesn't reset them)
+    # ---- wrong-password counts per address, or per account for changing a password ("password:<user id>")
+    # (kept in the database, so a restart doesn't reset them)
     def start_attempt(self, ip: str) -> bool:
         """Counts a sign-in as failed before its password is checked (clear_failures undoes it), so
         attempts sent at the same time can't all get past the lockout. False: locked out."""
@@ -405,6 +407,13 @@ class Accounts:
                     aid = None
                 self.db.execute("INSERT INTO chat_meta(user_id, id, assistant) VALUES (?, ?, ?)",
                                 (uid, cid, aid if isinstance(aid, str) else None))
+            if "bytes" not in [r[1] for r in self.db.execute("PRAGMA table_info(chat_meta)")]:
+                self.db.execute("ALTER TABLE chat_meta ADD COLUMN bytes INTEGER")
+            # Size of each saved chat, for the members' storage limit. NULL: saved by an older version.
+            self.db.execute("""UPDATE chat_meta SET bytes =
+                COALESCE((SELECT length(data) FROM chats c WHERE c.user_id=chat_meta.user_id AND c.id=chat_meta.id), 0)
+                + COALESCE((SELECT size FROM chat_layout l WHERE l.user_id=chat_meta.user_id AND l.id=chat_meta.id), 0)
+                WHERE bytes IS NULL""")
 
     def list_chats(self, uid: str, q: Optional[str] = None, folder=None, favorites=False) -> List[dict]:
         sql = ("SELECT c.id, c.title, c.updated, m.assistant, m.folder, m.favorite "

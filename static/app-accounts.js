@@ -90,6 +90,7 @@ function userForm(u) {
     <label class="dis"><span>Account</span><span class="checks"><label><input name="disabled" type="checkbox"> Disabled (can't sign in)</label></span></label>
     <label class="lim">Messages per day (empty = no limit) <input name="messages_per_day" type="number" min="1"></label>
     <label class="lim">Tokens per day (empty = no limit) <input name="tokens_per_day" type="number" min="1" step="any"></label>
+    <label class="lim">Saved chats in MB (empty = no limit) <input name="chats_mb" type="number" min="1"></label>
     <div class="wide lim checks">
       <label><input name="web" type="checkbox"> Web search</label>
       <label><input name="docs" type="checkbox"> Docs (knowledge base)</label>
@@ -106,6 +107,7 @@ function userForm(u) {
   f.querySelector(".dis").hidden = isNew;
   el("messages_per_day").value = l.messages_per_day ?? "";
   el("tokens_per_day").value = l.tokens_per_day ?? "";
+  el("chats_mb").value = l.chats_mb ?? "";
   for (const k of ["web", "docs", "uploads", "thinking"]) el(k).checked = !!l[k];
   const colls = f.querySelector(".colls");
   if (usersData.collections.length) {
@@ -147,6 +149,7 @@ function userForm(u) {
     const body = { username: el("username").value.trim(), role: el("role").value,
       limits: { messages_per_day: el("messages_per_day").value ? +el("messages_per_day").value : null,
                 tokens_per_day: el("tokens_per_day").value ? +el("tokens_per_day").value : null,
+                chats_mb: el("chats_mb").value ? +el("chats_mb").value : null,
                 web: el("web").checked, docs: el("docs").checked, uploads: el("uploads").checked, thinking: el("thinking").checked,
                 collections: picked.length === usersData.collections.length ? null : picked,
                 tools: toolInputs.every(x => x.checked) ? null : pickedTools } };

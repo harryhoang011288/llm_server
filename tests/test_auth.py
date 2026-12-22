@@ -491,6 +491,76 @@ def test_legacy_chat_metadata(tmp_path):
     accounts.db.close()
 
 
+def test_member_chat_storage_limit(tmp_path):
+    import sqlite3
+    from llmserver import turns
+    from llmserver.accounts import Accounts
+    from fastapi import HTTPException
+
+    path = tmp_path / "accounts.db"
+    accounts = Accounts(path)
+    assert accounts.create("tom", "tom-password-1")["limits"]["chats_mb"] == 500   # the default
+    uid = accounts.create("maria", "maria-password-1", limits={"chats_mb": 1})["id"]
+    chat = lambda n: {"title": "t", "messages": [{"role": "user", "text": "x" * n}]}
+    accounts.put_chat(uid, "a", chat(600_000))
+    with pytest.raises(ValueError, match="limit of 1 MB"):
+        accounts.put_chat(uid, "b", chat(600_000))
+    assert accounts.get_chat(uid, "b") is None          # nothing half saved
+    accounts.put_chat(uid, "b", chat(300_000))
+    accounts.put_chat(accounts.admin()["id"], "big", chat(3_000_000))   # the admin has no limit
+
+    # A new background turn is refused too, but a reply already being written is always saved.
+    db = sqlite3.connect(tmp_path / "runs.db")
+    db.execute("CREATE TABLE events(run TEXT, seq INTEGER, data TEXT)")
+    db.execute("ATTACH DATABASE ? AS account", (str(path),))
+    revision = accounts.get_chat(uid, "b")["revision"]
+    ask = lambda rid, n: turns.begin(db, uid, "b", rid, None, revision, {"role": "user", "text": "x" * n}, None, False)
+    with pytest.raises(HTTPException) as refused:
+        ask("r1", 300_000)
+    assert refused.value.status_code == 413 and "limit of 1 MB" in refused.value.detail
+    db.rollback()
+    ask("r2", 10)
+    db.execute("INSERT INTO events VALUES('r2',1,?)", (json.dumps({"type": "text.delta", "text": "y" * 300_000}),))
+    turns.finish(db, "r2", "completed")
+    db.commit()
+    db.close()
+    full = accounts.get_chat(uid, "b")
+    assert len(full["messages"][-1]["answer"]) == 300_000
+
+    # Over the limit: shrinking works, growing doesn't, and deleting a chat makes room.
+    with pytest.raises(ValueError):
+        accounts.put_chat(uid, "c", chat(10))
+    accounts.put_chat(uid, "b", {**full, "messages": full["messages"][:-1]})
+    accounts.delete_chat(uid, "a")
+    accounts.put_chat(uid, "c", chat(600_000))
+    accounts.update(uid, limits={"chats_mb": None})     # no limit
+    accounts.put_chat(uid, "d", chat(1_500_000))
+
+    # Sizes of chats saved by an older version are filled in at start.
+    sizes = "SELECT id, bytes FROM chat_meta WHERE user_id=? ORDER BY id"
+    before = dict(accounts.db.execute(sizes, (uid,)).fetchall())
+    accounts.db.execute("ALTER TABLE chat_meta DROP COLUMN bytes")
+    accounts.db.commit()
+    accounts.db.close()
+    accounts = Accounts(path)
+    after = dict(accounts.db.execute(sizes, (uid,)).fetchall())
+    accounts.db.close()
+    assert after.keys() == before.keys() and all(abs(after[c] - before[c]) < 100 for c in after)
+
+
+def test_changing_a_password_has_a_guess_limit(make_server):
+    s = make_server("--model", "echo")
+    set_password(s, "admin-pass-1")
+    for name in ("maria", "tom"):
+        s.post("/api/users", json={"username": name, "password": name + "-password-1"}).raise_for_status()
+    maria, tom = s.login("maria", "maria-password-1"), s.login("tom", "tom-password-1")
+    change = lambda c, current: c.post("/api/me/password", json={"current": current, "new": "new-password-1"}).status_code
+    assert [change(maria, "wrong") for _ in range(11)] == [400] * 10 + [429]
+    assert change(maria, "maria-password-1") == 429     # not even the right one, until the lock ends
+    assert change(tom, "wrong") == 400 and change(tom, "tom-password-1") == 200   # others aren't affected
+    s.login("maria", "maria-password-1")                # signing in isn't locked by it
+
+
 def test_key_creation_requires_valid_owner_when_supplied(make_server):
     s = make_server("--model", "echo")
     admin = s.get("/api/me").json()["user"]
