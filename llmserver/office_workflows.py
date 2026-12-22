@@ -87,7 +87,7 @@ def actions(text, extensions, *, local=False):
             if has(r"sections?|headings?|placeholders?|đề mục"):
                 steps.append("office_check_document")
             steps.append("contract_review")
-        if has(r"invoices?|hóa đơn") and has(r"extract|capture|read|trích xuất|đọc") and "pdf" in extensions:
+        if has(r"invoices?|hóa đơn") and has(r"extract|capture|trích xuất") and "pdf" in extensions:
             steps.append("invoice_extract")
         if has(r"reconcile|match|đối chiếu") and has(r"expenses?|receipts?|invoices?|payments?|chi phí|thanh toán"):
             steps.append("expense_reconcile")
@@ -265,16 +265,20 @@ def translate(store, args, backend, cancel, opts, charge):
     """Use ordinary, metered inference for text. Small models can loop when generating a JSON array."""
     from office_tools._mcp_business import translation_input
     _, parts, _ = translation_input(store, args["file_id"])
+    translate_segments([p.text for p in parts], args, backend, cancel, opts, charge)
+
+
+def translate_segments(parts, args, backend, cancel, opts, charge):
     cache = {}
-    for p in parts:
+    for text in parts:
         if cancel.is_set():
             return
-        if p.text in cache:
+        if text in cache:
             continue
         target = args["language"]
         prompt = [{"role": "system", "content": "You are a professional translator. Return only translated text, no commentary."},
-                  {"role": "user", "content": f"Translate the following text to {target}. Return only its translation.\n{p.text}"}]
-        tokens = min(opts.get("max_tokens") or 1024, max(64, 2*len(p.text)+32), 2048)
+                  {"role": "user", "content": f"Translate the following text to {target}. Return only its translation.\n{text}"}]
+        tokens = min(opts.get("max_tokens") or 1024, max(64, 2*len(text)+32), 2048)
         output = []
         for piece in backend.stream(prompt, cancel, temperature=0, max_tokens=tokens,
                                     template_kwargs={"enable_thinking": False}):
@@ -284,5 +288,5 @@ def translate(store, args, backend, cancel, opts, charge):
                     raise ValueError("Translation cut off. Use shorter paragraphs.")
             elif isinstance(piece, str):
                 output.append(piece)
-        cache[p.text] = "".join(output).strip()
-    args["translations"] = [cache[p.text] for p in parts]
+        cache[text] = "".join(output).strip()
+    args["translations"] = [cache[text] for text in parts]

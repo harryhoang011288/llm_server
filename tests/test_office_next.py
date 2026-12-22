@@ -207,7 +207,8 @@ def test_extended_routing_and_approval(make_server):
     assert [operation(ev) for ev in done(events)] == actions
     _, replay = server.stream(prompt, resume_plan={"id": token}, **opts)
     assert len(done(replay)) == 4 and all(e["reused"] for e in done(replay))
-    assert len(server.engine_requests()) == 4
+    assert all(e["selection"] == "bound" for e in done(events))
+    assert not server.engine_requests()
     server.client.patch("/api/tools/word_add_comments", json={"enabled": False}).raise_for_status()
     _, denied = server.stream(prompt, **opts)
     assert not NEW_NAMES.intersection(operation(e) for e in done(denied))

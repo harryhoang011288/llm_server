@@ -137,7 +137,8 @@ class Handler(BaseHTTPRequestHandler):
                 for k in range(0, len(text), 5):
                     send({"tool_calls": [{"index": i, "function": {"arguments": text[k:k + 5]}}]})
             send(finish="tool_calls")
-            send(extra={"choices": [], "usage": {"prompt_tokens": 50, "completion_tokens": 10, "total_tokens": 60},
+            tokens = int(os.getenv("FAKE_TOOL_TOKENS", "10"))
+            send(extra={"choices": [], "usage": {"prompt_tokens": 50, "completion_tokens": tokens, "total_tokens": 50+tokens},
                         "timings": {"predicted_per_second": 30.0}})
             self.wfile.write(b"data: [DONE]\n\n")
 

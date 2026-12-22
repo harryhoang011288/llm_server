@@ -27,8 +27,8 @@ proposed actions. A saved plan can reuse completed steps, including downloads th
 exist. If a write was interrupted, check the saved files before starting over.
 
 The chat host recognizes common English and Vietnamese requests, narrows the available
-actions by file format and account permissions, and asks the model for one native call at a
-time. This keeps prompts small. The host binds file IDs, explicit ranges and supported
+actions by file format and account permissions, and asks the model for uncertain
+arguments one step at a time. With a task plan, steps with all inputs bound skip inference. The host binds file IDs, explicit ranges and supported
 ranking constraints and validates the remaining arguments. It offers one correction for a
 malformed call. A report passes real output IDs from one step to the next. Other requests
 use the existing chat tools. This covers specific workflows and individual actions.
@@ -65,6 +65,34 @@ python -m llmserver.office_agent --upload sales.xlsx --report \
 python -m llmserver.office_agent --tools find_files,inspect_file \
   "Which files have sales in the filename? Include their sizes."
 ```
+
+**Shared plan mode** uses the same ordered stages as chat, with the tools and modes
+advertised by the MCP session. Repeat `--upload` for multiple files. Use `--tools` to
+restrict public names and opt into public web actions with `--web`. The client returns
+the step descriptions, completed tool events, answer and artifact references.
+
+```sh
+python -m llmserver.office_agent --plan --upload Sales.xlsx \
+  "Filter Revenue over 1000, create a chart of Revenue by Department and a Word report with a PDF copy."
+```
+
+Chat clients can request `task_plan: true` and `planning_mode: "standard"`.
+Preview steps include the tool, mode, input fields, dependencies, expected output,
+verification criterion and recovery policy. A completed event reports whether selection
+was `bound` or `model`. A recovered step includes its reason and actual mode.
+
+The planner can resolve a unique sheet from complete headers or correct sheet name
+capitalization. A PDF page without selectable text can use local OCR on that page.
+These repairs require permission, allow one retry and never replay a write. A reviewed
+or resumed plan cannot add these extra operations. Specify the sheet or request OCR
+in a new prompt if necessary. Check OCR against the original image.
+
+Generated files are checked in memory before they are published. Depending on the
+operation, checks include recalculated rankings, literal cells, chart values, report
+tables, embedded images, slide counts, translated segments, form fields and ZIP contents.
+Successful responses list the checks in `verification`. A `VERIFICATION_FAILED` error
+withholds that output. Earlier successful files stay available. These checks cannot
+judge translation quality, factual truth, every visual detail or image-only redactions.
 
 **Guided report mode** accepts one XLSX with unique first-row headers and literal values.
 It inspects the workbook, then offers the model one function at a time for aggregation,
