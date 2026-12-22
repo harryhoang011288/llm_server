@@ -2,9 +2,40 @@
 
 import sqlite3
 import time
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 
+from llmserver.backups import Backups
 from llmserver.stats import Stats
+
+
+def test_summary_settlement_with_live_reader_and_backup(tmp_path):
+    path = str(tmp_path / "stats.db")
+    stats = Stats(path)
+    reader = sqlite3.connect(path)
+    day = time.strftime("%Y-%m-%d")
+    try:
+        assert stats.db.execute("PRAGMA synchronous").fetchone() == (2,)
+        stats.reserve("summary-1", day, "u", "key", "summary", 100)
+        reader.execute("BEGIN")
+        assert reader.execute("SELECT amount FROM quota_holds").fetchall() == [(100,)]
+        # A report holding a snapshot must not stall or fail settlement.
+        stats.db.execute("PRAGMA busy_timeout=10")
+        stats.record("local", "model", "summary", 30, 10, user_id="u", operation="summary-1")
+        assert reader.execute("SELECT amount FROM quota_holds").fetchall() == [(100,)]
+        assert stats.today("u") == dict(messages=0, tokens=40, extras=1)
+        backup = Backups(str(tmp_path), None, path, None).run()
+        with zipfile.ZipFile(tmp_path / backup["file"]) as archive:
+            restored = archive.extract("stats.db", tmp_path / "restore")
+        snapshot = sqlite3.connect(restored)
+        try:
+            assert snapshot.execute("SELECT * FROM quota_holds").fetchall() == []
+            assert snapshot.execute("SELECT operation, completion_tokens FROM requests").fetchall() == [("summary-1", 10)]
+        finally:
+            snapshot.close()
+    finally:
+        reader.close()
+        stats.db.close()
 
 
 def test_concurrent_records_commit_before_return(tmp_path):

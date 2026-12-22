@@ -741,13 +741,18 @@ For a repeatable comparison, run both commands on the same hardware and model, w
 configuration and no other traffic. Change only the setting you want to evaluate between runs.
 
 ```bash
-python tools/benchmark.py chat --clients 2 --requests 30 --warmup 4 > baseline.json
-python tools/benchmark.py chat --clients 2 --requests 30 --warmup 4 --baseline baseline.json --max-regression-pct 15
+python tools/benchmark.py chat --workload summary-greedy --clients 2 --requests 30 --warmup 4 > baseline.json
+python tools/benchmark.py chat --workload summary-greedy --clients 2 --requests 30 --warmup 4 --baseline baseline.json --max-regression-pct 15
 ```
 
 The second command fails if throughput falls or P95 latency or time to first content rises
 beyond the tolerance. Use `--max-ttft-ms` for an absolute chat limit. Client times include
 transport and API processing. Keep the mode, clients, requests and warmup count identical.
+
+The default `summary` uses normal chat sampling. Use `summary-greedy` to set temperature
+to zero or `memory` to send the same prompt with the app's `X-Purpose: summary` header.
+Both use separate warm-up prompts. Compare completion token totals, alternate which build
+runs first and repeat in pairs to reduce bias from cached prompts and variable reply lengths.
 
 ## Users and limits
 
@@ -970,8 +975,9 @@ consistent. Models aren't included, since they can be downloaded again.
 - Back up now: `POST /api/backups` (admin), or
   `python llm_server.py backup --config <data>\config.json --backup-dir <folder>`.
 - List: `GET /api/backups`. Results are logged in `logs\backup.log`.
-- Restore: stop the server (`Stop-Service LLMServer` on a Windows server, `sudo systemctl stop
-  llm-server` on Linux), copy `config.json` and `accounts.db` into the data folder, `stats.db` into
+- To restore, stop the server (`Stop-Service LLMServer` on a Windows server, `sudo systemctl stop
+  llm-server` on Linux) and close reporting connections. Move the old `stats.db` and any matching
+  `-wal` and `-shm` files aside together. Copy `config.json` and `accounts.db` into the data folder, `stats.db` into
   its `logs` folder and the zip's `knowledge` folder over the data folder's, then start it again.
   On a Linux server, give the files back to the service: `sudo chown -R llmserver:llmserver <data>`
   (then `sudo chown -R llmcaddy:llmcaddy <data>/caddy`).

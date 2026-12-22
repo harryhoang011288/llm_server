@@ -98,7 +98,9 @@ class Backups:
                         else:
                             z.write(src, arc)
                     z.writestr("BACKUP.txt", "LLM Server backup made " + time.strftime("%Y-%m-%d %H:%M:%S") +
-                               ".\nTo restore: stop the server, then copy config.json and accounts.db into the "
+                               ".\nTo restore, stop the server and close reporting connections. Move the old "
+                               "stats.db, stats.db-wal and stats.db-shm aside together if present.\n"
+                               "Copy config.json and accounts.db into the "
                                "data folder,\nstats.db into its logs folder and the knowledge folder over the "
                                "data folder's knowledge folder.\n")
                 os.replace(part, final)

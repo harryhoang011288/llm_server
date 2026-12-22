@@ -16,6 +16,24 @@ def test_budget_rejects_regressions_and_missing_samples():
     assert check_budget({**run, "completed": 0, "latency": {}}, max_p95_ms=100)
 
 
+def test_controlled_summaries_use_distinct_accounting(make_server):
+    from tools.benchmark import compare_baseline
+    import sqlite3
+
+    server = make_server("--model", "m.gguf", "--llama-server", FAKE_ENGINE)
+    runs = [asyncio.run(measure("chat", server.port, 1, 1, workload))
+            for workload in ("summary-greedy", "memory")]
+    assert all(not check_budget(run) for run in runs)
+    with pytest.raises(ValueError, match="workload"):
+        compare_baseline(*runs, 10)
+    assert [r["sampling"]["temperature"] for r in server.engine_requests()] == [0, 0]
+    db = sqlite3.connect(server.dir / "logs" / "stats.db")
+    try:
+        assert db.execute("SELECT endpoint FROM requests ORDER BY rowid").fetchall() == [("chat",), ("summary",)]
+    finally:
+        db.close()
+
+
 def test_parallel_throughput_and_embedding_round_trips(make_server):
     server = make_server("--model", "m.gguf", "--llama-server", FAKE_ENGINE, "--parallel", "4",
                          "--embed-model", "e.gguf", "--embed-batch-ms", "50")

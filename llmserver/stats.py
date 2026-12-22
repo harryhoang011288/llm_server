@@ -30,6 +30,11 @@ class Stats:
         self._daily = {}
         self._daily_version = None
         with self.lock:
+            # Usage is a standalone database. Avoid creating and flushing a
+            # rollback journal for every short reply while keeping each
+            # reservation and settlement durable before returning.
+            self.db.execute("PRAGMA journal_mode=WAL").fetchone()
+            self.db.execute("PRAGMA synchronous=FULL")
             self.db.execute("""CREATE TABLE IF NOT EXISTS requests (
                 ts REAL, day TEXT, client TEXT, model TEXT, endpoint TEXT,
                 prompt_tokens INTEGER, completion_tokens INTEGER, ms INTEGER,

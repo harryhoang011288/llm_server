@@ -551,6 +551,11 @@ CREATE VIRTUAL TABLE chunks_fts USING fts5(text, content='chunks', content_rowid
 
 ### 6.4 `stats.db`
 
+Usage uses SQLite write-ahead logging with full synchronization on local storage.
+This lets summary settlements commit while a reporting connection holds a snapshot.
+Use SQLite's backup API for live copies because recent commits may still reside in
+`stats.db-wal`. The attached run and account databases retain their rollback journals.
+
 ```sql
 CREATE TABLE requests (
   ts REAL, day TEXT, client TEXT, model TEXT, endpoint TEXT,
