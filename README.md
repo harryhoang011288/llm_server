@@ -965,6 +965,11 @@ tries the previous settings and shows a warning in Settings and Self-check.
 
 ## Backups
 
+**Before upgrading to data format 2**, keep a verified backup of the format 1 data directory.
+The first edit converts each saved chat to ordered message rows. Older versions cannot
+read those messages. To downgrade, stop the gateway and restore the pre-upgrade backup
+in a separate directory. Changes since that backup stay in the format 2 database.
+
 With a backup folder set (server mode sets `<data folder>\backups`; on a PC use `-BackupDir`),
 the server makes one backup a day at 03:00 and keeps the newest 14. Each backup is one zip file
 with `config.json`, `accounts.db` (users and chats), `stats.db`, the knowledge base and your

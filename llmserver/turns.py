@@ -7,6 +7,7 @@ import uuid
 
 from fastapi import HTTPException
 
+from . import chat_store
 from .workers import document
 from .extract import FileError, MAX_FILE_CHARS
 
@@ -28,25 +29,18 @@ def user_message(deps, user, text, ids, cancel=None):
     return dict(role="user", text=text, files=files, createdAt=int(time.time() * 1000))
 
 
-def load(db, owner, cid):
-    row = db.execute("SELECT data FROM account.chats WHERE user_id=? AND id=?", (owner, cid)).fetchone()
-    return json.loads(row[0]) if row else None
-
-
-def save(db, owner, cid, chat):
+def save(db, owner, cid, chat, prefix):
     chat.update(revision=uuid.uuid4().hex, updated=int(time.time() * 1000))
-    data = json.dumps(chat)
-    if len(data) > 40 * 1024 * 1024:
-        raise HTTPException(413, "Conversation exceeds 40 MB")
-    db.execute("""INSERT INTO account.chats(user_id,id,title,updated,data) VALUES(?,?,?,?,?)
-                  ON CONFLICT(user_id,id) DO UPDATE SET updated=excluded.updated,data=excluded.data""",
-               (owner, cid, str(chat.get("title", ""))[:200], chat["updated"], data))
+    try:
+        chat_store.write(db, owner, cid, chat, attached=True, prefix=prefix)
+    except ValueError as exc:
+        raise HTTPException(413, "Conversation exceeds 40 MB") from exc
     db.execute("INSERT OR IGNORE INTO account.chat_meta(user_id,id) VALUES(?,?)", (owner, cid))
     return chat["revision"]
 
 
 def begin(db, owner, cid, rid, key, revision, new_message, parent, continuation):
-    chat = load(db, owner, cid)
+    chat, prefix = chat_store.load(db, owner, cid, attached=True, tail=0 if new_message and not parent else 2)
     if chat is None and new_message and revision is None:
         chat = dict(id=cid, messages=[], title=new_message["text"][:48] or "Attachment", revision=None)
     if not chat or revision != chat.get("revision", "legacy"):
@@ -72,7 +66,7 @@ def begin(db, owner, cid, rid, key, revision, new_message, parent, continuation)
     messages.append(response)
     db.execute("""INSERT INTO account.chat_turns(user_id,cid,run_id,request_id,question_id,created,status)
                   VALUES(?,?,?,?,?,?,'active')""", (owner, cid, rid, key, str(question), time.time()))
-    return save(db, owner, cid, chat)
+    return save(db, owner, cid, chat, prefix)
 
 
 def answer(events, status, current):
@@ -116,7 +110,10 @@ def finish(db, rid, status):
     if not row:
         return None  # deleted chat or standalone job
     owner, cid = row
-    chat = load(db, owner, cid)
+    chat, prefix = chat_store.load(db, owner, cid, attached=True, tail=1)
+    if prefix[0] and chat["messages"][-1].get("runId") != rid:
+        # An older pending approval may be declined after later edits.
+        chat, prefix = chat_store.load(db, owner, cid, attached=True)
     current = next((m for m in chat["messages"] if m.get("runId") == rid), None)
     if current is None:
         db.execute("UPDATE account.chat_turns SET status=? WHERE run_id=?", (status, rid))
@@ -129,9 +126,9 @@ def finish(db, rid, status):
         index = chat["messages"].index(current)
         chat["messages"][index] = message
         try:
-            return save(db, owner, cid, chat)
+            return save(db, owner, cid, chat, prefix)
         except HTTPException:
             # Keep the full answer in the turn row even for a nearly full snapshot.
             chat["messages"][index] = dict(role="assistant", runId=rid, status=status, finish="error",
                                         answer="Conversation full. Retrieve this reply from the messages endpoint.")
-            return save(db, owner, cid, chat)
+            return save(db, owner, cid, chat, prefix)
