@@ -11,7 +11,8 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import state as shared
-from .api_generation import GenerationResponse, collect
+from .backends import IncompleteGeneration
+from .api_generation import GenerationResponse, collect, generation_error_status
 from .plan_metrics import PlanMetrics, Sample
 from .plan_runtime import Strategies, task_type
 from .plan_roles import label_target
@@ -79,11 +80,7 @@ def register(app, deps):
 
     @app.post("/v1/embeddings")
     async def embeddings(body: dict, request: Request):
-        inp = body.get("input")
-        texts = [inp] if isinstance(inp, str) else [str(x) for x in (inp or [])]
-        if not texts:
-            raise HTTPException(status_code=400, detail="'input' is required")
-        vecs, toks = await do_embed(texts, request, "embeddings")
+        vecs, toks = await do_embed(body.get("input"), request, "embeddings")
         return {"object": "list", "model": embedder.name,
                 "data": [{"object": "embedding", "index": i, "embedding": v} for i, v in enumerate(vecs)],
                 "usage": {"prompt_tokens": toks, "total_tokens": toks}}
@@ -257,11 +254,17 @@ def register(app, deps):
                                    "steps": piece["steps"], "mode": mode}
                     elif isinstance(piece, dict) and "usage" in piece:
                         preview_stats = piece
-                if not preview:
-                    raise HTTPException(status_code=503, detail="Plan preview unavailable")
-                return {**preview, "usage": preview_stats.get("usage")}
-            finally:
-                await record(preview_stats, 0, bool(preview))
+            except HTTPException:
+                raise  # queue rejection or disconnect before a result
+            except Exception as exc:
+                await record(preview_stats, 0, False)
+                if isinstance(exc, IncompleteGeneration):
+                    raise HTTPException(502, str(exc)) from exc
+                raise
+            await record(preview_stats, 0, bool(preview))
+            if not preview:
+                raise HTTPException(status_code=503, detail="Plan preview unavailable")
+            return {**preview, "usage": preview_stats.get("usage")}
 
         if req.stream:
             async def events(pieces):
@@ -338,7 +341,7 @@ def register(app, deps):
             await record({}, 0, False)
             if isinstance(e, ToolProtocolError):
                 return JSONResponse(status_code=502, content={"error": {"type": "invalid_tool_call", "message": str(e)}})
-            status = 504 if isinstance(e, TimeoutError) else 500
+            status = generation_error_status(e)
             return JSONResponse(status_code=status, content={"error": {"message": str(e)}})
         await record(stats, len(text))
         if checker:

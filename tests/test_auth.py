@@ -383,3 +383,19 @@ def test_legacy_chat_metadata(tmp_path):
     assert accounts.list_chats("u", folder="Archive")[0]["id"] == "0"
     accounts.organize_chats("u", ["0"], {"favorite": False})
     accounts.db.close()
+
+
+def test_key_creation_requires_valid_owner_when_supplied(make_server):
+    s = make_server("--model", "echo")
+    admin = s.get("/api/me").json()["user"]
+    member = s.post("/api/users", json={"username": "reader", "password": "reader-test-123"}).json()
+    for name, fields, owner in (("default", {}, admin), ("explicit", {"user": member["id"]}, member)):
+        r = s.post("/api/keys", json={"name": name, **fields}).raise_for_status().json()
+        assert (r["user"], r["username"]) == (owner["id"], owner["username"])
+        with s.remote(headers={"X-API-Key": r["key"]}) as client:
+            assert client.get("/api/me").json()["user"]["id"] == owner["id"]
+    s.client.patch("/api/users/" + member["id"], json={"disabled": True}).raise_for_status()
+    before = s.get("/api/keys").json()["keys"]
+    for bad in (member["id"], "stale", None, "", []):
+        assert s.post("/api/keys", json={"name": "invalid", "user": bad}).status_code == 400
+    assert s.get("/api/keys").json()["keys"] == before

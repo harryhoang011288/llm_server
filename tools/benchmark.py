@@ -21,11 +21,16 @@ def percentiles(samples):
             for p in (50, 95) if ordered}
 
 
-async def chat(client, index, start):
-    prefix = "The field team measured soil moisture at dawn. " * 64
-    payload = {"messages": [{"role": "user", "content": prefix + f"Summarize in one sentence. Trial {index}."}],
-               "stream": True, "max_tokens": 32, "chat_template_kwargs": {"enable_thinking": False}}
-    first = None
+async def chat(client, index, start, workload="summary"):
+    if workload == "count":
+        prompt = f"Test case {index}. List the integers from 1 to 100, separated by commas. Start now."
+        payload = {"messages": [{"role": "user", "content": prompt}], "stream": True,
+                   "temperature": 0, "max_tokens": 24}
+    else:
+        prefix = "The field team measured soil moisture at dawn. " * 64
+        payload = {"messages": [{"role": "user", "content": prefix + f"Summarize in one sentence. Trial {index}."}],
+                   "stream": True, "max_tokens": 32, "chat_template_kwargs": {"enable_thinking": False}}
+    first = tokens = None
     async with client.stream("POST", "/v1/chat/completions", json=payload) as response:
         response.raise_for_status()
         async for line in response.aiter_lines():
@@ -35,26 +40,33 @@ async def chat(client, index, start):
             if data == "[DONE]":
                 if first is None:
                     raise ValueError("no output")
-                return first
+                return first, tokens
             event = json.loads(data)
             if "error" in event:
                 raise ValueError("stream error")
+            count = (event.get("usage") or {}).get("completion_tokens")
+            if type(count) is int and count >= 0:
+                tokens = count
             for choice in event.get("choices", []):
                 if first is None and choice.get("delta", {}).get("content"):
                     first = time.perf_counter() - start
     raise ValueError("incomplete stream")
 
 
-async def measure(mode, port, clients, requests):
+async def measure(mode, port, clients, requests, workload="summary", offset=0):
     latencies, first_tokens, errors = [], [], Counter()
-    jobs = iter(range(requests))
+    completion_counts = []
+    jobs = iter(range(offset, offset + requests))
 
     async def worker():
         for i in jobs:
             start = time.perf_counter()
             try:
                 if mode == "chat":
-                    first_tokens.append(await chat(client, i, start))
+                    first, tokens = await chat(client, i, start, workload)
+                    first_tokens.append(first)
+                    if tokens is not None:
+                        completion_counts.append(tokens)
                 else:
                     response = await client.post("/v1/embeddings", json={"input": f"sample number {i}"})
                     response.raise_for_status()
@@ -71,9 +83,16 @@ async def measure(mode, port, clients, requests):
         start = time.perf_counter()
         await asyncio.gather(*(worker() for _ in range(clients)))
         elapsed = time.perf_counter() - start
-    return {"mode": mode, "clients": clients, "requests": requests, "completed": len(latencies),
-            "errors": dict(errors), "requests_per_second": round(len(latencies) / elapsed, 2),
-            "latency": percentiles(latencies), "first_content": percentiles(first_tokens)}
+    result = {"mode": mode, "clients": clients, "requests": requests, "completed": len(latencies),
+              "errors": dict(errors), "requests_per_second": round(len(latencies) / elapsed, 2),
+              "latency": percentiles(latencies), "first_content": percentiles(first_tokens)}
+    if mode == "chat":
+        result["workload"] = workload
+    # Only report aggregate throughput when every successful reply has usage.
+    if completion_counts and len(completion_counts) == len(latencies):
+        result["completion_tokens"] = sum(completion_counts)
+        result["completion_tokens_per_second"] = round(sum(completion_counts) / elapsed, 2)
+    return result
 
 
 def check_budget(result, min_rps=None, max_p95_ms=None, max_ttft_ms=None):
@@ -95,6 +114,8 @@ def compare_baseline(result, baseline, tolerance):
     if not isinstance(baseline, dict) or any(result.get(key, 0) != baseline.get(key, 0)
             for key in ("mode", "clients", "requests", "warmup")):
         raise ValueError("Baseline must match mode, clients, requests and warmup")
+    if result.get("workload", "summary") != baseline.get("workload", "summary"):
+        raise ValueError("Baseline must match the chat workload")
     if baseline.get("failures") or baseline.get("errors") != {} or baseline.get("completed") != result["requests"]:
         raise ValueError("Baseline must be a successful run")
 
@@ -116,6 +137,8 @@ def compare_baseline(result, baseline, tolerance):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("chat", "embeddings"))
+    parser.add_argument("--workload", choices=("summary", "count"), default="summary",
+                        help="Chat prompt style. Use count for short, repeatable 24-token generations.")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--clients", type=int, default=4)
     parser.add_argument("--requests", type=int, default=20)
@@ -126,6 +149,8 @@ if __name__ == "__main__":
     parser.add_argument("--baseline", type=Path, help="Compare against a previous successful JSON run")
     parser.add_argument("--max-regression-pct", type=float, default=15, help="Allowed regression from baseline (default 15%%)")
     args = parser.parse_args()
+    if args.workload == "count" and args.mode != "chat":
+        parser.error("--workload count requires chat mode")
     if args.max_ttft_ms is not None and args.mode != "chat":
         parser.error("--max-ttft-ms only applies to chat")
     if args.warmup < 0 or not 0 <= args.max_regression_pct < 100:
@@ -136,10 +161,11 @@ if __name__ == "__main__":
     if not 1 <= args.clients <= 100 or args.requests < args.clients:
         parser.error("use 1 to 100 clients and at least one request per client")
     if args.warmup:
-        warm = asyncio.run(measure(args.mode, args.port, min(args.clients, args.warmup), args.warmup))
+        warm = asyncio.run(measure(args.mode, args.port, min(args.clients, args.warmup), args.warmup,
+                                   args.workload, offset=max(1000, args.requests) if args.workload == "count" else 0))
         if check_budget(warm):
             parser.error("warmup failed: " + str(warm["errors"]))
-    result = asyncio.run(measure(args.mode, args.port, args.clients, args.requests))
+    result = asyncio.run(measure(args.mode, args.port, args.clients, args.requests, args.workload))
     result["warmup"] = args.warmup
     failures = check_budget(result, args.min_rps, args.max_p95_ms, args.max_ttft_ms)
     if args.baseline:

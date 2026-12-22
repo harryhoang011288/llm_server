@@ -372,3 +372,55 @@ def test_supervisor_cleans_up_engines_of_a_crashed_server(tmp_path):
     finally:
         sup.terminate()
         sup.wait(30)
+
+
+def test_automatic_thread_limit_respects_affinity_and_parent_quota(monkeypatch, tmp_path):
+    from llmserver import models
+
+    monkeypatch.setattr(models, "physical_cores", lambda: 8)
+    monkeypatch.setattr(models.os, "sched_getaffinity", lambda pid: set(range(16)), raising=False)
+    membership = tmp_path / "membership"
+    membership.write_text("0::/parent/child\n")
+    parent = tmp_path / "parent"
+    child = parent / "child"
+    child.mkdir(parents=True)
+    (child / "cpu.max").write_text("max 100000")
+    assert models.cpu_thread_limit(tmp_path, membership) == 0
+    (parent / "cpu.max").write_text("400000 100000")
+    assert models.cpu_thread_limit(tmp_path, membership) == 4
+    (parent / "cpu.max").write_text("450000 100000")
+    assert models.cpu_thread_limit(tmp_path, membership) == 4
+    monkeypatch.setattr(models.os, "sched_getaffinity", lambda pid: {1, 2})
+    assert models.cpu_thread_limit(tmp_path, membership) == 2
+    (tmp_path / "cpu.max").write_text("50000 100000")
+    assert models.cpu_thread_limit(tmp_path, membership) == 1
+    (tmp_path / "cpu.max").write_text("invalid")
+    assert models.cpu_thread_limit(tmp_path, membership) == 2
+
+
+@pytest.mark.parametrize("threads, expected", [(0, 2), (3, 3)])
+def test_engine_thread_override_and_stream_client_setup(tmp_path, monkeypatch, threads, expected):
+    import threading
+    from llmserver import backends
+
+    monkeypatch.setattr(backends, "cpu_thread_limit", lambda: 2)
+    monkeypatch.setenv("FAKE_LOAD_SECONDS", "0.01")
+    engine = backends.LlamaServerBackend(str(FAKE_ENGINE), "m.gguf", 4096, 0,
+                                         log_dir=str(tmp_path), threads=threads)
+    try:
+        args = engine.proc.args
+        assert args[args.index("-t") + 1] == str(expected)
+        create = httpx.AsyncClient
+        contexts = []
+
+        def client(**options):
+            contexts.append(options.get("verify"))
+            return create(**options)
+
+        monkeypatch.setattr(httpx, "AsyncClient", client)
+        for _ in range(2):
+            parts = list(engine.stream([{"role": "user", "content": "hello"}], threading.Event()))
+            assert parts[-1]["finish_reason"] == "stop"
+        assert len(contexts) == 2 and contexts[0] is contexts[1] is engine._ssl_context
+    finally:
+        engine.close()

@@ -180,3 +180,35 @@ def test_api_database_work_runs_off_loop(tmp_path, monkeypatch):
     finally:
         stats.db.close()
         accounts.db.close()
+
+
+def test_embedding_rejection_keeps_unaffected_requests_batched():
+    async def run():
+        fake = Embedder()
+        batch = EmbeddingBatcher(fake, 10)
+        inputs = [["a" * n] for n in range(1, 17)]
+        inputs[9] = ["reject"]
+        results = await asyncio.gather(*(batch.embed(x) for x in inputs), return_exceptions=True)
+        await batch.close()
+        assert isinstance(results[9], EmbeddingInputError)
+        assert all(result == [[i + 1]] for i, result in enumerate(results) if i != 9)
+        assert len(fake.calls) == 9  # original batch plus two calls at each of four levels
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("window", [0, 10])
+def test_embedding_bad_input_is_not_a_transient_failure(make_server, window):
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "echo", "--embed-model", "e.gguf",
+                    "--embed-batch-ms", str(window))
+    deadline = time.monotonic() + 15
+    while s.get("/health").json()["embeddings"] != "ok":
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    for path in ("/v1/embeddings", "/api/embed"):
+        for value in (3, None, [], [12, 34], {"text": "abc"}, ["text", None]):
+            assert s.post(path, json={"input": value}).status_code == 400
+        assert s.post(path, json={"input": "reject embedding input"}).status_code == 400
+        assert s.post(path, json={"input": ["ok"]}).status_code == 200
+    assert s.post("/api/embeddings", json={"prompt": 123}).status_code == 400
+    assert s.get("/api/stats").json()["total"]["requests"] == 4

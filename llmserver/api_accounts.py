@@ -144,7 +144,7 @@ def register(app, deps):
                           "created": k.get("created"), "last_used": used.get(k["name"]),
                           "user": names.get(k["user"], "(deleted account)") if k.get("user") else admin["username"]}
                          for k in auth.keys],
-                "users": [{"id": x["id"], "username": x["username"]} for x in auth.accounts.all()]}
+                "users": [{"id": x["id"], "username": x["username"]} for x in auth.accounts.all() if not x["disabled"]]}
 
     @app.post("/api/keys")
     def create_key(body: dict, request: Request):
@@ -154,7 +154,13 @@ def register(app, deps):
         name = re.sub(r"\s+", " ", str(body.get("name") or "")).strip()[:40]
         if not name:
             raise HTTPException(status_code=400, detail="Give the key a name, e.g. the app's name")
-        owner = auth.accounts.get(body.get("user")) or auth.accounts.admin()
+        if "user" in body:
+            uid = body["user"]
+            owner = auth.accounts.get(uid) if isinstance(uid, str) else None
+        else:
+            owner = auth.accounts.admin()
+        if not owner or owner["disabled"]:
+            raise HTTPException(status_code=400, detail="Choose an existing, enabled key owner")
         key = "sk-local-" + secrets.token_urlsafe(24)
 
         def add(cfg):
@@ -164,7 +170,7 @@ def register(app, deps):
             keys.append({"id": uuid.uuid4().hex[:8], "name": name, "prefix": key[:13] + "…", "user": owner["id"],
                          "hash": hashlib.sha256(key.encode()).hexdigest(), "created": time.time()})
         update_json(auth.config_path, add)
-        return {"key": key, "name": name}
+        return {"key": key, "name": name, "user": owner["id"], "username": owner["username"]}
 
     @app.delete("/api/keys/{kid}")
     def delete_key(kid: str, request: Request):

@@ -19,6 +19,8 @@ class Stats:
         self.lock = threading.Lock()
         self._pending_lock = threading.Lock()
         self._pending = []
+        self._daily = {}
+        self._daily_version = None
         with self.lock:
             self.db.execute("""CREATE TABLE IF NOT EXISTS requests (
                 ts REAL, day TEXT, client TEXT, model TEXT, endpoint TEXT,
@@ -49,20 +51,38 @@ class Stats:
                         self.db.executemany("INSERT INTO requests (ts, day, client, model, endpoint, prompt_tokens, "
                                             "completion_tokens, ms, tps, ok, user_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                                             rows)
+                    # Only advance cached totals after the entire batch commits.
+                    for _, day, _, _, kind, sent, received, _, _, _, uid in rows:
+                        totals = self._daily.get(uid)
+                        if totals is not None and day == self._daily_version[0]:
+                            totals["messages"] += kind in MESSAGE_ENDPOINTS
+                            totals["extras"] += kind in EXTRA_ENDPOINTS
+                            totals["tokens"] += sent + received
         except sqlite3.Error as e:
             print("stats error:", e)
 
     def today(self, user_id: str) -> dict:
         """Messages, tokens and extras (tool results, summaries) a user has used today (for daily limits)."""
-        m_marks, x_marks = ",".join("?" * len(MESSAGE_ENDPOINTS)), ",".join("?" * len(EXTRA_ENDPOINTS))
         with self.lock:
+            # SQLite changes data_version only for commits by other connections.
+            day = time.strftime("%Y-%m-%d")
+            version = (day, self.db.execute("PRAGMA data_version").fetchone()[0])
+            if self._daily_version != version:
+                self._daily.clear()
+                self._daily_version = version
+            if user_id in self._daily:
+                return self._daily[user_id].copy()
+            m_marks = ",".join("?" * len(MESSAGE_ENDPOINTS))
+            x_marks = ",".join("?" * len(EXTRA_ENDPOINTS))
             m, t, x = self.db.execute(
                 f"SELECT SUM(CASE WHEN endpoint IN ({m_marks}) THEN 1 ELSE 0 END), "
                 "SUM(prompt_tokens + completion_tokens), "
                 f"SUM(CASE WHEN endpoint IN ({x_marks}) THEN 1 ELSE 0 END) "
                 "FROM requests WHERE day = ? AND user_id = ?",
-                (*MESSAGE_ENDPOINTS, *EXTRA_ENDPOINTS, time.strftime("%Y-%m-%d"), user_id)).fetchone()
-        return {"messages": m or 0, "tokens": t or 0, "extras": x or 0}
+                (*MESSAGE_ENDPOINTS, *EXTRA_ENDPOINTS, day, user_id)).fetchone()
+            totals = {"messages": m or 0, "tokens": t or 0, "extras": x or 0}
+            self._daily[user_id] = totals
+            return totals.copy()
 
     def summary(self, days: int = 30, user_id: Optional[str] = None) -> dict:
         since = time.strftime("%Y-%m-%d", time.localtime(time.time() - (days - 1) * 86400))

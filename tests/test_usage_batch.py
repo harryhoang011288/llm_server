@@ -42,3 +42,29 @@ def test_concurrent_records_commit_before_return(tmp_path):
         assert len(commits) == 2
     finally:
         stats.db.close()
+
+
+def test_daily_totals_follow_commits_external_changes_and_midnight(tmp_path, monkeypatch):
+    path = str(tmp_path / "stats.db")
+    stats = Stats(path)
+    other = Stats(path)
+    scans = []
+    stats.db.set_trace_callback(lambda sql: scans.append(sql) if "SUM(CASE" in sql else None)
+    try:
+        stats.record("c", "m", "chat", 1, 2, user_id="a")
+        snapshot = stats.today("a")
+        snapshot["messages"] += 100  # admission adds pending reservations to a private copy
+        stats.record("c", "m", "summary", 3, 4, user_id="a")
+        stats.record("c", "m", "embeddings", 5, user_id="a")
+        stats.record("c", "m", "ollama chat", 6, user_id="b")
+        assert stats.today("a") == {"messages": 1, "extras": 1, "tokens": 15}
+        assert len(scans) == 1
+        other.record("c", "m", "ollama generate", 2, 1, user_id="a")
+        assert stats.today("a") == {"messages": 2, "extras": 1, "tokens": 18}
+        assert len(scans) == 2
+        monkeypatch.setattr(time, "strftime", lambda fmt: "2099-01-01")
+        assert stats.today("a") == {"messages": 0, "tokens": 0, "extras": 0}
+        assert len(scans) == 3
+    finally:
+        stats.db.close()
+        other.db.close()

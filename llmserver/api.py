@@ -6,13 +6,15 @@ register(app, deps), where deps holds the shared objects and helpers made here."
 import asyncio
 import os
 import time
+from collections import Counter
 from typing import TYPE_CHECKING, List, Optional
+from weakref import WeakValueDictionary
 
 from . import state as shared
 from .paths import HERE
 from .releases import VERSION
 from .accounts import Auth, EXTRAS_FREE, EXTRAS_PER_MESSAGE, MIN_PASSWORD
-from .backends import Backend, stop_all_engines, text_only
+from .backends import Backend, EmbeddingInputError, stop_all_engines, text_only
 from .embeddings import EmbedHolder, EmbeddingBatcher
 from .models import ModelManager
 from .monitoring import ResourceMonitor, prometheus
@@ -136,13 +138,51 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
         await asyncio.to_thread(usage_db.record, client_of(request), model, endpoint, *a,
                                 user_id=user_of(request)["id"], **k)
 
+    # One event loop serves both APIs. Serialize only admission and settlement
+    # for the same account, never a model run or the wait for a slot.
+    locks = WeakValueDictionary()
+    pending = Counter()
+
+    def release(state):
+        key = state.pop("quota_reservation", None)
+        if key is not None:
+            pending[key] -= 1
+            if not pending[key]:
+                del pending[key]
+
+    def quota_lifetime(app):
+        # Pure ASGI: call_next returns before streaming and queue waits finish.
+        async def wrapped(scope, receive, send):
+            try:
+                await app(scope, receive, send)
+            finally:
+                release(scope.get("state", {}))  # validation, overload, disconnect
+        return wrapped
+
+    app.add_middleware(quota_lifetime)
+
     async def enforce(request, kind: Optional[str] = None):
         """Daily limits for members (the admin has none). kind "message" counts against the message
         limit; "extra" (tool results, summaries) is capped per message sent today. Returns (user, limits)."""
         u = user_of(request)
         if u["role"] == "admin":
             return u, {}
-        lim, used = u["limits"], await asyncio.to_thread(usage_db.today, u["id"])
+        lim = u["limits"]
+        if kind and lim.get("messages_per_day"):
+            lock = locks.setdefault(u["id"], asyncio.Lock())
+            async with lock:
+                key = (u["id"], time.strftime("%Y-%m-%d"), kind)
+                used = await asyncio.to_thread(usage_db.today, u["id"])
+                used[kind + "s"] += pending[key]
+                check_limits(lim, used, kind)
+                pending[key] += 1
+                request.state.quota_reservation = key
+                request.state.quota_lock = lock
+        elif lim.get("tokens_per_day"):
+            check_limits(lim, await asyncio.to_thread(usage_db.today, u["id"]), kind)
+        return u, lim
+
+    def check_limits(lim, used, kind):
         per_day = lim.get("messages_per_day")
         if kind == "message" and per_day and used["messages"] >= per_day:
             raise HTTPException(status_code=429, detail=f"You've reached today's limit of "
@@ -153,7 +193,6 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
         if lim.get("tokens_per_day") and used["tokens"] >= lim["tokens_per_day"]:
             raise HTTPException(status_code=429, detail=f"You've reached today's limit of "
                                 f"{lim['tokens_per_day']:,} tokens. It resets at midnight.")
-        return u, lim
 
     def allowed_collections(request) -> List[str]:
         names = [c["name"] for c in shared.KB.collections()] if shared.KB else []
@@ -229,15 +268,26 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
             u = st.get("usage") or {}
             prompt = u.get("prompt_tokens") or sum(len(str(m.get("content"))) for m in msgs) // 4
             completion = u.get("completion_tokens") or text_len // 4
-            await rec(request, backend.name, endpoint, prompt, completion,
-                      int((time.time() - t0) * 1000), st.get("tokens_per_second"), ok)
+            args = (backend.name, endpoint, prompt, completion,
+                    int((time.time() - t0) * 1000), st.get("tokens_per_second"), ok)
+            lock = getattr(request.state, "quota_lock", None)
+            if lock is None:
+                await rec(request, *args)
+            else:
+                async with lock:
+                    await rec(request, *args)
+                    release(request.scope["state"])
         return record
 
     def owner_only(request):
         if getattr(request.state, "via", "") == "key":
             raise HTTPException(status_code=403, detail="API keys can't manage keys; use the web page")
 
-    async def do_embed(texts: List[str], request, endpoint: str):
+    async def do_embed(texts, request, endpoint: str):
+        if isinstance(texts, str):
+            texts = [texts]
+        if not isinstance(texts, list) or not texts or not all(isinstance(t, str) for t in texts):
+            raise HTTPException(400, "'input' must be a string or a nonempty list of strings")
         if not embedder:
             raise HTTPException(status_code=501, detail="Embeddings are not enabled")
         await enforce(request)
@@ -246,7 +296,8 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
             vecs = await batches.embed(texts)
         except RuntimeError as e:
             await rec(request, embedder.name, endpoint, ok=False)
-            raise HTTPException(status_code=503, detail=str(e))
+            status = 400 if isinstance(e, EmbeddingInputError) else 503
+            raise HTTPException(status_code=status, detail=str(e)) from e
         toks = sum(len(t) // 4 + 1 for t in texts)
         await rec(request, embedder.name, endpoint, toks, 0, int((time.time() - t0) * 1000))
         return vecs, toks

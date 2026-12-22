@@ -106,12 +106,13 @@ class EmbeddingBatcher:
     async def embed(self, texts):
         if self.closed:
             raise RuntimeError("Embedding service is stopping")
-        if not self.window or not texts:
-            return await asyncio.to_thread(self.embedder.embed, texts)
-        if len(self.pending) >= self.MAX_PENDING:
-            raise RuntimeError("Embedding queue full, try again shortly")
         loop = asyncio.get_running_loop()
         reply = loop.create_future()
+        if not self.window or not texts:
+            await self._dispatch([(texts, reply)])
+            return await reply
+        if len(self.pending) >= self.MAX_PENDING:
+            raise RuntimeError("Embedding queue full, try again shortly")
         size = 0
         for text in texts:
             if len(text) > self.MAX_BYTES:
@@ -157,14 +158,18 @@ class EmbeddingBatcher:
         except Exception as exc:
             if isinstance(exc, EmbeddingInputError) and len(group) > 1:
                 # Isolate rejected input without exposing another caller's error details.
-                for texts, reply in group:
-                    if not reply.cancelled():
-                        await self._dispatch([(texts, reply)])
+                # Bisect at request boundaries so unaffected inputs stay batched.
+                mid = len(group) // 2
+                for half in (group[:mid], group[mid:]):
+                    live = [entry for entry in half if not entry[1].done()]
+                    if live:
+                        await self._dispatch(live)
                 return
             for _, reply in group:
                 if not reply.done():
                     message = str(exc) if len(group) == 1 else "Embedding batch failed"
-                    reply.set_exception(RuntimeError(message))
+                    error = EmbeddingInputError if isinstance(exc, EmbeddingInputError) else RuntimeError
+                    reply.set_exception(error(message))
             return
         offset = 0
         for texts, reply in group:

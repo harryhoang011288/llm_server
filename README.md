@@ -232,8 +232,10 @@ take a minute or more of thinking at this speed. The 9B model gives
 about 4.5 tokens per second (3.1 each with two at once). Reading a long chat is slow on a CPU: the
 long-chat summary of a ~6,500-token chat took about 100 seconds. llama-server's memory for reusing
 earlier prompts is capped at an eighth of RAM on a CPU (at most 2 GB) and a quarter with a GPU. Speed grows with memory bandwidth and cores; a
-9B model is roughly half as fast. Threads default to llama.cpp's choice (the physical cores);
-`-Threads n` / `--threads n` or `"threads"` in `config.json` changes it. On a CPU-only machine the
+9B model is roughly half as fast. Threads default to llama.cpp’s choice on unrestricted hosts.
+On Linux, CPU mode caps automatic threads to the process affinity and visible cgroup v2
+quota. Set `-Threads n` / `--threads n`
+or `"threads"` in `config.json` to override this choice. On a CPU-only machine the
 Models panel shows RAM instead of GPU memory, and "fits" means "fits in RAM".
 
 ## Linux (Ubuntu 22.04 / 24.04)
@@ -477,7 +479,7 @@ Each flag can also be set with an environment variable (`LLM_` plus the name in 
 | `--parallel` | 2 | Replies generated at once (1, 2 or 4) |
 | `--gpu-layers` | -1 | Layers on the GPU (-1 = all) |
 | `--device` | gpu | `cpu`: no GPU, the engine runs on the processor (`-ngl 0`); config.json `"device"` |
-| `--threads` | 0 | CPU threads for the engine (0 = llama.cpp's choice); config.json `"threads"` |
+| `--threads` | 0 | CPU threads for the engine (0 = automatic, respects Linux CPU limits), config.json `"threads"` |
 | `--kv-cache` | q8_0 | How the chat engine stores the conversation's memory (KV cache): `q8_0` takes about half the memory of `f16` for practically the same answers, `q4_0` less still; config.json `"kv_cache"` |
 | `--host` / `--port` | 127.0.0.1 / 8000 | Where to listen |
 | `--mcp-worker-port` | 8002 | Private Office worker on 127.0.0.1. Use 0 for an available port. |
@@ -584,10 +586,15 @@ run. These calls count toward usage. Repeat the runs after the model has warmed 
 ```sh
 python tools/benchmark.py embeddings --clients 8 --requests 80
 python tools/benchmark.py chat --clients 4 --requests 20
+python tools/benchmark.py chat --workload count --clients 4 --requests 16 --warmup 4
 ```
 
 Use `--port` for a server on a port other than 8000. The tool reports successful requests per
 second, errors, median and 95th percentile latency, and time to first chat content.
+For chat it also reports aggregate completion tokens per second when every successful
+request returns usage. The default summary workload uses a long shared prefix. The
+count workload uses short numbered prompts, temperature zero and a 24-token maximum.
+Keep the workload and prompt cache state consistent when comparing runs.
 
 ## Server performance and shutdown
 
