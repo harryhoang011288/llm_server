@@ -52,12 +52,17 @@ STOP = threading.Event()   # set when we're asked to stop (Ctrl+C, Ctrl+Break, S
 
 
 def log(msg: str):
-    os.makedirs(LOGS, exist_ok=True)
-    with open(os.path.join(LOGS, "watchdog.log"), "a", encoding="utf-8") as f:
-        f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + msg + "\n")
+    """Never raises: a full disk or a locked file must not end the watchdog."""
+    try:
+        os.makedirs(LOGS, exist_ok=True)
+        with open(os.path.join(LOGS, "watchdog.log"), "a", encoding="utf-8") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + msg + "\n")
+    except OSError:
+        pass
 
 
 def write_state(**kw):
+    """For the tray icon only, so like log() it never raises."""
     path = os.path.join(LOGS, "watchdog-state.json")
     try:
         with open(path, encoding="utf-8") as f:
@@ -66,9 +71,18 @@ def write_state(**kw):
         st = {}
     st.update(kw)
     tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(st, f, indent=2)
-    os.replace(tmp, path)
+    for _ in range(20):
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(st, f, indent=2)
+            os.replace(tmp, path)
+            return
+        except PermissionError:  # Windows: the tray is reading the file this moment
+            time.sleep(0.05)
+        except OSError as e:
+            log(f"can't write {path}: {e}")
+            return
+    log(f"can't write {path}: it stayed locked")
 
 
 def take_lock():

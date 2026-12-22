@@ -15,6 +15,8 @@ First versioned distribution of LLM Server.
 - Keep codes with leading zeros, phone numbers and very long numbers as text in created Excel files. Convert Mb and Gb as bits. Keep brackets that belong to a web link.
 - Delete only LLM Server's own files when uninstalling, so other files in a shared data or backup folder stay.
 - Show an error when a button's action fails. Stop files of two knowledge base collections from mixing when switching quickly.
+- Keep the watchdog running when its state file or log cannot be written, for example while the tray reads it.
+- Store knowledge base files whose names Windows cannot use, such as `Report 10:30.pdf`. Keep a running download when another model in its folder is deleted.
 
 - Support three inference slots and explicit llama.cpp prompt batch sizes. Compare slot counts, context and batch settings with the peak load driver.
 - Allow one small model round to use otherwise idle context while protecting the next grant for the waiting request. Count these grants in the monitor and Prometheus.

@@ -184,3 +184,65 @@ def test_indexing_waits_for_a_free_document_worker(tmp_path):
         assert kb.docs()[0]["status"] == "indexing"
     assert until(lambda: kb.docs()[0]["status"] == "ready")
     kb.db.close()
+
+
+def test_watchdog_survives_files_it_cannot_write(tmp_path, monkeypatch):
+    """The tray reads the state file every few seconds; on Windows a rename over it then fails."""
+    monkeypatch.syspath_prepend(os.path.join(ROOT, "windows"))
+    import supervise
+    monkeypatch.setattr(supervise, "LOGS", str(tmp_path / "logs"))
+    supervise.log("first")
+    supervise.write_state(server_restarts=1)
+    real, tries = os.replace, []
+
+    def busy(a, b):
+        tries.append(a)
+        if len(tries) < 3:
+            raise PermissionError(13, "in use")
+        real(a, b)
+    monkeypatch.setattr(supervise.os, "replace", busy)
+    supervise.write_state(server_restarts=2)
+    saved = json.loads((tmp_path / "logs" / "watchdog-state.json").read_text())
+    assert saved["server_restarts"] == 2 and len(tries) == 3
+
+    def full(*a, **k):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(supervise.os, "replace", full)
+    supervise.write_state(server_restarts=3)
+    monkeypatch.setattr(supervise.os, "makedirs", full)
+    supervise.log("disk full")
+
+
+@pytest.mark.parametrize("name", ["Report 10:30.txt", "What now?.txt", "con.txt", "tài liệu " * 25 + ".txt"])
+def test_documents_with_names_windows_cannot_store(tmp_path, name):
+    from llmserver.knowledge import KnowledgeBase
+    kb = KnowledgeBase(str(tmp_path), None)
+    try:
+        kb.create_collection("Work")
+        did = kb.add_file("Work", "C:\\docs\\" + name, b"The vacation policy allows twenty days off.")
+        end = time.time() + 30
+        while kb.docs()[0]["status"] not in ("ready", "error") and time.time() < end:
+            time.sleep(.05)
+        doc = kb.docs()[0]
+        assert (doc["name"], doc["status"]) == (name, "ready"), doc
+        path, shown = kb.doc_file(did)
+        assert shown == name
+        # a real file with the content, which a backup can copy
+        assert [p.read_bytes()[:12] for p in (tmp_path / "files").rglob("*") if p.is_file()] == [b"The vacation"]
+        assert kb.search("vacation policy")[0]["name"] == name
+    finally:
+        kb.db.close()
+
+
+def test_deleting_a_model_keeps_a_download_next_to_it(tmp_path):
+    from llmserver.models import ModelManager
+    folder = tmp_path / "repo"
+    folder.mkdir()
+    for n in ("old.gguf", "new.gguf.part", "mmproj-F16.gguf"):
+        (folder / n).write_bytes(b"GGUF")
+    m = ModelManager(SimpleNamespace(args=SimpleNamespace(model=str(tmp_path / "main.gguf"))), str(tmp_path), None)
+    m.delete("repo/old.gguf")
+    assert sorted(p.name for p in folder.iterdir()) == ["mmproj-F16.gguf", "new.gguf.part"]
+    (folder / "new.gguf.part").rename(folder / "new.gguf")
+    m.delete("repo/new.gguf")
+    assert not folder.exists()
