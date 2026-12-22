@@ -328,9 +328,20 @@ def install_update(pick) -> str:
     stop_server(wait=True)
     time.sleep(2)
     shutil.rmtree(old, ignore_errors=True)
-    _rename(eng, old)
-    _rename(new, eng)
-    _set_engine_path(os.path.join(eng, os.path.relpath(exe, new)))
+    moved = False
+    try:
+        _rename(eng, old)
+        moved = True
+        _rename(new, eng)
+        _set_engine_path(os.path.join(eng, os.path.relpath(exe, new)))
+    except (OSError, ValueError) as e:  # a locked file, for example: go on with the engine that worked
+        log(f"engine swap failed: {e}")
+        if moved:
+            shutil.rmtree(eng, ignore_errors=True)
+            _rename(old, eng)
+        shutil.rmtree(new, ignore_errors=True)
+        start_server()
+        return f"Update failed: {e}. The previous engine is still used."
     start_server()
     if _wait_ready():
         shutil.rmtree(old, ignore_errors=True)

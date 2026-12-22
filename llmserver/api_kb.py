@@ -110,13 +110,16 @@ def register(app, deps):
         floor = body.get("min_similarity")
         if floor is not None and (type(floor) not in (int, float) or not -1 <= floor <= 1):
             raise HTTPException(status_code=400, detail="min_similarity must be between -1 and 1")
+        k = body.get("k") or 5
+        if type(k) is not int:
+            raise HTTPException(status_code=400, detail="k must be a whole number")
+        k = max(1, min(k, 20))
         allowed = await asyncio.to_thread(allowed_collections, request)
         colls = body.get("collections")
         colls = [c for c in colls if c in allowed] if isinstance(colls, list) else allowed
         if not colls:
             return {"query": q, "results": []}
         await enforce(request)
-        k = max(1, min(int(body.get("k", 5) or 5), 20))
         await deps.reserve(request, cost=len(q) // 4 + 1, endpoint="kb search")
         t0 = time.time()
         try:

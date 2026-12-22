@@ -163,6 +163,7 @@ tools/benchmark_office.py  Deterministic exports and optional bilingual tool sel
 tests/test_workbook.py      XLSX tool regression checks. Generated cases live in tools/workbook_cases.py
 tests/test_office_tools.py  Office tools (files read back), FileStore, downloads owner-only end to end
 tests/test_draft_selfcheck.py  Draft model (when/why not, flags, Settings, fallback) and every self-check
+tests/test_robustness.py Hostile or slow web pages, page policy, indexing, embedding engine, backup and service recovery
 tests/test_units.py      Fast unit tests for helpers (no servers): think splitting, file extraction, chunking,
                          DuckDuckGo parsing, host/origin checks, sessions, passwords (~1 s)
 tests/test_linux_cpu.py  CPU engine flags, CPU presets/fit labels, engine-pick (release names), tray CPU build,

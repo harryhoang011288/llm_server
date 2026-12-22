@@ -268,6 +268,19 @@ def test_tray_engine_update_and_rollback(tray, monkeypatch, tmp_path):
     with pytest.raises(ValueError, match="checksum"):
         tray.install_update(dict(tray.check_update(), cudart_digest="sha256:" + "0" * 64))
     assert tray.installed_engine() == "b9500 cuda-13.4"
+    # a file that stays locked during the swap: the old engine goes back and the server starts again
+    rename, started = tray._rename, []
+
+    def locked(src, dst, tries=10):
+        if src.endswith("engine.new"):
+            raise PermissionError("locked")
+        rename(src, dst, tries)
+
+    monkeypatch.setattr(tray, "_rename", locked)
+    monkeypatch.setattr(tray, "start_server", lambda wait=False: started.append(1))
+    msg = tray.install_update(tray.check_update())
+    assert "previous engine is still used" in msg and started
+    assert tray.installed_engine() == "b9500 cuda-13.4" and (inst / "config.json").read_text() == good
     httpd.shutdown()
 
 
@@ -295,6 +308,39 @@ def test_build_installer_embeds_current_files(tmp_path):
 def test_powershell_static_checks():
     r = subprocess.run([sys.executable, str(ROOT / "tools" / "check_ps.py")], capture_output=True, text=True)
     assert r.returncode == 0, r.stdout
+
+
+@pytest.mark.skipif(not (shutil.which("powershell") or shutil.which("pwsh")), reason="PowerShell not installed")
+def test_installer_stops_at_unreadable_settings(tmp_path):
+    """Going on would write a new config.json without the password and the app keys."""
+    source = (ROOT / "windows" / "install.template.ps1").read_text(encoding="utf-8")
+    function = re.search(r"^function Read-EarlierConfig.*?^}", source, re.S | re.M).group()
+    assert source.count("= Read-EarlierConfig") == 2
+    script, cfg = tmp_path / "read.ps1", tmp_path / "config.json"
+    script.write_text(function + f"\n(Read-EarlierConfig '{cfg}').password_hash\n")
+    exe = shutil.which("powershell") or shutil.which("pwsh")
+    run = lambda: subprocess.run([exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+                                 capture_output=True, text=True)
+    cfg.write_text('{"password_hash": "keep-me"}')
+    assert run().stdout.strip() == "keep-me"
+    for broken in ('{"password_hash": "keep-me",', ""):
+        cfg.write_text(broken)
+        r = run()
+        assert r.returncode and "typo" in r.stderr
+
+
+@pytest.mark.parametrize("name,function,value", [("enable-lan.ps1", "Set-ConfigHost", "0.0.0.0"),
+                                                 ("enable-boot.ps1", "Set-BootFlag", "1")])
+def test_scripts_replace_settings_in_one_step(tmp_path, name, function, value):
+    source = (ROOT / "windows" / name).read_text(encoding="utf-8")
+    body = re.search(r"function " + function + r".*?[$]code = (.*?)\n    &", source, re.S).group(1)
+    code = "".join(re.findall(r'"([^"]*)"', body))
+    cfg = tmp_path / "config.json"
+    cfg.write_text('{"password_hash": "keep-me"}')
+    subprocess.run([sys.executable, "-c", code, str(cfg), value], check=True)
+    got = json.loads(cfg.read_text())
+    assert got.pop("password_hash") == "keep-me" and list(got.values()) in ([value], [True])
+    assert "os.replace" in code and [f.name for f in tmp_path.iterdir()] == ["config.json"]
 
 
 @pytest.mark.skipif(not (shutil.which("powershell") or shutil.which("pwsh")), reason="PowerShell not installed")

@@ -31,7 +31,7 @@ def indexed(kb, did, expected="ready"):
 
 def test_replacement_only_publishes_after_success(tmp_path, monkeypatch):
     attempts = []
-    def parse(name, data, index):
+    def parse(name, data, index, **kw):
         if data == b"broken":
             raise ValueError("bad input")
         if data == b"updated" and not attempts:
@@ -74,7 +74,7 @@ def test_replacement_only_publishes_after_success(tmp_path, monkeypatch):
 def test_late_indexer_cannot_resurrect_document(tmp_path, monkeypatch, delete):
     started, release = threading.Event(), threading.Event()
 
-    def parse(name, data, index):
+    def parse(name, data, index, **kw):
         if data == b"slow":
             started.set()
             assert release.wait(5)

@@ -1,0 +1,186 @@
+"""Regressions for hostile pages, failed embedding loads, and interrupted backups and indexing."""
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
+
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def until(check, seconds=20):
+    end = time.time() + seconds
+    while not (value := check()) and time.time() < end:
+        time.sleep(0.05)
+    return value
+
+
+@pytest.mark.parametrize("unit", ["<form>", "<", "<title>", "</form", "\n\xa0"])
+def test_hostile_page_is_read_quickly(unit):
+    from llmserver.websearch import html_to_text
+    page = (unit * 400_000)[:400_000]
+    start = time.perf_counter()
+    html_to_text(page)
+    assert time.perf_counter() - start < 5       # minutes with one regex per tag
+
+
+def test_page_text():
+    from llmserver.websearch import html_to_text
+    page = ("<head><title>x</title></head><HEADER>Top</HEADER><script>if (a < b) {}</script >"
+            "<p>One &amp; two</p><ul><li>3</li></ul><form>never closed 1 < 2")
+    assert html_to_text(page) == "Top One & two\n 3\n never closed 1 < 2"
+
+
+def test_host_names_in_long_text():
+    from llmserver.builtin_tools import hosts_in
+    start = time.perf_counter()
+    assert hosts_in("a." * 100_000) == set()
+    assert time.perf_counter() - start < 5
+    assert hosts_in("see example.com, https://a.b.co/x and http://localhost:80") == {"example.com", "a.b.co", "localhost"}
+
+
+def test_slow_site_is_given_up(monkeypatch):
+    import httpx
+    from llmserver.websearch import safe_get
+
+    class Drip(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            try:
+                for _ in range(200):
+                    self.wfile.write(b"x")
+                    time.sleep(0.1)
+            except OSError:
+                pass
+
+        def log_message(self, *a):
+            pass
+
+    site = ThreadingHTTPServer(("127.0.0.1", 0), Drip)
+    threading.Thread(target=site.serve_forever, daemon=True).start()
+    monkeypatch.setenv("LLM_FETCH_ALLOW_PRIVATE", f"127.0.0.1:{site.server_port}")
+    start = time.monotonic()
+    try:
+        with pytest.raises(httpx.ReadTimeout):
+            safe_get(f"http://127.0.0.1:{site.server_port}/", timeout=0.5)
+        assert time.monotonic() - start < 10
+    finally:
+        site.shutdown()
+        site.server_close()
+
+
+def test_embedding_engine_is_retried_after_a_failed_load(monkeypatch):
+    from llmserver import embeddings
+    tries, broken = [], []
+
+    class Engine:
+        def __init__(self, *a, **k):
+            tries.append(1)
+            if broken or len(tries) < 3:
+                raise RuntimeError("out of memory")
+            self.proc = SimpleNamespace(poll=lambda: None)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(embeddings, "LlamaServerBackend", Engine)
+    monkeypatch.setattr(embeddings, "WATCHDOG_INTERVAL", 0.02)
+    monkeypatch.setattr(embeddings, "WATCHDOG_BACKOFF", [0.02])
+    holder = embeddings.EmbedHolder(SimpleNamespace(embed_model="e.gguf", llama_server="x", gpu_layers=0, log_dir=None))
+    try:
+        assert until(lambda: holder.status == "ok") and len(tries) == 3
+        broken.append(1)
+        holder.backend, holder.error = None, "gone"
+        assert until(lambda: holder.gave_up) and holder.status == "error"
+    finally:
+        holder.close()
+
+
+def test_indexing_goes_on_after_a_database_error(tmp_path, monkeypatch):
+    from llmserver.knowledge import KnowledgeBase
+    kb = KnowledgeBase(str(tmp_path), None)
+    kb.create_collection("Work")
+    real, failed = kb._index, []
+
+    def locked_once(did):
+        if not failed:
+            failed.append(did)
+            raise sqlite3.OperationalError("database is locked")
+        real(did)
+
+    monkeypatch.setattr(kb, "_index", locked_once)
+    kb.add_file("Work", "a.txt", b"The first document has enough text to index.")
+    kb.add_file("Work", "b.txt", b"The second document has enough text to index.")
+    assert until(lambda: {d["name"]: d["status"] for d in kb.docs()}["b.txt"] == "ready")
+    kb.db.close()
+
+
+def test_backup_survives_a_deleted_document_and_clears_cut_off_ones(tmp_path, monkeypatch):
+    from llmserver.backups import Backups
+    config = tmp_path / "config.json"
+    config.write_text("{}")
+    dest = tmp_path / "backups"
+    dest.mkdir()
+    old = dest / "llm-backup-20200101-030000.zip.part"
+    old.write_bytes(b"x")
+    b = Backups(str(dest), str(config), None, None)
+    found = b.sources()
+    monkeypatch.setattr(b, "sources", lambda: [*found, (str(tmp_path / "gone.txt"), "knowledge/files/gone.txt", False)])
+    assert b.verify(b.run()["file"])
+    assert not old.exists()
+
+
+def test_failed_scheduled_backup_is_tried_again(tmp_path, monkeypatch):
+    from llmserver import backups
+    b = backups.Backups(str(tmp_path), None, None, None)
+    results, waits = [OSError("disk full"), None], []
+
+    def run():
+        if error := results.pop(0):
+            raise error
+
+    monkeypatch.setattr(b, "run", run)
+    monkeypatch.setattr(backups.time, "sleep", waits.append)
+    b._run_scheduled()
+    assert results == [] and waits == [3600]
+
+
+def test_service_supervisor_reports_a_broken_config(tmp_path):
+    (tmp_path / "config.json").write_text("{ broken")
+    env = {**os.environ, "LLM_INSTALL_DIR": str(tmp_path), "LLM_DATA_DIR": str(tmp_path)}
+    script = os.path.join(ROOT, "windows", "supervise.py")
+    assert subprocess.run([sys.executable, script], env={**env, "LLM_SERVICE": "1"}, timeout=60).returncode == 1
+    assert json.loads((tmp_path / "logs" / "watchdog-state.json").read_text())["gave_up"]
+
+
+def test_page_blocks_images_from_other_sites(make_server):
+    s = make_server()
+    for path in ("/", "/login"):
+        policy = s.get(path).headers["content-security-policy"]
+        assert "img-src 'self' data: blob:;" in policy and "form-action 'self'" in policy
+
+
+def test_knowledge_search_refuses_a_bad_count(make_server):
+    s = make_server()
+    assert s.post("/api/kb/collections", json={"name": "Work"}).status_code == 200
+    assert s.post("/v1/kb/search", json={"query": "x", "k": "many"}).status_code == 400
+
+
+def test_indexing_waits_for_a_free_document_worker(tmp_path):
+    from llmserver.knowledge import KnowledgeBase
+    from llmserver.workers import capacity
+    kb = KnowledgeBase(str(tmp_path), None)
+    kb.create_collection("Work")
+    with capacity("document"), capacity("document"):       # two people's files are being read
+        kb.add_file("Work", "a.txt", b"This document has enough text to index.")
+        time.sleep(3)
+        assert kb.docs()[0]["status"] == "indexing"
+    assert until(lambda: kb.docs()[0]["status"] == "ready")
+    kb.db.close()

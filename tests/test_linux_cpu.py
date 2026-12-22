@@ -270,6 +270,13 @@ def test_linux_desktop_install_run_update_uninstall(tmp_path):
            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LLM_PASSWORD": "a-long-admin-pass"}
     common = ["bash", str(INSTALL_SH), "--install-dir", str(inst), "--data-dir", str(data), "--port", str(port),
               "--engine-file", str(make_fake_engine_tgz(tmp_path)), "--no-service", "--no-vision"]
+    # settings that can't be read stop the installer before anything changes (they hold the password and keys)
+    data.mkdir()
+    (data / "config.json").write_text('{"password_hash": "keep-me",')
+    r = subprocess.run(common, env=env, capture_output=True, text=True, timeout=60)
+    assert r.returncode and "Nothing was changed" in r.stderr + r.stdout and not inst.exists()
+    assert (data / "config.json").read_text() == '{"password_hash": "keep-me",'
+    (data / "config.json").unlink()
     r = subprocess.run(common + ["--model-file", str(tmp_path / "m.gguf"), "--embed-file", str(tmp_path / "e.gguf"),
                                  "--cpu", "--threads", "2"],
                        env=env, capture_output=True, text=True, timeout=900)

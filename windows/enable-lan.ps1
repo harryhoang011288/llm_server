@@ -22,8 +22,8 @@ $rule = "LLM Server (home network)"
 
 # Edits config.json with Python so nested settings (keys, passwords) are kept exactly.
 function Set-ConfigHost([string]$h) {
-    $code = "import json,sys;p=sys.argv[1];c=json.load(open(p,encoding='utf-8-sig'));" +
-            "c['host']=sys.argv[2];json.dump(c,open(p,'w',encoding='utf-8'),indent=2)"
+    $code = "import json,os,sys;p=sys.argv[1];c=json.load(open(p,encoding='utf-8-sig'));" +
+            "c['host']=sys.argv[2];t=p+'.new';f=open(t,'w',encoding='utf-8');json.dump(c,f,indent=2);f.close();os.replace(t,p)"
     & $py -c $code $cfgPath $h
     if ($LASTEXITCODE -ne 0) { throw "Could not update config.json" }
 }

@@ -427,11 +427,19 @@ function Install-ServerParts {
 
 # ------------------------------------------------------------------ install
 
+# An update keeps the password, app keys and settings, so it must not go on without them.
+function Read-EarlierConfig([string]$path) {
+    $c = $null
+    try { $c = Get-Content $path -Raw -ErrorAction Stop | ConvertFrom-Json } catch { }
+    if (-not $c) { throw "The settings file $path can't be read (a typo?). Fix it or restore it from a backup, then run this again. Nothing was changed." }
+    return $c
+}
+
 function Install-LLMServer {
     Write-Host "LLM Server installer" -ForegroundColor Green
     $earlier = $null
     $earlierCfg = Join-Path $DataDir "config.json"
-    if (Test-Path $earlierCfg) { try { $earlier = Get-Content $earlierCfg -Raw | ConvertFrom-Json } catch { } }
+    if (Test-Path $earlierCfg) { $earlier = Read-EarlierConfig $earlierCfg }
     if ($earlier -and $earlier.server_mode -and -not $ServerMode) {
         throw "This is a server install. To update it, run the installer again with -ServerMode (as administrator)."
     }
@@ -587,7 +595,7 @@ function Install-LLMServer {
     Remove-Item $stage -Recurse -Force
     # Tells supervise.py, the tray and the scripts where the data lives.
     $ptr = Join-Path $InstallDir "data-dir.txt"
-    if ($DataDir -ne $InstallDir) { Set-Content $ptr $DataDir -Encoding ASCII }
+    if ($DataDir -ne $InstallDir) { Set-Content $ptr $DataDir -Encoding UTF8 }
     elseif (Test-Path $ptr) { Remove-Item $ptr -Force }
 
     $venv = Join-Path $InstallDir "venv"
@@ -662,7 +670,7 @@ function Install-LLMServer {
 
     $cfgPath = Join-Path $DataDir "config.json"
     $old = $null
-    if (Test-Path $cfgPath) { try { $old = Get-Content $cfgPath -Raw | ConvertFrom-Json } catch { } }
+    if (Test-Path $cfgPath) { $old = Read-EarlierConfig $cfgPath }
     $explicitModel = [bool]$ModelUrl
     $keepOld = (-not $explicitModel) -and $old -and $old.model -and (Test-Path ([string]$old.model))
     $modelUrlNow = $ModelUrl

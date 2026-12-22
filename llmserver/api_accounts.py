@@ -222,7 +222,12 @@ def register(app, deps):
             out["usage_today"] = usage_db.today(u["id"])
         return out
 
-    NO_STORE = {"Cache-Control": "no-store"}  # so sign-in state is always checked
+    NO_STORE = {"Cache-Control": "no-store",  # so sign-in state is always checked
+                # A reply may repeat text from a web page or document that tells the model to add an image
+                # whose address carries the chat's content. The browser must not load it from another site.
+                "Content-Security-Policy": "img-src 'self' data: blob:; media-src 'self' data: blob:; "
+                "font-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-src 'none'; "
+                "base-uri 'self'; form-action 'self'; frame-ancestors 'self'"}
 
     @app.get("/login")
     def login_page():

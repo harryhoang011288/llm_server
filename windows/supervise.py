@@ -224,14 +224,20 @@ def main() -> int:
     write_state(supervisor_pid=os.getpid(), started=time.time(), server_restarts=0,
                 gave_up=False, last=None, session=os.environ.get("SESSIONNAME", ""), service=SERVICE)
     log(f"supervisor started (pid {os.getpid()})")
-    recent, total = [], 0
+    recent, total, unreadable = [], 0, 0
     while True:
         try:
             cfg = read_config()  # re-read: settings may have changed
+            unreadable = 0
         except (OSError, ValueError) as e:
+            unreadable += 1
+            if unreadable < 5:  # another program may hold it for a moment
+                if STOP.wait(1):
+                    return 0
+                continue
             log(f"can't read config.json: {e}")
             write_state(gave_up=True, last={"time": time.time(), "reason": "config.json is missing or broken"})
-            return 0
+            return 1 if SERVICE else 0  # as below: a service is started again later
         out_path, err_path = os.path.join(LOGS, "server.out.log"), os.path.join(LOGS, "server.err.log")
         rotate(out_path), rotate(err_path)
         t0 = time.time()

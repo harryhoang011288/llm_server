@@ -429,7 +429,15 @@ reach the router, a NAS or other Tailscale devices. `fetch_page_text()` uses `sa
 - Direct connections only (`trust_env=False`): a system proxy would make the connection itself.
 - Any refusal or error gives empty page text; the result is still listed with its snippet.
 - The body is read as a stream and cut at `max_bytes` (default 5 MB; `read_url` 3 MB), so a huge
-  or endless response can't fill memory.
+  or endless response can't fill memory. The timeout is per read; the whole body may take at most
+  twice that, because only four lookups run at a time (`workers.py`) and a slow site would hold one.
+- `html_to_text()` reads a page in one pass. Don't use a regex with `.*?` across a whole page: on a
+  hostile page it takes minutes, and Python runs nothing else meanwhile.
+
+The chat page and the sign-in page send a `Content-Security-Policy`: images, media, fonts and styles
+load only from this server (or `data:`/`blob:`), and forms go only to it. Otherwise a page or document
+could make the model write an image whose address carries the chat's content to another site. Images
+from other sites are shown as links.
 
 `read_url` and plugins (`ctx.fetch`) use the same `safe_get()`. `read_url` additionally opens only
 links (or sites) **the user wrote** in the chat (`hosts_in()` of the user's messages; subdomains and
@@ -663,6 +671,9 @@ the data folder, `stats.db` into `logs\`, and the zip's `knowledge\` over the da
 zips), since a backup on the same VM doesn't survive losing the VM.
 
 ---
+
+- A failed daily backup is tried again after an hour, up to three runs a night. A document deleted while the
+  backup runs is left out, and `.part` files of cut-off backups are removed at the next one.
 
 ## 7. HTTP API reference
 
@@ -1479,6 +1490,8 @@ stateDiagram-v2
 - Check every 10 s: process exit → restart; health request failing 6 times in a row (each with a
   10 s timeout; any HTTP answer counts as alive) → restart; status `error` → retry (covers GPU
   driver not ready at boot).
+- The embedding engine (`EmbedHolder`) has its own watchdog with the same limits: it restarts the
+  engine after an exit and also after a failed load.
 - `_respawn()` sets status to `loading` immediately, closes the old process (terminate → 5 s →
   kill), starts a new load thread.
 - Every spawned process is tracked in `_ENGINES` and stopped on shutdown, including one still
