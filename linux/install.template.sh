@@ -500,11 +500,17 @@ main() {
     fi
     local old_port; old_port=$(json_get "$cfg_path" port); OLD_PORT=${old_port:-$PORT}
     local was_up=0
-    if "$SYS_PY" -I "$STAGE/rollback.py" --wait-idle "$OLD_PORT"; then was_up=1; fi
     # Going back is only possible to the same kind of install with the same data folder.
     local old_data="$INSTALL_DIR" old_mode=0
     [ ! -s "$INSTALL_DIR/data-dir.txt" ] || old_data=$(cat "$INSTALL_DIR/data-dir.txt")
     [ ! -f "$INSTALL_DIR/server-mode" ] || old_mode=1
+    # Desktop mode: a helper keeps the server's port open during the update, so requests wait for the new version
+    # instead of failing (llmserver/handover.py; on a server Caddy does this).
+    if [ "$SERVER_MODE$old_mode" = 00 ] && [ "$old_data" = "$DATA_DIR" ] && [ -d "$DATA_DIR/logs" ]; then
+        HELD="$DATA_DIR/logs"
+        if "$SYS_PY" -I "$STAGE/app/llmserver/handover.py" hold "$HELD" $$; then was_up=1; else HELD=""; fi
+    fi
+    if [ "$was_up" = 0 ] && "$SYS_PY" -I "$STAGE/rollback.py" --wait-idle "$OLD_PORT"; then was_up=1; fi
     SWITCHED=1
     if [ "$was_up" = 1 ] && [ "$old_data" = "$DATA_DIR" ] && [ "$old_mode" = "$SERVER_MODE" ]; then UNDO=1; fi
     stop_running
@@ -653,12 +659,22 @@ undo_update() {
     "$SYS_PY" -I "$STAGE/rollback.py" --finish-staged "$DATA_DIR"
 }
 
+# Ends the helper that kept the port open: the running server has it now.
+release_port() {
+    local tool
+    [ -n "$HELD" ] || return 0
+    for tool in "$STAGE/app/llmserver/handover.py" "$INSTALL_DIR/app/llmserver/handover.py"; do
+        [ ! -f "$tool" ] || { "$SYS_PY" -I "$tool" release "$HELD" || true; break; }
+    done
+    HELD=""
+}
+
 # Runs however the installer ends, also after an error or Ctrl+C.
 on_exit() {
     local rc=$?
     trap - EXIT ERR
     set +e
-    [ "$rc" != 0 ] && [ -n "$STAGE" ] || exit "$rc"
+    if [ "$rc" = 0 ] || [ -z "$STAGE" ]; then release_port; exit "$rc"; fi
     if [ "$SWITCHED" = 0 ]; then
         rm -rf "$STAGE" "$INSTALL_DIR/engine.new"
         echo "If a server was running, it still is: nothing was changed." >&2
@@ -666,9 +682,10 @@ on_exit() {
         if undo_update; then echo "${C_OK}The previous version is running again, with your settings and data.${C_OFF}" >&2
         else echo "${C_ERR}Going back to the previous version didn't work either; its files are in $STAGE. See $DATA_DIR/logs.${C_OFF}" >&2; fi
     fi
+    release_port
     exit "$rc"
 }
-STAGE=""; SWITCHED=0; UNDO=0; OLD_PORT=""
+STAGE=""; SWITCHED=0; UNDO=0; OLD_PORT=""; HELD=""
 trap on_exit EXIT
 
 # ------------------------------------------------------------------ server mode

@@ -101,9 +101,10 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
     }
   };
   paint();
+  const waiting = text => { if (controller === active && chat === current) replyStatus(text); };
   try {
     // Use the committed revision even if several saves were queued in this tab.
-    await chat._saving;
+    await sayIfHeld(chat._saving, active.signal, waiting);
     if (active.signal.aborted) return;
     const selected = myTools.map(t => t.name);
     const request = {
@@ -156,7 +157,6 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
       replyStatus("Starting approved plan…");
     }
     let r;
-    const waiting = text => { if (controller === active && chat === current) replyStatus(text); };
     if (background) {
       if (!reconnect) {
         // Persist the identity before sending. A lost response can be retried

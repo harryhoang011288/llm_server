@@ -1,0 +1,367 @@
+"""
+Keeps the server's port open while an update replaces the server, so requests wait instead of failing.
+
+The installer starts a small helper (`handover.py hold`). The running server gives it a copy of its
+listening socket and stops accepting. New connections then queue in the operating system until the new
+server takes the socket from the helper. The helper keeps its copy until the installer is done, so this
+also works when an update fails and the old version comes back. If the helper ends early (the installer
+was closed), a server that is still running accepts again.
+
+They meet through handover.json in the logs folder: the helper's address and a key only this user can read.
+Standard library only: the installer runs this file by itself.
+"""
+import errno
+import json
+import os
+import secrets
+import selectors
+import socket
+import subprocess
+import sys
+import threading
+import time
+from multiprocessing.connection import Client, Listener
+
+FINISH_REPLIES = 60     # seconds running replies get before the installer stops the old server
+OFFER_WITHIN = 5        # an older version, or none, never answers
+HOLD_AT_MOST = 600
+ERRORS = (OSError, EOFError, ValueError, KeyError)  # AuthenticationError isn't an OSError: see connect()
+
+
+# ------------------------------------------------------------------ listening
+def open_sockets(host: str, port: int) -> list:
+    """Bound sockets for a host name or address. Raises OSError if the port is taken."""
+    found = socket.getaddrinfo(host.strip("[]") or None, port, type=socket.SOCK_STREAM, flags=socket.AI_PASSIVE)
+    made = []
+    for family, address in dict.fromkeys((f[0], f[4]) for f in found):
+        sock = socket.socket(family, socket.SOCK_STREAM)
+        try:
+            if os.name != "nt":  # on Windows SO_REUSEADDR would let another program share the port
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if family == socket.AF_INET6:
+                sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            if made and not port:
+                address = (address[0], made[0].getsockname()[1], *address[2:])
+            sock.bind(address)
+        except OSError as e:
+            sock.close()
+            if made and e.errno == errno.EADDRNOTAVAIL:  # a name with an address this computer doesn't have
+                continue
+            for s in made:
+                s.close()
+            raise
+        made.append(sock)
+    return made
+
+
+class Door:
+    """Accepts connections in a thread and passes them to the event loop.
+
+    Not asyncio's own server: Windows ties a listening socket for good to the first event loop that uses
+    it, so the next server process could never accept from it."""
+
+    def __init__(self, sockets, protocol, loop):
+        self.sockets, self.protocol, self.loop = sockets, protocol, loop
+        self.thread, self.closed = None, False
+        self.open()
+
+    def open(self):
+        if self.closed:
+            return
+        for s in self.sockets:
+            s.setblocking(False)
+            s.listen(2048)
+        self._wake, wake = socket.socketpair()
+        self.thread = threading.Thread(target=self._accept, args=(wake,), daemon=True)
+        self.thread.start()
+
+    def _accept(self, wake):
+        import asyncio
+        with wake, selectors.DefaultSelector() as ready:
+            for s in (*self.sockets, wake):
+                ready.register(s, selectors.EVENT_READ)
+            while True:
+                found = [key.fileobj for key, _ in ready.select()]
+                if wake in found:
+                    return
+                for s in found:
+                    try:
+                        conn = s.accept()[0]
+                    except (BlockingIOError, ConnectionError):
+                        continue  # another server took it, or the visitor left
+                    except OSError:
+                        time.sleep(0.05)  # e.g. too many open files
+                        continue
+                    conn.setblocking(False)
+                    try:
+                        asyncio.run_coroutine_threadsafe(
+                            self.loop.connect_accepted_socket(self.protocol, conn), self.loop).result()
+                    except Exception:
+                        conn.close()
+
+    def pause(self):
+        """Stops accepting. Every connection accepted before has reached the event loop when this returns."""
+        if self.thread:
+            self._wake.close()
+            self.thread.join()
+            self.thread = None
+
+    def close(self):
+        self.closed = True
+        self.pause()
+        for s in self.sockets:
+            s.close()
+
+
+# ------------------------------------------------------------------ messages
+def path_of(logs):
+    return os.path.join(logs, "handover.json")
+
+
+def read(logs):
+    try:
+        with open(path_of(logs), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def write(logs, note):
+    tmp = path_of(logs) + ".tmp"
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+        json.dump(note, f)
+    for attempt in range(40):
+        try:
+            os.replace(tmp, path_of(logs))
+            return
+        except PermissionError:  # Windows: someone reads it this moment
+            if attempt == 39:
+                raise
+            time.sleep(0.05)
+
+
+def connect(note):
+    from multiprocessing import AuthenticationError
+    try:
+        return Client(note["address"], authkey=bytes.fromhex(note["key"]))
+    except AuthenticationError as e:
+        raise OSError(str(e)) from e
+
+
+def say(conn, **message):
+    conn.send_bytes(json.dumps(message).encode())
+
+
+def hear(conn):
+    return json.loads(conn.recv_bytes(10000))
+
+
+def send_sockets(conn, sockets, pid):
+    """`pid`: the receiving process. Windows makes a copy only that process can use."""
+    for s in sockets:
+        if os.name == "nt":
+            conn.send_bytes(s.share(pid))
+        else:
+            from multiprocessing.reduction import send_handle
+            send_handle(conn, s.fileno(), pid)
+
+
+def receive_sockets(conn, count):
+    if os.name == "nt":
+        return [socket.fromshare(conn.recv_bytes(10000)) for _ in range(count)]
+    from multiprocessing.reduction import recv_handle
+    return [socket.socket(fileno=recv_handle(conn)) for _ in range(count)]
+
+
+# ------------------------------------------------------------------ the server's side
+def offer(logs, door, idle, changed):
+    """The running server, asked by the helper. `changed(True)` once the helper has the port, `changed(False)`
+    if the helper is gone and this server accepts again. Runs in its own thread."""
+    given = False
+    try:
+        note = read(logs)
+        with connect(note) as conn:
+            say(conn, verb="offer", count=len(door.sockets))
+            send_sockets(conn, door.sockets, note["pid"])
+            hear(conn)
+            door.pause()
+            given = True
+            changed(True)
+            end = time.monotonic() + FINISH_REPLIES
+            while time.monotonic() < end and not idle():
+                time.sleep(0.25)
+            say(conn, idle=True)
+            hear(conn)  # nothing comes: this ends with the helper, or with this server
+    except ERRORS:
+        pass
+    if given:
+        door.open()
+        changed(False)
+
+
+def take(logs, host, ports):
+    """The starting server: the port's sockets from the helper, or None if there are none for these addresses."""
+    note = read(logs) if logs else {}
+    if not note.get("held"):
+        return None
+    try:
+        with connect(note) as conn:
+            say(conn, verb="take", pid=os.getpid())
+            sockets = receive_sockets(conn, hear(conn)["count"])
+    except ERRORS:
+        return None
+    if matches(sockets, host, ports):
+        return sockets
+    for s in sockets:  # the update changed the address: free the old one
+        s.close()
+    release(logs)
+    return None
+
+
+def matches(sockets, host, ports):
+    """Are these the sockets of host:port (and 127.0.0.1:proxy port)?"""
+    try:
+        wanted = {(a[4][0], ports[0]) for a in socket.getaddrinfo(host.strip("[]") or None, ports[0], type=socket.SOCK_STREAM,
+                                                                  flags=socket.AI_PASSIVE)}
+    except OSError:
+        return False
+    wanted |= {("127.0.0.1", p) for p in ports[1:]}
+    have = {s.getsockname()[:2] for s in sockets}
+    return bool(have) and have <= wanted and {p for _, p in have} == set(ports)
+
+
+def listen(host, port):
+    """open_sockets(), with a moment's patience for a helper that is letting go of the port."""
+    for attempt in range(20):
+        try:
+            return open_sockets(host, port)
+        except OSError as e:
+            if e.errno != errno.EADDRINUSE or attempt == 19:
+                raise
+            time.sleep(0.1)
+
+
+# ------------------------------------------------------------------ the installer's side
+def alive(pid):
+    if os.name != "nt":
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            pass
+        return True
+    import ctypes
+    k32 = ctypes.WinDLL("kernel32")
+    k32.OpenProcess.restype = ctypes.c_void_p
+    handle = k32.OpenProcess(0x100000, False, pid)  # SYNCHRONIZE
+    if not handle:
+        return False
+    try:
+        return k32.WaitForSingleObject(ctypes.c_void_p(handle), 0) != 0
+    finally:
+        k32.CloseHandle(ctypes.c_void_p(handle))
+
+
+def keep(logs, installer, name):
+    """The helper process: holds the port until released, the installer is gone or the time is up."""
+    sockets, lock, ends = [], threading.Lock(), [time.monotonic() + OFFER_WITHIN]
+    key = secrets.token_bytes(32)
+    listener = Listener(authkey=key, backlog=8)
+    note = {"address": listener.address, "key": key.hex(), "pid": os.getpid(), "name": name, "held": False, "idle": False}
+    write(logs, note)
+
+    def end():
+        with lock:
+            try:
+                listener.close()
+                if read(logs).get("name") == name:
+                    os.remove(path_of(logs))
+            except OSError:
+                pass
+            os._exit(0)
+
+    def watch():
+        while time.monotonic() < ends[0] and alive(installer):
+            time.sleep(0.5)
+        end()
+
+    def talk(conn):
+        try:
+            ask = hear(conn)
+            if ask["verb"] == "offer":
+                got = receive_sockets(conn, ask["count"])
+                with lock:
+                    if sockets:
+                        return
+                    sockets.extend(got)
+                    ends[0] = time.monotonic() + HOLD_AT_MOST
+                    note["held"] = True
+                    write(logs, note)
+                say(conn, ok=True)
+                try:
+                    hear(conn)  # running replies are done (or the server is gone)
+                finally:
+                    with lock:
+                        note["idle"] = True
+                        write(logs, note)
+                hear(conn)  # keeps the connection until that server ends
+            elif ask["verb"] == "take":
+                say(conn, count=len(sockets))
+                send_sockets(conn, sockets, ask["pid"])
+                hear(conn)  # until it has them
+            elif ask["verb"] == "release":
+                end()
+        except ERRORS:
+            pass
+        finally:
+            conn.close()
+
+    threading.Thread(target=watch, daemon=True).start()
+    while True:
+        try:
+            conn = listener.accept()
+        except Exception:  # a wrong key, or a caller that left
+            time.sleep(0.05)
+            continue
+        threading.Thread(target=talk, args=(conn,), daemon=True).start()
+
+
+def hold(logs, installer):
+    """Starts the helper. True once it holds the port and running replies are done; False if the server can't
+    hand it over (an older version, none running, or its model isn't working)."""
+    group = ({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True})
+    name = secrets.token_hex(8)
+    helper = subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "keep", logs, str(installer), name],
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              cwd=logs, **group)
+    told, started = False, time.monotonic()
+    while helper.poll() is None:
+        note = read(logs)
+        if note.get("name") == name and note.get("held"):
+            if note.get("idle"):
+                return True
+            if not told and time.monotonic() - started > 2:
+                print(f"    New requests wait. Letting running replies finish (up to {FINISH_REPLIES} seconds)...", flush=True)
+                told = True
+        time.sleep(0.1)
+    return False
+
+
+def release(logs):
+    try:
+        with connect(read(logs)) as conn:
+            say(conn, verb="release")
+            hear(conn)
+    except ERRORS:
+        pass
+
+
+if __name__ == "__main__":
+    action, folder = sys.argv[1], os.path.abspath(sys.argv[2])
+    if action == "keep":
+        keep(folder, int(sys.argv[3]), sys.argv[4])
+    elif action == "hold":
+        sys.exit(0 if hold(folder, int(sys.argv[3])) else 1)
+    elif action == "release":
+        release(folder)

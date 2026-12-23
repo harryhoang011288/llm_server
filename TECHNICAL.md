@@ -694,7 +694,7 @@ zips), since a backup on the same VM doesn't survive losing the VM.
 Base URL: `http://127.0.0.1:8000` (or the LAN / Tailscale address). Auth per
 [section 5](#5-security-model). JSON unless noted. Common errors: `400` invalid input,
 `401` not signed in, `403` not allowed, `404` not found, `409` busy, `413` request over 64 MiB (`MAX_BODY`, except `/api/kb/upload` and `/app/v1/kb/upload`), `429` limit/lockout,
-`503` queue full or model loading.
+`503` queue full, model failed or still loading after 120 s (apps' requests wait for a loading model, `api.LOADING_WAIT`; the chat page gets 503 at once and shows it).
 
 Both knowledge upload routes enforce a 30 MiB limit per file. Check the `added`
 and `errors` arrays even after HTTP 200. A batch can succeed for some files only.
@@ -1715,13 +1715,24 @@ notes and the recent unsummarized turns are unchanged.
    repo (BF16, fallback F16) and the embedding model (all resumable; vision/embeddings failures
    are non-fatal); verify GGUF magic. On re-runs an existing configured model is kept (no
    download) unless `-ModelUrl` is given. Server mode also downloads Caddy and WinSW here.
-7. **Switch.** Back up the data (§6.6), wait up to 30 s for running replies (`rollback.py --wait-idle`), stop the server and tray
-   (Caddy stays up), swap in the app, packages and engine by renaming; when switching to a separate
+7. **Switch.** Back up the data (§6.6), take over the port (PC mode, below) or wait up to 30 s for
+   running replies (`rollback.py --wait-idle`), stop the server and tray (Caddy stays up), swap in the app, packages and engine by renaming; when switching to a separate
    data folder, move `config.json` and `accounts.db` there. Write `config.json`, read again because
    Settings may have changed meanwhile: merge all existing keys; port/ctx/parallel from the command line, else
    kept from before, else the GPU preset. Server mode adds `server_mode`, `proxy_port`,
    `public_url`, `domain`, `backup_*` and forces `host` to `127.0.0.1`. `-Password` (12+) sets the
    admin password; server mode asks for one interactively if none exists.
+   **The port stays open** in PC and Linux desktop mode (`llmserver/handover.py`): the installer starts a helper
+   (`handover.py hold`), which asks the running server through `logs/handover.json` (address and a one-time key) for a
+   copy of its listening socket (`socket.share` on Windows, `SCM_RIGHTS` elsewhere). The server stops accepting, answers
+   what it has with `Connection: close` for up to 60 s, and is stopped. New connections queue in the operating system
+   (about 200 on Windows) until the new server takes the socket at start. The helper keeps its copy until the installer
+   ends, so going back keeps the port too. If the installer disappears, the helper ends and the old server accepts
+   again. An older server, or one whose model doesn't work, doesn't hand over: then as before. The server accepts in a
+   thread of its own (`Door`): asyncio on Windows ties a listening socket to one process for good. Six clients sending
+   constantly (small CPU model): no failed request in four updates, longest wait 6.9 s; the update from a version
+   without this refused 9. Not covered: requests a new version answers with "Model failed to load" before the
+   installer goes back, crashes and restarts outside an update.
 8. Start: PC mode `supervise.py` directly; server mode `Install-ServerParts` (§15.5). If the server
    worked before, wait until the new one is healthy with its model loaded (`--wait-healthy`: no page
    for 60 s, or 10 bad answers in a row, is a failure; a model still loading after 5 min is not).

@@ -26,6 +26,7 @@ from .routing import Router
 from .stats import AccountingUnavailable, Stats
 from .tools import Tool
 
+LOADING_WAIT = 120  # seconds an app's request waits for a model that is still loading
 MAX_BODY = 64 * 1024 * 1024  # one request: fits a 40 MB chat or a 30 MB file
 
 
@@ -363,7 +364,24 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
             raise HTTPException(status_code=403, detail="Your account can't send images")
         return user, lim
 
-    def require_model():
+    loading = {"waiting": 0}
+
+    async def while_loading(holder):
+        """An app's request that arrives while a model loads (after a start, an update or a model switch) waits
+        for it, as in the queue for a busy one. The caller then checks whether the model works."""
+        if getattr(holder, "status", "ok") != "loading" or loading["waiting"] >= max_queue:
+            return
+        loading["waiting"] += 1
+        try:
+            end = time.monotonic() + LOADING_WAIT
+            while holder.status == "loading" and time.monotonic() < end and not app.state.draining:
+                await asyncio.sleep(0.1)
+        finally:
+            loading["waiting"] -= 1
+
+    async def require_model(wait: bool):
+        if wait:
+            await while_loading(backend)
         status = getattr(backend, "status", "ok")
         if status != "ok":
             raise HTTPException(status_code=503, detail=(
@@ -405,6 +423,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
             raise HTTPException(400, BAD_UNICODE)
         if not embedder:
             raise HTTPException(status_code=501, detail="Embeddings are not enabled")
+        await while_loading(embedder)
         await enforce(request)
         toks = sum(len(t) // 4 + 1 for t in texts)
         await reserve(request, cost=toks, endpoint=endpoint)

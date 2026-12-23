@@ -115,6 +115,7 @@ llmserver/               The application, one module per area:
   api_admin.py             admin areas: tools, settings (incl. draft), self-check, connect/remote, backups, model manager
                            (each api_*.py has register(app, deps); deps = the shared objects and helpers)
   cli.py                   terminal chat, set-password, main() and the CLI modes
+  handover.py              keeps the port open during an update: Door (accepts connections), the installers' helper
   state.py                 objects set at start (KB, TOOLS, FILES, SETTINGS, READ_URL_ANY):
                            always `from . import state as shared` and `shared.KB`, never `from .state import KB`
   setup_info.py            engine-pick, recommend, hardware for the installers (standard library only)
@@ -163,6 +164,7 @@ tools/benchmark_office.py  Deterministic exports and optional bilingual tool sel
 tests/test_workbook.py      XLSX tool regression checks. Generated cases live in tools/workbook_cases.py
 tests/test_office_tools.py  Office tools (files read back), FileStore, downloads owner-only end to end
 tests/test_draft_selfcheck.py  Draft model (when/why not, flags, Settings, fallback) and every self-check
+tests/test_handover.py   Port kept open while servers are replaced, closed installer, apps wait for a loading model
 tests/test_robustness.py Hostile or slow web pages, page policy, indexing, embedding engine, backup and service recovery
 tests/test_units.py      Fast unit tests for helpers (no servers): think splitting, file extraction, chunking,
                          DuckDuckGo parsing, host/origin checks, sessions, passwords

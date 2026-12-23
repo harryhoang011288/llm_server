@@ -5,8 +5,10 @@ import math
 import os
 import sys
 import threading
+import time
 from typing import Optional
 
+from . import handover
 from . import state as shared
 from .paths import HERE
 from .releases import VERSION
@@ -309,7 +311,35 @@ def main():
     print(f"Web chat:  http://{args.host}:{args.port}/")
     # Forwarding headers are handled by Auth (only believed from the proxy's port), not by uvicorn.
     class Server(uvicorn.Server):
+        door = asked = None
+
+        async def startup(self, sockets=None):
+            await super().startup(sockets=[])   # the Door accepts instead of uvicorn's own listeners
+            loop = asyncio.get_running_loop()
+
+            def protocol():
+                return self.config.http_protocol_class(config=self.config, server_state=self.server_state,
+                                                       app_state=self.lifespan.state, _loop=loop)
+            self.door = handover.Door(sockets, protocol, loop)
+            self._log_started_message(sockets)
+
+        def idle(self):
+            sched = app.state.scheduler
+            # Requests still being read or answered count too, but not a page's endless event stream.
+            return not (sched.active or sched.waiting or
+                        (self.server_state.tasks and time.monotonic() < self.handed_over + 5))
+
+        def port_changed(self, given):
+            """The update's helper holds the port now: visitors who are still connected come back through it."""
+            self.handed_over = time.monotonic()
+            self.config.encoded_headers = [h for h in self.config.encoded_headers if h != (b"connection", b"close")]
+            if given:
+                self.config.encoded_headers.append((b"connection", b"close"))
+                self.server_state.default_headers = [*self.server_state.default_headers, (b"connection", b"close")]
+
         async def shutdown(self, sockets=None):
+            if self.door:
+                await asyncio.to_thread(self.door.close)
             app.state.draining = True
             timer = asyncio.get_running_loop().call_later(args.shutdown_grace, app.state.router.expire)
             try:
@@ -327,30 +357,27 @@ def main():
                     except OSError:
                         pass  # stop.ps1 also removes the marker
                     return True
+            if args.log_dir and counter % 5 == 0 and getattr(backend, "status", "ok") == "ok":
+                note = handover.read(args.log_dir)  # an update asks for the port
+                if note and not note.get("held") and note.get("name") != self.asked:
+                    self.asked = note.get("name")
+                    threading.Thread(target=handover.offer, daemon=True,
+                                     args=(args.log_dir, self.door, self.idle, self.port_changed)).start()
             return await super().on_tick(counter)
 
     config = uvicorn.Config(app, host=args.host, port=args.port, proxy_headers=False,
                             timeout_graceful_shutdown=args.shutdown_grace + 1)
-    if not args.proxy_port:
-        Server(config).run()
-        return
-    print(f"For the HTTPS proxy: http://127.0.0.1:{args.proxy_port}/" +
-          (f"  (public address {args.public_url})" if args.public_url else ""))
-    Server(config).run(sockets=[listen_socket(args.host, args.port),
-                                        listen_socket("127.0.0.1", args.proxy_port)])
+    if args.proxy_port:
+        print(f"For the HTTPS proxy: http://127.0.0.1:{args.proxy_port}/" +
+              (f"  (public address {args.public_url})" if args.public_url else ""))
+    ports = [args.port] + ([args.proxy_port] if args.proxy_port else [])
+    sockets = handover.take(args.log_dir, args.host, ports) or [
+        *listen_or_exit(args.host, args.port), *(listen_or_exit("127.0.0.1", args.proxy_port) if args.proxy_port else [])]
+    Server(config).run(sockets=sockets)
 
 
-def listen_socket(host: str, port: int):
-    """A bound socket for uvicorn (used when it listens on two ports)."""
-    import socket
-    family = socket.AF_INET6 if ":" in host else socket.AF_INET
-    sock = socket.socket(family, socket.SOCK_STREAM)
-    if os.name != "nt":  # on Windows SO_REUSEADDR would let another program share the port
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+def listen_or_exit(host: str, port: int):
     try:
-        sock.bind((host.strip("[]"), port))
+        return handover.listen(host, port)
     except OSError as e:
-        sock.close()
         sys.exit(f"Can't listen on {host}:{port}: {e}")
-    sock.set_inheritable(True)
-    return sock
