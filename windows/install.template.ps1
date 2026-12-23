@@ -47,6 +47,7 @@
     -NoEmbeddings        don't download the embedding model (no /v1/embeddings for apps)
     -BackupDir <path>    daily backups go here (server default: <DataDir>\backups; PC: off unless set)
     -BackupKeep <n>      backups to keep, default 14
+    -NoBackup            don't back up the data before an update
     -EngineTag <bNNNN>   a llama.cpp release tag (default: the tested release)
     Server mode:
     -ServerMode          install as Windows services behind Caddy (HTTPS on ports 80/443)
@@ -80,6 +81,7 @@ param(
     [string[]]$VisionUrls = @(),
     [string]$BackupDir = "",
     [int]$BackupKeep = 14,
+    [switch]$NoBackup,
     [switch]$ServerMode,
     [string]$Domain = "",
     [string]$AcmeEmail = "",
@@ -90,6 +92,7 @@ param(
     [switch]$NoPause
 )
 
+$Given = $PSBoundParameters   # the options of this run (inside a function the name means the function's own)
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"   # makes Invoke-WebRequest much faster
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -290,7 +293,53 @@ function Switch-Engine([string]$New) {
     if (Test-Path $dir) { Move-Folder $dir $old }
     try { Move-Folder $New $dir }
     catch { if (Test-Path $old) { Move-Folder $old $dir }; throw }
-    if (Test-Path $old) { Remove-Item $old -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
+# Asks rollback.py about the server: --wait-idle, --wait-page or --wait-healthy.
+function Test-Server([string]$Python, [string]$Stage, [string]$Question, [int]$Port) {
+    $ErrorActionPreference = "Continue"
+    & $Python -I (Join-Path $Stage "rollback.py") $Question $Port | Out-Host
+    return ($LASTEXITCODE -eq 0)
+}
+
+# Stops the server and tray. In server mode Caddy keeps running: it holds visitors' requests meanwhile.
+function Stop-Running([string]$Stage) {
+    if (Get-Service -Name "LLMServer" -ErrorAction SilentlyContinue) {
+        Step "Stopping the LLMServer service (updating)"
+        Stop-Service -Name "LLMServer" -Force -ErrorAction SilentlyContinue
+    }
+    $script = Join-Path $InstallDir "stop.ps1"
+    if (Test-Path $script) {
+        Step "Stopping the running server (updating)"
+        $new = Join-Path $Stage "stop.ps1"   # the installed one may be older and slower
+        if (Test-Path $new) { Copy-Item $new $script -Force }
+        $ErrorActionPreference = "Continue"
+        & $script -All | Out-Null
+        $ErrorActionPreference = "Stop"
+    }
+}
+
+function Start-Supervisor {
+    Start-Process -FilePath (Join-Path $InstallDir "venv\Scripts\pythonw.exe") `
+        -ArgumentList "`"$(Join-Path $InstallDir 'app\supervise.py')`"" -WorkingDirectory $InstallDir
+}
+
+function Start-Tray([string]$Options = "") {
+    Start-Process -FilePath (Join-Path $InstallDir "venv\Scripts\pythonw.exe") `
+        -ArgumentList "`"$(Join-Path $InstallDir 'app\tray.py')`" $Options" -WorkingDirectory $InstallDir
+}
+
+# After a failed update: the app, engine, packages and settings from before it, started again.
+function Undo-Update([string]$Python, [string]$Stage, [string]$VenvPy) {
+    Step "The update failed; going back to the previous version"
+    Stop-Running $Stage
+    Invoke-Native $Python @("-I", (Join-Path $Stage "rollback.py"), "--undo-staged", $DataDir)
+    $tool = Join-Path $Stage "failed\packages.py"
+    if (Test-Path $tool) {
+        try { Invoke-Native $VenvPy @("-I", $tool, "restore") }
+        catch { Warn "The Python packages could not be put back; the previous version runs with the new ones." }
+    }
+    if ($ServerMode) { Start-Service -Name "LLMServer" } else { Start-Supervisor }
 }
 
 # A GitHub release's assets ("latest" or a tag).
@@ -305,6 +354,23 @@ function Get-Release([string]$Repo, [string]$Tag) {
 # ------------------------------------------------------------------ server mode
 
 # Downloads the WinSW service wrapper (one exe per service, with an XML file of the same name).
+# The latest release's tag: from GitHub's API or, if that refuses (it limits requests per address), from
+# where its web page redirects to. "" if neither answers.
+function Get-LatestTag([string]$Repo) {
+    try { return [string](Get-Release $Repo "").tag_name } catch { }
+    try {
+        $req = [Net.HttpWebRequest]::Create("https://github.com/$Repo/releases/latest")
+        $req.AllowAutoRedirect = $false
+        $req.UserAgent = "llm-server-installer"
+        $req.Timeout = 30000
+        $res = $req.GetResponse()
+        $to = [string]$res.Headers["Location"]
+        $res.Close()
+        if ($to -match '/releases/tag/([^/]+)$') { return $Matches[1] }
+    } catch { }
+    return ""
+}
+
 function Get-WinSW([string]$Dest) {
     $cache = Join-Path $env:TEMP "llmserver-winsw-$WinSWVersion.exe"
     if (-not (Test-Path $cache)) {
@@ -354,6 +420,8 @@ $envXml  <startmode>Automatic</startmode>
 </service>
 "@
     $xmlPath = [IO.Path]::ChangeExtension($Wrapper, ".xml")
+    if ((Get-Service -Name $Id -ErrorAction SilentlyContinue) -and (Test-Path $xmlPath) -and
+        ((Get-Content $xmlPath -Raw).Trim() -eq $xml.Trim())) { return }   # already installed like this
     Set-Content $xmlPath $xml -Encoding UTF8
     if (Get-Service -Name $Id -ErrorAction SilentlyContinue) {
         Stop-Service -Name $Id -Force -ErrorAction SilentlyContinue
@@ -366,41 +434,59 @@ $envXml  <startmode>Automatic</startmode>
     Invoke-Native "sc.exe" @("config", $Id, "obj=", "NT SERVICE\$Id")
 }
 
-function Install-ServerParts {
-    param([string]$VenvPy, [int]$Port)
-
+# Server mode: downloads Caddy and the service wrapper into the staging folder, before the server stops.
+function Get-ServerParts([string]$Stage) {
     # --- Caddy (HTTPS with automatic certificates) -------------------------
     Step "Getting Caddy (HTTPS with automatic certificates)"
     $caddyDir = Join-Path $InstallDir "caddy"
-    New-Item -ItemType Directory -Force $caddyDir | Out-Null
-    $rel = Get-Release "caddyserver/caddy" ""
-    $zipAsset = $rel.assets | Where-Object { $_.name -match '^caddy_[\d.]+_windows_amd64\.zip$' } | Select-Object -First 1
-    $sumAsset = $rel.assets | Where-Object { $_.name -match '^caddy_[\d.]+_checksums\.txt$' } | Select-Object -First 1
-    if (-not $zipAsset -or -not $sumAsset) { throw "Could not find Caddy's Windows download in its latest release." }
     $caddyExe = Join-Path $caddyDir "caddy.exe"
     $caddyVer = Join-Path $caddyDir "VERSION.txt"
-    if ((Test-Path $caddyExe) -and (Test-Path $caddyVer) -and ((Get-Content $caddyVer -Raw).Trim() -eq $rel.tag_name)) {
-        Info "Caddy $($rel.tag_name) is already installed."
-    } else {
+    $have = ""
+    if ((Test-Path $caddyExe) -and (Test-Path $caddyVer)) { $have = (Get-Content $caddyVer -Raw).Trim() }
+    $tag = Get-LatestTag "caddyserver/caddy"
+    if (-not $tag -and -not $have) { throw "Could not reach GitHub to find Caddy's latest release. Try again later." }
+    if (-not $tag) { Warn "Could not look for a newer Caddy (GitHub didn't answer); keeping $have." }
+    elseif ($tag -eq $have) { Info "Caddy $tag is already installed." }
+    else {
+        $zipName = "caddy_$($tag.TrimStart('v'))_windows_amd64.zip"
+        $base = "https://github.com/caddyserver/caddy/releases/download/$tag"
         $tmp = Join-Path $env:TEMP "llmserver-caddy"
         if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }
         New-Item -ItemType Directory $tmp | Out-Null
-        $zipFile = Join-Path $tmp $zipAsset.name
-        Get-File $zipAsset.browser_download_url $zipFile
-        Get-File $sumAsset.browser_download_url (Join-Path $tmp "sums.txt")
+        $zipFile = Join-Path $tmp $zipName
+        Get-File "$base/$zipName" $zipFile
+        Get-File "$base/caddy_$($tag.TrimStart('v'))_checksums.txt" (Join-Path $tmp "sums.txt")
         $want = $null
         foreach ($line in (Get-Content (Join-Path $tmp "sums.txt"))) {
             $parts = $line -split '\s+'
-            if ($parts.Count -ge 2 -and $parts[1] -eq $zipAsset.name) { $want = $parts[0] }
+            if ($parts.Count -ge 2 -and $parts[1] -eq $zipName) { $want = $parts[0] }
         }
         $got = (Get-FileHash $zipFile -Algorithm SHA512).Hash
         if (-not $want -or $got -ne $want.ToUpper()) { throw "Caddy download failed its checksum; not installing it." }
         Expand-Archive $zipFile -DestinationPath $tmp -Force
-        Copy-Item (Join-Path $tmp "caddy.exe") $caddyExe -Force
-        Set-Content $caddyVer $rel.tag_name
+        New-Item -ItemType Directory -Force (Join-Path $Stage "caddy") | Out-Null
+        Copy-Item (Join-Path $tmp "caddy.exe") (Join-Path $Stage "caddy")
+        Set-Content (Join-Path $Stage "caddy\VERSION.txt") $tag
         Remove-Item $tmp -Recurse -Force
-        Info "Caddy $($rel.tag_name) (checksum ok)"
+        Info "Caddy $tag (checksum ok)"
     }
+    Get-WinSW (Join-Path $Stage "winsw.exe")
+}
+
+function Test-SameFile([string]$A, [string]$B) {
+    return (Test-Path $A) -and (Test-Path $B) -and ((Get-FileHash $A).Hash -eq (Get-FileHash $B).Hash)
+}
+
+function Install-ServerParts {
+    param([string]$Stage, [string]$VenvPy, [int]$Port)
+
+    # --- Caddy: its service only stops if something about it changed ---------
+    Step "Setting up HTTPS (Caddy)"
+    $caddyDir = Join-Path $InstallDir "caddy"
+    New-Item -ItemType Directory -Force $caddyDir | Out-Null
+    $caddyExe = Join-Path $caddyDir "caddy.exe"
+    $newCaddy = Join-Path $Stage "caddy\caddy.exe"
+    $changed = Test-Path $newCaddy
 
     # Caddyfile: one site, HTTPS only, the server's proxy port behind it.
     $emailLine = ""
@@ -417,11 +503,17 @@ function Install-ServerParts {
         "`treverse_proxy 127.0.0.1:$ProxyPort {`r`n" +
         "`t`theader_up X-Forwarded-For {remote_host}`r`n" +
         "`t`tflush_interval -1`r`n" +
+        "`t`tlb_try_duration 45s`r`n" +      # an update or restart: visitors wait instead of getting an error
+        "`t`tlb_try_interval 500ms`r`n" +
         "`t}`r`n" +
         "}`r`n"
     $caddyfilePath = Join-Path $caddyDir "Caddyfile"
-    [IO.File]::WriteAllText($caddyfilePath, $caddyfile)
-    Invoke-Native $caddyExe @("validate", "--config", $caddyfilePath, "--adapter", "caddyfile")
+    if (-not (Test-Path $caddyfilePath) -or [IO.File]::ReadAllText($caddyfilePath) -ne $caddyfile) { $changed = $true }
+    $check = Join-Path $Stage "Caddyfile"
+    [IO.File]::WriteAllText($check, $caddyfile)
+    $checkExe = $caddyExe
+    if (Test-Path $newCaddy) { $checkExe = $newCaddy }
+    Invoke-Native $checkExe @("validate", "--config", $check, "--adapter", "caddyfile")
 
     # --- Services -----------------------------------------------------------
     Step "Installing the Windows services (LLMServer and LLMCaddy)"
@@ -431,8 +523,19 @@ function Install-ServerParts {
     }
     $llmWrapper = Join-Path $InstallDir "llmserver-service.exe"
     $caddyWrapper = Join-Path $caddyDir "caddy-service.exe"
-    Get-WinSW $llmWrapper
-    Copy-Item $llmWrapper $caddyWrapper -Force
+    $newWrapper = Join-Path $Stage "winsw.exe"
+    if (-not (Test-SameFile $newWrapper $caddyWrapper)) { $changed = $true }
+    if (-not (Get-Service -Name "LLMCaddy" -ErrorAction SilentlyContinue)) { $changed = $true }
+    if ($changed) {
+        Stop-Service -Name "LLMCaddy" -Force -ErrorAction SilentlyContinue
+        if (Test-Path $newCaddy) {
+            Copy-Item $newCaddy $caddyExe -Force
+            Copy-Item (Join-Path $Stage "caddy\VERSION.txt") $caddyDir -Force
+        }
+        [IO.File]::WriteAllText($caddyfilePath, $caddyfile)
+        Copy-Item $newWrapper $caddyWrapper -Force
+    }
+    if (-not (Test-SameFile $newWrapper $llmWrapper)) { Copy-Item $newWrapper $llmWrapper -Force }
 
     Install-WrappedService -Wrapper $llmWrapper -Id "LLMServer" -DisplayName "LLM Server" `
         -Description "Self-hosted LLM server (chat + API) with its llama.cpp engine; watchdog included." `
@@ -458,36 +561,35 @@ function Install-ServerParts {
             "NT SERVICE\LLMServer:(OI)(CI)M")
     }
 
-    # --- Windows Firewall: HTTPS (443) and the certificate check (80), nothing else ---
-    Step "Opening ports 80 and 443 in Windows Firewall (for Caddy only)"
-    Remove-NetFirewallRule -DisplayName "LLM Server HTTPS (Caddy)" -ErrorAction SilentlyContinue
-    New-NetFirewallRule -DisplayName "LLM Server HTTPS (Caddy)" -Direction Inbound -Action Allow -Protocol TCP `
-        -LocalPort 80, 443 -Program $caddyExe -Profile Any | Out-Null
-    Info "Also allow TCP 80 and 443 in your cloud provider's firewall, and limit Remote Desktop to your own IP."
-
-    foreach ($portNow in 80, 443) {
-        $busy = Get-NetTCPConnection -LocalPort $portNow -State Listen -ErrorAction SilentlyContinue
-        if ($busy) { Warn "Port $portNow is already used by another program (process $($busy[0].OwningProcess)), e.g. IIS. Caddy needs it." }
-    }
-    $dns = $null
-    try { $dns = Resolve-DnsName $Domain -Type A -ErrorAction Stop | Where-Object { $_.Type -eq "A" } } catch { }
-    if ($dns) { Info "$Domain points at: $(($dns | ForEach-Object { $_.IPAddress }) -join ', ')" }
-    else { Warn "$Domain doesn't resolve yet. Point its DNS A record at this VM's public IP; Caddy keeps retrying the certificate." }
-
-    # --- Start ----------------------------------------------------------------
+    # --- Start: the server first, the rest of the setup doesn't hold it up ---
     Step "Starting the services"
     Start-Service -Name "LLMServer"
-    Start-Service -Name "LLMCaddy"
-    $url = "http://127.0.0.1:$Port"
-    $up = $false
-    for ($i = 0; $i -lt 60 -and -not $up; $i++) {
-        try { $up = (Invoke-WebRequest "$url/health" -UseBasicParsing -TimeoutSec 2).StatusCode -eq 200 } catch { Start-Sleep -Seconds 1 }
+    if ($changed) {
+        # --- Windows Firewall: HTTPS (443) and the certificate check (80), nothing else ---
+        Step "Opening ports 80 and 443 in Windows Firewall (for Caddy only)"
+        Remove-NetFirewallRule -DisplayName "LLM Server HTTPS (Caddy)" -ErrorAction SilentlyContinue
+        New-NetFirewallRule -DisplayName "LLM Server HTTPS (Caddy)" -Direction Inbound -Action Allow -Protocol TCP `
+            -LocalPort 80, 443 -Program $caddyExe -Profile Any | Out-Null
+        Info "Also allow TCP 80 and 443 in your cloud provider's firewall, and limit Remote Desktop to your own IP."
+
+        foreach ($portNow in 80, 443) {
+            $busy = Get-NetTCPConnection -LocalPort $portNow -State Listen -ErrorAction SilentlyContinue
+            if ($busy) { Warn "Port $portNow is already used by another program (process $($busy[0].OwningProcess)), e.g. IIS. Caddy needs it." }
+        }
+        $dns = $null
+        try { $dns = Resolve-DnsName $Domain -Type A -ErrorAction Stop | Where-Object { $_.Type -eq "A" } } catch { }
+        if ($dns) { Info "$Domain points at: $(($dns | ForEach-Object { $_.IPAddress }) -join ', ')" }
+        else { Warn "$Domain doesn't resolve yet. Point its DNS A record at this VM's public IP; Caddy keeps retrying the certificate." }
     }
-    if (-not $up) { Warn "The server didn't answer yet; see $(Join-Path $DataDir 'logs') (server.err.log, llmserver-service*.log)." }
+    Start-Service -Name "LLMCaddy"
     if ((Get-Service -Name "LLMCaddy").Status -ne "Running") {
         Warn "HTTPS (the LLMCaddy service) stopped. Is port 80 or 443 used by another program, such as IIS? See $(Join-Path $caddyData 'logs')."
     }
+}
 
+function Show-ServerDone([int]$Port) {
+    $url = "http://127.0.0.1:$Port"
+    $cfgObj = Get-Content (Join-Path $DataDir "config.json") -Raw | ConvertFrom-Json
     Write-Host ""
     Write-Host "Done! Chat at https://$Domain  (sign in as 'admin')" -ForegroundColor Green
     Info "The first visit can take a minute while Caddy gets the HTTPS certificate."
@@ -561,75 +663,26 @@ function Install-LLMServer {
     if ($device -eq "cpu") { Info "CPU: $cores cores, $ramMB MB RAM" }
 
     # --- 2. Get everything ready while a running copy keeps working ---------
+    # Everything slow or likely to fail happens here. A failure leaves the installed server as it was.
     $stage = Join-Path $InstallDir (".install-" + [Guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Path $stage -Force | Out-Null
+    $script:Unused = @($stage, (Join-Path $InstallDir "engine.install"))   # deleted if we fail before the switch
     $zip = Join-Path $stage "payload.zip"
     [IO.File]::WriteAllBytes($zip, [Convert]::FromBase64String(($PAYLOAD -replace "\s", "")))
     Expand-Archive -Path $zip -DestinationPath $stage -Force
     Remove-Item $zip -Force
+    $newApp = Join-Path $stage "app\llm_server.py"
     $newEngine = Join-Path $InstallDir "engine.install"
     if (Test-Path $newEngine) { Remove-Item $newEngine -Recurse -Force }   # an interrupted earlier run
-    $venvPy = Join-Path $InstallDir "venv\Scripts\python.exe"
-    $pick = $null
-    if (Test-Path $venvPy) {
-        Step "Checking for package updates (the server keeps running meanwhile)"
-        try { Invoke-Native $venvPy @("-I", (Join-Path $stage "app\packages.py"), "get") }
-        catch {
-            Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
-            throw "The Python packages could not be downloaded. The installed server was not changed or stopped."
-        }
-    }
-    if ((Test-Path $venvPy) -and (Find-Engine)) {
-        # The new app chooses the engine. If it needs a package this install doesn't have yet, that waits until step 5.
-        try { $pick = Select-Engine $venvPy (Join-Path $stage "app\llm_server.py") $device $driverMajor 2>$null } catch { }
-        if ($pick -and -not (Test-EngineInstalled $pick.label)) {
-            Step "Getting the llama.cpp engine (the server keeps running meanwhile)"
-            try { Get-Engine $pick $newEngine }
-            catch {
-                Remove-Item $stage, $newEngine -Recurse -Force -ErrorAction SilentlyContinue
-                throw "$($_.Exception.Message) The installed server was not changed or stopped."
-            }
-        }
-    }
-
-    # --- 2b. Stop a running copy (when updating) ---------------------------
-    $stopScript = Join-Path $InstallDir "stop.ps1"
-    foreach ($svc in "LLMServer", "LLMCaddy") {
-        if (Get-Service -Name $svc -ErrorAction SilentlyContinue) {
-            if (-not (Test-Admin)) { throw "The $svc service is installed: run the installer as administrator (with -ServerMode)." }
-            Step "Stopping the $svc service (updating)"
-            Stop-Service -Name $svc -Force -ErrorAction SilentlyContinue
-        }
-    }
-    if (Test-Path $stopScript) {
-        Step "Stopping the running server (updating)"
-        # This is the installed copy, maybe an older one that fails when a process exits by itself first.
-        $ErrorActionPreference = "Continue"
-        & $stopScript -All | Out-Null
-        $ErrorActionPreference = "Stop"
-        Start-Sleep -Seconds 2
-    }
-    foreach ($d in "app", "engine") {
-        New-Item -ItemType Directory -Force (Join-Path $InstallDir $d) | Out-Null
-    }
+    $venv = Join-Path $InstallDir "venv"
+    $venvPy = Join-Path $venv "Scripts\python.exe"
+    $movingData = ($DataDir -ne $InstallDir) -and (Test-Path (Join-Path $InstallDir "config.json")) -and
+                  -not (Test-Path (Join-Path $DataDir "config.json"))
     foreach ($d in "models", "logs", "knowledge") {
         New-Item -ItemType Directory -Force (Join-Path $DataDir $d) | Out-Null
     }
-    # Moving to a separate data folder: bring over what an earlier install kept in the install folder.
-    # (Models stay where they are: config.json keeps pointing at them.)
-    if ($DataDir -ne $InstallDir) {
-        foreach ($f in "config.json", "accounts.db", "accounts.db-journal", "logs\stats.db-wal", "logs\stats.db") {
-            $src = Join-Path $InstallDir $f; $dst = Join-Path $DataDir $f
-            if ((Test-Path $src) -and -not (Test-Path $dst)) { Info "Moving $f to the data folder"; Move-Item $src $dst }
-        }
-        $oldKb = Join-Path $InstallDir "knowledge"
-        if ((Test-Path (Join-Path $oldKb "knowledge.db")) -and -not (Test-Path (Join-Path $DataDir "knowledge\knowledge.db"))) {
-            Info "Moving the knowledge base to the data folder"
-            Get-ChildItem $oldKb -Force | Move-Item -Destination (Join-Path $DataDir "knowledge") -Force
-        }
-    }
 
-    # --- 3. Python ---------------------------------------------------------
+    # --- 2a. Python ---------------------------------------------------------
     Step "Checking Python"
     $python = Find-Python
     if ($python -and $ServerMode -and $python.StartsWith((Join-Path $env:SystemDrive "Users"), [StringComparison]::OrdinalIgnoreCase)) {
@@ -668,7 +721,7 @@ function Install-LLMServer {
     }
     Info "Using $python"
 
-    # --- 3b. Microsoft C++ runtime (llama.cpp's programs need it; Windows Server lacks it) ---
+    # --- 2b. Microsoft C++ runtime (llama.cpp's programs need it; Windows Server lacks it) ---
     $sys32 = Join-Path $env:SystemRoot "System32"
     if (-not ((Test-Path (Join-Path $sys32 "vcruntime140.dll")) -and (Test-Path (Join-Path $sys32 "msvcp140.dll")) -and
               (Test-Path (Join-Path $sys32 "vcruntime140_1.dll")))) {
@@ -691,44 +744,35 @@ function Install-LLMServer {
         }
     }
 
-    # --- 4. Server files ---------------------------------------------------
-    Step "Installing the server files"
-    Invoke-Native $python @("-I", (Join-Path $stage "rollback.py"), "--install-staged")
-    Remove-Item $stage -Recurse -Force
-    # Tells supervise.py, the tray and the scripts where the data lives.
-    $ptr = Join-Path $InstallDir "data-dir.txt"
-    if ($DataDir -ne $InstallDir) { Set-Content $ptr $DataDir -Encoding UTF8 }
-    elseif (Test-Path $ptr) { Remove-Item $ptr -Force }
-
-    $venv = Join-Path $InstallDir "venv"
-    if (-not (Test-Path $venvPy)) {
+    # --- 2c. Python packages -----------------------------------------------
+    Step "Getting the Python packages"
+    if (Test-Path $venvPy) {
+        Invoke-Native $venvPy @("-I", (Join-Path $stage "app\packages.py"), "get")
+    } else {
         Info "Creating Python environment..."
         Invoke-Native $python @("-m", "venv", $venv)
+        Invoke-Native $venvPy @("-I", (Join-Path $stage "app\packages.py"), "install")
     }
-    Invoke-Native $venvPy @("-I", (Join-Path $InstallDir "app\packages.py"), "install")
+    # Compiled now, the new version starts a second sooner.
+    try { Invoke-Native $venvPy @("-m", "compileall", "-q", (Join-Path $stage "app")) } catch { }
+    try { Invoke-Native $venvPy @("-I", (Join-Path $stage "rollback.py"), "--try-staged") }
+    catch { throw "The new version failed its trial start (see above)." }
 
-    # --- 5. llama.cpp engine -----------------------------------------------
-    Step "Installing the llama.cpp engine"
-    if (-not $pick) { $pick = Select-Engine $venvPy (Join-Path $InstallDir "app\llm_server.py") $device $driverMajor }
-    if (Test-EngineInstalled $pick.label) {
-        Info "Engine $($pick.label) is already installed."
-    } else {
-        if (-not (Test-Path $newEngine)) { Get-Engine $pick $newEngine }   # a first install
-        Switch-Engine $newEngine
-    }
-    $exe = Find-Engine
-    $llamaServer = $exe.FullName
-    Info "Engine: $llamaServer"
+    # --- 2d. llama.cpp engine ----------------------------------------------
+    Step "Getting the llama.cpp engine"
+    $pick = Select-Engine $python $newApp $device $driverMajor
+    if (Test-EngineInstalled $pick.label) { Info "Engine $($pick.label) is already installed." }
+    else { Get-Engine $pick $newEngine }
 
-    # --- 6. Model (picked from the GPU's memory unless -ModelUrl is given) ---
+    # --- 2e. Model (picked from the GPU's memory unless -ModelUrl is given) ---
     $modelsDir = Join-Path $DataDir "models"
     $rec = $null
     try {
         $ErrorActionPreference = "Continue"
         if ($device -eq "cpu") {
-            $recJson = & $venvPy (Join-Path $InstallDir "app\llm_server.py") recommend --device cpu --ram-mb $ramMB --cores $cores
+            $recJson = & $python $newApp recommend --device cpu --ram-mb $ramMB --cores $cores
         } else {
-            $recJson = & $venvPy (Join-Path $InstallDir "app\llm_server.py") recommend --vram-mb $vramMB
+            $recJson = & $python $newApp recommend --vram-mb $vramMB
         }
         $ErrorActionPreference = "Stop"
         $rec = ($recJson | Out-String) | ConvertFrom-Json
@@ -739,7 +783,8 @@ function Install-LLMServer {
 
     $cfgPath = Join-Path $DataDir "config.json"
     $old = $null
-    if (Test-Path $cfgPath) { $old = Read-EarlierConfig $cfgPath }
+    if ($movingData) { $old = Read-EarlierConfig (Join-Path $InstallDir "config.json") }
+    elseif (Test-Path $cfgPath) { $old = Read-EarlierConfig $cfgPath }
     $explicitModel = [bool]$ModelUrl
     $keepOld = (-not $explicitModel) -and $old -and $old.model -and (Test-Path ([string]$old.model))
     $modelUrlNow = $ModelUrl
@@ -794,7 +839,7 @@ function Install-LLMServer {
     }
     Info "Model: $modelPath"
 
-    # --- 6b. Vision file (image input), in the model's own folder -------------
+    # --- 2f. Vision file (image input), in the model's own folder -------------
     if ($NoVision) {
         Step "Skipping the vision file (-NoVision)"
         $mmprojPath = ""
@@ -824,7 +869,7 @@ function Install-LLMServer {
     }
     if ($mmprojPath) { Info "Vision: $mmprojPath" }
 
-    # --- 6b2. Draft model (GPU presets with room for it): a small model of the same family guesses a
+    # --- 2g. Draft model (GPU presets with room for it): a small model of the same family guesses a
     # few words ahead and the main model checks them at once, so replies come faster. Only with the
     # preset's own model, and never again once Settings has set or cleared it (draft_model in config).
     $draftPath = ""
@@ -848,7 +893,7 @@ function Install-LLMServer {
         }
     }
 
-    # --- 6c. Embedding model (for apps that index documents) ----------------
+    # --- 2h. Embedding model (for apps that index documents) ----------------
     $embedPath = ""
     if ($NoEmbeddings) {
         Step "Skipping the embedding model (-NoEmbeddings)"
@@ -857,7 +902,7 @@ function Install-LLMServer {
         $embedDir = Join-Path $modelsDir "embeddings"
         New-Item -ItemType Directory -Force $embedDir | Out-Null
         $embedPath = Join-Path $embedDir ([IO.Path]::GetFileName(([uri]$EmbedUrl).AbsolutePath))
-        if ((-not $PSBoundParameters.ContainsKey("EmbedUrl")) -and $old -and $old.embed_model -and (Test-Path ([string]$old.embed_model))) {
+        if ((-not $Given.ContainsKey("EmbedUrl")) -and $old -and $old.embed_model -and (Test-Path ([string]$old.embed_model))) {
             $embedPath = [string]$old.embed_model   # an update keeps the embedding model in use
         }
         if (Test-Path $embedPath) { Info "Already downloaded." }
@@ -867,76 +912,158 @@ function Install-LLMServer {
         }
     }
 
-    # --- 7. Config ---------------------------------------------------------
-    Step "Writing settings"
-    $bindHost = "127.0.0.1"
-    if ($ListenAll) {
-        $bindHost = "0.0.0.0"
-        # Other devices never get in without signing in (a password) or an app key: only this PC has free access.
-        if (-not $ApiKey) { Info "-ListenAll: other devices on your network can reach the server once you set a password or create an app key." }
+    if ($ServerMode) { Get-ServerParts $stage }
+
+    # --- 3. Switch to the new version ---------------------------------------
+    # From here the server is stopped. If something fails, an update goes back to the version that worked.
+    $dataNow = $DataDir
+    if ($movingData) { $dataNow = $InstallDir }
+    if (-not $NoBackup) {
+        try { Invoke-Native $python @("-I", (Join-Path $stage "rollback.py"), "--backup-running", $dataNow) }
+        catch { throw "The backup before the update failed (see above). Free some disk space, or use -NoBackup." }
     }
-    # Keep everything from an earlier install (password, app keys, search key, chosen
-    # model, home-network setting...) and only update what the installer manages.
-    $cfg = [ordered]@{}
-    if ($old) { foreach ($p in $old.PSObject.Properties) { $cfg[$p.Name] = $p.Value } }
-    if (-not $ListenAll -and $old -and $old.host) { $bindHost = $old.host }
-    if ($ServerMode) { $bindHost = "127.0.0.1" }   # behind Caddy the server is never reachable directly
-    $cfg["host"] = $bindHost
-    # Port, context and replies-at-once: keep what was chosen before (e.g. in Settings)
-    # unless given on the command line now; a new install starts from the GPU's preset.
-    if ($PSBoundParameters.ContainsKey("Port") -or -not $cfg.Contains("port")) { $cfg["port"] = $Port }
-    if ($PSBoundParameters.ContainsKey("Ctx")) { $cfg["ctx"] = $Ctx }
-    elseif (-not $cfg.Contains("ctx")) { $cfg["ctx"] = [int]$rec.ctx }
-    if ($PSBoundParameters.ContainsKey("Parallel")) { $cfg["parallel"] = $Parallel }
-    elseif (-not $cfg.Contains("parallel")) { $cfg["parallel"] = [int]$rec.parallel }
-    $Port = [int]$cfg["port"]
-    if (-not $cfg.Contains("max_tokens")) { $cfg["max_tokens"] = 4096 }
-    $cfg["llama_server"] = $llamaServer
-    $cfg["device"] = $device
-    if ($PSBoundParameters.ContainsKey("Threads")) { $cfg["threads"] = $Threads }
-    $cfg["model"] = $modelPath; $cfg["mmproj"] = $mmprojPath; $cfg["embed_model"] = $embedPath
-    if ($draftPath) { $cfg["draft_model"] = $draftPath }
-    if ($ApiKey -or -not $cfg.Contains("api_key")) { $cfg["api_key"] = $ApiKey }
-    if (-not $BackupDir -and $ServerMode) { $BackupDir = Join-Path $DataDir "backups" }
-    if ($BackupDir) {
-        $cfg["backup_dir"] = $BackupDir
-        if ($PSBoundParameters.ContainsKey("BackupKeep") -or -not $cfg.Contains("backup_keep")) { $cfg["backup_keep"] = $BackupKeep }
-        if (-not $cfg.Contains("backup_hour")) { $cfg["backup_hour"] = 3 }
-        New-Item -ItemType Directory -Force $BackupDir | Out-Null
-    }
-    if ($ServerMode) {
-        $cfg["server_mode"] = $true
-        $cfg["proxy_port"] = $ProxyPort
-        $cfg["public_url"] = "https://$Domain"
-        $cfg["domain"] = $Domain
-        $cfg["start_at_boot"] = $true
-        if ($AcmeEmail) { $cfg["acme_email"] = $AcmeEmail }
-    } else {
-        foreach ($k in "server_mode", "proxy_port", "public_url", "domain", "acme_email") { if ($cfg.Contains($k)) { $cfg.Remove($k) } }
-    }
-    $cfg | ConvertTo-Json -Depth 10 | Set-Content $cfgPath -Encoding UTF8
-    if ($Password) {
-        if ($Password.Length -lt 12) { throw "-Password needs at least 12 characters." }
-        $env:LLM_NEW_PASSWORD = $Password
-        Invoke-Native $venvPy @((Join-Path $InstallDir "app\llm_server.py"), "set-password", "--config", $cfgPath)
-        Remove-Item Env:\LLM_NEW_PASSWORD
-    } elseif ($ServerMode) {
-        $hasPw = $false
-        try { $hasPw = [bool]((Get-Content $cfgPath -Raw | ConvertFrom-Json).password_hash) } catch { }
-        if (-not $hasPw) {
-            Step "Choose the admin password (you sign in as 'admin' with it)"
-            Info "At least 12 characters. It isn't shown while you type."
-            Invoke-Native $venvPy @((Join-Path $InstallDir "app\llm_server.py"), "set-password", "--config", $cfgPath)
+    $cfgPort = $Port
+    if ($old -and $old.port) { $cfgPort = [int]$old.port }
+    $wasUp = Test-Server $python $stage "--wait-idle" $cfgPort
+    # Going back is only possible to the same kind of install with the same data folder.
+    $oldData = $InstallDir
+    $ptr = Join-Path $InstallDir "data-dir.txt"
+    if (Test-Path $ptr) { $oldData = [IO.Path]::GetFullPath((Get-Content $ptr -Raw).Trim()) }
+    $canUndo = $wasUp -and $old -and ($oldData -eq $DataDir) -and ([bool]$old.server_mode -eq [bool]$ServerMode)
+    $script:Unused = @()
+    try {
+        Stop-Running $stage
+        if (-not $NoBackup) { Invoke-Native $python @("-I", (Join-Path $stage "rollback.py"), "--backup-stopped", $dataNow) }
+        # Moving to a separate data folder: bring over what an earlier install kept in the install folder.
+        # (Models stay where they are: config.json keeps pointing at them.)
+        if ($DataDir -ne $InstallDir) {
+            foreach ($f in "config.json", "accounts.db", "accounts.db-journal", "logs\stats.db-wal", "logs\stats.db") {
+                $src = Join-Path $InstallDir $f; $dst = Join-Path $DataDir $f
+                if ((Test-Path $src) -and -not (Test-Path $dst)) { Info "Moving $f to the data folder"; Move-Item $src $dst }
+            }
+            $oldKb = Join-Path $InstallDir "knowledge"
+            if ((Test-Path (Join-Path $oldKb "knowledge.db")) -and -not (Test-Path (Join-Path $DataDir "knowledge\knowledge.db"))) {
+                Info "Moving the knowledge base to the data folder"
+                Get-ChildItem $oldKb -Force | Move-Item -Destination (Join-Path $DataDir "knowledge") -Force
+            }
         }
-    }
-    Info "Saved $cfgPath (edit it to change settings, then restart the server)"
 
-    if ($ServerMode) {
-        Install-ServerParts -VenvPy $venvPy -Port $Port
-        return
-    }
+        # --- 4. Server files, packages, engine
+        Step "Installing the server files"
+        Invoke-Native $python @("-I", (Join-Path $stage "rollback.py"), "--install-staged")
+        # Tells supervise.py, the tray and the scripts where the data lives.
+        if ($DataDir -ne $InstallDir) { Set-Content $ptr $DataDir -Encoding UTF8 }
+        elseif (Test-Path $ptr) { Remove-Item $ptr -Force }
+        Invoke-Native $venvPy @("-I", (Join-Path $InstallDir "app\packages.py"), "install")
+        if (Test-Path $newEngine) { Switch-Engine $newEngine }
+        $exe = Find-Engine
+        $llamaServer = $exe.FullName
+        Info "Engine: $llamaServer"
 
-    # --- 8. Shortcuts ------------------------------------------------------
+        # --- 5. Config ---------------------------------------------------------
+        Step "Writing settings"
+        $bindHost = "127.0.0.1"
+        if ($ListenAll) {
+            $bindHost = "0.0.0.0"
+            # Other devices never get in without signing in (a password) or an app key: only this PC has free access.
+            if (-not $ApiKey) { Info "-ListenAll: other devices on your network can reach the server once you set a password or create an app key." }
+        }
+        # Keep everything from an earlier install (password, app keys, search key, chosen
+        # model, home-network setting...) and only update what the installer manages.
+        # Read again: Settings may have been changed while the files above were downloading.
+        if (Test-Path $cfgPath) {
+            $old = Read-EarlierConfig $cfgPath
+            if ($keepOld -and $old.model -and ([string]$old.model -ne $modelPath) -and (Test-Path ([string]$old.model))) {
+                $modelPath = [string]$old.model; $mmprojPath = ""
+                if (-not $NoVision -and $old.mmproj -and (Test-Path ([string]$old.mmproj))) { $mmprojPath = [string]$old.mmproj }
+            }
+            Copy-Item $cfgPath "$cfgPath.before-update" -Force
+        }
+        $cfg = [ordered]@{}
+        if ($old) { foreach ($p in $old.PSObject.Properties) { $cfg[$p.Name] = $p.Value } }
+        if (-not $ListenAll -and $old -and $old.host) { $bindHost = $old.host }
+        if ($ServerMode) { $bindHost = "127.0.0.1" }   # behind Caddy the server is never reachable directly
+        $cfg["host"] = $bindHost
+        # Port, context and replies-at-once: keep what was chosen before (e.g. in Settings)
+        # unless given on the command line now; a new install starts from the GPU's preset.
+        if ($Given.ContainsKey("Port") -or -not $cfg.Contains("port")) { $cfg["port"] = $Port }
+        if ($Given.ContainsKey("Ctx")) { $cfg["ctx"] = $Ctx }
+        elseif (-not $cfg.Contains("ctx")) { $cfg["ctx"] = [int]$rec.ctx }
+        if ($Given.ContainsKey("Parallel")) { $cfg["parallel"] = $Parallel }
+        elseif (-not $cfg.Contains("parallel")) { $cfg["parallel"] = [int]$rec.parallel }
+        $Port = [int]$cfg["port"]
+        if (-not $cfg.Contains("max_tokens")) { $cfg["max_tokens"] = 4096 }
+        $cfg["llama_server"] = $llamaServer
+        $cfg["device"] = $device
+        if ($Given.ContainsKey("Threads")) { $cfg["threads"] = $Threads }
+        $cfg["model"] = $modelPath; $cfg["mmproj"] = $mmprojPath; $cfg["embed_model"] = $embedPath
+        if ($draftPath) { $cfg["draft_model"] = $draftPath }
+        if ($ApiKey -or -not $cfg.Contains("api_key")) { $cfg["api_key"] = $ApiKey }
+        if (-not $BackupDir -and $ServerMode) { $BackupDir = Join-Path $DataDir "backups" }
+        if ($BackupDir) {
+            $cfg["backup_dir"] = $BackupDir
+            if ($Given.ContainsKey("BackupKeep") -or -not $cfg.Contains("backup_keep")) { $cfg["backup_keep"] = $BackupKeep }
+            if (-not $cfg.Contains("backup_hour")) { $cfg["backup_hour"] = 3 }
+            New-Item -ItemType Directory -Force $BackupDir | Out-Null
+        }
+        if ($ServerMode) {
+            $cfg["server_mode"] = $true
+            $cfg["proxy_port"] = $ProxyPort
+            $cfg["public_url"] = "https://$Domain"
+            $cfg["domain"] = $Domain
+            $cfg["start_at_boot"] = $true
+            if ($AcmeEmail) { $cfg["acme_email"] = $AcmeEmail }
+        } else {
+            foreach ($k in "server_mode", "proxy_port", "public_url", "domain", "acme_email") { if ($cfg.Contains($k)) { $cfg.Remove($k) } }
+        }
+        $cfg | ConvertTo-Json -Depth 10 | Set-Content $cfgPath -Encoding UTF8
+        if ($Password) {
+            if ($Password.Length -lt 12) { throw "-Password needs at least 12 characters." }
+            $env:LLM_NEW_PASSWORD = $Password
+            Invoke-Native $venvPy @((Join-Path $InstallDir "app\llm_server.py"), "set-password", "--config", $cfgPath)
+            Remove-Item Env:\LLM_NEW_PASSWORD
+        } elseif ($ServerMode) {
+            $hasPw = $false
+            try { $hasPw = [bool]((Get-Content $cfgPath -Raw | ConvertFrom-Json).password_hash) } catch { }
+            if (-not $hasPw) {
+                Step "Choose the admin password (you sign in as 'admin' with it)"
+                Info "At least 12 characters. It isn't shown while you type."
+                Invoke-Native $venvPy @((Join-Path $InstallDir "app\llm_server.py"), "set-password", "--config", $cfgPath)
+            }
+        }
+        Info "Saved $cfgPath (edit it to change settings, then restart the server)"
+
+        # --- 6. Start ----------------------------------------------------------
+        if ($ServerMode) { Install-ServerParts -Stage $stage -VenvPy $venvPy -Port $Port }
+        else {
+            Step "Starting the server"
+            Start-Supervisor
+        }
+        if ($wasUp) {
+            Info "Waiting for the server and its model..."
+            if (-not (Test-Server $python $stage "--wait-healthy" $Port)) { throw "The new version doesn't start or can't load the model." }
+        } elseif (-not (Test-Server $python $stage "--wait-page" $Port)) {
+            Warn "The server didn't answer yet; see $(Join-Path $DataDir 'logs') (server.err.log, watchdog.log)."
+        }
+    } catch {
+        if (-not $canUndo) { throw }
+        $reason = $_.Exception.Message
+        try { Undo-Update $python $stage $venvPy }
+        catch {   # refused (e.g. a new data format): leave a server that at least tries to run
+            if ($ServerMode) { Start-Service -Name "LLMServer" -ErrorAction SilentlyContinue } else { Start-Supervisor }
+            throw "$reason The previous version could not be put back ($($_.Exception.Message)); its files are in $stage."
+        }
+        if (-not (Test-Server $python $stage "--wait-healthy" $cfgPort)) {
+            throw "$reason Going back to the previous version didn't work either; its files are in $stage. See $(Join-Path $DataDir 'logs')."
+        }
+        Invoke-Native $python @("-I", (Join-Path $stage "rollback.py"), "--finish-staged", $DataDir)
+        if (-not $ServerMode) { Start-Tray }
+        throw "$reason The previous version is running again, with your settings and data."
+    }
+    Invoke-Native $python @("-I", (Join-Path $stage "rollback.py"), "--finish-staged", $DataDir)
+    if ($ServerMode) { Show-ServerDone $Port; return }
+
+    # --- 7. Shortcuts and tray icon ------------------------------------------------------
     Step "Creating shortcuts"
     $script:Shell = New-Object -ComObject WScript.Shell
     $run = Join-Path $InstallDir "run.ps1"
@@ -969,9 +1096,7 @@ function Install-LLMServer {
         Info "The tray icon and server will start automatically when you log in."
     }
 
-    # --- 9. Start ----------------------------------------------------------
-    Step "Starting the server and tray icon"
-    Start-Process -FilePath $pyw -ArgumentList "$tray --open" -WorkingDirectory $InstallDir
+    Start-Tray "--open"
 
     Write-Host ""
     Write-Host "Done! Chat at http://127.0.0.1:$Port  (or use the 'LLM Chat' desktop shortcut)" -ForegroundColor Green
@@ -991,6 +1116,10 @@ try {
     $failed = $true
     Write-Host ""
     Write-Host "Installation failed: $($_.Exception.Message)" -ForegroundColor Red
+    if ($script:Unused) {
+        foreach ($d in $script:Unused) { if (Test-Path $d) { Remove-Item $d -Recurse -Force -ErrorAction SilentlyContinue } }
+        Write-Host "If a server was running, it still is: nothing was changed." -ForegroundColor Red
+    }
     Write-Host "Fix the problem above and run the installer again; finished steps are skipped." -ForegroundColor Red
 }
 Write-Host ""

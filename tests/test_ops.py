@@ -326,7 +326,7 @@ def test_installer_stops_at_unreadable_settings(tmp_path):
     """Going on would write a new config.json without the password and the app keys."""
     source = (ROOT / "windows" / "install.template.ps1").read_text(encoding="utf-8")
     function = re.search(r"^function Read-EarlierConfig.*?^}", source, re.S | re.M).group()
-    assert source.count("= Read-EarlierConfig") == 2
+    assert source.count("= Read-EarlierConfig") == 4     # every read of an earlier config.json
     script, cfg = tmp_path / "read.ps1", tmp_path / "config.json"
     script.write_text(function + f"\n(Read-EarlierConfig '{cfg}').password_hash\n")
     exe = shutil.which("powershell") or shutil.which("pwsh")
@@ -381,12 +381,52 @@ def run_powershell(script: Path, code: str):
                           capture_output=True, text=True, timeout=180)
 
 
-def test_installer_downloads_before_it_stops_the_server():
+@pytest.mark.skipif(not shutil.which("powershell"), reason="Windows PowerShell not installed")
+def test_installer_survives_github_refusing_its_api(tmp_path):
+    """GitHub answers 403 after too many API requests from one address."""
     source = (ROOT / "windows" / "install.template.ps1").read_text(encoding="ascii")
-    main = source[source.index("function Install-LLMServer {"):]
-    steps = ["Read-EarlierConfig $earlierCfg", "Expand-Archive -Path $zip", '"get")', "Get-Engine $pick $newEngine", "Stop-Service",
-             "& $stopScript -All", '"--install-staged"', '"install")', "Switch-Engine $newEngine"]
-    assert [main.index(x) for x in steps] == sorted(main.index(x) for x in steps)
+    parts = [re.search(rf"^function {name}\(.*?^}}", source, re.S | re.M).group() for name in ("Get-LatestTag", "Get-ServerParts")]
+    inst = tmp_path / "inst"
+    (inst / "caddy").mkdir(parents=True)
+    (inst / "caddy" / "caddy.exe").write_text("x")
+    (inst / "caddy" / "VERSION.txt").write_text("v2.0.0\n")
+    script = tmp_path / "t.ps1"
+    script.write_text('''$ErrorActionPreference = "Stop"
+function Get-Release { throw "403" }
+function Get-WinSW { }
+function Get-File { throw "unexpected download" }
+function Step($t) { }
+function Info($t) { "INFO $t" }
+function Warn($t) { "WARN $t" }
+$InstallDir = "''' + str(inst) + '''"
+''' + "\n".join(parts).replace("https://github.com/$Repo", "http://127.0.0.1:9/$Repo") + '''
+Get-ServerParts "stage"
+Remove-Item "$InstallDir\\caddy\\VERSION.txt"
+try { Get-ServerParts "stage" } catch { "STOPPED $($_.Exception.Message)" }
+''')
+    r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+                       capture_output=True, text=True, timeout=120)
+    assert "keeping v2.0.0" in r.stdout and "STOPPED Could not reach GitHub" in r.stdout, r.stdout + r.stderr
+
+
+def in_order(text: str, *steps):
+    at = [text.index(x) for x in steps]
+    assert at == sorted(at), [x for _, x in sorted(zip(at, steps))]
+
+
+def test_installers_do_the_slow_work_before_they_stop_the_server():
+    text = (ROOT / "windows" / "install.template.ps1").read_text(encoding="ascii")
+    in_order(text[text.index("function Install-LLMServer {"):], "Read-EarlierConfig $earlierCfg", "Expand-Archive -Path $zip",
+             "$python = Find-Python", '"get")', '"--try-staged"', "Select-Engine", "Get-Engine $pick", "Get-File $u $dest", "Get-File $EmbedUrl",
+             "Get-ServerParts $stage", '"--backup-running"', '"--wait-idle"', "Stop-Running $stage", '"--backup-stopped"',
+             '"--install-staged"', '(Join-Path $InstallDir "app\\packages.py"), "install")',
+             "Switch-Engine $newEngine", "Set-Content $cfgPath", "Start-Supervisor", '"--wait-healthy"',
+             "Undo-Update", '"--finish-staged"', "Creating shortcuts")
+    text = (ROOT / "linux" / "install.template.sh").read_text(encoding="utf-8")
+    in_order(text[text.index("main() {"):], 'payload | tar', 'packages.py" get', "--try-staged", "engine-pick", 'get_file "$main_url"',
+             'get_file "$u" "$dest"', 'get_file "$EMBED_URL"', "|| get_caddy", "--backup-running", "--wait-idle", "    stop_running\n", "--backup-stopped",
+             "--install-staged", 'packages.py" install || die "the Python packages could not be installed."\n    APP=',
+             'mv "$engine_dir.new"', "install_server_parts;", "--wait-healthy", "UNDO=0", "--finish-staged")
 
 
 @pytest.mark.skipif(not shutil.which("powershell"), reason="Windows PowerShell not installed")
@@ -426,7 +466,8 @@ Show "swapped"
     lines = [l for l in r.stdout.splitlines() if "=" in l or "refused" in l]
     assert r.returncode == 0 and lines == ["refused", "bad-download=old False", "refused", "failed-swap=old False",
                                            "downloaded=old False", "swapped=new True"], r.stdout + r.stderr
-    assert (inst / "engine" / "cublas.dll").exists() and [d.name for d in inst.iterdir()] == ["engine"]
+    assert (inst / "engine" / "cublas.dll").exists()
+    assert (inst / "engine.replaced" / "llama-server.exe").read_text() == "old"   # until the update proves itself
 
 
 def load_packages(tmp_path, monkeypatch):
@@ -495,8 +536,11 @@ def test_packages_download_first_and_install_offline(tmp_path):
         file.unlink()
     r = run("install")
     assert r.returncode == 0 and version() == "2.0", r.stdout + r.stderr
-    assert "up to date" in run("install").stdout and not (venv / "llmserver-wheels").exists()
+    assert "up to date" in run("install").stdout
+    r = run("restore")                                                   # a failed update: back to 1.0, still offline
+    assert r.returncode == 0 and version() == "1.0" and not stamp.exists(), r.stdout + r.stderr
     wheel("2.0")
+    assert run("get").returncode == 0 and run("install").returncode == 0 and version() == "2.0"
     expire()                                                             # old, but nothing newer exists
     assert run("get").returncode == 0 and run("install").returncode == 0 and version() == "2.0"
     assert "up to date" in run("install").stdout
@@ -505,7 +549,7 @@ def test_packages_download_first_and_install_offline(tmp_path):
 def test_both_installers_use_the_one_package_list():
     for template in (ROOT / "windows" / "install.template.ps1", ROOT / "linux" / "install.template.sh"):
         text = template.read_text(encoding="utf-8")
-        assert "fastapi" not in text and text.count("packages.py") == 2, template.name
+        assert "fastapi" not in text and "packages.py" in text, template.name
 
 
 @pytest.mark.skipif(not shutil.which("powershell"), reason="Windows PowerShell not installed")
@@ -530,6 +574,32 @@ Remove-Item "$InstallDir\\engine\\cublas64_13.dll"; "MISSING $(@(Find-CudaFiles 
     assert r.returncode == 0 and lines == ["GET main", "OTHER 0", "MISSING 0"], r.stdout + r.stderr
     assert (inst / "new" / "cublasLt64_13.dll").read_text() == "installed"
     assert (inst / "new" / "llama-server.exe").read_text() == "new"
+
+
+@pytest.mark.skipif(not IS_WIN, reason="the desktop stop path is Windows-only")
+def test_stop_script_is_quick_when_python_runs_as_two_processes(tmp_path):
+    """A venv's python.exe is a launcher with the real Python as its child. Asking them one after the
+    other waited 20 seconds for the launcher, which never answers."""
+    inst = tmp_path / "inst"
+    (inst / "app").mkdir(parents=True)
+    (inst / "logs").mkdir()
+    shutil.copy(ROOT / "windows" / "stop.ps1", inst)
+    server = inst / "app" / "llm_server.py"
+    server.write_text("""
+import os, subprocess, sys, time
+if len(sys.argv) == 1:
+    sys.exit(subprocess.call([sys.executable, __file__, "real"]))
+marker = os.path.join(os.path.dirname(__file__), "..", "logs", f"stop-{os.getpid()}.request")
+while not os.path.exists(marker):
+    time.sleep(0.05)
+""")
+    p = subprocess.Popen([sys.executable, str(server)])
+    time.sleep(1.5)
+    began = time.monotonic()
+    subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(inst / "stop.ps1")],
+                   check=True, capture_output=True, timeout=60)
+    assert time.monotonic() - began < 15 and p.wait(5) == 0      # ended by itself, not killed
+    assert not list((inst / "logs").iterdir())
 
 
 @pytest.mark.skipif(not shutil.which("powershell"), reason="Windows PowerShell not installed")

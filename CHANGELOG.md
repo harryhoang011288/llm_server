@@ -23,6 +23,13 @@
 - Reuse NVIDIA's 406 MB of CUDA files when updating the engine on Windows, from the installer or the tray.
 - Keep one Python package list, requirements.txt, for both installers and development.
 - Update on Windows with less downtime: download and check the engine before stopping the server, and leave the old server running if that fails. Skip Python packages installed in the last 30 days when the list is unchanged (Linux too).
+- Update with much less downtime: all downloads come before the stop, the server starts before shortcuts are made, and stopping no longer waits 20 seconds for nothing (Windows). Running replies get up to 30 seconds to finish.
+- Try a new version next to the running one before switching to it, so one that doesn't start costs no downtime.
+- Back up the data before every update (`-NoBackup` / `--no-backup` skips it). An update that changes the data format can now go back too. Add `llm_server.py restore`.
+- Keep the installed Caddy when GitHub refuses to name the latest one, instead of stopping the update.
+- Go back to the previous version automatically when an update fails or the new version is not healthy.
+- Wait during a restart instead of showing an error: Caddy keeps running and holds requests, and the chat page shows "Restarting…" and sends the message when the server is back.
+- Use `-Port`, `-Ctx`, `-Parallel`, `-Threads` and `-BackupKeep` when updating on Windows (they were ignored).
 - Keep a newer installed engine built for an older CUDA version that the driver supports, instead of downloading the tested one.
 - Open the web page about two seconds sooner: the Office worker starts in the background and early Office requests wait for it.
 - Answer 400 instead of crashing on text with half a surrogate pair. Answer HEAD requests on `/`, `/login` and `/health`. Keep a Windows update going when a server process exits before the stop script ends it.

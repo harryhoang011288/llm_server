@@ -381,7 +381,8 @@ can have their own limits.
 Caddy (generated `Caddyfile`): `admin off` (no local admin API), HTTP/1.1 and HTTP/2 only (no UDP),
 `encode zstd gzip`, headers `Strict-Transport-Security max-age=31536000`, `X-Content-Type-Options
 nosniff`, `Referrer-Policy strict-origin-when-cross-origin`, `-Server`; `reverse_proxy` with
-`header_up X-Forwarded-For {remote_host}` and `flush_interval -1` (streaming replies). Certificates
+`header_up X-Forwarded-For {remote_host}` and `flush_interval -1` (streaming replies); `lb_try_duration 45s` holds requests while the server
+restarts, so visitors wait instead of getting a 502. Certificates
 come from Let's Encrypt/ZeroSSL automatically (HTTP-01/TLS-ALPN); `-AcmeEmail` is optional.
 
 CORS allows all origins **without credentials** (`allow_credentials=False`), so browser apps can
@@ -659,7 +660,8 @@ and renamed when complete:
 | `accounts.db` | users, chats, login failures |
 | `stats.db` | usage stats |
 | `knowledge/knowledge.db`, `knowledge/files/**` | knowledge base index and originals |
-| `BACKUP.txt` | how to restore |
+| `tools/**` | tool plugins |
+| `BACKUP.txt` | the data format and how to restore |
 
 SQLite files are copied with SQLite's online backup API (`Connection.backup`), so a backup taken
 while the server is writing is consistent. Models are left out (they can be downloaded again).
@@ -668,9 +670,18 @@ shortly after start if the newest is more than 26 hours old. Retention: newest `
 (default 14) by modification time. Also: `python llm_server.py backup --config … --backup-dir …`
 (works while the server runs) and `POST /api/backups`. Results go to `logs\backup.log`.
 
-Restore: stop the server (`Stop-Service LLMServer`), copy `config.json` and `accounts.db` into
-the data folder, `stats.db` into `logs\`, and the zip's `knowledge\` over the data folder's
-`knowledge\`, then start it again. Keep copies off the VM too (a disk snapshot or a copy of the
+**Before every update** the installers make one too (`rollback.py --backup-running`; `-NoBackup` /
+`--no-backup` skips it), into `backup_dir` or, without one, `<data>/backups` keeping 3. If `DATA_FORMAT`
+changes it is made after the server has stopped (`--backup-stopped`), so a failed update can go back
+without losing a message.
+
+**Restore**: stop the server, then `python app/llm_server.py restore [--file <zip>] [--config
+<data>/config.json] [--yes]` (`backups.restore()`; standard library only, default: the newest backup of this
+installation). It refuses while the server answers, a backup from a newer data format, unknown or unsafe
+names in the zip, bad checksums and damaged databases, all before touching anything. Files are swapped by
+renaming; what they replace, with the databases' `-wal`/`-shm` files, goes to `before-restore-<time>/`
+in the data folder, and comes back if a rename fails. As root on Linux the files get the data folder's owner.
+Keep copies off the VM too (a disk snapshot or a copy of the
 zips), since a backup on the same VM doesn't survive losing the VM.
 
 ---
@@ -1674,16 +1685,8 @@ notes and the recent unsummarized turns are unchanged.
 0. Server mode: require administrator and a valid `-Domain` (re-runs take it from
    `config.json`); refuse `-ListenAll`. A PC-mode run on a server install stops with a message.
 1. Check NVIDIA driver (`nvidia-smi`; driver ≥ 528; warn under 7.5 GB VRAM).
-2. Unpack the embedded payload into `.install-<id>`. On an update, while the old server still runs:
-   `packages.py get` downloads missing or outdated Python packages, the new app picks the engine and, if
-   it changes, that is downloaded, checked and unpacked into `engine.install`. A failure here ends the
-   installer with the old server untouched. NVIDIA's three CUDA files (406 of 636 MB) are copied from the
-   installed engine if it was built for the same CUDA version; the tray's updater does the same. They
-   are the same file in every llama.cpp release for Windows (100 releases compared by digest); on Linux
-   each release's archive differs, so it is downloaded every time.
-   2b. Stop a running copy (`LLMServer`/`LLMCaddy` services, then `stop.ps1 -All`). Create the
-   program and data folders; when switching to a separate data folder, move `config.json` and
-   `accounts.db` there.
+2. Unpack the embedded payload into `.install-<id>`. **Steps 2 to 6 run while the old server still
+   works**; a failure there removes the unpacked files and changes nothing.
 3. Find Python ≥ 3.10 (py launcher, PATH excluding the Store stub, `Program Files\Python312`) or
    install 3.12: **server mode** for all users from python.org (Windows Server has no winget; the
    installer's Authenticode signature must be valid and from the Python Software Foundation; a
@@ -1692,24 +1695,40 @@ notes and the recent unsummarized turns are unchanged.
    3b. If the Microsoft Visual C++ runtime is missing (fresh Windows Server), install it from
    `aka.ms/vs/17/release/vc_redist.x64.exe` (signature checked) in server mode or when elevated;
    otherwise warn.
-4. Put the app in place; create `venv` if needed; `packages.py install`.
-5. Swap in the engine from step 2 by renaming (the old one returns if that fails). A first install
-   downloads it here. Skipped if `VERSION.txt` matches.
+4. `packages.py get` downloads missing or outdated Python packages; a first install creates `venv` and
+   installs them. **Trial start** (`rollback.py --try-staged`): the new version runs next to the old one with
+   an empty data folder, the `echo` model and a free port, new packages in a folder only it sees, and must
+   serve its page and a chat reply. A version that doesn't work here never replaces the old one. The
+   user's data, model and engine are not part of the trial; step 8 covers those.
+5. The new app picks the engine (`llmserver/setup_info.py`: needs no Python packages) and, if it changes,
+   it is downloaded, checked and unpacked into `engine.install`. NVIDIA's three CUDA files (406 of
+   636 MB) are copied from the installed engine if it was built for the same CUDA version; the tray's
+   updater does the same. They are the same file in every llama.cpp release for Windows (100 releases
+   compared by digest); on Linux each release's archive differs, so it is downloaded every time.
 6. Pick settings from the GPU's memory (`llm_server.py recommend --vram-mb N`, §12.1). Download
    the model into `models\<owner>__<repo>\` (with the 8 GB model as fallback if the preset's
    file can't be downloaded and `-ModelUrl` wasn't given), its vision projector from the same
    repo (BF16, fallback F16) and the embedding model (all resumable; vision/embeddings failures
    are non-fatal); verify GGUF magic. On re-runs an existing configured model is kept (no
-   download) unless `-ModelUrl` is given.
-7. Write `config.json`: merge all existing keys; port/ctx/parallel from the command line, else
+   download) unless `-ModelUrl` is given. Server mode also downloads Caddy and WinSW here.
+7. **Switch.** Back up the data (§6.6), wait up to 30 s for running replies (`rollback.py --wait-idle`), stop the server and tray
+   (Caddy stays up), swap in the app, packages and engine by renaming; when switching to a separate
+   data folder, move `config.json` and `accounts.db` there. Write `config.json`, read again because
+   Settings may have changed meanwhile: merge all existing keys; port/ctx/parallel from the command line, else
    kept from before, else the GPU preset. Server mode adds `server_mode`, `proxy_port`,
    `public_url`, `domain`, `backup_*` and forces `host` to `127.0.0.1`. `-Password` (12+) sets the
    admin password; server mode asks for one interactively if none exists.
-8. Server mode only (`Install-ServerParts`), then stop: see §15.5.
-8. PC mode: shortcuts: Desktop *LLM Chat* (tray `--open`); Start menu folder (Chat, Stop, Enable/Turn off
+8. Start: PC mode `supervise.py` directly; server mode `Install-ServerParts` (§15.5). If the server
+   worked before, wait until the new one is healthy with its model loaded (`--wait-healthy`: no page
+   for 60 s, or 10 bad answers in a row, is a failure; a model still loading after 5 min is not).
+   **Any failure from step 7 on goes back**: `rollback.py --undo-staged` (app, engine, scripts,
+   `config.json.before-update`), `packages.py restore`, start, and the installer ends with an error.
+   If `DATA_FORMAT` changed, the backup made after the stop is restored too. No automatic return if the
+   server wasn't healthy before, the data folder moved, or `DATA_FORMAT` changed with `-NoBackup`. `--finish-staged` then deletes the saved copies.
+9. PC mode: shortcuts: Desktop *LLM Chat* (tray `--open`); Start menu folder (Chat, Stop, Enable/Turn off
    phone access, Allow/Turn off home network access, Start before login on/off, Set password,
    Uninstall); Startup folder: tray.
-9. Start tray + server, open the browser.
+10. Start the tray, open the browser.
 
 **Python packages** (`tools/packages.py`, shipped as `app/packages.py`; both installers):
 `requirements.txt` is the only list. `get` asks pip what it would install and downloads just that into
@@ -1761,13 +1780,13 @@ the same rules.
 
 | Step | What happens |
 |---|---|
-| Caddy | Latest release from GitHub (`caddy_<v>_windows_amd64.zip`), SHA-512 checked against the release's `checksums.txt`; skipped if `caddy\VERSION.txt` matches. `Caddyfile` written for `-Domain` and validated with `caddy validate`. |
+| Caddy | Latest release from GitHub (`caddy_<v>_windows_amd64.zip`), SHA-512 checked against the release's `checksums.txt`; skipped if `caddy\VERSION.txt` matches. The service keeps running during an update unless Caddy, its `Caddyfile`, WinSW or the service definition changed. `Caddyfile` written for `-Domain` and validated with `caddy validate`. |
 | Service wrapper | **WinSW** `v2.12.0` (`WinSW-x64.exe`, fallback `WinSW.NET461.exe`) from GitHub; SHA-256 printed and checked against `-WinSWSha256` when given. One copy per service with an XML file of the same name. |
 | `LLMServer` service | Runs `venv\Scripts\python.exe app\supervise.py` with `LLM_SERVICE=1`, `LLM_DATA_DIR`; automatic (delayed) start; on failure restart after 10 s / 1 min / 5 min, reset after 1 h; stop = Ctrl+C to the supervisor first, 30 s timeout; logs in `<data>\logs`, rolled at 10 MB × 5. |
 | `LLMCaddy` service | Runs `caddy.exe run --config Caddyfile --adapter caddyfile` with `XDG_DATA_HOME`/`XDG_CONFIG_HOME` under `<data>\caddy`; same restart policy; logs in `<data>\caddy\logs`. |
 | Accounts | Each service runs as its own virtual account (`sc.exe config <id> obj= "NT SERVICE\<id>"`): no password, no admin rights, access only where granted (§6.1). |
 | Firewall | Inbound TCP 80, 443 for `caddy.exe` only, all profiles. Warns if another program (e.g. IIS) already listens on 80/443 and if the domain doesn't resolve yet. |
-| Start | Starts both services, waits for `/health` on `127.0.0.1:<port>`, prints the public URL and where things are. |
+| Start | Starts `LLMServer` first, then the firewall rule and `LLMCaddy`; waits for `/health` on `127.0.0.1:<port>`, prints the public URL and where things are. |
 
 Why WinSW: it is a single, maintained, MIT-licensed executable that turns any program into a
 proper service (SCM start/stop, failure actions, log rotation) without code changes. NSSM has had
@@ -2086,10 +2105,11 @@ processor". The Windows tray shows "Running on the CPU" and its engine updater k
 One bash file; the app is a base64 tar.gz in a here-document (`payload()`), extracted with `tar`.
 Steps: checks (Linux, x86_64/arm64, curl/tar/base64/sha512sum, Ubuntu version warning) → folders
 (`data-dir.txt` as on Windows) → GPU or CPU (`nvidia-smi`; driver ≥ 525) → Python (`/usr/bin/python3*` first; server
-mode installs `python3-venv` with apt if needed) → unpack, `packages.py get` (§15.1) → stop a running
-copy (`systemctl stop`, then `stop.sh --all`) → app files + venv (`packages.py install`, no tray
-packages) → engine → model/vision/embeddings → `config.json` (merged by a Python snippet, `0600`) →
-password → server or desktop parts → health check.
+mode installs `python3-venv` with apt if needed) → unpack, `packages.py get` (§15.1), engine,
+model/vision/embeddings and Caddy, all while the old server runs → wait for replies, stop the server
+(not Caddy) → app files, `packages.py install` (no tray packages), engine → `config.json` (merged by a
+Python snippet, `0600`) → password → server or desktop parts → health check. As on Windows a failed
+update goes back to the version that worked; an EXIT trap (`on_exit`) does it, so Ctrl+C counts too.
 
 **Engine choice** (`llm_server.py engine-pick`, `engine_for_tag`; both installers): the release
 `ENGINE_TAG` in `models.py`, whose files are checked against `ENGINE_SHA256`; CUDA 13.5 with driver
@@ -2117,7 +2137,7 @@ keys, all other keys in config.json. The Windows installer got the same embeddin
 Program folder `/opt/llm-server` is root-owned and not writable by either user. The data folder is
 `0711 llmserver` (others may only pass through to `caddy/`), every entry inside `go-rwx`; `caddy/` is
 `llmcaddy` only. The Caddyfile is the Windows one (admin off, h1/h2, HSTS, `X-Forwarded-For
-{remote_host}`, `flush_interval -1`), plus `tls internal` with `--tls-internal`. ufw (if active) gets
+{remote_host}`, `flush_interval -1`, `lb_try_duration 45s`), plus `tls internal` with `--tls-internal`. ufw (if active) gets
 80/443; ports already in use are reported; the domain's DNS is checked.
 
 **No systemd** (containers, `--no-systemd`): units are still written (and pass `systemd-analyze verify`),
@@ -2475,7 +2495,7 @@ install, all-users Python, 27B/35B-A3B GGUF file names and VRAM fit, WinSW SHA-2
 **2. Known gaps / tech debt**
 - (Done 2026-12-20, §29: `llm_server.py` split into the `llmserver/` package, the page into `app.css` + `app-*.js`.)
 - Ollama-only apps on other devices must send a key header (many can't).
-- No UI for backups yet (API + CLI only); no restore command (manual copy, see README).
+- No UI for backups yet (API + CLI only).
 - Validate KB thresholds across multilingual embedding models.
 - Full chat reads assemble ordered messages, including embedded images.
 - (Done 2026-12-21, §30: a Windows server that is killed takes its engines with it, through a job object.)

@@ -1,12 +1,30 @@
-"""Daily zip backups of settings, accounts, stats and the knowledge base."""
+"""Daily zip backups of settings, accounts, stats and the knowledge base, and restoring them.
+Standard library only: the installers and "llm_server.py restore" use it without the app's packages."""
 
+import argparse
+import json
 import os
+import re
+import shutil
+import tempfile
+import urllib.error
+import urllib.request
 import zipfile
 import zlib
 import sqlite3
 import threading
 import time
+from pathlib import Path
 from typing import List, Optional
+
+from .paths import HERE
+
+
+def data_format() -> int:
+    try:
+        return int((Path(HERE) / "DATA_FORMAT").read_text(encoding="ascii"))
+    except (OSError, ValueError):
+        return 0
 
 
 class Backups:
@@ -78,7 +96,6 @@ class Backups:
 
     def run(self) -> dict:
         """Makes one backup now; returns {"ok", "file", "size"} or raises."""
-        import tempfile
         with self.lock:
             os.makedirs(self.dest, exist_ok=True)
             name = self.PREFIX + time.strftime("%Y%m%d-%H%M%S") + ".zip"
@@ -107,11 +124,8 @@ class Backups:
                             except FileNotFoundError:
                                 pass  # deleted since the list was made, e.g. a knowledge-base document
                     z.writestr("BACKUP.txt", "LLM Server backup made " + time.strftime("%Y-%m-%d %H:%M:%S") +
-                               ".\nTo restore, stop the server and close reporting connections. Move the old "
-                               "stats.db, stats.db-wal and stats.db-shm aside together if present.\n"
-                               "Copy config.json and accounts.db into the "
-                               "data folder,\nstats.db into its logs folder and the knowledge folder over the "
-                               "data folder's knowledge folder.\n")
+                               f".\nData format: {data_format()}\n"
+                               "To restore, stop the server and run: llm_server.py restore --file <this zip>\n")
                 os.replace(part, final)
             except Exception as e:
                 try:
@@ -202,3 +216,137 @@ class Backups:
                 time.sleep(max(60, self.seconds_until_next()))
                 self._run_scheduled()
         threading.Thread(target=loop, daemon=True, name="backups").start()
+
+
+SIDECARS = ("", "-wal", "-shm", "-journal")
+
+
+def _target(name: str) -> str:
+    """Where a backup's member belongs in the data folder. Refuses names a backup of ours never has."""
+    if name in ("config.json", "accounts.db"):
+        return name
+    if name == "stats.db":
+        return "logs/stats.db"
+    parts = name.split("/")
+    if len(parts) > 1 and parts[0] in ("knowledge", "tools") and "\\" not in name and "\0" not in name \
+            and not any(p in ("", ".", "..") or (os.name == "nt" and ":" in p) for p in parts):
+        return name
+    raise ValueError(f"Unexpected file in the backup: {name!r}")
+
+
+def restore(archive, data) -> Path:
+    """Puts a backup's files into the data folder; stop the server first. What they replace is kept in
+    the folder this returns. If anything goes wrong, the data stays as it was."""
+    data = Path(data).resolve()
+    work = Path(tempfile.mkdtemp(prefix=".restore-", dir=data))     # same disk: renames below can't half-finish
+    try:
+        with zipfile.ZipFile(archive) as z:
+            members = {i: _target(i.filename) for i in z.infolist() if i.filename != "BACKUP.txt" and not i.is_dir()}
+            if "accounts.db" not in members.values() and "config.json" not in members.values():
+                raise ValueError("This isn't a backup of LLM Server.")
+            made = re.search(r"Data format: (\d+)", z.read("BACKUP.txt").decode("utf-8", "replace"))
+            if made and int(made[1]) > data_format():
+                raise ValueError(f"This backup is from a newer version (data format {made[1]}). Update the server first.")
+            for info, name in members.items():
+                (work / name).parent.mkdir(parents=True, exist_ok=True)
+                with z.open(info) as src, open(work / name, "wb") as dst:   # reading checks the CRC
+                    shutil.copyfileobj(src, dst, 1 << 20)
+        for db in ("accounts.db", "logs/stats.db", "knowledge/knowledge.db"):
+            if (work / db).exists():
+                con = sqlite3.connect(work / db)
+                try:
+                    if con.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                        raise ValueError(f"{db} in the backup is damaged.")
+                finally:
+                    con.close()
+        if os.name != "nt":
+            owner = data.stat()
+            for path in (work, *work.rglob("*")):
+                os.chmod(path, 0o700 if path.is_dir() else 0o600)
+                if os.geteuid() == 0:   # the service's files stay the service's
+                    os.chown(path, owner.st_uid, owner.st_gid)
+        incoming = [n for n in ("config.json", "accounts.db", "logs/stats.db", "knowledge/knowledge.db",
+                                "knowledge/files") if (work / n).exists()]
+        outgoing = [n + s for n in incoming for s in (SIDECARS if n.endswith(".db") else ("",))]
+        if "knowledge/knowledge.db" in incoming:
+            outgoing.append("knowledge/files")      # belongs to the database that goes
+        tools = [p.relative_to(work).as_posix() for p in (work / "tools").rglob("*") if p.is_file()]
+        saved = data / time.strftime("before-restore-%Y%m%d-%H%M%S")
+        saved.mkdir(mode=0o700)
+        moves = [(data / n, saved / n) for n in dict.fromkeys(outgoing + tools)] + \
+                [(work / n, data / n) for n in incoming + tools]
+        done = []
+        try:
+            for src, dst in moves:
+                if src.exists():
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    os.rename(src, dst)
+                    done.append((src, dst))
+        except OSError:
+            for src, dst in reversed(done):
+                os.rename(dst, src)
+            shutil.rmtree(saved, ignore_errors=True)
+            raise
+        return saved
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def answers(port: int) -> bool:
+    try:
+        urllib.request.build_opener(urllib.request.ProxyHandler({})).open(f"http://127.0.0.1:{port}/health", timeout=3).close()
+    except urllib.error.HTTPError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def main(argv) -> int:
+    """llm_server.py restore"""
+    root = Path(HERE).parent
+    pointer = root / "data-dir.txt"
+    p = argparse.ArgumentParser(prog="llm_server.py restore",
+                                description="Put a backup back: settings, accounts, chats, usage and knowledge base. Stop the server first.")
+    p.add_argument("--config", type=Path, help="config.json in the data folder (default: this installation's)")
+    p.add_argument("--file", type=Path, help="the backup's zip file (default: the newest)")
+    p.add_argument("--yes", action="store_true", help="don't ask")
+    args = p.parse_args(argv)
+    try:
+        if args.config:
+            data = args.config.resolve().parent
+        else:
+            data = Path(pointer.read_text(encoding="utf-8-sig").strip()) if pointer.exists() else root
+            if not (data / "config.json").exists() and not (data / "accounts.db").exists():
+                raise ValueError("This installation's data folder wasn't found. Name it: --config <data folder>/config.json")
+        cfg = {}
+        try:
+            cfg = json.loads((data / "config.json").read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            print("config.json is missing or damaged; it will come from the backup.")
+        archive = args.file
+        if not archive:
+            folder = Backups(cfg.get("backup_dir") or data / "backups", None, None, None)
+            found = folder.list()
+            if not found:
+                raise ValueError(f"No backups in {folder.dest}. Name one: --file <zip>")
+            archive = Path(folder.dest) / found[0]["file"]
+        if not cfg:     # its port: another server may use the default one
+            with zipfile.ZipFile(archive) as z:
+                cfg = json.loads(z.read("config.json").decode("utf-8-sig")) if "config.json" in z.namelist() else {}
+        if answers(int(cfg.get("port") or 8000)):
+            raise ValueError("The server is running. Stop it first.")
+        if not args.yes:
+            print(f"Backup: {archive}\nData folder: {data}")
+            try:
+                if input("Replace the data with this backup? (y/N) ").strip().lower() not in ("y", "yes"):
+                    print("Nothing was changed.")
+                    return 1
+            except EOFError:
+                raise ValueError("No terminal to ask; add --yes.")
+        saved = restore(archive, data)
+    except (OSError, ValueError, KeyError, RuntimeError, sqlite3.Error, zipfile.BadZipFile, zlib.error) as exc:
+        print(f"Restore failed, nothing was changed: {exc}")
+        return 1
+    print(f"Restored {archive}.\nThe data from before is in {saved}; delete it when all is well. Now start the server.")
+    return 0

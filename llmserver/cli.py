@@ -1,7 +1,6 @@
 """Command line: terminal chat, set-password and the other modes, main()."""
 
 import argparse
-import json
 import math
 import os
 import sys
@@ -17,7 +16,7 @@ from .backends import DEFAULT_KV_CACHE, KV_CACHE_TYPES, Backend, ModelHolder, lo
 from .backups import Backups
 from .embeddings import EmbedHolder
 from .knowledge import KnowledgeBase
-from .models import ModelManager, detect_hardware, engine_for_tag, recommend_cpu_settings, recommend_settings
+from .models import ModelManager
 from .stats import Stats
 from .tool_files import FileStore
 from .tool_registry import ToolRegistry
@@ -116,9 +115,8 @@ def files_dir(args) -> str:
 def main():
     p = argparse.ArgumentParser(description="Small self-hosted LLM server")
     p.add_argument("--version", action="version", version=f"LLM Server {VERSION}")
-    p.add_argument("mode", choices=["serve", "chat", "set-password", "backup", "recommend", "hardware",
-                                    "engine-pick"], nargs="?",
-                   default="serve")
+    p.add_argument("mode", choices=["serve", "chat", "set-password", "backup"], nargs="?", default="serve",
+                   help="Also recommend, hardware and engine-pick, for the installers (see each one's --help)")
     p.add_argument("--model", default=env("MODEL", "echo"),
                    help="Path to a .gguf file (with --llama-server), or 'echo' for testing")
     p.add_argument("--ctx", type=int, default=int(env("CTX", 16384)),
@@ -210,16 +208,6 @@ def main():
                    help="How many backups to keep")
     p.add_argument("--backup-hour", type=int, default=int(env("BACKUP_HOUR", 3)),
                    help="Hour of the day (local time) for the daily backup")
-    p.add_argument("--vram-mb", type=int, default=0, help="With recommend: GPU memory in MB")
-    p.add_argument("--ram-mb", type=int, default=0, help="With recommend --device cpu: RAM in MB")
-    p.add_argument("--cores", type=int, default=0, help="With recommend --device cpu: physical CPU cores")
-    p.add_argument("--tag", default=None, help="With engine-pick: this release instead of the tested one")
-    p.add_argument("--installed", default="", help="With engine-pick: the installed build; a newer one is kept")
-    p.add_argument("--os", dest="target_os", choices=["linux", "windows"],
-                   default="windows" if os.name == "nt" else "linux",
-                   help="With engine-pick: which operating system's build")
-    p.add_argument("--driver-major", type=int, default=0, help="With engine-pick: NVIDIA driver major version")
-    p.add_argument("--arch", default="x64", help="With engine-pick: x64 or arm64")
     args = p.parse_args()
     if args.batch_size is not None or args.ubatch_size is not None:
         if not (args.batch_size and args.ubatch_size and 1 <= args.ubatch_size <= args.batch_size <= args.ctx):
@@ -236,23 +224,6 @@ def main():
             p.error(f"--{name.replace('_', '-')} must be a finite positive number")
     if args.device == "cpu":
         args.gpu_layers = 0
-
-    if args.mode == "engine-pick":  # used by the installers: which llama.cpp files to download
-        print(json.dumps(engine_for_tag(args.tag, args.target_os, args.device, args.driver_major, args.arch,
-                                        args.installed)))
-        return
-
-    if args.mode == "hardware":  # used by the installers: GPU or CPU, memory, cores
-        print(json.dumps(detect_hardware()))
-        return
-
-    if args.mode == "recommend":  # used by the installers: settings for this GPU (or CPU)
-        if args.device == "cpu":
-            hw = detect_hardware()
-            print(json.dumps(recommend_cpu_settings(args.ram_mb or hw["ram_mb"], args.cores or hw["cores"])))
-        else:
-            print(json.dumps(recommend_settings(args.vram_mb)))
-        return
 
     if args.mode == "set-password":
         set_password(args.config, args.remove, args.user)

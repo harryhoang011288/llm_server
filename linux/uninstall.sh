@@ -47,7 +47,7 @@ delete_data() {
     for p in "$DATA"/* "$DATA"/.[!.]*; do
         n=${p##*/}
         case "$n" in
-            config.json|config.json.*|accounts.db|accounts.db-*) rm -rf "$p" ;;
+            config.json|config.json.*|accounts.db|accounts.db-*|before-restore-*) rm -rf "$p" ;;
             models|knowledge|logs|tools|files|caddy|backups|.cache|.config|.local|.nv|lost+found) ;;
             *) if [ -e "$p" ] || [ -L "$p" ]; then shared=1; fi ;;
         esac
@@ -64,7 +64,7 @@ delete_data() {
 if [ "$DATA" != "$DIR" ]; then
     rm -rf "$DIR"
 else  # one folder for both: keep the data files, remove the program
-    rm -rf "$DIR/app" "$DIR/app.previous" "$DIR/rollback.py" "$DIR/venv" "$DIR/engine" "$DIR/caddy" "$DIR"/*.sh "$DIR/server-mode" "$DIR/data-dir.txt"
+    rm -rf "$DIR/app" "$DIR/app.previous" "$DIR/rollback.py" "$DIR/venv" "$DIR"/engine* "$DIR"/.install-* "$DIR/caddy" "$DIR"/*.sh "$DIR/server-mode" "$DIR/data-dir.txt"
 fi
 case "$DELETE" in
     y|Y|yes) delete_data ;;

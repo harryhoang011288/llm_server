@@ -156,6 +156,7 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
       replyStatus("Starting approved plan…");
     }
     let r;
+    const waiting = text => { if (controller === active && chat === current) replyStatus(text); };
     if (background) {
       if (!reconnect) {
         // Persist the identity before sending. A lost response can be retried
@@ -164,9 +165,9 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
         const key = prior[0] === chat.revision && prior[1] ? prior[1] : uid();
         store.set(pendingKey, chat.revision + "/" + key);
         const start = async () => {
-          const created = await fetch("/app/v1/runs", {
+          const created = await sendWhenReady(() => fetch("/app/v1/runs", {
             method: "POST", headers: {...headers(), "Idempotency-Key": key}, body: JSON.stringify(request),
-          });
+          }), active.signal, waiting);
           if (needSignIn(created)) return;
           const result = await created.json();
           if (!created.ok) {
@@ -191,10 +192,10 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
                       {headers: headers(), signal: active.signal});
       if (r.status === 404) terminal = true;
     } else {
-      r = await fetch("/app/v1/chat/completions", {
+      r = await sendWhenReady(() => fetch("/app/v1/chat/completions", {
         method: "POST", headers: headers(), signal: active.signal,
         body: JSON.stringify(request),
-      });
+      }), active.signal, waiting);
     }
     if (needSignIn(r)) return;
     if (!r.ok) {

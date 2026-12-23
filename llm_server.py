@@ -46,6 +46,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:  # find the llmserver package next to this file, wherever we are started from
     sys.path.insert(0, HERE)
 
+if __name__ == "__main__":  # the installers' questions need neither the app's packages nor its start-up time
+    from llmserver import setup_info
+    if sys.argv[1:2] and sys.argv[1] in setup_info.MODES:
+        sys.exit(setup_info.main(sys.argv[1:]))
+    if sys.argv[1:2] == ["restore"]:    # also works if the packages are broken
+        from llmserver import backups
+        sys.exit(backups.main(sys.argv[2:]))
+
 # Keep the original single-file API stable when modules add imports or helpers.
 # ruff: noqa: E402, F401
 import llmserver
