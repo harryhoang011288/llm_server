@@ -140,6 +140,16 @@ def backup(stage, data, stopped):
         (stage / "backup/path.txt").write_text(str(file), encoding="utf-8")
 
 
+def trial_python(root):
+    """The Python the server itself runs with: pythonw.exe on a Windows PC, python.exe in a Windows service.
+    An antivirus checks every file the first time a program opens it (seconds, measured with Defender). With
+    the same program that is over before the old server stops."""
+    windowless = Path(sys.executable).with_name("pythonw.exe")
+    if os.name == "nt" and windowless.exists() and not (root / "llmserver-service.exe").exists():
+        return str(windowless)
+    return sys.executable
+
+
 def try_staged(stage, seconds=120):
     """Starts the new version next to the running one, with an empty data folder, the built-in test model and
     a free port. Run by the environment's Python, with new packages (if any) only visible to this trial."""
@@ -161,7 +171,7 @@ def try_staged(stage, seconds=120):
     group = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
     with open(trial / "server.log", "wb") as log:
         server = subprocess.Popen(
-            [sys.executable, str(stage / "app/llm_server.py"), "serve", "--model", "echo", "--port", str(port),
+            [trial_python(stage.parent), str(stage / "app/llm_server.py"), "serve", "--model", "echo", "--port", str(port),
              "--mcp-worker-port", "0", "--config", str(trial / "config.json"), "--log-dir", str(trial / "logs"),
              "--kb-dir", str(trial / "knowledge"), "--models-dir", str(trial / "models")],
             cwd=trial, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, **group)

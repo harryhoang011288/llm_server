@@ -1700,6 +1700,10 @@ notes and the recent unsummarized turns are unchanged.
    an empty data folder, the `echo` model and a free port, new packages in a folder only it sees, and must
    serve its page and a chat reply. A version that doesn't work here never replaces the old one. The
    user's data, model and engine are not part of the trial; step 8 covers those.
+   On a PC it runs with `pythonw.exe`, like the supervisor: Defender checks some 700 modules the first time
+   a program opens them, and a trial with `python.exe` did not count for the real start (start to page 4.4-4.9 s
+   after a `python.exe` trial, 1.6-2.2 s after a `pythonw.exe` one, 4.4-5.5 s without a trial, on fresh copies). In six
+   complete updates of a small CPU install the page was gone for 4.0 s instead of 4.6-6.1 s.
 5. The new app picks the engine (`llmserver/setup_info.py`: needs no Python packages) and, if it changes,
    it is downloaded, checked and unpacked into `engine.install`. NVIDIA's three CUDA files (406 of
    636 MB) are copied from the installed engine if it was built for the same CUDA version; the tray's
