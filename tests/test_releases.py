@@ -166,6 +166,16 @@ def helper(folder, *args):
                           capture_output=True, text=True, timeout=180)
 
 
+def test_trial_uses_the_servers_python(tmp_path):
+    name = os.path.basename(rollback.trial_python(tmp_path)).lower()
+    if os.name != "nt":
+        assert rollback.trial_python(tmp_path) == sys.executable
+        return
+    assert name == "pythonw.exe"
+    (tmp_path / "llmserver-service.exe").touch()
+    assert rollback.trial_python(tmp_path) == sys.executable
+
+
 def test_trial_start(tmp_path):
     folder = real_stage(tmp_path)
     r = helper(folder, "--try-staged")
