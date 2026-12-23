@@ -30,7 +30,7 @@ from .tool_routing import shortlist
 from .tool_schema import analysis_scope, server_spec
 from .table_scope import clarification_context
 from .tools import TOOL_ROUNDS, Tool, ToolContext
-from .websearch import WEB_TOOL, plan_queries, web_search
+from .websearch import PAGES_TEXT, WEB_TOOL, plan_queries, web_search
 
 
 def _arg_summary(name: str, args: dict) -> str:
@@ -651,7 +651,7 @@ def _stream(backend: Backend, messages: List[dict], cancel: threading.Event,
                         n += 1
                         parts.append(f"[{n}] {r['title']}\nURL: {r['url']}\n{body}")
                         results.append({"n": n, "title": r["title"], "url": r["url"],
-                                        **({"passage": body[:1800]} if policy else {})})
+                                        **({"passage": body[:PAGES_TEXT + 300]} if policy else {})})
                     content = "\n\n".join(parts) or "No results found. Say the search provided no evidence. Do not invent a citation."
                 else:
                     content = value

@@ -43,6 +43,11 @@ def test_text_from_the_main_part_on():
     for mark in ("<main>", "<ARTICLE id=x>", '<div class="body" role="main">', "<div role=main>"):
         assert html_to_text(menu + mark + body, main=True).startswith("The answer is 42.")
         assert html_to_text(menu + mark + body).startswith("Menu")      # read_url and others get all of it
+    long = body * 5
+    for page in (menu + "<h1>Holidays</h1>" + long, menu + "<main>" + menu + "<h1 id=x>Holidays</h1>" + long + "<h1>2</h1>" + long):
+        assert html_to_text(page, main=True).startswith("Holidays\n The answer is 42.")
+    for page in ("<h1>Name of the site</h1>" + menu + "<main>" + long, menu + "<main>" + long + "<h1>About us</h1>" + body):
+        assert html_to_text(page, main=True).startswith("The answer is 42.")
     for page in (menu + "<main>Loading...</main>",                      # nothing in it (yet)
                  "<script>x = '<main>'</script><!-- role=main -->" + menu + body, menu + "<p>role=main</p>" + body):
         assert html_to_text(page, main=True).startswith("Menu")

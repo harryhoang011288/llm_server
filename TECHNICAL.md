@@ -1117,12 +1117,22 @@ dropped for the next round.
 the model the text of 3: the best-ranked ones with at least 200 characters. About a quarter of all pages
 can't be read (they refuse programs or need JavaScript), so later results stand in for them. Once 3 are in,
 better-ranked pages that are still loading get 2 more seconds; after 6 s it goes on with what is there.
-`html_to_text(main=True)` starts at `<main>`, `<article>` or `role="main"`, because the first 1500 characters
-of a page are often menus, and drops `script/style/nav/head/footer/form/svg`.
+The pages share 4500 characters (`PAGES_TEXT`): 1500 each, more when fewer pages open or one is short. A
+number at the cut is left out, because half of it would be a wrong one. The answer check gets the same text
+as the model. `html_to_text(main=True)` starts at the title (`<h1>`) if at least 1500 characters follow, or
+else at `<main>`, `<article>` or `role="main"`, because a page's first characters are often menus. It drops
+`script/style/nav/head/footer/form/svg`.
 
 In a test with 32 everyday questions (English and Vietnamese, 2026-12-23), 89 of 96 texts could be filled
 (72 when only the top 3 were read) and 68 contained the answer (48). The whole search took 1.6 s instead of
 2.7 s (median of 6). Simple facts were already right before, because the search engine's snippets have them.
+
+Lists gain more (results, timetables, prices: 13 questions, three cut positions, Qwen3.5-9B). The model named
+78% of the entries, and 69% with the first 1500 characters of each main part. If only one page opens, its text
+has 78% of them instead of 34%. When a list is cut off, the model sometimes makes up the rest: in 8 of 39
+answers (12 before). Two ideas didn't help: a note at the cut that the rest is missing (71 to 75% named, as
+much made up), and twice as much text (79% named, still 8 answers with something made up).
+
 Wikipedia answered 403 to every request; its policy asks programs for contact details, which the server
 doesn't send. Its results only come with their snippet.
 

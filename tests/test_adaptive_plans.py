@@ -9,6 +9,7 @@ from llmserver.tool_contract import ToolProtocolError
 from llmserver.tool_loop import stream_with_tools
 from llmserver.tools import Tool
 from llmserver.verification import AnswerCheck
+from llmserver.websearch import PAGES_TEXT
 
 
 def messages(text):
@@ -87,6 +88,16 @@ def test_success_does_not_replan(monkeypatch):
     assert len(script.calls) == 3 and events[-1]["usage"]["total_tokens"] == 30
     assert events[-2]["assessment"]["state"] == "done"
     assert events[2]["search"]["results"][0]["passage"] == "Release 42\nReady"
+
+
+def test_answer_check_sees_the_whole_page_text(monkeypatch):
+    """A page's text can be longer when few pages open: a fact at its end is no unsupported claim."""
+    text = ("Older notes. " * 400)[:PAGES_TEXT - 20] + " Release 42 is out."
+    monkeypatch.setattr("llmserver.tool_loop.web_search", lambda plan: [
+        {"title": "Notes", "url": "https://example.org", "snippet": "All release notes", "text": text}])
+    script = Script('["[web_search] Check notes", "[answer] Report"]',
+                    call("web_search", query="release notes"), "Release 42 is out [1].")
+    assert run(script, web=True)[-2]["assessment"]["state"] == "done"
 
 
 def test_missing_data_revises_once(monkeypatch):
