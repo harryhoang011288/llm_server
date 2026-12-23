@@ -225,7 +225,7 @@ def test_documents_with_names_windows_cannot_store(tmp_path, name):
             time.sleep(.05)
         doc = kb.docs()[0]
         assert (doc["name"], doc["status"]) == (name, "ready"), doc
-        path, shown = kb.doc_file(did)
+        _, shown = kb.doc_file(did)
         assert shown == name
         # a real file with the content, which a backup can copy
         assert [p.read_bytes()[:12] for p in (tmp_path / "files").rglob("*") if p.is_file()] == [b"The vacation"]

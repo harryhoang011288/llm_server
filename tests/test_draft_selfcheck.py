@@ -222,7 +222,7 @@ def test_engine_runs_with_the_draft_and_settings_switch_it(make_server, pair, tm
     a = engine_args(s)
     assert a[a.index("-md") + 1] == str(draft) and a[a.index("--spec-type") + 1] == "draft-simple"
     assert a[a.index("-ctkd") + 1] == a[a.index("-ctk") + 1] == "q8_0"   # the draft's cache like the model's
-    text, events = s.stream("hi")
+    _, events = s.stream("hi")
     assert not any("draft" in e for e in events)                    # engine-only numbers stay inside
     d = s.get("/api/settings").json()["draft"]
     assert d["use"] and d["model"] == "Main-0.8B.gguf" and (d["drafted"], d["accepted"]) == (10, 7)
