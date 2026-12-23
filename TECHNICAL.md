@@ -2,10 +2,10 @@
 
 | | |
 |---|---|
-| **Version** | 1.5 (code on GitHub, split into the `llmserver/` package and per-area page scripts, review fixes, better web search queries), December 2026 |
+| **Source** | Current main after [v1.0.0](CHANGELOG.md). Both report `VERSION` 1.0.0. Main uses `DATA_FORMAT` 2 and the tag uses 1. See [upgrade and recovery](INSTALL.md#updates-and-recovery). |
 | **Target** | Main: Windows Server cloud GPU VM at a public HTTPS address (server mode). Also: Windows 10/11 PC with an NVIDIA GPU (PC mode, tuned for an 8 GB RTX 3070); Linux (Ubuntu 22.04/24.04) server or desktop; CPU-only machines on both systems |
 | **Language** | Python 3.10+, vanilla JavaScript, Windows PowerShell 5.1, bash 5 |
-| **Status** | Feature-complete; tested against fakes; the Linux installer, real llama.cpp CPU engine, real Caddy and the real Qwen3.5 4B were run end to end in a container (section 24); tool calling measured with the real 4B (section 25); **not yet verified on real Windows, Windows Server, systemd or a GPU** |
+| **Verification** | Sections 24–25 record Linux CPU, Caddy and Qwen3.5 4B tests. For current platform coverage see the [README](README.md) and workflows under `.github/workflows/`. |
 
 Related documents: `README.md` (user guide), `CLAUDE.md` (developer/agent summary). This file lives in the
 repository root next to them (github.com/harryhoang011288/llm_server); the installers don't include it.
@@ -164,7 +164,7 @@ working for tests and scripts.
 | `grounding.py` | `rerank()`, `local_query()`, `select_evidence()` | Bounded evidence handling for document tools. |
 | `knowledge.py` | `KnowledgeBase`, `chunk_text()`, `docs_tool()` | Collections, upload, background indexing, hybrid search. |
 | `tools.py`, `tool_files.py`, `builtin_tools.py`, `tool_registry.py` | `Tool`, `ToolContext`, `AttachedFile`, `FileStore`, `ToolRegistry` | Tool limits and context, files tools read and write, calculator / get_datetime / read_url, plugin loading (data folder + `office_tools/`). |
-| `tool_loop.py` | `stream_with_tools()` | Multi-round tool calling: server tools in-process, app tools returned as `tool_calls`. |
+| `tool_loop.py` | `stream_with_tools()` | Dispatches permitted server tools across rounds and returns app calls as `tool_calls`. |
 | `scheduler.py` | `Scheduler`, `QueueFull` | Weighted admission, shared context, adaptive limit, thread bridge, cancellation. |
 | `extract.py` | `extract_text()`, `table_preview()`, `check_zip_size()`, `FileError` | PDF (pypdf), DOCX (python-docx), XLSX (openpyxl), text/code; first rows of big sheets; zip-bomb guard. |
 | `models.py` | `ModelManager`, `gpu_memory()`, `fit_label()`, presets, engine release picking | Hardware, VRAM/CPU presets, local models, Hugging Face search/files, resumable downloads. |
@@ -682,8 +682,11 @@ zips), since a backup on the same VM doesn't survive losing the VM.
 
 Base URL: `http://127.0.0.1:8000` (or the LAN / Tailscale address). Auth per
 [section 5](#5-security-model). JSON unless noted. Common errors: `400` invalid input,
-`401` not signed in, `403` not allowed, `404` not found, `409` busy, `413` request over 64 MB (`MAX_BODY`; not for `/api/kb/upload`), `429` limit/lockout,
+`401` not signed in, `403` not allowed, `404` not found, `409` busy, `413` request over 64 MiB (`MAX_BODY`, except `/api/kb/upload` and `/app/v1/kb/upload`), `429` limit/lockout,
 `503` queue full or model loading.
+
+Both knowledge upload routes enforce a 30 MiB limit per file. Check the `added`
+and `errors` arrays even after HTTP 200. A batch can succeed for some files only.
 
 ### 7.1 OpenAI-compatible
 
@@ -692,7 +695,7 @@ Base URL: `http://127.0.0.1:8000` (or the LAN / Tailscale address). Auth per
 | GET | `/v1/models` | The loaded model. |
 | POST | `/v1/chat/completions` | Chat; streaming (SSE) or not. |
 | POST | `/v1/embeddings` | `{"input": str \| [str]}` → OpenAI embedding list + usage. `501` if no embedding model. |
-| POST | `/v1/files/extract` | Multipart `file` (+ optional `keep=true`) → `{name, text, chars, tokens_estimate, truncated}` (+ `id` when kept, for `file_ids`; `keep_error` if it couldn't be kept; for a kept spreadsheet longer than 50 rows a sheet also `preview` + `preview_tokens`: the first rows of each sheet with a note that `analyze_table` reads the whole file). Max 30 MB, text capped at 1,000,000 chars; Word/Excel files that unpack to more than 200 MB (or hold a non-sheet part over 50 MB) are refused with `400`. |
+| POST | `/v1/files/extract` | Multipart `file` (+ optional `keep=true`) → `{name, text, chars, tokens_estimate, truncated}` (+ `id` when kept, for `file_ids`; `keep_error` if it couldn't be kept; for a kept spreadsheet longer than 50 rows a sheet also `preview` + `preview_tokens`: the first rows of each sheet with a note that `analyze_table` reads the whole file). Max 30 MiB, text capped at 1,000,000 chars; Word/Excel files that unpack to more than 200 MB (or hold a non-sheet part over 50 MB) are refused with `400`. |
 | POST | `/v1/kb/search` | `{query, collections?, k?=5 (max 20), min_similarity?}` → `{query, results:[{doc_id, name, collection, page, text, score}]}`. |
 
 Both `/v1/embeddings` and `/api/embed` accept a string or a nonempty array of strings.
@@ -706,9 +709,14 @@ failures return 503.
 |---|---|---|---|
 | `messages` | array | — | OpenAI format; `content` may be a string or parts (`text`, `image_url` with data URLs); extra fields (e.g. `tool_calls`) allowed. |
 | `stream` | bool | `false` | SSE when true. |
-| `max_tokens` | int | `--max-tokens` | |
-| `temperature` | float | 0.7 | |
-| `top_p` | float | 0.9 | |
+| `max_tokens` | int | `--max-tokens` | At least 1. |
+| `temperature` | float | 0.7 | 0–2 inclusive. |
+| `top_p` | float | 0.9 | 0–1 inclusive. |
+| `stop` | string or array | — | One string of up to 16 characters or an array of up to 16 strings. |
+| `seed` | int | — | Passed to the engine. |
+| `response_format` | object | — | Set `type` to `text`, `json_object` or `json_schema`. |
+| `n` | int | 1 | Only one completion is supported. |
+| `logprobs` | bool | false | Requesting log probabilities returns HTTP 400. |
 | `chat_template_kwargs` | object | — | e.g. `{"enable_thinking": true}` (passed to llama-server). |
 | `tools` | array | — | The app's own tools, OpenAI format (`{"type":"function","function":{name, description, parameters}}`, max 128). Calls come back to the app (§9.1). |
 | `tool_choice` | string \| object | — | `auto`, `none` (app tools not offered), `required`, or `{"type":"function","function":{"name":…}}` (only that tool offered, sent to the engine as `required`). Applies to the first round. |
@@ -842,10 +850,15 @@ no extra generation pass or new sampler settings.
 The chat endpoint and Ollama options accept top_k (integer 0–100000), min_p (0–1)
 and repeat_penalty (0–10). Unset parameters are omitted from engine requests.
 They also accept stop (a string or up to 16 strings) and seed (integer), and the chat endpoint
-accepts response_format (text, json_object or json_schema); all three go to the engine as is.
+accepts response_format (text, json_object or json_schema); the gateway sends a single stop string as a one-element list and omits the default
+`{"type":"text"}` format. JSON modes and the seed pass through to the engine.
 max_tokens and max_completion_tokens must be at least 1, temperature 0–2, top_p 0–1 (NaN refused).
-Refused with 400: empty messages, an unknown role, no user message, n > 1, logprobs true, and any
+Refused with 400: empty messages, an unknown role, no user message, n other than 1, logprobs true, and any
 request the engine itself refuses with a 4xx (bad image, prompt longer than the context).
+Invalid OpenAI parameter values such as a negative temperature or 17 stop sequences
+return 422. An unsupported response format returns 400. See `tests/test_api_params.py`
+for streaming, non-streaming and Ollama examples.
+
 For document tools use kb_min_similarity, or min_similarity on /v1/kb/search
 (−1 to 1, zero-similarity vectors excluded). The filter has no effect on access checks.
 Health includes embedding_model so the browser can scope thresholds.
@@ -1367,7 +1380,10 @@ can reserve at admission. A worker releases its permit as the backend ends,
 independently of usage commits and buffered delivery. Office-only operations can
 finish without a model permit. A full output buffer still limits production.
 The rotation gives four turns to interactive work, three to internal tool continuations,
-two to background runs and one to summaries. Empty classes are skipped. Each class
+two to background runs and one to summaries. When queued and returning requests
+total at least `max(4, 2 × effective slot limit)`, one background turn moves to
+summaries. If a summary is already running under this load, other eligible work
+usually runs ahead of a second summary. Empty classes are skipped. Each class
 prefers the least recently served account, preserving arrival order within one account.
 After 30 seconds, older eligible requests go first. When the workflow limit is reached,
 only returning rounds are eligible. Positions are estimates that can change as requests arrive.
@@ -1542,8 +1558,7 @@ give-up.
 
 ### 14.1 Structure
 
-`index.html` (markup), `app.css` and the `app-*.js` scripts (§3.2). Panels: sidebar (chats, search), header (assistant,
-Docs, Tools, Web, Thinking, Models, Settings), Settings (instructions, temperature, max tokens,
+`index.html` (markup), `app.css` and the `app-*.js` scripts (§3.2). Panels: sidebar (chats, search), chat controls (assistant, Docs, answer planning), Settings (instructions, temperature, max tokens,
 reasoning display, read-aloud, performance, account, phone access), modals (Models, Knowledge
 base, Tools, Users, Connect an app, Usage, Assistants).
 
@@ -1574,6 +1589,9 @@ and Vietnamese. Fenced code, quoted lines, files and assistant responses are exc
 from structured extraction. The newest value for a normalized label wins. Generic
 headings such as Decision allow multiple entries. The browser keeps 32 records of at
 most 300 characters each and ranks them by query overlap, category and recency.
+
+Identical summary requests in the same chat share pending work in `app-memory.js`.
+Each caller can cancel independently. The browser removes the pending entry on completion.
 
 One plain `X-Purpose: summary` request (§7) combines previous notes with a bounded
 transcript including file previews and assistant answers. Thinking is off, temperature
@@ -1614,10 +1632,11 @@ notes and the recent unsummarized turns are unchanged.
 - Permissions: admin-only controls and disallowed features are hidden for members (cosmetic;
   the server enforces).
 - Mobile (< 800 px): two-row header, sidebar as overlay, Models button moves into Settings.
-- **Tools** (header): off until the person switches it on (kept per browser); a menu lists the tools this account may use (`GET /api/tools`)
-  with a checkbox each (kept in `localStorage` `llm_tools` / `llm_tools_off`); requests send
-  `server_tools` (`true` or the picked names) and the browser's `timezone`. Tool use shows above
-  the answer ("🛠 Used calculator: 48213 * 3917"). The button is hidden when no tool is available.
+- **Automatic tools**. For ordinary replies, `app-send.js` requests server tools and
+  supplies the browser’s time zone. Web search depends on account access. **Docs**
+  controls collection search. Continue skips automatic server tools and web search.
+  Ordinary replies leave reasoning to the model when permitted. Continue and accounts
+  without thinking permission explicitly disable it. Display settings control visibility.
   The admin's **Manage tools…** (also Settings > Tools…) switches tools on/off, shows load problems
   and the folder, and reloads it. The Users form has "Tools this person may use".
 - **Big spreadsheets**: when the server kept an attached xlsx/csv and returned a `preview`, the model
@@ -2264,8 +2283,10 @@ Not done yet (planned after the real Windows test): 3. split `llm_server.py` int
 
 ## 27. Status, open work and history (moved from CLAUDE.md)
 
-Moved here word for word on 2026-12-20 so CLAUDE.md stays a short map. Update this section, not
-CLAUDE.md, when verification results or plans change; keep CLAUDE.md's "Open work" summary in step.
+This snapshot records the project as of 2026-12-20. Its task list and descriptions
+of the UI, storage and test coverage are historical. For current behavior see
+[developer notes](CLAUDE.md), [answer plans](ANSWER_PLANS.md), [Office MCP](OFFICE_MCP.md)
+and the [changelog](CHANGELOG.md).
 
 ### 27.1 Status and verification history
 
