@@ -6,23 +6,22 @@ GPU or CPU only. **Main target: a cloud GPU VM running Windows Server at a publi
 and Linux (Ubuntu 22.04/24.04, server or desktop mode). Ships as single-file installers
 (`dist/install.ps1`, `dist/install.sh`).
 
-> **Status:** feature-complete; **never run on real Windows, Windows Server or a real GPU.** Linux
-> server mode was run end to end with the real CPU engine and Caddy (§24, §25 of TECHNICAL.md).
-> Expect first-run issues in the PowerShell scripts, tray, scheduled task, systemd and anything
-> model-specific. Open work and the verification history: TECHNICAL.md §27.
+> Current source uses data format 2. The v1.0.0 tag uses format 1.
+> Review [upgrade and recovery](INSTALL.md#updates-and-recovery) before testing with old data.
+> Sections 24–27 of TECHNICAL.md record historical tests and development plans.
 
 This file is the map and the rules. Details live in **TECHNICAL.md** (repo root; the installers
 don't ship it): API reference §7, streaming §8, tools §9, layout §6.1, config keys §16, Linux §23,
-cleanup history §26, open work §27, GitHub history §29. Update it with the code it describes.
-User docs: README.md.
+cleanup history §26, historical roadmap §27, GitHub history §29. Update it with the code it describes.
+Start with [README](README.md), [installation](INSTALL.md), [answer plans](ANSWER_PLANS.md) and [Office MCP](OFFICE_MCP.md).
 
 ## Commands
 
 ```bash
 pip install -r requirements.txt -r requirements-dev.txt
-python tools/check.py                            # THE check before calling work done (~1.5 min, tests side by side)
-python tools/check.py --fast                     # no slow/browser tests (~1 min)
-python -m pytest tests/test_units.py             # helper unit tests only (~1 s)
+python tools/check.py                            # THE check before calling work done
+python tools/check.py --fast                     # no slow/browser tests
+python -m pytest tests/test_units.py             # helper unit tests only
 python -m pytest tests/test_tools.py -k ollama   # any subset (add -n auto to run it side by side)
 python -m playwright install chromium            # once, for browser tests (check.py --all)
 python llm_server.py serve --model echo --config ./dev/config.json   # dev server, no GPU
@@ -59,7 +58,7 @@ server: `accounts.db` lives next to it.
 - **Server mode**: Windows services via WinSW (or systemd on Linux) + Caddy HTTPS, proxy port 8001,
   VRAM/RAM presets, separate data folder, daily backups, 12-char passwords, persisted lockouts.
 - **CPU mode**: no `nvidia-smi` (or `--cpu`) → CPU engine build, `device: "cpu"`, `CPU_PRESETS`.
-- **Ops**: model manager (HF search, fit labels, resumable downloads), 2 parallel slots, usage stats,
+- **Ops**: model manager (HF search, fit labels, resumable downloads), 1–4 inference slots (default 2), usage stats,
   watchdogs, boot task, tray (Windows), Tailscale / LAN access, self-check page (`/api/selfcheck`).
 - **Draft model** (speculative decoding): Qwen3.5 0.8B guesses ahead for the main model; installed on
   12 GB+ GPU presets, used only where it helps (`draft.plan()` says why not).
@@ -69,7 +68,7 @@ server: `accounts.db` lives next to it.
 Python 3.10+ (FastAPI, uvicorn, httpx, sqlite3/FTS5, numpy, pypdf, python-docx, openpyxl, pystray);
 engine = official llama.cpp release binaries (CUDA or CPU; names in `engine_asset_names`), run as
 child processes on free localhost ports plus a second `--embeddings` instance (nomic-embed v1.5 Q8);
-default model Qwen3.5-9B Q4_K_M + mmproj (small Qwen3.5 default to thinking off); frontend vanilla JS,
+default model Qwen3.5-9B Q4_K_M + mmproj; frontend vanilla JS,
 no build step, vendored libs; Windows glue PowerShell 5.1; Linux glue bash + systemd. Only the
 llama.cpp engine (and `echo` for tests) is supported.
 
@@ -165,7 +164,7 @@ tests/test_office_tools.py  Office tools (files read back), FileStore, downloads
 tests/test_draft_selfcheck.py  Draft model (when/why not, flags, Settings, fallback) and every self-check
 tests/test_robustness.py Hostile or slow web pages, page policy, indexing, embedding engine, backup and service recovery
 tests/test_units.py      Fast unit tests for helpers (no servers): think splitting, file extraction, chunking,
-                         DuckDuckGo parsing, host/origin checks, sessions, passwords (~1 s)
+                         DuckDuckGo parsing, host/origin checks, sessions, passwords
 tests/test_linux_cpu.py  CPU engine flags, CPU presets/fit labels, engine-pick (release names), tray CPU build,
                          install.sh payload + shellcheck, full desktop install/update/uninstall with a fake engine (slow),
                          supervisor kills a crashed server's engines
@@ -219,8 +218,9 @@ README.md                User-facing docs for every feature
 - **Watchdogs** (engine in ModelHolder, process in supervise.py): max 5 restarts / 10 min,
   backoff 5,15,30,60,120 s, then give up (supervisor exits 0 so Task Scheduler won't loop).
   Test knobs: `LLM_WATCHDOG_INTERVAL`, `LLM_WATCHDOG_MISSES`, `LLM_WATCHDOG_BACKOFF`.
-- **Chats**: JSON blob per (user, chat id) in `accounts.db`; UI saves whole chats with
-  `PUT /app/v1/conversations/{id} with revision checks` (promise-chained per chat; `_`-prefixed keys are client-only).
+- **Chats**. Data format 2 stores ordered messages per account and chat in `accounts.db`.
+  The first write migrates a legacy snapshot. `PUT /app/v1/conversations/{id}` checks
+  revisions. Turn submission appends messages and finalization updates the reply.
   Legacy IndexedDB chats are imported once into the first signed-in account, then deleted.
 - **Proxy port** (server mode): `Auth.proxied()` = the request arrived on `--proxy-port`
   (`request.scope["server"]`), decided by socket, never headers; proxied is never local. Client IP
@@ -287,7 +287,7 @@ README.md                User-facing docs for every feature
 - **The code lives in the private GitHub repo `harryhoang011288/llm_server`.** Work on a branch and
   open a pull request; the `check` workflow runs on it. Never push straight to `main` unless asked.
 - **Done means `python tools/check.py` ends with ALL CHECKS PASSED** (it also rebuilds both
-  installers, which is required after any change in `windows/`, `linux/`, `static/`, `llmserver/` or
+  installers, which is required after any change in `windows/`, `linux/`, `static/`, `llmserver/`, `office_tools/`, `VERSION`, `DATA_FORMAT`, `tools/rollback.py` or
   `llm_server.py`). A new module in `llmserver/` is picked up by both builds automatically.
 - Ollama endpoints parse JSON without requiring a Content-Type (clients omit it).
 - CSS needs `[hidden] { display:none !important }` (flex rules override `hidden`).
@@ -295,15 +295,13 @@ README.md                User-facing docs for every feature
 - httpx won't send `Secure` cookies over http; tests copy the session cookie explicitly.
 - Never log or return plaintext keys/passwords (keys: SHA-256; passwords: PBKDF2).
 
-## Open work (full list: TECHNICAL.md §27)
+## Verification
 
-1. Real-world verification: Windows Server GPU VM (`/verify-server`), the Windows PC
-   (`/verify-windows`), systemd + GPU + Let's Encrypt on Linux (`/verify-linux`).
-2. Tech debt: chats stored as whole JSON blobs; embedding threshold calibration;
-   no backup UI/restore command.
-3. Tools later: MCP client connections, `reasoning_content` field, tool-use count in Usage.
-   Office tools next: .ics invites, long-document summarize/translate, OCR of scans; live currency
-   feed and the web client's download buttons not yet tried outside the sandbox.
+Use `/verify-server`, `/verify-windows` and `/verify-linux` for platform checks.
+Record the build ID, hardware, test mode and skipped checks with each result.
+Test changes to scheduling and worker capacity with `tests/test_load_policy.py`
+and `tests/test_document_queue.py`. Check request validation with
+`tests/test_api_params.py` and recovery with `tests/test_robustness.py`.
 
 ## Working with the user
 

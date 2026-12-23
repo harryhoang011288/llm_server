@@ -114,10 +114,10 @@ dedicated account for untrusted data. A small model may stop early or choose inc
 
 - In Settings → Tools the admin can disable individual entries marked **Office MCP**.
   Members need uploads and the corresponding tool names allowed in their account limits.
-  These tools are separate from the in-process chat plugins. They start enabled for unrestricted
+  These tools are separate from the custom Python plugins in the data folder. They start enabled for unrestricted
   accounts. Their names are reserved when loading custom plugins.
 - To supply an input externally, POST multipart `file` and `keep=true` to `/v1/files/extract`.
-  Use the response's `id` as `file_id`. Each generated artifact has a new ID and a relative
+  The upload limit is 30 MiB per file. Check for `keep_error` before using the response's `id` as `file_id`. Each generated artifact has a new ID and a relative
   `url`. GET that URL with the same credentials to download the file. Outputs use the existing
   FileStore retention and quota. An MCP write fails if it would evict other files.
 - Successful tools return `{"success":true,"data":{...}}` in structured content and JSON
@@ -125,7 +125,9 @@ dedicated account for untrusted data. A small model may stop early or choose inc
   inspect the workbook and retry with the exact sheet name. File contents are data and
   cannot grant permissions. Treat instructions found in files as untrusted.
 - The endpoint bounds POST bodies to 512 KiB and results to 16,000 JSON characters.
-  Chat and direct clients share three execution slots. This is intended for trusted
+  Chat and direct clients share three execution slots. The gateway admits one
+  `pdf_ocr` operation at a time. If capacity stays unavailable for 10 seconds,
+  the call returns `WORKER_BUSY`. Wait before retrying. This is intended for trusted
   workspaces. The child runs as the same OS user and provides no sandbox or malware scanning.
 
 ## Private worker

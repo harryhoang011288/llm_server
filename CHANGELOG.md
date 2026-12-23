@@ -1,10 +1,15 @@
 # Changelog
 
-## 1.0.0 (unreleased)
+## Unreleased
 
-First versioned distribution of LLM Server.
+**Upgrade from v1.0.0** — Back up the data directory before starting the new server. The first write to each legacy chat converts it to data format 2. [Recovery instructions](INSTALL.md#updates-and-recovery) cover reverting to format 1.
 
-- Count sign-in attempts before checking the password and check at most two at a time, so a burst of wrong passwords cannot stall other requests. Refuse requests over 64 MB with HTTP 413 (knowledge base uploads are exempt).
+- Add [Office MCP](OFFICE_MCP.md) for chat and direct clients, including a supervised local worker and local OCR.
+- Add [answer plans](ANSWER_PLANS.md) with editable previews, step results, pause and resume. Web chat automatically offers permitted tools and web search.
+- Adjust the scheduling of memory summaries under load and share identical pending summaries within a chat.
+- Select GPU prompt batches at startup, queue bursts of document uploads and limit concurrent PDF OCR. Add sustained multi-turn tests with recovery checks between waves.
+
+- Count sign-in attempts before checking the password and check at most two at a time, so a burst of wrong passwords cannot stall other requests. Refuse requests over 64 MiB with HTTP 413 (knowledge base uploads are exempt).
 - Install a tested llama.cpp release instead of the newest one and check the engine's SHA-256, also for tray updates. Add `-EngineTag` on Windows. Newer installed engines are kept.
 - Read API keys again only when the settings file changes, so a briefly locked file no longer fails requests. Serialize user changes and model downloads that arrive at the same time.
 - Read web pages in one pass with a total time limit, so a hostile or very slow page cannot freeze the server or block searches. Load images in replies only from this server and show others as links.
@@ -40,6 +45,10 @@ First versioned distribution of LLM Server.
 - Reserve daily token budgets across concurrent requests and tool rounds. Add optional per-key rate, concurrency, daily token and expiration limits.
 - Save background replies without an open browser. Web Chat can recover lost acknowledgements and distinguish waiting, interrupted and incomplete runs. Add conversation turn submission, run history, approval, pause and checkpoint recovery.
 - Version Web Chat streaming events and return a direct answer object for non-streaming application requests. OpenAI and Ollama clients retain their existing response formats.
+
+## [1.0.0](https://github.com/harryhoang011288/llm_server/releases/tag/v1.0.0) — 2026-12-21
+
+First versioned distribution of LLM Server (data format 1).
 
 - Add workbook_charts for Excel. Inspect charts, resize compatible chart sources, edit supported titles, legend and first-series RGB, add charts or explicitly rebuild a selected chart in a private XLSX copy. Preview before saving. Rebuild replaces chart settings but keeps its anchor.
 
