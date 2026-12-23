@@ -498,7 +498,10 @@ function Install-LLMServer {
     }
     if (Test-Path $stopScript) {
         Step "Stopping the running server (updating)"
+        # This is the installed copy, maybe an older one that fails when a process exits by itself first.
+        $ErrorActionPreference = "Continue"
         & $stopScript -All | Out-Null
+        $ErrorActionPreference = "Stop"
         Start-Sleep -Seconds 2
     }
     foreach ($d in "app", "engine") {

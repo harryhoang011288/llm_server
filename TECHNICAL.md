@@ -853,7 +853,7 @@ They also accept stop (a string or up to 16 strings) and seed (integer), and the
 accepts response_format (text, json_object or json_schema); the gateway sends a single stop string as a one-element list and omits the default
 `{"type":"text"}` format. JSON modes and the seed pass through to the engine.
 max_tokens and max_completion_tokens must be at least 1, temperature 0–2, top_p 0–1 (NaN refused).
-Refused with 400: empty messages, an unknown role, no user message, n other than 1, logprobs true, and any
+Refused with 400: text with an unpaired surrogate, empty messages, an unknown role, no user message, n other than 1, logprobs true, and any
 request the engine itself refuses with a 4xx (bad image, prompt longer than the context).
 Invalid OpenAI parameter values such as a negative temperature or 17 stop sequences
 return 422. An unsupported response format returns 400. See `tests/test_api_params.py`

@@ -1,5 +1,6 @@
 """Common request policy and plan construction. No protocol framing or HTTP streaming."""
 import asyncio
+import json
 from dataclasses import dataclass
 from typing import List, Literal, Optional, Union
 
@@ -68,8 +69,22 @@ ROLES = {"system", "developer", "user", "assistant", "tool", "function"}
 RESPONSE_FORMATS = {"text", "json_object", "json_schema"}
 
 
+BAD_UNICODE = "The request contains invalid Unicode text (an unpaired surrogate)"
+
+
+def utf8_safe(value) -> bool:
+    """False for half a surrogate pair (an emoji cut in two): JSON can carry it, UTF-8 can't."""
+    try:
+        json.dumps(value, ensure_ascii=False).encode()
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
 def check_request_shape(req: ChatRequest, msgs: List[dict]):
     """Refuse what the engine would fail on (as a 500) or silently ignore."""
+    if not utf8_safe([msgs, req.model_dump(exclude={"messages"})]):
+        raise GenerationError(status_code=400, detail=BAD_UNICODE)
     if not msgs:
         raise GenerationError(status_code=400, detail="messages must not be empty")
     bad = sorted({str(m.get("role")) for m in msgs} - ROLES)

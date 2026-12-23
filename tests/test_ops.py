@@ -360,6 +360,29 @@ def test_powershell_parser_accepts_scripts(tmp_path):
 
 
 @pytest.mark.skipif(not shutil.which("powershell"), reason="Windows PowerShell not installed")
+def test_stop_script_accepts_a_process_that_already_exited(tmp_path):
+    """The installer runs stop.ps1 with fatal errors: "Not found" for a finished process ended the update."""
+    source = (ROOT / "windows" / "stop.ps1").read_text(encoding="ascii")
+    function = re.search(r"^function Stop-Found.*?^}", source, re.S | re.M).group()
+    assert source.count("Terminate") == 1  # every kill goes through it
+    script = tmp_path / "stop.ps1"
+    script.write_text(function + """
+$ErrorActionPreference = "Stop"
+function Start-Sleeper {
+    $script:p = Start-Process ping.exe -ArgumentList "-n 60 127.0.0.1" -WindowStyle Hidden -PassThru
+    Get-CimInstance Win32_Process -Filter "ProcessId=$($script:p.Id)"
+}
+$c = Start-Sleeper; Stop-Found $c
+if (-not $p.WaitForExit(10000)) { "still running"; $p.Kill() }
+$c = Start-Sleeper; $p.Kill(); $p.WaitForExit(); Stop-Found $c
+"done"
+""")
+    r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+                       capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0 and r.stdout.strip() == "done", r.stdout + r.stderr
+
+
+@pytest.mark.skipif(not shutil.which("powershell"), reason="Windows PowerShell not installed")
 @pytest.mark.parametrize("shared,answer", [(True, "n"), (True, "y"), (False, "n"), (False, "y")])
 def test_windows_uninstall_deletes_only_its_own_files(tmp_path, shared, answer):
     """-DataDir and -BackupDir may be folders that hold the user's other files. Runs only the part of
