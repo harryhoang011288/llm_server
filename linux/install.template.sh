@@ -292,18 +292,7 @@ main() {
     fi
     [ "$DEVICE" = gpu ] || info "CPU: $CORES cores, $RAM_MB MB RAM"
 
-    # --- 2. Stop a running copy (when updating) ---------------------------------------------
-    if [ "$SERVER_MODE" = 1 ] && have_systemd; then
-        for svc in llm-server llm-caddy; do
-            if systemctl is-active --quiet "$svc" 2>/dev/null; then step "Stopping the $svc service (updating)"; systemctl stop "$svc" || true; fi
-        done
-    fi
-    if [ -x "$INSTALL_DIR/stop.sh" ]; then
-        step "Stopping the running server (updating)"
-        "$INSTALL_DIR/stop.sh" --all >/dev/null 2>&1 || true
-    fi
-
-    # --- 3. Python ---------------------------------------------------------------------
+    # --- 2. Python ---------------------------------------------------------------------
     step "Checking Python"
     if [ -z "$SYS_PY" ] || ! "$SYS_PY" -c 'import venv, ensurepip' >/dev/null 2>&1; then
         if [ "$(id -u)" = 0 ] && command -v apt-get >/dev/null 2>&1; then
@@ -320,12 +309,30 @@ main() {
     "$SYS_PY" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' || die "Python 3.10 or newer is needed (found $("$SYS_PY" -V))."
     info "Using $SYS_PY ($("$SYS_PY" -V 2>&1))"
 
-    # --- 4. Server files -----------------------------------------------------------------
-    step "Installing the server files"
-    mkdir -p "$INSTALL_DIR/engine" "$DATA_DIR/models" "$DATA_DIR/logs" "$DATA_DIR/knowledge"
+    # --- 3. Get the packages while a running copy keeps working, then stop it ---------------
+    VENV_PY="$INSTALL_DIR/venv/bin/python"
+    mkdir -p "$INSTALL_DIR"
     local stage
     stage=$(mktemp -d "$INSTALL_DIR/.install-XXXXXXXX")
     payload | tar -xz -C "$stage"
+    if [ -x "$VENV_PY" ] && "$VENV_PY" -c 'import sys' >/dev/null 2>&1; then
+        step "Checking for package updates (the server keeps running meanwhile)"
+        "$VENV_PY" -I "$stage/app/packages.py" get \
+            || { rm -rf "$stage"; die "the Python packages could not be downloaded. The installed server was not changed or stopped."; }
+    fi
+    if [ "$SERVER_MODE" = 1 ] && have_systemd; then
+        for svc in llm-server llm-caddy; do
+            if systemctl is-active --quiet "$svc" 2>/dev/null; then step "Stopping the $svc service (updating)"; systemctl stop "$svc" || true; fi
+        done
+    fi
+    if [ -x "$INSTALL_DIR/stop.sh" ]; then
+        step "Stopping the running server (updating)"
+        "$INSTALL_DIR/stop.sh" --all >/dev/null 2>&1 || true
+    fi
+
+    # --- 4. Server files -----------------------------------------------------------------
+    step "Installing the server files"
+    mkdir -p "$INSTALL_DIR/engine" "$DATA_DIR/models" "$DATA_DIR/logs" "$DATA_DIR/knowledge"
     "$SYS_PY" -I "$stage/rollback.py" --install-staged
     rm -rf "$stage"
     chmod 755 "$INSTALL_DIR"/*.sh
@@ -333,17 +340,12 @@ main() {
     else rm -f "$INSTALL_DIR/data-dir.txt"; fi
     [ "$SERVER_MODE" = 1 ] && touch "$INSTALL_DIR/server-mode" || rm -f "$INSTALL_DIR/server-mode"
 
-    VENV_PY="$INSTALL_DIR/venv/bin/python"
     if [ ! -x "$VENV_PY" ] || ! "$VENV_PY" -c 'import sys' >/dev/null 2>&1; then
         info "Creating the Python environment..."
         rm -rf "$INSTALL_DIR/venv"
         "$SYS_PY" -m venv "$INSTALL_DIR/venv"
     fi
-    info "Installing Python packages..."
-    "$VENV_PY" -m pip install --quiet --disable-pip-version-check --upgrade pip
-    "$VENV_PY" -m pip install --quiet --disable-pip-version-check --upgrade \
-        "fastapi>=0.110" "uvicorn>=0.29" "httpx>=0.27" "pydantic>=2" python-multipart \
-        "mcp>=1.30,<2" "reportlab>=4" "defusedxml>=0.7" "pillow>=10" "beautifulsoup4>=4.12,<5" "pdfplumber>=0.11.6" "pypdfium2>=4.30,<6" "pypdf>=6" "python-docx>=1.2" "openpyxl>=3.1" "numpy>=1.26" tzdata "python-pptx>=1.0" "pint>=0.24"
+    "$VENV_PY" -I "$INSTALL_DIR/app/packages.py" install || die "the Python packages could not be installed."
     "$VENV_PY" -m compileall -q "$INSTALL_DIR/app" >/dev/null || true
     APP="$INSTALL_DIR/app/llm_server.py"
 

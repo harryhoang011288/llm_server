@@ -168,6 +168,7 @@ tests/test_units.py      Fast unit tests for helpers (no servers): think splitti
 tests/test_linux_cpu.py  CPU engine flags, CPU presets/fit labels, engine-pick (release names), tray CPU build,
                          install.sh payload + shellcheck, full desktop install/update/uninstall with a fake engine (slow),
                          supervisor kills a crashed server's engines
+tools/packages.py        Installs requirements.txt for both installers (get before the stop, then install)
 tools/check.py           One command for "done": ruff, PowerShell rules, both builds, page script load order
                          (node), bash/shellcheck, tests
 tools/check_page.js      Loads the page scripts in index.html's order with a stub DOM; fails on load errors

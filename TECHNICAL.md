@@ -1674,9 +1674,13 @@ notes and the recent unsummarized turns are unchanged.
 0. Server mode: require administrator and a valid `-Domain` (re-runs take it from
    `config.json`); refuse `-ListenAll`. A PC-mode run on a server install stops with a message.
 1. Check NVIDIA driver (`nvidia-smi`; driver ≥ 528; warn under 7.5 GB VRAM).
-2. Unpack the embedded payload into `.install-<id>`. On an update, the new app picks the engine and, if
-   it changes, downloads, checks and unpacks it into `engine.install`, all while the old server still
-   runs; a failure here ends the installer with the old server untouched.
+2. Unpack the embedded payload into `.install-<id>`. On an update, while the old server still runs:
+   `packages.py get` downloads missing or outdated Python packages, the new app picks the engine and, if
+   it changes, that is downloaded, checked and unpacked into `engine.install`. A failure here ends the
+   installer with the old server untouched. NVIDIA's three CUDA files (406 of 636 MB) are copied from the
+   installed engine if it was built for the same CUDA version; the tray's updater does the same. They
+   are the same file in every llama.cpp release for Windows (100 releases compared by digest); on Linux
+   each release's archive differs, so it is downloaded every time.
    2b. Stop a running copy (`LLMServer`/`LLMCaddy` services, then `stop.ps1 -All`). Create the
    program and data folders; when switching to a separate data folder, move `config.json` and
    `accounts.db` there.
@@ -1688,8 +1692,7 @@ notes and the recent unsummarized turns are unchanged.
    3b. If the Microsoft Visual C++ runtime is missing (fresh Windows Server), install it from
    `aka.ms/vs/17/release/vc_redist.x64.exe` (signature checked) in server mode or when elevated;
    otherwise warn.
-4. Put the app in place; create/update `venv`; `pip install` runtime packages. Skipped when
-   `venv\llmserver-packages.txt` holds the same list, is under 30 days old and every package is there.
+4. Put the app in place; create `venv` if needed; `packages.py install`.
 5. Swap in the engine from step 2 by renaming (the old one returns if that fails). A first install
    downloads it here. Skipped if `VERSION.txt` matches.
 6. Pick settings from the GPU's memory (`llm_server.py recommend --vram-mb N`, §12.1). Download
@@ -1707,6 +1710,12 @@ notes and the recent unsummarized turns are unchanged.
    phone access, Allow/Turn off home network access, Start before login on/off, Set password,
    Uninstall); Startup folder: tray.
 9. Start tray + server, open the browser.
+
+**Python packages** (`tools/packages.py`, shipped as `app/packages.py`; both installers):
+`requirements.txt` is the only list. `get` asks pip what it would install and downloads just that into
+`venv/llmserver-wheels`; `install` installs it offline, or online if `get` didn't run (first install, or a
+pip older than 22.2). Both do nothing if `venv/llmserver-packages.txt` holds the same list, is under 30
+days old and every package is there. pip itself isn't upgraded.
 
 PC mode needs no administrator rights except for the boot task and the firewall rule
 (self-elevating scripts). Installer options: `-InstallDir -DataDir -Port -Ctx -Parallel -ModelUrl
@@ -2071,9 +2080,9 @@ processor". The Windows tray shows "Running on the CPU" and its engine updater k
 
 One bash file; the app is a base64 tar.gz in a here-document (`payload()`), extracted with `tar`.
 Steps: checks (Linux, x86_64/arm64, curl/tar/base64/sha512sum, Ubuntu version warning) → folders
-(`data-dir.txt` as on Windows) → GPU or CPU (`nvidia-smi`; driver ≥ 525) → stop a running copy
-(`systemctl stop`, then `stop.sh --all`) → Python (`/usr/bin/python3*` first; server mode installs
-`python3-venv` with apt if needed) → app files + venv (`pip install` the runtime packages, no tray
+(`data-dir.txt` as on Windows) → GPU or CPU (`nvidia-smi`; driver ≥ 525) → Python (`/usr/bin/python3*` first; server
+mode installs `python3-venv` with apt if needed) → unpack, `packages.py get` (§15.1) → stop a running
+copy (`systemctl stop`, then `stop.sh --all`) → app files + venv (`packages.py install`, no tray
 packages) → engine → model/vision/embeddings → `config.json` (merged by a Python snippet, `0600`) →
 password → server or desktop parts → health check.
 
@@ -2482,7 +2491,7 @@ Built on the cleanup + developer-tooling build. Reference: §9.4. Changes:
 
 - New `office_tools/` (`make_file.py`, `analyze_table.py`, `convert.py`), loaded by `ToolRegistry`
   as built-ins and bundled by both installer builds; new packages `python-pptx>=1.0`, `pint>=0.24`
-  (requirements.txt and both installers).
+  (requirements.txt).
 - `FileStore` + `AttachedFile`, `ToolContext(files=…)`, `ctx.save_file()`, `ctx.take_made()`; the tool
   loop puts made files in the `done` event (`files`); `ChatRequest.file_ids`; `/v1/files/extract`
   `keep`; `GET/DELETE /api/files…`; `files_keep_days`, `files_quota_mb`, `LLM_FILES_DIR`.
