@@ -825,10 +825,43 @@ def test_chat_header_readiness(browser, make_server):
         pg.unroute("**/health")
     pg.route("**/health", lambda route: route.abort())
     pg.evaluate("loadInfo()")
+    assert status.inner_text() == "Restarting…"     # it was there a moment ago
+    pg.evaluate("lastReady = 0; loadInfo()")
     assert status.inner_text() == "Offline"
     pg.unroute("**/health")
     ready(pg)
     assert status.inner_text() == "Ready"
+    assert not pg.errors
+
+
+def test_message_sent_during_a_restart_waits_for_the_server(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    down = {"on": True, "sent": 0}
+
+    def gate(route):
+        if "/chat/completions" in route.request.url:
+            down["sent"] += 1
+        if down["on"]:
+            route.abort()
+        else:
+            route.continue_()
+
+    pg.route("**/health", gate)
+    pg.route("**/app/v1/chat/completions", gate)
+    pg.fill("#input", "are you there")
+    pg.keyboard.press("Enter")
+    pg.wait_for_function("document.querySelector('#replyStatus').textContent.includes('restarting')", timeout=10000)
+    down["on"] = False
+    pg.wait_for_function("document.querySelector('.assistant')?.textContent.includes('are you there')", timeout=15000)
+    assert down["sent"] == 2 and pg.locator(".user").count() == 1
+    # A refusal that isn't a restart is shown at once, not repeated.
+    down["sent"] = 0
+    pg.unroute("**/app/v1/chat/completions")
+    pg.route("**/app/v1/chat/completions", lambda route: (down.update(sent=down["sent"] + 1),
+                                                          route.fulfill(status=503, json={"detail": "Queue is full"})))
+    send(pg, "again")
+    assert down["sent"] == 1 and "Queue is full" in pg.locator("body").inner_text()
     assert not pg.errors
 
 

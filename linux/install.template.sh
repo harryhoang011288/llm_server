@@ -309,47 +309,25 @@ main() {
     "$SYS_PY" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' || die "Python 3.10 or newer is needed (found $("$SYS_PY" -V))."
     info "Using $SYS_PY ($("$SYS_PY" -V 2>&1))"
 
-    # --- 3. Get the packages while a running copy keeps working, then stop it ---------------
+    # --- 3. Get everything ready while a running copy keeps working -------------------------
+    # Everything slow or likely to fail happens here. A failure leaves the installed server as it was.
     VENV_PY="$INSTALL_DIR/venv/bin/python"
-    mkdir -p "$INSTALL_DIR"
-    local stage
-    stage=$(mktemp -d "$INSTALL_DIR/.install-XXXXXXXX")
-    payload | tar -xz -C "$stage"
-    if [ -x "$VENV_PY" ] && "$VENV_PY" -c 'import sys' >/dev/null 2>&1; then
-        step "Checking for package updates (the server keeps running meanwhile)"
-        "$VENV_PY" -I "$stage/app/packages.py" get \
-            || { rm -rf "$stage"; die "the Python packages could not be downloaded. The installed server was not changed or stopped."; }
-    fi
-    if [ "$SERVER_MODE" = 1 ] && have_systemd; then
-        for svc in llm-server llm-caddy; do
-            if systemctl is-active --quiet "$svc" 2>/dev/null; then step "Stopping the $svc service (updating)"; systemctl stop "$svc" || true; fi
-        done
-    fi
-    if [ -x "$INSTALL_DIR/stop.sh" ]; then
-        step "Stopping the running server (updating)"
-        "$INSTALL_DIR/stop.sh" --all >/dev/null 2>&1 || true
-    fi
-
-    # --- 4. Server files -----------------------------------------------------------------
-    step "Installing the server files"
     mkdir -p "$INSTALL_DIR/engine" "$DATA_DIR/models" "$DATA_DIR/logs" "$DATA_DIR/knowledge"
-    "$SYS_PY" -I "$stage/rollback.py" --install-staged
-    rm -rf "$stage"
-    chmod 755 "$INSTALL_DIR"/*.sh
-    if [ "$DATA_DIR" != "$INSTALL_DIR" ]; then printf '%s\n' "$DATA_DIR" > "$INSTALL_DIR/data-dir.txt"
-    else rm -f "$INSTALL_DIR/data-dir.txt"; fi
-    [ "$SERVER_MODE" = 1 ] && touch "$INSTALL_DIR/server-mode" || rm -f "$INSTALL_DIR/server-mode"
-
-    if [ ! -x "$VENV_PY" ] || ! "$VENV_PY" -c 'import sys' >/dev/null 2>&1; then
+    STAGE=$(mktemp -d "$INSTALL_DIR/.install-XXXXXXXX")
+    payload | tar -xz -C "$STAGE"
+    local NEW_APP="$STAGE/app/llm_server.py"
+    step "Getting the Python packages"
+    if [ -x "$VENV_PY" ] && "$VENV_PY" -c 'import sys' >/dev/null 2>&1; then
+        "$VENV_PY" -I "$STAGE/app/packages.py" get || die "the Python packages could not be downloaded."
+    else
         info "Creating the Python environment..."
         rm -rf "$INSTALL_DIR/venv"
         "$SYS_PY" -m venv "$INSTALL_DIR/venv"
+        "$VENV_PY" -I "$STAGE/app/packages.py" install || die "the Python packages could not be installed."
     fi
-    "$VENV_PY" -I "$INSTALL_DIR/app/packages.py" install || die "the Python packages could not be installed."
-    "$VENV_PY" -m compileall -q "$INSTALL_DIR/app" >/dev/null || true
-    APP="$INSTALL_DIR/app/llm_server.py"
+    "$VENV_PY" -m compileall -q "$STAGE/app" >/dev/null || true
 
-    # --- 5. llama.cpp engine ---------------------------------------------------------------
+    # --- 3b. llama.cpp engine ---------------------------------------------------------------
     if [ "$DEVICE" = cpu ]; then step "Getting the llama.cpp CPU engine"; else step "Getting the llama.cpp CUDA engine"; fi
     local tmp; tmp=$(mktemp -d /tmp/llmserver-install.XXXXXX)
     local pick="" installed="" engine_dir="$INSTALL_DIR/engine"
@@ -360,7 +338,7 @@ main() {
     else
         # The tested build, unless --engine-tag names another one or a newer one is already installed.
         [ -z "$LLAMA_SERVER" ] || installed=$(cat "$engine_dir/VERSION.txt" 2>/dev/null || true)
-        pick=$("$VENV_PY" "$APP" engine-pick --tag "$ENGINE_TAG" --installed "$installed" --os linux --device "$DEVICE" --driver-major "$DRIVER_MAJOR" --arch "$ARCH") \
+        pick=$("$SYS_PY" "$NEW_APP" engine-pick --tag "$ENGINE_TAG" --installed "$installed" --os linux --device "$DEVICE" --driver-major "$DRIVER_MAJOR" --arch "$ARCH") \
             || die "could not choose an engine build (llm_server.py engine-pick failed)."
     fi
     local wanted main_url cudart_url main_sha cudart_sha
@@ -384,18 +362,17 @@ main() {
         [ -z "$cudart_url" ] || tar -xzf "$tmp/cudart.tar.gz" -C "$engine_dir.new" --strip-components=1
         [ -x "$engine_dir.new/llama-server" ] || die "llama-server was not found in the downloaded engine."
         printf '%s\n' "$wanted" > "$engine_dir.new/VERSION.txt"
-        rm -rf "$engine_dir"; mv "$engine_dir.new" "$engine_dir"
-        LLAMA_SERVER="$engine_dir/llama-server"
+        LLAMA_SERVER="$engine_dir.new/llama-server"
     fi
     "$LLAMA_SERVER" --version >"$tmp/engine-version.txt" 2>&1 || { cat "$tmp/engine-version.txt"; die "the engine doesn't start on this machine."; }
-    info "Engine: $LLAMA_SERVER ($(grep -m1 '^version' "$tmp/engine-version.txt" || echo "$wanted"))"
+    info "Engine: $wanted ($(grep -m1 '^version' "$tmp/engine-version.txt" || echo "$wanted"))"
 
-    # --- 6. Model (picked from GPU memory / RAM unless given) --------------------------------
+    # --- 3c. Model (picked from GPU memory / RAM unless given) --------------------------------
     local rec models_dir="$DATA_DIR/models"
     if [ "$DEVICE" = cpu ]; then
-        rec=$("$VENV_PY" "$APP" recommend --device cpu --ram-mb "$RAM_MB" --cores "$CORES") || die "could not work out settings (llm_server.py recommend failed)."
+        rec=$("$SYS_PY" "$NEW_APP" recommend --device cpu --ram-mb "$RAM_MB" --cores "$CORES") || die "could not work out settings (llm_server.py recommend failed)."
     else
-        rec=$("$VENV_PY" "$APP" recommend --vram-mb "$VRAM_MB") || die "could not work out settings (llm_server.py recommend failed)."
+        rec=$("$SYS_PY" "$NEW_APP" recommend --vram-mb "$VRAM_MB") || die "could not work out settings (llm_server.py recommend failed)."
     fi
     rec_get() { printf '%s' "$rec" | "$SYS_PY" -c "import json,sys; v=json.load(sys.stdin)$1; print(v if not isinstance(v, list) else chr(10).join(v))"; }
     if [ "$DEVICE" = cpu ]; then info "Settings for $(rec_get '["label"]'): context $(rec_get '["ctx"]'), $(rec_get '["parallel"]') replies at once"
@@ -406,6 +383,7 @@ main() {
         old_model=$(json_get "$cfg_path" model); old_mmproj=$(json_get "$cfg_path" mmproj); old_embed=$(json_get "$cfg_path" embed_model)
     fi
     MODEL_PATH=""; MMPROJ_PATH=""
+    local keep_model=0
     local model_url_now="$MODEL_URL"; [ -n "$model_url_now" ] || model_url_now=$(rec_get '["model_url"]')
     if [ "$NO_MODEL" = 1 ]; then
         step "Skipping model download (--no-model)"
@@ -418,7 +396,7 @@ main() {
         MODEL_PATH="$models_dir/$(basename "$MODEL_FILE")"
         [ "$(abspath "$MODEL_FILE")" = "$MODEL_PATH" ] || cp -f "$MODEL_FILE" "$MODEL_PATH"
     elif [ -z "$MODEL_URL" ] && [ -n "$old_model" ] && [ -f "$old_model" ]; then
-        step "Keeping your current model"
+        step "Keeping your current model"; keep_model=1
         MODEL_PATH="$old_model"
         [ -n "$old_mmproj" ] && [ -f "$old_mmproj" ] && MMPROJ_PATH="$old_mmproj"
     else
@@ -445,7 +423,7 @@ main() {
     fi
     info "Model: $MODEL_PATH"
 
-    # --- 6b. Vision file, in the model's folder -------------------------------------------------
+    # --- 3d. Vision file, in the model's folder -------------------------------------------------
     if [ "$NO_VISION" = 1 ]; then
         step "Skipping the vision file (--no-vision)"; MMPROJ_PATH=""
     elif [ -z "$MMPROJ_PATH" ]; then
@@ -468,7 +446,7 @@ main() {
     fi
     [ -z "$MMPROJ_PATH" ] || info "Vision: $MMPROJ_PATH"
 
-    # --- 6b2. Draft model (GPU presets with room for it): a small model of the same family guesses a
+    # --- 3e. Draft model (GPU presets with room for it): a small model of the same family guesses a
     # few words ahead and the main model checks them at once, so replies come faster. Only with the
     # preset's own model, and never again once Settings has set or cleared it (draft_model in config).
     DRAFT_PATH=""
@@ -487,7 +465,7 @@ main() {
         fi
     fi
 
-    # --- 6c. Embedding model ----------------------------------------------------------------
+    # --- 3f. Embedding model ----------------------------------------------------------------
     EMBED_PATH=""
     if [ "$NO_EMBEDDINGS" = 1 ]; then
         step "Skipping the embedding model (--no-embeddings)"
@@ -509,7 +487,35 @@ main() {
         fi
     fi
 
-    # --- 7. Settings ---------------------------------------------------------------------
+    [ "$SERVER_MODE" = 0 ] || get_caddy
+
+    # --- 4. Switch to the new version ------------------------------------------------------
+    # From here the server is stopped. If something fails, an update goes back to the version that worked.
+    local old_port; old_port=$(json_get "$cfg_path" port); OLD_PORT=${old_port:-$PORT}
+    local was_up=0
+    if "$SYS_PY" -I "$STAGE/rollback.py" --wait-idle "$OLD_PORT"; then was_up=1; fi
+    # Going back is only possible to the same kind of install with the same data folder.
+    local old_data="$INSTALL_DIR" old_mode=0
+    [ ! -s "$INSTALL_DIR/data-dir.txt" ] || old_data=$(cat "$INSTALL_DIR/data-dir.txt")
+    [ ! -f "$INSTALL_DIR/server-mode" ] || old_mode=1
+    SWITCHED=1
+    if [ "$was_up" = 1 ] && [ "$old_data" = "$DATA_DIR" ] && [ "$old_mode" = "$SERVER_MODE" ]; then UNDO=1; fi
+    stop_running
+    step "Installing the server files"
+    "$SYS_PY" -I "$STAGE/rollback.py" --install-staged
+    chmod 755 "$INSTALL_DIR"/*.sh
+    if [ "$DATA_DIR" != "$INSTALL_DIR" ]; then printf '%s\n' "$DATA_DIR" > "$INSTALL_DIR/data-dir.txt"
+    else rm -f "$INSTALL_DIR/data-dir.txt"; fi
+    [ "$SERVER_MODE" = 1 ] && touch "$INSTALL_DIR/server-mode" || rm -f "$INSTALL_DIR/server-mode"
+    "$VENV_PY" -I "$INSTALL_DIR/app/packages.py" install || die "the Python packages could not be installed."
+    APP="$INSTALL_DIR/app/llm_server.py"
+    if [ -d "$engine_dir.new" ]; then
+        rm -rf "$engine_dir.replaced"
+        mv "$engine_dir" "$engine_dir.replaced"; mv "$engine_dir.new" "$engine_dir"
+        LLAMA_SERVER="$engine_dir/llama-server"
+    fi
+
+    # --- 5. Settings ---------------------------------------------------------------------
     step "Writing settings"
     [ -z "$BACKUP_DIR" ] && [ "$SERVER_MODE" = 1 ] && BACKUP_DIR="$DATA_DIR/backups"
     [ -z "$BACKUP_DIR" ] || { BACKUP_DIR=$(abspath "$BACKUP_DIR"); mkdir -p "$BACKUP_DIR"; }
@@ -517,6 +523,16 @@ main() {
     if [ "$LISTEN_ALL" = 1 ] && [ -z "$API_KEY" ]; then info "--listen-all: other devices on your network can reach the server once you set a password or create an app key."; fi
     # Keeps everything from an earlier install (password, app keys, search key, chosen model,
     # Settings changes...) and only updates what the installer manages.
+    # Read again: Settings may have been changed while the files above were downloading.
+    if [ -f "$cfg_path" ]; then
+        cp -p "$cfg_path" "$cfg_path.before-update"
+        local now_model; now_model=$(json_get "$cfg_path" model)
+        if [ "$keep_model" = 1 ] && [ "$now_model" != "$MODEL_PATH" ] && [ -f "$now_model" ]; then
+            MODEL_PATH="$now_model"; MMPROJ_PATH=""
+            [ "$NO_VISION" = 1 ] || MMPROJ_PATH=$(json_get "$cfg_path" mmproj)
+            [ -f "$MMPROJ_PATH" ] || MMPROJ_PATH=""
+        fi
+    fi
     CFG="$cfg_path" REC="$rec" DEVICE="$DEVICE" LLAMA_SERVER="$LLAMA_SERVER" MODEL_PATH="$MODEL_PATH" \
     MMPROJ_PATH="$MMPROJ_PATH" EMBED_PATH="$EMBED_PATH" DRAFT_PATH="$DRAFT_PATH" PORT="$PORT" PORT_SET="$PORT_SET" CTX="$CTX" \
     PARALLEL="$PARALLEL" THREADS="$THREADS" API_KEY="$API_KEY" API_KEY_SET="$API_KEY_SET" \
@@ -592,11 +608,101 @@ PY
     rm -rf "$tmp"
 
     if [ "$SERVER_MODE" = 1 ]; then install_server_parts; else install_desktop_parts; fi
+    if [ "$was_up" = 1 ]; then
+        info "Waiting for the server and its model..."
+        "$SYS_PY" -I "$STAGE/rollback.py" --wait-healthy "$PORT" || die "the new version doesn't start or can't load the model."
+    elif ! "$SYS_PY" -I "$STAGE/rollback.py" --wait-page "$PORT"; then
+        warn "The server didn't answer yet; see $DATA_DIR/logs (server.err.log, watchdog.log)."
+    fi
+    UNDO=0
+    "$SYS_PY" -I "$STAGE/rollback.py" --finish-staged "$DATA_DIR"
+    if [ "$SERVER_MODE" = 1 ]; then show_server_done; else show_desktop_done; fi
 }
+
+# Stops the server. In server mode Caddy keeps running: it holds visitors' requests meanwhile.
+stop_running() {
+    if [ "$SERVER_MODE" = 1 ] && have_systemd && systemctl is-active --quiet llm-server 2>/dev/null; then
+        step "Stopping the llm-server service (updating)"; systemctl stop llm-server || true
+    fi
+    if [ -x "$INSTALL_DIR/stop.sh" ]; then
+        step "Stopping the running server (updating)"
+        "$INSTALL_DIR/stop.sh" >/dev/null 2>&1 || true
+    fi
+}
+
+# After a failed update: the app, engine, packages and settings from before it, started again.
+undo_update() {
+    step "The update failed; going back to the previous version"
+    stop_running
+    "$SYS_PY" -I "$STAGE/rollback.py" --undo-staged "$DATA_DIR" || { "$INSTALL_DIR/run.sh" >/dev/null; return 1; }
+    if [ -f "$STAGE/failed/packages.py" ]; then
+        "$VENV_PY" -I "$STAGE/failed/packages.py" restore \
+            || warn "The Python packages could not be put back; the previous version runs with the new ones."
+    fi
+    if [ "$SERVER_MODE" = 1 ]; then chown -R root:root "$INSTALL_DIR"; fi
+    "$INSTALL_DIR/run.sh" >/dev/null || true
+    "$SYS_PY" -I "$STAGE/rollback.py" --wait-healthy "$OLD_PORT" || return 1
+    "$SYS_PY" -I "$STAGE/rollback.py" --finish-staged "$DATA_DIR"
+}
+
+# Runs however the installer ends, also after an error or Ctrl+C.
+on_exit() {
+    local rc=$?
+    trap - EXIT ERR
+    set +e
+    [ "$rc" != 0 ] && [ -n "$STAGE" ] || exit "$rc"
+    if [ "$SWITCHED" = 0 ]; then
+        rm -rf "$STAGE" "$INSTALL_DIR/engine.new"
+        echo "If a server was running, it still is: nothing was changed." >&2
+    elif [ "$UNDO" = 1 ]; then
+        if undo_update; then echo "${C_OK}The previous version is running again, with your settings and data.${C_OFF}" >&2
+        else echo "${C_ERR}Going back to the previous version didn't work either; its files are in $STAGE. See $DATA_DIR/logs.${C_OFF}" >&2; fi
+    fi
+    exit "$rc"
+}
+STAGE=""; SWITCHED=0; UNDO=0; OLD_PORT=""
+trap on_exit EXIT
 
 # ------------------------------------------------------------------ server mode
 
 systemd_major() { systemctl --version 2>/dev/null | awk 'NR==1 {print $2+0}'; }
+
+# Downloads Caddy into the staging folder, before the server stops.
+get_caddy() {
+    # --- Caddy (HTTPS with automatic certificates) -------------------------------------------
+    step "Getting Caddy (HTTPS with automatic certificates)"
+    local caddy_dir="$INSTALL_DIR/caddy" new="$STAGE/caddy" tmp; tmp=$(mktemp -d /tmp/llmserver-caddy.XXXXXX)
+    local ver="$CADDY_VERSION"
+    if [ -z "$CADDY_FILE" ]; then
+        [ -n "$ver" ] || ver=$(latest_tag caddyserver/caddy)
+        [ -n "$ver" ] || die "could not reach GitHub to find Caddy's latest release. Pass --caddy-version vX.Y.Z."
+        case "$ver" in v*) ;; *) ver="v$ver" ;; esac
+    fi
+    local caddy_bin="$caddy_dir/caddy"
+    if [ -n "$CADDY_FILE" ]; then
+        "$CADDY_FILE" version >/dev/null 2>&1 || die "--caddy-file $CADDY_FILE is not a working caddy binary."
+        if ! cmp -s "$CADDY_FILE" "$caddy_bin"; then
+            mkdir -p "$new"; install -m 755 "$CADDY_FILE" "$new/caddy"
+            "$new/caddy" version | awk '{print $1}' > "$new/VERSION.txt"
+        fi
+        info "Caddy from --caddy-file"
+    elif [ -x "$caddy_bin" ] && [ "$(cat "$caddy_dir/VERSION.txt" 2>/dev/null)" = "$ver" ]; then
+        info "Caddy $ver is already installed."
+    else
+        local n="${ver#v}" base="https://github.com/caddyserver/caddy/releases/download/$ver"
+        local tgz="caddy_${n}_linux_${CADDY_ARCH}.tar.gz" sums="caddy_${n}_checksums.txt"
+        get_file "$base/$tgz" "$tmp/$tgz" || die "Caddy download failed: $base/$tgz"
+        get_file "$base/$sums" "$tmp/sums.txt" || die "Caddy checksum download failed."
+        local want got
+        want=$(awk -v f="$tgz" '$2 == f {print $1}' "$tmp/sums.txt"); got=$(sha512sum "$tmp/$tgz" | cut -d' ' -f1)
+        [ -n "$want" ] && [ "$want" = "$got" ] || die "Caddy download failed its checksum; not installing it."
+        tar -xzf "$tmp/$tgz" -C "$tmp" caddy
+        mkdir -p "$new"; install -m 755 "$tmp/caddy" "$new/caddy"
+        printf '%s\n' "$ver" > "$new/VERSION.txt"
+        info "Caddy $ver (checksum ok)"
+    fi
+    rm -rf "$tmp"
+}
 
 install_server_parts() {
     # --- Accounts: the services run as their own system users -----------------------------
@@ -609,38 +715,15 @@ install_server_parts() {
     for g in video render; do getent group "$g" >/dev/null && gpu_groups="$gpu_groups $g"; done
     for g in $gpu_groups; do usermod -aG "$g" llmserver >/dev/null 2>&1 || true; done
 
-    # --- Caddy (HTTPS with automatic certificates) -------------------------------------------
-    step "Getting Caddy (HTTPS with automatic certificates)"
-    local caddy_dir="$INSTALL_DIR/caddy" tmp; tmp=$(mktemp -d /tmp/llmserver-caddy.XXXXXX)
-    mkdir -p "$caddy_dir"
-    local ver="$CADDY_VERSION"
-    if [ -z "$CADDY_FILE" ]; then
-        [ -n "$ver" ] || ver=$(latest_tag caddyserver/caddy)
-        [ -n "$ver" ] || die "could not reach GitHub to find Caddy's latest release. Pass --caddy-version vX.Y.Z."
-        case "$ver" in v*) ;; *) ver="v$ver" ;; esac
-    fi
+    # --- Caddy: restarted only if something about it changed ----------------------------------
+    step "Setting up HTTPS (Caddy)"
+    local caddy_dir="$INSTALL_DIR/caddy" caddy_changed=0
     local caddy_bin="$caddy_dir/caddy"
-    if [ -n "$CADDY_FILE" ]; then
-        "$CADDY_FILE" version >/dev/null 2>&1 || die "--caddy-file $CADDY_FILE is not a working caddy binary."
-        install -m 755 "$CADDY_FILE" "$caddy_bin"
-        "$caddy_bin" version | awk '{print $1}' > "$caddy_dir/VERSION.txt"
-        info "Caddy $(cat "$caddy_dir/VERSION.txt") (from --caddy-file)"
-    elif [ -x "$caddy_bin" ] && [ "$(cat "$caddy_dir/VERSION.txt" 2>/dev/null)" = "$ver" ]; then
-        info "Caddy $ver is already installed."
-    else
-        local n="${ver#v}" base="https://github.com/caddyserver/caddy/releases/download/$ver"
-        local tgz="caddy_${n}_linux_${CADDY_ARCH}.tar.gz" sums="caddy_${n}_checksums.txt"
-        get_file "$base/$tgz" "$tmp/$tgz" || die "Caddy download failed: $base/$tgz"
-        get_file "$base/$sums" "$tmp/sums.txt" || die "Caddy checksum download failed."
-        local want got
-        want=$(awk -v f="$tgz" '$2 == f {print $1}' "$tmp/sums.txt"); got=$(sha512sum "$tmp/$tgz" | cut -d' ' -f1)
-        [ -n "$want" ] && [ "$want" = "$got" ] || die "Caddy download failed its checksum; not installing it."
-        tar -xzf "$tmp/$tgz" -C "$tmp" caddy
-        install -m 755 "$tmp/caddy" "$caddy_bin"
-        printf '%s\n' "$ver" > "$caddy_dir/VERSION.txt"
-        info "Caddy $ver (checksum ok)"
+    mkdir -p "$caddy_dir"
+    if [ -f "$STAGE/caddy/caddy" ]; then
+        caddy_changed=1
+        install -m 755 "$STAGE/caddy/caddy" "$caddy_bin"; cp "$STAGE/caddy/VERSION.txt" "$caddy_dir/VERSION.txt"
     fi
-    rm -rf "$tmp"
 
     # Caddyfile: one site, HTTPS only, the server's proxy port behind it.
     local caddyfile="$caddy_dir/Caddyfile"
@@ -657,8 +740,10 @@ install_server_parts() {
         printf '\tencode zstd gzip\n'
         printf '\theader {\n\t\tStrict-Transport-Security "max-age=31536000"\n\t\tX-Content-Type-Options nosniff\n'
         printf '\t\tReferrer-Policy strict-origin-when-cross-origin\n\t\t-Server\n\t}\n'
-        printf '\treverse_proxy 127.0.0.1:%s {\n\t\theader_up X-Forwarded-For {remote_host}\n\t\tflush_interval -1\n\t}\n}\n' "$PROXY_PORT"
-    } > "$caddyfile"
+        # lb_try: during an update or restart visitors wait instead of getting an error
+        printf '\treverse_proxy 127.0.0.1:%s {\n\t\theader_up X-Forwarded-For {remote_host}\n\t\tflush_interval -1\n\t\tlb_try_duration 45s\n\t\tlb_try_interval 500ms\n\t}\n}\n' "$PROXY_PORT"
+    } > "$STAGE/Caddyfile"
+    cmp -s "$STAGE/Caddyfile" "$caddyfile" || { caddy_changed=1; cp "$STAGE/Caddyfile" "$caddyfile"; }
     local caddy_data="$DATA_DIR/caddy"
     mkdir -p "$caddy_data/data" "$caddy_data/config"
     XDG_DATA_HOME="$caddy_data/data" XDG_CONFIG_HOME="$caddy_data/config" \
@@ -668,7 +753,8 @@ install_server_parts() {
     # --- Permissions: the program read-only to the services, the data private to them -------
     step "Setting folder permissions"
     chown -R root:root "$INSTALL_DIR"; chmod -R go-w "$INSTALL_DIR"
-    chown -R llmserver:llmserver "$DATA_DIR"
+    chown llmserver:llmserver "$DATA_DIR"      # not caddy/: Caddy may be running
+    find "$DATA_DIR" -mindepth 1 -maxdepth 1 ! -name caddy -exec chown -R llmserver:llmserver {} +
     chmod 711 "$DATA_DIR"      # others may pass through to caddy/, but not list or read anything
     find "$DATA_DIR" -mindepth 1 -maxdepth 1 ! -name caddy -exec chmod -R go-rwx {} +
     chown -R llmcaddy:llmcaddy "$caddy_data"; chmod -R go-rwx "$caddy_data"
@@ -725,6 +811,7 @@ LockPersonality=yes
 [Install]
 WantedBy=multi-user.target
 UNIT
+    local old_caddy_unit; old_caddy_unit=$(cat /etc/systemd/system/llm-caddy.service 2>/dev/null || true)
     cat > /etc/systemd/system/llm-caddy.service <<UNIT
 [Unit]
 Description=LLM Server HTTPS (Caddy) for https://$DOMAIN
@@ -761,6 +848,7 @@ ProtectControlGroups=yes
 WantedBy=multi-user.target
 UNIT
     sed -i '/^$/N;/^\n$/D' /etc/systemd/system/llm-server.service /etc/systemd/system/llm-caddy.service
+    [ "$(cat /etc/systemd/system/llm-caddy.service)" = "$old_caddy_unit" ] || caddy_changed=1
 
     # --- Firewall: HTTPS (443) and the certificate check (80), nothing else -------------------
     if command -v ufw >/dev/null 2>&1 && grep -q '^Status: active' < <(ufw status 2>/dev/null); then
@@ -785,13 +873,17 @@ UNIT
     if have_systemd; then
         systemctl daemon-reload
         systemctl enable --now llm-server.service llm-caddy.service >/dev/null 2>&1 || systemctl enable --now llm-server.service llm-caddy.service
-        systemctl restart llm-caddy.service
+        [ "$caddy_changed" = 0 ] || systemctl restart llm-caddy.service
     else
         warn "systemd isn't running here (a container?). The services are written to /etc/systemd/system but"
         warn "not used: starting the same commands with run.sh instead (no restart after a crash or reboot)."
+        if [ "$caddy_changed" = 1 ]; then "$INSTALL_DIR/stop.sh" --all >/dev/null 2>&1 || true; fi
         "$INSTALL_DIR/run.sh" >/dev/null
     fi
-    wait_up
+}
+
+show_server_done() {
+    local caddy_data="$DATA_DIR/caddy"
     echo
     echo "${C_OK}Done! Chat at https://$DOMAIN  (sign in as 'admin')${C_OFF}"
     info "The first visit can take a minute while Caddy gets the HTTPS certificate."
@@ -841,8 +933,10 @@ UNIT
         [ "$NO_SERVICE" = 1 ] || info "No systemd user session here: start the server with $INSTALL_DIR/run.sh"
     fi
     step "Starting the server"
-    "$INSTALL_DIR/run.sh" >/dev/null
-    wait_up
+    "$INSTALL_DIR/run.sh" >/dev/null || true   # what went wrong is found out below
+}
+
+show_desktop_done() {
     local host; host=$(json_get "$DATA_DIR/config.json" host)
     echo
     echo "${C_OK}Done! Chat at http://127.0.0.1:$PORT${C_OFF}"
@@ -851,14 +945,6 @@ UNIT
     [ "$host" != "0.0.0.0" ] || info "Other devices on your network: http://$(hostname -I 2>/dev/null | awk '{print $1}'):$PORT (they need a password or key)"
     info "Start / stop: $INSTALL_DIR/run.sh, $INSTALL_DIR/stop.sh   Password: $INSTALL_DIR/set-password.sh"
     info "Logs: $DATA_DIR/logs   Uninstall: $INSTALL_DIR/uninstall.sh"
-}
-
-wait_up() {
-    for _ in $(seq 1 60); do
-        if curl -fsS -o /dev/null "http://127.0.0.1:$PORT/health" 2>/dev/null; then info "The server is answering on 127.0.0.1:$PORT."; return 0; fi
-        sleep 1
-    done
-    warn "The server didn't answer yet; see $DATA_DIR/logs (server.err.log, watchdog.log)."
 }
 
 # The app files (generated by linux/build.py: a gzip'd tar, base64)

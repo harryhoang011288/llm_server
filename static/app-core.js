@@ -186,7 +186,7 @@ const readinessLabels = new Map([
   ["ok", "Ready"], ["loading", "Loading…"], ["restarting", "Restarting…"],
   ["draining", "Stopping…"], ["error", "Unavailable"], ["offline", "Offline"]
 ]);
-let healthTimer, healthRequest;
+let healthTimer, healthRequest, lastReady = 0;
 function setReadiness(state) {
   const el = $("serverStatus");
   if (el.dataset.status === state) return;
@@ -224,11 +224,47 @@ async function loadInfo(afterLoad = null) {
   } finally {
     clearTimeout(timeout);
   }
+  if (state === "ok") lastReady = Date.now();
+  // Gone a moment ago: most likely an update or a restart, back within a minute.
+  else if (state === "offline" && Date.now() - lastReady < 120000) state = "restarting";
   setReadiness(state);
-  const retry = state === "loading" || state === "offline" || state === "draining";
+  const retry = state !== "ok" && state !== "error";
   const delay = state === "ok" ? 15000 : state === "loading" ? 2000 : 3000;
   healthTimer = setTimeout(() => loadInfo(retry ? afterLoad : null), delay);
   if (!retry && typeof afterLoad === "function") afterLoad();
+}
+
+// Waits while the server restarts or loads its model (at most 3 minutes). True once it's ready after
+// a wait; false if it didn't need one, so whatever went wrong wasn't a restart.
+async function waitForServer(signal, status) {
+  const end = Date.now() + 180000;
+  for (let waited = false; ; waited = true) {
+    let state = "offline";
+    try {
+      const r = await fetch("/health", { cache: "no-store", signal });
+      if (r.status < 500) state = r.ok ? (await r.json()).status : "ok";
+    } catch (e) { if (signal.aborted) throw e; }
+    if (!["offline", "draining", "loading"].includes(state)) return waited && state === "ok";
+    if (Date.now() > end) return false;
+    status(state === "loading" ? "Loading the model…" : "The server is restarting…");
+    await new Promise(resolve => setTimeout(resolve, 1000));
+  }
+}
+
+// Sends a chat request; if the server is restarting or loading, sends it once more when it's ready.
+// Safe to repeat: a turn the server already saved is refused by its revision or idempotency key.
+async function sendWhenReady(send, signal, status) {
+  let reply, failure;
+  try {
+    reply = await send();
+    if (![502, 503].includes(reply.status)) return reply;
+  } catch (e) {
+    if (!(e instanceof TypeError)) throw e;
+    failure = e;
+  }
+  if (await waitForServer(signal, status)) return send();
+  if (failure) throw failure;
+  return reply;
 }
 
 function needSignIn(r) {

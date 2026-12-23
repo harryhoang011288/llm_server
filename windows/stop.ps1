@@ -28,15 +28,14 @@ $ptr = Join-Path $Dir "data-dir.txt"
 if (Test-Path $ptr) { $d = (Get-Content $ptr -Raw).Trim(); if ($d) { $Data = $d } }
 $logs = Join-Path $Data "logs"
 if (Test-Path $logs) {
-    Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'" -ErrorAction SilentlyContinue |
-        Where-Object { $_.CommandLine -and $_.CommandLine.Contains($app) } |
-        ForEach-Object {
-            $marker = Join-Path $logs ("stop-" + $_.ProcessId + ".request")
-            if (New-Item -ItemType File -Path $marker -Force -ErrorAction SilentlyContinue) {
-                Wait-Process -Id $_.ProcessId -Timeout 20 -ErrorAction SilentlyContinue
-                Remove-Item -LiteralPath $marker -ErrorAction SilentlyContinue
-            }
-        }
+    # Python from a venv runs as two processes, a launcher and the real one, and only the real one looks
+    # for its request. So ask both, then wait for both (the launcher ends with the other).
+    $ids = @(Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -and $_.CommandLine.Contains($app) } | ForEach-Object { $_.ProcessId })
+    $markers = @($ids | ForEach-Object { Join-Path $logs "stop-$_.request" })
+    foreach ($m in $markers) { New-Item -ItemType File -Path $m -Force -ErrorAction SilentlyContinue | Out-Null }
+    if ($ids) { Wait-Process -Id $ids -Timeout 20 -ErrorAction SilentlyContinue }
+    foreach ($m in $markers) { Remove-Item -LiteralPath $m -ErrorAction SilentlyContinue }
 }
 
 # The watchdog first, so it doesn't restart the server we're stopping.

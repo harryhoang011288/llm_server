@@ -2,8 +2,9 @@
 
   get      downloads what is missing or outdated and changes nothing, so the server can keep running
   install  installs what "get" downloaded, or downloads it now if "get" didn't run
+  restore  puts back the versions that "install" replaced, without a network
 
-Both do nothing if the same list was installed in the last 30 days and every package is still there.
+The first two do nothing if the same list was installed in the last 30 days and every package is still there.
 After 30 days they look for newer versions again, for the security fixes.
 """
 import importlib.metadata
@@ -59,8 +60,31 @@ def get():
     pins = [f"{p['name']}=={p['version']}" for p in found]
     if pins:
         pip("download", "--no-deps", "--dest", str(WHEELS), *pins)
+        save_replaced([p["name"] for p in found])
     (WHEELS / "pins.txt").write_text("\n".join(pins), encoding="utf-8")
     (WHEELS / "complete.txt").write_text(wanted(), encoding="utf-8")    # last: this download can be used
+
+
+def save_replaced(changing):
+    """The installed versions of these packages, for "restore". An update goes on without them."""
+    old = []
+    for name in changing:
+        try:
+            old.append(f"{name}=={importlib.metadata.version(name)}")
+        except importlib.metadata.PackageNotFoundError:
+            pass  # a new package: harmless to the version before
+    try:
+        if old:
+            pip("download", "--no-deps", "--dest", str(WHEELS / "replaced"), *old)
+            (WHEELS / "replaced.txt").write_text("\n".join(old), encoding="utf-8")
+    except subprocess.CalledProcessError:
+        print("    The current package versions couldn't be saved; going back would keep the new ones.", flush=True)
+
+
+def restore():
+    STAMP.unlink(missing_ok=True)    # the next update looks at every package again
+    if (WHEELS / "replaced.txt").exists():
+        pip("install", "--no-deps", "--no-index", "--find-links", str(WHEELS / "replaced"), "-r", str(WHEELS / "replaced.txt"))
 
 
 def install():
@@ -78,13 +102,13 @@ def install():
     elif (WHEELS / "pins.txt").stat().st_size:
         pip("install", "--no-deps", "--no-index", "--find-links", str(WHEELS), "-r", str(WHEELS / "pins.txt"))
     STAMP.write_text(wanted(), encoding="utf-8")
-    shutil.rmtree(WHEELS, ignore_errors=True)
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] not in (["get"], ["install"]):
+    commands = {"get": get, "install": install, "restore": restore}
+    if len(sys.argv) != 2 or sys.argv[1] not in commands:
         sys.exit(__doc__)
     try:
-        get() if sys.argv[1] == "get" else install()
+        commands[sys.argv[1]]()
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
         sys.exit(f"Python packages: {exc}")

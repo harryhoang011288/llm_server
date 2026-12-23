@@ -103,6 +103,16 @@ def stop_server(wait=False):
     run_script("stop.ps1", wait=wait)
 
 
+def wait_idle(seconds=30):
+    """Lets running replies finish before the server stops for an engine update."""
+    end = time.time() + seconds
+    while time.time() < end:
+        h = health()
+        if not h or not (h.get("active") or h.get("waiting")):
+            return
+        time.sleep(0.5)
+
+
 def wait_until_up(seconds=40):
     end = time.time() + seconds
     while time.time() < end:
@@ -340,6 +350,7 @@ def install_update(pick) -> str:
     except (OSError, ValueError) as e:
         shutil.rmtree(new, ignore_errors=True)
         return f"Update failed: the settings file (config.json) couldn't be read ({e}). Nothing was changed."
+    wait_idle()
     stop_server(wait=True)
     time.sleep(2)
     shutil.rmtree(old, ignore_errors=True)
