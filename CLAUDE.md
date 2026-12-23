@@ -170,7 +170,7 @@ tests/test_linux_cpu.py  CPU engine flags, CPU presets/fit labels, engine-pick (
                          install.sh payload + shellcheck, full desktop install/update/uninstall with a fake engine (slow),
                          supervisor kills a crashed server's engines
 tools/packages.py        Installs requirements.txt for both installers (get before the stop, then install; restore)
-tools/rollback.py        Swaps app versions, undoes a failed update, waits for idle/healthy (both installers)
+tools/rollback.py        Trial start, backup before an update, app swap, undo, waiting for idle/healthy (both installers)
 tools/check.py           One command for "done": ruff, PowerShell rules, both builds, page script load order
                          (node), bash/shellcheck, tests
 tools/check_page.js      Loads the page scripts in index.html's order with a stub DOM; fails on load errors

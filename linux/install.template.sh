@@ -48,6 +48,7 @@
 #   --no-service           desktop only: don't create the systemd user service (use run.sh)
 #   --backup-dir <path>    daily backups (server default: <data>/backups; desktop: off unless set)
 #   --backup-keep <n>      backups to keep, default 14
+#   --no-backup            don't back up the data before an update
 #   --engine-tag <bNNNN>   a llama.cpp release tag (default: the tested release)
 #   --engine-file <tgz>    use a llama.cpp Linux build you already downloaded (no GitHub needed)
 #   Server mode:
@@ -73,7 +74,7 @@ INSTALL_DIR=""; DATA_DIR=""; PORT=8000; CTX=""; PARALLEL=""; FORCE_CPU=0; THREAD
 MODEL_URL=""; MODEL_FILE=""; VISION_URLS=(); EMBED_FILE=""
 EMBED_URL="https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/main/nomic-embed-text-v1.5.Q8_0.gguf"
 EMBED_URL_SET=0; NO_MODEL=0; NO_VISION=0; NO_DRAFT=0; NO_EMBEDDINGS=0; API_KEY=""; API_KEY_SET=0; PASSWORD="${LLM_PASSWORD:-}"
-LISTEN_ALL=0; NO_SERVICE=0; BACKUP_DIR=""; BACKUP_KEEP=14; BACKUP_KEEP_SET=0; PORT_SET=0
+LISTEN_ALL=0; NO_SERVICE=0; BACKUP_DIR=""; BACKUP_KEEP=14; BACKUP_KEEP_SET=0; NO_BACKUP=0; PORT_SET=0
 ENGINE_TAG=""; ENGINE_FILE=""; CADDY_VERSION=""; CADDY_FILE=""; NO_SYSTEMD=0
 
 usage() { sed -n '2,62p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; }
@@ -107,6 +108,7 @@ while [ $# -gt 0 ]; do
         --listen-all) LISTEN_ALL=1 ;;
         --no-service) NO_SERVICE=1 ;;
         --backup-dir) need_value "$@"; BACKUP_DIR="$2"; shift ;;
+        --no-backup) NO_BACKUP=1 ;;
         --backup-keep) need_value "$@"; BACKUP_KEEP="$2"; BACKUP_KEEP_SET=1; shift ;;
         --engine-tag) need_value "$@"; ENGINE_TAG="$2"; shift ;;
         --caddy-version) need_value "$@"; CADDY_VERSION="$2"; shift ;;
@@ -326,6 +328,7 @@ main() {
         "$VENV_PY" -I "$STAGE/app/packages.py" install || die "the Python packages could not be installed."
     fi
     "$VENV_PY" -m compileall -q "$STAGE/app" >/dev/null || true
+    "$VENV_PY" -I "$STAGE/rollback.py" --try-staged || die "the new version failed its trial start (see above)."
 
     # --- 3b. llama.cpp engine ---------------------------------------------------------------
     if [ "$DEVICE" = cpu ]; then step "Getting the llama.cpp CPU engine"; else step "Getting the llama.cpp CUDA engine"; fi
@@ -491,6 +494,10 @@ main() {
 
     # --- 4. Switch to the new version ------------------------------------------------------
     # From here the server is stopped. If something fails, an update goes back to the version that worked.
+    if [ "$NO_BACKUP" = 0 ]; then
+        "$SYS_PY" -I "$STAGE/rollback.py" --backup-running "$DATA_DIR" \
+            || die "the backup before the update failed (see above). Free some disk space, or use --no-backup."
+    fi
     local old_port; old_port=$(json_get "$cfg_path" port); OLD_PORT=${old_port:-$PORT}
     local was_up=0
     if "$SYS_PY" -I "$STAGE/rollback.py" --wait-idle "$OLD_PORT"; then was_up=1; fi
@@ -501,6 +508,7 @@ main() {
     SWITCHED=1
     if [ "$was_up" = 1 ] && [ "$old_data" = "$DATA_DIR" ] && [ "$old_mode" = "$SERVER_MODE" ]; then UNDO=1; fi
     stop_running
+    [ "$NO_BACKUP" = 1 ] || "$SYS_PY" -I "$STAGE/rollback.py" --backup-stopped "$DATA_DIR" || die "the backup failed (see above)."
     step "Installing the server files"
     "$SYS_PY" -I "$STAGE/rollback.py" --install-staged
     chmod 755 "$INSTALL_DIR"/*.sh
@@ -675,6 +683,10 @@ get_caddy() {
     local ver="$CADDY_VERSION"
     if [ -z "$CADDY_FILE" ]; then
         [ -n "$ver" ] || ver=$(latest_tag caddyserver/caddy)
+        if [ -z "$ver" ] && [ -x "$caddy_dir/caddy" ] && [ -s "$caddy_dir/VERSION.txt" ]; then
+            ver=$(cat "$caddy_dir/VERSION.txt")
+            warn "Could not look for a newer Caddy (GitHub didn't answer); keeping $ver."
+        fi
         [ -n "$ver" ] || die "could not reach GitHub to find Caddy's latest release. Pass --caddy-version vX.Y.Z."
         case "$ver" in v*) ;; *) ver="v$ver" ;; esac
     fi

@@ -5,9 +5,15 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
+import socket
+import sqlite3
+import subprocess
+import sys
 import tempfile
 import time
 import urllib.request
+import zipfile
 
 SAVED_CONFIG = "config.json.before-update"
 
@@ -98,14 +104,120 @@ def install(stage):
                 (stage / "old").rename(previous)
 
 
+def data_format(app):
+    """None for an app from before versions."""
+    try:
+        return (app / "DATA_FORMAT").read_text(encoding="ascii").strip()
+    except OSError:
+        return None
+
+
+def backups_of(app):
+    """The app's backup code (standard library only)."""
+    sys.path.insert(0, str(app))
+    from llmserver import backups
+    return backups
+
+
+def backup(stage, data, stopped):
+    """Backs up the data before an update. Normally while the server still runs; if the data format changes,
+    after it has stopped, because then going back needs every last change."""
+    changes = (stage.parent / "app").exists() and data_format(stage.parent / "app") != data_format(stage / "app")
+    if changes != stopped or not (data / "config.json").exists():
+        return
+    print("    Backing up your settings, accounts, chats and knowledge base...", flush=True)
+    config = json.loads((data / "config.json").read_text(encoding="utf-8-sig"))
+    folder = config.get("backup_dir")
+    made = backups_of(stage / "app").Backups(
+        str(folder or data / "backups"), str(data / "config.json"), str(data / "logs/stats.db"), str(data / "knowledge"),
+        config.get("backup_keep", 14) if folder else 3, log_dir=str(data / "logs"))
+    file = Path(made.dest) / made.run()["file"]
+    if os.name != "nt":
+        os.chmod(file, 0o600)
+    print(f"    Backup: {file}")
+    if stopped:
+        (stage / "backup").mkdir(exist_ok=True)
+        (stage / "backup/path.txt").write_text(str(file), encoding="utf-8")
+
+
+def try_staged(stage, seconds=120):
+    """Starts the new version next to the running one, with an empty data folder, the built-in test model and
+    a free port. Run by the environment's Python, with new packages (if any) only visible to this trial."""
+    print("    Trying the new version...", flush=True)
+    trial, wheels = stage / "trial", Path(sys.prefix) / "llmserver-wheels"
+    trial.mkdir()
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("LLM_", "PYTHON"))}
+    env["PYTHONIOENCODING"] = "utf-8"
+    pins = wheels / "pins.txt"
+    if (wheels / "complete.txt").exists() and pins.exists() and pins.stat().st_size:
+        subprocess.run([sys.executable, "-m", "pip", "install", "--quiet", "--disable-pip-version-check", "--no-deps",
+                        "--no-index", "--find-links", str(wheels), "--target", str(trial / "packages"), "-r", str(pins)],
+                       check=True)
+        env["PYTHONPATH"] = str(trial / "packages")
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    (trial / "config.json").write_text(json.dumps({"port": port}))
+    group = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
+    with open(trial / "server.log", "wb") as log:
+        server = subprocess.Popen(
+            [sys.executable, str(stage / "app/llm_server.py"), "serve", "--model", "echo", "--port", str(port),
+             "--mcp-worker-port", "0", "--config", str(trial / "config.json"), "--log-dir", str(trial / "logs"),
+             "--kb-dir", str(trial / "knowledge"), "--models-dir", str(trial / "models")],
+            cwd=trial, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, **group)
+    problem = "it didn't answer in time"
+    try:
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            if server.poll() is not None:
+                problem = f"it ended with code {server.returncode}"
+                break
+            if (health(port) or {}).get("status") == "ok":
+                problem = try_requests(f"http://127.0.0.1:{port}")
+                break
+            time.sleep(0.25)
+    finally:
+        if os.name == "nt":     # the environment's python.exe has the real one as a child
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(server.pid)], capture_output=True)
+        else:
+            try:
+                os.killpg(server.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        server.wait(30)
+    if problem:
+        lines = (trial / "server.log").read_text(encoding="utf-8", errors="replace").splitlines()[-15:]
+        raise ValueError("\n      ".join([f"the new version doesn't work here: {problem}", *lines]))
+
+
+def try_requests(url):
+    """What is wrong with this server's page or chat, or None."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(url + "/", timeout=30) as r:
+            if b"<html" not in r.read().lower():
+                return "its chat page is empty"
+        body = json.dumps({"messages": [{"role": "user", "content": "trial"}]}).encode()
+        with opener.open(urllib.request.Request(url + "/v1/chat/completions", body, {"Content-Type": "application/json"}),
+                         timeout=30) as r:
+            if "trial" not in json.load(r)["choices"][0]["message"]["content"]:
+                return "its chat gives a wrong reply"
+    except (OSError, ValueError, LookupError, TypeError) as exc:
+        return f"a request failed ({exc})"
+
+
 def undo(stage, data):
     """After a failed update: the app, engine, scripts and settings from before it. Stop the server first."""
     root = stage.parent
     app, previous, engine = root / "app", root / "app.previous", root / "engine"
     if not (stage / "app").exists() and not (stage / "failed").exists():    # the new app is in place
         old = stage / "old" if (stage / "old").exists() else previous
-        if (app / "DATA_FORMAT").read_text() != (old / "DATA_FORMAT").read_text():
-            raise ValueError("The new version may have changed the data format. Restore a backup instead.")
+        if data_format(app) != data_format(old):    # the new version may have converted the data
+            saved = stage / "backup/path.txt"
+            if not saved.exists():
+                raise ValueError("The new version may have changed the data format. Restore a backup instead.")
+            kept = backups_of(app).restore(saved.read_text(encoding="utf-8"), data)
+            print(f"    Your data is back as it was before the update. What the new version left is in {kept}.")
         replace_app(app, old, stage / "failed")
         if (stage / "obsolete").exists():
             move(stage / "obsolete", previous)
@@ -195,7 +307,8 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--install-staged", action="store_true", help=argparse.SUPPRESS)
     mode.add_argument("--restore", action="store_true", help="Restore the previous compatible app")
-    for name in ("--undo-staged", "--finish-staged"):
+    mode.add_argument("--try-staged", action="store_true", help=argparse.SUPPRESS)
+    for name in ("--undo-staged", "--finish-staged", "--backup-running", "--backup-stopped"):
         mode.add_argument(name, metavar="DATA_FOLDER", type=Path, help=argparse.SUPPRESS)
     for name in ("--wait-idle", "--wait-page", "--wait-healthy"):
         mode.add_argument(name, metavar="PORT", type=int, help=argparse.SUPPRESS)
@@ -209,11 +322,15 @@ if __name__ == "__main__":
             rollback(folder)
         elif not folder.name.startswith(".install-"):
             raise ValueError("Expected an installer staging directory")
+        elif args.try_staged:
+            try_staged(folder)
+        elif args.backup_running or args.backup_stopped:
+            backup(folder, args.backup_running or args.backup_stopped, bool(args.backup_stopped))
         elif args.undo_staged:
             undo(folder, args.undo_staged)
         elif args.finish_staged:
             finish(folder, args.finish_staged)
         else:
             install(folder)
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, subprocess.SubprocessError, sqlite3.Error, zipfile.BadZipFile) as exc:
         parser.exit(1, f"Cannot switch application: {exc}\n")

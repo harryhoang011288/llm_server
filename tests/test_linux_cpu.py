@@ -333,6 +333,7 @@ def test_linux_desktop_install_run_update_uninstall(tmp_path):
         r = subprocess.run(common + ["--cpu"], env=env, capture_output=True, text=True, timeout=900)
         assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
         assert "Keeping your current model" in r.stdout and "Python packages are up to date" in r.stdout
+        assert "Trying the new version" in r.stdout and len(list((data / "backups").glob("llm-backup-*.zip"))) == 1
         cfg2 = json.loads((data / "config.json").read_text())
         assert cfg2["ctx"] == 4096 and cfg2["password_hash"] == cfg["password_hash"] and cfg2["threads"] == 2
         assert cfg2["embed_model"] == str(data / "models" / "embeddings" / "e.gguf")   # kept, not re-downloaded

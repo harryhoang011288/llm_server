@@ -381,6 +381,34 @@ def run_powershell(script: Path, code: str):
                           capture_output=True, text=True, timeout=180)
 
 
+@pytest.mark.skipif(not shutil.which("powershell"), reason="Windows PowerShell not installed")
+def test_installer_survives_github_refusing_its_api(tmp_path):
+    """GitHub answers 403 after too many API requests from one address."""
+    source = (ROOT / "windows" / "install.template.ps1").read_text(encoding="ascii")
+    parts = [re.search(rf"^function {name}\(.*?^}}", source, re.S | re.M).group() for name in ("Get-LatestTag", "Get-ServerParts")]
+    inst = tmp_path / "inst"
+    (inst / "caddy").mkdir(parents=True)
+    (inst / "caddy" / "caddy.exe").write_text("x")
+    (inst / "caddy" / "VERSION.txt").write_text("v2.0.0\n")
+    script = tmp_path / "t.ps1"
+    script.write_text('''$ErrorActionPreference = "Stop"
+function Get-Release { throw "403" }
+function Get-WinSW { }
+function Get-File { throw "unexpected download" }
+function Step($t) { }
+function Info($t) { "INFO $t" }
+function Warn($t) { "WARN $t" }
+$InstallDir = "''' + str(inst) + '''"
+''' + "\n".join(parts).replace("https://github.com/$Repo", "http://127.0.0.1:9/$Repo") + '''
+Get-ServerParts "stage"
+Remove-Item "$InstallDir\\caddy\\VERSION.txt"
+try { Get-ServerParts "stage" } catch { "STOPPED $($_.Exception.Message)" }
+''')
+    r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+                       capture_output=True, text=True, timeout=120)
+    assert "keeping v2.0.0" in r.stdout and "STOPPED Could not reach GitHub" in r.stdout, r.stdout + r.stderr
+
+
 def in_order(text: str, *steps):
     at = [text.index(x) for x in steps]
     assert at == sorted(at), [x for _, x in sorted(zip(at, steps))]
@@ -389,13 +417,14 @@ def in_order(text: str, *steps):
 def test_installers_do_the_slow_work_before_they_stop_the_server():
     text = (ROOT / "windows" / "install.template.ps1").read_text(encoding="ascii")
     in_order(text[text.index("function Install-LLMServer {"):], "Read-EarlierConfig $earlierCfg", "Expand-Archive -Path $zip",
-             "$python = Find-Python", '"get")', "Select-Engine", "Get-Engine $pick", "Get-File $u $dest", "Get-File $EmbedUrl",
-             "Get-ServerParts $stage", '"--wait-idle"', "Stop-Running $stage", '"--install-staged"', '(Join-Path $InstallDir "app\\packages.py"), "install")',
+             "$python = Find-Python", '"get")', '"--try-staged"', "Select-Engine", "Get-Engine $pick", "Get-File $u $dest", "Get-File $EmbedUrl",
+             "Get-ServerParts $stage", '"--backup-running"', '"--wait-idle"', "Stop-Running $stage", '"--backup-stopped"',
+             '"--install-staged"', '(Join-Path $InstallDir "app\\packages.py"), "install")',
              "Switch-Engine $newEngine", "Set-Content $cfgPath", "Start-Supervisor", '"--wait-healthy"',
              "Undo-Update", '"--finish-staged"', "Creating shortcuts")
     text = (ROOT / "linux" / "install.template.sh").read_text(encoding="utf-8")
-    in_order(text[text.index("main() {"):], 'payload | tar', 'packages.py" get', "engine-pick", 'get_file "$main_url"',
-             'get_file "$u" "$dest"', 'get_file "$EMBED_URL"', "|| get_caddy", "--wait-idle", "    stop_running\n",
+    in_order(text[text.index("main() {"):], 'payload | tar', 'packages.py" get', "--try-staged", "engine-pick", 'get_file "$main_url"',
+             'get_file "$u" "$dest"', 'get_file "$EMBED_URL"', "|| get_caddy", "--backup-running", "--wait-idle", "    stop_running\n", "--backup-stopped",
              "--install-staged", 'packages.py" install || die "the Python packages could not be installed."\n    APP=',
              'mv "$engine_dir.new"', "install_server_parts;", "--wait-healthy", "UNDO=0", "--finish-staged")
 

@@ -1,6 +1,13 @@
 """Release metadata, offline upgrade/restore and explicit update checks."""
+import json
+import os
+import shutil
+import socket
+import sqlite3
 import subprocess
 import sys
+import threading
+import zipfile
 
 import httpx
 import pytest
@@ -137,3 +144,177 @@ def test_refuse_incompatible_or_incomplete_release(tmp_path):
     with pytest.raises(ValueError):
         rollback.install(broken)
     assert (tmp_path / "app/VERSION").read_text() == "2.0.0"
+
+
+def real_stage(root, data_format=None):
+    """The app itself, staged as an installer does."""
+    folder = root / ".install-real"
+    app = folder / "app"
+    skip = shutil.ignore_patterns("__pycache__")
+    for name in ("llmserver", "static", "office_tools"):
+        shutil.copytree(ROOT / name, app / name, ignore=skip)
+    for name in ("llm_server.py", "VERSION", "DATA_FORMAT"):
+        shutil.copy(ROOT / name, app)
+    if data_format:
+        (app / "DATA_FORMAT").write_text(data_format)
+    shutil.copy(ROOT / "tools/rollback.py", folder)
+    return folder
+
+
+def helper(folder, *args):
+    return subprocess.run([sys.executable, "-I", str(folder / "rollback.py"), *map(str, args)],
+                          capture_output=True, text=True, timeout=180)
+
+
+def test_trial_start(tmp_path):
+    folder = real_stage(tmp_path)
+    r = helper(folder, "--try-staged")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert sorted(p.name for p in folder.iterdir()) == ["app", "rollback.py", "trial"]     # nothing to install by mistake
+    shutil.rmtree(folder / "trial")
+    page = folder / "app/static/index.html"
+    good = page.read_text(encoding="utf-8")
+    page.write_text("")
+    r = helper(folder, "--try-staged")
+    assert r.returncode and "chat page is empty" in r.stderr
+    page.write_text(good, encoding="utf-8")
+    shutil.rmtree(folder / "trial")
+    with open(folder / "app/llmserver/api.py", "a") as f:
+        f.write("\nraise SystemExit('BROKEN')\n")
+    r = helper(folder, "--try-staged")
+    assert r.returncode and "it ended with code 1" in r.stderr and "BROKEN" in r.stderr
+
+
+def rows(path):
+    con = sqlite3.connect(path)
+    try:
+        return [r[0] for r in con.execute("select x from t")]
+    finally:
+        con.close()
+
+
+def add_row(path, value):
+    con = sqlite3.connect(path)
+    with con:
+        con.execute("create table if not exists t (x)")
+        con.execute("insert into t values (?)", (value,))
+    con.close()
+
+
+def some_data(folder):
+    (folder / "knowledge/files").mkdir(parents=True)
+    (folder / "logs").mkdir()
+    (folder / "config.json").write_text('{"port": 1, "name": "before"}')
+    for db in ("accounts.db", "logs/stats.db", "knowledge/knowledge.db"):
+        add_row(folder / db, "before")
+    (folder / "knowledge/files/a.txt").write_text("before")
+    return folder
+
+
+def test_update_that_changes_the_data_format_goes_back_with_the_data(tmp_path):
+    data = some_data(tmp_path / "data")
+    root = tmp_path / "inst"
+    installed = stage(root, "1.0.0", "1")
+    rollback.install(installed)
+    rollback.finish(installed, data)
+    folder = real_stage(root)
+    assert helper(folder, "--backup-running", data).stdout == "" and not (data / "backups").exists()    # too early
+    r = helper(folder, "--backup-stopped", data)
+    assert r.returncode == 0 and len(list((data / "backups").glob("*.zip"))) == 1, r.stdout + r.stderr
+    assert helper(folder, "--install-staged").returncode == 0
+    add_row(data / "accounts.db", "converted")
+    (data / "knowledge/files/b.txt").write_text("new")
+    r = helper(folder, "--undo-staged", data)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert rows(data / "accounts.db") == ["before"] and [p.name for p in (data / "knowledge/files").iterdir()] == ["a.txt"]
+    kept = next(data.glob("before-restore-*"))
+    assert rows(kept / "accounts.db") == ["before", "converted"] and (kept / "knowledge/files/b.txt").exists()
+    assert (root / "app/DATA_FORMAT").read_text() == "1"
+
+
+def test_backup_before_an_update_with_the_same_format(tmp_path):
+    data = some_data(tmp_path / "data")
+    root = tmp_path / "inst"
+    folder = real_stage(root)
+    shutil.copytree(folder / "app", root / "app")
+    for _ in range(5):
+        assert helper(folder, "--backup-running", data).returncode == 0
+    assert helper(folder, "--backup-stopped", data).stdout == ""
+    assert len(list((data / "backups").glob("*.zip"))) == 3     # its own default, no daily backups set up
+    (data / "config.json").write_text(json.dumps({"backup_dir": str(tmp_path / "file")}))
+    (tmp_path / "file").write_text("not a folder")
+    assert helper(folder, "--backup-running", data).returncode == 1
+
+
+def restore_command(*args):
+    return subprocess.run([sys.executable, "-S", str(ROOT / "llm_server.py"), "restore", *map(str, args)],     # -S: no packages
+                          capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+
+
+def test_restore_command(tmp_path):
+    from llmserver import backups
+    data = some_data(tmp_path / "data")
+    config = data / "config.json"
+    made = backups.Backups(str(data / "backups"), str(config), str(data / "logs/stats.db"), str(data / "knowledge"))
+    archive = data / "backups" / made.run()["file"]
+    add_row(data / "accounts.db", "later")
+    (data / "models").mkdir()
+    (data / "accounts.db-journal").write_text("")
+    assert "No terminal to ask" in restore_command("--config", config).stdout
+    with socket.socket() as s:      # something answers on the server's port, even with an error
+        s.bind(("127.0.0.1", 0))
+        s.listen()
+        config.write_text(json.dumps({"port": s.getsockname()[1]}))
+        s.settimeout(30)
+        answer = threading.Thread(target=lambda: (lambda c: (c.recv(999), c.sendall(b"HTTP/1.0 503 x\r\n\r\n"), c.close()))(s.accept()[0]))
+        answer.start()
+        r = restore_command("--config", config, "--yes")
+        answer.join()
+    assert r.returncode == 1 and "Stop it first" in r.stdout and rows(data / "accounts.db") == ["before", "later"]
+    config.write_text("damaged")
+    r = restore_command("--config", config, "--yes", "--file", archive)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert json.loads(config.read_text())["name"] == "before" and rows(data / "accounts.db") == ["before"]
+    assert not (data / "accounts.db-journal").exists() and (data / "models").exists()
+    assert rows(next(data.glob("before-restore-*")) / "accounts.db") == ["before", "later"]
+    assert not list(data.glob(".restore-*"))
+
+
+@pytest.mark.parametrize("name", ["../evil.txt", "knowledge/../../evil.txt", "/evil.txt", "other.txt", "tools/..\\evil.py"])
+def test_restore_refuses_other_files_and_damage(tmp_path, name):
+    from llmserver import backups
+    data = some_data(tmp_path / "data")
+    before = sorted(p.name for p in data.iterdir())
+    bad = tmp_path / "bad.zip"
+
+    def attempt(**files):
+        with zipfile.ZipFile(bad, "w") as z:
+            for n, content in {"BACKUP.txt": "", "config.json": "{}", **files}.items():
+                info = zipfile.ZipInfo("x")
+                info.filename = n
+                z.writestr(info, content)
+        with pytest.raises((ValueError, sqlite3.DatabaseError)):
+            backups.restore(bad, data)
+        assert rows(data / "accounts.db") == ["before"] and sorted(p.name for p in data.iterdir()) == before
+        assert not (tmp_path / "evil.txt").exists()
+
+    attempt(**{name: "x"})
+    attempt(**{"accounts.db": "not a database"})
+    attempt(**{"BACKUP.txt": "Data format: 999\n"})
+    # A file in use: what was already moved goes back.
+    with zipfile.ZipFile(bad, "w") as z:
+        z.writestr("BACKUP.txt", "")
+        z.writestr("config.json", "{}")
+        z.writestr("knowledge/files/n.txt", "new")
+    real = os.rename
+
+    def busy(src, dst):
+        if str(dst).endswith("files") and ".restore-" in str(src):
+            raise PermissionError("in use")
+        real(src, dst)
+
+    with pytest.MonkeyPatch.context() as m, pytest.raises(PermissionError):
+        m.setattr(backups.os, "rename", busy)
+        backups.restore(bad, data)
+    assert "before" in (data / "config.json").read_text() and (data / "knowledge/files/a.txt").exists()
+    assert sorted(p.name for p in data.iterdir()) == before
