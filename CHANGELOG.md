@@ -24,6 +24,8 @@
 - Back up the data before every update (`-NoBackup` / `--no-backup` skips it). An update that changes the data format can now go back too. Add `llm_server.py restore`.
 - Hold requests during an update instead of refusing them (Windows PC and Linux desktop; on a server Caddy does this). Apps' requests also wait up to two minutes for a model that is still loading instead of getting HTTP 503.
 - Keep the model loaded during an update that doesn't change it (Windows PC). Replies then wait only for the server itself to restart.
+- Show all settings when the Settings panel is opened while the chat page is still starting. Opening it during a restart no longer switches off web search and thinking for the next messages.
+- Use web search, thinking and tools for a message sent while the chat page is still starting, and your answer profile and sampling choices for one sent while the model is loading. They were sent without them.
 - Keep a message sent right after opening the chat page in view. The page could switch to an empty chat when it finished loading.
 - Keep the installed Caddy when GitHub refuses to name the latest one, instead of stopping the update.
 - Go back to the previous version automatically when an update fails or the new version is not healthy.

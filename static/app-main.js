@@ -5,10 +5,10 @@
 if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("/sw.js").catch(() => {});
 (async () => {
   showDocs();
-  loadInfo();
+  const model = loadInfo();
   await loadMe();
   applyPermissions();
-  loadTools();
+  Promise.all([model, loadTools()]).finally(setup.done);
   // Someone quick may have sent a message by now: keep that chat, and text still being typed.
   const listed = async () => {
     const found = await Chats.list();
