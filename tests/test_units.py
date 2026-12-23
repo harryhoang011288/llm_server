@@ -296,6 +296,36 @@ def test_web_search_merges_two_queries(mod, monkeypatch):
         ws.web_search([{"q": "x", "plain": "x"}])      # every search failed: the caller reports it
     assert ws.web_search("a")[0]["title"] == "A0"      # a plain string still works
 
+
+@pytest.mark.parametrize("pages, want", [
+    (["full", "full", "full", "full"], [0, 1, 2]),
+    (["", "short", "full", "full", "full"], [2, 3, 4]),         # refused or nearly empty: the next results stand in
+    (["", "short", "full", ""], [1, 2]),                        # little text is better than none
+    (["full later", "full", "full", "full"], [0, 1, 2]),        # a better result gets a moment more
+    (["full never", "full", "full", "", "full"], [1, 2, 4]),    # but a stuck site isn't waited for
+    (["full", "full never"], [0]),
+    ([], []),
+])
+def test_read_pages_picks_the_best_that_arrive(mod, monkeypatch, pages, want):
+    import threading
+    import time
+    ws, stuck = sys.modules["llmserver.websearch"], threading.Event()
+
+    def fetch(url):
+        kind, _, when = pages[int(url)].partition(" ")
+        stuck.wait({"later": 0.2, "never": 30}.get(when, 0))
+        return {"full": "x" * ws.FULL_PAGE, "short": "x"}.get(kind, "")
+    monkeypatch.setattr(ws, "fetch_page_text", fetch)
+    monkeypatch.setattr(ws, "PAGES_WAIT", 2)
+    start = time.monotonic()
+    try:
+        found = ws.read_pages([str(i) for i in range(len(pages))])
+    finally:
+        stuck.set()
+    assert list(found) == want and all(found.values())
+    assert time.monotonic() - start < 10
+
+
 # ---------------------------------------------------------------- host and origin checks
 
 @pytest.mark.parametrize("value,expected", [

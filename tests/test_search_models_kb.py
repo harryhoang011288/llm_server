@@ -69,6 +69,20 @@ def test_web_search_runs_two_queries(searcher):
     told = tool_texts(s)[-1]
     assert "[6] DDG & result 3: two llama.cpp cuda" in told and told.count("release b9999") == 3   # 3 pages read
 
+
+def test_web_search_reads_on_when_a_site_refuses(searcher, fake_search):
+    """Results whose page can't be read are replaced by the next ones, and menus don't count as text."""
+    s = searcher
+    urls = [f"{fake_search.url}/{page}" for page in ("refused", "script", "page3", "late", "page5")]
+    s.post("/api/settings", json={"brave_api_key": "urls|" + "|".join(urls)})
+    _, events = s.stream("any news?", web_search=True)
+    done = [x for x in searches(events) if x["status"] == "done"][0]
+    assert [r["url"] for r in done["results"]] == urls          # all still listed as sources
+    told = tool_texts(s)[-1]
+    assert "Page /page3" in told and "Late article" in told and "Page /page5" in told
+    assert not any(x in told for x in ("Access denied", "Menu entry", "JavaScript"))
+
+
 @pytest.fixture
 def private_site():
     """Another web server on this PC that web search must never read (stands for the admin

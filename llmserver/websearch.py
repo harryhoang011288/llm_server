@@ -3,8 +3,9 @@
 import os
 import re
 import socket
+import threading
 import time
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from . import state as shared
 from .grounding import identifiers, normalize, patterns
@@ -36,21 +37,42 @@ WEB_TOOL = {
 }
 MAX_QUERIES = 2       # searches per web_search call
 MAX_RESULTS = 6       # results given to the model per call (both queries together)
+READ_PAGES = 3        # how many of them come with text from their page
+FULL_PAGE = 200       # characters; a page with less didn't really open ("turn on JavaScript"): used if nothing better is there
+PAGES_WAIT = 6        # seconds to wait for the pages at most
+PAGES_GRACE = 2       # seconds that better results still get once READ_PAGES pages are in
 DDG_RETRY_PAUSE = float(os.environ.get("LLM_DDG_RETRY_PAUSE", 1.5))  # seconds before asking again after a bot check
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) llm-server/1.0"}
+_certificates = None
+
+
+def certificates():
+    """The trusted certificates, loaded once: httpx loads them again for every new client, 0.4 s each on Windows."""
+    global _certificates
+    if _certificates is None:
+        import httpx
+        _certificates = httpx.create_ssl_context()
+    return _certificates
 
 
 _TAG_NAME = re.compile(r"/?[a-z][a-z0-9]*", re.I)
 _SKIPPED = {name: re.compile(f"</{name}\\s*>", re.I) for name in
             ("script", "style", "noscript", "svg", "head", "nav", "footer", "form")}
 _NEW_LINE = re.compile(r"br|/(?:p|div|li|h\d)", re.I)
+_ROLE_MAIN = re.compile(r"\srole\s*=\s*[\"']?main\b", re.I)
 
 
-def html_to_text(html: str) -> str:
-    """The readable text of a page. One pass, never searching the same part twice: a regex such as
-    <form.*?</form> takes minutes on a page of unclosed tags, and stops every other request meanwhile."""
+def html_to_text(html: str, main: bool = False) -> str:
+    """The readable text of a page; with main, only from its marked main part on (menus come before it).
+    One pass, never searching the same part twice: a regex such as <form.*?</form> takes minutes on a
+    page of unclosed tags, and stops every other request meanwhile."""
     import html as htmllib
-    out, pos, unclosed = [], 0, set()
+
+    def tidy(parts):
+        text = re.sub(r"[ \t\r\f\v]+", " ", htmllib.unescape("".join(parts)))
+        return re.sub(r"\n\s*\n+", "\n", text).strip()
+
+    out, pos, unclosed, begin = [], 0, set(), 0
     while (start := html.find("<", pos)) >= 0:
         end = html.find(">", start)
         if end < 0:
@@ -59,6 +81,8 @@ def html_to_text(html: str) -> str:
         m = _TAG_NAME.match(html, start + 1, end)
         name = m.group().lower() if m else ""
         pos = end + 1
+        if main and not begin and (name in ("main", "article") or _ROLE_MAIN.search(html, start, end)):
+            begin = len(out)
         if name in _SKIPPED and name not in unclosed:
             close = _SKIPPED[name].search(html, pos)
             if close:
@@ -67,9 +91,8 @@ def html_to_text(html: str) -> str:
                 unclosed.add(name)
         out.append("\n" if _NEW_LINE.fullmatch(name) else " ")
     out.append(html[pos:])
-    text = htmllib.unescape("".join(out))
-    text = re.sub(r"[ \t\r\f\v]+", " ", text)
-    return re.sub(r"\n\s*\n+", "\n", text).strip()
+    text = tidy(out[begin:])
+    return tidy(out) if begin and len(text) < FULL_PAGE else text
 
 
 # Words that ask for something recent. Such a query gets the month and year added when it has no
@@ -152,7 +175,8 @@ def search_brave(query: str, key: str, n: int = 5, *, country="", language="") -
     if language:
         params["search_lang"] = language.lower()
     r = httpx.get(BRAVE_ENDPOINT, params=params,
-                  headers={"Accept": "application/json", "X-Subscription-Token": key}, timeout=10)
+                  headers={"Accept": "application/json", "X-Subscription-Token": key}, timeout=10,
+                  verify=certificates())
     r.raise_for_status()
     return [{"title": x.get("title", ""), "url": x.get("url", ""),
              "snippet": html_to_text(x.get("description", ""))}
@@ -166,7 +190,7 @@ def search_ddg(query: str, n: int = 5, *, country="", language="") -> List[dict]
     if country:
         params["kl"] = country.lower() + "-" + (language or "en").lower()
     r = httpx.post(DDG_ENDPOINT, data=params, headers=UA, timeout=httpx.Timeout(10, connect=5),
-                   follow_redirects=True)
+                   follow_redirects=True, verify=certificates())
     r.raise_for_status()
     if r.status_code == 202 or "anomaly-modal" in r.text:
         # Now and then DuckDuckGo answers with a "are you a bot" puzzle (HTTP 202) instead of results.
@@ -285,7 +309,7 @@ def safe_get(url: str, headers: Optional[dict] = None, timeout: float = 6, max_r
     so a site that sends a few bytes at a time can't hold a chat's slot."""
     import httpx
     deadline = time.monotonic() + 2 * timeout
-    with httpx.Client(timeout=timeout, follow_redirects=False, trust_env=False) as client:
+    with httpx.Client(timeout=timeout, follow_redirects=False, trust_env=False, verify=certificates()) as client:
         for _ in range(max_redirects + 1):
             u = httpx.URL(url)
             if u.scheme not in ("http", "https") or not u.host:
@@ -325,12 +349,46 @@ def safe_get(url: str, headers: Optional[dict] = None, timeout: float = 6, max_r
 
 def fetch_page_text(url: str, limit: int = 1500) -> str:
     try:
-        r = safe_get(url, headers=UA, timeout=6)
+        r = safe_get(url, headers=UA, timeout=6, max_bytes=2_000_000)
         if r.status_code != 200 or "html" not in r.headers.get("content-type", "html"):
             return ""
-        return html_to_text(r.text[:400_000])[:limit]
+        return html_to_text(r.text, main=True)[:limit]
     except Exception:
         return ""
+
+
+def read_pages(urls: List[str]) -> Dict[int, str]:
+    """Reads all pages side by side; returns the text of READ_PAGES of them by position, the first ones that
+    have text. Many sites refuse programs or need JavaScript: the next results stand in for them. Once enough
+    pages are in, only better-ranked ones are waited for, and only for PAGES_GRACE."""
+    pages, news = {}, threading.Condition()
+
+    def read(i):
+        text = ""
+        try:
+            text = fetch_page_text(urls[i])
+        finally:
+            with news:
+                pages[i] = text
+                news.notify()
+
+    def full():
+        return [i for i in sorted(pages) if len(pages[i]) >= FULL_PAGE][:READ_PAGES]
+
+    def enough():
+        return len(pages) == len(urls) or len(full()) == READ_PAGES
+
+    def settled():
+        return len(pages) == len(urls) or all(i in pages for i in range(full()[-1]))
+
+    for i in range(len(urls)):  # daemon: a page that is still loading must not hold up a server stop
+        threading.Thread(target=read, args=(i,), daemon=True, name="web-page").start()
+    with news:
+        if news.wait_for(enough, PAGES_WAIT):
+            news.wait_for(settled, PAGES_GRACE)
+        best = full()
+        best += [i for i in sorted(pages) if pages[i] and i not in best][:READ_PAGES - len(best)]
+        return {i: pages[i] for i in sorted(best)}
 
 
 def search_one(query: str, **region) -> List[dict]:
@@ -355,7 +413,7 @@ def search_one(query: str, **region) -> List[dict]:
 
 def web_search(queries) -> List[dict]:
     """Runs one or two searches side by side, merges them (first result of each query, then the
-    second of each ..., no address twice, at most MAX_RESULTS) and reads the top pages.
+    second of each ..., no address twice, at most MAX_RESULTS) and reads their pages.
     `queries`: a string, or plan_queries() output. A dated query that finds nothing is tried
     again without the date. Raises if every search failed."""
     from concurrent.futures import ThreadPoolExecutor
@@ -395,8 +453,6 @@ def web_search(queries) -> List[dict]:
             if i < len(f) and f[i]["url"] not in seen and len(results) < MAX_RESULTS:
                 seen.add(f[i]["url"])
                 results.append(f[i])
-    with ThreadPoolExecutor(3) as pool:
-        texts = list(pool.map(fetch_page_text, [r["url"] for r in results[:3]]))
-    for r, t in zip(results, texts):
-        r["text"] = t
+    for i, text in read_pages([r["url"] for r in results]).items():
+        results[i]["text"] = text
     return results

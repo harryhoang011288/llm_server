@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Fake Brave Search API (/brave, key "good-key", or "urls|<url>|..." to list given pages),
-DuckDuckGo HTML (/ddg), result pages (/page1...) and /redirect?to=<url> for tests.
+DuckDuckGo HTML (/ddg), result pages (/page1..., /refused, /script, /late) and /redirect?to=<url> for tests.
 Usage: fake_search.py <port>
 Point the server at it with BRAVE_ENDPOINT=http://127.0.0.1:<port>/brave and
 DDG_ENDPOINT=http://127.0.0.1:<port>/ddg."""
@@ -42,10 +42,17 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Location", q["to"][0])
             self.end_headers()
             return
+        if u.path == "/refused":  # as many sites answer programs
+            return self.send("<h1>Access denied</h1>" + "<p>Automated requests are not allowed.</p>" * 9, code=403)
+        if u.path == "/script":
+            return self.send("<html><body>Turn on JavaScript to see this page</body></html>")
+        if u.path == "/late":  # the article starts after half a megabyte of code and a long menu
+            return self.send("<html><body><style>" + "x{}" * 170_000 + "</style>" + "<div>Menu entry</div>" * 200 +
+                             "<main><h1>Late article</h1>" + "<p>The answer is 42.</p>" * 20 + "</main></body></html>")
         if u.path.startswith("/page"):
             return self.send(f"<html><head><style>x{{}}</style></head><body><nav>menu</nav><h1>Page {u.path}</h1>"
                              f"<p>The llama.cpp release b9999 came out today.</p><p>Host {self.headers['Host']}</p>"
-                             "<script>bad()</script></body></html>")
+                             f"<p>{'It fixes a few bugs. ' * 9}</p><script>bad()</script></body></html>")
         self.send("not found", code=404)
 
     def do_POST(self):
