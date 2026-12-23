@@ -11,7 +11,8 @@ DATA="$DIR"
 PY="$DIR/venv/bin/python"
 PORT=$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1])).get("port", 8000))' "$DATA/config.json" 2>/dev/null || echo 8000)
 
-up() { curl -fsS -o /dev/null "http://127.0.0.1:$PORT/health" 2>/dev/null; }
+# During an update the port is open without a server behind it (handover.py): never wait for an answer for long.
+up() { curl -fsS --max-time 2 -o /dev/null "http://127.0.0.1:$PORT/health" 2>/dev/null; }
 systemd_on() { [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; }
 
 if [ -f "$DIR/server-mode" ]; then

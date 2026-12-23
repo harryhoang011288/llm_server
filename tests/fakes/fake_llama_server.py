@@ -44,6 +44,7 @@ if "-md" in ARGS and os.environ.get("FAKE_REFUSE_DRAFT") == "1":
 DRAFT = {"draft_n": 10, "draft_n_accepted": 7} if "-md" in ARGS else {}
 PORT = int(ARGS[ARGS.index("--port") + 1])
 LOAD = float(os.environ.get("FAKE_LOAD_SECONDS", "0.5"))
+HOLD_LOADING = os.environ.get("FAKE_LOADING_WHILE", "")  # still loading as long as this file exists
 T0 = time.time()
 print("fake llama-server args:", json.dumps(ARGS), flush=True)
 
@@ -57,7 +58,7 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        ready = time.time() - T0 > LOAD
+        ready = time.time() - T0 > LOAD and not os.path.exists(HOLD_LOADING)
         self.send_response(200 if ready else 503)
         self.send_header("Content-Type", "application/json")
         self.end_headers()

@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import time
 import zipfile
 
 import httpx
@@ -176,19 +177,29 @@ def test_trial_uses_the_servers_python(tmp_path):
     assert rollback.trial_python(tmp_path) == sys.executable
 
 
+def remove_trial(folder):
+    for attempt in range(50):   # Windows: a killed server's files stay in use for a moment
+        try:
+            return shutil.rmtree(folder / "trial")
+        except PermissionError:
+            if attempt == 49:
+                raise
+            time.sleep(0.1)
+
+
 def test_trial_start(tmp_path):
     folder = real_stage(tmp_path)
     r = helper(folder, "--try-staged")
     assert r.returncode == 0, r.stdout + r.stderr
     assert sorted(p.name for p in folder.iterdir()) == ["app", "rollback.py", "trial"]     # nothing to install by mistake
-    shutil.rmtree(folder / "trial")
+    remove_trial(folder)
     page = folder / "app/static/index.html"
     good = page.read_text(encoding="utf-8")
     page.write_text("")
     r = helper(folder, "--try-staged")
     assert r.returncode and "chat page is empty" in r.stderr
     page.write_text(good, encoding="utf-8")
-    shutil.rmtree(folder / "trial")
+    remove_trial(folder)
     with open(folder / "app/llmserver/api.py", "a") as f:
         f.write("\nraise SystemExit('BROKEN')\n")
     r = helper(folder, "--try-staged")

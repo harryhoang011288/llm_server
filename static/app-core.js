@@ -251,12 +251,27 @@ async function waitForServer(signal, status) {
   }
 }
 
+// During an update connections wait for the new version instead of failing: says so if `work` takes long.
+async function sayIfHeld(work, signal, status) {
+  let done = false, told = false;
+  const slow = setTimeout(async () => {
+    try { await fetch("/health", { cache: "no-store", signal: AbortSignal.timeout(2000) }); }
+    catch { if (!done && !signal.aborted) { told = true; status("The server is restarting…"); } }
+  }, 2000);
+  try { return await work; }
+  finally {
+    done = true;
+    clearTimeout(slow);
+    if (told) status("Waiting for reply…");
+  }
+}
+
 // Sends a chat request; if the server is restarting or loading, sends it once more when it's ready.
 // Safe to repeat: a turn the server already saved is refused by its revision or idempotency key.
 async function sendWhenReady(send, signal, status) {
   let reply, failure;
   try {
-    reply = await send();
+    reply = await sayIfHeld(send(), signal, status);
     if (![502, 503].includes(reply.status)) return reply;
   } catch (e) {
     if (!(e instanceof TypeError)) throw e;

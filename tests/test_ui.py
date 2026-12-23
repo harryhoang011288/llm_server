@@ -4,6 +4,8 @@ Setup once:  pip install playwright && python -m playwright install chromium
 Use another Chromium/Chrome with:  set PLAYWRIGHT_CHROMIUM=C:\\path\\to\\chrome.exe
 """
 import os
+import subprocess
+import sys
 
 import pytest
 
@@ -39,6 +41,7 @@ def page(browser, s, width=1100, remote=False, ctx=None):
 
 def ready(pg):
     pg.wait_for_selector('#serverStatus[data-status="ok"]', timeout=20000)
+    pg.wait_for_function("!!current", timeout=20000)     # the page has opened a chat
 
 
 def send(pg, text):
@@ -566,7 +569,7 @@ def test_chat_organization_and_find(browser, make_server):
     pg.select_option("#chatFilter", "favorites")
     pg.wait_for_function("searchHits?.length === 2")
     pg.locator(".chat-item .t").filter(has_text="First").click()
-    pg.wait_for_selector(".assistant .md")
+    pg.wait_for_selector(".user .bubble:has-text('First')")
     pg.click("#findOpen")
     pg.fill("#findQuery", "[literal]")
     pg.wait_for_selector(".user .bubble.found")
@@ -865,6 +868,46 @@ def test_message_sent_during_a_restart_waits_for_the_server(browser, make_server
     send(pg, "again")
     assert down["sent"] == 1 and "Queue is full" in pg.locator("body").inner_text()
     assert not pg.errors
+
+
+def test_message_sent_before_the_page_has_opened_a_chat(browser, make_server):
+    s = make_server("--model", "echo")
+    pg = browser.new_context().new_page()
+    held = []
+    pg.route("**/app/v1/conversations", lambda route: held.append(route) if not held else route.continue_())
+    pg.goto(s.url + "/")
+    pg.wait_for_selector('#serverStatus[data-status="ok"]', timeout=20000)
+    pg.fill("#input", "early bird")
+    pg.keyboard.press("Enter")
+    pg.wait_for_function("document.querySelector('.assistant')?.textContent.includes('early bird')", timeout=30000)
+    assert held
+    pg.fill("#input", "still typing")
+    with pg.expect_response("**/app/v1/conversations"):
+        held[0].continue_()
+    pg.wait_for_timeout(500)
+    assert pg.locator(".user").count() == 1 and pg.input_value("#input") == "still typing"
+    assert pg.locator(".chat-item").count() == 1
+
+
+def test_page_says_why_a_held_message_takes_long(browser, make_server):
+    from llmserver import handover
+    from conftest import SERVER
+    s = make_server("--model", "echo", name="held")
+    pg = page(browser, s)
+    ready(pg)
+    logs = str(s.dir / "logs")
+    held = subprocess.run([sys.executable, str(SERVER.parent / "llmserver/handover.py"), "hold", logs, str(os.getpid())], timeout=90)
+    assert held.returncode == 0
+    try:
+        s.stop()
+        pg.fill("#input", "are you there")
+        pg.keyboard.press("Enter")
+        pg.wait_for_function("document.querySelector('#replyStatus').textContent.includes('restarting')", timeout=30000)
+        make_server("--model", "echo", name="held", port=s.port)
+        pg.wait_for_function("document.querySelector('.assistant')?.textContent.includes('are you there')", timeout=30000)
+        assert pg.locator(".user").count() == 1 and not pg.errors
+    finally:
+        handover.release(logs)
 
 
 def test_automatic_web_search(browser, make_server, fake_search):

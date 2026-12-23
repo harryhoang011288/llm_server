@@ -179,7 +179,8 @@ class GenerationService:
         route = router.select(req, context.scopes, deps.has_images(msgs), local_only=ollama)
         backend = route.backend
         if route is router.local:
-            deps.require_model()
+            # The chat page sends again by itself, and shows meanwhile that the model is loading.
+            await deps.require_model(wait=context.adapter != "web")
 
         sampling = req.model_dump(include=set(Sampling.model_fields), exclude_none=True)
         if "temperature" in req.model_fields_set:

@@ -302,6 +302,17 @@ function Test-Server([string]$Python, [string]$Stage, [string]$Question, [int]$P
     return ($LASTEXITCODE -eq 0)
 }
 
+# PC mode: a helper keeps the server's port open during the update, so requests wait for the new version instead
+# of failing (llmserver\handover.py; on a server Caddy does this). True once running replies are done too.
+function Invoke-Handover([string]$Python, [string]$Stage, [string]$Action, [string]$Logs) {
+    $tool = @((Join-Path $Stage "app\llmserver\handover.py"), (Join-Path $InstallDir "app\llmserver\handover.py")) |
+        Where-Object { Test-Path $_ } | Select-Object -First 1
+    if (-not $tool -or -not (Test-Path $Logs)) { return $false }
+    $ErrorActionPreference = "Continue"
+    & $Python -I $tool $Action $Logs $PID | Out-Host
+    return ($LASTEXITCODE -eq 0)
+}
+
 # Stops the server and tray. In server mode Caddy keeps running: it holds visitors' requests meanwhile.
 function Stop-Running([string]$Stage) {
     if (Get-Service -Name "LLMServer" -ErrorAction SilentlyContinue) {
@@ -924,12 +935,15 @@ function Install-LLMServer {
     }
     $cfgPort = $Port
     if ($old -and $old.port) { $cfgPort = [int]$old.port }
-    $wasUp = Test-Server $python $stage "--wait-idle" $cfgPort
     # Going back is only possible to the same kind of install with the same data folder.
     $oldData = $InstallDir
     $ptr = Join-Path $InstallDir "data-dir.txt"
     if (Test-Path $ptr) { $oldData = [IO.Path]::GetFullPath((Get-Content $ptr -Raw).Trim()) }
-    $canUndo = $wasUp -and $old -and ($oldData -eq $DataDir) -and ([bool]$old.server_mode -eq [bool]$ServerMode)
+    $sameKind = $old -and ($oldData -eq $DataDir) -and ([bool]$old.server_mode -eq [bool]$ServerMode)
+    $logsDir = Join-Path $DataDir "logs"
+    $held = $sameKind -and -not $ServerMode -and (Invoke-Handover $python $stage "hold" $logsDir)
+    $wasUp = $held -or (Test-Server $python $stage "--wait-idle" $cfgPort)
+    $canUndo = $wasUp -and $sameKind
     $script:Unused = @()
     try {
         Stop-Running $stage
@@ -1059,6 +1073,8 @@ function Install-LLMServer {
         Invoke-Native $python @("-I", (Join-Path $stage "rollback.py"), "--finish-staged", $DataDir)
         if (-not $ServerMode) { Start-Tray }
         throw "$reason The previous version is running again, with your settings and data."
+    } finally {
+        if ($held) { Invoke-Handover $python $stage "release" $logsDir | Out-Null }
     }
     Invoke-Native $python @("-I", (Join-Path $stage "rollback.py"), "--finish-staged", $DataDir)
     if ($ServerMode) { Show-ServerDone $Port; return }
