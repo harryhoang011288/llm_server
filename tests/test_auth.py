@@ -371,7 +371,7 @@ def test_member_docs_limited_to_allowed_collections(family):
     assert {r["collection"] for r in res} <= {"Family"}
     work_id = [d for d in s.get("/api/kb?collection=Work").json()["docs"]][0]["id"]
     assert m.get(f"/api/kb/file/{work_id}").status_code == 403
-    _, events = s.stream("what is the vacation policy?", client=m, knowledge_base=True)
+    s.stream("what is the vacation policy?", client=m, knowledge_base=True)
     req = s.engine_requests()[-1]
     assert "Family" in (req["system"] or "") and "Work" not in (req["system"] or "")
 

@@ -9,7 +9,7 @@ def test_stop_seed_and_response_format_reach_the_engine(make_server):
     assert s.engine_requests()[-1]["extras"] == {"stop": ["5"], "seed": 42, "response_format": fmt}
     assert s.chat(stop="END").is_success  # a single string is sent as a list
     assert s.engine_requests()[-1]["extras"] == {"stop": ["END"]}
-    text, _ = s.stream(stop=["x"], seed=7)
+    s.stream(stop=["x"], seed=7)
     assert s.engine_requests()[-1]["extras"] == {"stop": ["x"], "seed": 7}
     assert s.chat(response_format={"type": "text"}).is_success  # the default: nothing to send
     assert s.engine_requests()[-1]["extras"] == {}
