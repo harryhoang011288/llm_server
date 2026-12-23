@@ -327,7 +327,7 @@ Installer options:
 - `-BackupDir <path>`, `-BackupKeep 14`: daily backups (on by default only in server mode)
 - Server mode: `-ServerMode`, `-Domain <name>`, `-AcmeEmail <email>`, `-ProxyPort 8001`, `-WinSWSha256 <hash>`
 
-Running the installer again updates the server and the engine and keeps your model. Settings are stored in `%LOCALAPPDATA%\LLMServer\config.json`, and logs in the `logs` folder next to it. The Start menu has **LLM Chat**, **Stop LLM Server** and **Uninstall LLM Server**.
+Running the installer again updates the server and the engine and keeps your model. Downloads happen first, so the server is only away while files are swapped and the model loads. Running replies get up to 30 seconds to finish, the chat page shows "Restarting…" and sends a waiting message by itself, and if the new version doesn't work, the previous one is started again with your settings and data. Settings are stored in `%LOCALAPPDATA%\LLMServer\config.json`, and logs in the `logs` folder next to it. The Start menu has **LLM Chat**, **Stop LLM Server** and **Uninstall LLM Server**.
 
 To rebuild the installer after changing the code, run `python windows/build.py`.
 
@@ -354,6 +354,8 @@ over an unversioned build has no compatible snapshot.
    on Linux or `.\venv\Scripts\python.exe -I .\rollback.py --restore` on Windows.
    Use the installation owner's permissions.
 3. Start the service or desktop app again and verify `/health`.
+
+This is for going back later: an update that fails goes back by itself.
 
 Rollback swaps application directories only. It requires an older version with
 the same declared `DATA_FORMAT`. It leaves the database, configuration, models,

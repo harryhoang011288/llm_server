@@ -354,13 +354,14 @@ def test_stop_while_queued(browser, make_server):
     s = make_server("--model", "echo", "--parallel", 1)
     pg = page(browser, s)
     ready(pg)
-    body = {"messages": [{"role": "user", "content": "slow " * 150}], "stream": True}
+    # About a minute, ended below: a slow browser must still find the only slot taken.
+    body = {"messages": [{"role": "user", "content": "slow " * 1200}], "stream": True, "max_tokens": 2000}
     with s.client.stream("POST", "/v1/chat/completions", json=body) as active:
         lines = active.iter_lines()
         assert '"assistant"' in next(lines)
         pg.fill("#input", "waiting")
         pg.keyboard.press("Enter")
-        pg.wait_for_selector("#replyStatus:has-text('Queue position 1')", timeout=5000)
+        pg.wait_for_selector("#replyStatus:has-text('Queue position 1')", timeout=20000)
         pg.click("#send")
         pg.wait_for_selector("#send:has-text('Send')")
         assert pg.locator("#replyStatus").is_hidden()
@@ -825,10 +826,44 @@ def test_chat_header_readiness(browser, make_server):
         pg.unroute("**/health")
     pg.route("**/health", lambda route: route.abort())
     pg.evaluate("loadInfo()")
+    assert status.inner_text() == "Restarting…"     # it was there a moment ago
+    pg.evaluate("lastReady = 0; loadInfo()")
     assert status.inner_text() == "Offline"
     pg.unroute("**/health")
     ready(pg)
     assert status.inner_text() == "Ready"
+    assert not pg.errors
+
+
+def test_message_sent_during_a_restart_waits_for_the_server(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    down = {"on": True, "sent": 0}
+
+    def gate(route):
+        if "/chat/completions" in route.request.url:
+            down["sent"] += 1
+        if down["on"]:
+            route.abort()
+        else:
+            route.continue_()
+
+    pg.route("**/health", gate)
+    pg.route("**/app/v1/chat/completions", gate)
+    pg.fill("#input", "are you there")
+    pg.keyboard.press("Enter")
+    pg.wait_for_function("document.querySelector('#replyStatus').textContent.includes('restarting')", timeout=30000)
+    down["on"] = False
+    pg.wait_for_function("document.querySelector('.assistant')?.textContent.includes('are you there')", timeout=30000)
+    pg.wait_for_selector("#send:has-text('Send')")      # until then the page ignores Enter
+    assert down["sent"] == 2 and pg.locator(".user").count() == 1
+    # A refusal that isn't a restart is shown at once, not repeated.
+    down["sent"] = 0
+    pg.unroute("**/app/v1/chat/completions")
+    pg.route("**/app/v1/chat/completions", lambda route: (down.update(sent=down["sent"] + 1),
+                                                          route.fulfill(status=503, json={"detail": "Queue is full"})))
+    send(pg, "again")
+    assert down["sent"] == 1 and "Queue is full" in pg.locator("body").inner_text()
     assert not pg.errors
 
 

@@ -117,6 +117,7 @@ llmserver/               The application, one module per area:
   cli.py                   terminal chat, set-password, main() and the CLI modes
   state.py                 objects set at start (KB, TOOLS, FILES, SETTINGS, READ_URL_ANY):
                            always `from . import state as shared` and `shared.KB`, never `from .state import KB`
+  setup_info.py            engine-pick, recommend, hardware for the installers (standard library only)
   paths.py                 HERE = the app folder (static/, office_tools/, default data paths)
 office_tools/*.py        Bundled server tools in plugin format, loaded as built-ins (make_file, analyze_table, spreadsheets, reports, workbook, dashboard, inspection, preserve, audit, insights, charts, convert)
 static/index.html        Chat page markup with all panels (Settings, Models, Knowledge, Users, Connect, Usage, Assistants)
@@ -168,7 +169,8 @@ tests/test_units.py      Fast unit tests for helpers (no servers): think splitti
 tests/test_linux_cpu.py  CPU engine flags, CPU presets/fit labels, engine-pick (release names), tray CPU build,
                          install.sh payload + shellcheck, full desktop install/update/uninstall with a fake engine (slow),
                          supervisor kills a crashed server's engines
-tools/packages.py        Installs requirements.txt for both installers (get before the stop, then install)
+tools/packages.py        Installs requirements.txt for both installers (get before the stop, then install; restore)
+tools/rollback.py        Swaps app versions, undoes a failed update, waits for idle/healthy (both installers)
 tools/check.py           One command for "done": ruff, PowerShell rules, both builds, page script load order
                          (node), bash/shellcheck, tests
 tools/check_page.js      Loads the page scripts in index.html's order with a stub DOM; fails on load errors
