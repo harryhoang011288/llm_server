@@ -10,6 +10,8 @@ FILES = {  # path inside install folder -> source
     "app/VERSION": os.path.join(ROOT, "VERSION"),
     "app/DATA_FORMAT": os.path.join(ROOT, "DATA_FORMAT"),
     "rollback.py": os.path.join(ROOT, "tools", "rollback.py"),
+    "app/requirements.txt": os.path.join(ROOT, "requirements.txt"),
+    "app/packages.py": os.path.join(ROOT, "tools", "packages.py"),
     "app/llm_server.py": os.path.join(ROOT, "llm_server.py"),
     **{f"app/static/{n}": os.path.join(ROOT, "static", n)   # index.html, login.html, app.css, app-*.js
        for n in sorted(os.listdir(os.path.join(ROOT, "static"))) if os.path.isfile(os.path.join(ROOT, "static", n))},

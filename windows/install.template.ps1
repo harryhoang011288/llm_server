@@ -238,9 +238,21 @@ function Test-EngineInstalled([string]$Label) {
     return [bool]((Find-Engine) -and (Test-Path $versionFile) -and ((Get-Content $versionFile -Raw).Trim() -eq $Label))
 }
 
+# NVIDIA's three runtime files of the installed engine, if it was built for the same CUDA version.
+# They are 400 MB, and the same files in every llama.cpp release for that version.
+function Find-CudaFiles([string]$Label) {
+    $exe = Find-Engine; $versionFile = Join-Path $InstallDir "engine\VERSION.txt"
+    if (-not $exe -or -not (Test-Path $versionFile)) { return }
+    if (((Get-Content $versionFile -Raw).Trim() -split " ")[1] -ne ($Label -split " ")[1]) { return }
+    $files = @(Get-ChildItem $exe.DirectoryName -File | Where-Object { $_.Name -match "^(cudart|cublas|cublasLt)64_\d+\.dll$" })
+    if ($files.Count -eq 3) { return $files }
+}
+
 # Downloads, checks and unpacks an engine into its own folder. The installed one isn't touched.
 function Get-Engine($Pick, [string]$Dest) {
-    if ($Pick.cudart) { Info "Downloading llama.cpp $($Pick.label) (about 600 MB)..." }
+    $cuda = @(if ($Pick.cudart) { Find-CudaFiles $Pick.label })
+    if ($cuda) { Info "Downloading llama.cpp $($Pick.label) (about 230 MB; NVIDIA's files are already here)..." }
+    elseif ($Pick.cudart) { Info "Downloading llama.cpp $($Pick.label) (about 640 MB)..." }
     else { Info "Downloading llama.cpp $($Pick.label) (about 30-60 MB)..." }
     $tmp = Join-Path $env:TEMP "llmserver-engine"
     foreach ($d in $tmp, $Dest) {
@@ -249,7 +261,7 @@ function Get-Engine($Pick, [string]$Dest) {
     }
     Get-File $Pick.main (Join-Path $tmp "main.zip")
     Confirm-Sha256 (Join-Path $tmp "main.zip") $Pick.main_sha256
-    if ($Pick.cudart) {
+    if ($Pick.cudart -and -not $cuda) {
         Get-File $Pick.cudart (Join-Path $tmp "cudart.zip")
         Confirm-Sha256 (Join-Path $tmp "cudart.zip") $Pick.cudart_sha256
     }
@@ -257,7 +269,8 @@ function Get-Engine($Pick, [string]$Dest) {
     $exe = Find-Engine $Dest
     if (-not $exe) { throw "llama-server.exe was not found in the downloaded engine." }
     # CUDA runtime DLLs go next to llama-server.exe
-    if ($Pick.cudart) { Expand-Archive (Join-Path $tmp "cudart.zip") -DestinationPath $exe.DirectoryName -Force }
+    if ($cuda) { $cuda | Copy-Item -Destination $exe.DirectoryName }
+    elseif ($Pick.cudart) { Expand-Archive (Join-Path $tmp "cudart.zip") -DestinationPath $exe.DirectoryName -Force }
     Set-Content (Join-Path $Dest "VERSION.txt") $Pick.label
     Remove-Item $tmp -Recurse -Force
 }
@@ -278,18 +291,6 @@ function Switch-Engine([string]$New) {
     try { Move-Folder $New $dir }
     catch { if (Test-Path $old) { Move-Folder $old $dir }; throw }
     if (Test-Path $old) { Remove-Item $old -Recurse -Force -ErrorAction SilentlyContinue }
-}
-
-# True if this list of packages was installed in the last 30 days and every one is still there.
-# (After 30 days an update looks for newer versions again, for their security fixes.)
-function Test-Packages([string]$Py, [string]$Stamp, [string[]]$Packages) {
-    if (-not (Test-Path $Stamp)) { return $false }
-    if ((Get-Item $Stamp).LastWriteTime -lt (Get-Date).AddDays(-30)) { return $false }
-    if ((Get-Content $Stamp -Raw).Trim() -ne ($Packages -join " ")) { return $false }
-    $names = $Packages | ForEach-Object { ($_ -split "[<>=]")[0] }
-    $ErrorActionPreference = "Continue"
-    & $Py -c "import sys, importlib.metadata as m; [m.version(n) for n in sys.argv[1:]]" @names 2>$null
-    return ($LASTEXITCODE -eq 0)
 }
 
 # A GitHub release's assets ("latest" or a tag).
@@ -570,6 +571,14 @@ function Install-LLMServer {
     if (Test-Path $newEngine) { Remove-Item $newEngine -Recurse -Force }   # an interrupted earlier run
     $venvPy = Join-Path $InstallDir "venv\Scripts\python.exe"
     $pick = $null
+    if (Test-Path $venvPy) {
+        Step "Checking for package updates (the server keeps running meanwhile)"
+        try { Invoke-Native $venvPy @("-I", (Join-Path $stage "app\packages.py"), "get") }
+        catch {
+            Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
+            throw "The Python packages could not be downloaded. The installed server was not changed or stopped."
+        }
+    }
     if ((Test-Path $venvPy) -and (Find-Engine)) {
         # The new app chooses the engine. If it needs a package this install doesn't have yet, that waits until step 5.
         try { $pick = Select-Engine $venvPy (Join-Path $stage "app\llm_server.py") $device $driverMajor 2>$null } catch { }
@@ -696,20 +705,7 @@ function Install-LLMServer {
         Info "Creating Python environment..."
         Invoke-Native $python @("-m", "venv", $venv)
     }
-    $packages = @(
-        "fastapi>=0.110", "uvicorn>=0.29", "httpx>=0.27", "pydantic>=2", "python-multipart",
-        "mcp>=1.30,<2", "reportlab>=4", "defusedxml>=0.7", "beautifulsoup4>=4.12,<5", "pdfplumber>=0.11.6", "pypdfium2>=4.30,<6", "pypdf>=6", "python-docx>=1.2", "openpyxl>=3.1", "pystray>=0.19", "pillow>=10", "numpy>=1.26",
-        "tzdata", "python-pptx>=1.0", "pint>=0.24")
-    $stamp = Join-Path $venv "llmserver-packages.txt"
-    if (Test-Packages $venvPy $stamp $packages) {
-        Info "Python packages are up to date."
-    } else {
-        Info "Installing Python packages..."
-        if (Test-Path $stamp) { Remove-Item $stamp -Force }
-        Invoke-Native $venvPy @("-m", "pip", "install", "--quiet", "--upgrade", "pip")
-        Invoke-Native $venvPy (@("-m", "pip", "install", "--quiet", "--upgrade") + $packages)
-        Set-Content $stamp ($packages -join " ")
-    }
+    Invoke-Native $venvPy @("-I", (Join-Path $InstallDir "app\packages.py"), "install")
 
     # --- 5. llama.cpp engine -----------------------------------------------
     Step "Installing the llama.cpp engine"

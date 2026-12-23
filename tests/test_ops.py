@@ -268,6 +268,17 @@ def test_tray_engine_update_and_rollback(tray, monkeypatch, tmp_path):
     with pytest.raises(ValueError, match="checksum"):
         tray.install_update(dict(tray.check_update(), cudart_digest="sha256:" + "0" * 64))
     assert tray.installed_engine() == "b9500 cuda-13.4"
+    # an engine for the same CUDA version keeps NVIDIA's files instead of downloading them again
+    lib = next((inst / "engine").rglob("llama-server.exe")).parent
+    for n in ("cudart64_13.dll", "cublas64_13.dll", "cublasLt64_13.dll"):
+        (lib / n).write_text("installed")
+    fetched, download = [], tray._download
+    monkeypatch.setattr(tray, "_download", lambda url, *a: (fetched.append(url), download(url, *a)))
+    monkeypatch.setattr(tray, "health", lambda: {"status": "ok"})
+    assert tray.install_update(tray.check_update()).startswith("Engine updated")
+    assert len(fetched) == 1 and (inst / "engine" / "cublasLt64_13.dll").read_text() == "installed"
+    (inst / "engine" / "VERSION.txt").write_text("b9500 cuda-13.4")
+    good = (inst / "config.json").read_text()
     # a file that stays locked during the swap: the old engine goes back and the server starts again
     rename, started = tray._rename, []
 
@@ -373,8 +384,8 @@ def run_powershell(script: Path, code: str):
 def test_installer_downloads_before_it_stops_the_server():
     source = (ROOT / "windows" / "install.template.ps1").read_text(encoding="ascii")
     main = source[source.index("function Install-LLMServer {"):]
-    steps = ["Read-EarlierConfig $earlierCfg", "Expand-Archive -Path $zip", "Get-Engine $pick $newEngine", "Stop-Service",
-             "& $stopScript -All", '"--install-staged"', "Switch-Engine $newEngine"]
+    steps = ["Read-EarlierConfig $earlierCfg", "Expand-Archive -Path $zip", '"get")', "Get-Engine $pick $newEngine", "Stop-Service",
+             "& $stopScript -All", '"--install-staged"', '"install")', "Switch-Engine $newEngine"]
     assert [main.index(x) for x in steps] == sorted(main.index(x) for x in steps)
 
 
@@ -418,23 +429,107 @@ Show "swapped"
     assert (inst / "engine" / "cublas.dll").exists() and [d.name for d in inst.iterdir()] == ["engine"]
 
 
+def load_packages(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location("packages_tool", ROOT / "tools" / "packages.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    for name, file in (("REQUIREMENTS", "requirements.txt"), ("STAMP", "stamp.txt"), ("WHEELS", "wheels")):
+        monkeypatch.setattr(mod, name, tmp_path / file)
+    return mod
+
+
+def test_packages_are_skipped_only_when_nothing_changed(tmp_path, monkeypatch, capsys):
+    mod, calls = load_packages(tmp_path, monkeypatch), []
+    monkeypatch.setattr(mod, "pip", lambda *a: calls.append(a[0]))
+    have = 'fastapi>=0.110  # web\n\nmcp>=1.30,<2\nno-such-tray>=1; sys_platform == "win32"\n'
+    if IS_WIN:
+        have = have.replace("no-such-tray", "pillow")
+    mod.REQUIREMENTS.write_text(have)
+    mod.install()
+    assert calls == ["install"] and mod.current()
+    mod.install()
+    mod.get()
+    assert calls == ["install"] and "up to date" in capsys.readouterr().out
+    os.utime(mod.STAMP, (time.time() - 31 * 86400,) * 2)
+    assert not mod.current()                                             # old: look for security fixes
+    mod.REQUIREMENTS.write_text(have + "httpx>=0.27\n")
+    assert not mod.current()                                             # another list
+    mod.REQUIREMENTS.write_text("no-such-package-here>=1\n")
+    mod.STAMP.write_text("no-such-package-here>=1\n")
+    assert not mod.current()                                             # a package is gone
+
+
+@pytest.mark.slow
+def test_packages_download_first_and_install_offline(tmp_path):
+    """With the real pip: "get" changes nothing, "install" needs no network, a failed "get" says so."""
+    def wheel(version):
+        info = f"tinypkg-{version}.dist-info"
+        with zipfile.ZipFile(index / f"tinypkg-{version}-py3-none-any.whl", "w") as z:
+            z.writestr("tinypkg.py", f"v = '{version}'")
+            z.writestr(f"{info}/METADATA", f"Metadata-Version: 2.1\nName: tinypkg\nVersion: {version}\n")
+            z.writestr(f"{info}/WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
+            z.writestr(f"{info}/RECORD", "")
+
+    app, index, venv = tmp_path / "app", tmp_path / "index", tmp_path / "venv"
+    app.mkdir()
+    index.mkdir()
+    shutil.copy(ROOT / "tools" / "packages.py", app)
+    (app / "requirements.txt").write_text("tinypkg>=1\n")
+    subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True)
+    py = venv / ("Scripts/python.exe" if IS_WIN else "bin/python")
+    env = {**os.environ, "PIP_NO_INDEX": "1", "PIP_FIND_LINKS": index.as_uri()}
+    run = lambda what: subprocess.run([str(py), "-I", str(app / "packages.py"), what], env=env, capture_output=True, text=True)
+    version = lambda: subprocess.run([str(py), "-c", "import tinypkg; print(tinypkg.v)"], capture_output=True, text=True).stdout.strip()
+    stamp = venv / "llmserver-packages.txt"
+    expire = lambda: os.utime(stamp, (time.time() - 31 * 86400,) * 2)
+
+    assert run("get").returncode != 0 and not stamp.exists()             # nothing to download from
+    wheel("1.0")
+    r = run("install")                                                   # a first install, without "get"
+    assert r.returncode == 0 and version() == "1.0", r.stdout + r.stderr
+    wheel("2.0")
+    expire()
+    r = run("get")
+    assert r.returncode == 0 and version() == "1.0", r.stdout + r.stderr
+    for file in index.iterdir():
+        file.unlink()
+    r = run("install")
+    assert r.returncode == 0 and version() == "2.0", r.stdout + r.stderr
+    assert "up to date" in run("install").stdout and not (venv / "llmserver-wheels").exists()
+    wheel("2.0")
+    expire()                                                             # old, but nothing newer exists
+    assert run("get").returncode == 0 and run("install").returncode == 0 and version() == "2.0"
+    assert "up to date" in run("install").stdout
+
+
+def test_both_installers_use_the_one_package_list():
+    for template in (ROOT / "windows" / "install.template.ps1", ROOT / "linux" / "install.template.sh"):
+        text = template.read_text(encoding="utf-8")
+        assert "fastapi" not in text and text.count("packages.py") == 2, template.name
+
+
 @pytest.mark.skipif(not shutil.which("powershell"), reason="Windows PowerShell not installed")
-def test_installer_skips_packages_only_when_nothing_changed(tmp_path):
-    stamp = tmp_path / "stamp.txt"
-    r = run_powershell(tmp_path / "packages.ps1", f"""
-$py = "{sys.executable}"; $stamp = "{stamp}"
-$have = @("fastapi>=0.110", "mcp>=1.30,<2", "python-multipart"); $gone = $have + "no-such-package-here>=1"
-"no-stamp $(Test-Packages $py $stamp $have)"
-Set-Content $stamp ($have -join " ")
-"same $(Test-Packages $py $stamp $have)"
-"changed $(Test-Packages $py $stamp $have[0..1])"
-Set-Content $stamp ($gone -join " ")
-"missing $(Test-Packages $py $stamp $gone)"
-Set-Content $stamp ($have -join " "); (Get-Item $stamp).LastWriteTime = (Get-Date).AddDays(-31)
-"old $(Test-Packages $py $stamp $have)"
+def test_installer_reuses_cuda_files_of_the_same_version(tmp_path):
+    inst = tmp_path / "inst"
+    (inst / "engine").mkdir(parents=True)
+    for name in ("llama-server.exe", "ggml-cuda.dll", "cudart64_13.dll", "cublas64_13.dll", "cublasLt64_13.dll"):
+        (inst / "engine" / name).write_text("installed")
+    (inst / "engine" / "VERSION.txt").write_text("b1 cuda-13.5")
+    (tmp_path / "temp").mkdir()
+    with zipfile.ZipFile(tmp_path / "main.zip", "w") as z:
+        z.writestr("llama-server.exe", "new")
+    r = run_powershell(tmp_path / "cuda.ps1", f"""
+$InstallDir = "{inst}"; $env:TEMP = "{tmp_path / 'temp'}"
+function Get-File($Url, $Out) {{ Write-Host "GET $Url"; Copy-Item "{tmp_path / 'main.zip'}" $Out }}
+$pick = [pscustomobject]@{{ label = "b2 cuda-13.5"; main = "main"; cudart = "cudart"; main_sha256 = ""; cudart_sha256 = "" }}
+Get-Engine $pick "$InstallDir\\new"
+$pick.label = "b2 cuda-12.4"; "OTHER $(@(Find-CudaFiles $pick.label).Count)"
+Remove-Item "$InstallDir\\engine\\cublas64_13.dll"; "MISSING $(@(Find-CudaFiles 'b2 cuda-13.5').Count)"
 """)
-    assert r.returncode == 0 and r.stdout.split() == ["no-stamp", "False", "same", "True", "changed", "False",
-                                                      "missing", "False", "old", "False"], r.stdout + r.stderr
+    lines = [l.strip() for l in r.stdout.splitlines() if re.match(r"GET|OTHER|MISSING", l.strip())]
+    assert r.returncode == 0 and lines == ["GET main", "OTHER 0", "MISSING 0"], r.stdout + r.stderr
+    assert (inst / "new" / "cublasLt64_13.dll").read_text() == "installed"
+    assert (inst / "new" / "llama-server.exe").read_text() == "new"
 
 
 @pytest.mark.skipif(not shutil.which("powershell"), reason="Windows PowerShell not installed")

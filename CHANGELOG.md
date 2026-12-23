@@ -15,7 +15,10 @@
 - Read web pages in one pass with a total time limit, so a hostile or very slow page cannot freeze the server or block searches. Load images in replies only from this server and show others as links.
 - Retry the embedding engine after a failed load, a failed daily backup after an hour, and a service start with an unreadable settings file. Keep indexing after a database error and wait for a free document worker.
 - Stop an update when config.json cannot be read instead of replacing it without the password and keys. Put the old engine back when a tray update cannot swap files. Allow accented letters in the Windows data folder's path.
-- Update on Windows with less downtime: download and check the engine before stopping the server, and leave the old server running if that fails. Skip Python packages installed in the last 30 days when the list is unchanged.
+- Download Python packages before stopping the server when updating (Windows and Linux), install only what changed, and stop upgrading pip.
+- Reuse NVIDIA's 406 MB of CUDA files when updating the engine on Windows, from the installer or the tray.
+- Keep one Python package list, requirements.txt, for both installers and development.
+- Update on Windows with less downtime: download and check the engine before stopping the server, and leave the old server running if that fails. Skip Python packages installed in the last 30 days when the list is unchanged (Linux too).
 - Keep a newer installed engine built for an older CUDA version that the driver supports, instead of downloading the tested one.
 - Open the web page about two seconds sooner: the Office worker starts in the background and early Office requests wait for it.
 - Answer 400 instead of crashing on text with half a surrogate pair. Answer HEAD requests on `/`, `/login` and `/health`. Keep a Windows update going when a server process exits before the stop script ends it.

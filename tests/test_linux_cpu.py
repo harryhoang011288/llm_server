@@ -218,7 +218,7 @@ def test_linux_installer_payload():
                  "run.sh", "stop.sh", "set-password.sh", "uninstall.sh", "README.md"):
         assert need in members, need
     assert members["app/llm_server.py"][1] == SERVER.read_bytes().replace(b"\r\n", b"\n")
-    for name in ("app/VERSION", "app/DATA_FORMAT", "rollback.py"):
+    for name in ("app/VERSION", "app/DATA_FORMAT", "rollback.py", "app/requirements.txt", "app/packages.py"):
         assert name in members
     for f in sorted((ROOT / "llmserver").glob("*.py")):              # the whole application package
         assert members[f"app/llmserver/{f.name}"][1] == f.read_bytes().replace(b"\r\n", b"\n"), f.name
@@ -332,7 +332,7 @@ def test_linux_desktop_install_run_update_uninstall(tmp_path):
         env.pop("LLM_PASSWORD")  # no new password: the old one is kept
         r = subprocess.run(common + ["--cpu"], env=env, capture_output=True, text=True, timeout=900)
         assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
-        assert "Keeping your current model" in r.stdout
+        assert "Keeping your current model" in r.stdout and "Python packages are up to date" in r.stdout
         cfg2 = json.loads((data / "config.json").read_text())
         assert cfg2["ctx"] == 4096 and cfg2["password_hash"] == cfg["password_hash"] and cfg2["threads"] == 2
         assert cfg2["embed_model"] == str(data / "models" / "embeddings" / "e.gguf")   # kept, not re-downloaded
