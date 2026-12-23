@@ -120,8 +120,8 @@ class OfficeWorker:
         self._starts = self._completed = self._active = 0
 
     def start(self):
+        """Returns at once: the worker takes about two seconds, and the web page needn't wait for it."""
         self._thread.start()
-        self._first.wait(20)
 
     def close(self):
         self._stop.set()
@@ -129,7 +129,8 @@ class OfficeWorker:
 
     def snapshot(self):
         with self._lock:
-            return {"status": "ok" if self._target else "unavailable",
+            starting = self._thread.is_alive() and not self._first.is_set()
+            return {"status": "ok" if self._target else "starting" if starting else "unavailable",
                     "ocr_active": self._ocr_active,
                     "timings": snapshot(), "reused": self._reused, "limit": self._limit,
                     "circuit_open": time.monotonic() < self._retry_at,
@@ -208,6 +209,8 @@ class OfficeWorker:
         if len(body) > MAX_REQUEST:
             raise OfficeError("INVALID_ARGUMENT", "Office arguments exceed the worker request limit.")
         ocr = op == "pdf_ocr"
+        if self._thread.is_alive():
+            self._first.wait(20)  # a request right after the server started: the worker is on its way
 
         def available():
             return not self._target or (self._active < self._limit and not (ocr and self._ocr_active))

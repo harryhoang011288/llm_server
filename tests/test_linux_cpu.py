@@ -175,7 +175,11 @@ def test_engine_pick_cli_keeps_a_newer_engine():
     gpu = ("--device", "gpu", "--driver-major", "590", "--installed")
     assert pick(*gpu, "") == pick(*gpu, "b100 cuda-13.5") == f"{tag} cuda-13.5"
     assert pick(*gpu, "b99999 cuda-13.6") == "b99999 cuda-13.6"          # updated from the tray: kept
-    assert pick(*gpu, "b99999 cuda-12.4") == f"{tag} cuda-13.5"          # another kind of build
+    assert pick(*gpu, "b99999 cuda-12.4") == "b99999 cuda-12.4"          # the driver runs older CUDA builds too
+    assert pick("--device", "gpu", "--driver-major", "560", "--installed", "b99999 cuda-13.5") == f"{tag} cuda-12.4"
+    assert pick(*gpu, "b99999 cpu") == f"{tag} cuda-13.5"                # another kind of build
+    assert pick("--device", "cpu", "--installed", "b99999 cuda-13.5") == f"{tag} cpu"
+    assert pick("--device", "cpu", "--installed", "b99999 cpu") == "b99999 cpu"
     assert pick(*gpu, "file engine.tar.gz") == f"{tag} cuda-13.5"
     assert pick("--device", "cpu", "--tag", "b8999", "--installed", "b99999 cpu") == "b8999 cpu"
 
