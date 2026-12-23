@@ -401,7 +401,7 @@ def test_files_through_the_server(make_server, sales):
     assert f"**{want:,}**" in s.engine_requests()[-1]["tool_text"]
     # a tool makes a file; the event and the reply list it; only its owner can download it
     args = json.dumps({"format": "docx", "title": "Memo", "content": "# Memo\\n\\nHello **team**."})
-    text, events = s.stream(f"tool:make_file {args}", server_tools=["make_file"])
+    _, events = s.stream(f"tool:make_file {args}", server_tools=["make_file"])
     done = [e["search"] for e in events if e.get("search", {}).get("status") == "done"]
     f = done[0]["files"][0]
     assert f["name"] == "Memo.docx" and f["url"] == f"/api/files/{f['id']}"
