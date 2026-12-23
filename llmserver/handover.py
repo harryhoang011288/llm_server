@@ -276,12 +276,16 @@ def keep(logs, installer, name):
             try:
                 listener.close()
                 if os.name != "nt":
-                    os.rmdir(os.path.dirname(listener.address))  # its temporary folder
+                    os.rmdir(os.path.dirname(note["address"]))  # its temporary folder
+            except OSError:
+                pass
+            try:
                 if read(logs).get("name") == name:
                     os.remove(path_of(logs))
             except OSError:
                 pass
-            os._exit(0)
+            finally:
+                os._exit(0)
 
     def watch():
         while time.monotonic() < ends[0] and alive(installer):

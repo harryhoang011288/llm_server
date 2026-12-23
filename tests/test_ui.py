@@ -569,7 +569,7 @@ def test_chat_organization_and_find(browser, make_server):
     pg.select_option("#chatFilter", "favorites")
     pg.wait_for_function("searchHits?.length === 2")
     pg.locator(".chat-item .t").filter(has_text="First").click()
-    pg.wait_for_selector(".assistant .md")
+    pg.wait_for_selector(".user .bubble:has-text('First')")
     pg.click("#findOpen")
     pg.fill("#findQuery", "[literal]")
     pg.wait_for_selector(".user .bubble.found")
