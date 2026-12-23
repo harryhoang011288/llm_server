@@ -195,8 +195,8 @@ def offer(logs, door, idle, changed):
     except ERRORS:
         pass
     if given:
-        door.open()
         changed(False)
+        door.open()
 
 
 def take(logs, host, ports):

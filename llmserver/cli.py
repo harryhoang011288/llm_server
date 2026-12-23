@@ -332,10 +332,9 @@ def main():
         def port_changed(self, given):
             """The update's helper holds the port now: visitors who are still connected come back through it."""
             self.handed_over = time.monotonic()
-            self.config.encoded_headers = [h for h in self.config.encoded_headers if h != (b"connection", b"close")]
-            if given:
-                self.config.encoded_headers.append((b"connection", b"close"))
-                self.server_state.default_headers = [*self.server_state.default_headers, (b"connection", b"close")]
+            close = (b"connection", b"close")
+            for place, name in ((self.config, "encoded_headers"), (self.server_state, "default_headers")):
+                setattr(place, name, [h for h in getattr(place, name) if h != close] + [close] * given)
 
         async def shutdown(self, sockets=None):
             if self.door:
