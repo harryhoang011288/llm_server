@@ -2,10 +2,10 @@
 
 | | |
 |---|---|
-| **Version** | 1.5 (code on GitHub, split into the `llmserver/` package and per-area page scripts, review fixes, better web search queries), December 2026 |
+| **Source** | Current main after [v1.0.0](CHANGELOG.md). Both report `VERSION` 1.0.0. Main uses `DATA_FORMAT` 2 and the tag uses 1. See [upgrade and recovery](INSTALL.md#updates-and-recovery). |
 | **Target** | Main: Windows Server cloud GPU VM at a public HTTPS address (server mode). Also: Windows 10/11 PC with an NVIDIA GPU (PC mode, tuned for an 8 GB RTX 3070); Linux (Ubuntu 22.04/24.04) server or desktop; CPU-only machines on both systems |
 | **Language** | Python 3.10+, vanilla JavaScript, Windows PowerShell 5.1, bash 5 |
-| **Status** | Feature-complete; tested against fakes; the Linux installer, real llama.cpp CPU engine, real Caddy and the real Qwen3.5 4B were run end to end in a container (section 24); tool calling measured with the real 4B (section 25); **not yet verified on real Windows, Windows Server, systemd or a GPU** |
+| **Verification** | Sections 24–25 record Linux CPU, Caddy and Qwen3.5 4B tests. For current platform coverage see the [README](README.md) and workflows under `.github/workflows/`. |
 
 Related documents: `README.md` (user guide), `CLAUDE.md` (developer/agent summary). This file lives in the
 repository root next to them (github.com/harryhoang011288/llm_server); the installers don't include it.
@@ -164,7 +164,7 @@ working for tests and scripts.
 | `grounding.py` | `rerank()`, `local_query()`, `select_evidence()` | Bounded evidence handling for document tools. |
 | `knowledge.py` | `KnowledgeBase`, `chunk_text()`, `docs_tool()` | Collections, upload, background indexing, hybrid search. |
 | `tools.py`, `tool_files.py`, `builtin_tools.py`, `tool_registry.py` | `Tool`, `ToolContext`, `AttachedFile`, `FileStore`, `ToolRegistry` | Tool limits and context, files tools read and write, calculator / get_datetime / read_url, plugin loading (data folder + `office_tools/`). |
-| `tool_loop.py` | `stream_with_tools()` | Multi-round tool calling: server tools in-process, app tools returned as `tool_calls`. |
+| `tool_loop.py` | `stream_with_tools()` | Dispatches permitted server tools across rounds and returns app calls as `tool_calls`. |
 | `scheduler.py` | `Scheduler`, `QueueFull` | Weighted admission, shared context, adaptive limit, thread bridge, cancellation. |
 | `extract.py` | `extract_text()`, `table_preview()`, `check_zip_size()`, `FileError` | PDF (pypdf), DOCX (python-docx), XLSX (openpyxl), text/code; first rows of big sheets; zip-bomb guard. |
 | `models.py` | `ModelManager`, `gpu_memory()`, `fit_label()`, presets, engine release picking | Hardware, VRAM/CPU presets, local models, Hugging Face search/files, resumable downloads. |
@@ -381,7 +381,8 @@ can have their own limits.
 Caddy (generated `Caddyfile`): `admin off` (no local admin API), HTTP/1.1 and HTTP/2 only (no UDP),
 `encode zstd gzip`, headers `Strict-Transport-Security max-age=31536000`, `X-Content-Type-Options
 nosniff`, `Referrer-Policy strict-origin-when-cross-origin`, `-Server`; `reverse_proxy` with
-`header_up X-Forwarded-For {remote_host}` and `flush_interval -1` (streaming replies). Certificates
+`header_up X-Forwarded-For {remote_host}` and `flush_interval -1` (streaming replies); `lb_try_duration 45s` holds requests while the server
+restarts, so visitors wait instead of getting a 502. Certificates
 come from Let's Encrypt/ZeroSSL automatically (HTTP-01/TLS-ALPN); `-AcmeEmail` is optional.
 
 CORS allows all origins **without credentials** (`allow_credentials=False`), so browser apps can
@@ -659,7 +660,8 @@ and renamed when complete:
 | `accounts.db` | users, chats, login failures |
 | `stats.db` | usage stats |
 | `knowledge/knowledge.db`, `knowledge/files/**` | knowledge base index and originals |
-| `BACKUP.txt` | how to restore |
+| `tools/**` | tool plugins |
+| `BACKUP.txt` | the data format and how to restore |
 
 SQLite files are copied with SQLite's online backup API (`Connection.backup`), so a backup taken
 while the server is writing is consistent. Models are left out (they can be downloaded again).
@@ -668,9 +670,18 @@ shortly after start if the newest is more than 26 hours old. Retention: newest `
 (default 14) by modification time. Also: `python llm_server.py backup --config … --backup-dir …`
 (works while the server runs) and `POST /api/backups`. Results go to `logs\backup.log`.
 
-Restore: stop the server (`Stop-Service LLMServer`), copy `config.json` and `accounts.db` into
-the data folder, `stats.db` into `logs\`, and the zip's `knowledge\` over the data folder's
-`knowledge\`, then start it again. Keep copies off the VM too (a disk snapshot or a copy of the
+**Before every update** the installers make one too (`rollback.py --backup-running`; `-NoBackup` /
+`--no-backup` skips it), into `backup_dir` or, without one, `<data>/backups` keeping 3. If `DATA_FORMAT`
+changes it is made after the server has stopped (`--backup-stopped`), so a failed update can go back
+without losing a message.
+
+**Restore**: stop the server, then `python app/llm_server.py restore [--file <zip>] [--config
+<data>/config.json] [--yes]` (`backups.restore()`; standard library only, default: the newest backup of this
+installation). It refuses while the server answers, a backup from a newer data format, unknown or unsafe
+names in the zip, bad checksums and damaged databases, all before touching anything. Files are swapped by
+renaming; what they replace, with the databases' `-wal`/`-shm` files, goes to `before-restore-<time>/`
+in the data folder, and comes back if a rename fails. As root on Linux the files get the data folder's owner.
+Keep copies off the VM too (a disk snapshot or a copy of the
 zips), since a backup on the same VM doesn't survive losing the VM.
 
 ---
@@ -682,8 +693,11 @@ zips), since a backup on the same VM doesn't survive losing the VM.
 
 Base URL: `http://127.0.0.1:8000` (or the LAN / Tailscale address). Auth per
 [section 5](#5-security-model). JSON unless noted. Common errors: `400` invalid input,
-`401` not signed in, `403` not allowed, `404` not found, `409` busy, `413` request over 64 MB (`MAX_BODY`; not for `/api/kb/upload`), `429` limit/lockout,
-`503` queue full or model loading.
+`401` not signed in, `403` not allowed, `404` not found, `409` busy, `413` request over 64 MiB (`MAX_BODY`, except `/api/kb/upload` and `/app/v1/kb/upload`), `429` limit/lockout,
+`503` queue full, model failed or still loading after 120 s (apps' requests wait for a loading model, `api.LOADING_WAIT`; the chat page gets 503 at once and shows it).
+
+Both knowledge upload routes enforce a 30 MiB limit per file. Check the `added`
+and `errors` arrays even after HTTP 200. A batch can succeed for some files only.
 
 ### 7.1 OpenAI-compatible
 
@@ -692,7 +706,7 @@ Base URL: `http://127.0.0.1:8000` (or the LAN / Tailscale address). Auth per
 | GET | `/v1/models` | The loaded model. |
 | POST | `/v1/chat/completions` | Chat; streaming (SSE) or not. |
 | POST | `/v1/embeddings` | `{"input": str \| [str]}` → OpenAI embedding list + usage. `501` if no embedding model. |
-| POST | `/v1/files/extract` | Multipart `file` (+ optional `keep=true`) → `{name, text, chars, tokens_estimate, truncated}` (+ `id` when kept, for `file_ids`; `keep_error` if it couldn't be kept; for a kept spreadsheet longer than 50 rows a sheet also `preview` + `preview_tokens`: the first rows of each sheet with a note that `analyze_table` reads the whole file). Max 30 MB, text capped at 1,000,000 chars; Word/Excel files that unpack to more than 200 MB (or hold a non-sheet part over 50 MB) are refused with `400`. |
+| POST | `/v1/files/extract` | Multipart `file` (+ optional `keep=true`) → `{name, text, chars, tokens_estimate, truncated}` (+ `id` when kept, for `file_ids`; `keep_error` if it couldn't be kept; for a kept spreadsheet longer than 50 rows a sheet also `preview` + `preview_tokens`: the first rows of each sheet with a note that `analyze_table` reads the whole file). Max 30 MiB, text capped at 1,000,000 chars; Word/Excel files that unpack to more than 200 MB (or hold a non-sheet part over 50 MB) are refused with `400`. |
 | POST | `/v1/kb/search` | `{query, collections?, k?=5 (max 20), min_similarity?}` → `{query, results:[{doc_id, name, collection, page, text, score}]}`. |
 
 Both `/v1/embeddings` and `/api/embed` accept a string or a nonempty array of strings.
@@ -706,9 +720,14 @@ failures return 503.
 |---|---|---|---|
 | `messages` | array | — | OpenAI format; `content` may be a string or parts (`text`, `image_url` with data URLs); extra fields (e.g. `tool_calls`) allowed. |
 | `stream` | bool | `false` | SSE when true. |
-| `max_tokens` | int | `--max-tokens` | |
-| `temperature` | float | 0.7 | |
-| `top_p` | float | 0.9 | |
+| `max_tokens` | int | `--max-tokens` | At least 1. |
+| `temperature` | float | 0.7 | 0–2 inclusive. |
+| `top_p` | float | 0.9 | 0–1 inclusive. |
+| `stop` | string or array | — | One string of up to 16 characters or an array of up to 16 strings. |
+| `seed` | int | — | Passed to the engine. |
+| `response_format` | object | — | Set `type` to `text`, `json_object` or `json_schema`. |
+| `n` | int | 1 | Only one completion is supported. |
+| `logprobs` | bool | false | Requesting log probabilities returns HTTP 400. |
 | `chat_template_kwargs` | object | — | e.g. `{"enable_thinking": true}` (passed to llama-server). |
 | `tools` | array | — | The app's own tools, OpenAI format (`{"type":"function","function":{name, description, parameters}}`, max 128). Calls come back to the app (§9.1). |
 | `tool_choice` | string \| object | — | `auto`, `none` (app tools not offered), `required`, or `{"type":"function","function":{"name":…}}` (only that tool offered, sent to the engine as `required`). Applies to the first round. |
@@ -841,6 +860,16 @@ no extra generation pass or new sampler settings.
 
 The chat endpoint and Ollama options accept top_k (integer 0–100000), min_p (0–1)
 and repeat_penalty (0–10). Unset parameters are omitted from engine requests.
+They also accept stop (a string or up to 16 strings) and seed (integer), and the chat endpoint
+accepts response_format (text, json_object or json_schema); the gateway sends a single stop string as a one-element list and omits the default
+`{"type":"text"}` format. JSON modes and the seed pass through to the engine.
+max_tokens and max_completion_tokens must be at least 1, temperature 0–2, top_p 0–1 (NaN refused).
+Refused with 400: text with an unpaired surrogate, empty messages, an unknown role, no user message, n other than 1, logprobs true, and any
+request the engine itself refuses with a 4xx (bad image, prompt longer than the context).
+Invalid OpenAI parameter values such as a negative temperature or 17 stop sequences
+return 422. An unsupported response format returns 400. See `tests/test_api_params.py`
+for streaming, non-streaming and Ollama examples.
+
 For document tools use kb_min_similarity, or min_similarity on /v1/kb/search
 (−1 to 1, zero-similarity vectors excluded). The filter has no effect on access checks.
 Health includes embedding_model so the browser can scope thresholds.
@@ -1193,7 +1222,7 @@ running engine's `kv_cache`. The embedding engine keeps `f16` (its cache is 2,04
 
 **Windows: engines end with the server.** Every engine process is put in one job object with
 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` (`backends._tie_to_this_process`, ctypes). Only the server
-process holds the job's handle (not inheritable), so when the server ends in any way, a crash or
+process holds the job's handle (not inheritable; during an update also the port's helper, §15.1), so when the server ends in any way, a crash or
 `taskkill /F` included, Windows closes the handle and kills both engines. A failure to create or
 assign the job is printed and ignored (the engine still runs; only a hard kill could then leave it
 behind). On POSIX the supervisor does the same through the process group (§23.5).
@@ -1365,7 +1394,10 @@ can reserve at admission. A worker releases its permit as the backend ends,
 independently of usage commits and buffered delivery. Office-only operations can
 finish without a model permit. A full output buffer still limits production.
 The rotation gives four turns to interactive work, three to internal tool continuations,
-two to background runs and one to summaries. Empty classes are skipped. Each class
+two to background runs and one to summaries. When queued and returning requests
+total at least `max(4, 2 × effective slot limit)`, one background turn moves to
+summaries. If a summary is already running under this load, other eligible work
+usually runs ahead of a second summary. Empty classes are skipped. Each class
 prefers the least recently served account, preserving arrival order within one account.
 After 30 seconds, older eligible requests go first. When the workflow limit is reached,
 only returning rounds are eligible. Positions are estimates that can change as requests arrive.
@@ -1540,8 +1572,7 @@ give-up.
 
 ### 14.1 Structure
 
-`index.html` (markup), `app.css` and the `app-*.js` scripts (§3.2). Panels: sidebar (chats, search), header (assistant,
-Docs, Tools, Web, Thinking, Models, Settings), Settings (instructions, temperature, max tokens,
+`index.html` (markup), `app.css` and the `app-*.js` scripts (§3.2). Panels: sidebar (chats, search), chat controls (assistant, Docs, answer planning), Settings (instructions, temperature, max tokens,
 reasoning display, read-aloud, performance, account, phone access), modals (Models, Knowledge
 base, Tools, Users, Connect an app, Usage, Assistants).
 
@@ -1573,6 +1604,9 @@ from structured extraction. The newest value for a normalized label wins. Generi
 headings such as Decision allow multiple entries. The browser keeps 32 records of at
 most 300 characters each and ranks them by query overlap, category and recency.
 
+Identical summary requests in the same chat share pending work in `app-memory.js`.
+Each caller can cancel independently. The browser removes the pending entry on completion.
+
 One plain `X-Purpose: summary` request (§7) combines previous notes with a bounded
 transcript including file previews and assistant answers. Thinking is off, temperature
 is 0.1 and output is limited to the smaller of 512 tokens and one sixth of context.
@@ -1592,6 +1626,11 @@ notes and the recent unsummarized turns are unchanged.
 
 ### 14.4 Other client behaviour
 
+- **Start-up** (`app-main.js`): you can send a message before the page knows the model, your account
+  and your tools. `generate()` waits for `setup.known` (the first answers of `/health`, `/api/me` and
+  `/api/tools`) before it builds the request; Stop ends the wait. The saved answer profile and sampling
+  choices are read as soon as `/health` names the model, also while it loads. When `/api/me` doesn't
+  answer later on, the page keeps the account it knows.
 - Markdown via marked → DOMPurify → highlight.js; links open in a new tab; code blocks get Copy.
 - Images resized to ≤1280 px JPEG (q 0.85) before upload; max 4 per message.
 - Reasoning shown collapsed/expanded/hidden; history sent back to the model contains answers only.
@@ -1612,10 +1651,11 @@ notes and the recent unsummarized turns are unchanged.
 - Permissions: admin-only controls and disallowed features are hidden for members (cosmetic;
   the server enforces).
 - Mobile (< 800 px): two-row header, sidebar as overlay, Models button moves into Settings.
-- **Tools** (header): off until the person switches it on (kept per browser); a menu lists the tools this account may use (`GET /api/tools`)
-  with a checkbox each (kept in `localStorage` `llm_tools` / `llm_tools_off`); requests send
-  `server_tools` (`true` or the picked names) and the browser's `timezone`. Tool use shows above
-  the answer ("🛠 Used calculator: 48213 * 3917"). The button is hidden when no tool is available.
+- **Automatic tools**. For ordinary replies, `app-send.js` requests server tools and
+  supplies the browser’s time zone. Web search depends on account access. **Docs**
+  controls collection search. Continue skips automatic server tools and web search.
+  Ordinary replies leave reasoning to the model when permitted. Continue and accounts
+  without thinking permission explicitly disable it. Display settings control visibility.
   The admin's **Manage tools…** (also Settings > Tools…) switches tools on/off, shows load problems
   and the folder, and reloads it. The Users form has "Tools this person may use".
 - **Big spreadsheets**: when the server kept an attached xlsx/csv and returned a `preview`, the model
@@ -1653,9 +1693,8 @@ notes and the recent unsummarized turns are unchanged.
 0. Server mode: require administrator and a valid `-Domain` (re-runs take it from
    `config.json`); refuse `-ListenAll`. A PC-mode run on a server install stops with a message.
 1. Check NVIDIA driver (`nvidia-smi`; driver ≥ 528; warn under 7.5 GB VRAM).
-2. Stop a running copy (`LLMServer`/`LLMCaddy` services, then `stop.ps1 -All`). Create the
-   program and data folders; when switching to a separate data folder, move `config.json` and
-   `accounts.db` there.
+2. Unpack the embedded payload into `.install-<id>`. **Steps 2 to 6 run while the old server still
+   works**; a failure there removes the unpacked files and changes nothing.
 3. Find Python ≥ 3.10 (py launcher, PATH excluding the Store stub, `Program Files\Python312`) or
    install 3.12: **server mode** for all users from python.org (Windows Server has no winget; the
    installer's Authenticode signature must be valid and from the Python Software Foundation; a
@@ -1664,23 +1703,70 @@ notes and the recent unsummarized turns are unchanged.
    3b. If the Microsoft Visual C++ runtime is missing (fresh Windows Server), install it from
    `aka.ms/vs/17/release/vc_redist.x64.exe` (signature checked) in server mode or when elevated;
    otherwise warn.
-4. Extract the embedded payload; create/update `venv`; `pip install` runtime packages.
-5. Download the newest llama.cpp CUDA build + cudart (skipped if `VERSION.txt` matches).
+4. `packages.py get` downloads missing or outdated Python packages; a first install creates `venv` and
+   installs them. **Trial start** (`rollback.py --try-staged`): the new version runs next to the old one with
+   an empty data folder, the `echo` model and a free port, new packages in a folder only it sees, and must
+   serve its page and a chat reply. A version that doesn't work here never replaces the old one. The
+   user's data, model and engine are not part of the trial; step 8 covers those.
+   On a PC it runs with `pythonw.exe`, like the supervisor: Defender checks some 700 modules the first time
+   a program opens them, and a trial with `python.exe` did not count for the real start (start to page 4.4-4.9 s
+   after a `python.exe` trial, 1.6-2.2 s after a `pythonw.exe` one, 4.4-5.5 s without a trial, on fresh copies). In six
+   complete updates of a small CPU install the page was gone for 4.0 s instead of 4.6-6.1 s.
+5. The new app picks the engine (`llmserver/setup_info.py`: needs no Python packages) and, if it changes,
+   it is downloaded, checked and unpacked into `engine.install`. NVIDIA's three CUDA files (406 of
+   636 MB) are copied from the installed engine if it was built for the same CUDA version; the tray's
+   updater does the same. They are the same file in every llama.cpp release for Windows (100 releases
+   compared by digest); on Linux each release's archive differs, so it is downloaded every time.
 6. Pick settings from the GPU's memory (`llm_server.py recommend --vram-mb N`, §12.1). Download
    the model into `models\<owner>__<repo>\` (with the 8 GB model as fallback if the preset's
    file can't be downloaded and `-ModelUrl` wasn't given), its vision projector from the same
    repo (BF16, fallback F16) and the embedding model (all resumable; vision/embeddings failures
    are non-fatal); verify GGUF magic. On re-runs an existing configured model is kept (no
-   download) unless `-ModelUrl` is given.
-7. Write `config.json`: merge all existing keys; port/ctx/parallel from the command line, else
+   download) unless `-ModelUrl` is given. Server mode also downloads Caddy and WinSW here.
+7. **Switch.** Back up the data (§6.6), take over the port (PC mode, below) or wait up to 30 s for
+   running replies (`rollback.py --wait-idle`), stop the server and tray (Caddy stays up), swap in the app, packages and engine by renaming; when switching to a separate
+   data folder, move `config.json` and `accounts.db` there. Write `config.json`, read again because
+   Settings may have changed meanwhile: merge all existing keys; port/ctx/parallel from the command line, else
    kept from before, else the GPU preset. Server mode adds `server_mode`, `proxy_port`,
    `public_url`, `domain`, `backup_*` and forces `host` to `127.0.0.1`. `-Password` (12+) sets the
    admin password; server mode asks for one interactively if none exists.
-8. Server mode only (`Install-ServerParts`), then stop: see §15.5.
-8. PC mode: shortcuts: Desktop *LLM Chat* (tray `--open`); Start menu folder (Chat, Stop, Enable/Turn off
+   **The port stays open** in PC and Linux desktop mode (`llmserver/handover.py`): the installer starts a helper
+   (`handover.py hold`), which asks the running server through `logs/handover.json` (address and a one-time key) for a
+   copy of its listening socket (`socket.share` on Windows, `SCM_RIGHTS` elsewhere). The server stops accepting, answers
+   what it has with `Connection: close` for up to 60 s, and is stopped. New connections queue in the operating system
+   (about 200 on Windows) until the new server takes the socket at start. The helper keeps its copy until the installer
+   ends, so going back keeps the port too. If the installer disappears, the helper ends and the old server accepts
+   again. An older server, or one whose model doesn't work, doesn't hand over: then as before. The server accepts in a
+   thread of its own (`Door`): asyncio on Windows ties a listening socket to one process for good. Six clients sending
+   constantly (small CPU model): no failed request in four updates, longest wait 6.9 s; the update from a version
+   without this refused 9. Not covered: requests a new version answers with "Model failed to load" before the
+   installer goes back, crashes and restarts outside an update.
+   **The model stays loaded** on a Windows PC (`llmserver/takeover.py`). With its sockets the old server gives the
+   helper a handle to its engines' job object and says what each engine was started for. It then ends
+   without closing them, `stop.ps1 -KeepEngines` spares them, and the new server asks the helper for them before it
+   loads anything. It keeps an engine only if the files (path, size, time), the settings and the code that builds the
+   engine's command line (`recipe()`, a hash of its source) are the same, it didn't have to start with less memory
+   than asked for, and it answers. Otherwise it ends the engine and loads as usual. Windows ends the engines when
+   nobody has the job any more, so none stays behind if the installer, helper or new server dies. A new llama.cpp
+   build always means a new load (its files are replaced), and so does going back after a failed switch. Not on Linux (the supervisor and systemd end
+   the engines with the server) or in server mode. Qwen3.5 9B on a CPU, one client: longest wait 6.9 s instead of 13.3 s.
+8. Start: PC mode `supervise.py` directly; server mode `Install-ServerParts` (§15.5). If the server
+   worked before, wait until the new one is healthy with its model loaded (`--wait-healthy`: no page
+   for 60 s, or 10 bad answers in a row, is a failure; a model still loading after 5 min is not).
+   **Any failure from step 7 on goes back**: `rollback.py --undo-staged` (app, engine, scripts,
+   `config.json.before-update`), `packages.py restore`, start, and the installer ends with an error.
+   If `DATA_FORMAT` changed, the backup made after the stop is restored too. No automatic return if the
+   server wasn't healthy before, the data folder moved, or `DATA_FORMAT` changed with `-NoBackup`. `--finish-staged` then deletes the saved copies.
+9. PC mode: shortcuts: Desktop *LLM Chat* (tray `--open`); Start menu folder (Chat, Stop, Enable/Turn off
    phone access, Allow/Turn off home network access, Start before login on/off, Set password,
    Uninstall); Startup folder: tray.
-9. Start tray + server, open the browser.
+10. Start the tray, open the browser.
+
+**Python packages** (`tools/packages.py`, shipped as `app/packages.py`; both installers):
+`requirements.txt` is the only list. `get` asks pip what it would install and downloads just that into
+`venv/llmserver-wheels`; `install` installs it offline, or online if `get` didn't run (first install, or a
+pip older than 22.2). Both do nothing if `venv/llmserver-packages.txt` holds the same list, is under 30
+days old and every package is there. pip itself isn't upgraded.
 
 PC mode needs no administrator rights except for the boot task and the firewall rule
 (self-elevating scripts). Installer options: `-InstallDir -DataDir -Port -Ctx -Parallel -ModelUrl
@@ -1726,13 +1812,13 @@ the same rules.
 
 | Step | What happens |
 |---|---|
-| Caddy | Latest release from GitHub (`caddy_<v>_windows_amd64.zip`), SHA-512 checked against the release's `checksums.txt`; skipped if `caddy\VERSION.txt` matches. `Caddyfile` written for `-Domain` and validated with `caddy validate`. |
+| Caddy | Latest release from GitHub (`caddy_<v>_windows_amd64.zip`), SHA-512 checked against the release's `checksums.txt`; skipped if `caddy\VERSION.txt` matches. The service keeps running during an update unless Caddy, its `Caddyfile`, WinSW or the service definition changed. `Caddyfile` written for `-Domain` and validated with `caddy validate`. |
 | Service wrapper | **WinSW** `v2.12.0` (`WinSW-x64.exe`, fallback `WinSW.NET461.exe`) from GitHub; SHA-256 printed and checked against `-WinSWSha256` when given. One copy per service with an XML file of the same name. |
 | `LLMServer` service | Runs `venv\Scripts\python.exe app\supervise.py` with `LLM_SERVICE=1`, `LLM_DATA_DIR`; automatic (delayed) start; on failure restart after 10 s / 1 min / 5 min, reset after 1 h; stop = Ctrl+C to the supervisor first, 30 s timeout; logs in `<data>\logs`, rolled at 10 MB × 5. |
 | `LLMCaddy` service | Runs `caddy.exe run --config Caddyfile --adapter caddyfile` with `XDG_DATA_HOME`/`XDG_CONFIG_HOME` under `<data>\caddy`; same restart policy; logs in `<data>\caddy\logs`. |
 | Accounts | Each service runs as its own virtual account (`sc.exe config <id> obj= "NT SERVICE\<id>"`): no password, no admin rights, access only where granted (§6.1). |
 | Firewall | Inbound TCP 80, 443 for `caddy.exe` only, all profiles. Warns if another program (e.g. IIS) already listens on 80/443 and if the domain doesn't resolve yet. |
-| Start | Starts both services, waits for `/health` on `127.0.0.1:<port>`, prints the public URL and where things are. |
+| Start | Starts `LLMServer` first, then the firewall rule and `LLMCaddy`; waits for `/health` on `127.0.0.1:<port>`, prints the public URL and where things are. |
 
 Why WinSW: it is a single, maintained, MIT-licensed executable that turns any program into a
 proper service (SCM start/stop, failure actions, log rotation) without code changes. NSSM has had
@@ -2045,16 +2131,17 @@ processor". The Windows tray shows "Running on the CPU" and its engine updater k
 
 One bash file; the app is a base64 tar.gz in a here-document (`payload()`), extracted with `tar`.
 Steps: checks (Linux, x86_64/arm64, curl/tar/base64/sha512sum, Ubuntu version warning) → folders
-(`data-dir.txt` as on Windows) → GPU or CPU (`nvidia-smi`; driver ≥ 525) → stop a running copy
-(`systemctl stop`, then `stop.sh --all`) → Python (`/usr/bin/python3*` first; server mode installs
-`python3-venv` with apt if needed) → app files + venv (`pip install` the runtime packages, no tray
-packages) → engine → model/vision/embeddings → `config.json` (merged by a Python snippet, `0600`) →
-password → server or desktop parts → health check.
+(`data-dir.txt` as on Windows) → GPU or CPU (`nvidia-smi`; driver ≥ 525) → Python (`/usr/bin/python3*` first; server
+mode installs `python3-venv` with apt if needed) → unpack, `packages.py get` (§15.1), engine,
+model/vision/embeddings and Caddy, all while the old server runs → wait for replies, stop the server
+(not Caddy) → app files, `packages.py install` (no tray packages), engine → `config.json` (merged by a
+Python snippet, `0600`) → password → server or desktop parts → health check. As on Windows a failed
+update goes back to the version that worked; an EXIT trap (`on_exit`) does it, so Ctrl+C counts too.
 
 **Engine choice** (`llm_server.py engine-pick`, `engine_for_tag`; both installers): the release
 `ENGINE_TAG` in `models.py`, whose files are checked against `ENGINE_SHA256`; CUDA 13.5 with driver
-≥ 580, else 12.8 (Windows 12.4), each with its `cudart` file. An installed engine of the same kind that
-is newer (tray update) is kept. `--engine-tag` / `-EngineTag` uses another release, unchecked;
+≥ 580, else 12.8 (Windows 12.4), each with its `cudart` file. A newer installed engine
+(tray update) is kept if the machine can run it: CPU for CPU, or any CUDA version up to the driver's. `--engine-tag` / `-EngineTag` uses another release, unchecked;
 `--engine-file` uses a downloaded tarball. The tray's updater still offers the newest release, checks it
 against GitHub's `digest` and rolls back if the model doesn't load. The
 tarball's top folder is stripped; cudart's libraries go next to `llama-server`, which finds them through
@@ -2077,7 +2164,7 @@ keys, all other keys in config.json. The Windows installer got the same embeddin
 Program folder `/opt/llm-server` is root-owned and not writable by either user. The data folder is
 `0711 llmserver` (others may only pass through to `caddy/`), every entry inside `go-rwx`; `caddy/` is
 `llmcaddy` only. The Caddyfile is the Windows one (admin off, h1/h2, HSTS, `X-Forwarded-For
-{remote_host}`, `flush_interval -1`), plus `tls internal` with `--tls-internal`. ufw (if active) gets
+{remote_host}`, `flush_interval -1`, `lb_try_duration 45s`), plus `tls internal` with `--tls-internal`. ufw (if active) gets
 80/443; ports already in use are reported; the domain's DNS is checked.
 
 **No systemd** (containers, `--no-systemd`): units are still written (and pass `systemd-analyze verify`),
@@ -2262,8 +2349,10 @@ Not done yet (planned after the real Windows test): 3. split `llm_server.py` int
 
 ## 27. Status, open work and history (moved from CLAUDE.md)
 
-Moved here word for word on 2026-12-20 so CLAUDE.md stays a short map. Update this section, not
-CLAUDE.md, when verification results or plans change; keep CLAUDE.md's "Open work" summary in step.
+This snapshot records the project as of 2026-12-20. Its task list and descriptions
+of the UI, storage and test coverage are historical. For current behavior see
+[developer notes](CLAUDE.md), [answer plans](ANSWER_PLANS.md), [Office MCP](OFFICE_MCP.md)
+and the [changelog](CHANGELOG.md).
 
 ### 27.1 Status and verification history
 
@@ -2433,7 +2522,7 @@ install, all-users Python, 27B/35B-A3B GGUF file names and VRAM fit, WinSW SHA-2
 **2. Known gaps / tech debt**
 - (Done 2026-12-20, §29: `llm_server.py` split into the `llmserver/` package, the page into `app.css` + `app-*.js`.)
 - Ollama-only apps on other devices must send a key header (many can't).
-- No UI for backups yet (API + CLI only); no restore command (manual copy, see README).
+- No UI for backups yet (API + CLI only).
 - Validate KB thresholds across multilingual embedding models.
 - Full chat reads assemble ordered messages, including embedded images.
 - (Done 2026-12-21, §30: a Windows server that is killed takes its engines with it, through a job object.)
@@ -2454,7 +2543,7 @@ Built on the cleanup + developer-tooling build. Reference: §9.4. Changes:
 
 - New `office_tools/` (`make_file.py`, `analyze_table.py`, `convert.py`), loaded by `ToolRegistry`
   as built-ins and bundled by both installer builds; new packages `python-pptx>=1.0`, `pint>=0.24`
-  (requirements.txt and both installers).
+  (requirements.txt).
 - `FileStore` + `AttachedFile`, `ToolContext(files=…)`, `ctx.save_file()`, `ctx.take_made()`; the tool
   loop puts made files in the `done` event (`files`); `ChatRequest.file_ids`; `/v1/files/extract`
   `keep`; `GET/DELETE /api/files…`; `files_keep_days`, `files_quota_mb`, `LLM_FILES_DIR`.

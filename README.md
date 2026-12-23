@@ -1,6 +1,8 @@
 # llm_server
 
-**[Installation guide](INSTALL.md)** · [Download v1.0.0](https://github.com/harryhoang011288/llm_server/releases/tag/v1.0.0)
+**[Installation guide](INSTALL.md)** · [Changes](CHANGELOG.md) · [Technical reference](TECHNICAL.md) · [Download v1.0.0](https://github.com/harryhoang011288/llm_server/releases/tag/v1.0.0)
+
+> **Which build are you using?** This guide covers current source. The [v1.0.0 guide](https://github.com/harryhoang011288/llm_server/blob/v1.0.0/README.md) matches the published installers. Both builds report version 1.0.0. Current source includes Office MCP and answer plans and uses **data format 2**. [Back up before upgrading](INSTALL.md#updates-and-recovery).
 
 A self-hosted LLM server for a machine with an NVIDIA GPU, or just a CPU. The main target is a
 **cloud GPU VM running Windows Server**, reached by everyone at a public HTTPS address; it also
@@ -140,7 +142,8 @@ still make mistakes. Check important claims against the cited passages.
   testing known matches and misses with your embedding model. The floor is stored for
   the chat and embedding model pair. Exact keyword hits remain eligible.
 - In OpenAI chat requests, set `"quality_profile": "research"` to opt in. The optional
-  `top_k`, `min_p` and `repeat_penalty` fields also work inside Ollama `options`.
+  `top_k`, `min_p`, `repeat_penalty`, `stop` and `seed` fields also work inside Ollama `options`.
+  `response_format` (`json_object` or `json_schema`) asks the engine for JSON.
 
 ### Organize and find chats
 
@@ -324,7 +327,7 @@ Installer options:
 - `-BackupDir <path>`, `-BackupKeep 14`: daily backups (on by default only in server mode)
 - Server mode: `-ServerMode`, `-Domain <name>`, `-AcmeEmail <email>`, `-ProxyPort 8001`, `-WinSWSha256 <hash>`
 
-Running the installer again updates the server and the engine and keeps your model. Settings are stored in `%LOCALAPPDATA%\LLMServer\config.json`, and logs in the `logs` folder next to it. The Start menu has **LLM Chat**, **Stop LLM Server** and **Uninstall LLM Server**.
+Running the installer again updates the server and the engine and keeps your model. Downloads happen first, so the server is only away while files are swapped and the model loads. On a Windows PC the model even stays loaded, unless the update changes the model, the engine or their settings. Requests that arrive meanwhile, also from apps, wait and are answered by the new version, so set an app's timeout to a minute or more. Running replies get up to 60 seconds to finish, the chat page shows "Restarting…" and sends a waiting message by itself, and the new version is first tried out next to the running one. If it still doesn't work after the switch, the previous one is started again with your settings and data. Settings are stored in `%LOCALAPPDATA%\LLMServer\config.json`, and logs in the `logs` folder next to it. The Start menu has **LLM Chat**, **Stop LLM Server** and **Uninstall LLM Server**.
 
 To rebuild the installer after changing the code, run `python windows/build.py`.
 
@@ -351,6 +354,8 @@ over an unversioned build has no compatible snapshot.
    on Linux or `.\venv\Scripts\python.exe -I .\rollback.py --restore` on Windows.
    Use the installation owner's permissions.
 3. Start the service or desktop app again and verify `/health`.
+
+This is for going back later: an update that fails goes back by itself.
 
 Rollback swaps application directories only. It requires an older version with
 the same declared `DATA_FORMAT`. It leaves the database, configuration, models,
@@ -502,7 +507,7 @@ Each flag can also be set with an environment variable (`LLM_` plus the name in 
 | `--no-cors` | | Don't allow browser apps on other sites |
 
 The CLI has other modes: `set-password --config config.json [--user NAME] [--remove]`, `chat --model ...`
-(chats in the terminal), `backup --config ... --backup-dir ...`, and three the installers use:
+(chats in the terminal), `backup --config ... --backup-dir ...`, `restore` ([Backups](#backups)), and three the installers use:
 `hardware` (GPU or CPU, memory, cores as JSON), `recommend --vram-mb N` / `recommend --device cpu
 [--ram-mb N --cores N]` (model, context and replies at once) and `engine-pick` (which llama.cpp
 files to download for `--os linux|windows`, `--device`, `--driver-major`, from `--releases <json>`
@@ -633,13 +638,14 @@ When requests compete, the scheduler rotates among users and gives interactive
 replies the largest share. Tool continuations, background runs and summaries
 each get turns. Requests waiting at least 30 seconds move ahead in arrival order.
 Long prompts can wait even with a free slot when their estimated prompt, images
-and requested reply would exceed the shared context. The estimate is approximate
-and the engine can still reach its context limit.
+and requested reply would exceed the shared context. The scheduler may let one small request use spare
+context while a larger one waits. The larger request then keeps priority. Estimates
+can differ from the engine’s actual token count.
 
-By default, **2 replies are generated at once** with a **16K** shared context. That's the recommended setting for an 8 GB GPU like the RTX 3070. Further requests wait in a queue (up to 16, then "Server busy"). In the chat page, the admin can set **Settings > Replies at once** to 2 or 4, and change the **Context size**. The command-line equivalents are `--parallel` and `--ctx`, stored in `config.json` as `parallel` and `ctx`.
+By default, **2 replies are generated at once** with a **16K** shared context. That's the recommended setting for an 8 GB GPU like the RTX 3070. Further requests wait in a queue (up to 16, then "Server busy"). In the chat page, the admin can set **Settings > Replies at once** to 1, 2, 3 or 4, and change the **Context size**. The command-line equivalents are `--parallel` and `--ctx`, stored in `config.json` as `parallel` and `ctx`.
 
 - With more than one, llama-server runs that many slots with a **unified KV cache** (`-np N --kv-unified`). The context becomes one shared pool: a single conversation can still use all of it, but several long conversations at the same time can run out.
-- Each reply streams somewhat slower, but nobody waits for another person's answer to finish.
+- Concurrent replies can stream more slowly. A free slot still needs enough context for the next request.
 - Raising the context uses more GPU memory. If the model fails to load afterwards, pick a lower value.
 - The context is kept at 8 bits (`--kv-cache q8_0`, the default), which takes about half the memory of
   the older 16-bit setting, so the same GPU holds about twice the context. With an engine that can't do
@@ -761,11 +767,11 @@ runs first and repeat in pairs to reduce bias from cached prompts and variable r
 
 - **Admin:** the PC itself is always the admin, with no sign-in. Elsewhere, sign in as `admin`. An existing password becomes the admin's password. **Set password** in the Start menu changes it.
 - **Members:** the admin adds them in the chat page under **Settings > Users…**. Each member gets a username and password, and can change their password under Settings.
-- **Limits** are set per member: messages per day, tokens per day, space for saved chats (500 MB unless you change it), and which features they can use (Web search, Docs and which collections, Tools and which ones, uploading files and images, Thinking). Limits reset at midnight. Memory summaries don't count as messages, and neither does an app sending back its tools' results (the tokens still count); a member gets at most 8 of these per message sent that day, so they can't be used to get past the message limit. The admin has no limits.
+- **Limits** are set per member: messages per day, tokens per day, space for saved chats (500 MB unless you change it), and which features they can use (Web search, Docs and which collections, Tools and which ones, uploading files and images, Thinking). Daily message and token allowances reset at midnight. Saved chats continue to count toward storage until deleted. Memory summaries don't count as messages, and neither does an app sending back its tools' results (the tokens still count); a member gets at most 8 of these per message sent that day, so they can't be used to get past the message limit. The admin has no limits.
 - **Private chats:** each person's chats are stored on the server under their account (`accounts.db` next to `config.json`). They follow that person to every device and nobody else can see them. Chats that were saved in a browser before accounts existed move into the first account that signs in there.
 - **Admin only:** models, downloads, the knowledge base (members can search the collections they're allowed), app keys, users, search settings, and phone and home-network setup. Disabling a member, or changing their password, signs them out everywhere.
 - **App keys** belong to a user. When an app uses a key, it gets that user's limits and is counted in their usage stats. The Usage panel shows a **By user** table to the admin. Members see only their own usage.
-- New requests enter in arrival order. A workflow waiting on a tool can lend its model slot to another request. Returning workflows get priority for their next inference round. A full queue returns HTTP 503 before streaming starts.
+- A workflow releases its model slot during a tool call and competes for another turn when the result is ready. See [Replies at once](#replies-at-once) for scheduling and queue limits.
 - If long prompts need more time, set `first_token_timeout` in `config.json` and restart the server.
   Set `idle_timeout` for long pauses between tokens. Both accept positive seconds, including fractions.
   Direct launches can use `LLM_FIRST_TOKEN_TIMEOUT` and `LLM_IDLE_TIMEOUT`. Queue time is excluded.
@@ -779,7 +785,7 @@ runs first and repeat in pairs to reduce bias from cached prompts and variable r
 
 The server owner keeps a knowledge base in the chat page under **Settings > Knowledge base…**. The owner is anyone on the PC itself, or signed in with the password.
 
-- Create **collections** (for example "Work" or "Manuals") and drop files into them: PDF, Word (.docx), Excel (.xlsx), text, Markdown, CSV or code, up to 50 MB each. Files and their index are stored on the server in `knowledge/`.
+- Create **collections** (for example "Work" or "Manuals") and drop files into them: PDF, Word (.docx), Excel (.xlsx), text, Markdown, CSV or code, up to 30 MiB each. Files and their index are stored on the server in `knowledge/`.
 - Each file is split into passages of about 900 characters, keeping PDF page numbers. Passages are indexed by meaning, using the embedding model, and by keywords, using SQLite's full-text search. Search combines both. Without an embedding model it uses keywords only, and documents are upgraded automatically once one is available.
 - In a chat, turn on **Docs** and pick the collections to use. The model calls `search_documents` when a question needs your files, and its answer cites them as [1], [2]. The citation links open the file at the right page. Docs works alongside automatic web search.
 - Include exact identifiers such as `E731` or `v3.1.4` in the question. The server favors literal matches. If the document tool cannot find the requested identifier, try a broader description. Short follow-ups can reuse a single technical subject from the previous user turn or a labeled chat note. This automatic expansion only applies to document searches.
@@ -908,7 +914,7 @@ msgs += [r.choices[0].message, {"role": "tool", "tool_call_id": call.id, "conten
 print(client.chat.completions.create(model="local", messages=msgs, tools=[weather]).choices[0].message.content)
 ```
 
-With automatic server tools, clear English and Vietnamese requests can narrow the list of built-in functions sent to the model. Routing uses the latest user question and attachment types. It keeps custom plugins, skips mixed client-tool requests, and falls back to the permitted list for unclear intent. It never enables a disabled tool. Web and document search retain their own switches.
+With automatic server tools, clear English and Vietnamese requests can narrow the list of built-in functions sent to the model. Routing uses the latest user question and attachment types. It keeps custom plugins, skips mixed client-tool requests, and falls back to the permitted list for unclear intent. It never enables a disabled tool. In web chat, search is automatic for accounts with web access. Enable **Docs** to search selected collections.
 
 For read-only spreadsheet analysis, specify the filename, worksheet and measure when there are several choices. The server can ask for one missing choice at a time before calling a tool. Reply with the exact name and keep the originals attached. For example, after selecting a file and sheet, ask “Use the same file and sheet. Sum Gross instead of Net.” A new request that omits a file or sheet without referring back can trigger a new question.
 
@@ -983,12 +989,14 @@ consistent. Models aren't included, since they can be downloaded again.
 - Back up now: `POST /api/backups` (admin), or
   `python llm_server.py backup --config <data>\config.json --backup-dir <folder>`.
 - List: `GET /api/backups`. Results are logged in `logs\backup.log`.
-- To restore, stop the server (`Stop-Service LLMServer` on a Windows server, `sudo systemctl stop
-  llm-server` on Linux) and close reporting connections. Move the old `stats.db` and any matching
-  `-wal` and `-shm` files aside together. Copy `config.json` and `accounts.db` into the data folder, `stats.db` into
-  its `logs` folder and the zip's `knowledge` folder over the data folder's, then start it again.
-  On a Linux server, give the files back to the service: `sudo chown -R llmserver:llmserver <data>`
-  (then `sudo chown -R llmcaddy:llmcaddy <data>/caddy`).
+- Before every update the installer makes one too, also without a backup folder set (then in
+  `<data folder>\backups`, keeping 3). `-NoBackup` / `--no-backup` skips it.
+- To restore, stop the server and run this in the installation folder. It takes the newest backup, or
+  the one named with `--file <zip>`, asks first, and keeps the replaced data in a `before-restore-…` folder:
+  - Windows PC: `.\stop.ps1`, then `.\venv\Scripts\python.exe app\llm_server.py restore`, then `.\run.ps1`
+  - Windows server (as administrator): `Stop-Service LLMServer`, the same command, `Start-Service LLMServer`
+  - Linux: `sudo ./stop.sh`, `sudo venv/bin/python app/llm_server.py restore`, `sudo ./run.sh`
+    (without `sudo` for a desktop install)
 - The command-line backup finds `logs` and `knowledge` next to `config.json` (the data folder);
   on a Linux server run it as the service user:
   `sudo -u llmserver /opt/llm-server/venv/bin/python /opt/llm-server/app/llm_server.py backup --config <data>/config.json --backup-dir <data>/backups`.

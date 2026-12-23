@@ -181,13 +181,29 @@ def _tie_to_this_process(proc: subprocess.Popen):
         print("Note: couldn't tie the engine to the server process:", e)
 
 
+def use_job(handle):
+    """Windows: the job of engines taken over from another server (takeover.py). New engines go in it too."""
+    global _JOB
+    k32, own = _windows_job()
+    k32.CloseHandle(own)
+    _JOB = (k32, handle)
+
+
 def stop_all_engines():
     for e in list(_ENGINES):
-        e.close()
+        e.leave()
 
 
 class IncompleteGeneration(RuntimeError):
     """The engine closed its event stream without a terminal signal."""
+
+
+class EngineError(RuntimeError):
+    """The engine refused the request. `status` is the engine's HTTP status (4xx = the request's fault)."""
+
+    def __init__(self, status: int, detail: str):
+        super().__init__(f"engine error {status}: {detail}")
+        self.status = status
 
 
 class EmbeddingInputError(RuntimeError):
@@ -208,7 +224,7 @@ class CompletionStream(Backend):
             async with client.stream("POST", self.base + "/v1/chat/completions", json=body, headers=self.headers) as response:
                 if response.status_code != 200:
                     detail = (await response.aread()).decode(errors="replace")[:300]
-                    raise RuntimeError(f"engine error {response.status_code}: {detail}")
+                    raise EngineError(response.status_code, detail)
                 metadata = {}
                 finished = False
                 async for line in response.aiter_lines():
@@ -277,14 +293,17 @@ class CompletionStream(Backend):
 
     def stream(self, messages, cancel, max_tokens=512, temperature=0.7, top_p=0.9,
                template_kwargs=None, tools=None, tool_choice=None, parallel_tool_calls=None,
-               top_k=None, min_p=None, repeat_penalty=None):
+               top_k=None, min_p=None, repeat_penalty=None, stop=None, seed=None, response_format=None):
         if not self.vision:
             messages = text_only(messages)
         body = {"messages": messages, "stream": True, "max_tokens": max_tokens,
                 "cache_prompt": self.cache_prompt,
                 "temperature": temperature, "top_p": top_p,
                 "stream_options": {"include_usage": True}}
-        for key, value in (("top_k", top_k), ("min_p", min_p), ("repeat_penalty", repeat_penalty)):
+        if isinstance(stop, str):
+            stop = [stop]
+        for key, value in (("top_k", top_k), ("min_p", min_p), ("repeat_penalty", repeat_penalty),
+                           ("stop", stop or None), ("seed", seed), ("response_format", response_format)):
             if value is not None:
                 body[key] = value
         stats, calls = {}, {}
@@ -350,6 +369,22 @@ class LlamaServerBackend(CompletionStream):
     in <think>...</think> so clients and the web page see one consistent format.
     """
 
+    wish = None     # what it was started for (takeover.py)
+    handed = False  # an update passes it on to the next server
+
+    @classmethod
+    def running(cls, state, proc, draft_depth):
+        """An engine that another server started (takeover.py)."""
+        import httpx
+        self = cls.__new__(cls)
+        vars(self).update(state)
+        self.proc, self.draft_window = proc, None if draft_depth is None else tuning.DraftWindow(draft_depth)
+        self._ssl_context = httpx.create_ssl_context(trust_env=False)
+        self.client = httpx.Client(timeout=120, trust_env=False, verify=self._ssl_context)
+        _ENGINES.add(self)
+        atexit.register(self.leave)
+        return self
+
     def __init__(self, exe: str, model: str, n_ctx: int, gpu_layers: int,
                  extra_args: str = "", log_dir: Optional[str] = None,
                  mmproj: Optional[str] = None, chat: bool = True,
@@ -408,7 +443,7 @@ class LlamaServerBackend(CompletionStream):
                                      creationflags=flags)
         _tie_to_this_process(self.proc)
         _ENGINES.add(self)  # tracked even while still loading, so shutdown can stop it
-        atexit.register(self.close)
+        atexit.register(self.leave)
         # Reuse the trust store, not sockets or event loops. Rebuilding it in
         # each streaming worker adds latency even for plain loopback HTTP.
         self._ssl_context = httpx.create_ssl_context(trust_env=False)
@@ -449,6 +484,11 @@ class LlamaServerBackend(CompletionStream):
         except OSError:
             return "(no log)"
 
+    def leave(self):
+        """This server ends."""
+        if not self.handed:
+            self.close()
+
     def close(self):
         _ENGINES.discard(self)
         if getattr(self, "proc", None) and self.proc.poll() is None:
@@ -476,16 +516,17 @@ class ModelHolder(Backend):
     (with the llama.cpp engine) watches it: if the engine exits, stops answering or
     fails to load, it is restarted, at most 5 times in 10 minutes."""
 
-    def __init__(self, args):
+    def __init__(self, args, ready: Optional[Backend] = None):
         self.args = args
-        self.backend: Optional[Backend] = None
+        self.backend: Optional[Backend] = ready  # still loaded from before an update (takeover.py)
         self.error: Optional[str] = None
         self.watch = {"restarts": 0, "last": None, "gave_up": False}
         self._closing = threading.Event()
         self.configuring = False
         self.settings_error = None
         self._recent = []  # times of recent automatic restarts
-        threading.Thread(target=self._load, daemon=True).start()
+        if not ready:
+            threading.Thread(target=self._load, daemon=True).start()
         if getattr(args, "llama_server", None):
             threading.Thread(target=self._watchdog, daemon=True).start()
 
@@ -640,7 +681,7 @@ class ModelHolder(Backend):
     def close(self):
         self._closing.set()
         if self.backend and hasattr(self.backend, "close"):
-            self.backend.close()
+            getattr(self.backend, "leave", self.backend.close)()
 
     def switch(self, model: str, mmproj: Optional[str]):
         """Unloads the current model and loads another one in the background."""
@@ -679,6 +720,8 @@ def load_backend(args) -> Backend:
     if args.model == "echo":
         return EchoBackend()
     if args.llama_server:
+        from . import takeover
+        wish = takeover.wish("chat", args)
         print(f"Loading {args.model} with llama-server (GPU layers: {args.gpu_layers}) ...")
         cache_mb = getattr(args, "prompt_cache_mb", None)
         if cache_mb is None:
@@ -724,6 +767,7 @@ def load_backend(args) -> Backend:
             b.requested_kv_cache = getattr(args, "requested_kv_cache", kv)
             b.batch_size = batch
             b.ubatch_size = micro if batch else None
+            b.wish = wish
             return b
         if not plan["use"] and plan["model"] and plan["reason"]:
             print("Draft model not used:", plan["reason"])

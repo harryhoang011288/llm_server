@@ -3,9 +3,9 @@
 For multi-file XLSX analysis, clarification, bilingual follow-ups and verified
 exports, see the [spreadsheet workflow benchmark](WORKFLOW_BENCHMARK.md).
 
-Run `python tools/benchmark_tools.py --output replay.json` for deterministic CI replay.
+From the repository root, run `python tools/benchmark_tools.py --output tools-replay.json` for deterministic CI replay.
 The scripted backend supplies the expected calls and final response, exercising
-dispatch and scoring. This is a fixture check and cannot measure model accuracy.
+dispatch and scoring. A full scripted run should report `success: [280, 280]` and zero errors. This is a fixture check and cannot measure model accuracy.
 
 For natural-language decisions, start an isolated instruction model with at least
 4096 tokens of context. Run `python tools/benchmark_tools.py --port 8000 --output off.json`

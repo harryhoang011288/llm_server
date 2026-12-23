@@ -1,0 +1,86 @@
+"""OpenAI/Ollama request options reach the engine, and bad requests get 4xx instead of 500."""
+from conftest import FAKE_ENGINE
+
+
+def test_stop_seed_and_response_format_reach_the_engine(make_server):
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "Qwen3-4B.gguf")
+    fmt = {"type": "json_object"}
+    assert s.chat(stop=["5"], seed=42, response_format=fmt).is_success
+    assert s.engine_requests()[-1]["extras"] == {"stop": ["5"], "seed": 42, "response_format": fmt}
+    assert s.chat(stop="END").is_success  # a single string is sent as a list
+    assert s.engine_requests()[-1]["extras"] == {"stop": ["END"]}
+    s.stream(stop=["x"], seed=7)
+    assert s.engine_requests()[-1]["extras"] == {"stop": ["x"], "seed": 7}
+    assert s.chat(response_format={"type": "text"}).is_success  # the default: nothing to send
+    assert s.engine_requests()[-1]["extras"] == {}
+    msgs = [{"role": "user", "content": "hi"}]
+    assert s.post("/api/chat", json={"messages": msgs, "stream": False,
+                                     "options": {"stop": ["5"], "seed": 3}}).is_success
+    assert s.engine_requests()[-1]["extras"] == {"stop": ["5"], "seed": 3}
+
+
+def test_bad_requests_are_client_errors(make_server):
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "Qwen3-4B.gguf")
+    before = len(s.engine_requests())
+    for body, code in [
+        ({"messages": []}, 400),
+        ({"messages": [{"role": "system", "content": "only rules"}]}, 400),
+        ({"messages": [{"role": "assistant", "content": "hello"}]}, 400),
+        ({"messages": [{"role": "wizard", "content": "hi"}]}, 400),
+    ]:
+        r = s.post("/v1/chat/completions", json=body)
+        assert r.status_code == code, (body, r.text)
+    for bad in ({"max_tokens": 0}, {"max_tokens": -1}, {"max_completion_tokens": 0}, {"temperature": -1},
+                {"temperature": 2.5}, {"top_p": 1.5}, {"seed": "x"}, {"stop": ["a"] * 17}):
+        assert s.chat(**bad).status_code == 422, bad
+    r = s.post("/v1/chat/completions", content=b'{"messages":[{"role":"user","content":"hi"}],"temperature":NaN}',
+               headers={"Content-Type": "application/json"})
+    assert r.status_code == 422, r.text
+    assert s.chat(n=2).status_code == 400
+    assert s.chat(n=1).is_success
+    assert s.chat(logprobs=True).status_code == 400
+    assert s.chat(response_format={"type": "xml"}).status_code == 400
+    assert s.post("/api/chat", json={"messages": [], "stream": False}).status_code == 400
+    assert s.post("/api/chat", json={"messages": [{"role": "user", "content": "hi"}], "stream": False,
+                                     "options": {"seed": 1.5}}).status_code == 400
+    assert len(s.engine_requests()) == before + 1  # only the n=1 request reached the engine
+
+
+def test_engine_refusal_is_a_400(make_server):
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "Qwen3-4B.gguf")
+    r = s.chat("engine rejects this")
+    assert r.status_code == 400, r.text
+    assert "Failed to load image" in r.text
+    r = s.post("/api/chat", json={"messages": [{"role": "user", "content": "engine rejects this"}], "stream": False})
+    assert r.status_code == 400, r.text
+    assert s.chat().is_success  # the engine is still fine afterwards
+
+
+def test_unpaired_surrogates_are_refused(make_server):
+    """JSON can carry half of a surrogate pair (an emoji cut in two), UTF-8 can't: this was a crash."""
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "Qwen3-4B.gguf")
+    json_type = {"Content-Type": "application/json"}
+    ok = '{"messages":[{"role":"user","content":"hi"}],"stream":false%s}'
+    for path in ("/v1/chat/completions", "/api/chat"):
+        r = s.post(path, content=ok.replace("hi", "x\\ud800y") % "", headers=json_type)
+        assert r.status_code == 400 and "Unicode" in r.text, (path, r.text)
+    r = s.post("/v1/chat/completions", content=ok % ',"stop":["\\udc00"]', headers=json_type)
+    assert r.status_code == 400, r.text
+    assert not s.engine_requests()
+    for path in ("/v1/embeddings", "/api/embed", "/v1/kb/search"):
+        r = s.post(path, content='{"input":"x\\ud800y","query":"x\\ud800y"}', headers=json_type)
+        assert r.status_code == 400 and "Unicode" in r.text, (path, r.text)
+    r = s.post("/v1/chat/completions", content=ok.replace("hi", "\\ud83c\\udf89") % "", headers=json_type)
+    assert r.is_success, r.text  # a whole pair is an ordinary emoji
+
+
+def test_head_requests(make_server):
+    s = make_server()
+    for path in ("/", "/login", "/health"):
+        r, get = s.client.head(path), s.client.get(path)
+        assert r.status_code == get.status_code == 200 and not r.content, path
+        assert r.headers["content-type"] == get.headers["content-type"]
+    away = {"X-Forwarded-For": "8.8.8.8"}  # not this PC: HEAD gets no more than GET does
+    r = s.client.head("/", headers=away)
+    assert r.status_code == 307 and r.headers["location"] == "/login"
+    assert s.client.head("/health", headers=away).status_code == s.client.get("/health", headers=away).status_code == 401

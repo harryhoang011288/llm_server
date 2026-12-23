@@ -15,6 +15,7 @@ from .paths import HERE
 from .releases import VERSION
 from .accounts import Auth, EXTRAS_FREE, EXTRAS_PER_MESSAGE, MIN_PASSWORD
 from .backends import Backend, EmbeddingInputError, stop_all_engines, text_only
+from .chat_service import BAD_UNICODE, utf8_safe
 from .embeddings import EmbedHolder, EmbeddingBatcher
 from .models import ModelManager
 from .monitoring import ResourceMonitor, prometheus
@@ -25,6 +26,7 @@ from .routing import Router
 from .stats import AccountingUnavailable, Stats
 from .tools import Tool
 
+LOADING_WAIT = 120  # seconds an app's request waits for a model that is still loading
 MAX_BODY = 64 * 1024 * 1024  # one request: fits a 40 MB chat or a 30 MB file
 
 
@@ -92,6 +94,18 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
     async def worker_busy(request, exc):
         return JSONResponse({"detail": str(exc)}, status_code=503)
 
+    from fastapi.exceptions import RequestValidationError
+    from fastapi.exception_handlers import request_validation_exception_handler
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(request, exc):
+        """FastAPI's own 422, but without echoing an input JSON can't hold (NaN, Infinity): that crashed into a 500."""
+        try:
+            return await request_validation_exception_handler(request, exc)
+        except ValueError:
+            errors = [{k: v for k, v in e.items() if k not in ("input", "ctx")} for e in exc.errors()]
+            return JSONResponse({"detail": errors}, status_code=422)
+
     app.state.draining = False
     app.mount("/static", StaticFiles(directory=os.path.join(HERE, "static")), name="static")
     state = {"sched": Scheduler(backend, max_queue, parallel)}  # needs Python 3.10+
@@ -155,7 +169,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
                 # changing account limits or mutating the stored user.
                 u = request.state.user = dict(u, restrict_web=True)
             if request.state.via == "session" and u.get("must_change") and path not in CHANGE_PATHS:
-                if request.method == "GET" and path == "/":
+                if request.method in ("GET", "HEAD") and path == "/":
                     return RedirectResponse("/login?change=1")
                 return JSONResponse(status_code=403, content={
                     "detail": f"Choose a new password of at least {MIN_PASSWORD} characters first",
@@ -166,7 +180,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
             if admin_area and (u["role"] != "admin" or request.state.via == "key"):
                 return JSONResponse(status_code=403, content={"detail": "Only the admin can do this"})
             return await call_next(request)
-        if request.method == "GET" and path == "/":
+        if request.method in ("GET", "HEAD") and path == "/":
             return RedirectResponse("/login")
         if Auth.from_this_pc(request) and Auth.cross_site_reason(request):
             return JSONResponse(status_code=403, content={"detail":
@@ -350,7 +364,24 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
             raise HTTPException(status_code=403, detail="Your account can't send images")
         return user, lim
 
-    def require_model():
+    loading = {"waiting": 0}
+
+    async def while_loading(holder):
+        """An app's request that arrives while a model loads (after a start, an update or a model switch) waits
+        for it, as in the queue for a busy one. The caller then checks whether the model works."""
+        if getattr(holder, "status", "ok") != "loading" or loading["waiting"] >= max_queue:
+            return
+        loading["waiting"] += 1
+        try:
+            end = time.monotonic() + LOADING_WAIT
+            while holder.status == "loading" and time.monotonic() < end and not app.state.draining:
+                await asyncio.sleep(0.1)
+        finally:
+            loading["waiting"] -= 1
+
+    async def require_model(wait: bool):
+        if wait:
+            await while_loading(backend)
         status = getattr(backend, "status", "ok")
         if status != "ok":
             raise HTTPException(status_code=503, detail=(
@@ -388,8 +419,11 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
             texts = [texts]
         if not isinstance(texts, list) or not texts or not all(isinstance(t, str) for t in texts):
             raise HTTPException(400, "'input' must be a string or a nonempty list of strings")
+        if not utf8_safe(texts):
+            raise HTTPException(400, BAD_UNICODE)
         if not embedder:
             raise HTTPException(status_code=501, detail="Embeddings are not enabled")
+        await while_loading(embedder)
         await enforce(request)
         toks = sum(len(t) // 4 + 1 for t in texts)
         await reserve(request, cost=toks, endpoint=endpoint)
@@ -426,6 +460,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
         return Response(prometheus(snapshot()), media_type="text/plain; version=0.0.4",
                         headers={"Cache-Control": "no-store"})
 
+    @app.head("/health", include_in_schema=False)  # uptime checkers often send HEAD
     @app.get("/health")
     def health(request: Request):
         s = state["sched"]

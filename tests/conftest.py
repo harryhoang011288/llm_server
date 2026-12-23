@@ -52,10 +52,10 @@ def wait_http(url: str, timeout: float = 30, ok_status=("ok",)) -> dict:
 class Server:
     """A running llm_server.py. Use .get/.post (local = admin) or .remote() (another device)."""
 
-    def __init__(self, folder: Path, args=(), env=None, config=None, wait_status=("ok",)):
+    def __init__(self, folder: Path, args=(), env=None, config=None, wait_status=("ok",), port=None):
         self.dir = folder
         self.dir.mkdir(parents=True, exist_ok=True)
-        self.port = free_port()
+        self.port = port or free_port()
         self.config = self.dir / "config.json"
         self.config.write_text(json.dumps({"port": self.port, **(config or {})}))
         self.log_path = self.dir / "server.log"
@@ -149,8 +149,8 @@ def make_server(tmp_path):
     """make_server(*args, env=..., config=..., name=...) -> Server (stopped after the test)."""
     servers = []
 
-    def make(*args, env=None, config=None, name=None, wait_status=("ok",)):
-        s = Server(tmp_path / (name or f"srv{len(servers)}"), args, env, config, wait_status)
+    def make(*args, env=None, config=None, name=None, wait_status=("ok",), port=None):
+        s = Server(tmp_path / (name or f"srv{len(servers)}"), args, env, config, wait_status, port)
         servers.append(s)
         return s
     yield make

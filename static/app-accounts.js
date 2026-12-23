@@ -2,7 +2,7 @@
 // The chat page loads these scripts in order (see index.html); they share one global scope.
 "use strict";
 async function loadMe() {
-  try { me = await api("/api/me"); } catch { me = null; }
+  try { me = await api("/api/me"); } catch {}  // no answer, e.g. during a restart: still the same person
   return me;
 }
 

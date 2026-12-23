@@ -72,6 +72,8 @@ function rememberChat(chat) {
 }
 let searchHits = null;   // server search results while searching
 let me = null;           // {user: {username, role, limits}, local, usage_today}
+const setup = {};        // setup.known: resolved once the page has asked for the model, your account and your tools
+setup.known = new Promise(done => { setup.done = done; });
 const isAdmin = () => !!(me && me.user.role === "admin");
 const lim = () => (me && me.user.role !== "admin" && me.user.limits) || {};
 let current = null;      // the open chat {id, title, updated, messages}
@@ -186,7 +188,7 @@ const readinessLabels = new Map([
   ["ok", "Ready"], ["loading", "Loading…"], ["restarting", "Restarting…"],
   ["draining", "Stopping…"], ["error", "Unavailable"], ["offline", "Offline"]
 ]);
-let healthTimer, healthRequest;
+let healthTimer, healthRequest, lastReady = 0;
 function setReadiness(state) {
   const el = $("serverStatus");
   if (el.dataset.status === state) return;
@@ -217,18 +219,69 @@ async function loadInfo(afterLoad = null) {
     $("appVersion").textContent = j.app_version ? "LLM Server v" + j.app_version : "";
     info = { ...info, local: j.local, vision: !!j.vision, ctx: j.ctx, model: j.model };
     state = readinessLabels.has(j.status) ? j.status : "error";
-    if (state === "ok") loadQuality(j.model, j.embedding_model);
+    if (state === "ok" || state === "loading") loadQuality(j.model, j.embedding_model);
   } catch {
     if (request !== healthRequest) return;
     state = "offline";
   } finally {
     clearTimeout(timeout);
   }
+  if (state === "ok") lastReady = Date.now();
+  // Gone a moment ago: most likely an update or a restart, back within a minute.
+  else if (state === "offline" && Date.now() - lastReady < 120000) state = "restarting";
   setReadiness(state);
-  const retry = state === "loading" || state === "offline" || state === "draining";
+  const retry = state !== "ok" && state !== "error";
   const delay = state === "ok" ? 15000 : state === "loading" ? 2000 : 3000;
   healthTimer = setTimeout(() => loadInfo(retry ? afterLoad : null), delay);
   if (!retry && typeof afterLoad === "function") afterLoad();
+}
+
+// Waits while the server restarts or loads its model (at most 3 minutes). True once it's ready after
+// a wait; false if it didn't need one, so whatever went wrong wasn't a restart.
+async function waitForServer(signal, status) {
+  const end = Date.now() + 180000;
+  for (let waited = false; ; waited = true) {
+    let state = "offline";
+    try {
+      const r = await fetch("/health", { cache: "no-store", signal });
+      if (r.status < 500) state = r.ok ? (await r.json()).status : "ok";
+    } catch (e) { if (signal.aborted) throw e; }
+    if (!["offline", "draining", "loading"].includes(state)) return waited && state === "ok";
+    if (Date.now() > end) return false;
+    status(state === "loading" ? "Loading the model…" : "The server is restarting…");
+    await new Promise(resolve => setTimeout(resolve, 1000));
+  }
+}
+
+// During an update connections wait for the new version instead of failing: says so if `work` takes long.
+async function sayIfHeld(work, signal, status) {
+  let done = false, told = false;
+  const slow = setTimeout(async () => {
+    try { await fetch("/health", { cache: "no-store", signal: AbortSignal.timeout(2000) }); }
+    catch { if (!done && !signal.aborted) { told = true; status("The server is restarting…"); } }
+  }, 2000);
+  try { return await work; }
+  finally {
+    done = true;
+    clearTimeout(slow);
+    if (told) status("Waiting for reply…");
+  }
+}
+
+// Sends a chat request; if the server is restarting or loading, sends it once more when it's ready.
+// Safe to repeat: a turn the server already saved is refused by its revision or idempotency key.
+async function sendWhenReady(send, signal, status) {
+  let reply, failure;
+  try {
+    reply = await sayIfHeld(send(), signal, status);
+    if (![502, 503].includes(reply.status)) return reply;
+  } catch (e) {
+    if (!(e instanceof TypeError)) throw e;
+    failure = e;
+  }
+  if (await waitForServer(signal, status)) return send();
+  if (failure) throw failure;
+  return reply;
 }
 
 function needSignIn(r) {

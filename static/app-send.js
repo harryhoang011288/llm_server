@@ -30,18 +30,8 @@ async function changePlan(m, action, row = null) {
 async function generate(cont = null, maxOverride = null, recovery = null, reconnect = null) {
   followLatest();
   const chat = current;  // the reply belongs to this chat even if you switch away
-  let system = chatSystem(chat);
-  const options = answerOptions(chat);
   const planning = recovery?.previous.runMode || $("planningMode").value;
   const review = !reconnect && !recovery && !cont && planning !== "fast" && $("reviewPlan").checked;
-  // Leave the template's reasoning mode to the model for ordinary replies.
-  if (cont || !(isAdmin() || lim().thinking)) {
-    options.chat_template_kwargs = { enable_thinking: false };
-  } else if (!options.quality_profile) {
-    // A new system message would suppress the server's answer profile.
-    const guidance = "Answer straightforward questions directly. Use deeper reasoning only when the task needs it.";
-    system = system ? system + "\n\n" + guidance : guidance;
-  }
   const m = cont || { role: "assistant", createdAt: Date.now(), answer: "", reasoning: null, stats: null };
   const base = cont ? { answer: m.answer, completion: (m.stats && m.stats.completion) || 0 } : null;
   if (reconnect) {
@@ -101,10 +91,23 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
     }
   };
   paint();
+  const waiting = text => { if (controller === active && chat === current) replyStatus(text); };
   try {
+    // Right after the page opened, what this account may use isn't known yet. Stop ends the wait.
     // Use the committed revision even if several saves were queued in this tab.
-    await chat._saving;
+    const cancelled = new Promise(resolve => active.signal.addEventListener("abort", resolve));
+    await sayIfHeld(Promise.race([Promise.all([setup.known, chat._saving]), cancelled]), active.signal, waiting);
     if (active.signal.aborted) return;
+    let system = chatSystem(chat);
+    const options = answerOptions(chat);
+    // Leave the template's reasoning mode to the model for ordinary replies.
+    if (cont || !(isAdmin() || lim().thinking)) {
+      options.chat_template_kwargs = { enable_thinking: false };
+    } else if (!options.quality_profile) {
+      // A new system message would suppress the server's answer profile.
+      const guidance = "Answer straightforward questions directly. Use deeper reasoning only when the task needs it.";
+      system = system ? system + "\n\n" + guidance : guidance;
+    }
     const selected = myTools.map(t => t.name);
     const request = {
         conversation_id: chat.id, revision: chat.revision, continuation: !!cont, system,
@@ -164,9 +167,9 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
         const key = prior[0] === chat.revision && prior[1] ? prior[1] : uid();
         store.set(pendingKey, chat.revision + "/" + key);
         const start = async () => {
-          const created = await fetch("/app/v1/runs", {
+          const created = await sendWhenReady(() => fetch("/app/v1/runs", {
             method: "POST", headers: {...headers(), "Idempotency-Key": key}, body: JSON.stringify(request),
-          });
+          }), active.signal, waiting);
           if (needSignIn(created)) return;
           const result = await created.json();
           if (!created.ok) {
@@ -191,10 +194,10 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
                       {headers: headers(), signal: active.signal});
       if (r.status === 404) terminal = true;
     } else {
-      r = await fetch("/app/v1/chat/completions", {
+      r = await sendWhenReady(() => fetch("/app/v1/chat/completions", {
         method: "POST", headers: headers(), signal: active.signal,
         body: JSON.stringify(request),
-      });
+      }), active.signal, waiting);
     }
     if (needSignIn(r)) return;
     if (!r.ok) {
@@ -324,7 +327,7 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
       respectScroll();
       renderMessages();
       if (raw) updateMeter(m.stats);
-      if (raw && !active.signal.aborted && !failed && $("autoRead").checked && m.answer) toggleRead(m, null);
+      if (raw && !active.signal.aborted && !failed && $("autoRead").checked && m.answer) toggleRead(m);
       if (failed) showError(failed, !m.backgroundRun);
       if (followReply) $("input").focus({ preventScroll: true });
     }
@@ -552,7 +555,8 @@ for (const starter of document.querySelectorAll(".starters button")) {
 $("scrim").onclick = closeSidebar;
 $("toggleSettings").onclick = () => {
   $("toggleSettings").setAttribute("aria-expanded", String($("settings").classList.toggle("open")));
-  if ($("settings").classList.contains("open")) { loadMe().then(renderAccount); loadPhone(); if (isAdmin()) loadSearchSettings(); }
+  if (!$("settings").classList.contains("open")) return;
+  loadMe().then(() => { renderAccount(); loadPhone(); if (isAdmin()) loadSearchSettings(); });
 };
 
 function showAssistant() {

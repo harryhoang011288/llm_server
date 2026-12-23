@@ -1,13 +1,14 @@
 """Command line: terminal chat, set-password and the other modes, main()."""
 
 import argparse
-import json
 import math
 import os
 import sys
 import threading
+import time
 from typing import Optional
 
+from . import handover, takeover
 from . import state as shared
 from .paths import HERE
 from .releases import VERSION
@@ -17,7 +18,7 @@ from .backends import DEFAULT_KV_CACHE, KV_CACHE_TYPES, Backend, ModelHolder, lo
 from .backups import Backups
 from .embeddings import EmbedHolder
 from .knowledge import KnowledgeBase
-from .models import ModelManager, detect_hardware, engine_for_tag, recommend_cpu_settings, recommend_settings
+from .models import ModelManager
 from .stats import Stats
 from .tool_files import FileStore
 from .tool_registry import ToolRegistry
@@ -116,9 +117,8 @@ def files_dir(args) -> str:
 def main():
     p = argparse.ArgumentParser(description="Small self-hosted LLM server")
     p.add_argument("--version", action="version", version=f"LLM Server {VERSION}")
-    p.add_argument("mode", choices=["serve", "chat", "set-password", "backup", "recommend", "hardware",
-                                    "engine-pick"], nargs="?",
-                   default="serve")
+    p.add_argument("mode", choices=["serve", "chat", "set-password", "backup"], nargs="?", default="serve",
+                   help="Also recommend, hardware and engine-pick, for the installers (see each one's --help)")
     p.add_argument("--model", default=env("MODEL", "echo"),
                    help="Path to a .gguf file (with --llama-server), or 'echo' for testing")
     p.add_argument("--ctx", type=int, default=int(env("CTX", 16384)),
@@ -210,16 +210,6 @@ def main():
                    help="How many backups to keep")
     p.add_argument("--backup-hour", type=int, default=int(env("BACKUP_HOUR", 3)),
                    help="Hour of the day (local time) for the daily backup")
-    p.add_argument("--vram-mb", type=int, default=0, help="With recommend: GPU memory in MB")
-    p.add_argument("--ram-mb", type=int, default=0, help="With recommend --device cpu: RAM in MB")
-    p.add_argument("--cores", type=int, default=0, help="With recommend --device cpu: physical CPU cores")
-    p.add_argument("--tag", default=None, help="With engine-pick: this release instead of the tested one")
-    p.add_argument("--installed", default="", help="With engine-pick: the installed build; a newer one is kept")
-    p.add_argument("--os", dest="target_os", choices=["linux", "windows"],
-                   default="windows" if os.name == "nt" else "linux",
-                   help="With engine-pick: which operating system's build")
-    p.add_argument("--driver-major", type=int, default=0, help="With engine-pick: NVIDIA driver major version")
-    p.add_argument("--arch", default="x64", help="With engine-pick: x64 or arm64")
     args = p.parse_args()
     if args.batch_size is not None or args.ubatch_size is not None:
         if not (args.batch_size and args.ubatch_size and 1 <= args.ubatch_size <= args.batch_size <= args.ctx):
@@ -236,23 +226,6 @@ def main():
             p.error(f"--{name.replace('_', '-')} must be a finite positive number")
     if args.device == "cpu":
         args.gpu_layers = 0
-
-    if args.mode == "engine-pick":  # used by the installers: which llama.cpp files to download
-        print(json.dumps(engine_for_tag(args.tag, args.target_os, args.device, args.driver_major, args.arch,
-                                        args.installed)))
-        return
-
-    if args.mode == "hardware":  # used by the installers: GPU or CPU, memory, cores
-        print(json.dumps(detect_hardware()))
-        return
-
-    if args.mode == "recommend":  # used by the installers: settings for this GPU (or CPU)
-        if args.device == "cpu":
-            hw = detect_hardware()
-            print(json.dumps(recommend_cpu_settings(args.ram_mb or hw["ram_mb"], args.cores or hw["cores"])))
-        else:
-            print(json.dumps(recommend_settings(args.vram_mb)))
-        return
 
     if args.mode == "set-password":
         set_password(args.config, args.remove, args.user)
@@ -306,7 +279,8 @@ def main():
                         os.environ.pop("LLM_INFERENCE_KEY", ""))
         except ValueError as exc:
             p.error(str(exc))
-    backend = ModelHolder(args)  # loads in the background
+    ready = takeover.take(args)  # engines an update has kept running
+    backend = ModelHolder(args, ready.get("chat"))  # loads in the background
     models_dir = args.models_dir or (os.path.dirname(os.path.abspath(args.model))
                                      if os.path.isfile(args.model) else os.path.join(HERE, "models"))
     manager = ModelManager(backend, models_dir, args.config)
@@ -315,7 +289,7 @@ def main():
     if read_json(args.config).get("brave_api_key"):
         shared.SETTINGS["brave_api_key"] = read_json(args.config)["brave_api_key"]
     stats = Stats(stats_path())
-    embedder = EmbedHolder(args) if args.embed_model else None
+    embedder = EmbedHolder(args, ready.get("embed")) if args.embed_model else None
     shared.KB = KnowledgeBase(args.kb_dir or os.path.join(HERE, "..", "knowledge"), embedder)
     shared.TOOLS = ToolRegistry(tools_dir(args), args.config)
     cfg = read_json(args.config) if args.config else {}
@@ -338,7 +312,35 @@ def main():
     print(f"Web chat:  http://{args.host}:{args.port}/")
     # Forwarding headers are handled by Auth (only believed from the proxy's port), not by uvicorn.
     class Server(uvicorn.Server):
+        door = asked = None
+
+        async def startup(self, sockets=None):
+            await super().startup(sockets=[])   # the Door accepts instead of uvicorn's own listeners
+            loop = asyncio.get_running_loop()
+
+            def protocol():
+                return self.config.http_protocol_class(config=self.config, server_state=self.server_state,
+                                                       app_state=self.lifespan.state, _loop=loop)
+            self.door = handover.Door(sockets, protocol, loop)
+            self._log_started_message(sockets)
+
+        def idle(self):
+            sched = app.state.scheduler
+            # Requests still being read or answered count too, but not a page's endless event stream.
+            return not (sched.active or sched.waiting or
+                        (self.server_state.tasks and time.monotonic() < self.handed_over + 5))
+
+        def port_changed(self, given):
+            """The update's helper holds the port now: visitors who are still connected come back through it."""
+            self.handed_over = time.monotonic()
+            takeover.handed(given)
+            close = (b"connection", b"close")
+            for place, name in ((self.config, "encoded_headers"), (self.server_state, "default_headers")):
+                setattr(place, name, [h for h in getattr(place, name) if h != close] + [close] * given)
+
         async def shutdown(self, sockets=None):
+            if self.door:
+                await asyncio.to_thread(self.door.close)
             app.state.draining = True
             timer = asyncio.get_running_loop().call_later(args.shutdown_grace, app.state.router.expire)
             try:
@@ -356,30 +358,28 @@ def main():
                     except OSError:
                         pass  # stop.ps1 also removes the marker
                     return True
+            if args.log_dir and counter % 5 == 0 and getattr(backend, "status", "ok") == "ok":
+                note = handover.read(args.log_dir)  # an update asks for the port
+                if note and not note.get("held") and note.get("name") != self.asked:
+                    self.asked = note.get("name")
+                    threading.Thread(target=handover.offer, daemon=True,
+                                     args=(args.log_dir, self.door, self.idle, self.port_changed,
+                                           lambda pid: takeover.offer(pid, backend, embedder))).start()
             return await super().on_tick(counter)
 
     config = uvicorn.Config(app, host=args.host, port=args.port, proxy_headers=False,
                             timeout_graceful_shutdown=args.shutdown_grace + 1)
-    if not args.proxy_port:
-        Server(config).run()
-        return
-    print(f"For the HTTPS proxy: http://127.0.0.1:{args.proxy_port}/" +
-          (f"  (public address {args.public_url})" if args.public_url else ""))
-    Server(config).run(sockets=[listen_socket(args.host, args.port),
-                                        listen_socket("127.0.0.1", args.proxy_port)])
+    if args.proxy_port:
+        print(f"For the HTTPS proxy: http://127.0.0.1:{args.proxy_port}/" +
+              (f"  (public address {args.public_url})" if args.public_url else ""))
+    ports = [args.port] + ([args.proxy_port] if args.proxy_port else [])
+    sockets = handover.take(args.log_dir, args.host, ports) or [
+        *listen_or_exit(args.host, args.port), *(listen_or_exit("127.0.0.1", args.proxy_port) if args.proxy_port else [])]
+    Server(config).run(sockets=sockets)
 
 
-def listen_socket(host: str, port: int):
-    """A bound socket for uvicorn (used when it listens on two ports)."""
-    import socket
-    family = socket.AF_INET6 if ":" in host else socket.AF_INET
-    sock = socket.socket(family, socket.SOCK_STREAM)
-    if os.name != "nt":  # on Windows SO_REUSEADDR would let another program share the port
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+def listen_or_exit(host: str, port: int):
     try:
-        sock.bind((host.strip("[]"), port))
+        return handover.listen(host, port)
     except OSError as e:
-        sock.close()
         sys.exit(f"Can't listen on {host}:{port}: {e}")
-    sock.set_inheritable(True)
-    return sock

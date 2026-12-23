@@ -1,5 +1,6 @@
 """Common request policy and plan construction. No protocol framing or HTTP streaming."""
 import asyncio
+import json
 from dataclasses import dataclass
 from typing import List, Literal, Optional, Union
 
@@ -32,9 +33,12 @@ class ChatRequest(Sampling):
     kb_min_similarity: Optional[float] = Field(None, ge=-1, le=1, strict=True)
     messages: List[Message]
     model: Optional[str] = None
-    max_tokens: Optional[int] = None
-    temperature: float = 0.7
-    top_p: float = 0.9
+    max_tokens: Optional[int] = Field(None, ge=1)
+    temperature: float = Field(0.7, ge=0, le=2, allow_inf_nan=False)
+    top_p: float = Field(0.9, ge=0, le=1, allow_inf_nan=False)
+    response_format: Optional[dict] = None  # {"type": "json_object"} or {"type": "json_schema", ...}: passed to the engine
+    n: Optional[int] = None  # only 1 is supported; more is refused rather than silently ignored
+    logprobs: Optional[bool] = None  # not supported; true is refused
     stream: bool = False
     task_plan: bool = False  # separate web chat plan events
     planning_mode: Optional[Literal["auto", "fast", "standard", "deep"]] = None
@@ -52,13 +56,49 @@ class ChatRequest(Sampling):
     tools: Optional[List[dict]] = None  # the app's own tools (OpenAI format): calls go back to the app
     tool_choice: Optional[Union[str, dict]] = None  # auto | none | required | {"type": "function", ...}
     parallel_tool_calls: Optional[bool] = None
-    max_completion_tokens: Optional[int] = None  # newer OpenAI name for max_tokens
+    max_completion_tokens: Optional[int] = Field(None, ge=1)  # newer OpenAI name for max_tokens
     server_tools: Union[bool, List[str]] = False  # our extension: True = all the user may use, or names
     office_tools: bool = False  # web chat opts in, separate from external client tools
     office_file_ids: Optional[List[str]] = Field(None, max_length=20)
     timezone: Optional[str] = None  # our extension: the user's IANA time zone (for get_datetime)
     file_ids: Optional[List[str]] = None  # our extension: files kept by /v1/files/extract (keep=true)
                                           # that server tools may read (e.g. analyze_table)
+
+
+ROLES = {"system", "developer", "user", "assistant", "tool", "function"}
+RESPONSE_FORMATS = {"text", "json_object", "json_schema"}
+
+
+BAD_UNICODE = "The request contains invalid Unicode text (an unpaired surrogate)"
+
+
+def utf8_safe(value) -> bool:
+    """False for half a surrogate pair (an emoji cut in two): JSON can carry it, UTF-8 can't."""
+    try:
+        json.dumps(value, ensure_ascii=False).encode()
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
+def check_request_shape(req: ChatRequest, msgs: List[dict]):
+    """Refuse what the engine would fail on (as a 500) or silently ignore."""
+    if not utf8_safe([msgs, req.model_dump(exclude={"messages"})]):
+        raise GenerationError(status_code=400, detail=BAD_UNICODE)
+    if not msgs:
+        raise GenerationError(status_code=400, detail="messages must not be empty")
+    bad = sorted({str(m.get("role")) for m in msgs} - ROLES)
+    if bad:
+        raise GenerationError(status_code=400, detail=f"Unknown message role: {', '.join(bad)}")
+    if not any(m["role"] == "user" for m in msgs):
+        raise GenerationError(status_code=400, detail="messages need at least one user message")
+    if req.n not in (None, 1):
+        raise GenerationError(status_code=400, detail="n > 1 is not supported: send one request per answer")
+    if req.logprobs:
+        raise GenerationError(status_code=400, detail="logprobs are not supported")
+    rf = req.response_format
+    if rf is not None and rf.get("type") not in RESPONSE_FORMATS:
+        raise GenerationError(status_code=400, detail="response_format type must be text, json_object or json_schema")
 
 
 @dataclass
@@ -122,6 +162,7 @@ class GenerationService:
         except ValueError as exc:
             raise GenerationError(status_code=400, detail=str(exc)) from exc
         msgs = [m.model_dump(exclude_none=True) for m in req.messages]
+        check_request_shape(req, msgs)
         kind = "extra" if summary or follow_up or req.plan_preview else "message"
         user, lim = await context.check_member(kind, msgs)
         if summary:  # the chat page condensing a long chat: plain text in, plain summary out
@@ -138,7 +179,8 @@ class GenerationService:
         route = router.select(req, context.scopes, deps.has_images(msgs), local_only=ollama)
         backend = route.backend
         if route is router.local:
-            deps.require_model()
+            # The chat page sends again by itself, and shows meanwhile that the model is loading.
+            await deps.require_model(wait=context.adapter != "web")
 
         sampling = req.model_dump(include=set(Sampling.model_fields), exclude_none=True)
         if "temperature" in req.model_fields_set:
@@ -170,6 +212,8 @@ class GenerationService:
                     **sampling, top_p=req.top_p, kb_min_similarity=req.kb_min_similarity,
                     server_tools=srv_tools or None, client_tools=client_tools,
                     tool_choice=req.tool_choice, parallel_tool_calls=req.parallel_tool_calls,
+                    **({"response_format": req.response_format}
+                       if req.response_format and req.response_format.get("type") != "text" else {}),
                     tool_ctx=ToolContext(user, req.timezone, deps.user_text(msgs), files))
         if (req.office_tools and req.server_tools is True and shared.TOOLS and shared.FILES
                 and not client_tools and not summary and req.tool_choice in (None, "auto")

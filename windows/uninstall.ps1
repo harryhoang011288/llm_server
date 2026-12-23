@@ -104,7 +104,7 @@ function Test-Kept($item) {
 # our own names go. If it holds other things, "logs" or "files" may be theirs: leave those and say so.
 $left = @()
 if ($Data -ne $Dir -and (Test-Path -LiteralPath $Data)) {
-    $always = "config.json", "config.json.*", "accounts.db", "accounts.db-*", "models"
+    $always = "config.json", "config.json.*", "accounts.db", "accounts.db-*", "before-restore-*", "models"
     $common = "logs", "tools", "files", "caddy", "backups"
     if (Test-Path (Join-Path $kb "files")) { $always += "knowledge" } else { $common += "knowledge" }   # asked about, or not
     $items = @(Get-ChildItem -LiteralPath $Data -Force)

@@ -368,7 +368,7 @@ def test_session_tokens(mod, tmp_path):
     assert auth.token_user(tok)["id"] == admin["id"]
     assert auth.token_user(tok[:-1] + ("0" if tok[-1] != "0" else "1")) is None  # bad signature
     assert auth.token_user("garbage") is None and auth.token_user(None) is None
-    uid, ver, exp, _ = tok.split(".")
+    uid, ver, _, _ = tok.split(".")
     expired = f"{uid}.{ver}.1"
     assert auth.token_user(f"{expired}.{auth._sig(expired)}") is None
     assert mod.Auth(str(cfg), None, None, accounts).token_user(tok)  # secret kept in config.json

@@ -1,15 +1,40 @@
 # Changelog
 
-## 1.0.0 (unreleased)
+## Unreleased
 
-First versioned distribution of LLM Server.
+**Upgrade from v1.0.0** — Back up the data directory before starting the new server. The first write to each legacy chat converts it to data format 2. [Recovery instructions](INSTALL.md#updates-and-recovery) cover reverting to format 1.
 
-- Count sign-in attempts before checking the password and check at most two at a time, so a burst of wrong passwords cannot stall other requests. Refuse requests over 64 MB with HTTP 413 (knowledge base uploads are exempt).
+- Add [Office MCP](OFFICE_MCP.md) for chat and direct clients, including a supervised local worker and local OCR.
+- Add [answer plans](ANSWER_PLANS.md) with editable previews, step results, pause and resume. Web chat automatically offers permitted tools and web search.
+- Adjust the scheduling of memory summaries under load and share identical pending summaries within a chat.
+- Select GPU prompt batches at startup, queue bursts of document uploads and limit concurrent PDF OCR. Add sustained multi-turn tests with recovery checks between waves.
+
+- Count sign-in attempts before checking the password and check at most two at a time, so a burst of wrong passwords cannot stall other requests. Refuse requests over 64 MiB with HTTP 413 (knowledge base uploads are exempt).
 - Install a tested llama.cpp release instead of the newest one and check the engine's SHA-256, also for tray updates. Add `-EngineTag` on Windows. Newer installed engines are kept.
 - Read API keys again only when the settings file changes, so a briefly locked file no longer fails requests. Serialize user changes and model downloads that arrive at the same time.
 - Read web pages in one pass with a total time limit, so a hostile or very slow page cannot freeze the server or block searches. Load images in replies only from this server and show others as links.
 - Retry the embedding engine after a failed load, a failed daily backup after an hour, and a service start with an unreadable settings file. Keep indexing after a database error and wait for a free document worker.
 - Stop an update when config.json cannot be read instead of replacing it without the password and keys. Put the old engine back when a tray update cannot swap files. Allow accented letters in the Windows data folder's path.
+- Download Python packages before stopping the server when updating (Windows and Linux), install only what changed, and stop upgrading pip.
+- Reuse NVIDIA's 406 MB of CUDA files when updating the engine on Windows, from the installer or the tray.
+- Keep one Python package list, requirements.txt, for both installers and development.
+- Update on Windows with less downtime: download and check the engine before stopping the server, and leave the old server running if that fails. Skip Python packages installed in the last 30 days when the list is unchanged (Linux too).
+- Update with much less downtime: all downloads come before the stop, the server starts before shortcuts are made, and stopping no longer waits 20 seconds for nothing (Windows). Running replies get up to 30 seconds to finish.
+- Try a new version next to the running one before switching to it, so one that doesn't start costs no downtime. On a Windows PC the trial uses the same Python program as the real start, so the antivirus has checked the new files before the old server stops (page back 1 to 3 seconds sooner).
+- Back up the data before every update (`-NoBackup` / `--no-backup` skips it). An update that changes the data format can now go back too. Add `llm_server.py restore`.
+- Hold requests during an update instead of refusing them (Windows PC and Linux desktop; on a server Caddy does this). Apps' requests also wait up to two minutes for a model that is still loading instead of getting HTTP 503.
+- Keep the model loaded during an update that doesn't change it (Windows PC). Replies then wait only for the server itself to restart.
+- Show all settings when the Settings panel is opened while the chat page is still starting. Opening it during a restart no longer switches off web search and thinking for the next messages.
+- Use web search, thinking and tools for a message sent while the chat page is still starting, and your answer profile and sampling choices for one sent while the model is loading. They were sent without them.
+- Keep a message sent right after opening the chat page in view. The page could switch to an empty chat when it finished loading.
+- Keep the installed Caddy when GitHub refuses to name the latest one, instead of stopping the update.
+- Go back to the previous version automatically when an update fails or the new version is not healthy.
+- Wait during a restart instead of showing an error: Caddy keeps running and holds requests, and the chat page shows "Restarting…" and sends the message when the server is back.
+- Use `-Port`, `-Ctx`, `-Parallel`, `-Threads` and `-BackupKeep` when updating on Windows (they were ignored).
+- Keep a newer installed engine built for an older CUDA version that the driver supports, instead of downloading the tested one.
+- Open the web page about two seconds sooner: the Office worker starts in the background and early Office requests wait for it.
+- Answer 400 instead of crashing on text with half a surrogate pair. Answer HEAD requests on `/`, `/login` and `/health`. Keep a Windows update going when a server process exits before the stop script ends it.
+- Pass `stop`, `seed` and `response_format` to the engine (they were ignored). Check `max_tokens`, `temperature` and `top_p` ranges. Answer 400 instead of 500 for empty or user-less messages, unknown roles, `n` > 1, `logprobs`, and requests the engine refuses (bad image, prompt too long).
 - Limit each member's saved chats to 500 MB (adjustable per member, empty for no limit). Limit wrong guesses when changing a password. Refuse to delete the draft model in use.
 - Read table filters strictly: empty and non-number cells never match `<` or `>`, dates cover the whole day, month or year, and an unclear filter gives an error instead of a wrong count. Understand amounts like `$1,000` in chat requests instead of ranking all rows.
 - Keep codes with leading zeros, phone numbers and very long numbers as text in created Excel files. Convert Mb and Gb as bits. Keep brackets that belong to a web link.
@@ -42,6 +67,10 @@ First versioned distribution of LLM Server.
 - Reserve daily token budgets across concurrent requests and tool rounds. Add optional per-key rate, concurrency, daily token and expiration limits.
 - Save background replies without an open browser. Web Chat can recover lost acknowledgements and distinguish waiting, interrupted and incomplete runs. Add conversation turn submission, run history, approval, pause and checkpoint recovery.
 - Version Web Chat streaming events and return a direct answer object for non-streaming application requests. OpenAI and Ollama clients retain their existing response formats.
+
+## [1.0.0](https://github.com/harryhoang011288/llm_server/releases/tag/v1.0.0) — 2026-12-21
+
+First versioned distribution of LLM Server (data format 1).
 
 - Add workbook_charts for Excel. Inspect charts, resize compatible chart sources, edit supported titles, legend and first-series RGB, add charts or explicitly rebuild a selected chart in a private XLSX copy. Preview before saving. Rebuild replaces chart settings but keeps its anchor.
 

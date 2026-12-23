@@ -102,10 +102,13 @@ def test_ollama_stream_keeps_bounded_memory_and_counts_output(tmp_path):
     async def reserve(*args):
         pass
 
+    async def ready(wait):
+        pass
+
     backend = SimpleNamespace(name="fake")
     deps = SimpleNamespace(
         backend=backend, embedder=None, default_max_tokens=4096,
-        check_member=member, require_model=lambda: None, clean_client_tools=lambda x: x, do_embed=None,
+        check_member=member, require_model=ready, clean_client_tools=lambda x: x, do_embed=None,
         usage_recorder=lambda *args: record, usage_db=SimpleNamespace(path=str(tmp_path / "usage.db")),
         server_tools_for=lambda *_: [], allowed_collections=lambda *_: [], reserve=reserve,
         has_images=lambda _: False, user_text=lambda m: m[-1]["content"])

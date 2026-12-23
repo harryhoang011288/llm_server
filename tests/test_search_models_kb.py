@@ -359,7 +359,7 @@ def test_knowledge_base(make_server, docs):
     assert pdf["name"] == "report.pdf" and pdf["page"] == 1
     assert s.post("/v1/kb/search", json={"query": "bananas", "collections": ["Work"]}).json()["results"] == []
     # the model's document search cites a file the user can open
-    text, events = s.stream("docs vacation", knowledge_base=True)
+    _, events = s.stream("docs vacation", knowledge_base=True)
     done = [e["search"] for e in events if "search" in e and e["search"]["status"] == "done"][0]
     assert done["kind"] == "docs" and s.get(done["results"][0]["url"].split("#")[0]).status_code == 200
     # replace + delete collection
@@ -406,7 +406,7 @@ def test_failed_web_search_isnt_retried(make_server):
     dead = f"http://127.0.0.1:{free_port()}"
     s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf",
                     env={"DDG_ENDPOINT": dead + "/ddg", "BRAVE_ENDPOINT": dead + "/brave"})
-    text, events = s.stream("any news?", web_search=True)
+    _, events = s.stream("any news?", web_search=True)
     assert [e["status"] for e in searches(events)] == ["searching", "error"]
     reqs = s.engine_requests()
     assert reqs[-2]["tools"] == ["web_search"] and reqs[-1]["tools"] == []

@@ -268,6 +268,17 @@ def test_tray_engine_update_and_rollback(tray, monkeypatch, tmp_path):
     with pytest.raises(ValueError, match="checksum"):
         tray.install_update(dict(tray.check_update(), cudart_digest="sha256:" + "0" * 64))
     assert tray.installed_engine() == "b9500 cuda-13.4"
+    # an engine for the same CUDA version keeps NVIDIA's files instead of downloading them again
+    lib = next((inst / "engine").rglob("llama-server.exe")).parent
+    for n in ("cudart64_13.dll", "cublas64_13.dll", "cublasLt64_13.dll"):
+        (lib / n).write_text("installed")
+    fetched, download = [], tray._download
+    monkeypatch.setattr(tray, "_download", lambda url, *a: (fetched.append(url), download(url, *a)))
+    monkeypatch.setattr(tray, "health", lambda: {"status": "ok"})
+    assert tray.install_update(tray.check_update()).startswith("Engine updated")
+    assert len(fetched) == 1 and (inst / "engine" / "cublasLt64_13.dll").read_text() == "installed"
+    (inst / "engine" / "VERSION.txt").write_text("b9500 cuda-13.4")
+    good = (inst / "config.json").read_text()
     # a file that stays locked during the swap: the old engine goes back and the server starts again
     rename, started = tray._rename, []
 
@@ -315,7 +326,7 @@ def test_installer_stops_at_unreadable_settings(tmp_path):
     """Going on would write a new config.json without the password and the app keys."""
     source = (ROOT / "windows" / "install.template.ps1").read_text(encoding="utf-8")
     function = re.search(r"^function Read-EarlierConfig.*?^}", source, re.S | re.M).group()
-    assert source.count("= Read-EarlierConfig") == 2
+    assert source.count("= Read-EarlierConfig") == 4     # every read of an earlier config.json
     script, cfg = tmp_path / "read.ps1", tmp_path / "config.json"
     script.write_text(function + f"\n(Read-EarlierConfig '{cfg}').password_hash\n")
     exe = shutil.which("powershell") or shutil.which("pwsh")
@@ -357,6 +368,261 @@ def test_powershell_parser_accepts_scripts(tmp_path):
     r = subprocess.run([exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(checker), *map(str, files)],
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+def installer_functions() -> str:
+    source = (ROOT / "windows" / "install.template.ps1").read_text(encoding="ascii")
+    return source[source.index("function Info("):source.index("# A GitHub release's assets")]
+
+
+def run_powershell(script: Path, code: str):
+    script.write_text('$ErrorActionPreference = "Stop"\n' + installer_functions() + code, encoding="utf-8-sig")
+    return subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+                          capture_output=True, text=True, timeout=180)
+
+
+@pytest.mark.skipif(not shutil.which("powershell"), reason="Windows PowerShell not installed")
+def test_installer_survives_github_refusing_its_api(tmp_path):
+    """GitHub answers 403 after too many API requests from one address."""
+    source = (ROOT / "windows" / "install.template.ps1").read_text(encoding="ascii")
+    parts = [re.search(rf"^function {name}\(.*?^}}", source, re.S | re.M).group() for name in ("Get-LatestTag", "Get-ServerParts")]
+    inst = tmp_path / "inst"
+    (inst / "caddy").mkdir(parents=True)
+    (inst / "caddy" / "caddy.exe").write_text("x")
+    (inst / "caddy" / "VERSION.txt").write_text("v2.0.0\n")
+    script = tmp_path / "t.ps1"
+    script.write_text('''$ErrorActionPreference = "Stop"
+function Get-Release { throw "403" }
+function Get-WinSW { }
+function Get-File { throw "unexpected download" }
+function Step($t) { }
+function Info($t) { "INFO $t" }
+function Warn($t) { "WARN $t" }
+$InstallDir = "''' + str(inst) + '''"
+''' + "\n".join(parts).replace("https://github.com/$Repo", "http://127.0.0.1:9/$Repo") + '''
+Get-ServerParts "stage"
+Remove-Item "$InstallDir\\caddy\\VERSION.txt"
+try { Get-ServerParts "stage" } catch { "STOPPED $($_.Exception.Message)" }
+''')
+    r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+                       capture_output=True, text=True, timeout=120)
+    assert "keeping v2.0.0" in r.stdout and "STOPPED Could not reach GitHub" in r.stdout, r.stdout + r.stderr
+
+
+def in_order(text: str, *steps):
+    at = [text.index(x) for x in steps]
+    assert at == sorted(at), [x for _, x in sorted(zip(at, steps))]
+
+
+def test_installers_do_the_slow_work_before_they_stop_the_server():
+    text = (ROOT / "windows" / "install.template.ps1").read_text(encoding="ascii")
+    in_order(text[text.index("function Install-LLMServer {"):], "Read-EarlierConfig $earlierCfg", "Expand-Archive -Path $zip",
+             "$python = Find-Python", '"get")', '"--try-staged"', "Select-Engine", "Get-Engine $pick", "Get-File $u $dest", "Get-File $EmbedUrl",
+             "Get-ServerParts $stage", '"--backup-running"', '"hold" $logsDir', '"--wait-idle"', "Stop-Running $stage -KeepEngines:($held -and -not (Test-Path $newEngine))", '"--backup-stopped"',
+             '"--install-staged"', '(Join-Path $InstallDir "app\\packages.py"), "install")',
+             "Switch-Engine $newEngine", "Set-Content $cfgPath", "Start-Supervisor", '"--wait-healthy"',
+             "Undo-Update", '"--finish-staged"', '"release" $logsDir', "Creating shortcuts")
+    text = (ROOT / "linux" / "install.template.sh").read_text(encoding="utf-8")
+    in_order(text[text.index("main() {"):], 'payload | tar', 'packages.py" get', "--try-staged", "engine-pick", 'get_file "$main_url"',
+             'get_file "$u" "$dest"', 'get_file "$EMBED_URL"', "|| get_caddy", "--backup-running", 'hold "$HELD"', "--wait-idle", "    stop_running\n", "--backup-stopped",
+             "--install-staged", 'packages.py" install || die "the Python packages could not be installed."\n    APP=',
+             'mv "$engine_dir.new"', "install_server_parts;", "--wait-healthy", "UNDO=0", "--finish-staged")
+
+
+@pytest.mark.skipif(not shutil.which("powershell"), reason="Windows PowerShell not installed")
+def test_installer_replaces_the_engine_in_one_step(tmp_path):
+    """A bad download or a failed swap must leave the installed engine as it was."""
+    files, inst, temp = tmp_path / "files", tmp_path / "inst", tmp_path / "temp"
+    for d in (files, inst / "engine", temp):
+        d.mkdir(parents=True)
+    (inst / "engine" / "llama-server.exe").write_text("old")
+    (inst / "engine" / "VERSION.txt").write_text("b1 cuda-13.5")
+    sha = {}
+    for name, member in (("main.zip", "llama-server.exe"), ("cudart.zip", "cublas.dll")):
+        with zipfile.ZipFile(files / name, "w") as z:
+            z.writestr(member, "new")
+        sha[name] = hashlib.sha256((files / name).read_bytes()).hexdigest()
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(files)))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{httpd.server_port}"
+    try:
+        r = run_powershell(tmp_path / "engine.ps1", f"""
+$InstallDir = "{inst}"; $env:TEMP = "{temp}"; $new = "{inst}\\engine.install"
+function Show($what) {{ "$what=$(Get-Content "$InstallDir\\engine\\llama-server.exe") $(Test-EngineInstalled 'b2 cuda-13.5')" }}
+$pick = [pscustomobject]@{{ label = "b2 cuda-13.5"; main = "{url}/main.zip"; cudart = "{url}/cudart.zip"
+                            main_sha256 = "{'0' * 64}"; cudart_sha256 = "{sha['cudart.zip']}" }}
+try {{ Get-Engine $pick $new; "not refused" }} catch {{ "refused" }}
+Show "bad-download"
+try {{ Switch-Engine "$InstallDir\\missing"; "not refused" }} catch {{ "refused" }}
+Show "failed-swap"
+$pick.main_sha256 = "{sha['main.zip']}"
+Get-Engine $pick $new
+Show "downloaded"
+Switch-Engine $new
+Show "swapped"
+""")
+    finally:
+        httpd.shutdown()
+    lines = [l for l in r.stdout.splitlines() if "=" in l or "refused" in l]
+    assert r.returncode == 0 and lines == ["refused", "bad-download=old False", "refused", "failed-swap=old False",
+                                           "downloaded=old False", "swapped=new True"], r.stdout + r.stderr
+    assert (inst / "engine" / "cublas.dll").exists()
+    assert (inst / "engine.replaced" / "llama-server.exe").read_text() == "old"   # until the update proves itself
+
+
+def load_packages(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location("packages_tool", ROOT / "tools" / "packages.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    for name, file in (("REQUIREMENTS", "requirements.txt"), ("STAMP", "stamp.txt"), ("WHEELS", "wheels")):
+        monkeypatch.setattr(mod, name, tmp_path / file)
+    return mod
+
+
+def test_packages_are_skipped_only_when_nothing_changed(tmp_path, monkeypatch, capsys):
+    mod, calls = load_packages(tmp_path, monkeypatch), []
+    monkeypatch.setattr(mod, "pip", lambda *a: calls.append(a[0]))
+    have = 'fastapi>=0.110  # web\n\nmcp>=1.30,<2\nno-such-tray>=1; sys_platform == "win32"\n'
+    if IS_WIN:
+        have = have.replace("no-such-tray", "pillow")
+    mod.REQUIREMENTS.write_text(have)
+    mod.install()
+    assert calls == ["install"] and mod.current()
+    mod.install()
+    mod.get()
+    assert calls == ["install"] and "up to date" in capsys.readouterr().out
+    os.utime(mod.STAMP, (time.time() - 31 * 86400,) * 2)
+    assert not mod.current()                                             # old: look for security fixes
+    mod.REQUIREMENTS.write_text(have + "httpx>=0.27\n")
+    assert not mod.current()                                             # another list
+    mod.REQUIREMENTS.write_text("no-such-package-here>=1\n")
+    mod.STAMP.write_text("no-such-package-here>=1\n")
+    assert not mod.current()                                             # a package is gone
+
+
+@pytest.mark.slow
+def test_packages_download_first_and_install_offline(tmp_path):
+    """With the real pip: "get" changes nothing, "install" needs no network, a failed "get" says so."""
+    def wheel(version):
+        info = f"tinypkg-{version}.dist-info"
+        with zipfile.ZipFile(index / f"tinypkg-{version}-py3-none-any.whl", "w") as z:
+            z.writestr("tinypkg.py", f"v = '{version}'")
+            z.writestr(f"{info}/METADATA", f"Metadata-Version: 2.1\nName: tinypkg\nVersion: {version}\n")
+            z.writestr(f"{info}/WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
+            z.writestr(f"{info}/RECORD", "")
+
+    app, index, venv = tmp_path / "app", tmp_path / "index", tmp_path / "venv"
+    app.mkdir()
+    index.mkdir()
+    shutil.copy(ROOT / "tools" / "packages.py", app)
+    (app / "requirements.txt").write_text("tinypkg>=1\n")
+    subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True)
+    py = venv / ("Scripts/python.exe" if IS_WIN else "bin/python")
+    env = {**os.environ, "PIP_NO_INDEX": "1", "PIP_FIND_LINKS": index.as_uri()}
+    run = lambda what: subprocess.run([str(py), "-I", str(app / "packages.py"), what], env=env, capture_output=True, text=True)
+    version = lambda: subprocess.run([str(py), "-c", "import tinypkg; print(tinypkg.v)"], capture_output=True, text=True).stdout.strip()
+    stamp = venv / "llmserver-packages.txt"
+    expire = lambda: os.utime(stamp, (time.time() - 31 * 86400,) * 2)
+
+    assert run("get").returncode != 0 and not stamp.exists()             # nothing to download from
+    wheel("1.0")
+    r = run("install")                                                   # a first install, without "get"
+    assert r.returncode == 0 and version() == "1.0", r.stdout + r.stderr
+    wheel("2.0")
+    expire()
+    r = run("get")
+    assert r.returncode == 0 and version() == "1.0", r.stdout + r.stderr
+    for file in index.iterdir():
+        file.unlink()
+    r = run("install")
+    assert r.returncode == 0 and version() == "2.0", r.stdout + r.stderr
+    assert "up to date" in run("install").stdout
+    r = run("restore")                                                   # a failed update: back to 1.0, still offline
+    assert r.returncode == 0 and version() == "1.0" and not stamp.exists(), r.stdout + r.stderr
+    wheel("2.0")
+    assert run("get").returncode == 0 and run("install").returncode == 0 and version() == "2.0"
+    expire()                                                             # old, but nothing newer exists
+    assert run("get").returncode == 0 and run("install").returncode == 0 and version() == "2.0"
+    assert "up to date" in run("install").stdout
+
+
+def test_both_installers_use_the_one_package_list():
+    for template in (ROOT / "windows" / "install.template.ps1", ROOT / "linux" / "install.template.sh"):
+        text = template.read_text(encoding="utf-8")
+        assert "fastapi" not in text and "packages.py" in text, template.name
+
+
+@pytest.mark.skipif(not shutil.which("powershell"), reason="Windows PowerShell not installed")
+def test_installer_reuses_cuda_files_of_the_same_version(tmp_path):
+    inst = tmp_path / "inst"
+    (inst / "engine").mkdir(parents=True)
+    for name in ("llama-server.exe", "ggml-cuda.dll", "cudart64_13.dll", "cublas64_13.dll", "cublasLt64_13.dll"):
+        (inst / "engine" / name).write_text("installed")
+    (inst / "engine" / "VERSION.txt").write_text("b1 cuda-13.5")
+    (tmp_path / "temp").mkdir()
+    with zipfile.ZipFile(tmp_path / "main.zip", "w") as z:
+        z.writestr("llama-server.exe", "new")
+    r = run_powershell(tmp_path / "cuda.ps1", f"""
+$InstallDir = "{inst}"; $env:TEMP = "{tmp_path / 'temp'}"
+function Get-File($Url, $Out) {{ Write-Host "GET $Url"; Copy-Item "{tmp_path / 'main.zip'}" $Out }}
+$pick = [pscustomobject]@{{ label = "b2 cuda-13.5"; main = "main"; cudart = "cudart"; main_sha256 = ""; cudart_sha256 = "" }}
+Get-Engine $pick "$InstallDir\\new"
+$pick.label = "b2 cuda-12.4"; "OTHER $(@(Find-CudaFiles $pick.label).Count)"
+Remove-Item "$InstallDir\\engine\\cublas64_13.dll"; "MISSING $(@(Find-CudaFiles 'b2 cuda-13.5').Count)"
+""")
+    lines = [l.strip() for l in r.stdout.splitlines() if re.match(r"GET|OTHER|MISSING", l.strip())]
+    assert r.returncode == 0 and lines == ["GET main", "OTHER 0", "MISSING 0"], r.stdout + r.stderr
+    assert (inst / "new" / "cublasLt64_13.dll").read_text() == "installed"
+    assert (inst / "new" / "llama-server.exe").read_text() == "new"
+
+
+@pytest.mark.skipif(not IS_WIN, reason="the desktop stop path is Windows-only")
+def test_stop_script_is_quick_when_python_runs_as_two_processes(tmp_path):
+    """A venv's python.exe is a launcher with the real Python as its child. Asking them one after the
+    other waited 20 seconds for the launcher, which never answers."""
+    inst = tmp_path / "inst"
+    (inst / "app").mkdir(parents=True)
+    (inst / "logs").mkdir()
+    shutil.copy(ROOT / "windows" / "stop.ps1", inst)
+    server = inst / "app" / "llm_server.py"
+    server.write_text("""
+import os, subprocess, sys, time
+if len(sys.argv) == 1:
+    sys.exit(subprocess.call([sys.executable, __file__, "real"]))
+marker = os.path.join(os.path.dirname(__file__), "..", "logs", f"stop-{os.getpid()}.request")
+while not os.path.exists(marker):
+    time.sleep(0.05)
+""")
+    p = subprocess.Popen([sys.executable, str(server)])
+    time.sleep(1.5)
+    began = time.monotonic()
+    subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(inst / "stop.ps1")],
+                   check=True, capture_output=True, timeout=60)
+    assert time.monotonic() - began < 15 and p.wait(5) == 0      # ended by itself, not killed
+    assert not list((inst / "logs").iterdir())
+
+
+@pytest.mark.skipif(not shutil.which("powershell"), reason="Windows PowerShell not installed")
+def test_stop_script_accepts_a_process_that_already_exited(tmp_path):
+    """The installer runs stop.ps1 with fatal errors: "Not found" for a finished process ended the update."""
+    source = (ROOT / "windows" / "stop.ps1").read_text(encoding="ascii")
+    function = re.search(r"^function Stop-Found.*?^}", source, re.S | re.M).group()
+    assert source.count("Terminate") == 1  # every kill goes through it
+    script = tmp_path / "stop.ps1"
+    script.write_text(function + """
+$ErrorActionPreference = "Stop"
+function Start-Sleeper {
+    $script:p = Start-Process ping.exe -ArgumentList "-n 60 127.0.0.1" -WindowStyle Hidden -PassThru
+    Get-CimInstance Win32_Process -Filter "ProcessId=$($script:p.Id)"
+}
+$c = Start-Sleeper; Stop-Found $c
+if (-not $p.WaitForExit(10000)) { "still running"; $p.Kill() }
+$c = Start-Sleeper; $p.Kill(); $p.WaitForExit(); Stop-Found $c
+"done"
+""")
+    r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+                       capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0 and r.stdout.strip() == "done", r.stdout + r.stderr
 
 
 @pytest.mark.skipif(not shutil.which("powershell"), reason="Windows PowerShell not installed")

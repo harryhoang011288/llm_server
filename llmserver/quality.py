@@ -8,6 +8,9 @@ class Sampling(BaseModel):
     top_k: int | None = Field(None, ge=0, le=100000, strict=True)
     min_p: float | None = Field(None, ge=0, le=1, strict=True)
     repeat_penalty: float | None = Field(None, ge=0, le=10, strict=True)
+    # Passed to the engine as is. OpenAI allows a string or a list; so does Ollama's options.stop.
+    stop: str | list[str] | None = Field(None, max_length=16)
+    seed: int | None = Field(None, strict=True)
 
 
 PROFILES = {

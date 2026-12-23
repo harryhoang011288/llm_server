@@ -7,6 +7,7 @@ from typing import List, Optional
 from fastapi import File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 
+from .chat_service import BAD_UNICODE, utf8_safe
 from . import state as shared
 from .extract import MAX_FILE_BYTES, TEXT_EXTS
 
@@ -107,6 +108,8 @@ def register(app, deps):
         q = str(body.get("query", "")).strip()
         if not q:
             raise HTTPException(status_code=400, detail="'query' is required")
+        if not utf8_safe(body):
+            raise HTTPException(status_code=400, detail=BAD_UNICODE)
         floor = body.get("min_similarity")
         if floor is not None and (type(floor) not in (int, float) or not -1 <= floor <= 1):
             raise HTTPException(status_code=400, detail="min_similarity must be between -1 and 1")

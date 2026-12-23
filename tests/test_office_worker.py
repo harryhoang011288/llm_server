@@ -15,7 +15,42 @@ from test_office_mcp import call, connect, operation, upload
 
 
 def status(server):
-    return server.get("/health").raise_for_status().json()["mcp_worker"]
+    """Once the worker has started or failed to: the server doesn't wait for it."""
+    deadline = time.monotonic() + 30
+    while True:
+        worker = server.get("/health").raise_for_status().json()["mcp_worker"]
+        if worker["status"] != "starting" or time.monotonic() > deadline:
+            return worker
+        time.sleep(0.1)
+
+
+def test_server_answers_before_the_worker_and_early_calls_wait(monkeypatch, tmp_path):
+    import threading
+    from llmserver import office_worker
+
+    release = threading.Event()
+
+    def slow_start(self):
+        release.wait(10)
+        self._target = (1, "token")
+        self._first.set()
+        self._stop.wait(10)
+
+    monkeypatch.setattr(office_worker.OfficeWorker, "_run_once", slow_start)
+    monkeypatch.setattr(office_worker.OfficeWorker, "_request", lambda *_: ({"success": True, "data": {}}, b""))
+    worker = office_worker.OfficeWorker(0, None)
+    began = time.monotonic()
+    worker.start()
+    assert time.monotonic() - began < 1 and worker.snapshot()["status"] == "starting"
+    threading.Timer(0.5, release.set).start()
+
+    class Account:
+        user = "me"
+    try:
+        assert worker.call("file_list", {}, Account())["success"]  # waited instead of failing
+        assert time.monotonic() - began >= 0.5 and worker.snapshot()["status"] == "ok"
+    finally:
+        worker.close()
 
 
 def test_graceful_stop_releases_worker_port(make_server):

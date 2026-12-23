@@ -109,7 +109,7 @@ def srv(make_server):
 
 def test_client_tools_streaming_and_back(srv):
     s = srv
-    text, events = s.stream('weather? tool:get_weather {"city": "Hanoi"}', tools=[WEATHER])
+    _, events = s.stream('weather? tool:get_weather {"city": "Hanoi"}', tools=[WEATHER])
     calls = [tc for e in events for ch in e.get("choices", []) for tc in (ch.get("delta") or {}).get("tool_calls") or []]
     assert calls == [{"index": 0, "id": "call_0x", "type": "function",
                       "function": {"name": "get_weather", "arguments": '{"city": "Hanoi"}'}}]
@@ -174,7 +174,7 @@ def test_client_and_server_tools_together(srv):
 
 def test_server_tools_events_and_unknown_tool(srv):
     s = srv
-    text, events = s.stream('tool:calculator {"expression": "6*7"}', server_tools=["calculator"],
+    _, events = s.stream('tool:calculator {"expression": "6*7"}', server_tools=["calculator"],
                             timezone="Asia/Ho_Chi_Minh")
     ev = [e["search"] for e in events if "search" in e]
     assert ev == [{"query": "6*7", "kind": "tool", "tool": "calculator", "status": "searching"},

@@ -5,10 +5,12 @@ import io
 import json
 import os
 import shutil
+import socket
 import stat
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 import base64
 from pathlib import Path
@@ -175,7 +177,11 @@ def test_engine_pick_cli_keeps_a_newer_engine():
     gpu = ("--device", "gpu", "--driver-major", "590", "--installed")
     assert pick(*gpu, "") == pick(*gpu, "b100 cuda-13.5") == f"{tag} cuda-13.5"
     assert pick(*gpu, "b99999 cuda-13.6") == "b99999 cuda-13.6"          # updated from the tray: kept
-    assert pick(*gpu, "b99999 cuda-12.4") == f"{tag} cuda-13.5"          # another kind of build
+    assert pick(*gpu, "b99999 cuda-12.4") == "b99999 cuda-12.4"          # the driver runs older CUDA builds too
+    assert pick("--device", "gpu", "--driver-major", "560", "--installed", "b99999 cuda-13.5") == f"{tag} cuda-12.4"
+    assert pick(*gpu, "b99999 cpu") == f"{tag} cuda-13.5"                # another kind of build
+    assert pick("--device", "cpu", "--installed", "b99999 cuda-13.5") == f"{tag} cpu"
+    assert pick("--device", "cpu", "--installed", "b99999 cpu") == "b99999 cpu"
     assert pick(*gpu, "file engine.tar.gz") == f"{tag} cuda-13.5"
     assert pick("--device", "cpu", "--tag", "b8999", "--installed", "b99999 cpu") == "b8999 cpu"
 
@@ -214,7 +220,7 @@ def test_linux_installer_payload():
                  "run.sh", "stop.sh", "set-password.sh", "uninstall.sh", "README.md"):
         assert need in members, need
     assert members["app/llm_server.py"][1] == SERVER.read_bytes().replace(b"\r\n", b"\n")
-    for name in ("app/VERSION", "app/DATA_FORMAT", "rollback.py"):
+    for name in ("app/VERSION", "app/DATA_FORMAT", "rollback.py", "app/requirements.txt", "app/packages.py"):
         assert name in members
     for f in sorted((ROOT / "llmserver").glob("*.py")):              # the whole application package
         assert members[f"app/llmserver/{f.name}"][1] == f.read_bytes().replace(b"\r\n", b"\n"), f.name
@@ -242,15 +248,15 @@ def test_linux_scripts_parse_and_lint():
         assert r.returncode == 0, r.stdout
 
 
-def make_fake_engine_tgz(tmp_path: Path) -> Path:
+def make_fake_engine_tgz(tmp_path: Path, name="engine", works=True) -> Path:
     """A 'llama.cpp build' whose llama-server runs the test fake (same layout as the real tarball)."""
-    top = tmp_path / "eng" / "llama-b1"
+    top = tmp_path / name / "llama-b1"
     top.mkdir(parents=True)
     exe = top / "llama-server"
-    exe.write_text(f'#!/bin/sh\nif [ "$1" = "--version" ]; then echo "version: 1 (fake)"; exit 0; fi\n'
-                   f'exec "{sys.executable}" "{FAKE_ENGINE}" "$@"\n')
+    exe.write_text('#!/bin/sh\nif [ "$1" = "--version" ]; then echo "version: 1 (fake)"; exit 0; fi\n'
+                   + (f'exec "{sys.executable}" "{FAKE_ENGINE}" "$@"\n' if works else "exit 1\n"))
     exe.chmod(0o755)
-    tgz = tmp_path / "engine.tar.gz"
+    tgz = tmp_path / f"{name}.tar.gz"
     with tarfile.open(tgz, "w:gz") as t:
         t.add(top, arcname="llama-b1")
     return tgz
@@ -326,13 +332,45 @@ def test_linux_desktop_install_run_update_uninstall(tmp_path):
         cfg["ctx"] = 4096
         (data / "config.json").write_text(json.dumps(cfg))
         env.pop("LLM_PASSWORD")  # no new password: the old one is kept
-        r = subprocess.run(common + ["--cpu"], env=env, capture_output=True, text=True, timeout=900)
+        refused, done = [], threading.Event()
+
+        def knock():
+            while not done.wait(0.05):
+                try:
+                    socket.create_connection(("127.0.0.1", port), timeout=5).close()
+                except OSError as e:
+                    refused.append(repr(e))
+        knocking = threading.Thread(target=knock)
+        knocking.start()
+        try:
+            r = subprocess.run(common + ["--cpu"], env=env, capture_output=True, text=True, timeout=300)
+        finally:
+            done.set()
+            knocking.join()
         assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
-        assert "Keeping your current model" in r.stdout
+        assert not refused, refused[:3]     # the port stayed open (llmserver/handover.py)
+        assert not (data / "logs" / "handover.json").exists()
+        assert "Keeping your current model" in r.stdout and "Python packages are up to date" in r.stdout
+        assert "Trying the new version" in r.stdout and len(list((data / "backups").glob("llm-backup-*.zip"))) == 1
         cfg2 = json.loads((data / "config.json").read_text())
         assert cfg2["ctx"] == 4096 and cfg2["password_hash"] == cfg["password_hash"] and cfg2["threads"] == 2
         assert cfg2["embed_model"] == str(data / "models" / "embeddings" / "e.gguf")   # kept, not re-downloaded
         wait_http(f"http://127.0.0.1:{port}/health", timeout=60)
+        # A new engine that can't load the model: back to the version that worked, with its settings
+        broken = ["--engine-file", str(make_fake_engine_tgz(tmp_path, "broken", works=False)), "--ctx", "2048"]
+        r = subprocess.run(common + broken + ["--cpu"], env=env, capture_output=True, text=True, timeout=900)
+        out = r.stdout[-3000:] + r.stderr[-3000:]
+        assert r.returncode and "The previous version is running again" in r.stderr, out
+        assert httpx.get(f"http://127.0.0.1:{port}/health", timeout=5).json()["status"] == "ok"
+        assert json.loads((data / "config.json").read_text()) == cfg2
+        assert (inst / "engine" / "VERSION.txt").read_text().strip() == "file engine.tar.gz"
+        # A download that fails: the server is never stopped
+        pid = httpx.get(f"http://127.0.0.1:{port}/health", timeout=5).json()["engine_pid"]
+        r = subprocess.run(common + ["--cpu", "--model-url", "http://127.0.0.1:9/missing.gguf"], env=env,
+                           capture_output=True, text=True, timeout=900)
+        assert r.returncode and "nothing was changed" in r.stderr, r.stdout[-3000:] + r.stderr[-3000:]
+        assert httpx.get(f"http://127.0.0.1:{port}/health", timeout=5).json()["engine_pid"] == pid
+        assert not [p.name for p in inst.iterdir() if p.name.startswith(".install-") or p.name.startswith("engine.")]
     finally:
         subprocess.run(["bash", str(inst / "stop.sh")], env=env, capture_output=True, timeout=120)
     with pytest.raises(httpx.HTTPError):

@@ -5,15 +5,25 @@
 if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("/sw.js").catch(() => {});
 (async () => {
   showDocs();
-  loadInfo();
+  const model = loadInfo();
   await loadMe();
   applyPermissions();
-  loadTools();
-  try { chats = await Chats.list(); } catch { chats = []; }
+  Promise.all([model, loadTools()]).finally(setup.done);
+  // Someone quick may have sent a message by now: keep that chat, and text still being typed.
+  const listed = async () => {
+    const found = await Chats.list();
+    chats = [...chats.filter(c => !found.some(f => f.id === c.id)), ...found];
+  };
+  try { await listed(); } catch {}
   const moved = await importBrowserChats();
-  if (moved) { try { chats = await Chats.list(); } catch {} }
-  const last = chats.find(c => c.id === store.get("llm_open", ""));
-  if (last) await openChat(last); else newChat();
+  if (moved) { try { await listed(); } catch {} }
+  if (current) renderSidebar();
+  else {
+    const typed = $("input").value;
+    const last = chats.find(c => c.id === store.get("llm_open", ""));
+    if (last) await openChat(last); else newChat();
+    if (typed && !$("input").value) { $("input").value = typed; autoGrow(); }
+  }
   if (moved) {
     const n = document.createElement("div"); n.className = "memory";
     n.textContent = `Moved ${moved} chat${moved > 1 ? "s" : ""} saved in this browser into your account.`;

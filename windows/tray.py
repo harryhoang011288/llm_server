@@ -103,6 +103,16 @@ def stop_server(wait=False):
     run_script("stop.ps1", wait=wait)
 
 
+def wait_idle(seconds=30):
+    """Lets running replies finish before the server stops for an engine update."""
+    end = time.time() + seconds
+    while time.time() < end:
+        h = health()
+        if not h or not (h.get("active") or h.get("waiting")):
+            return
+        time.sleep(0.5)
+
+
 def wait_until_up(seconds=40):
     end = time.time() + seconds
     while time.time() < end:
@@ -295,6 +305,18 @@ def _wait_ready(seconds=300) -> bool:
     return False
 
 
+def _cuda_files(label) -> list:
+    """NVIDIA's three runtime files of the installed engine, if it was built for the same CUDA version.
+    They are 400 MB, and the same files in every llama.cpp release for that version."""
+    if installed_engine().split(" ")[1:] != label.split(" ")[1:]:
+        return []
+    for folder, _, names in os.walk(engine_dir()):
+        found = [os.path.join(folder, n) for n in names if re.fullmatch(r"(cudart|cublas|cublasLt)64_\d+\.dll", n)]
+        if len(found) == 3:
+            return found
+    return []
+
+
 def install_update(pick) -> str:
     """Downloads, swaps in and tests a new engine; rolls back on failure. Returns a message."""
     import zipfile
@@ -304,7 +326,8 @@ def install_update(pick) -> str:
         shutil.rmtree(d, ignore_errors=True)
     os.makedirs(tmp)
     _download(pick["main"], os.path.join(tmp, "main.zip"), pick.get("main_digest"))
-    if pick.get("cudart"):
+    cuda = _cuda_files(pick["label"]) if pick.get("cudart") else []
+    if pick.get("cudart") and not cuda:
         _download(pick["cudart"], os.path.join(tmp, "cudart.zip"), pick.get("cudart_digest"))
     with zipfile.ZipFile(os.path.join(tmp, "main.zip")) as z:
         z.extractall(new)
@@ -313,7 +336,9 @@ def install_update(pick) -> str:
     if not exe:
         shutil.rmtree(new, ignore_errors=True)
         return "Update failed: llama-server.exe was not in the download."
-    if pick.get("cudart"):
+    for file in cuda:
+        shutil.copy2(file, os.path.dirname(exe))
+    if pick.get("cudart") and not cuda:
         with zipfile.ZipFile(os.path.join(tmp, "cudart.zip")) as z:
             z.extractall(os.path.dirname(exe))
     with open(os.path.join(new, "VERSION.txt"), "w", encoding="utf-8") as f:
@@ -325,6 +350,7 @@ def install_update(pick) -> str:
     except (OSError, ValueError) as e:
         shutil.rmtree(new, ignore_errors=True)
         return f"Update failed: the settings file (config.json) couldn't be read ({e}). Nothing was changed."
+    wait_idle()
     stop_server(wait=True)
     time.sleep(2)
     shutil.rmtree(old, ignore_errors=True)
