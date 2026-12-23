@@ -39,6 +39,21 @@ def page(browser, s, width=1100, remote=False, ctx=None):
     return pg
 
 
+def starting_page(browser, s):
+    """A page that doesn't know yet who you are; `answer()` tells it."""
+    held, known = [], []
+    ctx = browser.new_context(viewport={"width": 1100, "height": 800})
+    ctx.route("**/api/me", lambda route: route.continue_() if known else held.append(route))
+    pg = page(browser, s, ctx=ctx)
+
+    def answer():
+        assert held
+        known.append(True)
+        for route in held:
+            route.continue_()
+    return pg, answer
+
+
 def ready(pg):
     pg.wait_for_selector('#serverStatus[data-status="ok"]', timeout=20000)
     pg.wait_for_function("!!current", timeout=20000)     # the page has opened a chat
@@ -274,6 +289,17 @@ def test_answer_comparison_and_profile_controls(browser, make_server):
     assert pg.input_value("#perfKV") == "q8_0"
     assert pg.input_value("#perfCtx") == "16384"
     assert pg.input_value("#perfParallel") == "4"
+    assert not pg.errors
+
+
+def test_settings_opened_before_the_page_knows_who_you_are(browser, make_server):
+    pg, answer = starting_page(browser, make_server("--model", "echo"))
+    pg.click("#toggleSettings")
+    pg.wait_for_timeout(300)
+    assert not pg.is_visible("#perfParallel")
+    with pg.expect_request("**/api/remote"):    # phone access
+        answer()
+    pg.wait_for_selector("#perfParallel", timeout=10000)
     assert not pg.errors
 
 
@@ -887,6 +913,62 @@ def test_message_sent_before_the_page_has_opened_a_chat(browser, make_server):
     pg.wait_for_timeout(500)
     assert pg.locator(".user").count() == 1 and pg.input_value("#input") == "still typing"
     assert pg.locator(".chat-item").count() == 1
+
+
+def test_message_sent_before_the_page_knows_who_you_are(browser, make_server):
+    pg, answer = starting_page(browser, make_server("--model", "echo"))
+    sent = []
+    pg.on("request", lambda r: sent.append(r.post_data_json) if r.url.endswith("/app/v1/chat/completions") else None)
+    pg.wait_for_selector('#serverStatus[data-status="ok"]', timeout=20000)
+    pg.fill("#input", "early bird")
+    pg.keyboard.press("Enter")
+    pg.wait_for_function("document.querySelector('#send').textContent === 'Stop'")
+    pg.click("#send")
+    pg.wait_for_function("document.querySelector('#send').textContent === 'Send'")
+    pg.click(".actions button:text-is('Retry')")
+    pg.wait_for_function("document.querySelector('#send').textContent === 'Stop'")
+    pg.wait_for_timeout(500)
+    assert not sent
+    answer()
+    pg.wait_for_function("document.querySelector('.assistant')?.textContent.includes('early bird')", timeout=30000)
+    assert len(sent) == 1 and sent[0]["web_search"] is True and "chat_template_kwargs" not in sent[0]
+    assert sent[0]["use_previews"] is True      # the server's tools are known too
+    assert pg.locator(".user").count() == 1 and not pg.errors
+
+
+def test_message_sent_while_the_model_loads_keeps_your_choices(browser, make_server, tmp_path):
+    from conftest import FAKE_ENGINE
+    loading = tmp_path / "loading"
+    loading.touch()
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", env={"FAKE_LOADING_WHILE": str(loading)},
+                    wait_status=("loading",))
+    ctx = browser.new_context()
+    ctx.add_init_script("localStorage.setItem('llm_quality:m.gguf:qualityProfile', 'precise');"
+                        "localStorage.setItem('llm_quality:m.gguf:top_k', '7')")
+    pg = page(browser, s, ctx=ctx)
+    pg.wait_for_selector('#serverStatus[data-status="loading"]', timeout=20000)
+    with pg.expect_request("**/app/v1/chat/completions") as sent:
+        pg.fill("#input", "early bird")
+        pg.keyboard.press("Enter")
+    loading.unlink()
+    body = sent.value.post_data_json
+    assert body.get("quality_profile") == "precise" and body.get("top_k") == 7 and "temperature" not in body
+    pg.wait_for_function("document.querySelector('.assistant')?.textContent.includes('Hello from the engine')", timeout=30000)
+    assert not pg.errors
+
+
+def test_a_failed_account_check_changes_nothing(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    pg.route("**/api/me", lambda route: route.abort())      # the server is away as Settings asks again
+    with pg.expect_event("requestfailed", lambda r: r.url.endswith("/api/me")):
+        pg.click("#toggleSettings")
+    pg.click("#toggleSettings")
+    with pg.expect_request("**/app/v1/chat/completions") as sent:
+        send(pg, "still me")
+    body = sent.value.post_data_json
+    assert body["web_search"] is True and "chat_template_kwargs" not in body
+    assert not pg.errors
 
 
 def test_page_says_why_a_held_message_takes_long(browser, make_server):

@@ -72,6 +72,8 @@ function rememberChat(chat) {
 }
 let searchHits = null;   // server search results while searching
 let me = null;           // {user: {username, role, limits}, local, usage_today}
+const setup = {};        // setup.known: resolved once the page has asked for the model, your account and your tools
+setup.known = new Promise(done => { setup.done = done; });
 const isAdmin = () => !!(me && me.user.role === "admin");
 const lim = () => (me && me.user.role !== "admin" && me.user.limits) || {};
 let current = null;      // the open chat {id, title, updated, messages}
@@ -217,7 +219,7 @@ async function loadInfo(afterLoad = null) {
     $("appVersion").textContent = j.app_version ? "LLM Server v" + j.app_version : "";
     info = { ...info, local: j.local, vision: !!j.vision, ctx: j.ctx, model: j.model };
     state = readinessLabels.has(j.status) ? j.status : "error";
-    if (state === "ok") loadQuality(j.model, j.embedding_model);
+    if (state === "ok" || state === "loading") loadQuality(j.model, j.embedding_model);
   } catch {
     if (request !== healthRequest) return;
     state = "offline";

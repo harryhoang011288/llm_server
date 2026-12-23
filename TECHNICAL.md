@@ -1623,6 +1623,11 @@ notes and the recent unsummarized turns are unchanged.
 
 ### 14.4 Other client behaviour
 
+- **Start-up** (`app-main.js`): you can send a message before the page knows the model, your account
+  and your tools. `generate()` waits for `setup.known` (the first answers of `/health`, `/api/me` and
+  `/api/tools`) before it builds the request; Stop ends the wait. The saved answer profile and sampling
+  choices are read as soon as `/health` names the model, also while it loads. When `/api/me` doesn't
+  answer later on, the page keeps the account it knows.
 - Markdown via marked → DOMPurify → highlight.js; links open in a new tab; code blocks get Copy.
 - Images resized to ≤1280 px JPEG (q 0.85) before upload; max 4 per message.
 - Reasoning shown collapsed/expanded/hidden; history sent back to the model contains answers only.
