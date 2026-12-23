@@ -321,7 +321,7 @@ function assistantBubble(m, i) {
   if (!controller && m.answer) acts.append(
     btn("Canvas", () => openCanvas(i), "Edit a copy and preview files"),
     btn("Branch", () => branchChat(i), "Start a new chat through this answer"));
-  if (window.speechSynthesis) acts.appendChild(btn(speakingMsg === m ? "Stop" : "Read", el => toggleRead(m, el), "Read aloud"));
+  if (window.speechSynthesis) acts.appendChild(btn(speakingMsg === m ? "Stop" : "Read", () => toggleRead(m), "Read aloud"));
   if (!controller && i === current.messages.length - 1) {
     if (current.messages.slice(0, i).some(x => x.role === "assistant" && x.answer))
       acts.appendChild(btn("Compare", () => compareAnswers(i), "Compare with an earlier answer in this chat"));
@@ -546,7 +546,7 @@ function speechChunks(text) {  // long utterances get cut off in some browsers
   }
   return out;
 }
-function toggleRead(m, el) {
+function toggleRead(m) {
   const synth = window.speechSynthesis;
   if (!synth) return;
   if (speakingMsg === m) { synth.cancel(); speakingMsg = null; renderMessages(); return; }
