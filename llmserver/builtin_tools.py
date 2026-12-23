@@ -25,26 +25,29 @@ _SEVERAL = {"max", "min", "gcd", "lcm", "hypot", "atan2", "log"}  # functions th
 
 
 def _drop_thousands(text: str) -> str:
-    """1,234,567 -> 1234567, but gcd(12,180) keeps its two numbers. In a call that takes several, a
-    comma belongs to a number only if zeros follow (1,050) or ", " separates the arguments there."""
+    """1,234,567 -> 1234567, but gcd(12,180) keeps its two numbers. In a call that takes several, a comma
+    belongs to a number if a zero follows (1,050) or ", " separates the arguments there. Refuses a call that
+    makes sense both ways, like max(1,200,3,400): a wrong guess would give a wrong number without an error."""
     group = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
-    calls, inside = [], {}  # open brackets: [function name, has a ", "]; comma position -> its bracket
+    calls, inside = [], {}  # open brackets: (function name, its commas); comma position -> its bracket
     for i, c in enumerate(text):
         if c == "(":
             name = re.search(r"([a-z]\w*)\s*$", text[:i], re.I)
-            calls.append([name[1] if name else "", False])
+            calls.append((name[1] if name else "", []))
         elif c == ")" and calls:
             calls.pop()
         elif c == "," and calls:
             inside[i] = calls[-1]
-            calls[-1][1] |= text[i + 1:i + 2].isspace()
+            calls[-1][1].append(i)
 
     def fix(m):
-        name, spaced = inside.get(m.start(), ("", False))
-        if name not in _SEVERAL or spaced or text[m.end()] == "0":
+        name, commas = inside.get(m.start(), ("", []))
+        if name not in _SEVERAL or text[m.end()] == "0" or any(text[i + 1:i + 2].isspace() for i in commas):
             return ""
-        if name == "log":
-            raise ValueError("write log(number, base) with a space after the comma, and numbers without commas")
+        # One number would be left if every comma belonged to it: only log works with one.
+        if name == "log" or not all(group.match(text, i) for i in commas):
+            raise ValueError(f"unclear commas in {name}(): put a space after the comma between two numbers "
+                             "and write each number without commas, like max(1200, 35)")
         return ","
     return group.sub(fix, text)
 

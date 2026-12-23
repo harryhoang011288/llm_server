@@ -42,7 +42,7 @@
 - Show an error when a button's action fails. Stop files of two knowledge base collections from mixing when switching quickly.
 - Keep the watchdog running when its state file or log cannot be written, for example while the tray reads it.
 - Store knowledge base files whose names Windows cannot use, such as `Report 10:30.pdf`. Keep a running download when another model in its folder is deleted.
-- Fix the calculator reading `gcd(12,180)` as one number, 12180. Read web pages in older text encodings correctly.
+- Fix the calculator reading `gcd(12,180)` as one number, 12180. It now asks the model to write unclear commas again, as in `max(1,200,3,400)`. Read web pages in older text encodings correctly.
 - Index short documents and the last words of long paragraphs, which the knowledge base skipped. Re-index existing documents to add them.
 - Start a paused model download again when the file has changed on Hugging Face. Keep same-named files from different repo folders apart.
 - Count calendar days in Usage when the clocks change.

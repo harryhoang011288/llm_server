@@ -502,10 +502,12 @@ def test_calculator_commas(expr, value):
     assert calculate(expr) == value
 
 
-def test_calculator_refuses_an_unclear_log():
+@pytest.mark.parametrize("expr", ["log(1,500)", "max(1,000,2,500)", "min(1,200,3,400)", "max(5,100,20)", "max(1,200*2,3,400*2)"])
+def test_calculator_refuses_unclear_commas(expr):
+    """max(1,200,3,400) can mean 1200 and 3400 or four numbers: an error makes the model write it again."""
     from llmserver.builtin_tools import calculate
     with pytest.raises(ValueError, match="space after the comma"):
-        calculate("log(1,500)")
+        calculate(expr)
 
 
 def test_chunks_keep_every_word():

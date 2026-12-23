@@ -1,6 +1,7 @@
 """Web search tool loop, model manager (Hugging Face), knowledge base."""
 import importlib.util
 import json
+import os
 import sys
 import threading
 import time
@@ -296,6 +297,8 @@ def test_same_file_name_in_two_repo_folders():
     assert name("Q4/model.gguf") == "Q4-model.gguf" and name("Q8/model.gguf") == "Q8-model.gguf"
     assert name("Q4/model-q4.gguf") == "model-q4.gguf" and name("model.gguf") == "model.gguf"
     assert name("vision/mmproj-F16.gguf") == "mmproj-F16.gguf"
+    for odd in ("C:/model.gguf", "/model.gguf", "a\\b/../model.gguf"):     # never outside the models folder
+        assert os.path.basename(name(odd)) == name(odd)
 
 
 def test_download_resumes(manager):

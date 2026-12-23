@@ -412,7 +412,7 @@ class ModelManager:
         *folders, name = [p for p in file.replace("\\", "/").split("/") if p]
         if not folders or name.lower().startswith("mmproj") or folders[-1].lower() in name.lower():
             return name
-        return "-".join([*folders, name])
+        return os.path.basename("-".join([*folders, name]))  # drops a drive ("C:") as well
 
     def start_download(self, repo: str, file: str) -> str:
         if not re.fullmatch(r"[\w.\-]+/[\w.\-]+", repo) or ".." in file or not file.lower().endswith(".gguf"):
