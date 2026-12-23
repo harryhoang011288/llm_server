@@ -5,7 +5,8 @@ The installer starts a small helper (`handover.py hold`). The running server giv
 listening socket and stops accepting. New connections then queue in the operating system until the new
 server takes the socket from the helper. The helper keeps its copy until the installer is done, so this
 also works when an update fails and the old version comes back. If the helper ends early (the installer
-was closed), a server that is still running accepts again.
+was closed), a server that is still running accepts again. On Windows the helper also keeps the engines running
+for the new server (takeover.py).
 
 They meet through handover.json in the logs folder: the helper's address and a key only this user can read.
 Standard library only: the installer runs this file by itself.
@@ -153,7 +154,7 @@ def say(conn, **message):
 
 
 def hear(conn):
-    return json.loads(conn.recv_bytes(10000))
+    return json.loads(conn.recv_bytes(100000))
 
 
 def send_sockets(conn, sockets, pid):
@@ -173,15 +174,26 @@ def receive_sockets(conn, count):
     return [socket.socket(fileno=recv_handle(conn)) for _ in range(count)]
 
 
+def give_handle(handle, pid):
+    """Windows: a copy of the handle for process `pid`; the number is only valid there."""
+    import _winapi
+    target = _winapi.OpenProcess(0x40, False, pid)  # PROCESS_DUP_HANDLE
+    try:
+        return _winapi.DuplicateHandle(_winapi.GetCurrentProcess(), handle, target, 0, False, _winapi.DUPLICATE_SAME_ACCESS)
+    finally:
+        _winapi.CloseHandle(target)
+
+
 # ------------------------------------------------------------------ the server's side
-def offer(logs, door, idle, changed):
+def offer(logs, door, idle, changed, engines=lambda pid: {}):
     """The running server, asked by the helper. `changed(True)` once the helper has the port, `changed(False)`
-    if the helper is gone and this server accepts again. Runs in its own thread."""
+    if the helper is gone and this server accepts again. `engines(pid)`: what the helper, that process, gets to
+    keep the engines (takeover.py). Runs in its own thread."""
     given = False
     try:
         note = read(logs)
         with connect(note) as conn:
-            say(conn, verb="offer", count=len(door.sockets))
+            say(conn, verb="offer", count=len(door.sockets), **engines(note["pid"]))
             send_sockets(conn, door.sockets, note["pid"])
             hear(conn)
             door.pause()
@@ -216,6 +228,21 @@ def take(logs, host, ports):
         s.close()
     release(logs)
     return None
+
+
+def take_engines(logs):
+    """The starting server: (handle of the engines' job, what is known about each), or (None, [])."""
+    note = read(logs)
+    if not note.get("engines"):
+        return None, []
+    try:
+        with connect(note) as conn:
+            say(conn, verb="engines", pid=os.getpid())
+            got = hear(conn)
+            say(conn, ok=True)
+            return got["job"], got["engines"]
+    except ERRORS:
+        return None, []
 
 
 def matches(sockets, host, ports):
@@ -266,6 +293,7 @@ def alive(pid):
 def keep(logs, installer, name):
     """The helper process: holds the port until released, the installer is gone or the time is up."""
     sockets, lock, ends = [], threading.Lock(), [time.monotonic() + OFFER_WITHIN]
+    kept = {"job": None, "engines": []}     # the engines go on as long as this process has their job
     key = secrets.token_bytes(32)
     listener = Listener(authkey=key, backlog=8)
     note = {"address": listener.address, "key": key.hex(), "pid": os.getpid(), "name": name, "held": False, "idle": False}
@@ -302,7 +330,8 @@ def keep(logs, installer, name):
                         return
                     sockets.extend(got)
                     ends[0] = time.monotonic() + HOLD_AT_MOST
-                    note["held"] = True
+                    kept.update(job=ask.get("job"), engines=ask.get("engines") or [])
+                    note["held"], note["engines"] = True, [e["pid"] for e in kept["engines"]]
                     write(logs, note)
                 say(conn, ok=True)
                 try:
@@ -316,6 +345,15 @@ def keep(logs, installer, name):
                 say(conn, count=len(sockets))
                 send_sockets(conn, sockets, ask["pid"])
                 hear(conn)  # until it has them
+            elif ask["verb"] == "engines":
+                with lock:
+                    job, engines = kept["job"], kept["engines"]
+                    say(conn, job=give_handle(job, ask["pid"]) if job else None, engines=engines)
+                    hear(conn)
+                    kept.update(job=None, engines=[])   # theirs from here on
+                    if job:
+                        import _winapi
+                        _winapi.CloseHandle(job)
             elif ask["verb"] == "release":
                 end()
         except ERRORS:

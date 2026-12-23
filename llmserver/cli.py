@@ -8,7 +8,7 @@ import threading
 import time
 from typing import Optional
 
-from . import handover
+from . import handover, takeover
 from . import state as shared
 from .paths import HERE
 from .releases import VERSION
@@ -279,7 +279,8 @@ def main():
                         os.environ.pop("LLM_INFERENCE_KEY", ""))
         except ValueError as exc:
             p.error(str(exc))
-    backend = ModelHolder(args)  # loads in the background
+    ready = takeover.take(args)  # engines an update has kept running
+    backend = ModelHolder(args, ready.get("chat"))  # loads in the background
     models_dir = args.models_dir or (os.path.dirname(os.path.abspath(args.model))
                                      if os.path.isfile(args.model) else os.path.join(HERE, "models"))
     manager = ModelManager(backend, models_dir, args.config)
@@ -288,7 +289,7 @@ def main():
     if read_json(args.config).get("brave_api_key"):
         shared.SETTINGS["brave_api_key"] = read_json(args.config)["brave_api_key"]
     stats = Stats(stats_path())
-    embedder = EmbedHolder(args) if args.embed_model else None
+    embedder = EmbedHolder(args, ready.get("embed")) if args.embed_model else None
     shared.KB = KnowledgeBase(args.kb_dir or os.path.join(HERE, "..", "knowledge"), embedder)
     shared.TOOLS = ToolRegistry(tools_dir(args), args.config)
     cfg = read_json(args.config) if args.config else {}
@@ -332,6 +333,7 @@ def main():
         def port_changed(self, given):
             """The update's helper holds the port now: visitors who are still connected come back through it."""
             self.handed_over = time.monotonic()
+            takeover.handed(given)
             close = (b"connection", b"close")
             for place, name in ((self.config, "encoded_headers"), (self.server_state, "default_headers")):
                 setattr(place, name, [h for h in getattr(place, name) if h != close] + [close] * given)
@@ -361,7 +363,8 @@ def main():
                 if note and not note.get("held") and note.get("name") != self.asked:
                     self.asked = note.get("name")
                     threading.Thread(target=handover.offer, daemon=True,
-                                     args=(args.log_dir, self.door, self.idle, self.port_changed)).start()
+                                     args=(args.log_dir, self.door, self.idle, self.port_changed,
+                                           lambda pid: takeover.offer(pid, backend, embedder))).start()
             return await super().on_tick(counter)
 
     config = uvicorn.Config(app, host=args.host, port=args.port, proxy_headers=False,

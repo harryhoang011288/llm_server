@@ -314,7 +314,8 @@ function Invoke-Handover([string]$Python, [string]$Stage, [string]$Action, [stri
 }
 
 # Stops the server and tray. In server mode Caddy keeps running: it holds visitors' requests meanwhile.
-function Stop-Running([string]$Stage) {
+# -KeepEngines: the model stays loaded for the new version, if the port's helper has the engines.
+function Stop-Running([string]$Stage, [switch]$KeepEngines) {
     if (Get-Service -Name "LLMServer" -ErrorAction SilentlyContinue) {
         Step "Stopping the LLMServer service (updating)"
         Stop-Service -Name "LLMServer" -Force -ErrorAction SilentlyContinue
@@ -325,7 +326,7 @@ function Stop-Running([string]$Stage) {
         $new = Join-Path $Stage "stop.ps1"   # the installed one may be older and slower
         if (Test-Path $new) { Copy-Item $new $script -Force }
         $ErrorActionPreference = "Continue"
-        & $script -All | Out-Null
+        & $script -All -KeepEngines:$KeepEngines | Out-Null
         $ErrorActionPreference = "Stop"
     }
 }
@@ -946,7 +947,8 @@ function Install-LLMServer {
     $canUndo = $wasUp -and $sameKind
     $script:Unused = @()
     try {
-        Stop-Running $stage
+        # A new engine replaces the files of the running one, so that one has to end.
+        Stop-Running $stage -KeepEngines:($held -and -not (Test-Path $newEngine))
         if (-not $NoBackup) { Invoke-Native $python @("-I", (Join-Path $stage "rollback.py"), "--backup-stopped", $dataNow) }
         # Moving to a separate data folder: bring over what an earlier install kept in the install folder.
         # (Models stay where they are: config.json keeps pointing at them.)

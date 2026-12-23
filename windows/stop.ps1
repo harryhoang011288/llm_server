@@ -1,6 +1,7 @@
 # Stops the watchdog, the LLM server and its llama.cpp engines. -All also closes the tray icon.
 # On a server install it stops the LLMServer service (not Caddy).
-param([switch]$All)
+# -KeepEngines is for the installer: engines that the new version may take over go on (llmserver\takeover.py).
+param([switch]$All, [switch]$KeepEngines)
 $Dir = $PSScriptRoot
 $app = Join-Path $Dir "app\llm_server.py"
 $supervisor = Join-Path $Dir "app\supervise.py"
@@ -48,8 +49,12 @@ Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'" 
     Where-Object { $_.CommandLine -and $_.CommandLine.Contains($app) } |
     ForEach-Object { Stop-Found $_ }
 
+$keep = @()
+if ($KeepEngines) {
+    try { $keep = @((Get-Content (Join-Path $logs "handover.json") -Raw -ErrorAction Stop | ConvertFrom-Json).engines) } catch { }
+}
 Get-CimInstance Win32_Process -Filter "Name='llama-server.exe'" -ErrorAction SilentlyContinue |
-    Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($engine) } |
+    Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($engine) -and $keep -notcontains $_.ProcessId } |
     ForEach-Object { Stop-Found $_ }
 
 if ($All) {

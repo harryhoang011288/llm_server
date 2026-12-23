@@ -115,6 +115,7 @@ llmserver/               The application, one module per area:
   api_admin.py             admin areas: tools, settings (incl. draft), self-check, connect/remote, backups, model manager
                            (each api_*.py has register(app, deps); deps = the shared objects and helpers)
   cli.py                   terminal chat, set-password, main() and the CLI modes
+  takeover.py              keeps the engines running during an update (Windows PC): offer, wish/recipe (same engine?), take
   handover.py              keeps the port open during an update: Door (accepts connections), the installers' helper
   state.py                 objects set at start (KB, TOOLS, FILES, SETTINGS, READ_URL_ANY):
                            always `from . import state as shared` and `shared.KB`, never `from .state import KB`
@@ -164,6 +165,7 @@ tools/benchmark_office.py  Deterministic exports and optional bilingual tool sel
 tests/test_workbook.py      XLSX tool regression checks. Generated cases live in tools/workbook_cases.py
 tests/test_office_tools.py  Office tools (files read back), FileStore, downloads owner-only end to end
 tests/test_draft_selfcheck.py  Draft model (when/why not, flags, Settings, fallback) and every self-check
+tests/test_takeover.py   Engines passed on to the next server, loaded again when something changed, never left behind
 tests/test_handover.py   Port kept open while servers are replaced, closed installer, apps wait for a loading model
 tests/test_robustness.py Hostile or slow web pages, page policy, indexing, embedding engine, backup and service recovery
 tests/test_units.py      Fast unit tests for helpers (no servers): think splitting, file extraction, chunking,
@@ -215,7 +217,7 @@ README.md                User-facing docs for every feature
   formulas are the Total row's SUMs.
 - **Engines**: every llama-server process is in `_ENGINES` from Popen until close, and
   `stop_all_engines()` runs in the lifespan shutdown (uvicorn re-raises SIGTERM, so atexit is
-  unreliable). On Windows every engine is also in a kill-on-close job object held only by the server
+  unreliable). On Windows every engine is also in a kill-on-close job object held only by the server (and an update's helper)
   (`_tie_to_this_process`), so a killed server takes its engines with it (POSIX: the supervisor's
   process group). Chat engine KV cache `q8_0` by default (`--kv-cache`, config `kv_cache`; no `-fa`
   flag: llama.cpp's auto turns flash attention on); an engine that won't start with it is retried with `f16`. `ModelHolder.switch()` = deliberate restart (resets watchdog); `_respawn()` =
