@@ -326,6 +326,26 @@ def test_read_pages_picks_the_best_that_arrive(mod, monkeypatch, pages, want):
     assert time.monotonic() - start < 10
 
 
+@pytest.mark.parametrize("lengths,want", [
+    ([9000, 9000, 9000, 9000], [1500, 1500, 1500]),
+    ([9000, 0, 9000], [2250, 2250]),             # fewer pages open: more text of each
+    ([0, 9000, 0], [4500]),
+    ([9000, 300, 9000], [2100, 300, 2100]),      # what a short page doesn't need goes to the others
+    ([1000, 900, 800], [1000, 900, 800]),
+])
+def test_read_pages_share_the_text(mod, monkeypatch, lengths, want):
+    ws = sys.modules["llmserver.websearch"]
+    monkeypatch.setattr(ws, "fetch_page_text", lambda url: "x" * lengths[int(url)])
+    assert [len(t) for t in ws.read_pages([str(i) for i in range(len(lengths))]).values()] == want
+
+
+def test_read_pages_never_cut_a_number_in_half(mod, monkeypatch):
+    ws = sys.modules["llmserver.websearch"]
+    monkeypatch.setattr(ws, "fetch_page_text", lambda url: "x" * int(url) + " 1,299,000" * 900)
+    for n in range(10):                          # each time the cut falls on another digit
+        assert set(ws.read_pages([str(n)])[0].split()) - {"x" * n} == {"1,299,000"}
+
+
 # ---------------------------------------------------------------- host and origin checks
 
 @pytest.mark.parametrize("value,expected", [

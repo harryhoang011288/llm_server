@@ -71,7 +71,8 @@ def test_web_search_runs_two_queries(searcher):
 
 
 def test_web_search_reads_on_when_a_site_refuses(searcher, fake_search):
-    """Results whose page can't be read are replaced by the next ones, and menus don't count as text."""
+    """Results whose page can't be read are replaced by the next ones, and menus don't count as text.
+    A long page gets the room that short ones leave."""
     s = searcher
     urls = [f"{fake_search.url}/{page}" for page in ("refused", "script", "page3", "late", "page5")]
     s.post("/api/settings", json={"brave_api_key": "urls|" + "|".join(urls)})
@@ -80,6 +81,7 @@ def test_web_search_reads_on_when_a_site_refuses(searcher, fake_search):
     assert [r["url"] for r in done["results"]] == urls          # all still listed as sources
     told = tool_texts(s)[-1]
     assert "Page /page3" in told and "Late article" in told and "Page /page5" in told
+    assert "Last line of the article." in told                  # about 2200 characters further on
     assert not any(x in told for x in ("Access denied", "Menu entry", "JavaScript"))
 
 

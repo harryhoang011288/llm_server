@@ -48,7 +48,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send("<html><body>Turn on JavaScript to see this page</body></html>")
         if u.path == "/late":  # the article starts after half a megabyte of code and a long menu
             return self.send("<html><body><style>" + "x{}" * 170_000 + "</style>" + "<div>Menu entry</div>" * 200 +
-                             "<main><h1>Late article</h1>" + "<p>The answer is 42.</p>" * 20 + "</main></body></html>")
+                             "<main><h1>Late article</h1>" + "<p>The answer is 42.</p>" * 120 +
+                             "<p>Last line of the article.</p></main></body></html>")
         if u.path.startswith("/page"):
             return self.send(f"<html><head><style>x{{}}</style></head><body><nav>menu</nav><h1>Page {u.path}</h1>"
                              f"<p>The llama.cpp release b9999 came out today.</p><p>Host {self.headers['Host']}</p>"

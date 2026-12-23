@@ -38,6 +38,7 @@ WEB_TOOL = {
 MAX_QUERIES = 2       # searches per web_search call
 MAX_RESULTS = 6       # results given to the model per call (both queries together)
 READ_PAGES = 3        # how many of them come with text from their page
+PAGES_TEXT = 4500     # characters of that text in all: when fewer pages open, the model gets more of each
 FULL_PAGE = 200       # characters; a page with less didn't really open ("turn on JavaScript"): used if nothing better is there
 PAGES_WAIT = 6        # seconds to wait for the pages at most
 PAGES_GRACE = 2       # seconds that better results still get once READ_PAGES pages are in
@@ -63,7 +64,8 @@ _ROLE_MAIN = re.compile(r"\srole\s*=\s*[\"']?main\b", re.I)
 
 
 def html_to_text(html: str, main: bool = False) -> str:
-    """The readable text of a page; with main, only from its marked main part on (menus come before it).
+    """The readable text of a page; with main, only from where its content starts: at the title (<h1>), or
+    else at the marked main part (menus come before them).
     One pass, never searching the same part twice: a regex such as <form.*?</form> takes minutes on a
     page of unclosed tags, and stops every other request meanwhile."""
     import html as htmllib
@@ -72,7 +74,7 @@ def html_to_text(html: str, main: bool = False) -> str:
         text = re.sub(r"[ \t\r\f\v]+", " ", htmllib.unescape("".join(parts)))
         return re.sub(r"\n\s*\n+", "\n", text).strip()
 
-    out, pos, unclosed, begin = [], 0, set(), 0
+    out, pos, unclosed, begin, title = [], 0, set(), 0, 0
     while (start := html.find("<", pos)) >= 0:
         end = html.find(">", start)
         if end < 0:
@@ -82,7 +84,9 @@ def html_to_text(html: str, main: bool = False) -> str:
         name = m.group().lower() if m else ""
         pos = end + 1
         if main and not begin and (name in ("main", "article") or _ROLE_MAIN.search(html, start, end)):
-            begin = len(out)
+            begin, title = len(out), 0  # a heading further up is the site's name
+        elif main and not title and name == "h1":
+            title = len(out)
         if name in _SKIPPED and name not in unclosed:
             close = _SKIPPED[name].search(html, pos)
             if close:
@@ -91,8 +95,10 @@ def html_to_text(html: str, main: bool = False) -> str:
                 unclosed.add(name)
         out.append("\n" if _NEW_LINE.fullmatch(name) else " ")
     out.append(html[pos:])
-    text = tidy(out[begin:])
-    return tidy(out) if begin and len(text) < FULL_PAGE else text
+    for start, least in ((title, PAGES_TEXT // READ_PAGES), (begin, FULL_PAGE)):
+        if start and len(text := tidy(out[start:])) >= least:
+            return text
+    return tidy(out)
 
 
 # Words that ask for something recent. Such a query gets the month and year added when it has no
@@ -347,12 +353,12 @@ def safe_get(url: str, headers: Optional[dict] = None, timeout: float = 6, max_r
     raise BlockedAddress("too many redirects")
 
 
-def fetch_page_text(url: str, limit: int = 1500) -> str:
+def fetch_page_text(url: str) -> str:
     try:
         r = safe_get(url, headers=UA, timeout=6, max_bytes=2_000_000)
         if r.status_code != 200 or "html" not in r.headers.get("content-type", "html"):
             return ""
-        return html_to_text(r.text, main=True)[:limit]
+        return html_to_text(r.text, main=True)
     except Exception:
         return ""
 
@@ -360,7 +366,8 @@ def fetch_page_text(url: str, limit: int = 1500) -> str:
 def read_pages(urls: List[str]) -> Dict[int, str]:
     """Reads all pages side by side; returns the text of READ_PAGES of them by position, the first ones that
     have text. Many sites refuse programs or need JavaScript: the next results stand in for them. Once enough
-    pages are in, only better-ranked ones are waited for, and only for PAGES_GRACE."""
+    pages are in, only better-ranked ones are waited for, and only for PAGES_GRACE. They share PAGES_TEXT
+    equally; what a short page doesn't need goes to the longer ones."""
     pages, news = {}, threading.Condition()
 
     def read(i):
@@ -388,7 +395,13 @@ def read_pages(urls: List[str]) -> Dict[int, str]:
             news.wait_for(settled, PAGES_GRACE)
         best = full()
         best += [i for i in sorted(pages) if pages[i] and i not in best][:READ_PAGES - len(best)]
-        return {i: pages[i] for i in sorted(best)}
+        texts, left = {i: pages[i] for i in sorted(best)}, PAGES_TEXT
+    for n, i in enumerate(sorted(texts, key=lambda i: len(texts[i]))):
+        room = left // (len(texts) - n)
+        left -= min(room, len(texts[i]))
+        if len(texts[i]) > room:
+            texts[i] = texts[i][:room].rstrip("0123456789.,")  # half a number would be a wrong one
+    return texts
 
 
 def search_one(query: str, **region) -> List[dict]:
