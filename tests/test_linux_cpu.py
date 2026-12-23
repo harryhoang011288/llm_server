@@ -5,10 +5,12 @@ import io
 import json
 import os
 import shutil
+import socket
 import stat
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 import base64
 from pathlib import Path
@@ -330,8 +332,24 @@ def test_linux_desktop_install_run_update_uninstall(tmp_path):
         cfg["ctx"] = 4096
         (data / "config.json").write_text(json.dumps(cfg))
         env.pop("LLM_PASSWORD")  # no new password: the old one is kept
-        r = subprocess.run(common + ["--cpu"], env=env, capture_output=True, text=True, timeout=900)
+        refused, done = [], threading.Event()
+
+        def knock():
+            while not done.wait(0.05):
+                try:
+                    socket.create_connection(("127.0.0.1", port), timeout=5).close()
+                except OSError as e:
+                    refused.append(repr(e))
+        knocking = threading.Thread(target=knock)
+        knocking.start()
+        try:
+            r = subprocess.run(common + ["--cpu"], env=env, capture_output=True, text=True, timeout=300)
+        finally:
+            done.set()
+            knocking.join()
         assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
+        assert not refused, refused[:3]     # the port stayed open (llmserver/handover.py)
+        assert not (data / "logs" / "handover.json").exists()
         assert "Keeping your current model" in r.stdout and "Python packages are up to date" in r.stdout
         assert "Trying the new version" in r.stdout and len(list((data / "backups").glob("llm-backup-*.zip"))) == 1
         cfg2 = json.loads((data / "config.json").read_text())
