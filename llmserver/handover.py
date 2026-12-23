@@ -275,6 +275,8 @@ def keep(logs, installer, name):
         with lock:
             try:
                 listener.close()
+                if os.name != "nt":
+                    os.rmdir(os.path.dirname(listener.address))  # its temporary folder
                 if read(logs).get("name") == name:
                     os.remove(path_of(logs))
             except OSError:

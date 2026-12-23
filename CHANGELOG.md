@@ -23,6 +23,7 @@
 - Try a new version next to the running one before switching to it, so one that doesn't start costs no downtime. On a Windows PC the trial uses the same Python program as the real start, so the antivirus has checked the new files before the old server stops (page back 1 to 3 seconds sooner).
 - Back up the data before every update (`-NoBackup` / `--no-backup` skips it). An update that changes the data format can now go back too. Add `llm_server.py restore`.
 - Hold requests during an update instead of refusing them (Windows PC and Linux desktop; on a server Caddy does this). Apps' requests also wait up to two minutes for a model that is still loading instead of getting HTTP 503.
+- Keep a message sent right after opening the chat page in view. The page could switch to an empty chat when it finished loading.
 - Keep the installed Caddy when GitHub refuses to name the latest one, instead of stopping the update.
 - Go back to the previous version automatically when an update fails or the new version is not healthy.
 - Wait during a restart instead of showing an error: Caddy keeps running and holds requests, and the chat page shows "Restarting…" and sends the message when the server is back.

@@ -41,6 +41,7 @@ def page(browser, s, width=1100, remote=False, ctx=None):
 
 def ready(pg):
     pg.wait_for_selector('#serverStatus[data-status="ok"]', timeout=20000)
+    pg.wait_for_function("!!current", timeout=20000)     # the page has opened a chat
 
 
 def send(pg, text):
@@ -867,6 +868,25 @@ def test_message_sent_during_a_restart_waits_for_the_server(browser, make_server
     send(pg, "again")
     assert down["sent"] == 1 and "Queue is full" in pg.locator("body").inner_text()
     assert not pg.errors
+
+
+def test_message_sent_before_the_page_has_opened_a_chat(browser, make_server):
+    s = make_server("--model", "echo")
+    pg = browser.new_context().new_page()
+    held = []
+    pg.route("**/app/v1/conversations", lambda route: held.append(route) if not held else route.continue_())
+    pg.goto(s.url + "/")
+    pg.wait_for_selector('#serverStatus[data-status="ok"]', timeout=20000)
+    pg.fill("#input", "early bird")
+    pg.keyboard.press("Enter")
+    pg.wait_for_function("document.querySelector('.assistant')?.textContent.includes('early bird')", timeout=30000)
+    assert held
+    pg.fill("#input", "still typing")
+    with pg.expect_response("**/app/v1/conversations"):
+        held[0].continue_()
+    pg.wait_for_timeout(500)
+    assert pg.locator(".user").count() == 1 and pg.input_value("#input") == "still typing"
+    assert pg.locator(".chat-item").count() == 1
 
 
 def test_page_says_why_a_held_message_takes_long(browser, make_server):
