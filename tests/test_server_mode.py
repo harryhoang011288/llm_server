@@ -287,7 +287,7 @@ def test_supervisor_stops_the_server_cleanly_when_asked(install_dir):  # noqa: F
 
 
 def test_supervisor_as_a_service_exits_with_an_error_when_it_gives_up(install_dir):  # noqa: F811
-    d, port = install_dir
+    d, _ = install_dir
     cfg = json.loads((d / "config.json").read_text())
     cfg["ctx"] = "oops"                             # the server dies at once on every start
     (d / "config.json").write_text(json.dumps(cfg))

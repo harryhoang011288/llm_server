@@ -324,7 +324,7 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
       respectScroll();
       renderMessages();
       if (raw) updateMeter(m.stats);
-      if (raw && !active.signal.aborted && !failed && $("autoRead").checked && m.answer) toggleRead(m, null);
+      if (raw && !active.signal.aborted && !failed && $("autoRead").checked && m.answer) toggleRead(m);
       if (failed) showError(failed, !m.backgroundRun);
       if (followReply) $("input").focus({ preventScroll: true });
     }

@@ -103,7 +103,7 @@ console.log((await r.json()).choices[0].message.content);`,
 # (from another device the app must also send the header "Authorization: Bearer ${k}")
 curl ${b}/api/chat -H "Authorization: Bearer ${k}" \\
   -d '{"model": "${m}", "messages": [{"role": "user", "content": "Hello!"}], "stream": false}'`,
-  embeddings: (b, k, m) => `curl ${b}/v1/embeddings \\
+  embeddings: (b, k) => `curl ${b}/v1/embeddings \\
   -H "Content-Type: application/json" \\
   -H "Authorization: Bearer ${k}" \\
   -d '{"input": ["first text", "second text"]}'`,
