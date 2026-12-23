@@ -104,39 +104,58 @@ class EmbeddingBatcher:
     MAX_INPUTS = 16
     MAX_BYTES = 1536  # conservative headroom for the 2048-token embedding engine
     MAX_PENDING = 128
+    MAX_REQUEST_BYTES = 8192
+    MAX_INFLIGHT = 2
+    TIMEOUT = 30  # seconds, including queue time
 
     def __init__(self, embedder, window_ms):
         self.embedder = embedder
         self.window = window_ms / 1000
         self.pending = deque()
         self.worker = None
+        self.inflight = set()
         self.closed = False
+
+    @classmethod
+    def request_size(cls, texts):
+        if len(texts) > cls.MAX_INPUTS:
+            raise EmbeddingInputError(f"At most {cls.MAX_INPUTS} embedding inputs per request")
+        size = 0
+        for text in texts:
+            if len(text) <= cls.MAX_REQUEST_BYTES - size:
+                size += len(text.encode("utf-8"))
+                if size <= cls.MAX_REQUEST_BYTES:
+                    continue
+            raise EmbeddingInputError(f"Embedding input exceeds {cls.MAX_REQUEST_BYTES} UTF-8 bytes")
+        return size
 
     async def embed(self, texts):
         if self.closed:
             raise RuntimeError("Embedding service is stopping")
+        size = self.request_size(texts)
+        if not texts:
+            return []
         loop = asyncio.get_running_loop()
         reply = loop.create_future()
-        if not self.window or not texts:
-            await self._dispatch([(texts, reply)])
-            return await reply
         if len(self.pending) >= self.MAX_PENDING:
             raise RuntimeError("Embedding queue full, try again shortly")
-        size = 0
-        for text in texts:
-            if len(text) > self.MAX_BYTES:
-                size = self.MAX_BYTES + 1
-                break
-            size += len(text.encode("utf-8"))
-            if size > self.MAX_BYTES:
-                break
-        self.pending.append((texts, size, reply, loop.time() + self.window))
+        entry = (texts, size, reply, loop.time() + self.window)
+        self.pending.append(entry)
         if self.worker is None or self.worker.done():
             self.worker = asyncio.create_task(self._drain())
-        return await reply
+        try:
+            return await asyncio.wait_for(reply, self.TIMEOUT)
+        except asyncio.TimeoutError as exc:
+            raise RuntimeError("Embedding request timed out") from exc
+        finally:
+            if reply.cancelled() and entry in self.pending:
+                self.pending.remove(entry)
 
     async def _drain(self):
         while self.pending:
+            if len(self.inflight) >= self.MAX_INFLIGHT:
+                await asyncio.wait(self.inflight, return_when=asyncio.FIRST_COMPLETED)
+                continue
             texts, size, _, deadline = self.pending[0]
             if len(texts) < self.MAX_INPUTS and size < self.MAX_BYTES:
                 delay = deadline - asyncio.get_running_loop().time()
@@ -148,15 +167,17 @@ class EmbeddingBatcher:
                 if reply.cancelled():
                     self.pending.popleft()
                     continue
-                # An oversized individual request runs alone, as it did before batching.
-                if group and (count + len(texts) > self.MAX_INPUTS or total + size > self.MAX_BYTES):
+                if group and (not self.window or count + len(texts) > self.MAX_INPUTS or total + size > self.MAX_BYTES):
                     break
                 self.pending.popleft()
                 group.append((texts, reply))
                 count += len(texts)
                 total += size
             if group:
-                await self._dispatch(group)
+                # A timed-out caller must not free a slot while its thread still runs.
+                task = asyncio.create_task(self._dispatch(group))
+                self.inflight.add(task)
+                task.add_done_callback(self.inflight.discard)
 
     async def _dispatch(self, group):
         inputs = [text for texts, _ in group for text in texts]
@@ -195,3 +216,5 @@ class EmbeddingBatcher:
                 reply.set_exception(RuntimeError("Embedding service is stopping"))
         if self.worker:
             await self.worker
+        if self.inflight:
+            await asyncio.gather(*self.inflight)

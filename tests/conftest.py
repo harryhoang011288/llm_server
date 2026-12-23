@@ -55,7 +55,7 @@ class Server:
     def __init__(self, folder: Path, args=(), env=None, config=None, wait_status=("ok",)):
         self.dir = folder
         self.dir.mkdir(parents=True, exist_ok=True)
-        self.port = free_port()
+        self.port = 0
         self.config = self.dir / "config.json"
         self.config.write_text(json.dumps({"port": self.port, **(config or {})}))
         self.log_path = self.dir / "server.log"
@@ -65,9 +65,21 @@ class Server:
         flags = subprocess.CREATE_NEW_PROCESS_GROUP if IS_WIN else 0
         self._log = open(self.log_path, "w")
         self.proc = subprocess.Popen(cmd, stdout=self._log, stderr=subprocess.STDOUT, env=e, creationflags=flags)
-        self.url = f"http://127.0.0.1:{self.port}"
         try:
+            deadline = time.monotonic() + 30
+            while not self.port:
+                if self.proc.poll() is not None or time.monotonic() >= deadline:
+                    raise TimeoutError("server did not bind")
+                for line in self.log().splitlines():
+                    if line.startswith("Bound port: "):
+                        self.port = int(line.split()[-1])
+                        break
+                if not self.port:
+                    time.sleep(0.05)
+            self.url = f"http://127.0.0.1:{self.port}"
             self.health = wait_http(self.url + "/health", ok_status=wait_status)
+            settings = json.loads(self.config.read_text())
+            self.config.write_text(json.dumps({**settings, "port": self.port}))
         except TimeoutError:
             self.stop()
             raise RuntimeError("server didn't start:\n" + self.log_path.read_text()[-3000:])

@@ -2053,11 +2053,16 @@ Responses wait for their usage commit. Synchronous FastAPI routes already run in
 
 **Embedding batches.** The OpenAI and Ollama embedding endpoints share one FIFO queue. The
 oldest request starts a 4 ms window. A batch combines up to 16 inputs and 1536 UTF-8 bytes.
-Larger individual requests run alone. A full queue (128 pending requests) returns HTTP 503.
+Each request may contain up to 16 inputs and 8,192 UTF-8 bytes in total. Requests over
+either limit return HTTP 400. Requests above 1,536 bytes run in their own batch.
+Up to two batches run concurrently. A full queue (128 pending requests) or a 30-second
+deadline including queue time returns HTTP 503. A timed-out backend call holds its slot
+until it finishes. Cancelled or expired requests leave the waiting queue immediately.
 Results are validated by index and split by original input counts. Input rejections (400, 413,
 422) split the failed group in half at request boundaries and retry each half. Successful
 groups stay together. A cancelled request cannot shift another caller's vectors.
-The knowledge base keeps its own indexing batches. Set `embed_batch_ms` to 0 to bypass the queue.
+The knowledge base keeps its own indexing batches. Set `embed_batch_ms` to 0 to disable
+combining requests. Queue and concurrency limits still apply.
 
 **Prompt cache.** Set `prompt_cache_mb` to override the automatic budget. Zero also sends
 `cache_prompt: false` on chat requests. Omit the setting for the automatic budget below.

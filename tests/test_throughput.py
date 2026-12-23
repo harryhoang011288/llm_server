@@ -38,7 +38,7 @@ def test_batch_limits_and_cancelled_waiter():
         data = [["a"] * 15, ["bb"], ["ccc"], ["漢" * 600], ["hello"]]
         results = await asyncio.gather(*(batch.embed(x) for x in data))
         assert results == [[[len(t)] for t in x] for x in data]
-        assert fake.calls == [data[0] + data[1], *data[2:]]
+        assert sorted(fake.calls) == sorted([data[0] + data[1], *data[2:]])
         await batch.close()
         with pytest.raises(RuntimeError, match="stopping"):
             await batch.embed(["x"])
@@ -103,6 +103,52 @@ def test_disabled_batching_preserves_requests():
         await batch.close()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("window", [0, 4])
+def test_embedding_stall_isolation_and_deadline(window):
+    async def run():
+        fake = Embedder()
+        started, release = threading.Event(), threading.Event()
+
+        def slow(texts):
+            fake.calls.append(texts)
+            if texts[0].startswith("hold"):
+                started.set()
+                assert release.wait(5)
+            return [[len(t)] for t in texts]
+
+        fake.embed = slow
+        batch = EmbeddingBatcher(fake, window)
+        first = asyncio.create_task(batch.embed(["hold1"]))
+        try:
+            assert await asyncio.to_thread(started.wait, 2)
+            assert await asyncio.wait_for(batch.embed(["fast"]), 1) == [[4]]
+            batch.TIMEOUT = 0.15
+            with pytest.raises(RuntimeError, match="timed out"):
+                await batch.embed(["hold2"])
+            with pytest.raises(RuntimeError, match="timed out"):
+                await batch.embed(["queued"])
+            assert not batch.pending and len(batch.inflight) == 2
+        finally:
+            release.set()
+        assert await first == [[5]]
+        await batch.close()
+        assert fake.calls == [["hold1"], ["fast"], ["hold2"]]
+
+    asyncio.run(run())
+
+
+def test_embedding_request_limits_and_unicode(make_server):
+    s = make_server("--model", "echo", "--embed-model", "echo")
+    for path in ("/api/embed", "/v1/embeddings"):
+        for value in (["x"] * 17, ["漢" * 1366] * 2):
+            assert s.post(path, json={"input": value}).status_code == 400
+        assert s.post(path, json={"input": ["a" * 512] * 16}).is_success
+    assert s.post("/api/embeddings", json={"prompt": "a" * 8193}).status_code == 400
+    assert s.client.put("/api/chats/check", content=b'{"messages":[],"title":"\\ud800"}',
+                        headers={"Content-Type": "application/json"}).status_code == 400
+    assert s.post("/api/embed", content=b'{"input":"\\ud83c\\udf89"}').is_success
 
 
 def test_bad_engine_indices_fail_closed():

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Limit embedding requests to 16 inputs and 8,192 UTF-8 bytes. Allow two concurrent
+  batches and time out after 30 seconds including queue time. Reject malformed Unicode
+  before storing JSON data. Keep dynamically assigned test ports bound during startup.
+
 **Upgrade from v1.0.0** — Back up the data directory before starting the new server. The first write to each legacy chat converts it to data format 2. [Recovery instructions](INSTALL.md#updates-and-recovery) cover reverting to format 1.
 
 - Add [Office MCP](OFFICE_MCP.md) for chat and direct clients, including a supervised local worker and local OCR.

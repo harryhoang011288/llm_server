@@ -15,6 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse
 
 from . import state as shared
 from .accounts import Accounts, Auth, DEFAULT_LIMITS, MIN_PASSWORD, SESSION_DAYS, update_json, verify_password
+from .chat_service import BAD_UNICODE, utf8_safe
 from .office_pool import FAMILIES
 from .paths import HERE
 from .scopes import SCOPES, parse_scopes
@@ -260,6 +261,8 @@ def register(app, deps):
             body = {}
         if not isinstance(body, dict):
             body = {}
+        if not utf8_safe(body):
+            raise HTTPException(400, BAD_UNICODE)
 
         def authenticate():
             name = str(body.get("username") or "").strip()

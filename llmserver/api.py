@@ -40,7 +40,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
               stats: Optional[Stats] = None, embedder: Optional[EmbedHolder] = None,
               host: str = "127.0.0.1", cors: bool = True, public_url: Optional[str] = None,
               backups: Optional["Backups"] = None, embed_batch_ms: float = 4, adaptive_gpu: bool = False, peer=None):
-    from fastapi import FastAPI, HTTPException, Request
+    from fastapi import Depends, FastAPI, HTTPException, Request
     from fastapi.responses import JSONResponse, RedirectResponse, Response
     from fastapi.staticfiles import StaticFiles
 
@@ -86,7 +86,28 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
             await asyncio.to_thread(stop_all_engines)
             await asyncio.to_thread(_app.state.plans.close)
 
-    app = FastAPI(title="llm_server", version=VERSION, lifespan=lifespan)
+    async def validate_unicode(request: Request):
+        if request.url.path == "/login":
+            return  # login enforces its smaller streaming limit before validation
+        if request.method not in ("POST", "PUT", "PATCH", "DELETE"):
+            return
+        media = request.headers.get("content-type", "").partition(";")[0].strip().lower()
+        if media and media != "application/json" and not media.endswith("+json"):
+            return
+        # FastAPI caches JSON on this request. Ordinary UTF-8 without JSON
+        # escapes cannot contain a lone surrogate after decoding.
+        raw = await request.body()
+        if b"\\u" not in raw and b"\x00" not in raw and b"\xed" not in raw:
+            return
+        try:
+            data = await request.json()
+        except ValueError:
+            return  # preserve the endpoint's malformed JSON response
+        if not utf8_safe(data):
+            raise HTTPException(400, BAD_UNICODE)
+
+    app = FastAPI(title="llm_server", version=VERSION, lifespan=lifespan,
+                  dependencies=[Depends(validate_unicode)])
 
     @app.exception_handler(AccountingUnavailable)
     @app.exception_handler(workers.WorkerBusy)
@@ -401,8 +422,12 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
             texts = [texts]
         if not isinstance(texts, list) or not texts or not all(isinstance(t, str) for t in texts):
             raise HTTPException(400, "'input' must be a string or a nonempty list of strings")
-        if not utf8_safe(texts):
-            raise HTTPException(400, BAD_UNICODE)
+        try:
+            EmbeddingBatcher.request_size(texts)
+        except UnicodeEncodeError as exc:
+            raise HTTPException(400, BAD_UNICODE) from exc
+        except EmbeddingInputError as exc:
+            raise HTTPException(400, str(exc)) from exc
         if not embedder:
             raise HTTPException(status_code=501, detail="Embeddings are not enabled")
         await enforce(request)

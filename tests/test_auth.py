@@ -254,6 +254,7 @@ def test_sign_in_page_takes_only_small_requests(make_server):
     set_password(s, "admin-pass-12")
     r = s.remote().post("/login", content=b'{"password": "' + b"x" * 2_000_000 + b'"}')
     assert r.status_code == 413
+    assert s.remote().post("/login", content=b'{"password":"\\ud800"}').status_code == 400
     assert s.remote().post("/login", content=b"[1, 2]").status_code == 401   # not an object: just a wrong sign-in
     bad = {"Cookie": "llm_session=a.b.c.\xe9".encode("latin-1"), "Authorization": "Bearer \xe9".encode("latin-1")}
     assert s.remote(headers=bad).get("/api/me").status_code == 401         # odd characters: not signed in

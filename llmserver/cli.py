@@ -306,6 +306,11 @@ def main():
                         os.environ.pop("LLM_INFERENCE_KEY", ""))
         except ValueError as exc:
             p.error(str(exc))
+    # Keep an OS-assigned port bound from discovery through Uvicorn startup.
+    listener = listen_socket(args.host, 0) if args.port == 0 else None
+    if listener is not None:
+        args.port = listener.getsockname()[1]
+        print(f"Bound port: {args.port}", flush=True)
     backend = ModelHolder(args)  # loads in the background
     models_dir = args.models_dir or (os.path.dirname(os.path.abspath(args.model))
                                      if os.path.isfile(args.model) else os.path.join(HERE, "models"))
@@ -361,11 +366,11 @@ def main():
     config = uvicorn.Config(app, host=args.host, port=args.port, proxy_headers=False,
                             timeout_graceful_shutdown=args.shutdown_grace + 1)
     if not args.proxy_port:
-        Server(config).run()
+        Server(config).run(sockets=[listener] if listener else None)
         return
     print(f"For the HTTPS proxy: http://127.0.0.1:{args.proxy_port}/" +
           (f"  (public address {args.public_url})" if args.public_url else ""))
-    Server(config).run(sockets=[listen_socket(args.host, args.port),
+    Server(config).run(sockets=[listener or listen_socket(args.host, args.port),
                                         listen_socket("127.0.0.1", args.proxy_port)])
 
 
