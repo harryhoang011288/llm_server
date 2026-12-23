@@ -6,6 +6,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from datetime import date, timedelta
 from typing import Optional
 
 from .db_metrics import DbMetrics
@@ -183,7 +184,8 @@ class Stats:
             return totals.copy()
 
     def summary(self, days: int = 30, user_id: Optional[str] = None) -> dict:
-        since = time.strftime("%Y-%m-%d", time.localtime(time.time() - (days - 1) * 86400))
+        # Count calendar days: a day is 23 or 25 hours long when the clocks change.
+        since = (date.fromtimestamp(time.time()) - timedelta(days=days - 1)).isoformat()
         where = "day >= ?" + (" AND user_id = ?" if user_id else "")
         params = (since, user_id) if user_id else (since,)
         q = lambda sql: [dict(zip([c[0] for c in cur.description], row))

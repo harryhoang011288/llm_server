@@ -45,6 +45,31 @@ def test_host_names_in_long_text():
     assert hosts_in("see example.com, https://a.b.co/x and http://localhost:80") == {"example.com", "a.b.co", "localhost"}
 
 
+def test_old_page_encoding_is_read(monkeypatch):
+    from llmserver.websearch import safe_get
+
+    class Old(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html" + ("; charset=utf-8" if self.path == "/named" else ""))
+            self.end_headers()
+            self.wfile.write("Caf\u00e9".encode("utf-8") if self.path == "/named"
+                             else '<meta charset="windows-1252">Caf\u00e9 5 \u20ac'.encode("cp1252"))
+
+        def log_message(self, *a):
+            pass
+
+    site = ThreadingHTTPServer(("127.0.0.1", 0), Old)
+    threading.Thread(target=site.serve_forever, daemon=True).start()
+    monkeypatch.setenv("LLM_FETCH_ALLOW_PRIVATE", f"127.0.0.1:{site.server_port}")
+    try:
+        base = f"http://127.0.0.1:{site.server_port}"
+        assert safe_get(base + "/").text.endswith("Caf\u00e9 5 \u20ac")
+        assert safe_get(base + "/named").text == "Caf\u00e9"
+    finally:
+        site.shutdown()
+
+
 def test_slow_site_is_given_up(monkeypatch):
     import httpx
     from llmserver.websearch import safe_get

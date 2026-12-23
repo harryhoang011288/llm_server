@@ -21,6 +21,37 @@ _CALC_FUNCS = {
 _CALC_CONSTS = {"pi": "pi", "e": "e", "tau": "tau"}
 
 
+_SEVERAL = {"max", "min", "gcd", "lcm", "hypot", "atan2", "log"}  # functions that take more than one number
+
+
+def _drop_thousands(text: str) -> str:
+    """1,234,567 -> 1234567, but gcd(12,180) keeps its two numbers. In a call that takes several, a comma
+    belongs to a number if a zero follows (1,050) or ", " separates the arguments there. Refuses a call that
+    makes sense both ways, like max(1,200,3,400): a wrong guess would give a wrong number without an error."""
+    group = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
+    calls, inside = [], {}  # open brackets: (function name, its commas); comma position -> its bracket
+    for i, c in enumerate(text):
+        if c == "(":
+            name = re.search(r"([a-z]\w*)\s*$", text[:i], re.I)
+            calls.append((name[1] if name else "", []))
+        elif c == ")" and calls:
+            calls.pop()
+        elif c == "," and calls:
+            inside[i] = calls[-1]
+            calls[-1][1].append(i)
+
+    def fix(m):
+        name, commas = inside.get(m.start(), ("", []))
+        if name not in _SEVERAL or text[m.end()] == "0" or any(text[i + 1:i + 2].isspace() for i in commas):
+            return ""
+        # One number would be left if every comma belonged to it: only log works with one.
+        if name == "log" or not all(group.match(text, i) for i in commas):
+            raise ValueError(f"unclear commas in {name}(): put a space after the comma between two numbers "
+                             "and write each number without commas, like max(1200, 35)")
+        return ","
+    return group.sub(fix, text)
+
+
 def calculate(expr: str):
     """Evaluates arithmetic safely (no eval): numbers, + - * / // % ** (or ^), parentheses and a
     few math functions. Refuses anything else, and numbers that would get huge."""
@@ -33,7 +64,7 @@ def calculate(expr: str):
     if len(text) > 500:
         raise ValueError("expression too long (max 500 characters)")
     text = text.replace("^", "**").replace("\u00d7", "*").replace("\u00f7", "/").replace("\u2212", "-")
-    text = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", text)  # 1,234,567 -> 1234567
+    text = _drop_thousands(text)
     text = re.sub(r"(\d+(?:\.\d+)?)\s*%(?!\s*[\d(a-z])", r"(\1/100)", text)  # 15% -> (15/100)
     tree = ast.parse(text, mode="eval")
     if sum(1 for _ in ast.walk(tree)) > 300:

@@ -249,6 +249,30 @@ def resolve_public(host: str, port: int) -> str:
     return ips[0]
 
 
+_META_CHARSET = re.compile(rb"""<meta[^>]{0,200}?charset\s*=\s*["']?\s*([\w-]{2,30})""", re.I)
+# As browsers read them: the wider set these names stand for in practice.
+_CHARSETS = {"iso-8859-1": "cp1252", "latin1": "cp1252", "us-ascii": "cp1252", "gb2312": "gb18030", "gbk": "gb18030",
+             "shift_jis": "cp932", "x-sjis": "cp932", "ks_c_5601-1987": "cp949", "euc-kr": "cp949"}
+
+
+def page_encoding(data: bytes, cut: bool = False) -> str:
+    """The text encoding of a page whose server doesn't name one: UTF-8 if it is valid (cut: the page
+    was cut at the size limit, maybe inside a letter), else what its <meta charset> says, else Windows-1252."""
+    import codecs
+    try:
+        codecs.getincrementaldecoder("utf-8")().decode(data, final=not cut)
+        return "utf-8"
+    except UnicodeDecodeError:
+        pass
+    m = _META_CHARSET.search(data[:4096])
+    name = m[1].decode("ascii", "ignore").lower() if m else ""
+    name = _CHARSETS.get(name, name)
+    try:
+        return "cp1252" if not name or name.startswith("utf") else codecs.lookup(name).name
+    except LookupError:
+        return "cp1252"
+
+
 def safe_get(url: str, headers: Optional[dict] = None, timeout: float = 6, max_redirects: int = 5,
              max_bytes: int = 5_000_000):
     """GET for addresses found on the web (search results, links read by a tool). Only public
@@ -293,6 +317,8 @@ def safe_get(url: str, headers: Optional[dict] = None, timeout: float = 6, max_r
             out = httpx.Response(r.status_code, headers=hdrs, content=bytes(body), request=r.request)
             out.url_final = str(u)
             out.truncated = len(body) >= max_bytes
+            if not out.charset_encoding:
+                out.encoding = page_encoding(out.content, out.truncated)
             return out
     raise BlockedAddress("too many redirects")
 
