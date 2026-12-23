@@ -359,6 +359,84 @@ def test_powershell_parser_accepts_scripts(tmp_path):
     assert r.returncode == 0, r.stdout + r.stderr
 
 
+def installer_functions() -> str:
+    source = (ROOT / "windows" / "install.template.ps1").read_text(encoding="ascii")
+    return source[source.index("function Info("):source.index("# A GitHub release's assets")]
+
+
+def run_powershell(script: Path, code: str):
+    script.write_text('$ErrorActionPreference = "Stop"\n' + installer_functions() + code, encoding="utf-8-sig")
+    return subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+                          capture_output=True, text=True, timeout=180)
+
+
+def test_installer_downloads_before_it_stops_the_server():
+    source = (ROOT / "windows" / "install.template.ps1").read_text(encoding="ascii")
+    main = source[source.index("function Install-LLMServer {"):]
+    steps = ["Read-EarlierConfig $earlierCfg", "Expand-Archive -Path $zip", "Get-Engine $pick $newEngine", "Stop-Service",
+             "& $stopScript -All", '"--install-staged"', "Switch-Engine $newEngine"]
+    assert [main.index(x) for x in steps] == sorted(main.index(x) for x in steps)
+
+
+@pytest.mark.skipif(not shutil.which("powershell"), reason="Windows PowerShell not installed")
+def test_installer_replaces_the_engine_in_one_step(tmp_path):
+    """A bad download or a failed swap must leave the installed engine as it was."""
+    files, inst, temp = tmp_path / "files", tmp_path / "inst", tmp_path / "temp"
+    for d in (files, inst / "engine", temp):
+        d.mkdir(parents=True)
+    (inst / "engine" / "llama-server.exe").write_text("old")
+    (inst / "engine" / "VERSION.txt").write_text("b1 cuda-13.5")
+    sha = {}
+    for name, member in (("main.zip", "llama-server.exe"), ("cudart.zip", "cublas.dll")):
+        with zipfile.ZipFile(files / name, "w") as z:
+            z.writestr(member, "new")
+        sha[name] = hashlib.sha256((files / name).read_bytes()).hexdigest()
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(files)))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{httpd.server_port}"
+    try:
+        r = run_powershell(tmp_path / "engine.ps1", f"""
+$InstallDir = "{inst}"; $env:TEMP = "{temp}"; $new = "{inst}\\engine.install"
+function Show($what) {{ "$what=$(Get-Content "$InstallDir\\engine\\llama-server.exe") $(Test-EngineInstalled 'b2 cuda-13.5')" }}
+$pick = [pscustomobject]@{{ label = "b2 cuda-13.5"; main = "{url}/main.zip"; cudart = "{url}/cudart.zip"
+                            main_sha256 = "{'0' * 64}"; cudart_sha256 = "{sha['cudart.zip']}" }}
+try {{ Get-Engine $pick $new; "not refused" }} catch {{ "refused" }}
+Show "bad-download"
+try {{ Switch-Engine "$InstallDir\\missing"; "not refused" }} catch {{ "refused" }}
+Show "failed-swap"
+$pick.main_sha256 = "{sha['main.zip']}"
+Get-Engine $pick $new
+Show "downloaded"
+Switch-Engine $new
+Show "swapped"
+""")
+    finally:
+        httpd.shutdown()
+    lines = [l for l in r.stdout.splitlines() if "=" in l or "refused" in l]
+    assert r.returncode == 0 and lines == ["refused", "bad-download=old False", "refused", "failed-swap=old False",
+                                           "downloaded=old False", "swapped=new True"], r.stdout + r.stderr
+    assert (inst / "engine" / "cublas.dll").exists() and [d.name for d in inst.iterdir()] == ["engine"]
+
+
+@pytest.mark.skipif(not shutil.which("powershell"), reason="Windows PowerShell not installed")
+def test_installer_skips_packages_only_when_nothing_changed(tmp_path):
+    stamp = tmp_path / "stamp.txt"
+    r = run_powershell(tmp_path / "packages.ps1", f"""
+$py = "{sys.executable}"; $stamp = "{stamp}"
+$have = @("fastapi>=0.110", "mcp>=1.30,<2", "python-multipart"); $gone = $have + "no-such-package-here>=1"
+"no-stamp $(Test-Packages $py $stamp $have)"
+Set-Content $stamp ($have -join " ")
+"same $(Test-Packages $py $stamp $have)"
+"changed $(Test-Packages $py $stamp $have[0..1])"
+Set-Content $stamp ($gone -join " ")
+"missing $(Test-Packages $py $stamp $gone)"
+Set-Content $stamp ($have -join " "); (Get-Item $stamp).LastWriteTime = (Get-Date).AddDays(-31)
+"old $(Test-Packages $py $stamp $have)"
+""")
+    assert r.returncode == 0 and r.stdout.split() == ["no-stamp", "False", "same", "True", "changed", "False",
+                                                      "missing", "False", "old", "False"], r.stdout + r.stderr
+
+
 @pytest.mark.skipif(not shutil.which("powershell"), reason="Windows PowerShell not installed")
 def test_stop_script_accepts_a_process_that_already_exited(tmp_path):
     """The installer runs stop.ps1 with fatal errors: "Not found" for a finished process ended the update."""

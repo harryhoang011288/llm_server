@@ -268,14 +268,17 @@ def engine_for_tag(tag: Optional[str], system: str, device: str, driver_major: i
                    installed: str = "") -> dict:
     """The files of one engine build: {"tag", "label", "main", "cudart"} (URLs) and their "main_sha256",
     "cudart_sha256" ("" = unknown: a tag given by hand). system: windows | linux; device: gpu | cpu.
-    Without a tag: ENGINE_TAG, or the installed build (its label) if that is a newer one of the same kind."""
+    Without a tag: ENGINE_TAG, or the installed build (its label) if that is a newer one this machine can
+    run: CPU for CPU, and for a GPU any CUDA version up to the driver's (drivers run older CUDA builds)."""
     cuda = "" if device == "cpu" else ENGINE_CUDA_VERSIONS[system][cuda_major_for_driver(driver_major)]
     kind = f"cuda-{cuda}" if cuda else "cpu"
     pinned = not tag or tag == ENGINE_TAG
     if not tag:
         tag = ENGINE_TAG
-        have = re.fullmatch(r"b(\d+) (cpu|cuda-\d+)(\.[\d.]+)?", installed.strip())
-        if have and have[2] == kind.split(".")[0] and int(have[1]) > int(ENGINE_TAG[1:]):
+        have = re.fullmatch(r"b(\d+) (?:cpu|cuda-(\d+)(?:\.[\d.]+)?)", installed.strip())
+        usable = have and (int(have[2]) <= cuda_major_for_driver(driver_major) if have[2] and cuda
+                           else not have[2] and not cuda)
+        if usable and int(have[1]) > int(ENGINE_TAG[1:]):
             return {"tag": f"b{have[1]}", "label": installed.strip(), "main": "", "cudart": None,
                     "main_sha256": "", "cudart_sha256": ""}
     n = engine_asset_names(tag, system, device, cuda, arch)

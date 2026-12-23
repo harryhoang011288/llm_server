@@ -1674,7 +1674,10 @@ notes and the recent unsummarized turns are unchanged.
 0. Server mode: require administrator and a valid `-Domain` (re-runs take it from
    `config.json`); refuse `-ListenAll`. A PC-mode run on a server install stops with a message.
 1. Check NVIDIA driver (`nvidia-smi`; driver ≥ 528; warn under 7.5 GB VRAM).
-2. Stop a running copy (`LLMServer`/`LLMCaddy` services, then `stop.ps1 -All`). Create the
+2. Unpack the embedded payload into `.install-<id>`. On an update, the new app picks the engine and, if
+   it changes, downloads, checks and unpacks it into `engine.install`, all while the old server still
+   runs; a failure here ends the installer with the old server untouched.
+   2b. Stop a running copy (`LLMServer`/`LLMCaddy` services, then `stop.ps1 -All`). Create the
    program and data folders; when switching to a separate data folder, move `config.json` and
    `accounts.db` there.
 3. Find Python ≥ 3.10 (py launcher, PATH excluding the Store stub, `Program Files\Python312`) or
@@ -1685,8 +1688,10 @@ notes and the recent unsummarized turns are unchanged.
    3b. If the Microsoft Visual C++ runtime is missing (fresh Windows Server), install it from
    `aka.ms/vs/17/release/vc_redist.x64.exe` (signature checked) in server mode or when elevated;
    otherwise warn.
-4. Extract the embedded payload; create/update `venv`; `pip install` runtime packages.
-5. Download the newest llama.cpp CUDA build + cudart (skipped if `VERSION.txt` matches).
+4. Put the app in place; create/update `venv`; `pip install` runtime packages. Skipped when
+   `venv\llmserver-packages.txt` holds the same list, is under 30 days old and every package is there.
+5. Swap in the engine from step 2 by renaming (the old one returns if that fails). A first install
+   downloads it here. Skipped if `VERSION.txt` matches.
 6. Pick settings from the GPU's memory (`llm_server.py recommend --vram-mb N`, §12.1). Download
    the model into `models\<owner>__<repo>\` (with the 8 GB model as fallback if the preset's
    file can't be downloaded and `-ModelUrl` wasn't given), its vision projector from the same
@@ -2074,8 +2079,8 @@ password → server or desktop parts → health check.
 
 **Engine choice** (`llm_server.py engine-pick`, `engine_for_tag`; both installers): the release
 `ENGINE_TAG` in `models.py`, whose files are checked against `ENGINE_SHA256`; CUDA 13.5 with driver
-≥ 580, else 12.8 (Windows 12.4), each with its `cudart` file. An installed engine of the same kind that
-is newer (tray update) is kept. `--engine-tag` / `-EngineTag` uses another release, unchecked;
+≥ 580, else 12.8 (Windows 12.4), each with its `cudart` file. A newer installed engine
+(tray update) is kept if the machine can run it: CPU for CPU, or any CUDA version up to the driver's. `--engine-tag` / `-EngineTag` uses another release, unchecked;
 `--engine-file` uses a downloaded tarball. The tray's updater still offers the newest release, checks it
 against GitHub's `digest` and rolls back if the model doesn't load. The
 tarball's top folder is stripped; cudart's libraries go next to `llama-server`, which finds them through
