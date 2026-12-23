@@ -735,12 +735,17 @@ failures return 503.
 | `tool_choice` | string \| object | — | `auto`, `none` (app tools not offered), `required`, or `{"type":"function","function":{"name":…}}` (only that tool offered, sent to the engine as `required`). Applies to the first round. |
 | `parallel_tool_calls` | bool | — | Passed to llama-server. |
 | `max_completion_tokens` | int | — | Newer OpenAI name; used when `max_tokens` is absent. |
+| `plan_continuations` | int or null | null | Streaming Standard and Deep answers (including planned Auto) continue until the model finishes. An optional positive integer caps extra writer calls across the plan. Zero disables continuation. |
+| `plan_tokens` | int | — | Share 32–65,536 generated tokens across the plan, including extra writer calls and review. |
+| `plan_seconds` | int | — | Limit plan execution to 1–1,800 seconds after admission. |
 | `web_search` | bool | `false` | Extension: offer the `web_search` tool. |
 | `knowledge_base` | bool \| [str] | `false` | Extension: `true` = all allowed collections, or a list of names. |
 | `server_tools` | bool \| [str] | `false` | Extension: offer the server's tools (§9.2): `true` = all this user may use, or a list of names. |
 | `timezone` | string | — | Extension: the user's IANA time zone (`Asia/Ho_Chi_Minh`), used by `get_datetime` and the date in the tool note. Invalid names are ignored. |
 | `file_ids` | [str] | — | Extension: ids of files kept by `/v1/files/extract` (`keep=true`) that server tools may read (`ctx.files`, e.g. `analyze_table`). Only the caller's own unexpired uploads count; at most 20; unknown ids are ignored. |
 | `model` | string | — | Ignored (one model is loaded). |
+
+For [planned answers](ANSWER_PLANS.md#long-answers), the server emits `{"stage":"continuing","continuation":1}` before the first extension and increments the counter for later calls. Each extension uses the visible answer as an assistant prefix without tools. The server checks the remaining context before each call, using the default 16,384-token window if the engine supplies no context size. The per-call output limit and shared budgets still apply. Clients receive one final finish reason and aggregate usage. If generation stalls, repeats a short cycle or runs out of room, the incomplete answer retains `length`. Client tool calls and native JSON constraints skip this path.
 
 Optional header `X-Purpose: summary` marks memory-summary calls: not counted as messages (but capped as extras, §5.3), and always plain: no web, documents or tools, thinking off, `max_tokens` at most 900.
 Non-streaming responses add `usage` and `tokens_per_second`; `finish_reason` is `stop`,
@@ -830,12 +835,19 @@ and continuations bypass the web planner.
 
 Extra stream frames have empty choices and report the selected mode, plan labels and
 tool bindings, search outcomes, draft review stages and a final assessment. Search
-events share an event ID per call. Standard streams the answer as usual. Deep holds
+events share an event ID per call. Standard streams ordinary answers and buffers drafts
+that may require correction, including explicit output formats. Deep holds
 the draft until review ends. A tool-free verifier sees bounded excerpts and returns
 only issue codes. A single tool-free revision can replace the draft only if a second
 review finds strictly fewer issues and no new ones. The model review skips incomplete
 answers and requests over 2,400 characters or visible drafts over 12,000 characters.
 Local checks and model output are fallible. They do not certify a document's contents.
+
+`plan_requirements.py` extracts simple output constraints for routing, plan labels
+and verification. The checks use the current request outside file content and fenced
+examples. The public labels contain counts instead of copied field values. Corrections
+are compared by individual field, section or part so a new omission blocks replacement.
+See [output checks](ANSWER_PLANS.md#checking-the-requested-output) for the supported formats.
 
 To review a plan, first send the same request with `stream: false` and `plan_preview: true`.
 This bounded generation runs no tools and counts against the extra request and token limits.

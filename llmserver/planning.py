@@ -5,6 +5,7 @@ import re
 from dataclasses import dataclass
 
 from .backends import text_only
+from .plan_requirements import requirements
 from .verification import arithmetic
 
 
@@ -16,6 +17,7 @@ _INSTRUCTIONS = (
     "For complex tasks you may start with one [prepare] step to assess the request before "
     "calling tools or writing. Finish with exactly one [answer] label for the written response. "
     "Name the specific subjects, documents, time periods, comparisons or deliverables. "
+    "Keep requested formats and counts in the answer action. Do not restate input values. "
     "Each label MUST begin after its tag with an imperative action verb, at most 10 words. "
     "Even [answer] names a future action, never its conclusion. For example, "
     "use [answer] Compare quarterly revenue, never [answer] Revenue increased. "
@@ -104,6 +106,10 @@ def choose_mode(messages, mode, files=False, review=False):
         return mode
     text = request_text(messages).casefold()
     simple = "standard" if review else "fast"
+    if re.search(r"\b(?:long[- ]form|long (?:answer|article|story|essay|report)|detailed (?:guide|tutorial|report)|"
+                 r"bài viết dài|hướng dẫn chi tiết|(?:\d{3,}|\d{1,3}(?:[,.]\d{3})+)[ -]?(?:words?|từ)|"
+                 r"(?:[2-9]|\d{2,})[ -]?(?:paragraphs?|chapters?|đoạn văn|chương))\b", text):
+        simple = "standard"
     if re.match(r"^(?:please |hãy )?(?:translate|rewrite|rephrase|paraphrase|dịch|viết lại)\b", text):
         if not re.search(r"\b(and then|then|also|sau đó|rồi|export|xuất)\b", text):
             return simple
@@ -111,15 +117,17 @@ def choose_mode(messages, mode, files=False, review=False):
         return "standard" if not re.search(r"\b(?:then|sau đó|and create|và tạo)\b", text) else "deep"
     if arithmetic(text) is not None:
         return "standard"
+    requested = requirements(text)
     if (re.search(r"\b(research|cross.check|investigate|comprehensive|audit|in.depth|step.by.step|"
                   r"nghiên cứu|đối chiếu|chuyên sâu|kiểm toán|powerpoint|pptx|xlsx|docx|presentation|"
                   r"trình chiếu|slide deck|dashboard|implementation plan|project plan|kế hoạch dự án)\b", text)
-            or len(re.findall(r"(?:^|\n)\s*(?:[-*]|\d+[.)])\s+", text)) >= 3
+            or requested.part_count >= 3
             or re.search(r"\b(?:then|sau đó|rồi)\b", text)
             or re.search(r"\b(?:compare|analy[sz]e|so sánh|phân tích)\b.*\b(?:and|và)\b.*\b"
                          r"(?:recommend|explain|create|make|calculate|summari[sz]e|tạo|đề xuất|tính|tóm tắt)\b", text)):
         return "deep"
-    if (files or "</file>" in str(messages[-1].get("content")) or
+    if (files or requested.bullets or requested.sections or requested.part_count == 2
+            or "</file>" in str(messages[-1].get("content")) or
             re.search(r"\b(news|latest|current|search|find|sources?|citations?|verify|compare|analy[sz]e|"
                       r"documents?|calculate|convert|debug|plan|export|download|look up|web|reports?|json|sections?|headings?|"
                       r"mới nhất|hiện nay|tin tức|tìm|so sánh|phân tích|tài liệu|tính|đổi|kế hoạch|xuất)\b", text)
@@ -166,6 +174,34 @@ def fallback_labels(text, vi):
             ("Identify the requested outcomes", "Write the answer"))
 
 
+def output_labels(requested, vi):
+    """Describe explicit checks without copying values or arbitrary prompt fragments into the plan."""
+    if requested.json_output:
+        count = len(requested.fields)
+        if count:
+            fields = f"{count} trường JSON" if vi else f"{count} JSON field" + ("s" if count > 1 else "")
+            typed = any(kind for _, kind in requested.fields)
+            return (("Xác định các trường cần trả về", "Trả về " + fields,
+                     "Kiểm tra " + fields + (" và kiểu dữ liệu" if typed else "")) if vi else
+                    ("Identify the required JSON fields", "Return the requested " + fields,
+                     "Check " + fields + (" and types" if typed else "")))
+        return (("Xác định cấu trúc JSON", "Trả về JSON", "Kiểm tra cú pháp JSON") if vi else
+                ("Identify the JSON structure", "Return valid JSON", "Check JSON syntax"))
+    if requested.sections:
+        n = len(requested.sections)
+        return ((f"Lập dàn ý cho {n} mục", f"Viết đủ {n} mục", f"Kiểm tra đủ {n} tiêu đề") if vi else
+                (f"Outline the {n} requested sections", f"Write the {n} sections", f"Check all {n} section headings"))
+    if requested.bullets:
+        n = requested.bullets
+        points = f"{n} bullet point" + ("s" if n > 1 else "")
+        return (("Xác định các ý chính", f"Trình bày bằng {n} gạch đầu dòng", f"Kiểm tra đủ {n} gạch đầu dòng") if vi else
+                ("Identify the key points", "Write " + points, "Check for exactly " + points))
+    if requested.parts:
+        n = len(requested.parts)
+        return ((f"Xác định {n} yêu cầu", f"Trả lời đủ {n} phần", f"Kiểm tra đủ {n} phần") if vi else
+                (f"Identify the {n} requested parts", f"Address all {n} parts", f"Check coverage of all {n} parts"))
+
+
 @dataclass
 class PlanOptions:
     mode: str
@@ -180,20 +216,28 @@ class PlanOptions:
     seconds: int = None
     tokens: int = None
     specialists: bool = False
+    continuations: int | None = None
 
     def normalize(self, steps, tools, question, calculator=False, gap=False):
         """Bind display actions only to tools actually offered this round."""
         vi = bool(re.search(r"[đăâêôơưạ-ỹ]|\b(tính|hãy|dịch|và|là|cho|của)\b", question.casefold()))
         text = question.casefold()
-        prepare, answer = fallback_labels(text, vi)
-        verify = "Kiểm tra câu trả lời" if vi else "Check the answer"
+        output = output_labels(requirements(question), vi)
+        if output:
+            prepare, answer, verify = output
+        else:
+            prepare, answer = fallback_labels(text, vi)
+            verify = "Kiểm tra câu trả lời" if vi else "Check the answer"
         actions = []
         frame = plan_frame(steps)
         for label, tool in zip(frame["plan"], frame["plan_tools"]):
             if not action_label(label, question):
                 continue
             if tool == "answer":
-                answer = label
+                if not output or (len(label.split()) > 1 and label.casefold() not in
+                                  {"write the answer", "answer the question", "check the request",
+                                   "trả lời yêu cầu", "trả lời câu hỏi"}):
+                    answer = label
             elif tool in tools or (tool == "prepare" and not actions and not gap):
                 actions.append(f"[{tool}] {label}")
         if not gap:
@@ -227,6 +271,13 @@ class PlanOptions:
             actions.append("[prepare] " + prepare)
         if gap:
             answer = ("Nêu kết quả và thông tin còn thiếu" if vi else "Report findings and any missing evidence")
+        if not output:
+            if any(s.startswith("[make_file]") for s in actions):
+                verify = "Kiểm tra tệp và định dạng" if vi else "Check the file and its format"
+            elif any(s.startswith(("[web_search]", "[search_documents]")) for s in actions):
+                verify = "Đối chiếu câu trả lời với nguồn" if vi else "Check the answer against the sources"
+            elif any(s.startswith("[convert_units]") for s in actions):
+                verify = "Kiểm tra giá trị và đơn vị" if vi else "Check the converted value and unit"
         if calculator and arithmetic(question) is not None and not gap:
             actions = ["[calculator] " + ("Tính biểu thức" if vi else "Evaluate the expression")]
             answer = "Tính kết quả" if vi else "Calculate the result"
@@ -260,26 +311,19 @@ def approved_steps(rows):
     return tuple(steps)
 
 
-_STRICT_REPLY = re.compile(
-    r"\b(?:(?:return|reply|respond|output|give|show|answer|print|write|extract|copy) "
-    r"(?:(?:with|in) )?(?:only|just|exactly)|(?:json|csv|digits?|numbers?|code) only|nothing else|"
-    r"chỉ (?:trả lời|trả về|ghi|viết|xuất|in|hiển thị)|không thêm gì)\b", re.I)
-
-
 def with_plan(messages, steps, approved=False):
     """Keep suggestions out of saved history, tool routing and privileged instructions."""
     if not steps:
         return messages
     frame = plan_frame(steps)
     last = messages[-1]
-    # A small model can echo preparation and review labels as section titles.
-    # Keep the visible plan and the independent audit, but let the user's exact
-    # output contract stand alone. Never drop edits or actual tool instructions.
-    if (not approved and last["role"] == "user" and
-            set(frame["plan_tools"]) <= {"prepare", "answer", "verify"} and
-            _STRICT_REPLY.search(request_text(messages))):
-        return messages
     steps = frame["plan"]
+    # The writer can copy public progress labels as headings. The audit still
+    # receives the full plan. Keep tool guidance, legacy untagged steps and edits.
+    if not approved:
+        if set(frame["plan_tools"]) <= {"prepare", "answer", "verify"}:
+            return messages
+        steps = [label for label, tool in zip(steps, frame["plan_tools"]) if tool not in ("prepare", "verify")]
     note = (("User-approved scope. Follow these edits, report blocked work. " if approved else
              "Suggested task steps. Adapt to the original request and results. ") +
             "Do not repeat the plan. Never claim a tool ran or a file exists without a result. "
