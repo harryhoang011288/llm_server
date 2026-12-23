@@ -21,13 +21,13 @@ def until(check, seconds=20):
     return value
 
 
-@pytest.mark.parametrize("unit", ["<form>", "<", "<title>", "</form", "\n\xa0"])
+@pytest.mark.parametrize("unit", ["<form>", "<", "<title>", "</form", "\n\xa0", "<a>", "<a role=", "role  "])
 def test_hostile_page_is_read_quickly(unit):
     from llmserver.websearch import html_to_text
-    page = (unit * 400_000)[:400_000]
+    page = (unit * 2_000_000)[:2_000_000]
     start = time.perf_counter()
-    html_to_text(page)
-    assert time.perf_counter() - start < 5       # minutes with one regex per tag
+    html_to_text(page, main=True)
+    assert time.perf_counter() - start < 10      # minutes with one regex per tag
 
 
 def test_page_text():
@@ -35,6 +35,29 @@ def test_page_text():
     page = ("<head><title>x</title></head><HEADER>Top</HEADER><script>if (a < b) {}</script >"
             "<p>One &amp; two</p><ul><li>3</li></ul><form>never closed 1 < 2")
     assert html_to_text(page) == "Top One & two\n 3\n never closed 1 < 2"
+
+
+def test_text_from_the_main_part_on():
+    from llmserver.websearch import html_to_text
+    menu, body = "<div>Menu</div>" * 40, "<p>The answer is 42.</p>" * 20
+    for mark in ("<main>", "<ARTICLE id=x>", '<div class="body" role="main">', "<div role=main>"):
+        assert html_to_text(menu + mark + body, main=True).startswith("The answer is 42.")
+        assert html_to_text(menu + mark + body).startswith("Menu")      # read_url and others get all of it
+    for page in (menu + "<main>Loading...</main>",                      # nothing in it (yet)
+                 "<script>x = '<main>'</script><!-- role=main -->" + menu + body, menu + "<p>role=main</p>" + body):
+        assert html_to_text(page, main=True).startswith("Menu")
+
+
+def test_certificates_are_loaded_once_and_checked(monkeypatch):
+    import ssl
+    from llmserver import websearch
+    loads, real = [], ssl.create_default_context
+    monkeypatch.setattr(ssl, "create_default_context", lambda *a, **k: loads.append(1) or real(*a, **k))
+    monkeypatch.setattr(websearch, "_certificates", None)
+    for _ in range(3):
+        assert websearch.fetch_page_text("ftp://example.org/") == ""    # refused before it connects
+    assert len(loads) <= 1                                              # 0.4 s each on Windows
+    assert websearch.certificates().verify_mode == ssl.CERT_REQUIRED and websearch.certificates().check_hostname
 
 
 def test_host_names_in_long_text():

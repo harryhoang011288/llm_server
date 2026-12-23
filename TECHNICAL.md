@@ -160,7 +160,7 @@ working for tests and scripts.
 | Module | Key classes / functions | Responsibility |
 |---|---|---|
 | `backends.py` | `Backend`, `EchoBackend`, `LlamaServerBackend`, `_ENGINES`, `ModelHolder` | Turn a chat into a stream of text pieces + metadata dicts (`Echo` fakes everything for development); track every llama-server process; background loading, status, switch, engine watchdog. |
-| `websearch.py` | `web_search()`, `plan_queries()`, `search_many()`, `search_brave()`, `search_ddg()`, `safe_get()`, `WEB_TOOL` | Search providers, query planning (1–2 queries, dates for news), page reading behind the private-address guard. |
+| `websearch.py` | `web_search()`, `plan_queries()`, `search_brave()`, `search_ddg()`, `read_pages()`, `safe_get()`, `WEB_TOOL` | Search providers, query planning (1–2 queries, dates for news), page reading behind the private-address guard. |
 | `grounding.py` | `rerank()`, `local_query()`, `select_evidence()` | Bounded evidence handling for document tools. |
 | `knowledge.py` | `KnowledgeBase`, `chunk_text()`, `docs_tool()` | Collections, upload, background indexing, hybrid search. |
 | `tools.py`, `tool_files.py`, `builtin_tools.py`, `tool_registry.py` | `Tool`, `ToolContext`, `AttachedFile`, `FileStore`, `ToolRegistry` | Tool limits and context, files tools read and write, calculator / get_datetime / read_url, plugin loading (data folder + `office_tools/`). |
@@ -430,11 +430,13 @@ reach the router, a NAS or other Tailscale devices. `fetch_page_text()` uses `sa
 - Redirects are followed by hand (at most 5), each target checked the same way.
 - Direct connections only (`trust_env=False`): a system proxy would make the connection itself.
 - Any refusal or error gives empty page text; the result is still listed with its snippet.
-- The body is read as a stream and cut at `max_bytes` (default 5 MB; `read_url` 3 MB), so a huge
+- The body is read as a stream and cut at `max_bytes` (default 5 MB; `read_url` 3 MB, result pages 2 MB), so a huge
   or endless response can't fill memory. The timeout is per read; the whole body may take at most
   twice that, because only four lookups run at a time (`workers.py`) and a slow site would hold one.
 - `html_to_text()` reads a page in one pass. Don't use a regex with `.*?` across a whole page: on a
   hostile page it takes minutes, and Python runs nothing else meanwhile.
+- `certificates()` loads the trusted certificates once for all requests. Pass it as `verify=` to every new
+  httpx client here: httpx otherwise loads them again each time, 0.4 s on Windows (1 s for 6 pages at once).
 
 The chat page and the sign-in page send a `Content-Security-Policy`: images, media, fonts and styles
 load only from this server (or `data:`/`blob:`), and forms go only to it. Otherwise a page or document
@@ -933,7 +935,7 @@ flowchart TD
   X -- yes --> Y[Return only the app's calls: tool_calls delta/message, finish_reason tool_calls]
   X -- no --> E[For each call: emit search 'searching']
   E --> F{tool}
-  F -- web_search --> G[Brave or DuckDuckGo + read top 3 pages]
+  F -- web_search --> G[Brave or DuckDuckGo + read the result pages]
   F -- search_documents --> H[KB hybrid search in allowed collections]
   F -- plugin --> P[ToolRegistry.run: own thread, time limit, output cap]
   F -- unknown --> U[Error result: no such tool]
@@ -1108,12 +1110,24 @@ Updates take text or dot-decimal number strings. SUM, AVERAGE, MIN, MAX and COUN
 
 **Web search details**: Brave API (`count=5`, header `X-Subscription-Token`) when a key is set;
 otherwise or on Brave failure, DuckDuckGo HTML (`POST html.duckduckgo.com/html/`, redirect links
-decoded, ads skipped). Top 3 result pages fetched in parallel (6 s timeout, ≤400 KB read, public
-addresses only, see §5.7), HTML stripped of `script/style/nav/head/footer/form/svg`. A failed
-search tells the model not to retry or guess, and `web_search` is dropped for the next round.
+decoded, ads skipped). A failed search tells the model not to retry or guess, and `web_search` is
+dropped for the next round.
+
+`read_pages()` reads all result pages (at most 6) side by side, public addresses only (§5.7), and gives
+the model the text of 3: the best-ranked ones with at least 200 characters. About a quarter of all pages
+can't be read (they refuse programs or need JavaScript), so later results stand in for them. Once 3 are in,
+better-ranked pages that are still loading get 2 more seconds; after 6 s it goes on with what is there.
+`html_to_text(main=True)` starts at `<main>`, `<article>` or `role="main"`, because the first 1500 characters
+of a page are often menus, and drops `script/style/nav/head/footer/form/svg`.
+
+In a test with 32 everyday questions (English and Vietnamese, 2026-12-23), 89 of 96 texts could be filled
+(72 when only the top 3 were read) and 68 contained the answer (48). The whole search took 1.6 s instead of
+2.7 s (median of 6). Simple facts were already right before, because the search engine's snippets have them.
+Wikipedia answered 403 to every request; its policy asks programs for contact details, which the server
+doesn't send. Its results only come with their snippet.
 
 Before interleaving results, each web query favors exact technical identifiers in
-titles and snippets. The provider order breaks ties. No extra page fetches are made.
+titles and snippets. The provider order breaks ties. This needs no extra page fetches.
 
 After streaming, the browser resolves numeric citations against returned URLs in
 sanitized Markdown, skips code, and marks missing numbers as unverified. This checks
@@ -1930,7 +1944,7 @@ each with its own temporary folder, and replace external systems with fakes:
 |---|---|
 | `tests/fakes/fake_llama_server.py` | llama-server: loading phase, SSE with reasoning, fragmented tool calls (`news` → web_search, `policy` → search_documents, `tool:NAME {json}` → a call to any offered tool, several = parallel calls), usage/timings, embeddings, crash-on-start via `FAKE_CRASH_FILE`, self-exit after 10 min; logs roles, tool names, `tool_choice`, call/result ids |
 | `tests/fakes/fake_hf.py` | Hugging Face search, file tree, slow resumable downloads |
-| `tests/fakes/fake_search.py` | Brave API (key `good-key`, or `urls\|<url>\|…` to list given pages), DuckDuckGo HTML, result pages, `/redirect?to=` |
+| `tests/fakes/fake_search.py` | Brave API (key `good-key`, or `urls\|<url>\|…` to list given pages), DuckDuckGo HTML, result pages (also refused, empty and late ones), `/redirect?to=` |
 | `tests/fakes/fake_tailscale.py` | `tailscale serve status --json` / `status --json` |
 | `EchoBackend` (built in) | A model: fake reasoning, fake tool calls (`search …`, `docs …`), usage |
 
