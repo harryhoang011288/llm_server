@@ -14,9 +14,9 @@ from .backends import EmbeddingInputError, LlamaServerBackend, WATCHDOG_BACKOFF,
 class EmbedHolder:
     """A second, small llama-server that turns text into vectors (for RAG apps)."""
 
-    def __init__(self, args):
+    def __init__(self, args, ready=None):
         self.model = args.embed_model
-        self.backend = None
+        self.backend = ready  # still loaded from before an update (takeover.py)
         self.error = None
         self._closing = threading.Event()
         self.restarts = 0
@@ -24,7 +24,8 @@ class EmbedHolder:
         if self.model == "echo":           # fake vectors, for testing without a GPU
             self.backend = "echo"
         elif self.model and args.llama_server:
-            threading.Thread(target=self._load, args=(args,), daemon=True).start()
+            if not ready:
+                threading.Thread(target=self._load, args=(args,), daemon=True).start()
             threading.Thread(target=self._watchdog, args=(args,), daemon=True).start()
 
     def _watchdog(self, args):
@@ -55,11 +56,15 @@ class EmbedHolder:
         try:
             if self._closing.is_set():
                 return
-            self.backend = LlamaServerBackend(
+            from . import takeover
+            wish = takeover.wish("embed", args)
+            backend = LlamaServerBackend(
                 args.llama_server, self.model, 2048, args.gpu_layers,
                 "--embeddings -b 2048 -ub 2048", args.log_dir, chat=False,
                 log_name="llama-server-embeddings.log", threads=getattr(args, "threads", 0),
                 cache_ram_mb=0)  # no prompt reuse for embeddings
+            backend.wish = wish
+            self.backend = backend
             if self._closing.is_set():
                 self.close()
                 return
@@ -95,7 +100,7 @@ class EmbedHolder:
     def close(self):
         self._closing.set()
         if self.backend not in (None, "echo"):
-            self.backend.close()
+            getattr(self.backend, "leave", self.backend.close)()
 
 
 class EmbeddingBatcher:

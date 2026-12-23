@@ -1222,7 +1222,7 @@ running engine's `kv_cache`. The embedding engine keeps `f16` (its cache is 2,04
 
 **Windows: engines end with the server.** Every engine process is put in one job object with
 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` (`backends._tie_to_this_process`, ctypes). Only the server
-process holds the job's handle (not inheritable), so when the server ends in any way, a crash or
+process holds the job's handle (not inheritable; during an update also the port's helper, §15.1), so when the server ends in any way, a crash or
 `taskkill /F` included, Windows closes the handle and kills both engines. A failure to create or
 assign the job is printed and ignored (the engine still runs; only a hard kill could then leave it
 behind). On POSIX the supervisor does the same through the process group (§23.5).
@@ -1733,6 +1733,15 @@ notes and the recent unsummarized turns are unchanged.
    constantly (small CPU model): no failed request in four updates, longest wait 6.9 s; the update from a version
    without this refused 9. Not covered: requests a new version answers with "Model failed to load" before the
    installer goes back, crashes and restarts outside an update.
+   **The model stays loaded** on a Windows PC (`llmserver/takeover.py`). With its sockets the old server gives the
+   helper a handle to its engines' job object and says what each engine was started for. It then ends
+   without closing them, `stop.ps1 -KeepEngines` spares them, and the new server asks the helper for them before it
+   loads anything. It keeps an engine only if the files (path, size, time), the settings and the code that builds the
+   engine's command line (`recipe()`, a hash of its source) are the same, it didn't have to start with less memory
+   than asked for, and it answers. Otherwise it ends the engine and loads as usual. Windows ends the engines when
+   nobody has the job any more, so none stays behind if the installer, helper or new server dies. A new llama.cpp
+   build always means a new load (its files are replaced), and so does going back after a failed switch. Not on Linux (the supervisor and systemd end
+   the engines with the server) or in server mode. Qwen3.5 9B on a CPU, one client: longest wait 6.9 s instead of 13.3 s.
 8. Start: PC mode `supervise.py` directly; server mode `Install-ServerParts` (§15.5). If the server
    worked before, wait until the new one is healthy with its model loaded (`--wait-healthy`: no page
    for 60 s, or 10 bad answers in a row, is a failure; a model still loading after 5 min is not).
