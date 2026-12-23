@@ -48,6 +48,7 @@ class ChatRequest(Sampling):
     resume_plan: Optional[dict[str, str]] = None
     plan_seconds: Optional[int] = Field(None, ge=1, le=1800, strict=True)
     plan_tokens: Optional[int] = Field(None, ge=32, le=65536, strict=True)
+    plan_continuations: Optional[int] = Field(None, ge=0, strict=True)
     approved_plan: Optional[List[dict[str, str]]] = Field(None, min_length=1, max_length=8)
     queue_updates: bool = False  # optional web chat SSE extension
     chat_template_kwargs: Optional[dict] = None  # e.g. {"enable_thinking": true}
@@ -262,7 +263,7 @@ class GenerationService:
                                                     auto=req.planning_mode == "auto", checkpoint=checkpoint,
                                                     strategies=self.strategies, key=key, scores=scores,
                                                     seconds=req.plan_seconds, tokens=req.plan_tokens,
-                                                    specialists=req.plan_specialists)
+                                                    specialists=req.plan_specialists, continuations=req.plan_continuations)
                     checker = None  # Worker checks the draft against the actual tool outcomes.
             else:
                 opts["task_plan"] = True

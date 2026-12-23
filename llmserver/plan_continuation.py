@@ -1,0 +1,110 @@
+"""Continue one planned answer without replaying tools."""
+import httpx
+
+from .admission import estimate_tokens
+
+
+def _visible(text):
+    # Preserve whitespace at the join, including Markdown indentation. Never
+    # send a reasoning block back to the model as an assistant prefix.
+    body = text.rsplit("</think>", 1)[-1]
+    return None if "<think>" in body else body
+
+
+def _suffix(prefix, piece):
+    """Drop an echoed reply or repeated boundary without stripping short punctuation."""
+    if prefix == piece:
+        return ""
+    if len(prefix) >= 8 and piece.startswith(prefix):
+        return piece[len(prefix):]
+    if piece and prefix.endswith(piece) and len(piece) >= 8:
+        return ""
+    for size in range(min(len(prefix), len(piece), 512), 23, -1):
+        if prefix.endswith(piece[:size]):
+            return piece[size:]
+    return piece
+
+
+def _allowance(backend, messages, stats, limit, prefix):
+    # Use the server's default context if the engine does not advertise one.
+    ctx = getattr(backend, "ctx", None) or 16384
+    usage = stats.get("usage") or {}
+    # The preceding prompt plus its output is useful for code and multilingual replies.
+    previous = usage.get("prompt_tokens") or 0
+    if prefix:  # A thinking-only pass contributes no text to the new prompt.
+        previous += usage.get("completion_tokens") or 0
+    return min(limit, ctx - max(previous, estimate_tokens(messages, {})) - 64)
+
+
+def _repeating(recent):
+    """Detect three identical cycles of up to four short segments."""
+    for size in range(1, len(recent) // 3 + 1):
+        if recent[-3 * size:-2 * size] == recent[-2 * size:-size] == recent[-size:]:
+            return True
+    return False
+
+
+def extend_answer(backend, cancel, prompt, opts, draft, stats, hold, charge, attempts):
+    """Keep the original tool transcript and just one growing assistant prefix.
+
+    Each call goes through the same scheduler, quota and plan budget. Validate
+    a segment before appending it so an error cannot replace a usable prefix.
+    """
+    original = "".join(draft)
+    prefix = _visible(original)
+    if prefix is None or (not prefix.strip() and "</think>" not in original):
+        return stats
+    if not prefix.strip():
+        prefix = ""  # The first pass spent its entire allowance on thinking.
+    options = {**opts, "template_kwargs": {**(opts.get("template_kwargs") or {}), "enable_thinking": False}}
+    recent = []
+    for attempt in attempts:
+        if cancel.is_set() or getattr(backend, "remaining", None) == 0:
+            break
+        messages = [*prompt, {"role": "assistant", "content": prefix}] if prefix else prompt
+        limit = _allowance(backend, messages, stats, opts.get("max_tokens") or 512, prefix)
+        if limit <= 0:
+            break
+        options["max_tokens"] = limit
+        yield {"stage": "continuing", "continuation": attempt}
+        if cancel.is_set():
+            break
+        parts, result = [], {}
+        try:
+            for part in backend.stream(messages, cancel, **options):
+                if cancel.is_set():
+                    return stats
+                if isinstance(part, str):
+                    parts.append(part)
+                else:
+                    result.update(part)
+        except (RuntimeError, ValueError, OSError, httpx.HTTPError):
+            # Includes quota refusal, insufficient context and stream interruption.
+            charge(result)
+            break
+        charge(result)
+        if cancel.is_set() or result.get("tool_calls") or result.get("finish_reason") not in ("length", "stop"):
+            break
+        raw = "".join(parts)
+        used = (result.get("usage") or {}).get("completion_tokens")
+        if not raw and prefix and result["finish_reason"] == "stop" and used == 1:
+            # The last text token filled the previous segment. Only EOS was left.
+            return result
+        body = _visible(raw)
+        if body is None:
+            break
+        suffix = _suffix(prefix, body)
+        if not suffix.strip():
+            break
+        if result["finish_reason"] == "length":
+            recent = [*recent[-11:], suffix]
+            if _repeating(recent):
+                break
+        draft.append(suffix)
+        prefix += suffix
+        stats = result
+        if not hold:
+            yield suffix
+        if stats["finish_reason"] == "stop":
+            break
+    return stats

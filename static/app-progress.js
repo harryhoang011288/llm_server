@@ -212,7 +212,7 @@ const taskProgress = (() => {
       if (next) select(m.progress, next);
       return;
     }
-    if (name === "drafting") { answering(m); return; }
+    if (name === "drafting" || name === "continuing") { answering(m); return; }
     prepared(m.progress);
     const verify = m.progress.find(row => row.tool === "verify");
     const draft = m.progress.find(row => row.tool === "answer");
@@ -367,7 +367,8 @@ const taskProgress = (() => {
     const key = [version, m.stage, m.specialist, m.finish, !!m._pause, m.planId, m.searches?.length, ...states].join(",");
     const active = rows.findIndex(running);
     if (streaming && active >= 0) {
-      const status = {specialist:m.specialist, recovering:"Checking missing results", escalating:"Switching to Deep review",
+      const status = {specialist:m.specialist, continuing:"Continuing the answer…",
+        recovering:"Checking missing results", escalating:"Switching to Deep review",
         correcting:"Correcting the draft", rechecking:"Checking the correction", checking:"Checking the draft"};
       const text = (status[m.stage] || rows[active].label);
       if ($("replyStatus").textContent !== text) replyStatus(text);
@@ -403,6 +404,8 @@ const taskProgress = (() => {
     if (!streaming && m.assessment?.confidence && m.assessment.confidence !== "unassessed") {
       title.textContent += " · " + ({matched:"Evidence matched", limited:"Limited evidence",
         mixed:"Conflicting sources"}[m.assessment.confidence] || "");
+    } else if (!streaming && m.assessment?.state === "insufficient") {
+      title.textContent += " · Needs review";
     }
     if (m.specialists?.length) {
       const roles = document.createElement("span");

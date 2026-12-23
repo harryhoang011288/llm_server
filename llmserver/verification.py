@@ -7,7 +7,8 @@ from decimal import Decimal
 import httpx
 
 from .builtin_tools import calculate
-from .plan_evidence import coverage, evidence_report
+from .plan_evidence import evidence_report
+from .plan_requirements import requirements
 
 
 def arithmetic(prompt):
@@ -77,6 +78,7 @@ def clarification(prompt):
 class AnswerCheck:
     def __init__(self, prompt, calculator):
         self.prompt = prompt if isinstance(prompt, str) else ""
+        self.requirements = requirements(self.prompt)
         self.expected = arithmetic(prompt) if calculator else None
         self.percentage = percentage_target(self.prompt)
         self.ranking = None
@@ -120,7 +122,7 @@ class AnswerCheck:
                 self.sources[row["n"]] = row.get("passage", "")
 
     def format_requested(self):
-        return self.ranking is not None or self.percentage is not None or self.units or coverage(self.prompt, "") or re.search(r"\b(json|bullets?|gạch đầu dòng|sections?|mục|headings?|tiêu đề|"
+        return self.ranking is not None or self.percentage is not None or self.units or self.requirements.parts or re.search(r"\b(json|bullets?|gạch đầu dòng|sections?|mục|headings?|tiêu đề|"
                          r"cite|trích dẫn|sources?|nguồn|in vietnamese|in english|bằng tiếng)\b", self.prompt, re.I)
 
     def conflicts(self):
@@ -146,19 +148,7 @@ class AnswerCheck:
         if self.percentage and text.strip() != self.percentage:
             notes.append(f"Percentage mismatch. The exact change is {self.percentage}.")
         prompt = self.prompt.casefold()
-        if re.search(r"\b(?:json only|(?:only|valid|đúng|hợp lệ) json|json hợp lệ|chỉ (?:trả về |ghi )?json)\b", prompt):
-            try:
-                json.loads(text)
-            except (ValueError, RecursionError):
-                notes.append("The response is not valid JSON.")
-        sections = re.search(r"\b(?:sections?|headings?|các mục|tiêu đề)\s*:\s*([^\n.!?]{1,220})", prompt)
-        if sections:
-            labels = re.split(r",|;|\s+(?:and|và)\s+", sections[1])
-            if 2 <= len(labels) <= 8 and any(label.strip(" *#") not in text.casefold() for label in labels):
-                notes.append("A requested section is missing.")
-        count = re.search(r"\b(\d{1,2}) (?:bullet(?:s| points?)?|gạch đầu dòng)\b", prompt)
-        if count and len(re.findall(r"(?m)^\s*[-*•+]\s+", text)) != int(count[1]):
-            notes.append("The bullet count differs from the request.")
+        notes.extend(self.requirements.issues(text))
         if re.search(r"\b(?:answer|reply|respond|write) in vietnamese\b|\bbằng tiếng việt\b", prompt):
             if len(text.split()) >= 8 and not re.search(r"[đăâêôơưạ-ỹàáèéìíòóùúỳý]", text.casefold()):
                 notes.append("Check the requested Vietnamese language.")
@@ -293,8 +283,8 @@ def repair_guidance(check, problems):
                      ". Remove unsupported claims. Keep conflicting values separate with their own references.")
     if any("JSON" in w for w in problems):
         hints.append("Output a single valid JSON value without markdown or commentary.")
-    if any("section" in w or "unanswered" in w for w in problems):
-        hints.append("Restore the missing requested sections in order, preserving the parts already answered.")
+    if any("section" in w or "Requested part" in w or "unanswered" in w for w in problems):
+        hints.append("Restore missing sections or numbered parts in the original order. Keep the parts already answered.")
     if check.expected is not None:
         hints.append("Use the exact verified calculation result " + check.expected + ".")
     if any("file" in w or "attachment" in w for w in problems):

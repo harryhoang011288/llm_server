@@ -1,6 +1,7 @@
 """stream_with_tools: the tool-calling loop around a backend (server and app tools)."""
 
 from concurrent.futures import Future, ThreadPoolExecutor, wait
+from itertools import count
 from time import perf_counter
 
 import json
@@ -16,6 +17,7 @@ from .grounding import (compact_passage, compact_sources, evidence_budget, focus
                         missing_evidence, select_evidence, source_excerpt)
 from .knowledge import docs_tool
 from .planning import PlanOptions, draft_task_plan, plan_frame, request_text, with_plan
+from .plan_continuation import extend_answer
 from .plan_execution import COMPUTE, INPUTS, LOCAL, LOOKUPS, ExecutionPlan, independent, level, timed_call
 from .plan_runtime import Budget, LimitReached
 from .plan_roles import guide, paired_lookup, select_roles
@@ -353,6 +355,10 @@ def _stream(backend: Backend, messages: List[dict], cancel: threading.Event,
     gap, revised, guided = False, False, True
     recovery = Recovery()
     graph = ExecutionPlan() if policy else None
+    if policy:
+        # One counter for the whole plan, including any tool recovery rounds.
+        cap = policy.continuations
+        continuations = count(1) if cap is None else iter(range(1, cap + 1))
     targeted = False
     focus = None
     plan_ms = 0
@@ -493,15 +499,15 @@ def _stream(backend: Backend, messages: List[dict], cancel: threading.Event,
                     stats = piece
                 continue
             if not forced:
-                if check:
-                    if hold and not drafting:
-                        if "<think>" in piece:
-                            thinking_draft = True
-                        if "</think>" in piece:
-                            thinking_draft = False
-                        if not thinking_draft and piece.rsplit("</think>", 1)[-1].strip():
-                            drafting = True
-                            yield {"stage": "drafting"}
+                if hold and not drafting:
+                    if "<think>" in piece:
+                        thinking_draft = True
+                    if "</think>" in piece:
+                        thinking_draft = False
+                    if not thinking_draft and piece.rsplit("</think>", 1)[-1].strip():
+                        drafting = True
+                        yield {"stage": "drafting"}
+                if policy:
                     draft.append(piece)
                 if not hold:
                     yield piece
@@ -511,6 +517,12 @@ def _stream(backend: Backend, messages: List[dict], cancel: threading.Event,
         if not calls and forced:
             raise ToolProtocolError("Backend did not return a required tool call")
         if not calls:
+            if (policy and stats.get("finish_reason") == "length" and not client_tools
+                    and not opts.get("response_format") and policy.continuations != 0):
+                stats = yield from extend_answer(backend, cancel, prompt, opts, draft, stats, hold,
+                                                 lambda cost: _add_usage(total, cost), continuations)
+                if cancel.is_set():
+                    return
             if check:
                 text = "".join(draft)
                 if stats.get("finish_reason", "stop") == "stop" and text.strip():

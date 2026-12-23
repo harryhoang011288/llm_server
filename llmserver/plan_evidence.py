@@ -5,6 +5,7 @@ import re
 from zipfile import ZipFile, BadZipFile
 
 from . import state as shared
+from .plan_requirements import requirements
 
 
 def missing_input(question, ctx, messages):
@@ -72,17 +73,19 @@ def words(text):
 
 
 def coverage(prompt, answer):
-    """Explicit requested parts only. Never count an attachment's checklist as a task."""
-    rows = re.findall(r"(?m)^\s*(?:[-*]|\d{1,2}[.)])\s+([^\n]{2,150})$", prompt)
-    if not 2 <= len(rows) <= 12:
+    """Prefer terms that distinguish the parts over a repeated topic in every question."""
+    rows = requirements(prompt).parts if isinstance(prompt, str) else prompt.parts
+    if not rows:
         return []
     visible = words(answer)
     result = []
-    for i, row in enumerate(rows):
-        terms = words(row) - {"explain", "include", "give", "list", "compare", "what", "describe",
-                              "nêu", "liệt", "giải", "thích", "trình", "bày"}
+    ignore = {"explain", "include", "give", "list", "compare", "what", "describe",
+              "nêu", "liệt", "giải", "thích", "trình", "bày"}
+    topics = [words(row) - ignore for row in rows]
+    for i, terms in enumerate(topics):
         if terms:
-            result.append({"part": i + 1, "matched": bool(visible & terms)})
+            distinct = terms.difference(*topics[:i], *topics[i+1:])
+            result.append({"part": i + 1, "matched": bool(visible & (distinct or terms))})
     return result
 
 
@@ -129,11 +132,12 @@ def claims(text, sources):
 
 def evidence_report(check, text):
     rows = claims(text, check.sources)
-    parts = coverage(check.prompt, text)
+    parts = coverage(check.requirements, text)
     problems = {r["status"] for r in rows} - {"matched", "unassessed"}
     notes = []
-    if any(not row["matched"] for row in parts):
-        notes.append("A requested part may be missing. Check each numbered or bulleted requirement.")
+    for row in parts:
+        if not row["matched"]:
+            notes.append(f"Requested part {row['part']} may be missing.")
     for problem in sorted(problems - {"unknown citation", "number missing", "unavailable"}):
         notes.append("Evidence flag for a claim (" + problem + ").")
     if "number missing" in problems:

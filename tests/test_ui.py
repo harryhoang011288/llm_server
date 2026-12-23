@@ -1040,8 +1040,7 @@ def test_automatic_web_search(browser, make_server, fake_search):
 
 
 
-def test_live_step_progress(browser, make_server):
-    pg = page(browser, make_server("--model", "echo"), width=1100)
+def start_step_stream(pg, prompt):
     ready(pg)
     pg.wait_for_function("!!current")
     # Send one event at a time to inspect the DOM between model and tool responses.
@@ -1061,13 +1060,44 @@ def test_live_step_progress(browser, make_server):
         })));
       };
     }""")
-    pg.fill("#input", "Find the latest release and compare it with the previous one.")
+    pg.fill("#input", prompt)
     pg.press("#input", "Enter")
     pg.wait_for_function("!!window.emitStep")
 
     def emit(event):
         pg.evaluate("event => window.emitStep(event)", event)
 
+    return emit
+
+
+def test_continuing_answer_progress(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"), width=375)
+    emit = start_step_stream(pg, "Write a long answer.")
+    panel = pg.locator(".taskPlan").last
+    emit({"type": "plan.updated", "plan": ["Write the guide", "Check the guide"], "plan_tools": ["answer", "verify"]})
+    emit({"type": "text.delta", "text": "First part"})
+    emit({"type": "run.stage", "stage": "continuing", "continuation": 1})
+    pg.wait_for_selector('#replyStatus:has-text("Continuing the answer")')
+    assert panel.locator("[data-state=active]").inner_text() == "Write the guide"
+    assert panel.locator("[data-state=pending]").inner_text() == "Check the guide"
+    assert pg.locator(".assistant .md").last.inner_text() == "First part"
+    emit({"type": "text.delta", "text": " and second part."})
+    emit({"type": "run.stage", "stage": "checking"})
+    pg.wait_for_selector('[data-state=active]:has-text("Check the guide")')
+    emit({"type": "answer.checked", "assessment": {"state": "done", "kind": "local checks", "notes": []}})
+    emit({"type": "answer.finished", "finish_reason": "stop"})
+    emit(None)
+    pg.wait_for_selector("#send.primary")
+    assert pg.locator(".assistant").count() == 1
+    assert pg.locator(".assistant .md").last.inner_text() == "First part and second part."
+    assert "2 of 2 complete" in panel.inner_text()
+    assert pg.is_hidden("#replyStatus")
+    assert not pg.errors
+
+
+def test_live_step_progress(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"), width=1100)
+    emit = start_step_stream(pg, "Find the latest release and compare it with the previous one.")
     panel = pg.locator(".taskPlan").last
     emit({"plan": ["Identify the releases", "Check the release notes", "Compare the changes"],
           "plan_tools": ["prepare", "web_search", "answer"]})
@@ -1314,6 +1344,24 @@ def test_completed_review_with_limited_evidence(browser, make_server):
     last.locator("summary").click()
     assert "Missing citation" in last.inner_text()
     assert pg.evaluate("current.messages.at(-1).progress.at(-1).state") == "insufficient"
+    assert not pg.errors
+
+
+def test_format_check_visible_on_collapsed_plan(browser, make_server):
+    from conftest import FAKE_ENGINE
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
+    pg = page(browser, s, width=375)
+    ready(pg)
+    send(pg, "Summarize caching in 2 bullets.")
+    panel = pg.locator(".assistant .taskPlan").last
+    assert "Needs review" in panel.locator(":scope > summary").inner_text()
+    assert not panel.evaluate("p => p.open")
+    panel.locator(":scope > summary").click()
+    check = panel.locator(":scope > ol > li").last
+    assert "2 bullet points" in check.inner_text()
+    check.locator("summary").click()
+    assert "Use exactly 2 bullet points." in check.inner_text()
+    assert panel.evaluate("p => p.scrollWidth <= p.clientWidth")
     assert not pg.errors
 
 

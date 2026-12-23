@@ -2,6 +2,16 @@
 
 Select Auto, Fast, Standard or Deep in chat. Auto routes short requests directly, uses Standard for tasks such as strict JSON and arithmetic, and chooses Deep for more complex work. With verification enabled, an Auto request routed to Standard can move to Deep when a held draft has unresolved evidence or format issues. Explicit Fast skips planning. Deep checks a draft before displaying it.
 
+## Checking the requested output
+
+The last step shows what the server will check. For example, a request for three bullet points gets a count check. Auto normally uses Standard for an exact bullet count or two listed questions and Deep for three or more listed questions. Automatic preparation and verification labels stay out of the writing prompt. Approved instructions and tool guidance still reach the writer.
+
+Expand the last step for details. **Needs review** on a completed plan means the reviewer still has concerns. The report identifies missing sections, fields and parts by their position in the request. A correction that fixes one omission but drops a different part is rejected.
+
+- For English or Vietnamese requests, specify bullet counts with digits. Ranges and minimum or maximum counts are not treated as exact totals. For named sections, list the headings after `Sections:` or `Các mục:`. The reviewer looks for headings or labels at the start of a line.
+- For structured data, try `Return JSON only with keys id (string), qty (integer).` or `Chỉ trả về JSON với khóa id (chuỗi), qty (số nguyên).` Keys are case-sensitive. Use `with only the keys` to exclude other fields. The check covers up to 12 simple top-level fields. More complex descriptions get a syntax check. The server flags duplicate keys and non-JSON numbers.
+- For two to twelve short, listed requirements, the reviewer prefers words unique to each part. This can still miss paraphrases or give credit for a mere mention. The checks cannot establish factual correctness.
+
 ## What runs
 
 - Each planned action has a request-local ID. Lookups and input analysis precede calculations, which precede exports. A model call cannot use another result from the same turn as an input. The worker defers that call until the model can supply new arguments. An approved plan still limits the available tools.
@@ -22,6 +32,16 @@ python tools/benchmark_plans.py --output plans.json
 
 The benchmark sends 112 English and Vietnamese prompts in each mode (448 requests), rotating the order. Use --quick for the original eight prompts or --modes auto to evaluate just Auto. It checks fixed targets across paired tasks including exact copying, arithmetic, unit conversion, JSON types, percentage changes, corrections, filtering, missing fields and Unicode. The JSON report includes each synthetic answer, selected mode, review status, and median timings. It uses normal inference capacity and usage counters. This small suite measures specific tasks and cannot estimate general model accuracy.
 
+## Long answers
+
+When a Standard or Deep answer reaches the per-call output limit, the server automatically continues in the same reply until the model signals that it has finished. There is no default limit on the number of continuations. Auto uses planning for requests such as “Write a 1,000-word story” or “Viết bài 1200 từ.”
+
+During a continuation the chat shows **Continuing the answer…**. The server sends the visible draft back to the writer, with tools and thinking disabled. If thinking used the whole first segment, the writer can start again with thinking off. When verification is enabled, it runs on the joined answer after the model finishes.
+
+For streaming API requests, use `task_plan: true` with `planning_mode` set to `auto`, `standard` or `deep`. Omit `plan_continuations` or send `null` for automatic completion. A positive integer caps extra calls across the plan. Zero disables them. Each call respects `max_tokens` or `max_completion_tokens`. Use `plan_tokens` for a single limit across the entire plan. All calls count toward usage, time and quota limits.
+
+Fast replies, client tool calls and engine-enforced JSON formats skip automatic continuation. The server stops if the draft no longer fits the context, the model stalls or repeats a cycle, or a budget prevents further writing. An unfinished answer keeps its `length` finish reason. You can stop generation at any time.
+
 ## Recovery and limits
 
 Open **Settings → Answer planning → Recovery and limits**. Standard, Deep and planned Auto replies can be paused. Expand a step to see its completion criterion and actions. Pause stops generation and releases the inference slot. Use **Resume plan** on the latest reply after stopping or reopening a chat. Recovery is deliberate, so a restart never triggers an unattended tool call.
@@ -30,7 +50,7 @@ Open **Settings → Answer planning → Recovery and limits**. Standard, Deep an
 - A tool already running may finish after a stop. File writes and unknown plugins are marked before dispatch. If interrupted they cannot be replayed by recovery. Check downloads before starting another request.
 - The web chat enables recovery by default. Disable it before sending to omit the extra checkpoint. The server stores step labels, tool events and bounded tool results in plan-checkpoints.db beside stats.db. It keeps the latest 32 checkpoints per account. Entries expire after 24 hours and are removed on the next database access. This is independent of chat history. The checkpoint excludes raw messages and private reasoning. An input fingerprint, account and current tool permissions guard reuse. Changed files, conversation, profile or access may require a fresh plan.
 - Search evidence older than five minutes refreshes on resume. The clock always refreshes. Completed exports are checked for availability. Deterministic calculator and unit results have a separate five-minute in-memory cache, scoped by account, model, task type and exact arguments. Explicit retries bypass it.
-- Seconds bound worker time after queue admission. Tokens cap generated tokens shared across planning, tool rounds and review. Each resume has a fresh budget. The interactive preview is separate. Existing per-call token limits still apply. Leave the fields empty for normal operation.
+- Seconds bound worker time after queue admission. Tokens cap generated tokens shared across planning, tool rounds, writing, continuations and review. Each resume has a fresh budget. The interactive preview is separate. Existing per-call token limits still apply. Leave the fields empty for normal operation.
 - API clients can set plan_checkpoint to true on a streaming planned request. Save plan_id from the plan event. Resend the same input with its selected standard or deep mode and resume_plan containing id and action (resume, edit, retry or cancel). Include step for a step action and label for edit. Do not resubmit approved_plan with resume_plan.
 
 ## Feedback and evidence
