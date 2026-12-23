@@ -660,7 +660,8 @@ and renamed when complete:
 | `accounts.db` | users, chats, login failures |
 | `stats.db` | usage stats |
 | `knowledge/knowledge.db`, `knowledge/files/**` | knowledge base index and originals |
-| `BACKUP.txt` | how to restore |
+| `tools/**` | tool plugins |
+| `BACKUP.txt` | the data format and how to restore |
 
 SQLite files are copied with SQLite's online backup API (`Connection.backup`), so a backup taken
 while the server is writing is consistent. Models are left out (they can be downloaded again).
@@ -669,9 +670,18 @@ shortly after start if the newest is more than 26 hours old. Retention: newest `
 (default 14) by modification time. Also: `python llm_server.py backup --config … --backup-dir …`
 (works while the server runs) and `POST /api/backups`. Results go to `logs\backup.log`.
 
-Restore: stop the server (`Stop-Service LLMServer`), copy `config.json` and `accounts.db` into
-the data folder, `stats.db` into `logs\`, and the zip's `knowledge\` over the data folder's
-`knowledge\`, then start it again. Keep copies off the VM too (a disk snapshot or a copy of the
+**Before every update** the installers make one too (`rollback.py --backup-running`; `-NoBackup` /
+`--no-backup` skips it), into `backup_dir` or, without one, `<data>/backups` keeping 3. If `DATA_FORMAT`
+changes it is made after the server has stopped (`--backup-stopped`), so a failed update can go back
+without losing a message.
+
+**Restore**: stop the server, then `python app/llm_server.py restore [--file <zip>] [--config
+<data>/config.json] [--yes]` (`backups.restore()`; standard library only, default: the newest backup of this
+installation). It refuses while the server answers, a backup from a newer data format, unknown or unsafe
+names in the zip, bad checksums and damaged databases, all before touching anything. Files are swapped by
+renaming; what they replace, with the databases' `-wal`/`-shm` files, goes to `before-restore-<time>/`
+in the data folder, and comes back if a rename fails. As root on Linux the files get the data folder's owner.
+Keep copies off the VM too (a disk snapshot or a copy of the
 zips), since a backup on the same VM doesn't survive losing the VM.
 
 ---
@@ -1686,7 +1696,10 @@ notes and the recent unsummarized turns are unchanged.
    `aka.ms/vs/17/release/vc_redist.x64.exe` (signature checked) in server mode or when elevated;
    otherwise warn.
 4. `packages.py get` downloads missing or outdated Python packages; a first install creates `venv` and
-   installs them.
+   installs them. **Trial start** (`rollback.py --try-staged`): the new version runs next to the old one with
+   an empty data folder, the `echo` model and a free port, new packages in a folder only it sees, and must
+   serve its page and a chat reply. A version that doesn't work here never replaces the old one. The
+   user's data, model and engine are not part of the trial; step 8 covers those.
 5. The new app picks the engine (`llmserver/setup_info.py`: needs no Python packages) and, if it changes,
    it is downloaded, checked and unpacked into `engine.install`. NVIDIA's three CUDA files (406 of
    636 MB) are copied from the installed engine if it was built for the same CUDA version; the tray's
@@ -1698,7 +1711,7 @@ notes and the recent unsummarized turns are unchanged.
    repo (BF16, fallback F16) and the embedding model (all resumable; vision/embeddings failures
    are non-fatal); verify GGUF magic. On re-runs an existing configured model is kept (no
    download) unless `-ModelUrl` is given. Server mode also downloads Caddy and WinSW here.
-7. **Switch.** Wait up to 30 s for running replies (`rollback.py --wait-idle`), stop the server and tray
+7. **Switch.** Back up the data (§6.6), wait up to 30 s for running replies (`rollback.py --wait-idle`), stop the server and tray
    (Caddy stays up), swap in the app, packages and engine by renaming; when switching to a separate
    data folder, move `config.json` and `accounts.db` there. Write `config.json`, read again because
    Settings may have changed meanwhile: merge all existing keys; port/ctx/parallel from the command line, else
@@ -1710,8 +1723,8 @@ notes and the recent unsummarized turns are unchanged.
    for 60 s, or 10 bad answers in a row, is a failure; a model still loading after 5 min is not).
    **Any failure from step 7 on goes back**: `rollback.py --undo-staged` (app, engine, scripts,
    `config.json.before-update`), `packages.py restore`, start, and the installer ends with an error.
-   No automatic return if the server wasn't healthy before, `DATA_FORMAT` changed, or the data folder
-   moved. `--finish-staged` then deletes the saved copies.
+   If `DATA_FORMAT` changed, the backup made after the stop is restored too. No automatic return if the
+   server wasn't healthy before, the data folder moved, or `DATA_FORMAT` changed with `-NoBackup`. `--finish-staged` then deletes the saved copies.
 9. PC mode: shortcuts: Desktop *LLM Chat* (tray `--open`); Start menu folder (Chat, Stop, Enable/Turn off
    phone access, Allow/Turn off home network access, Start before login on/off, Set password,
    Uninstall); Startup folder: tray.
@@ -2477,7 +2490,7 @@ install, all-users Python, 27B/35B-A3B GGUF file names and VRAM fit, WinSW SHA-2
 **2. Known gaps / tech debt**
 - (Done 2026-12-20, §29: `llm_server.py` split into the `llmserver/` package, the page into `app.css` + `app-*.js`.)
 - Ollama-only apps on other devices must send a key header (many can't).
-- No UI for backups yet (API + CLI only); no restore command (manual copy, see README).
+- No UI for backups yet (API + CLI only).
 - Validate KB thresholds across multilingual embedding models.
 - Full chat reads assemble ordered messages, including embedded images.
 - (Done 2026-12-21, §30: a Windows server that is killed takes its engines with it, through a job object.)

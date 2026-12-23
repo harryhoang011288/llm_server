@@ -47,7 +47,7 @@ delete_data() {
     for p in "$DATA"/* "$DATA"/.[!.]*; do
         n=${p##*/}
         case "$n" in
-            config.json|config.json.*|accounts.db|accounts.db-*) rm -rf "$p" ;;
+            config.json|config.json.*|accounts.db|accounts.db-*|before-restore-*) rm -rf "$p" ;;
             models|knowledge|logs|tools|files|caddy|backups|.cache|.config|.local|.nv|lost+found) ;;
             *) if [ -e "$p" ] || [ -L "$p" ]; then shared=1; fi ;;
         esac

@@ -327,7 +327,7 @@ Installer options:
 - `-BackupDir <path>`, `-BackupKeep 14`: daily backups (on by default only in server mode)
 - Server mode: `-ServerMode`, `-Domain <name>`, `-AcmeEmail <email>`, `-ProxyPort 8001`, `-WinSWSha256 <hash>`
 
-Running the installer again updates the server and the engine and keeps your model. Downloads happen first, so the server is only away while files are swapped and the model loads. Running replies get up to 30 seconds to finish, the chat page shows "Restarting…" and sends a waiting message by itself, and if the new version doesn't work, the previous one is started again with your settings and data. Settings are stored in `%LOCALAPPDATA%\LLMServer\config.json`, and logs in the `logs` folder next to it. The Start menu has **LLM Chat**, **Stop LLM Server** and **Uninstall LLM Server**.
+Running the installer again updates the server and the engine and keeps your model. Downloads happen first, so the server is only away while files are swapped and the model loads. Running replies get up to 30 seconds to finish, the chat page shows "Restarting…" and sends a waiting message by itself, and the new version is first tried out next to the running one. If it still doesn't work after the switch, the previous one is started again with your settings and data. Settings are stored in `%LOCALAPPDATA%\LLMServer\config.json`, and logs in the `logs` folder next to it. The Start menu has **LLM Chat**, **Stop LLM Server** and **Uninstall LLM Server**.
 
 To rebuild the installer after changing the code, run `python windows/build.py`.
 
@@ -507,7 +507,7 @@ Each flag can also be set with an environment variable (`LLM_` plus the name in 
 | `--no-cors` | | Don't allow browser apps on other sites |
 
 The CLI has other modes: `set-password --config config.json [--user NAME] [--remove]`, `chat --model ...`
-(chats in the terminal), `backup --config ... --backup-dir ...`, and three the installers use:
+(chats in the terminal), `backup --config ... --backup-dir ...`, `restore` ([Backups](#backups)), and three the installers use:
 `hardware` (GPU or CPU, memory, cores as JSON), `recommend --vram-mb N` / `recommend --device cpu
 [--ram-mb N --cores N]` (model, context and replies at once) and `engine-pick` (which llama.cpp
 files to download for `--os linux|windows`, `--device`, `--driver-major`, from `--releases <json>`
@@ -989,12 +989,14 @@ consistent. Models aren't included, since they can be downloaded again.
 - Back up now: `POST /api/backups` (admin), or
   `python llm_server.py backup --config <data>\config.json --backup-dir <folder>`.
 - List: `GET /api/backups`. Results are logged in `logs\backup.log`.
-- To restore, stop the server (`Stop-Service LLMServer` on a Windows server, `sudo systemctl stop
-  llm-server` on Linux) and close reporting connections. Move the old `stats.db` and any matching
-  `-wal` and `-shm` files aside together. Copy `config.json` and `accounts.db` into the data folder, `stats.db` into
-  its `logs` folder and the zip's `knowledge` folder over the data folder's, then start it again.
-  On a Linux server, give the files back to the service: `sudo chown -R llmserver:llmserver <data>`
-  (then `sudo chown -R llmcaddy:llmcaddy <data>/caddy`).
+- Before every update the installer makes one too, also without a backup folder set (then in
+  `<data folder>\backups`, keeping 3). `-NoBackup` / `--no-backup` skips it.
+- To restore, stop the server and run this in the installation folder. It takes the newest backup, or
+  the one named with `--file <zip>`, asks first, and keeps the replaced data in a `before-restore-…` folder:
+  - Windows PC: `.\stop.ps1`, then `.\venv\Scripts\python.exe app\llm_server.py restore`, then `.\run.ps1`
+  - Windows server (as administrator): `Stop-Service LLMServer`, the same command, `Start-Service LLMServer`
+  - Linux: `sudo ./stop.sh`, `sudo venv/bin/python app/llm_server.py restore`, `sudo ./run.sh`
+    (without `sudo` for a desktop install)
 - The command-line backup finds `logs` and `knowledge` next to `config.json` (the data folder);
   on a Linux server run it as the service user:
   `sudo -u llmserver /opt/llm-server/venv/bin/python /opt/llm-server/app/llm_server.py backup --config <data>/config.json --backup-dir <data>/backups`.

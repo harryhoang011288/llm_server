@@ -47,6 +47,7 @@
     -NoEmbeddings        don't download the embedding model (no /v1/embeddings for apps)
     -BackupDir <path>    daily backups go here (server default: <DataDir>\backups; PC: off unless set)
     -BackupKeep <n>      backups to keep, default 14
+    -NoBackup            don't back up the data before an update
     -EngineTag <bNNNN>   a llama.cpp release tag (default: the tested release)
     Server mode:
     -ServerMode          install as Windows services behind Caddy (HTTPS on ports 80/443)
@@ -80,6 +81,7 @@ param(
     [string[]]$VisionUrls = @(),
     [string]$BackupDir = "",
     [int]$BackupKeep = 14,
+    [switch]$NoBackup,
     [switch]$ServerMode,
     [string]$Domain = "",
     [string]$AcmeEmail = "",
@@ -352,6 +354,23 @@ function Get-Release([string]$Repo, [string]$Tag) {
 # ------------------------------------------------------------------ server mode
 
 # Downloads the WinSW service wrapper (one exe per service, with an XML file of the same name).
+# The latest release's tag: from GitHub's API or, if that refuses (it limits requests per address), from
+# where its web page redirects to. "" if neither answers.
+function Get-LatestTag([string]$Repo) {
+    try { return [string](Get-Release $Repo "").tag_name } catch { }
+    try {
+        $req = [Net.HttpWebRequest]::Create("https://github.com/$Repo/releases/latest")
+        $req.AllowAutoRedirect = $false
+        $req.UserAgent = "llm-server-installer"
+        $req.Timeout = 30000
+        $res = $req.GetResponse()
+        $to = [string]$res.Headers["Location"]
+        $res.Close()
+        if ($to -match '/releases/tag/([^/]+)$') { return $Matches[1] }
+    } catch { }
+    return ""
+}
+
 function Get-WinSW([string]$Dest) {
     $cache = Join-Path $env:TEMP "llmserver-winsw-$WinSWVersion.exe"
     if (-not (Test-Path $cache)) {
@@ -420,34 +439,36 @@ function Get-ServerParts([string]$Stage) {
     # --- Caddy (HTTPS with automatic certificates) -------------------------
     Step "Getting Caddy (HTTPS with automatic certificates)"
     $caddyDir = Join-Path $InstallDir "caddy"
-    $rel = Get-Release "caddyserver/caddy" ""
-    $zipAsset = $rel.assets | Where-Object { $_.name -match '^caddy_[\d.]+_windows_amd64\.zip$' } | Select-Object -First 1
-    $sumAsset = $rel.assets | Where-Object { $_.name -match '^caddy_[\d.]+_checksums\.txt$' } | Select-Object -First 1
-    if (-not $zipAsset -or -not $sumAsset) { throw "Could not find Caddy's Windows download in its latest release." }
     $caddyExe = Join-Path $caddyDir "caddy.exe"
     $caddyVer = Join-Path $caddyDir "VERSION.txt"
-    if ((Test-Path $caddyExe) -and (Test-Path $caddyVer) -and ((Get-Content $caddyVer -Raw).Trim() -eq $rel.tag_name)) {
-        Info "Caddy $($rel.tag_name) is already installed."
-    } else {
+    $have = ""
+    if ((Test-Path $caddyExe) -and (Test-Path $caddyVer)) { $have = (Get-Content $caddyVer -Raw).Trim() }
+    $tag = Get-LatestTag "caddyserver/caddy"
+    if (-not $tag -and -not $have) { throw "Could not reach GitHub to find Caddy's latest release. Try again later." }
+    if (-not $tag) { Warn "Could not look for a newer Caddy (GitHub didn't answer); keeping $have." }
+    elseif ($tag -eq $have) { Info "Caddy $tag is already installed." }
+    else {
+        $zipName = "caddy_$($tag.TrimStart('v'))_windows_amd64.zip"
+        $base = "https://github.com/caddyserver/caddy/releases/download/$tag"
         $tmp = Join-Path $env:TEMP "llmserver-caddy"
         if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }
         New-Item -ItemType Directory $tmp | Out-Null
-        $zipFile = Join-Path $tmp $zipAsset.name
-        Get-File $zipAsset.browser_download_url $zipFile
-        Get-File $sumAsset.browser_download_url (Join-Path $tmp "sums.txt")
+        $zipFile = Join-Path $tmp $zipName
+        Get-File "$base/$zipName" $zipFile
+        Get-File "$base/caddy_$($tag.TrimStart('v'))_checksums.txt" (Join-Path $tmp "sums.txt")
         $want = $null
         foreach ($line in (Get-Content (Join-Path $tmp "sums.txt"))) {
             $parts = $line -split '\s+'
-            if ($parts.Count -ge 2 -and $parts[1] -eq $zipAsset.name) { $want = $parts[0] }
+            if ($parts.Count -ge 2 -and $parts[1] -eq $zipName) { $want = $parts[0] }
         }
         $got = (Get-FileHash $zipFile -Algorithm SHA512).Hash
         if (-not $want -or $got -ne $want.ToUpper()) { throw "Caddy download failed its checksum; not installing it." }
         Expand-Archive $zipFile -DestinationPath $tmp -Force
         New-Item -ItemType Directory -Force (Join-Path $Stage "caddy") | Out-Null
         Copy-Item (Join-Path $tmp "caddy.exe") (Join-Path $Stage "caddy")
-        Set-Content (Join-Path $Stage "caddy\VERSION.txt") $rel.tag_name
+        Set-Content (Join-Path $Stage "caddy\VERSION.txt") $tag
         Remove-Item $tmp -Recurse -Force
-        Info "Caddy $($rel.tag_name) (checksum ok)"
+        Info "Caddy $tag (checksum ok)"
     }
     Get-WinSW (Join-Path $Stage "winsw.exe")
 }
@@ -734,6 +755,8 @@ function Install-LLMServer {
     }
     # Compiled now, the new version starts a second sooner.
     try { Invoke-Native $venvPy @("-m", "compileall", "-q", (Join-Path $stage "app")) } catch { }
+    try { Invoke-Native $venvPy @("-I", (Join-Path $stage "rollback.py"), "--try-staged") }
+    catch { throw "The new version failed its trial start (see above)." }
 
     # --- 2d. llama.cpp engine ----------------------------------------------
     Step "Getting the llama.cpp engine"
@@ -893,6 +916,12 @@ function Install-LLMServer {
 
     # --- 3. Switch to the new version ---------------------------------------
     # From here the server is stopped. If something fails, an update goes back to the version that worked.
+    $dataNow = $DataDir
+    if ($movingData) { $dataNow = $InstallDir }
+    if (-not $NoBackup) {
+        try { Invoke-Native $python @("-I", (Join-Path $stage "rollback.py"), "--backup-running", $dataNow) }
+        catch { throw "The backup before the update failed (see above). Free some disk space, or use -NoBackup." }
+    }
     $cfgPort = $Port
     if ($old -and $old.port) { $cfgPort = [int]$old.port }
     $wasUp = Test-Server $python $stage "--wait-idle" $cfgPort
@@ -904,6 +933,7 @@ function Install-LLMServer {
     $script:Unused = @()
     try {
         Stop-Running $stage
+        if (-not $NoBackup) { Invoke-Native $python @("-I", (Join-Path $stage "rollback.py"), "--backup-stopped", $dataNow) }
         # Moving to a separate data folder: bring over what an earlier install kept in the install folder.
         # (Models stay where they are: config.json keeps pointing at them.)
         if ($DataDir -ne $InstallDir) {
