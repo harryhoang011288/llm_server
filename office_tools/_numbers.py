@@ -1,6 +1,9 @@
 """Numbers written as text. In Vietnam and much of Europe 25.000 is 25 thousand, in English it is 25 with decimals."""
+import csv
+import io
 import re
 from functools import cached_property
+from itertools import islice
 
 # An amount in đồng has no decimals (the currency has no smaller unit) ...
 _DONG = re.compile(r"₫|(?<![^\W\d_])(?:đ|vn[dđ]|đồng)(?![^\W\d_])", re.I)
@@ -60,11 +63,30 @@ def typed(text, thousands):
     return thousands if UNCLEAR.fullmatch(t) else not ENGLISH.fullmatch(t)
 
 
+def separator(text):
+    """What separates the cells of a CSV file: the sign that gives its first rows the same number of columns, and the
+    most. Excel writes ";" where numbers have a decimal comma."""
+    text = text[:20000].rpartition("\n")[0] or text  # without a line that is cut off
+
+    def columns(sign):
+        try:
+            widths = {len(row) for row in islice(csv.reader(io.StringIO(text), delimiter=sign), 20) if row}
+        except csv.Error:
+            return 0
+        return widths.pop() if len(widths) == 1 and widths != {1} else 0
+    return max(",;\t|", key=columns)
+
+
+class Header(list):
+    """A table's first row. `likely`: see Dots."""
+    likely = False
+
+
 class Dots:
     """Finds out per column whether dots mark thousands. `likely`: the answer for a file that doesn't show it."""
 
     def __init__(self, header, rows, likely=False):
-        self.header, self.rows, self.likely = header, rows, likely
+        self.header, self.rows, self.likely = header, rows, likely or getattr(header, "likely", False)
 
     @cached_property
     def _table(self):

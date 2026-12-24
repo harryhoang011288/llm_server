@@ -7,9 +7,12 @@ import pytest
 from openpyxl import Workbook, load_workbook
 
 from llmserver.builtin_tools import calculate
-from llmserver.office_mcp import artifact_reply, operations
+from llmserver.office_chat import preview_headers
+from llmserver.office_mcp import artifact_reply, execute, operations
 from llmserver.office_verify import Pending
+from llmserver.tool_files import FileStore
 from office_tools import _numbers, analyze_table, make_file, spreadsheets, workbook
+from office_tools._mcp_files import Store
 from office_tools._mcp_finance import amount
 from test_office_chat import CHAT
 from test_office_mcp import upload
@@ -267,6 +270,50 @@ def test_invoices_and_payments_in_dong():
                     "payments.csv": "Invoice,Amount\nA1,25000\nA2,\"1.200.000 ₫\"\nA3,18000\n".encode()})
     result, saved = step(tables, "expense_reconcile", expense_file_id="bills.csv", payment_file_id="payments.csv")
     assert [r[5:] for r in saved[1:]] == [["Matched", "0"], ["Matched", "0"], ["Amount mismatch", "-500"]]
+
+
+@pytest.mark.parametrize("sign", ";\t|")
+def test_office_steps_split_a_csv_file_at_its_own_sign(sign, tmp_path):
+    """Excel writes ";" between the cells of a CSV file where numbers have a decimal comma."""
+    def table(*rows):
+        return "\n".join(sign.join(r) for r in rows).encode()
+
+    files = Files({"weights.csv": table(["Vùng", "Kg"], ["Bắc", "1.234,5"], ["Nam", "0,25"], ["Bắc", "2"]),
+                   "exact.csv": table(["Region", "Kg"], ["N", "18.550"], ["S", "25.125"])})
+    _, saved = step(files, "data_aggregate", file_id="weights.csv", group_by="Vùng", column="Kg", operation="sum")
+    assert saved[1:3] == [["Bắc", 1236.5], ["Nam", 0.25]]
+    store = Store(FileStore(str(tmp_path)), "owner")
+    store.cache_tables = True
+    fid = store.files.save("owner", "exact.csv", files["exact.csv"], kind="upload")["id"]
+    for _ in range(2):  # the second time from memory
+        result = execute(operations()["data_analyze"], dict(file_id=fid, analysis=dict(kind="sum", column="Kg")), store)
+        assert ("43675" in str(result)) == (sign == ";"), result  # only that sign shows what a dot means
+    assert preview_headers(dict(name="weights.csv", preview=files["weights.csv"].decode() + "\nTâ"), "") == ["Vùng", "Kg"]
+
+
+@pytest.mark.parametrize("amounts", [("25.000 ₫", "-1.200.000 ₫"), ("1.234,50", "0,25"), ("45.000", "18.500"), (25000.5, -3)])
+def test_a_chart_of_amounts_passes_its_own_check(amounts):
+    step(Files({"prices.xlsx": xlsx(["Item", "Price"], *zip("AB", amounts))}), "chart_create", file_id="prices.xlsx", title="Prices")
+
+
+@pytest.mark.parametrize("report,amounts,wrong", [
+    ("Bắc: 25.000 ₫\nNam: 1.200.000 ₫", ("25.000 ₫", "1.200.000 ₫"), []),
+    ("Bắc: 25.000 ₫\nNam: 1.200.000 ₫", (25000, 1200000), []),
+    ("Bắc: 25.000 ₫\nNam: 1.200.000 ₫", (25000, 1300000), ["Nam"]),
+    ("Bắc: -1.234,50\nNam: 0,25", ("-1.234,50", "0,25"), []),
+    ("Bắc: 1,234.50\nNam: 25.000", (1234.5, 25), []),
+    ("Bắc: 1,234.50\nNam: 25.000", (1234.5, 26), ["Nam"]),
+])
+def test_figures_of_a_report_are_read_as_written(report, amounts, wrong):
+    files = Files({"Report.txt": report.encode(), "Totals.xlsx": xlsx(["Region", "Total"], *zip(("Bắc", "Nam"), amounts))})
+    result = operations()["office_check_numbers"].func(dict(file_id="Report.txt", data_file_id="Totals.xlsx"), files)
+    assert [c["label"] for c in result["checks"] if not c["match"]] == wrong
+    assert (result["checked"], result["mismatches"]) == (2, len(wrong))
+
+
+def test_a_comma_file_stays_one():
+    for text in ("A;B,C\n1;2,3\n", "Name,Tags\nAn,x;y\nBo,x;y;z\n", "A,B\n1,\"x\r;y\"\n", "Name\nAn;Bo\n", "A,B\n1,2,3\n4;5\n", ""):
+        assert _numbers.separator(text) == ",", text
 
 
 def test_note_reaches_the_user():

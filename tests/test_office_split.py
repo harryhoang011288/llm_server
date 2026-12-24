@@ -253,8 +253,8 @@ def test_page_requests_keep_the_tools_they_need(make_server):
 @pytest.mark.parametrize("plan", [{}, {"planning_mode": "standard", "plan_checkpoint": True}], ids=["auto", "planned"])
 def test_normal_chat_answers_after_a_failed_step(make_server, plan):
     server = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
-    # Exports with semicolons are common in Europe. Only analyze_table reads them.
-    text = "Region;Amount\nNorth;5\nSouth;7\nNorth;2"
+    # The column with the remarks has no name. Only analyze_table reads such a file.
+    text = "Region,Amount,\nNorth,5,\nSouth,7,late\nNorth,2,"
     source = upload(server, "Sales.csv", text.encode())
     prompt = message('Save the total Amount by Region. tool:query_data {"group_by":"Region","column":"Amount"} '
                      'tool:analyze_table {"operation":"group","column":"Amount","by":"Region"}',

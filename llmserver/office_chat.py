@@ -28,6 +28,7 @@ from .office_pool import DESCRIPTIONS, MODE, PUBLIC, encode
 from .planning import PlanOptions, request_text
 from .tool_contract import ToolProtocolError, arguments
 from .tool_routing import _latest
+from office_tools._numbers import separator
 
 TABLE = {"xlsx", "csv", "tsv"}
 _EXACT_PAGE = re.compile(r"\b(?:word for word|verbatim|(?:full|entire|exact) (?:text|wording)|"
@@ -152,7 +153,8 @@ def preview_headers(file, body):
     if not preview or "\n" not in preview[:2000]:
         return ()
     try:
-        header = next(csv.reader([preview.partition("\n")[0]], delimiter="," if suffix == "csv" else "\t", strict=True))
+        sign = separator(preview) if suffix == "csv" else "\t"
+        header = next(csv.reader([preview.partition("\n")[0]], delimiter=sign, strict=True))
     except csv.Error:
         return ()
     names = [s.strip() for s in header]

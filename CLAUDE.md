@@ -122,7 +122,8 @@ llmserver/               The application, one module per area:
   setup_info.py            engine-pick, recommend, hardware, vision for the installers (standard library only)
   paths.py                 HERE = the app folder (static/, office_tools/, default data paths)
 office_tools/*.py        Bundled server tools in plugin format, loaded as built-ins (make_file, analyze_table, spreadsheets, reports, workbook, dashboard, inspection, preserve, audit, insights, charts, convert)
-                         _numbers.py: whether a dot marks thousands (25.000 in Vietnamese); read numbers in tables only through it
+                         _numbers.py: whether a dot marks thousands (25.000 in Vietnamese) and what separates the cells of a CSV file;
+                         read numbers in tables only through it
 static/index.html        Chat page markup with all panels (Settings, Models, Knowledge, Users, Connect, Usage, Assistants)
 static/app.css           The chat page's styles; it and the scripts are served with Cache-Control: no-cache
 static/app-*.js          The chat page's script, one classic script per area, loaded in the order index.html lists:

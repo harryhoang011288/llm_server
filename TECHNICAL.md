@@ -1080,6 +1080,9 @@ the table tools, `make_file`, the Office steps and the checks of their results. 
   request with `25.000` or `1.200.000` is asked back as well (`office_excel.ambiguous_number()`). The tools with a
   `decimal_comma` option refuse `25.000` until the call sets it. New cell values ask for plain digits, because no file
   shows what the dot means.
+- `separator()` finds the sign between the cells of a CSV file for the Office steps: `,`, `;`, a tab or `|`, whichever
+  splits the first rows into the same number of columns, and into the most.
+- `review_document (numbers)` reads a report's figures as `1,234.50` and as `1.234,50` and takes the way that fits the table better.
 - Phone numbers, IDs and IP addresses written with dots (`090.123.456`, `192.168.100.200`) stay text. A version like
   `1.100.200` is read as a number.
 
