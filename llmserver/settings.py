@@ -81,7 +81,7 @@ SETTINGS = [
 ]
 PAGE = tuple(s.name for s in SETTINGS if s.page)
 # For an installed server whose config.json lacks them. LLM_HOST and the like in the environment don't change these.
-INSTALLED = {"ctx": 16384, "parallel": 2, "host": "127.0.0.1", "port": 8000, "max_tokens": 4096}
+INSTALLED = {"ctx": 16384, "parallel": 2, "host": "127.0.0.1", "port": 8000, "max_tokens": 4096, "backup_keep": 14, "backup_hour": 3}
 
 
 def env(name, default):
