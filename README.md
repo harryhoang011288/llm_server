@@ -807,7 +807,7 @@ web chat. Attach a workbook with Department and Revenue columns and ask “Rank 
 departments by total revenue. Create a bar chart, a Word report and a PDF copy.” A tool-capable
 model can work through the steps and return downloads in the chat. Ask “How many pages are
 in the latest PDF?” to use the result. Admins can manage the tools in Settings → Tools.
-Native MCP clients can also use `/mcp`. The 35 entries cover 60 operations. Chat chooses
+Native MCP clients can also use `/mcp`. The 35 entries cover 62 operations. Chat chooses
 a mode for each step and supplies only the relevant inputs to the model. Try “Filter Sales.xlsx
 to Revenue over 1000 and rank departments by total Revenue.”
 

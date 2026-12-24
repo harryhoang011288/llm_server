@@ -8,7 +8,7 @@ from .office_mcp import artifact_path
 from .office_pool import MODE, PUBLIC
 
 OUTPUTS = {
-    "xlsx": "excel_create excel_write data_filter data_aggregate pdf_extract_tables web_extract_table "
+    "xlsx": "excel_create excel_write excel_batch data_filter data_aggregate pdf_extract_tables web_extract_table "
             "web_save_sources extract_action_items invoice_extract expense_reconcile project_timeline",
     "docx": "word_create word_apply_template word_edit word_find_replace word_add_comments meeting_minutes executive_report",
     "pptx": "ppt_create ppt_edit_slide ppt_speaker_notes ppt_insert_chart ppt_apply_template",
@@ -29,6 +29,7 @@ CHECKS = {
     "png": "Check the chart image and bar count.",
     "data_aggregate": "Recalculate the group values and compare the saved ranking.",
     "data_profile": "Count missing and numeric values in each column.",
+    "data_analyze": "Check the selected data and calculate a read-only result.",
     "excel_inspect": "Resolve worksheet names and headers before analysis.",
     "web_verify_claims": "Check each claim against its cited excerpts.",
     "expense_reconcile": "Check reference counts and reconciliation status.",

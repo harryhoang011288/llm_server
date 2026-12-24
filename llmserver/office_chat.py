@@ -11,8 +11,8 @@ import re
 from pathlib import Path
 from time import perf_counter
 
-from . import (office_actions, office_cells, office_drafts, office_plan, office_queries, office_scope,
-               office_semantics, office_workflows, state as shared)
+from . import (office_actions, office_cells, office_drafts, office_excel, office_plan, office_queries,
+               office_scope, office_semantics, office_workflows, state as shared)
 from .admission import estimate_tokens
 from .backends import text_only
 from .tool_files import FileStore
@@ -53,6 +53,7 @@ COLUMN_PAIR = re.compile(
     r"\b(?:columns?(?: are)?|(?:hai )?cột(?: là)?)\s*:?\s+([\w-]+)\s+(?:and|và)\s+([\w-]+)"
     r"(?=\s*(?:$|[.?!;]|(?:in|trong|của)\b))", re.I)
 INPUTS = {
+    "excel_batch": {"xlsx"}, "data_analyze": TABLE,
     "excel_inspect": {"xlsx"}, "excel_read": {"xlsx"}, "excel_write": {"xlsx"},
     "data_filter": TABLE, "data_profile": TABLE, "data_aggregate": TABLE, "chart_create": TABLE,
     "word_read": {"docx"}, "word_apply_template": {"docx"},
@@ -95,6 +96,7 @@ OPERATIONS = {
     "file_read_text": "Read the text file", "file_convert": "Convert the document",
     "excel_inspect": "Inspect workbook sheets and headers", "excel_read": "Read spreadsheet cells",
     "excel_write": "Update a workbook copy", "excel_create": "Create the workbook",
+    "excel_batch": "Apply the specified changes to a copy", "data_analyze": "Analyze the spreadsheet",
     "data_profile": "Profile the data", "data_aggregate": "Calculate grouped results",
     "data_filter": "Filter the data", "chart_create": "Create the chart",
     "word_read": "Read the Word document", "word_create": "Write the Word report",
@@ -179,10 +181,16 @@ def route(text, extensions, workflow_extensions=None):
         if "pptx" in extensions and re.search(r"\b(?:slide|trang chiếu)\b", history) and re.search(
                 r"\b(?:what (?:it says|they say)|tiêu đề|notes|ghi chú)\b", active):
             active += " slide"
-    stages = _select(original, active, extensions, workflow_extensions)
+    advanced = office_excel.parse(original) if extensions & TABLE else None
+    if advanced and (advanced[0] not in ("excel_batch", "excel_inspect") or "xlsx" in extensions):
+        stages = [(advanced[0],)]
+    else:
+        stages = _select(original, active, extensions, workflow_extensions)
     if stages:
         catalog = operations()
         writes = {name for group in stages for name in group if catalog[name].writes}
+        if writes and office_scope.PREVIEW.search(mask_literals(text)):
+            return []
         if not office_scope.permits_edits(active, writes):
             return []
     return stages
@@ -202,7 +210,7 @@ def _select(original, text, extensions, workflow_extensions):
         return [("excel_write",)]
     if "xlsx" in extensions and office_cells.lookup(text):
         return [("excel_read",)]
-    if "xlsx" in extensions and (cell_edit(original) or (
+    if "xlsx" in extensions and (cell_edit(original) or office_cells.requested_write(text) or (
             has(r"put|enter|paste|type|write|set|update|change|edit|correct|fill|make (?:the )?cell|"
                 r"amend|revise|overwrite|assign|reset|mark|điều chỉnh|thay nội dung|"
                 r"save as the (?:\w+ ){1,3}in|lưu (?:\w+ ){0,3}vào ô|"
@@ -564,6 +572,7 @@ class OfficeChat:
     correction = prior_query = None
     requested = frozenset()
     fallback = False  # Normal chat can take over when a step fails.
+    advanced = None
     stages = ()  # A direct single-tool selection can run without a compiled plan.
 
     @classmethod
@@ -653,6 +662,13 @@ class OfficeChat:
         question = request_text(messages)
         # The request selects the steps and their inputs. The model still sees the facts stated before it.
         instance.background, instance.question = request_parts(question)
+        if (len(stages) == 1 and stages[0][0] in ("excel_batch", "excel_inspect", "data_analyze", "data_filter")
+                and (advanced := office_excel.parse(instance.question)) and advanced[0] == stages[0][0]):
+            instance.advanced = advanced
+            if advanced[1].get("query", {}).get("kind") in ("pivot", "aggregate"):
+                instance.blocked |= "data_aggregate" not in tools
+            if advanced[1].get("detail", {}).get("header_row", 1) != 1:
+                instance.blocked |= "excel_read" not in tools
         instance.correction = quoted_correction(history, current) if history and stages == [("excel_write",)] else None
         if history and stages == [("office_search_content",)]:
             instance.prior_query = prior_phrase(instance.background, instance.question)
@@ -721,6 +737,16 @@ class OfficeChat:
 
     def spec(self, name):
         tool = self.tools[name]
+        if (self.advanced or name in ("excel_write", "data_filter", "data_aggregate")) and (
+                office_excel.ambiguous_number(self.question)):
+            raise ValueError("Specify a number without thousands separators or quote literal text.")
+        if self.advanced and self.advanced[0] == name:
+            bound = office_excel.bind(self.advanced, self.files)
+            schema = {"type": "object", "properties": {}, "additionalProperties": False, "required": []}
+            return {"type": "function", "function": {"name": PUBLIC[name], "description": tool.description,
+                                                      "parameters": schema}}, bound
+        if name in ("excel_batch", "data_analyze"):
+            raise ValueError("Specify the exact Excel action and target.")
         if name in ("chart_create", "word_create", "file_convert", "office_package_files"):
             # A missing intermediate output must never redirect the next stage
             # to an unrelated upload, including on a resumed or shortened plan.
@@ -731,6 +757,13 @@ class OfficeChat:
                     if not self.results.get(group[0], {}).get("file_id"):
                         raise ValueError("The preceding Office output is unavailable. Check the saved files.")
         fields = dict(tool.parameters["properties"])
+        # These options require a fully bound advanced request. A model completing
+        # a simple filter or inspection cannot introduce a second source or query.
+        if name == "data_filter":
+            fields.pop("query", None)
+            fields.pop("other_file_id", None)
+        if name == "excel_inspect":
+            fields.pop("detail", None)
         required = list(tool.parameters.get("required", []))
         bound = {}
         if name in office_workflows.LABELS:
@@ -829,7 +862,7 @@ class OfficeChat:
                     bound.update(value_column=metrics[0], label_column=labels[0])
         if name == "file_convert":
             bound["target"] = "txt" if re.search(r"\b(txt|plain text|văn bản thuần)\b", self.question, re.I) else "pdf"
-        if "filename" in fields and not re.search(r"\b(named|called|save as|tên|lưu thành)\b", self.question, re.I):
+        if "filename" in fields and not re.search(r"\b(named|called|save as|tên(?! phòng ban\b)|lưu thành)\b", self.question, re.I):
             bound["filename"] = fields["filename"]["default"]
         if name == "data_filter":
             headers = preview_headers(files[0], self.body)
@@ -1074,7 +1107,7 @@ class OfficeChat:
         # arguments (especially rows of a table) when a small model sees an empty schema.
         bound_step = len(group) == 1 and not (
             offers[group[0]][0]["function"]["parameters"]["properties"])
-        if planned and bound_step:
+        if (planned or self.advanced) and bound_step:
             op = group[0]
             bound = offers[op][1]
             validate_operation(op, bound)
@@ -1171,6 +1204,8 @@ class OfficeChat:
             yield office_actions.readout(name, data)
         elif name in ("file_list", "file_search"):
             yield f'Showing {len(data["files"])} of {data["total"]} saved files.'
+        elif name == "data_analyze" or name == "excel_inspect" and "headers" in data:
+            yield office_excel.answer(data)
         elif name == "data_profile" and re.search(r"\b(profile|missing|thiếu)\b", self.question, re.I):
             yield f'{data["rows"]} rows\n\n' + "\n".join(
                 f'- {c["name"]} — {c["missing"]} missing, {c["numeric"]} numeric' for c in data["columns"])

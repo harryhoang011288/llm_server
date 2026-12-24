@@ -96,7 +96,7 @@ def blocks(points):
     return result
 
 
-def describe(parts):
+def describe(parts, *, max_cells=None):
     from openpyxl.utils import coordinate_to_tuple
 
     result = []
@@ -106,7 +106,9 @@ def describe(parts):
         root = xml(raw)
         points = {}
         counts = Counter()
-        for c in root.iter(MAIN + "c"):
+        for index, c in enumerate(root.iter(MAIN + "c"), 1):
+            if max_cells is not None and index > max_cells:
+                raise ValueError("Too many cells for region detection.")
             if not any(c.find(MAIN + t) is not None for t in ("f", "v", "is")):
                 continue
             r, k = coordinate_to_tuple(c.get("r"))

@@ -1,0 +1,350 @@
+"""Plan one atomic, bounded series of changes to a private workbook copy."""
+
+from contextlib import closing
+from datetime import date, time, timedelta
+from decimal import Decimal
+from hashlib import sha256
+from io import BytesIO
+import json
+import math
+import re
+
+from llmserver.office_mcp import OfficeError
+from . import _excel_layout as layout, _xlsx, preserve, workbook as w
+from ._excel_formulas import formula
+from ._mcp_tables import put, require, save_book, worksheet
+
+_FIELDS = {
+    "set": ({"cell"}, {"value", "rows"}),
+    "append": ({"rows"}, set()),
+    "replace": ({"range", "old", "new"}, set()),
+    "update_by_key": ({"key", "value", "values"}, set()),
+    "formula": ({"cell", "formula"}, set()),
+    "style": ({"range"}, {"format"} | layout.OPTIONS),
+    "chart": ({"range"}, {"type", "title", "anchor", "headers"}),
+    "dashboard": ({"range"}, {"type", "title", "headers"}),
+}
+
+
+def _literal(value):
+    if isinstance(value, str):
+        require(len(value) <= 32000 and not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", value),
+                "Invalid or excessive cell text.")
+    elif type(value) in (int, float):
+        require(abs(value) <= 1e100 and (not value or abs(value) >= 1e-100)
+                and len(Decimal(str(value)).as_tuple().digits) <= 15,
+                "Use up to 15 significant digits or supply a quoted text value.")
+    else:
+        require(value is None or isinstance(value, bool), "Use literal cell values.")
+
+
+def _address(ref, single=False):
+    require(isinstance(ref, str), "Use a local A1 address.")
+    try:
+        return w.address(ref, single)
+    except ValueError as e:
+        raise OfficeError("INVALID_ARGUMENT", str(e)) from e
+
+
+def validate_changes(changes):
+    """Preflight before dispatch. Replay these checks in the isolated worker."""
+    require(isinstance(changes, list) and 1 <= len(changes) <= 50, "Provide 1–50 Excel changes.")
+    touched = work = 0
+    for item in changes:
+        require(isinstance(item, dict) and isinstance(item.get("kind"), str) and item["kind"] in _FIELDS,
+                "Specify a supported Excel change kind.")
+        kind = item["kind"]
+        needed, optional = _FIELDS[kind]
+        require(needed <= item.keys() <= needed | optional | {"kind"}, f"Check {kind} fields.")
+        for key in ("cell", "anchor"):
+            if key in item:
+                _address(item[key], True)
+        if "range" in item:
+            _, (x, y, u, v) = _address(item["range"])
+            work += (u-x+1)*(v-y+1)
+        if kind == "set":
+            require(("value" in item) != ("rows" in item), "Set one value or a matrix of rows.")
+        if "rows" in item:
+            rows = item["rows"]
+            require(isinstance(rows, list) and 1 <= len(rows) <= 500 and all(
+                isinstance(row, list) and 1 <= len(row) == len(rows[0]) <= 100 for row in rows),
+                "Use 1–500 rectangular rows of up to 100 cells each.")
+            touched += len(rows)*len(rows[0])
+            for row in rows:
+                for value in row:
+                    _literal(value)
+        if "value" in item:
+            _literal(item["value"])
+        if kind == "replace":
+            require(isinstance(item["old"], str) and item["old"] and isinstance(item["new"], str),
+                    "Specify exact old and new text.")
+            _literal(item["new"])
+        if kind == "update_by_key":
+            values = item["values"]
+            require(isinstance(item["key"], str) and item["key"] and item["value"] not in (None, "") and
+                    isinstance(values, dict) and 1 <= len(values) <= 100 and item["key"] not in values,
+                    "Use a nonblank key and distinct columns to update.")
+            for value in values.values():
+                _literal(value)
+        if kind == "formula":
+            try:
+                formula(item["formula"], item["cell"])
+            except OfficeError:
+                raise
+            except ValueError as e:
+                raise OfficeError("INVALID_ARGUMENT", str(e)) from e
+        if kind == "style":
+            require(all(type(item.get(k, False)) is bool for k in layout.OPTIONS)
+                    and not (item.get("header") and item.get("light_blue_header"))
+                    and ("format" not in item or isinstance(item["format"], str) and
+                         item["format"] in layout.FORMATS)
+                    and any(item.get(k) for k in optional), "Choose a supported format or Boolean style option.")
+        if kind in ("chart", "dashboard"):
+            require(item.get("type", "bar") in ("bar", "column", "line", "pie") and
+                    isinstance(item.get("title", ""), str), "Choose bar, column, line or pie with a text title.")
+            if "headers" in item:
+                headers = item["headers"]
+                require(isinstance(headers, list) and len(headers) == 2 and
+                        all(isinstance(h, str) and h.strip() for h in headers) and headers[0] != headers[1],
+                        "Use two distinct headers in label, metric order.")
+        require(touched <= 2000 and work <= 100000, "Limit writes to 2,000 cells and ranges to 100,000 cells.")
+
+
+def _load(data):
+    """Reject features openpyxl cannot reliably preserve on a round trip."""
+    from openpyxl import load_workbook
+
+    parts = preserve.safe_parts(data)
+    count = 0
+    for path, content in parts.items():
+        require(re.fullmatch(r"(?:\[Content_Types\]\.xml|_rels/\.rels|docProps/(app|core)\.xml|"
+                             r"xl/(?:workbook\.xml|_rels/workbook\.xml\.rels|styles\.xml|sharedStrings\.xml|"
+                             r"theme/theme\d+\.xml|worksheets/sheet\d+\.xml))", path),
+                "Use a simple XLSX without links, drawings, tables or embedded objects.")
+        if path.startswith(("xl/worksheets/", "xl/workbook.", "xl/sharedStrings.")):
+            root = _xlsx.xml(content)
+            for node in root.iter():
+                tag = node.tag.split("}")[-1]
+                require(tag not in {"extLst", "customSheetViews", "r", "dataValidations", "conditionalFormatting"}
+                        and not (tag == "f" and node.get("t", "normal") != "normal")
+                        and not (tag == "definedName" and node.get("name") != "_xlnm._FilterDatabase"),
+                        "Unsupported custom, styled text, named, shared or array content.")
+                if tag == "c":
+                    count += 1
+                if tag == "mergeCell":
+                    _, (x, y, u, v) = _address(node.get("ref"))
+                    count += (u-x+1)*(v-y+1)
+                require(count <= w.MAX_CELLS, "Edit at most 100,000 populated and merged cells.")
+    return load_workbook(BytesIO(data), keep_links=False)
+
+
+def _key_targets(ws, item):
+    header = [cell.value for cell in ws[1]]
+    require(all(type(h) is str and h.strip() for h in header) and len(set(header)) == len(header) and
+            {item["key"], *item["values"]} <= set(header), "Select unique, exact first-row headers.")
+    col = header.index(item["key"])+1
+    hits = []
+    for (row, c), cell in ws._cells.items():
+        if row > 1 and col == c and cell.value == item["value"] and cell.data_type not in ("f", "e") and (
+                isinstance(cell.value, bool) == isinstance(item["value"], bool)):
+            hits.append(row)
+    require(len(hits) == 1, "The key must match exactly one row.")
+    for key, value in item["values"].items():
+        yield ws.cell(hits[0], header.index(key)+1), value
+
+
+def _targets(ws, item):
+    kind = item["kind"]
+    if kind == "replace":
+        _, (x, y, u, v) = _address(item["range"])
+        # iter_rows creates cells outside the data extent and moves subsequent appends.
+        for i in range(y, v+1):
+            for j in range(x, u+1):
+                cell = ws._cells.get((i, j))
+                if cell is not None and cell.data_type == "s" and cell.value == item["old"]:
+                    yield cell, item["new"]
+    elif kind == "update_by_key":
+        yield from _key_targets(ws, item)
+    elif kind == "formula":
+        yield ws[item["cell"]], formula(item["formula"], item["cell"])[0]
+    else:
+        if kind == "append":
+            x, y = 1, ws.max_row+1
+            require(len(item["rows"][0]) == ws.max_column, "Append rows matching the worksheet width.")
+        else:
+            _, (x, y, _, _) = _address(item["cell"], True)
+        rows = item["rows"] if "rows" in item else [[item["value"]]]
+        require(x+len(rows[0])-1 <= 256 and y+len(rows)-1 <= 100000, "Write outside supported limits.")
+        if kind == "append" and ws.auto_filter.ref:
+            from openpyxl.utils import get_column_letter, range_boundaries
+
+            left, top, right, bottom = range_boundaries(ws.auto_filter.ref)
+            if bottom == y-1 and right <= len(rows[0]):
+                ws.auto_filter.ref = f"{get_column_letter(left)}{top}:{get_column_letter(right)}{bottom+len(rows)}"
+        for i, row in enumerate(rows, y):
+            for j, value in enumerate(row, x):
+                yield ws.cell(i, j), value
+
+
+def _value(value):
+    if value is None or type(value) in (int, float, bool):
+        return value
+    return str(value)[:100]
+
+
+def _apply(book, sheet, changes, previewing):
+    from openpyxl.workbook.properties import CalcProperties
+
+    ws = worksheet(book, sheet)
+    require(ws.sheet_state == "visible" and ws.max_row <= 100000 and ws.max_column <= 256,
+            "Choose a visible sheet within 100,000 rows and 256 columns.")
+    require(len(ws.merged_cells.ranges) <= 500, "Too many merged cells.")
+    seen = set()
+    records = []
+    samples = []
+    # Apply data first. A formula or chart referencing a later edit must use the final values.
+    for item in changes:
+        kind = item["kind"]
+        info = {"kind": kind}
+        records.append(info)
+        if kind in ("style", "chart", "dashboard"):
+            info["range"] = item["range"]
+            continue
+        before = len(seen)
+        for cell, value in _targets(ws, item):
+            ref = cell.coordinate
+            require(len(seen) < 2000 and ref not in seen, "Repeated destination or more than 2,000 updates.")
+            require(ref not in ws.merged_cells and cell.data_type != "f",
+                    "Cannot overwrite an existing formula or merged cell.")
+            seen.add(ref)
+            if previewing and len(samples) < 10:
+                samples.append({"cell": ref, "before": _value(cell.value), "after": _value(value)})
+            if kind == "formula":
+                cell.value = value
+            else:
+                put(ws, [[value]], ref)
+        require(len(seen) > before, "No matching cells for the requested edit.")
+        info["cells"] = len(seen)-before
+    for item in changes:
+        if item["kind"] == "style":
+            layout.style(ws, item)
+    for item in changes:
+        if item["kind"] in ("chart", "dashboard"):
+            layout.chart(ws, item)
+    book.calculation = book.calculation or CalcProperties()
+    book.calculation.fullCalcOnLoad = True
+    result = {"sheet": ws.title, "changes": records, "changed_cells": len(seen)}
+    calculated = _calculations(ws, changes)
+    if previewing:
+        result.update(preview=samples, truncated=len(seen) > len(samples),
+                      calculated={key: _value(val) for key, val in list(calculated.items())[:10]})
+    else:
+        result["_expected"] = _fingerprint(book, calculated)
+    return result
+
+
+def _calculations(ws, changes):
+    from llmserver.office_verify import check
+
+    values = {}
+    for item in changes:
+        if item["kind"] == "formula":
+            target = ws[item["cell"]]
+            code, result = formula(item["formula"], item["cell"], ws)
+            check(target.data_type == "f" and target.value == code, "formula text")
+            values[target.coordinate] = result
+    return values
+
+
+def _fingerprint(book, calculated):
+    """Compare the reopened values, formulas, styling and layout against in-memory intent."""
+    from openpyxl.utils.cell import coordinate_to_tuple
+    from openpyxl.utils.datetime import to_excel
+
+    digest = sha256()
+
+    def add(*parts):
+        digest.update(repr(parts).encode("utf-8"))
+
+    # Excel stores 12 and 12.0 as the same number. XLOOKUP can return either.
+    add({k: float(v) if type(v) in (int, float) else v for k, v in calculated.items()})
+    for ws in book:
+        add(ws.title, ws.sheet_state, ws.freeze_panes, ws.auto_filter.ref, sorted(map(str, ws.merged_cells.ranges)))
+        for cf in ws.conditional_formatting:
+            add(str(cf.sqref), [(r.type, r.operator, r.formula) for r in cf.rules])
+        for key, col in sorted(ws.column_dimensions.items()):
+            add(key, col.width)
+        for key, cell in sorted(ws._cells.items()):
+            value = cell.value
+            if value in (None, "") and not cell.has_style:
+                continue
+            if isinstance(value, (date, time, timedelta)):
+                value = to_excel(value, book.epoch)
+            if type(value) in (int, float):
+                require(math.isfinite(value), "Invalid numeric cell.")
+                value = format(value, ".15g")
+            add(key, "n" if cell.data_type == "d" else cell.data_type if value not in (None, "") else "",
+                None if value == "" else value, cell.number_format, cell.font.bold, cell.fill.patternType, cell.fill.fgColor.value,
+                getattr(cell.border.bottom, "style", None))
+        for graph in ws._charts:
+            anchor = graph.anchor
+            position = coordinate_to_tuple(anchor) if isinstance(anchor, str) else (
+                anchor._from.row + 1, anchor._from.col + 1)
+            add(type(graph).__name__, getattr(graph, "barDir", None), position, graph.title.tx.rich.p[0].r[0].t,
+                [(s.val.numRef.f, bool(s.cat.strRef), (s.cat.strRef or s.cat.numRef).f) for s in graph.series])
+    return digest.hexdigest()
+
+
+def _prepare(store, file_id, sheet, changes, filename=None):
+    validate_changes(changes)
+    try:
+        with closing(_load(store.read(file_id, {"xlsx"}))) as book:
+            result = _apply(book, sheet, changes, filename is None)
+            if filename is not None:
+                result.update(save_book(store, book, filename))
+            return result
+    except OfficeError:
+        raise
+    except ValueError as e:
+        raise OfficeError("INVALID_ARGUMENT", "Use a supported, unprotected workbook and simple cell values.") from e
+
+
+def preview(store, file_id, sheet, changes):
+    return _prepare(store, file_id, sheet, changes)
+
+
+def edit(store, file_id, sheet, filename, changes):
+    return _prepare(store, file_id, sheet, changes, filename)
+
+
+def verify_edit(raw, args, result):
+    from openpyxl import load_workbook
+    from llmserver.office_verify import check
+
+    with closing(load_workbook(BytesIO(raw), keep_links=False)) as book:
+        ws = worksheet(book, args.get("sheet", ""))
+        calculated = _calculations(ws, args["changes"])
+        check(_fingerprint(book, calculated) == result.pop("_expected"), "saved values and layout")
+    return "Saved workbook values, layout, chart references and local formulas"
+
+
+def audit(store, file_id, sheet, cell_range=""):
+    """Run the existing static reviewer without executing user-authored expressions."""
+    from openpyxl import load_workbook
+    from .audit import review
+
+    if cell_range:
+        _, (left, top, right, bottom) = _address(cell_range)
+        require((right-left+1)*(bottom-top+1) <= 20, "Choose a formula range of up to 20 cells.")
+    raw = store.read(file_id, {"xlsx"})
+    _xlsx.package(raw)
+    with closing(load_workbook(BytesIO(raw), read_only=True, keep_links=False)) as book:
+        name = worksheet(book, sheet).title
+    try:
+        report = review(raw, name, cell_range=cell_range)
+    except ValueError as e:
+        raise OfficeError("INVALID_ARGUMENT", "Use a smaller sheet with ordinary formulas.") from e
+    while len(json.dumps(report, ensure_ascii=False)) > 15000:
+        (report["details"] or report["findings"]).pop()
+        report["truncated"] = True
+    return report

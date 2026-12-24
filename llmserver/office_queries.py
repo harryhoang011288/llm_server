@@ -10,6 +10,8 @@ def metadata(text, workbook):
                  r"lưu|xuất|tạo|sửa|thay|đổi|cập nhật|lọc|sắp xếp|xếp hạng|biểu đồ)\b", text):
         return
     if re.search(r"\b(?:data quality|column statistics|empty fields|blank fields|missing data|data types|"
+                 r"columns? (?:have|with) gaps|unanswered cells|"
+                 r"(?:nhỏ nhất|trung bình|lớn nhất).{0,60}(?:từng|mỗi) cột (?:số|dữ liệu)|"
                  r"(?:each|every|per) (?:numeric )?(?:column|field).{0,80}(?:blank|numeric|empty|numbers)|"
                  r"(?:mean|minimum|maximum|missing|blanks?).{0,75}(?:each|per) (?:numeric )?(?:column|field)|"
                  r"kiểu dữ liệu|cột nào (?:còn )?thiếu dữ liệu|(?:mỗi|từng) cột.{0,50}(?:thiếu|bỏ trống|ô trống)|"
@@ -18,7 +20,8 @@ def metadata(text, workbook):
                  r"trường .{0,25}bỏ trống)\b", text):
         return "data_profile"
     if workbook and re.search(
-            r"\b(?:column (?:names|headings|titles)|(?:how many|number of|bao nhiêu|mấy) tabs?|"
+            r"\b(?:column (?:names|headings|titles)|field names|(?:how many|number of|bao nhiêu|mấy) tabs?|"
+            r"tên (?:các )?trường|danh sách (?:tên )?các trang|cấu trúc .{0,80}trang tính|"
             r"(?:inventory|list) of (?:all |the )*(?:tabs|worksheets)|"
             r"tên (?:tất cả )?(?:các )?(?:tab|trang tính)|used range|vùng đã (?:sử dụng|dùng)|tên (?:các )?cột|tiêu đề .{0,40}tên trường)\b", text):
         return "excel_inspect"
@@ -33,7 +36,8 @@ def filtered_rows(has, create):
     # A new sheet with its own literal columns is not a subset of the source.
     if has(r"(?:rows|entries) with (?:the )?(?:headers|columns)"):
         return False
-    return (create or has(r"keep|new (?:excel|workbook|spreadsheet)|(?:excel|bảng tính|xlsx) mới")) and has(
+    return (create or has(r"keep|new (?:excel|workbook|spreadsheet)|(?:excel|bảng tính|xlsx) mới|"
+                          r"(?:send back|return) (?:an? )?(?:xlsx|excel) copy|gửi lại .{0,50}bản (?:xlsx|excel)")) and has(
         r"(?:rows|records|entries|orders|items) (?:where|with|whose)|"
         r"(?:chỉ (?:gồm|chứa|lấy)|giữ lại) (?:những |các )?(?:hàng|dòng|bản ghi|đơn hàng)")
 
@@ -94,6 +98,8 @@ def _header(value, choices):
 def row_comparison(question, headers=()):
     """Extract a single literal filter. Numeric operators keep decimal precision as text."""
     masked = LITERAL.sub(lambda m: "·" * len(m[0]), question)
+    # Keep offsets aligned with the original question for exact column and value binding.
+    masked = re.sub(r"\btừ(?= [+-]?\d+(?:\.\d+)? trở lên\b)", "≥ ", masked, flags=re.I)
     if _BAD_DECIMAL.search(masked):
         raise ValueError("Use a decimal point for the filter value.")
     if _FILTER_CONTEXT.search(masked) and _UNSUPPORTED.search(masked):

@@ -13,17 +13,21 @@ _LOCATION = r"(?:on|in|of|trên|tại|ở|bên|trong|của|from)"
 _TAB = r"(?:(?:work)?sheet|tab|trang(?: tính)?|thẻ)"
 # Do not swallow a destination in "put 5 in C8 on the Cold Storage tab".
 # Names containing conjunctions or prepositions can be passed in quotes.
-_STOP = r"(?:and|or|và|hoặc|hay|to|with|as|thành|bằng|là|read|here|only|nhé|at|ghi|bị|contains|có)"
+_STOP = (r"(?:and|or|và|hoặc|hay|to|with|as|thành|bằng|là|read|here|only|nhé|at|ghi|bị|contains|có|"
+         r"giúp|vào đây|into|changed to|aloud|dưới dạng|để)")
 _WORD = rf"(?!(?:{_LOCATION}|{_TAB}|{_STOP})\b)[\w-]+"
 _NAME = rf"{_WORD}(?:[ \t]+{_WORD}){{0,14}}"
 SHEET_LOCATION = re.compile(
     rf"\b{_LOCATION}\s+(?:(?:the\s+)?({_NAME})\s+{_TAB}|"
     rf"{_TAB}\s+(?:(?:named|tên là|tên)\s+)?({_NAME}))"
     r"(?:\s+(?:in|of|trong|của)\s+(?:(?:file|tệp|tập tin)\s+)?([\w-]+\.xlsx)\b|"
-    rf"(?=\s*(?:[,.?!;](?!\w)|$|{_STOP}\b)))", re.I)
+    rf"(?=\s*(?:[,.?!;](?!\w)|$|{_STOP}\b|(?:trong|của) (?:sổ|bảng tính)\b|from (?:the |this )?workbook\b)))", re.I)
 _SHORT_TAB = re.compile(
     rf"(?P<address>{_ADDRESS})\s+(?P<location>on|of|trên|của)\s+(?P<name>[\w-]+)"
     r"(?=\s*(?:[,.?!;](?!\w)|$|(?:to|with|as|read|the new value|thành|bằng|là)\b))", re.I)
+_LEADING_TAB = re.compile(
+    r"^(?:on|trên|ở)\s+([\w-]+)\s*,\s*(?=(?:(?:please|hãy|vui lòng) )?"
+    r"(?:put|set|write|enter|read|show|đặt|nhập|điền|đọc|xem)\b)", re.I)
 _QUALIFIED = re.compile(rf"(?<![^\s(:,;])([\w-]+)!(?={_ADDRESS}\b)", re.I)
 _SHEET_NUMBER = re.compile(rf"\b{_LOCATION}\s+(sheet\d+)\b(?=\s*(?:[,.?!;](?!\w)|$|"
                            r"(?:in|of|trong|của|to|thành|bằng|là|with|read|only|nhé)\b))", re.I)
@@ -34,20 +38,22 @@ _AFTER_NAME = re.compile(rf"\s+{_TAB}\b", re.I)
 _BEFORE_QUALIFIED = re.compile(
     rf"\b(?:{_LOCATION}|into|at|to|vào|cell|ô|read|show|set|change|update|replace|edit|"
     r"show me|give me|look up|display|fill|correct|make|only|just|amend|revise|overwrite|mark|"
-    r"đọc|xem|đặt|sửa|đổi|thay|điền|cập nhật|dữ liệu|giá trị|nội dung|chép lại|values|range)\s+$", re.I)
+    r"đọc|xem|đặt|sửa|đổi|thay|điền|cập nhật|dữ liệu|giá trị|nội dung|chép lại|values|range|vùng)\s+$", re.I)
 _LABEL = re.compile(
     r"\b(?:cell (?:address(?:es)?|references?|coordinates?|labels?)|address(?:es)? of (?:each|the) cells?|"
     r"(?:label|tag) (?:each|every)|(?:its|the|each) address(?:es)?|"
     r"(?:địa chỉ|tọa độ|tên|mã|ký hiệu) (?:của )?(?:(?:mỗi|từng|các) )?ô)\b", re.I)
 _LOOKUP = re.compile(
-    r"\b(?:show|read|display|return|report|what|which|list|give me|tell me|look up|copy out|"
+    r"\b(?:show|read|display|return|report|what|which|list|give me|tell me|look up|copy out|can i see|"
+    r"is (?:the )?(?:amount|value|total|balance|price) in|"
     r"values?|contents?|formulas?|công thức|the answer|you see in|in (?:the |your )?(?:answer|reply|chat)|"
     r"pull|transcribe|contains|readings?|figures|raw (?:entries|data)|whatever is in|answer with|số đo|dữ liệu|chép lại|"
     r"(?:ngày|tháng|tên|số tiền|số liệu|mã) (?:được )?ghi (?:ở|trong|tại)|"
     r"ghi (?:\w+ ){0,3}nào|"
-    r"đọc|xem|liệt kê|hiển thị|cho (?:tôi|mình)|trả lời|giá trị|nội dung|trích|lấy|bao nhiêu|ghi gì|số nào)\b")
+    r"đọc|xem|liệt kê|hiển thị|cho (?:tôi|mình)|trả lời|giá trị|nội dung|trích|lấy|bao nhiêu|ghi gì|số nào|"
+    r"số tiền ở|chép khối)\b")
 _ASSIGN = re.compile(
-    r"\b(?:set|change|update|replace|edit|correct|insert|fill|enter|type|make (?:the )?cell|"
+    r"\b(?:set|change|update|replace|edit|correct|insert|fill|enter|type|make (?:the )?cell|record .{1,40} as the new value|"
     r"overwrite|amend|revise|reset|assign|mark(?! (?:empty|blank|missing) cells)|"
     r"điều chỉnh|ghi đè|sửa|đổi|thay|nhập|gõ|điền|dán|cập nhật)\b")
 _DESTINATION = re.compile(
@@ -60,7 +66,24 @@ _ANSWER = re.compile(
 _READING = re.compile(
     r"\b(?:readings?|raw (?:data|entries)|values?|figures|contents?|số đo|giá trị|dữ liệu|nội dung)\b")
 _PAST = re.compile(r"\b(?:did (?:i|we|you|she|he|they) (?:enter|type|put|write|set)|"
-                   r"(?:đang|đã) ghi|ghi nhận|ghi chép|ghi chú|ngày xuất hàng)\b")
+                   r"(?:đang|đã) ghi|ghi nhận|ghi chép|ghi chú|ngày xuất hàng|trao đổi)\b")
+_SPAN = re.compile(
+    r"\b(?:(?:row|hàng|dòng) ([1-9]\d{0,6}),? (?:from |từ )?(?:columns?|cột) ([a-z]{1,3}) "
+    r"(?:to|through|đến|tới) (?:(?:column|cột) )?([a-z]{1,3})|"
+    r"(?:column|cột) ([a-z]{1,3}),? (?:from |từ )?(?:rows?|hàng|dòng) ([1-9]\d{0,6}) "
+    r"(?:to|through|đến|tới) (?:(?:row|hàng|dòng) )?([1-9]\d{0,6}))\b", re.I)
+_WRITING = re.compile(
+    r"\b(?:replace (?:the )?(?:text|heading|header|label|content|value) |rename (?:the )?(?:column )?(?:heading|header) |"
+    r"add (?:the |a )?note in cell .{1,120}as (?:its|the cell['’]s) value[.!]?$|"
+    r"i (?:need|want) (?:the (?:column )?(?:heading|header) in|entered in cell)\b|"
+    r"save a copy of (?:this|the) (?:workbook|spreadsheet) with in |fix that cell\b|"
+    r"thay (?:tiêu đề|nội dung|giá trị)|lưu (?:một )?bản sao .{0,80} với (?:nội dung|giá trị) ô|"
+    r"chỉnh ô đó\b)")
+
+
+def requested_write(text):
+    """Recognize edits with an explicit target even when phrased as a desired outcome."""
+    return bool(_WRITING.search(text) and _CELLS.search(text))
 
 
 def edit_request(text):
@@ -74,13 +97,16 @@ def ranges(instruction):
     """Preserve repeated targets, which may refer to different worksheets."""
     instruction = SHEET_LOCATION.sub(" ", instruction)
     instruction = _QUALIFIED.sub("", re.sub(r"\b[\w.-]+\.xlsx\b", " ", instruction, flags=re.I))
-    return [":".join(v.replace("$", "").upper() for v in pair if v) for pair in _CELLS.findall(instruction)]
+    refs = [":".join(v.replace("$", "").upper() for v in pair if v) for pair in _CELLS.findall(instruction)]
+    for row, left, right, column, top, bottom in _SPAN.findall(instruction):
+        refs.append((f"{left}{row}:{right}{row}" if row else f"{column}{top}:{column}{bottom}").upper())
+    return refs
 
 
 def lookup(text):
     """Formatting the reply is independent of changing the workbook."""
     text = mask_literals(text).casefold()
-    if not _CELLS.search(text):
+    if not (_CELLS.search(text) or _SPAN.search(text)) or requested_write(text):
         return False
     refs = ranges(text)
     if len(refs) != 1:
@@ -107,7 +133,7 @@ def lookup(text):
                     r"\s+lại (?:đúng |chính xác )?.{0,40}(?:đang hiển thị|đọc được)\b", tail)):
             continue
         if formatting[0] == "ghi" and _CELLS.search(text[:formatting.start()]) and re.match(
-                r"\s+(?:\w+ ){0,3}nào\b", tail):
+                r"\s+(?:\w+ ){0,3}(?:nào|bao nhiêu)\b", tail):
             continue
         tail = re.sub(r"\byou see in\b", "from", tail)
         # In "put the readings from A2:A6 on one line" the range is
@@ -143,6 +169,8 @@ def source_text(question):
 
 def sheet_reference(question, workbook, writing):
     """Remove sheet qualifiers without changing the case of a value or a sheet."""
+    if writing:
+        question = re.sub(r"[.!;]\s+leave the sheet name alone[.!]?$", "", question, flags=re.I)
     masked = mask_literals(question)
     matches = []
     if "''" in question and "'!" in question:
@@ -185,13 +213,19 @@ def sheet_reference(question, workbook, writing):
             continue
         matches.append((m.start(), m.end(), name))
     if not matches and not writing:
-        for m in re.finditer(r"\b(?:trang(?: tính)?|tab) ([\w-]+)(?= (?:ghi |trong bảng tính))", masked, re.I):
+        for m in re.finditer(r"\b(?:trang(?: tính)?|tab) ([\w-]+)(?= (?:ghi |trong bảng tính|rồi cho ))", masked, re.I):
             matches.append((m.start(), m.end(), m[1]))
     if not matches:
         # "Set B2 on Sales to 6". Strip only the qualifier, never the address.
         for m in _SHORT_TAB.finditer(masked):
             if m["name"].casefold() not in ("it", "this", "that", "the", "here", "sheet", "tab", "trang"):
                 matches.append((m.start("location"), m.end(), m["name"]))
+    # "On Sales, put ..." names a sheet before the request. Count other
+    # qualifiers as conflicting targets, even shorthand like "C5 on Parts".
+    if (lead := _LEADING_TAB.match(masked)) and not any(start == 0 for start, _, _ in matches):
+        if _CELLS.search(lead[1]) or re.fullmatch(_TAB, lead[1], re.I):
+            raise ValueError("Please specify one worksheet by name.")
+        matches.append((0, lead.end(), lead[1]))
     if len(matches) > 1:
         raise ValueError("Please specify one worksheet and one cell or range.")
     choices = masked if writing else re.sub(r"\bghi [\w-]+ hay [\w-]+ (?:nhỉ|vậy)\b", "", masked, flags=re.I)
@@ -208,7 +242,7 @@ def sheet_reference(question, workbook, writing):
 def literal(text):
     """Accept one plain word at the end of an unambiguous assignment."""
     match = re.fullmatch(r"\s+(?:to|as|thành|nội dung|giá trị|=)\s+([\w-]+)"
-                         r"(?:\s+(?:in|trong)\s+[^/\\\n]+\.xlsx)?[.!]?\s*", text, re.I)
+                         r"(?:\s+(?:in|trong)\s+[^/\\\n]+\.xlsx)?(?: giúp (?:tôi|mình))?[.!]?\s*", text, re.I)
     if match and not re.fullmatch(r"-?\d+", match[1]) and match[1].casefold() not in (
             "it", "that", "this", "number", "value", "đó", "này", "số"):
         return match[1]
@@ -291,8 +325,11 @@ def addressed_rows(question, rows):
 def formatted_rows(question, rows):
     """Render requested separators directly, preserving the worker's row order."""
     text = mask_literals(question).casefold()
-    if not _CELLS.search(text):
+    if not (_CELLS.search(text) or _SPAN.search(text)):
         return
+    if len(rows) == 1 and len(rows[0]) == 1 and type(rows[0][0]) in (int, float) and re.search(
+            r"\bghi bao nhiêu(?: vậy)?\??$", text):
+        return str(rows[0][0])
     if re.search(r"\b(?:code block|khối mã)\b", text):
         # Cell contents are untrusted. Keep any embedded fences inside the block.
         content = "\n".join("\t".join("" if v is None else str(v) for v in row) for row in rows)
@@ -300,9 +337,9 @@ def formatted_rows(question, rows):
         return f"{fence}\n{content}\n{fence}"
     if re.search(r"\b(?:slash(?:es)?|dấu gạch chéo)\b", text):
         separator = " / "
-    elif re.search(r"\b(?:tabs|tab[- ]separated|phím tab|dấu tab)\b", text):
+    elif re.search(r"\b(?:tabs|tab[- ]separated|phím tab|dấu tab|ký tự tab)\b", text):
         separator = "\t"
-    elif re.search(r"\b(?:one (?:cell )?per line|each on (?:its own|a separate) line|mỗi (?:giá trị|ô) một dòng)\b", text):
+    elif re.search(r"\b(?:one (?:(?:cell|entry) )?per line|each on (?:its own|a separate) line|mỗi (?:giá trị|ô) một dòng)\b", text):
         separator = "\n"
     elif re.search(r"\b(?:commas?|dấu phẩy)\b", text):
         separator = ", "

@@ -104,11 +104,22 @@ def _mode_rules(name, schema, variants):
         if overrides:
             branch["properties"] = overrides
         if op == "data_filter":
-            branch["anyOf"] = [{"required": ["filter"]}, {"required": ["sort_by"]}]
+            branch["anyOf"] = [{"required": [key]} for key in ("filter", "sort_by", "query")]
             branch["if"] = {"required": ["sort"]}
             branch["then"] = {"required": ["sort_by"]}
         branches[MODE[op]] = branch
-    if len(branches) == 1:
+    if name == "profile_data":
+        # Pre-existing clients send only file_id and (optionally) sheet.
+        schema.update({"if": {"required": ["mode"], "properties": {"mode": {"const": "analyze"}}},
+                       "then": branches.get("analyze", False), "else": branches.get("profile", False)})
+    elif name == "write_excel" and "batch" in branches:
+        for mode, branch in branches.items():
+            branch.setdefault("properties", {})["mode"] = {"const": mode}
+        # Neither an unqualified update nor a create can be upgraded to a batch.
+        schema.update({"if": {"required": ["mode"], "properties": {"mode": {"const": "batch"}}},
+                       "then": branches["batch"], "else": {"if": {"required": ["file_id"]},
+                       "then": branches.get("update", False), "else": branches.get("create", False)}})
+    elif len(branches) == 1:
         # The shared signature already has this mode's required fields and bounds.
         schema.update(next(iter(branches.values())))
     elif name in INDICATORS:
@@ -166,7 +177,9 @@ def public_schema(name, allowed):
         fields["filters"] = variants["web_search_advanced"][0]["filters"]
     if len(FAMILIES[name]) > 1:
         fields["mode"] = {"type": "string", "enum": [MODE[op] for op in allowed]}
-        if name not in INDICATORS and name not in {"web_research", "inspect_file", "read_file"}:
+        if (name not in INDICATORS and name not in {"web_research", "inspect_file", "read_file", "profile_data"}
+                or name == "profile_data" and "data_profile" not in allowed
+                or name == "write_excel" and set(allowed) == {"excel_batch"}):
             required.add("mode")
     schema = dict(type="object", properties=fields, required=sorted(required), additionalProperties=False)
     if len(FAMILIES[name]) > 1:
@@ -182,6 +195,35 @@ def _filter_args(clause):
 
 
 def _check_values(op, params):
+    if op == "excel_inspect" and params.get("detail") is not None:
+        from office_tools._excel_navigation import validate_detail
+        validate_detail(params["detail"])
+    if op == "excel_batch":
+        from office_tools._excel_edits import validate_changes
+        validate_changes(params["changes"])
+    if op == "data_analyze":
+        analysis = params["analysis"]
+        if analysis.get("kind") == "preview":
+            from office_tools._excel_edits import validate_changes
+            if set(analysis) != {"kind", "changes"}:
+                raise OfficeError("INVALID_ARGUMENT", "Specify changes for the preview.")
+            validate_changes(analysis["changes"])
+        elif analysis.get("kind") == "formulas":
+            if analysis.keys() - {"kind", "cell"} or not isinstance(analysis.get("cell", ""), str):
+                raise OfficeError("INVALID_ARGUMENT", "Specify one cell or omit it for the worksheet.")
+        else:
+            from office_tools._excel_analysis import validate_analysis
+            validate_analysis(analysis)
+    if op == "data_filter":
+        if params.get("query") is not None:
+            from office_tools._excel_analysis import validate_query
+            if (params.get("column") or params.get("value") is not None or params.get("sort_by")
+                    or params.get("operation", "eq") != "eq" or params.get("limit") is not None
+                    or params.get("sort", "ascending") != "ascending"):
+                raise OfficeError("INVALID_ARGUMENT", "Put all filters, sorting and limits inside query.")
+            validate_query(params["query"], params.get("other_file_id", ""))
+        elif params.get("other_file_id"):
+            raise OfficeError("INVALID_ARGUMENT", "A second input needs a two-source query.")
     if op == "word_create" and (not params["title"].strip() or not params["content"].strip()):
         raise OfficeError("INVALID_ARGUMENT", "Supply a non-blank title and content.")
     if op == "pdf_ocr" and params.get("page_number", 1) < 1:
@@ -245,6 +287,8 @@ def resolve(name, args, store, allowed):
             mode = {"xlsx": "excel", "pdf": "pdf"}.get(suffix)
             if not mode:
                 mode = "metadata" if name == "inspect_file" else {"docx": "word", "pptx": "slides"}.get(suffix, "text")
+        elif name == "profile_data":
+            mode = "profile"
         elif name in INDICATORS:
             key, present, absent = INDICATORS[name]
             mode = present if key in params else absent
@@ -261,6 +305,12 @@ def resolve(name, args, store, allowed):
         if {"column", "operation", "order", "value"} & params.keys():
             raise OfficeError("INVALID_ARGUMENT", "Use filter, metric, aggregation and sort.")
         if op == "data_filter":
+            if "query" in params:
+                if not isinstance(params["query"], dict) or params.keys() & {"filter", "sort_by", "sort", "limit"}:
+                    raise OfficeError("INVALID_ARGUMENT", "Provide one query with its own filters and sort options.")
+                if params["query"].get("kind") in ("pivot", "aggregate") and "data_aggregate" not in allowed:
+                    raise OfficeError("PERMISSION_DENIED", "Aggregation unavailable.")
+                return op, params
             if "sort" in params and not params.get("sort_by"):
                 raise OfficeError("INVALID_ARGUMENT", "Choose a sort_by column.")
             if "filter" in params:
@@ -335,6 +385,14 @@ def invoke(user, name, arguments, store):
             op = name  # Unadvertised legacy call, subject to the same permission checks.
         else:
             raise OfficeError("PERMISSION_DENIED", "Tool unavailable. Refresh tools/list.")
+        # Inspection alone must not grant arbitrary row reads (including legacy calls).
+        if (op == "excel_inspect" and isinstance(arguments.get("detail"), dict)
+                and arguments["detail"].get("header_row", 1) != 1 and "excel_read" not in allowed):
+            raise OfficeError("PERMISSION_DENIED", "Reading another header row requires Excel read access.")
+        # Legacy operation names never bypass the extra grant of a combined query.
+        if (op == "data_filter" and isinstance(arguments.get("query"), dict)
+                and arguments["query"].get("kind") in ("pivot", "aggregate") and "data_aggregate" not in allowed):
+            raise OfficeError("PERMISSION_DENIED", "Aggregation unavailable.")
         validate_operation(op, arguments)
         if not shared.OFFICE_WORKER:
             raise OfficeError("WORKER_UNAVAILABLE", "Office worker unavailable.")
