@@ -57,6 +57,19 @@ to a workbook copy. It creates no Word file. If a request mixes a prohibition wi
 another task, ask for the permitted task separately. These checks are language heuristics.
 Clients that call MCP tools directly still decide which action to request.
 
+For single-cell edits, give one destination and one value. “Enter ‘00412’ in cell
+A4 of Dispatch.xlsx” preserves the leading zeros. “Điền số 37 vào ô B2” writes
+a number. A filename inside the quoted cell value does not select a workbook.
+Name the target workbook when several are attached. For slide templates, name
+both roles, for example “Dùng Brand.pptx làm mẫu cho Talk.pptx”. The template
+and destination can appear in either attachment order. For deck creation, an
+explicit size such as “a four-slide presentation” or “PowerPoint bốn trang”
+includes the cover.
+
+When requesting a ZIP, name the inputs to select a subset of attachments.
+An archive after a supported edit uses the generated copies. Review the plan
+when one request describes several actions or combines an edit with a question.
+
 The browser uses the normal authenticated chat API. Chat and `/mcp` send authorized
 operations to the same private Office worker. No MCP key is sent to the page.
 `POST /v1/chat/completions` clients can opt in with `server_tools: true` and `office_tools: true`

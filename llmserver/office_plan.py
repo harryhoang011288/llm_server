@@ -3,7 +3,7 @@ import json
 import re
 import unicodedata
 
-from .office_intent import action_text
+from .office_intent import action_text, mask_literals
 from .office_mcp import artifact_path
 from .office_pool import MODE, PUBLIC
 
@@ -77,11 +77,23 @@ def describe(step, operation, tools):
                 criterion=criterion, recovery="never replay a write" if tool.writes else "bounded read recovery")
 
 
+_NUMBERS = {word: n for words in ("one two three four five six seven eight nine ten",
+                                  "một hai ba bốn năm sáu bảy tám chín mười")
+            for n, word in enumerate(words.split(), 1)}
+_COUNT = r"(\d{1,3}|" + "|".join(_NUMBERS) + r")"
+
+
 def slide_count(text):
-    """Interpret an explicit total, not a content-only slide count."""
-    match = re.search(r"\b(\d{1,2})\s+(?:slides|trang chiếu)\b", text, re.I)
-    if match and re.search(r"\b(?:including|includes?|total|exactly|bao gồm|tổng cộng)\b", text, re.I):
-        count = int(match[1])
+    """Interpret an explicit deck size separately from a count of content slides."""
+    text = mask_literals(text.casefold())
+    match = re.search(r"\b" + _COUNT + r"[- ]slide (?:powerpoint|presentation|deck)\b", text)
+    if not match:
+        match = re.search(r"\b(?:powerpoint|bản trình chiếu|bài thuyết trình) (?:gồm |dài |có )?"
+                          + _COUNT + r" (?:trang(?: chiếu)?|slides?)\b", text)
+    if not match and re.search(r"\b(?:including|includes?|total|exactly|bao gồm|tổng cộng)\b", text):
+        match = re.search(r"\b" + _COUNT + r"\s+(?:slides|trang chiếu)\b", text)
+    if match:
+        count = int(match[1]) if match[1].isdecimal() else _NUMBERS[match[1]]
         if not 2 <= count <= 21:
             raise ValueError("Choose 2–21 slides including the cover.")
         return count

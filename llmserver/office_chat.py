@@ -16,7 +16,7 @@ from .tool_files import FileStore
 from .extract import TEXT_EXTS
 from .plan_execution import ExecutionPlan, LOCAL
 from .office_metrics import measure
-from .office_intent import LITERAL, action_text, mask_literals
+from .office_intent import LITERAL, action_text, cell_edit, mask_literals, selection_text
 from .office_mcp import invoke, ranking_text, validate_operation
 from .office_pool import DESCRIPTIONS, MODE, PUBLIC, encode
 from .planning import PlanOptions, request_text
@@ -24,8 +24,6 @@ from .tool_contract import ToolProtocolError, arguments
 from .tool_routing import _latest
 
 TABLE = {"xlsx", "csv", "tsv"}
-VALUE_FIRST = re.compile(r"\b(?:put|điền|nhập(?: nguyên văn)?)\s+(" + LITERAL.pattern + r")\s+(?:in(?:to)? cell|vào ô)\s+"
-                         r"([a-z]{1,3}[1-9]\d*)\b(?!:)", re.I)
 # A simple sheet name delimited by a workbook reference. Keep the sheet and
 # workbook distinct even when they share a name, e.g. Sales in Sales.xlsx.
 SHEET_LOCATION = re.compile(
@@ -112,15 +110,14 @@ def route(text, extensions, workflow_extensions=None):
     quoted_types = {Path(s[1:-1]).suffix.lstrip(".") for s in LITERAL.findall(text)} if local else set()
     urls = office_workflows.LINK.findall(text)
     original = text
-    text = action_text(text)
+    text = selection_text(action_text(text))
     if not text:
         return []
     # Normalize aliases only for selection, leaving the full request available
     # for binding values and any subsequent export or packaging stages.
-    if "xlsx" in extensions and has(r"put in(?:to)? cell|(?:điền|nhập(?: nguyên văn)?) vào ô") and (
-            VALUE_FIRST.search(original) or has(r"điền vào ô [a-z]{1,3}\d+ (?:nội dung|giá trị)")):
-        text = re.sub(r"\b(?:put|điền|nhập)\b", "set", text, count=1)
-    if ("docx" in extensions and has(r"thay (?!(?:đổi|vì|thế)\b)(?:[\w ]{1,100} )?bằng")
+    if "xlsx" in extensions and cell_edit(original):
+        return [("excel_write",)] + ([("office_package_files",)] if office_actions.package_requested(text) else [])
+    if ("docx" in extensions and has(r"thay (?!(?:đổi|vì|thế)\b)(?:[\w ]{1,100} )?(?:bằng|thành)")
             and len(LITERAL.findall(original)) == 2):
         text = re.sub(r"\bthay\b", "thay thế", text, count=1)
     if "docx" in extensions and len(LITERAL.findall(original)) == 2 and (
@@ -128,21 +125,37 @@ def route(text, extensions, workflow_extensions=None):
             has(r"throughout") and has(r"change to")):
         text = re.sub(r"\bchange\b", "replace", text, count=1)
     if (extensions and not urls and not has(r"web|online|internet|trên mạng") and LITERAL.search(original)
-            and has(r"where|ở đâu|chỗ nào|vị trí nào") and has(r"appear|occurs?|xuất hiện")):
+            and (has(r"where|ở đâu|chỗ nào|vị trí nào") and has(r"appear|occurs?|xuất hiện|nằm")
+                 or has(r"chỉ (?:ra )?(?:những |các )?chỗ có cụm"))):
         return [("office_search_content",)]
-    if "pdf" in extensions and LITERAL.search(original) and not has(r"đã|chưa|còn|xem|kiểm tra") and has(
-            r"bôi đen (?:để )?(?:che|xóa)|che (?:kín |đi |hết )?(?:mọi |tất cả )?(?:cụm (?:từ|chữ)|nội dung|dòng chữ)"):
-        text = re.sub(r"\b(?:bôi đen|che)\b", "redact", text, count=1)
-    if (has(r"find|show|list|locate|search|which|tìm|liệt kê|xem|tệp nào") and has(r"files?|uploads?|documents|tệp|tập tin")
-            and has(r"(?:file)?names? (?:contain|include|match)s?|in (?:the |their )?(?:file)?names?|trong tên|tên (?:có|chứa)")):
+    # Reading a previously generated document must not re-run its creation workflow.
+    if not has(r"then|also|and (?:create|make|write|export)|sau đó|rồi|và (?:tạo|lập|xuất)"):
+        if "pdf" in extensions and has(r"pdf") and has(r"how many pages|page count|bao nhiêu trang|số trang"):
+            return [("pdf_inspect",)]
+        if has(r"read|show|đọc|xem") and has(
+                r"executive (?:summary|briefing|report)|management (?:report|briefing)|biên bản|báo cáo điều hành"):
+            if "pdf" in extensions and (has(r"pdf|page \d+") or extensions == {"pdf"}):
+                return [("pdf_read",)]
+            if "docx" in extensions:
+                return [("word_read",)]
+        if "pptx" in extensions and has(r"slides?|trang chiếu") and has(
+                r"what (?:is|are)|what['’]s|là gì") and has(r"notes?|title|tiêu đề|ghi chú"):
+            return [("ppt_read",)]
+    if (has(r"find|show|list|locate|search|which|look through|tìm|liệt kê|xem|tệp nào|tên tệp nào")
+            and has(r"files?|filenames?|uploads?|documents|tệp|tập tin")
+            and has(r"(?:file)?names? (?:contain|include|match)s?|in (?:the |their )?(?:file)?names?|trong tên|"
+                    r"tên (?:tệp nào )?(?:có|chứa)")):
         return [("file_search",)]
-    if not has(r"replace|thay thế|find (?:the )?(?:top|bottom|highest|lowest)|rà soát hợp đồng") and has(
+    if not has(r"replace|thay thế|find (?:the )?(?:top|bottom|highest|lowest)|rà soát hợp đồng|có thể tìm kiếm") and has(
             r"find|search|locate|tìm") and (
             local and has(r"in|inside|within|across|contents?|trong") or
             extensions and has(r"inside|within|across|trong") and not has(r"web|online|domain|site")):
         return [("office_search_content",)]
     if "pptx" in extensions and has(r"slides?|trang chiếu") and has(r"how many|number of|slide count|bao nhiêu"):
         return [("file_info",)]
+    # In a standalone archive request, the listed documents are inputs.
+    if office_actions.package_only(text):
+        return [("office_package_files",)]
     workflow = office_workflows.actions(text, workflow_extensions or extensions, urls=urls, local=local)
     if workflow:
         return workflow
@@ -154,7 +167,7 @@ def route(text, extensions, workflow_extensions=None):
         extensions = extensions | {"pptx"}
         if not extensions & (TABLE | {"png"}) and has(r"csv|xlsx|tsv|table|bảng tính"):
             extensions |= workflow_extensions & TABLE
-    stages = office_actions.actions(text, extensions)
+    stages = office_actions.actions(text, extensions, literal=bool(LITERAL.search(original)))
     if ("chart_create",) in stages and ("ppt_insert_chart",) in stages and ("pdf_extract_tables",) not in stages:
         # Preserve an explicitly requested filter or ranking before chart insertion.
         table_steps = basic_actions(extensions & TABLE, has, quoted_types, inserting=True)
@@ -177,7 +190,7 @@ def route(text, extensions, workflow_extensions=None):
             if has(r"pdf"):
                 stages.append(("file_convert",))
     if (("pdf_extract_tables",) in stages and ("chart_create",) not in stages
-            and has(r"chart|graph|plot|biểu đồ") and has(r"create|make|draw|plot|use (?:it|that) for|turn it into|tạo|vẽ")):
+            and has(r"chart|graph|plot|biểu đồ") and has(r"create|make|draw|plot|then chart|use (?:it|that) for|turn it into|tạo|vẽ")):
         at = stages.index(("ppt_insert_chart",)) if ("ppt_insert_chart",) in stages else len(stages)
         stages.insert(at, ("chart_create",))
     if office_actions.package_requested(text) and (not stages or stages[-1][0] in {
@@ -193,16 +206,17 @@ def route(text, extensions, workflow_extensions=None):
 def basic_actions(extensions, has, quoted_types, *, inserting=False):
     # Vietnamese "làm" can describe someone's job. Require a concrete output
     # before treating it as a request to create a document.
-    create = has(r"create|generate|prepare|build|make|write|draft|export|save|produce|give me|"
-                 r"tạo|lập|xuất|soạn|viết(?! gì)|(?<!đã )lưu|"
+    create = has(r"create|generate|prepare|build|make|write|draft|export|save|produce|give me|put together|"
+                 r"tạo|lập|xuất|soạn|viết(?! gì)|(?<!đã )(?<!đang )lưu|"
                  r"làm (?:(?:giúp|cho) (?:tôi|mình) )?(?:một )?(?:bảng tính|báo cáo|tài liệu|bản trình chiếu|"
-                 r"biểu đồ|tệp|file|slide|powerpoint)")
+                 r"biểu đồ|tệp|file|slide|(?:(?:bản|bài) )?powerpoint|bài thuyết trình)")
     word = has(r"docx|word (?:document|file|report|template|doc|memo|(?:welcome )?letter|proposal)|"
                r"(?<!\d )(?<!\d-)word (?:notice|announcement)|"
                r"(?:in|to|as|microsoft|báo cáo|thông báo|tài liệu|văn bản|tệp|bằng) word")
     pdf = has(r"pdfs?")
     convert = has(r"convert|export|save (?:.{1,55} )?as|turn .{0,55}into|chuyển|đổi|xuất|lưu .{1,55} thành|"
-                  r"(?:get|give me|make|create) a pdf copy of")
+                  r"(?:get|give me|make|create|need|want) a pdf (?:copy|version) of|"
+                  r"(?:would like|['’]d like|want|need) .{1,60} converted (?:to|into)")
     table = bool(TABLE & extensions)
     chart = has(r"chart|graph|plot|visuali[sz]e|biểu đồ|đồ thị")
     rank = has(r"rank|ranking|top|bottom|group(?:ed)? by|aggregate|highest|lowest|xếp hạng|nhóm theo|cao nhất|thấp nhất")
@@ -214,7 +228,8 @@ def basic_actions(extensions, has, quoted_types, *, inserting=False):
     if has(r"files?|uploads?|attachments?|documents|tệp|tập tin") and not create:
         if has(r"find|search|named|containing|matching|tìm"):
             return [("file_search",)]
-        if has(r"(?:list|show|which|what|liệt kê|xem).{0,35}(?:files|uploads|documents|các tệp|tập tin)"):
+        if has(r"(?:list|show|which|what|liệt kê|xem).{0,35}(?:files|uploads|documents|các tệp|tập tin)|"
+               r"(?:những |các )?tệp nào đã lưu|(?:đang|đã) lưu (?:những |các )?tệp nào"):
             return [("file_list",)]
     if (pdf or "pdf" in extensions and (reference or "pdf" in quoted_types)) and has(
             r"merge|combine|join|concatenate|gộp|ghép|nối"):
@@ -227,7 +242,7 @@ def basic_actions(extensions, has, quoted_types, *, inserting=False):
     if convert and not report and (("docx" in extensions and pdf) or
                                    (extensions & {"docx", "pdf"} and has(r"txt|plain text|văn bản thuần"))):
         return [("file_convert",)]
-    if create and not inserting and has(r"powerpoint|pptx?|slide deck|presentation|slides|trình chiếu"):
+    if create and not inserting and has(r"powerpoint|pptx?|slide deck|presentation|slides|trình chiếu|bài thuyết trình"):
         return [("ppt_create",)]
     grouping = has(r"by|per|theo|groups?|grouped")
     if table and has(r"sort|sắp xếp") and not has(r"group by|by total|per|aggregate|nhóm theo"):
@@ -249,19 +264,21 @@ def basic_actions(extensions, has, quoted_types, *, inserting=False):
             if pdf:
                 stages.append(("file_convert",))
         return stages
-    if table and has(r"filter|lọc|keep (?:just |only )?(?:the )?rows (?:where|with)|chỉ giữ lại") and (
+    if table and has(r"filter|lọc|keep (?:just |only )?(?:the )?rows (?:where|with)|chỉ giữ (?:lại|(?:những |các )?dòng)") and (
             create or not has(r"show|view|display|what|why|explain|hiển thị|xem")):
         return [("data_filter",)] + ([("chart_create",)] if chart else [])
-    if chart and table and (create or has(r"plot|visuali[sz]e|draw|vẽ|show")):
+    if chart and table and (create or has(r"plot|visuali[sz]e|draw|vẽ|show|(?:would like|['’]d like|want) an?")):
         return [("chart_create",)]
     if create and (word or pdf and has(r"report|document|báo cáo|tài liệu")):
         return [("word_create",)] + ([("file_convert",)] if pdf else [])
-    if "xlsx" in extensions and has(r"write|set|update|edit|change|ghi|sửa|cập nhật|đổi (?:giá trị )?ô") and has(
+    if "xlsx" in extensions and has(r"write|set|update|edit|change|correct (?:the )?cell [a-z]{1,3}\d+ .{0,60}\bto|"
+                                    r"ghi|sửa|cập nhật|đổi (?:giá trị )?ô") and has(
             r"cells?|[a-z]{1,3}\d+|ô"):
         return [("excel_write",)]
     if table and has(r"profile|missing values?|values (?:are )?missing|data types|missing data|kiểu dữ liệu|"
                      r"(?:blank|empty) cells|cells (?:are )?(?:blank|empty)|"
-                     r"(?:dữ liệu|giá trị) (?:bị )?thiếu|thiếu (?:dữ liệu|giá trị)|ô (?:bị )?(?:bỏ )?trống"):
+                     r"(?:dữ liệu|giá trị) (?:bị )?thiếu|thiếu (?:dữ liệu|giá trị)|ô (?:bị )?(?:bỏ )?trống|"
+                     r"trống (?:bao nhiêu|mấy) ô"):
         return [("data_profile",)] + ([("excel_create",)] if create and has(r"export|save|xuất|lưu") else [])
     if create and has(r"excel|xlsx|workbook|spreadsheet|bảng tính"):
         return [("excel_create",)]
@@ -421,7 +438,9 @@ class OfficeChat:
     def from_inputs(cls, messages, tools, files, web):
         """Compile the same stages for in-process chat and a remote MCP session."""
         text = _latest(messages)
-        named = [f for f in files if f["name"].casefold() in text]
+        edit = cell_edit(text)
+        scope = edit.source_text if edit else text
+        named = [f for f in files if f["name"].casefold() in scope]
         # Workflows can refer to one file by name and several others by format.
         stages = route(text, {ext(f) for f in named or files}, {ext(f) for f in files})
         if not stages:
@@ -460,7 +479,8 @@ class OfficeChat:
         if name == "file_convert" and not re.search(r"\b(txt|plain text|văn bản thuần)\b", self.question, re.I):
             formats = {"docx"}
         files = [f for f in self.files if not formats or ext(f) in formats]
-        question = self.question.casefold()
+        edit = cell_edit(self.question) if name == "excel_write" else None
+        question = (edit.source_text if edit else self.question).casefold()
         named = [f for f in files if f["name"].casefold() in question]
         if name == "pdf_merge":
             if named:
@@ -543,6 +563,8 @@ class OfficeChat:
                                     self.question, re.I)
             if literal:
                 bound["query"] = literal[1]
+            elif len(quoted := LITERAL.findall(self.question)) == 1:
+                bound["query"] = quoted[0][1:-1]
         if name == "word_apply_template":
             pairs = re.findall(r'\{\{([^{}]+)\}\}\s+(?:with|to|bằng)\s+(?:"([^"]+)"|([\w-]+)(?=[,.!?]|$))',
                                self.question, re.I)
@@ -661,7 +683,8 @@ class OfficeChat:
             fields.pop("expected_slide_count")
             if count := office_plan.slide_count(instruction):
                 bound["expected_slide_count"] = count
-        if name == "ppt_create" and "content" not in bound and re.search(r"\b(?:slides|trang chiếu)\b", instruction, re.I):
+        if name == "ppt_create" and "content" not in bound and (
+                count or re.search(r"\b(?:slides|trang chiếu)\b", instruction, re.I)):
             # A single free-form paragraph becomes only a subtitle in the PPTX renderer.
             fields.pop("content")
             slide = {"type": "object", "required": ["heading", "body"], "additionalProperties": False,
@@ -671,15 +694,14 @@ class OfficeChat:
                 fields["slides"].update(minItems=count-1, maxItems=count-1)
             required.append("slides")
         if name == "excel_write":
-            cell = re.search(r"\b(?:cell|ô)\s+([a-z]{1,3}[1-9]\d*)\b(?!:)", instruction, re.I)
-            if cell and not re.search(r"\b(?:starting|start|from|beginning|range)\b", instruction, re.I):
+            cell = re.search(r"\b(?:cell|ô)\s+([a-z]{1,3}[1-9]\d*)\b(?!\s*:)", instruction, re.I)
+            if assignment := cell_edit(self.question):
+                bound.update(start_cell=assignment.address, rows=[[assignment.value]])
+            elif cell and not re.search(r"\b(?:starting|start|from|beginning|range)\b", instruction, re.I):
                 start = cell.end()
                 if location and location.start() > start and not self.question[start:location.start()].strip():
                     start = location.end()
                 value = cell_literal(self.question[start:])
-                assignment = VALUE_FIRST.search(self.question)
-                if assignment and assignment.end() == cell.end():
-                    value = assignment[1][1:-1]
                 if value is not None:
                     bound.update(start_cell=cell[1].upper(), rows=[[value]])
                 fields["start_cell"] = {"type": "string", "enum": [cell[1].upper()]}
