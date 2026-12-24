@@ -14,6 +14,7 @@ import time
 from typing import Iterator, List, Optional
 
 from .paths import HERE
+from .settings import KV_CACHE_TYPES
 from .models import cpu_thread_limit, system_memory
 from . import draft as drafting
 from . import tuning
@@ -111,8 +112,6 @@ _ENGINES = set()  # every llama-server process we started and haven't stopped ye
 
 # KV cache types the server passes to llama-server (-ctk/-ctv). q8_0 is the default: about half
 # the memory of f16 for practically the same answers; q4_0 saves more but costs some quality.
-KV_CACHE_TYPES = ("f16", "q8_0", "q4_0")
-DEFAULT_KV_CACHE = "q8_0"
 
 
 _JOB = None  # Windows: the job object every engine is put in (see _tie_to_this_process)

@@ -114,56 +114,11 @@ def read_config() -> dict:
 
 
 def server_command(cfg: dict) -> list:
-    """The same options run.ps1 used to pass, built from config.json."""
+    """The server with the settings of config.json (the table in llmserver/settings.py) and the data folder's paths."""
+    from llmserver.settings import options
     j = lambda *p: os.path.join(DATA_DIR, *p)
-    cmd = [sys.executable, os.path.join(APP_DIR, "llm_server.py"), "serve",
-           "--model", cfg["model"],
-           "--ctx", str(cfg.get("ctx", 16384)),
-           "--parallel", str(cfg.get("parallel", 2)),
-           "--host", str(cfg.get("host", "127.0.0.1")),
-           "--port", str(cfg.get("port", 8000)),
-           "--max-tokens", str(cfg.get("max_tokens", 4096)),
-           "--log-dir", LOGS,
-           "--models-dir", j("models"),
-           "--config", j("config.json"),
-           "--kb-dir", j("knowledge")]
-    for key in ("first_token_timeout", "idle_timeout", "prompt_cache_mb", "embed_batch_ms", "shutdown_grace"):
-        if cfg.get(key) is not None:
-            cmd += ["--" + key.replace("_", "-"), str(cfg[key])]
-    for key in ("auto_ctx", "adaptive_draft"):
-        if isinstance(cfg.get(key), bool):
-            cmd.append(("--" if cfg[key] else "--no-") + key.replace("_", "-"))
-    if isinstance(cfg.get("adaptive_gpu"), bool):
-        cmd.append("--adaptive-gpu" if cfg["adaptive_gpu"] else "--no-adaptive-gpu")
-    if cfg.get("llama_server"):
-        cmd += ["--llama-server", cfg["llama_server"]]
-    if cfg.get("device") == "cpu":  # no NVIDIA GPU: the engine runs on the processor
-        cmd += ["--device", "cpu"]
-    elif cfg.get("gpu_layers") is not None:
-        cmd += ["--gpu-layers", str(int(cfg["gpu_layers"]))]
-    if cfg.get("kv_cache"):  # f16 | q8_0 | q4_0 (the server's default is q8_0)
-        cmd += ["--kv-cache", str(cfg["kv_cache"])]
-    if int(cfg.get("threads") or 0) > 0:
-        cmd += ["--threads", str(int(cfg["threads"]))]
-    if cfg.get("api_key"):
-        cmd += ["--api-key", cfg["api_key"]]
-    if cfg.get("embed_model") and os.path.exists(cfg["embed_model"]):
-        cmd += ["--embed-model", cfg["embed_model"]]
-    if cfg.get("mmproj") and os.path.exists(cfg["mmproj"]):
-        cmd += ["--mmproj", cfg["mmproj"]]
-    if cfg.get("draft_model"):  # the server itself checks that it fits the model (draft.py)
-        cmd += ["--draft-model", cfg["draft_model"]]
-    if cfg.get("draft") is False:
-        cmd += ["--no-draft"]
-    if cfg.get("proxy_port"):  # server mode: Caddy forwards the public HTTPS traffic here
-        cmd += ["--proxy-port", str(cfg["proxy_port"])]
-    if cfg.get("public_url"):
-        cmd += ["--public-url", str(cfg["public_url"])]
-    if cfg.get("backup_dir"):
-        cmd += ["--backup-dir", str(cfg["backup_dir"]),
-                "--backup-keep", str(cfg.get("backup_keep", 14)),
-                "--backup-hour", str(cfg.get("backup_hour", 3))]
-    return cmd
+    return [sys.executable, os.path.join(APP_DIR, "llm_server.py"), "serve", *options({**cfg, "model": cfg["model"]}),
+            "--log-dir", LOGS, "--models-dir", j("models"), "--config", j("config.json"), "--kb-dir", j("knowledge")]
 
 
 def ask_to_stop(*_):

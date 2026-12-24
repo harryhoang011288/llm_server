@@ -18,6 +18,7 @@ from typing import List, Optional
 from . import chat_store
 from .db_metrics import DbMetrics
 from .paths import HERE
+from .settings import PAGE
 
 
 SESSION_DAYS = 30
@@ -119,10 +120,9 @@ def update_json(path: str, change, *, snapshot=False) -> dict:
             raise ValueError(f"{path} is not a JSON object")
         if snapshot:
             # Never retain passwords, session material or API keys in settings history.
-            keys = ("ctx", "parallel", "draft", "draft_model", "auto_ctx", "adaptive_draft", "kv_cache", "prompt_cache_mb")
-            previous = {key: cfg[key] for key in keys if key in cfg}
+            previous = {key: cfg[key] for key in PAGE if key in cfg}
         change(cfg)
-        if snapshot and previous != {key: cfg[key] for key in keys if key in cfg}:
+        if snapshot and previous != {key: cfg[key] for key in PAGE if key in cfg}:
             write_json(str(path) + ".engine-previous", previous)
         write_json(path, cfg)
         return cfg
