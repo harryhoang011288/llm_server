@@ -15,7 +15,7 @@ from .paths import HERE
 from .releases import VERSION
 from .accounts import Auth, EXTRAS_FREE, EXTRAS_PER_MESSAGE, MIN_PASSWORD
 from .backends import LOADING_WAIT, Backend, EmbeddingInputError, stop_all_engines, text_only
-from .chat_service import BAD_UNICODE, utf8_safe
+from .chat_service import BAD_UNICODE, json_problem
 from .embeddings import EmbedHolder, EmbeddingBatcher
 from .models import ModelManager
 from .monitoring import ResourceMonitor, prometheus
@@ -114,6 +114,11 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
         except ValueError:
             errors = [{k: v for k, v in e.items() if k not in ("input", "ctx")} for e in exc.errors()]
             return JSONResponse({"detail": errors}, status_code=422)
+
+    @app.exception_handler(UnicodeEncodeError)
+    async def invalid_text(request, exc):
+        """Half an emoji in a name or an id: the database can't look it up or store it."""
+        return JSONResponse({"detail": BAD_UNICODE}, status_code=400)
 
     app.state.draining = False
     app.mount("/static", StaticFiles(directory=os.path.join(HERE, "static")), name="static")
@@ -428,8 +433,8 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
             texts = [texts]
         if not isinstance(texts, list) or not texts or not all(isinstance(t, str) for t in texts):
             raise HTTPException(400, "'input' must be a string or a nonempty list of strings")
-        if not utf8_safe(texts):
-            raise HTTPException(400, BAD_UNICODE)
+        if problem := json_problem(texts):
+            raise HTTPException(400, problem)
         if not embedder:
             raise HTTPException(status_code=501, detail="Embeddings are not enabled")
         await while_loading(embedder)

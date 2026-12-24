@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import List, Literal, Optional, Union
 
 from typing import Callable
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from . import state as shared
 from .generation import Generation, GenerationError
@@ -26,6 +26,14 @@ class Message(BaseModel):
     model_config = {"extra": "allow"}  # e.g. tool_calls, tool_call_id
     role: str
     content: Optional[Union[str, List[dict]]] = None  # text, or parts with images
+
+    @field_validator("content")
+    @classmethod
+    def readable(cls, content):
+        if isinstance(content, list) and not all(isinstance(part.get("text", ""), str) for part in content):
+            raise ValueError("the text of a part must be a string")
+        return content
+
 
 class ChatRequest(Sampling):
     verify_answers: bool = False
@@ -67,25 +75,27 @@ class ChatRequest(Sampling):
 
 
 ROLES = {"system", "developer", "user", "assistant", "tool", "function"}
-RESPONSE_FORMATS = {"text", "json_object", "json_schema"}
+RESPONSE_FORMATS = ("text", "json_object", "json_schema")
 
 
 BAD_UNICODE = "The request contains invalid Unicode text (an unpaired surrogate)"
 
 
-def utf8_safe(value) -> bool:
-    """False for half a surrogate pair (an emoji cut in two): JSON can carry it, UTF-8 can't."""
+def json_problem(value) -> Optional[str]:
+    """What can be read from a request but not sent on: half a surrogate pair (an emoji cut in two) and
+    numbers like 1e400, which become infinite."""
     try:
-        json.dumps(value, ensure_ascii=False).encode()
-        return True
+        json.dumps(value, ensure_ascii=False, allow_nan=False).encode()
     except UnicodeEncodeError:
-        return False
+        return BAD_UNICODE
+    except ValueError:
+        return "The request contains a number that is infinite or not a number"
 
 
 def check_request_shape(req: ChatRequest, msgs: List[dict]):
     """Refuse what the engine would fail on (as a 500) or silently ignore."""
-    if not utf8_safe([msgs, req.model_dump(exclude={"messages"})]):
-        raise GenerationError(status_code=400, detail=BAD_UNICODE)
+    if problem := json_problem([msgs, req.model_dump(exclude={"messages"})]):
+        raise GenerationError(status_code=400, detail=problem)
     if not msgs:
         raise GenerationError(status_code=400, detail="messages must not be empty")
     bad = sorted({str(m.get("role")) for m in msgs} - ROLES)

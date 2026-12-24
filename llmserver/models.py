@@ -438,7 +438,8 @@ class ModelManager:
         return os.path.basename("-".join([*folders, name]))  # drops a drive ("C:") as well
 
     def start_download(self, repo: str, file: str) -> str:
-        if not re.fullmatch(r"[\w.\-]+/[\w.\-]+", repo) or ".." in file or not file.lower().endswith(".gguf"):
+        if (not isinstance(repo, str) or not isinstance(file, str) or not re.fullmatch(r"[\w.\-]+/[\w.\-]+", repo)
+                or ".." in file or not file.lower().endswith(".gguf")):
             raise ValueError("Invalid repo or file name")
         folder = self.safe_path(repo.replace("/", "__"))
         name = self.local_name(file)

@@ -60,6 +60,23 @@ def log(kind, **kw):
     print(json.dumps({"event": kind, **kw}) + "\n", end="", flush=True)
 
 
+def call_problem(messages):
+    """What llama-server says, with a 500, to tool calls it can't read."""
+    for m in messages:
+        calls = m.get("tool_calls") or []
+        for c in calls if isinstance(calls, list) else [calls]:
+            fn = c.get("function") if isinstance(c, dict) else None
+            if not isinstance(c, dict) or "type" not in c:
+                return f"Failed to parse messages: Missing tool call type: {json.dumps(c)}"
+            if not isinstance(fn, dict) or "name" not in fn:
+                return f"Failed to parse messages: Missing tool call name: {json.dumps(c)}"
+            if isinstance(fn.get("arguments"), str):
+                try:
+                    json.loads(fn["arguments"] or "{}")
+                except ValueError as e:
+                    return f"Failed to parse tool call arguments as JSON: {e}"
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -71,9 +88,9 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(json.dumps({"status": "ok" if ready else "loading model"}).encode())
 
-    def _json(self, obj):
+    def _json(self, obj, status=200):
         b = json.dumps(obj).encode()
-        self.send_response(200)
+        self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
         self.wfile.write(b)
@@ -91,6 +108,8 @@ class Handler(BaseHTTPRequestHandler):
             # Send indices out of order to check routing across coalesced requests.
             return self._json({"data": [{"index": i, "embedding": [float(len(inp[i])), 0.5, -0.5]}
                                         for i in reversed(range(len(inp)))]})
+        if problem := call_problem(body["messages"]):
+            return self._json({"error": {"code": 500, "message": problem, "type": "server_error"}}, 500)
         last = body["messages"][-1]
         content = last.get("content")
         log("chat", cache_prompt=body.get("cache_prompt"), role=last["role"], content_type=type(content).__name__,

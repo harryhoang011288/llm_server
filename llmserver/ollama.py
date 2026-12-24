@@ -10,19 +10,27 @@ def ollama_time() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()) + ".000000Z"
 
 
+def _items(value, kind, name) -> list:
+    """A list from a request (null is an empty one)."""
+    value = value or []
+    if not isinstance(value, list) or not all(isinstance(x, kind) for x in value):
+        raise ValueError(f"{name} must be a list of {'strings' if kind is str else 'objects'}")
+    return value
+
+
 def ollama_messages(messages: List[dict]) -> List[dict]:
     """Ollama sends images as a list of base64 strings next to the text, tool call arguments as
     objects and tool results without call ids (only the tool's name, if anything)."""
     out, pending = [], []  # (id, name) of the last assistant message's tool calls, not yet answered
-    for m in messages:
-        if not isinstance(m, dict):
-            continue
-        imgs = m.get("images") or []
+    for m in _items(messages, dict, "messages"):
+        imgs = _items(m.get("images"), str, "images")
         role = m.get("role", "user")
         if role == "assistant" and m.get("tool_calls"):
             calls = []
-            for i, c in enumerate(m["tool_calls"]):
-                fn = (c or {}).get("function") or {}
+            for i, c in enumerate(_items(m["tool_calls"], dict, "tool_calls")):
+                fn = c.get("function") or {}
+                if not isinstance(fn, dict):
+                    raise ValueError("the function of a tool call must be an object")
                 a = fn.get("arguments")
                 calls.append({"id": c.get("id") or f"call_{len(out)}_{i}", "type": "function",
                               "function": {"name": str(fn.get("name", "")),
@@ -39,7 +47,7 @@ def ollama_messages(messages: List[dict]) -> List[dict]:
         if imgs:
             parts = [{"type": "text", "text": m.get("content") or ""}]
             for b64 in imgs:
-                url = b64 if str(b64).startswith("data:") else f"data:image/jpeg;base64,{b64}"
+                url = b64 if b64.startswith("data:") else f"data:image/jpeg;base64,{b64}"
                 parts.append({"type": "image_url", "image_url": {"url": url}})
             out.append({"role": m.get("role", "user"), "content": parts})
         else:

@@ -453,7 +453,7 @@ class Runs:
 
         @app.get("/app/v1/runs/{rid}/events")
         async def replay(rid: str, request: Request, after: int = 0):
-            if after < 0:
+            if not 0 <= after < 2**53:
                 raise HTTPException(400, "Use a non-negative event cursor")
             await lookup(rid, request)
             return self.stream(request.state.user["id"], rid, after)
