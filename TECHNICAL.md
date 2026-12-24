@@ -817,7 +817,7 @@ Bodies are parsed as JSON regardless of `Content-Type` (Ollama clients often omi
 |---|---|---|---|
 | GET | `/api/kb?collection=` | user | Collections and documents (filtered to allowed), `can_edit`, embeddings status. |
 | POST | `/api/kb/collections` | admin | `{name}` (letters, digits, space, `.`, `-`, max 40). |
-| DELETE | `/api/kb/collections/{name}` | admin | Deletes files and index. |
+| DELETE | `/api/kb/collections/{name}` | admin | Deletes files and index. A name that isn't a collection deletes nothing. |
 | POST | `/api/kb/upload` | admin | Multipart `collection`, `files[]`; same name replaces; returns `{added, errors}`. |
 | DELETE | `/api/kb/docs/{id}` | admin | |
 | POST | `/api/kb/docs/{id}/reindex` | admin | |

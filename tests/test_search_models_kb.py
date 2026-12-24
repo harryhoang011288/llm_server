@@ -5,6 +5,7 @@ import os
 import sys
 import threading
 import time
+from urllib.parse import quote
 
 import pytest
 
@@ -385,6 +386,20 @@ def test_knowledge_base(make_server, docs):
     upload(s, "Recipes", docs["recipe.md"])
     s.client.delete("/api/kb/collections/Recipes")
     assert [c["name"] for c in s.get("/api/kb").json()["collections"]] == ["Work"]
+
+
+def test_only_the_folder_of_a_real_collection_is_deleted(make_server, tmp_path):
+    """The name could be a path: ".." deleted the whole knowledge folder, and on Windows any other folder."""
+    s = make_server("--model", "echo")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    s.post("/api/kb/collections", json={"name": "Work"}).raise_for_status()
+    s.post("/api/kb/upload", data={"collection": "Work"}, files={"files": ("a.txt", b"hello")}).raise_for_status()
+    for name in ("%2E", "%2E%2E", "%2E%2E%5C%2E%2E", quote(str(outside), safe=""), "x%00", "Unknown"):
+        assert s.client.delete("/api/kb/collections/" + name).status_code < 500
+    assert outside.is_dir() and (s.dir / "knowledge/files/Work/a.txt").read_bytes() == b"hello"
+    s.client.delete("/api/kb/collections/Work").raise_for_status()
+    assert not (s.dir / "knowledge/files/Work").exists()
 
 
 def test_kb_files_never_open_as_pages_on_this_site(make_server, docs, tmp_path):
