@@ -6,6 +6,31 @@ remotely. A direct, trusted loopback connection without credentials runs as the 
 Browser origins and cookie-only remote sessions cannot use this endpoint. Each request is
 stateless and rechecks account and tool permissions.
 
+The endpoint speaks MCP 2026-07-28 and the older versions that start with `initialize`.
+
+## Fewer tools for a small model
+
+All the tool definitions together can fill a large part of a small context window. An app can
+ask for only the tools it needs by adding `?tools=` to the address, with area names, tool
+names from the [tool catalog](#tool-catalog), or both.
+
+```text
+http://127.0.0.1:8000/mcp?tools=files,data,create_report
+```
+
+The areas are `files`, `data`, `documents`, `pdf`, `slides`, `web` and `work`. Discovery lists
+only those tools and a call to any other one is refused. This never adds permissions. An unknown
+name returns HTTP 400.
+
+## Call limit and log
+
+Each account can make 120 tool calls a minute through `/mcp`. A call over the limit returns
+`RATE_LIMITED` with the seconds to wait. Set `mcp_calls_per_minute` in `config.json` to change
+the limit, or to `0` to turn it off. Web chat is not counted.
+
+The server prints one line for each Office tool call, from web chat or `/mcp`, with the account
+ID, the operation and whether it succeeded. Arguments and file contents are not logged.
+
 ## Use the tools in web chat
 
 Start the server with a model and chat template that support native tool calls. Attach a file

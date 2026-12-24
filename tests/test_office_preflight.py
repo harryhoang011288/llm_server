@@ -3,7 +3,7 @@ import asyncio
 import json
 from types import SimpleNamespace
 
-import httpx
+import httpx2
 import pytest
 
 from llmserver import office_agent
@@ -12,7 +12,7 @@ from test_office_mcp import upload
 
 
 def scripted_calls(monkeypatch, name, proposals):
-    original = httpx.AsyncClient.post
+    original = httpx2.AsyncClient.post
     sent = []
 
     async def respond(client, url, **kwargs):
@@ -20,17 +20,17 @@ def scripted_calls(monkeypatch, name, proposals):
             return await original(client, url, **kwargs)
         number = len(sent)
         sent.append(kwargs["json"]["messages"][-1])
-        request = httpx.Request("POST", str(client.base_url) + url)
+        request = httpx2.Request("POST", str(client.base_url) + url)
         proposal = proposals[number]
         if proposal == 502:
-            return httpx.Response(502, json={"error": {"type": "invalid_tool_call"}}, request=request)
+            return httpx2.Response(502, json={"error": {"type": "invalid_tool_call"}}, request=request)
         message = {"role": "assistant", "content": "Done"}
         if proposal is not None:
             message["tool_calls"] = [{"id": f"call_{number}", "type": "function",
                                       "function": {"name": name, "arguments": json.dumps(proposal)}}]
-        return httpx.Response(200, request=request, json={"choices": [{"message": message, "finish_reason": "stop"}]})
+        return httpx2.Response(200, request=request, json={"choices": [{"message": message, "finish_reason": "stop"}]})
 
-    monkeypatch.setattr(httpx.AsyncClient, "post", respond)
+    monkeypatch.setattr(httpx2.AsyncClient, "post", respond)
     return sent
 
 
@@ -82,15 +82,15 @@ def test_guided_report_does_not_replay_a_submitted_write():
     async def execute(name, params):
         calls.append(name)
         if name == "inspect_file":
-            return SimpleNamespace(isError=False, structuredContent={"success": True, "data": {}})
-        return SimpleNamespace(isError=True, structuredContent={"success": False, "error": {"code": "COLUMN_NOT_FOUND"}},
+            return SimpleNamespace(is_error=False, structured_content={"success": True, "data": {}})
+        return SimpleNamespace(is_error=True, structured_content={"success": False, "error": {"code": "COLUMN_NOT_FOUND"}},
                                content=[SimpleNamespace(text="Missing column")])
 
     async def post(url, **kwargs):
         args = dict(sheet="Sales", group_by="Team", metric="Revenue", aggregation="sum", sort="desc", limit=5)
         fn = {"name": "query_data", "arguments": json.dumps(args)}
         choice = {"message": {"tool_calls": [{"function": fn}]}, "finish_reason": "tool_calls"}
-        return httpx.Response(200, request=httpx.Request("POST", "http://test/"), json={"choices": [choice]})
+        return httpx2.Response(200, request=httpx2.Request("POST", "http://test/"), json={"choices": [choice]})
 
     with pytest.raises(RuntimeError, match="Missing column"):
         asyncio.run(office_agent.ranked_report(SimpleNamespace(post=post), SimpleNamespace(call_tool=execute),

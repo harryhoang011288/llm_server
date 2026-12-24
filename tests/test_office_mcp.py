@@ -4,10 +4,10 @@ import io
 import json
 from contextlib import asynccontextmanager
 
-import httpx
+import httpx2
 import pytest
 from docx import Document
-from mcp import ClientSession
+from mcp import Client, ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from openpyxl import Workbook, load_workbook
 from PIL import Image
@@ -16,6 +16,7 @@ from pypdf import PdfReader
 
 from conftest import FAKE_ENGINE, set_password
 from llmserver.office_agent import run
+from llmserver.office_mcp import CallLimit
 from llmserver.office_pool import FAMILIES, PUBLIC, encode
 
 BASE_NAMES = set("""file_list file_search file_info file_read_text file_convert excel_inspect excel_read
@@ -46,18 +47,18 @@ def server(make_server):
 
 
 @asynccontextmanager
-async def connect(server, headers=None):
-    async with httpx.AsyncClient(headers=headers, timeout=45) as client, \
-            streamable_http_client(server.url + "/mcp", http_client=client) as (r, w, _), ClientSession(r, w) as s:
+async def connect(server, headers=None, query=""):
+    async with httpx2.AsyncClient(headers=headers, timeout=45) as client, \
+            streamable_http_client(server.url + "/mcp" + query, http_client=client) as (r, w), ClientSession(r, w) as s:
         assert (await s.initialize()).capabilities.tools
         yield s
 
 
 async def call(s, tool, error=None, **args):
     reply = await s.call_tool(PUBLIC[tool], encode(tool, args))
-    result = reply.structuredContent
+    result = reply.structured_content
     assert json.loads(reply.content[0].text) == result
-    assert reply.isError == bool(error) == (not result["success"]), (tool, result)
+    assert reply.is_error == bool(error) == (not result["success"]), (tool, result)
     if error:
         assert result["error"]["code"] == error
         return result["error"]["message"]
@@ -105,13 +106,13 @@ def test_report_workflow(server):
             assert set(PUBLIC) == BASE_NAMES | NEW_NAMES | WORKFLOWS
             tools = (await s.list_tools()).tools
             assert len(tools) == 35 and {t.name for t in tools} == NAMES
-            assert all(t.description and not t.inputSchema["additionalProperties"] for t in tools)
+            assert all(t.description and not t.input_schema["additionalProperties"] for t in tools)
             # Several MCP clients and model APIs refuse a schema with these keys at the top. Calls are still checked.
-            assert not [t.name for t in tools if {"allOf", "anyOf", "oneOf", "if"} & t.inputSchema.keys()]
+            assert not [t.name for t in tools if {"allOf", "anyOf", "oneOf", "if"} & t.input_schema.keys()]
             for name, missing in (("find_files", {"mode": "search"}), ("write_excel", {"mode": "update"})):
                 result = await s.call_tool(name, missing)
-                assert result.structuredContent["error"]["code"] == "INVALID_ARGUMENT", (name, result)
-            assert all(t.annotations.destructiveHint is False for t in tools)
+                assert result.structured_content["error"]["code"] == "INVALID_ARGUMENT", (name, result)
+            assert all(t.annotations.destructive_hint is False for t in tools)
             found = (await call(s, "file_search", query="sales"))["files"][0]
             assert found["file_id"] == fid
             info = await call(s, "excel_inspect", file_id=fid)
@@ -187,6 +188,52 @@ def test_authorization_and_validation(server):
             server.client.patch("/api/tools/file_list", json={"enabled": False}).raise_for_status()
             await call(s, "file_list", "PERMISSION_DENIED")
     asyncio.run(workflow())
+
+
+def test_apps_can_ask_for_fewer_tools(server):
+    upload(server, "notes.txt", b"alpha")
+
+    async def workflow():
+        async with connect(server, query="?tools=pdf,find_files") as s:
+            names = {t.name for t in (await s.list_tools()).tools}
+            assert names == {"find_files", "organize_pdf", "extract_pdf_tables", "fill_pdf_form", "redact_pdf"}
+            assert (await call(s, "file_list"))["total"] == 1
+            await call(s, "word_create", "PERMISSION_DENIED", title="X", content="X")
+    asyncio.run(workflow())
+    reply = server.post("/mcp?tools=pdfs")
+    assert reply.status_code == 400 and "pdfs" in reply.json()["detail"]
+    assert "Office MCP user=" in server.log() and "operation=file_list success=True" in server.log()
+
+
+def test_newest_protocol(server):
+    async def workflow():
+        async with Client(server.url + "/mcp") as c:  # probes server/discover first
+            assert c.protocol_version == "2026-07-28"
+            assert len((await c.list_tools()).tools) == 35
+            assert not (await c.call_tool("find_files", {})).is_error
+    asyncio.run(workflow())
+
+
+def test_tool_calls_are_rate_limited(make_server):
+    server = make_server("--model", "echo", config={"mcp_calls_per_minute": 2})
+
+    async def workflow():
+        async with connect(server) as s:
+            await call(s, "file_list")
+            await call(s, "file_list")
+            assert "Wait" in await call(s, "file_list", "RATE_LIMITED")
+            assert (await s.list_tools()).tools  # listing is not a tool call
+    asyncio.run(workflow())
+
+
+def test_call_limit_window():
+    now = [0.0]
+    limit = CallLimit(lambda: now[0])
+    assert [limit.wait("a", 2), limit.wait("a", 2), limit.wait("a", 2), limit.wait("b", 2)] == [0, 0, 60, 0]
+    now[0] = 59.5
+    assert limit.wait("a", 2) == 1
+    now[0] = 60.0
+    assert limit.wait("a", 2) == 0 and limit.wait("a", 0) == 0
 
 
 def test_llm_client_loop(make_server):
