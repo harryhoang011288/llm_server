@@ -753,7 +753,7 @@ class Auth:
             if key.startswith("sk-local-"):
                 return False
         # SDKs on a trusted PC sometimes send a placeholder API key.
-        explicit_mcp_key = request.url.path == "/mcp" and ("authorization" in request.headers or "x-api-key" in request.headers)
+        explicit_mcp_key = request.scope["path"] == "/mcp" and ("authorization" in request.headers or "x-api-key" in request.headers)
         if self.is_local(request) and not explicit_mcp_key:
             st.user, st.client, st.via = self.accounts.admin(), "this PC", "local"
             return True

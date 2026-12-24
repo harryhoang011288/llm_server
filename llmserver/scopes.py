@@ -28,7 +28,7 @@ def allowed(request):
     scopes = request.state.scopes
     if scopes is None:
         return True
-    path = request.url.path.rstrip("/")
+    path = request.scope["path"].rstrip("/")
     if path.startswith("/app/v1/conversations/") and path.count("/") == 5 and path.endswith("/runs"):
         return False
     if path == "/mcp":

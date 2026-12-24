@@ -161,7 +161,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
-        path = request.url.path
+        path = request.scope["path"]  # as routing sees it: request.url also holds what the visitor sent as Host
         # Both spellings go through the same admin, API-key and password checks.
         if path.startswith(("/app/v1/monitor", "/app/v1/settings", "/app/v1/users", "/app/v1/kb")):
             path = "/api/" + path.removeprefix("/app/v1/")

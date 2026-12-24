@@ -20,6 +20,15 @@ def test_only_this_pc_until_something_is_set_up(make_server):
     assert s.remote().get("/").status_code in (302, 307)    # web page -> sign-in
 
 
+def test_a_forged_address_does_not_skip_the_sign_in(make_server):
+    """With an older starlette, "Host: x/static/?" made every request look like one for a public file."""
+    s = make_server("--model", "echo")
+    set_password(s, "admin-pass-1")
+    for host in ("x/static/?", "x/login?", "x/static/#", "x/static/"):
+        for path in ("/v1/models", "/api/users", "/api/me"):
+            assert s.remote(headers={"Host": host}).get(path).status_code in (400, 401), (host, path)
+
+
 def test_existing_password_becomes_admin(make_server):
     import importlib.util, sys
     from conftest import SERVER
