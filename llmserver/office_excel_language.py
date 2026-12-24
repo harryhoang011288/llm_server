@@ -115,7 +115,7 @@ def _header(text, body):
         for m in re.finditer(pattern + r"([a-z][\w-]*)\b", body):
             if _NO_VALUE.fullmatch(m[1]) or m[1] in {
                     "it", "what", "all", "just", "this", "chat", "price", "numbers", "data", "excel", "range",
-                    "number", "that", "which", "how", "if", "with", "chi", "vung", "trung", "ca", "nhung",
+                    "number", "that", "which", "how", "nao", "go", "before", "if", "with", "chi", "vung", "trung", "ca", "nhung",
                     "day", "ban", "ket", "tong", "bao", "at", "se", "suc", "ma", "tabs", "sheets", "worksheets", "lien", "minh", "toi", "file", "record", "dung", "cong"}:
                 continue
             if pattern == r"\b" and not _AFTER_HEADER.match(body, m.end()):

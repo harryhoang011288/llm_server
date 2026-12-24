@@ -76,7 +76,7 @@ def calculated_values(text):
     return (not re.search(r"\b(?:formulas?|cong thuc|verbatim|nguyen van|as written|literal)\b", words)
             and bool(re.search(r"\b(?:computed (?:values?|results?)|calculated values?|values from|"
                                r"(?:value|figure) (?:currently )?displayed|displayed (?:figure|value)|"
-                               r"(?:chep|dan) (?:cac )?gia tri|gia tri (?:dang )?hien thi)\b", words)))
+                               r"(?:chep|dan) (?:lan luot |lai )?(?:cac )?gia tri|gia tri (?:dang )?hien thi)\b", words)))
 
 
 def read_only(text):

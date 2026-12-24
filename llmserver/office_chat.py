@@ -20,7 +20,7 @@ from .tool_files import FileStore
 from .extract import TEXT_EXTS
 from .plan_execution import ExecutionPlan, LOCAL
 from .office_metrics import measure
-from .office_intent import (ANALYZE_ONLY, LITERAL, action_text, cell_edit, mask_literals, mentions_file, named_files,
+from .office_intent import (ANALYZE_ONLY, LITERAL, action_text, allow_writers, cell_edit, mask_literals, mentions_file, named_files,
                             quoted_correction, request_parts, selection_text)
 from .office_mcp import invoke, operations, ranking_text, validate_operation
 from .office_queries import row_comparison
@@ -595,8 +595,19 @@ class OfficeChat:
         if instance:
             instance.store = Store(shared.FILES, user["id"])
             instance.user = user
-            instance.fallback = not (instance.clarify or "data_analyze" in instance.requested) and instance.chat_can(
-                messages, {t.name for t in helpers}, {f["id"] for f in uploads})
+            helper_names = {t.name for t in helpers}
+            # An unbound, read-only whole-table question may still be answerable with analyze_table.
+            # Keep previews, explicit targets, declined grants and ambiguous file scopes in the planner.
+            if instance.requested == {"data_analyze"}:
+                if (not instance.blocked and not instance.advanced and len(files) == 1
+                        and "analyze_table" in helper_names and not allow_writers(_latest(messages))
+                        and not office_scope.PREVIEW.search(_latest(messages))
+                        and not office_cells.ranges(mask_literals(instance.question))
+                        and instance.chat_can(messages, helper_names, {f["id"] for f in uploads})):
+                    return None
+            else:
+                instance.fallback = not instance.clarify and instance.chat_can(
+                    messages, helper_names, {f["id"] for f in uploads})
             if instance.fallback and (instance.blocked or instance.only_asks()):
                 return None
         return instance

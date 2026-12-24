@@ -189,6 +189,7 @@ def test_describing_a_calculation_or_reply_does_not_authorize_writes(prompt, exp
 
 
 @pytest.mark.parametrize("prompt", [
+    "Chép lần lượt các giá trị trong B2:C4 theo thứ tự.",
     "Can you paste the values from B2:C4 here?", "Chép các giá trị từ B2:C4 vào đây nhé.",
 ])
 def test_read_values_opt_in(prompt):
