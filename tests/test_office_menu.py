@@ -54,6 +54,11 @@ def test_words_are_told_apart_by_their_accents():
     assert office_menu.wants_change("doi ten sheet 2") and not office_menu.wants_change("I want to know more")
 
 
+def test_not_showing_something_is_a_change():
+    for prompt in ("Please don't show the Status column", "Đừng hiện cột Status", "Cột chi phí không cần hiện ra"):
+        assert office_menu.wants_change(prompt)
+
+
 def test_the_menu_fits_the_files_and_the_account():
     xlsx, docx, pdf = ({"name": "A." + e} for e in ("xlsx", "docx", "pdf"))
     assert {"sort_rows", "hide_columns", "zip_files"} <= office_menu.offered([xlsx], ALL).keys()
@@ -73,7 +78,8 @@ class Model:
     def stream(self, messages, cancel, tools, **options):
         self.asked.append((messages, tools[0]["function"]))
         name = tools[0]["function"]["name"]
-        args = {"action": self.action} if name == "choose_action" else self.fields
+        args = {"action": self.action} if name == "choose_action" else {
+            k: v for k, v in self.fields.items() if k in tools[0]["function"]["parameters"]["properties"]}
         yield {"tool_calls": [{"function": {"name": name, "arguments": json.dumps(args)}}]}
         yield {"usage": {"prompt_tokens": 10, "completion_tokens": 5}}
 
@@ -126,7 +132,7 @@ def book(store, made):
 
 
 def test_the_model_sorts_with_the_real_headers(ask, worker):
-    model = Model("sort_rows", column="Revenue", descending=True)
+    model = Model("sort_rows", column="Revenue")
     done = ask("Biggest revenue goes first", model, ("Sales.xlsx", sales()))
     column = model.asked[1][1]["parameters"]["properties"]["column"]
     assert column["enum"] == ["Department", "Revenue"]
@@ -167,6 +173,23 @@ def test_the_answer_names_the_slide(ask):
     deck.save(data)
     done = ask("Tiêu đề slide 3 là Ngân sách", Model("edit_slide", title="Ngân sách"), ("Deck.pptx", data.getvalue()))
     assert "slide" in done.text and "3" in done.text and "title: Ngân sách" in done.text
+
+
+@pytest.mark.parametrize("prompt, color", [
+    ("to vang khach o Hue", "yellow"), ("Tô đỏ các ô Unpaid", "red"), ("Highlight the totals in green", "green"),
+    ("xanh dương cho khách ở Huế", "blue"), ("Đơn đã trả thì tô xanh", None), ("Red or green, whatever fits", None),
+])
+def test_a_named_color_is_not_left_to_the_model(prompt, color):
+    fields, bound = office_menu.spec(office_menu.ACTIONS["color_cells"], [{"sheet": "S", "columns": 1, "first_30_headers": ["A"]}], prompt)
+    assert bound.get("color") == color and ("color" in fields["properties"]) == (color is None)
+
+
+@pytest.mark.parametrize("prompt, down", [
+    ("xep theo doanh thu giam dan", True), ("Xếp doanh thu từ thấp đến cao", False), ("Mới nhất lên đầu", True),
+    ("Oldest entries first please", False), ("Sort by city", None), ("Smallest amounts at the bottom", None),
+])
+def test_a_named_order_is_not_left_to_the_model(prompt, down):
+    assert office_menu.named_order(prompt) is down
 
 
 def test_two_workbooks_need_a_name(ask):

@@ -51,6 +51,19 @@ def _format(args):
 
 FLAG = {"type": "boolean"}
 HEADER, COLUMN = "header", "column"     # become the file's real headers, and those plus the column letters
+# The same actions as people type them without accents, which a small model does not always recognise.
+VIETNAMESE = {
+    "remove_empty_rows": "xoa dong trong", "remove_duplicate_rows": "xoa dong trung", "sort_rows": "sap xep",
+    "keep_rows": "loc", "color_cells": "to mau o", "add_calculated_column": "them cot tinh toan",
+    "add_row": "them dong", "replace_value": "doi chu trong o", "number_format": "dinh dang so, tien, ngay",
+    "freeze_header": "co dinh dong dau", "hide_columns": "an cot", "show_columns": "hien lai cot",
+    "rename_sheet": "doi ten sheet", "make_chart": "ve bieu do", "replace_words": "thay chu",
+    "add_comment": "them nhan xet", "compare_documents": "so sanh", "convert_to_pdf": "chuyen sang pdf",
+    "translate_document": "dich", "join_pdfs": "ghep pdf", "take_out_pages": "tach trang",
+    "black_out_text": "che chu", "read_scanned_page": "doc ban scan", "table_to_excel": "lay bang ra excel",
+    "fill_form": "dien form", "edit_slide": "sua slide", "slide_notes": "ghi chu slide",
+    "zip_files": "nen file",
+}
 ACTIONS = {
     "remove_empty_rows": Action("remove or delete the empty rows", XLSX, "excel_batch", {},
                                 lambda a: _change(kind="remove_rows", rows="empty")),
@@ -149,6 +162,7 @@ _ASKS = re.compile(
     r"write|draft|poem|story|think|opinion|thanks?|thank you|translate|"
     r"gi|nao|ai|sao|co may|bao nhieu|the nao|o dau|tong|trung binh|cao nhat|thap nhat|nhieu nhat|it nhat|dem|tim|kiem tra|xem|doc|phan tich|"
     r"liet ke|giai thich|mo ta|cho (?:biet|minh biet|toi biet|em biet)|noi ve|tom tat|y chinh|viet|soan|cam on)\b")
+_UNSHOWN = re.compile(r"\b(?:don['’]?t|do not|no need to|đừng|dung|không (?:cần|muốn)|khong (?:can|muon)) (?:show|display|hiện|hien)\b", re.I)
 _LEAVE = re.compile(r"\b(?:don['’]?t|do not|without|never|dung|khong(?: can| duoc)?) (?:change|chang|edit|modify|touch|sav|save|overwrite|"
                     r"sua|doi|thay|dung vao|luu)")
 _DISCUSSED = re.compile(r"\b(?:if (?:i|we)|should (?:i|we)|neu (?:minh|toi|em)|co nen|would it be|what happens|dieu gi xay ra)\b")
@@ -165,10 +179,11 @@ def wants_change(text, reads=False, attached=False):
 
     reads: a rule already found a step that only reads the file, so the words must be clear.
     attached: the file came with this message, so anything that is not plainly a question may be about changing it."""
+    text = _UNSHOWN.sub("hide", unicodedata.normalize("NFC", text))    # a change, not a refusal
     if not action_text(text):
         return False
     _, current = request_parts(text)
-    current = " ".join(mask_literals(LINK.sub(" ", unicodedata.normalize("NFC", current))).casefold().split())
+    current = " ".join(mask_literals(LINK.sub(" ", current)).casefold().split())
     flat = plain(current)
     if _QUESTION.match(flat) or _LEAVE.search(flat) or _DISCUSSED.search(flat) or office_scope.PREVIEW.search(flat):
         return False
@@ -192,7 +207,7 @@ def offered(files, tools):
 
 def pick(backend, messages, question, files, menu, cancel, charge):
     """The name of one action, or None if normal chat should answer."""
-    lines = [f"- {name}: {action.label}" for name, action in menu.items()]
+    lines = [f"- {name}: {action.label} ({VIETNAMESE[name]})" for name, action in menu.items()]
     schema = {"type": "object", "additionalProperties": False, "required": ["action"],
               "properties": {"action": {"type": "string", "enum": [*menu, "none"]}}}
     spec = {"type": "function", "function": {"name": "choose_action", "parameters": schema,
@@ -215,7 +230,29 @@ def pick(backend, messages, question, files, menu, cancel, charge):
     return name if name in menu else None
 
 
-def spec(action, sheets):
+def named_color(request):
+    """The one color a request names, in English or Vietnamese. "xanh" alone can be blue or green."""
+    names = {"red": "red|(?:to|mau|nen|boi) do", "orange": "orange|(?:to|mau|nen|boi) cam", "yellow": "yellow|vang", "pink": "pink|hong",
+             "green": "green|xanh la(?: cay)?", "blue": "blue|xanh (?:duong|lam|bien|da troi)", "purple": "purple|violet|tim",
+             "gray": "gr[ae]y|xam"}
+    text = plain(mask_literals(request))
+    found = [color for color, words in names.items() if re.search(rf"\b(?:{words})\b", text)]
+    return found[0] if len(found) == 1 else None
+
+
+def named_order(request):
+    """True for largest or newest first, False for smallest or oldest first, None if the request does not say."""
+    text = plain(mask_literals(request))
+    if re.search(r"\b(?:last|bottom|end|cuoi|duoi)\b", text):
+        return None
+    down = re.search(r"\b(?:descending|newest|latest|largest|highest|biggest|most|z(?: to |-)a|giam(?: dan)?|"
+                     r"(?:cao|lon|moi|nhieu|dat) (?:nhat|truoc|den|toi|xuong|len))\b", text)
+    up = re.search(r"\b(?:ascending|oldest|earliest|smallest|lowest|cheapest|least|a(?: to |-)z|tang(?: dan)?|"
+                   r"(?:thap|nho|cu|it|re) (?:nhat|truoc|den|toi|len))\b", text)
+    return bool(down) if bool(down) != bool(up) else None
+
+
+def spec(action, sheets, request=""):
     """The fields the model fills in, with the file's real headers, and what is already known."""
     from openpyxl.utils import get_column_letter
     headers = list(dict.fromkeys(h for s in sheets for h in s.get("first_30_headers", []) if h.strip()))
@@ -235,6 +272,11 @@ def spec(action, sheets):
         if not optional:
             required.append(key)
     bound = {"sheet": sheets[0]["sheet"]} if len(sheets) == 1 else {}
+    for key, named in (("color", named_color), ("descending", named_order)):
+        if key in props and (value := named(request)) is not None:
+            bound[key] = value
+            del props[key]
+            required.remove(key)
     if len(sheets) > 1:
         props["sheet"] = {"type": "string", "enum": [s["sheet"] for s in sheets]}
         required.append("sheet")
@@ -242,7 +284,7 @@ def spec(action, sheets):
 
 
 def build(action, args, sheets):
-    """The operation's own arguments from the model's fields."""
+    """The operation's own arguments from the model's fields and the known ones."""
     from openpyxl.utils import get_column_letter
     args = dict(args)
     name = args.pop("sheet", "")

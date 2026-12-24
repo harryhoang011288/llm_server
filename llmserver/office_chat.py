@@ -829,12 +829,19 @@ class OfficeChat:
                 self.sheets = found["data"]["sheets"]
             elif headers := preview_headers(file, self.body):
                 self.sheets = [{"sheet": "", "first_30_headers": headers}]
-        schema, bound = office_menu.spec(self.action, self.sheets)
+        schema, bound = office_menu.spec(self.action, self.sheets, self.question)
         bound["file_id"] = file["id"]
         if not schema["properties"]:
-            bound.update(office_menu.build(self.action, {}, self.sheets))
+            args, bound = self.build_action({}, bound)
+            bound.update(args)
         return {"type": "function", "function": {"name": PUBLIC[op], "description": self.action.label.capitalize() + ".",
                                                   "parameters": schema}}, bound
+
+    def build_action(self, args, bound):
+        """The operation's arguments: from the action's fields, and the rest."""
+        known = {k: v for k, v in bound.items() if k == "sheet" or k in self.action.fields}
+        return (office_menu.build(self.action, {**args, **known}, self.sheets),
+                {k: v for k, v in bound.items() if k not in known})
 
     def spec(self, name):
         if self.action and self.action.fields is not None:
@@ -1267,7 +1274,7 @@ class OfficeChat:
                 if self.action:
                     self.chosen = office_menu.summary({**bound, **args})
                 if self.action and self.action.build:
-                    args = office_menu.build(self.action, {**args, **{k: v for k, v in bound.items() if k == "sheet"}}, self.sheets)
+                    args, bound = self.build_action(args, bound)
                 if name == "word_create" and "content" in args:
                     office_drafts.check_body(self.question, args["content"])
                 if name == "ppt_create" and "slides" in args:
