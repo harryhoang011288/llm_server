@@ -811,6 +811,12 @@ Native MCP clients can also use `/mcp`. The 35 entries cover 62 operations. Chat
 a mode for each step and supplies only the relevant inputs to the model. Try “Filter Sales.xlsx
 to Revenue over 1000 and rank departments by total Revenue.”
 
+With one XLSX attached, ask “If B2:B20 increased by 10%, what would the total be?”
+or “Nếu B2:B20 tăng 10% thì tổng sẽ là bao nhiêu?” to see a projection in chat.
+Follow with “Now export that result as XLSX” or “Giờ xuất kết quả đó ra file Excel”
+to save the summary. See [Excel examples and limits](OFFICE_MCP.md#navigate-an-excel-workbook)
+for formula checks, formatting several ranges and exporting matching rows.
+
 Keep using `/mcp` on port 8000. Chat and MCP share a supervised [private worker](OFFICE_MCP.md#private-worker)
 on loopback port 8002. The local `/health` response includes its status and PID.
 

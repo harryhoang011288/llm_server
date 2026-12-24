@@ -12,7 +12,7 @@ from ._mcp_tables import MAX_CELLS, create, index, number, require, table, workb
 from ._mcp_tables import values as cell_values
 
 _STATS = ("sum", "mean", "min", "max", "median", "count", "distinct")
-_RANGE_UNITS = {"count": "nonblank cells", "distinct": "distinct nonblank values",
+_RANGE_UNITS = {"unique": "unique nonblank values", "count": "nonblank cells", "distinct": "distinct nonblank values",
                 "duplicates": "nonblank value and occurrence count"}
 _BINARY = ("join", "consolidate", "compare", "reconcile")
 _COMPARISONS = {"eq": operator.eq, "ne": operator.ne, "lt": operator.lt, "lte": operator.le,
@@ -92,6 +92,9 @@ def _validate(q, kinds):
     require(isinstance(q, dict) and q.get("kind") in kinds, "Choose a supported table operation.")
     kind = q["kind"]
     fields = {"kind", "header_row", "cell_range", "locale"}
+    if kind in (*_STATS, "duplicates", "unique", "filter"):
+        fields.add("arithmetic")
+        require(type(q.get("arithmetic", False)) is bool, "Use true or false for arithmetic.")
     require(q.get("locale", "") in ("", "vi", "en"), "Choose locale en or vi.")
     if kind not in _BINARY:
         fields.update(("filters", "match"))
@@ -126,26 +129,51 @@ def _check_fields(q, fields, required):
 def _range_bounds(q):
     from openpyxl.utils import range_boundaries
 
-    require(q.keys() <= {"kind", "range", "statistics", "locale"} and q.get("locale", "") in ("", "en", "vi"),
+    require(q.keys() <= {"kind", "range", "statistics", "locale", "arithmetic"} and q.get("locale", "") in ("", "en", "vi"),
             "Use range, statistics and an optional locale.")
     stats = q.get("statistics")
-    require(isinstance(stats, list) and 1 <= len(stats) <= len(_STATS) + 1
-            and all(name in (*_STATS, "duplicates") for name in stats) and len(stats) == len(set(stats)),
-            "Choose distinct statistics: sum, mean, median, min, max, count, distinct or duplicates.")
+    require(isinstance(stats, list) and 1 <= len(stats) <= len(_STATS) + 2
+            and all(name in (*_STATS, "duplicates", "unique") for name in stats) and len(stats) == len(set(stats)),
+            "Choose distinct statistics: sum, mean, median, min, max, count, distinct, unique or duplicates.")
     area = q.get("range")
     require(isinstance(area, str) and re.fullmatch(r"[A-Za-z]{1,3}[1-9][0-9]{0,6}(?::[A-Za-z]{1,3}[1-9][0-9]{0,6})?", area),
             "Specify one A1 range, e.g. B2:D15.")
     a, b, c, d = range_boundaries(area.upper())
-    require(0 <= c-a < 30 and 0 <= d-b < 100 and c <= 16384 and d <= 1048576, "Use a range up to 100 rows by 30 columns.")
+    arithmetic = q.get("arithmetic", False)
+    require(type(arithmetic) is bool, "Use true or false for arithmetic.")
+    limit = 1000 if arithmetic else 100
+    require(0 <= c-a < 30 and 0 <= d-b < limit and c <= (100 if arithmetic else 16384) and d <= 1048576,
+            f"Use a range up to {limit} rows by 30 columns.")
     return a, b, c, d
+
+
+def _scenario_options(q):
+    """One signed percentage change. Profit is adjusted sales less an explicit, unchanged cost column."""
+    require(q.keys() <= {"kind", "range", "column", "percent", "locale", "cost_column", "arithmetic"} and
+            type(q.get("arithmetic", False)) is bool and
+            ("range" in q) != ("column" in q), "Choose one numeric range or column for a projection.")
+    pct = q.get("percent")
+    require(type(pct) in (float, int) and -100 <= pct <= 10000 and number(pct) is not None,
+            "Specify a percentage change between -100 and 10000.")
+    require(q.get("locale", "") in ("", "vi", "en"), "Choose locale en or vi.")
+    if "range" in q:
+        require("cost_column" not in q, "Use columns to project profit.")
+        return _range_bounds(dict(range=q["range"], statistics=["sum"], arithmetic=q.get("arithmetic", False)))
+    for name in ("column", "cost_column"):
+        if name in q:
+            require(isinstance(q[name], str) and q[name].strip(), "Specify exact column headers.")
+    require(q.get("cost_column") != q["column"], "Choose a separate column for fixed costs.")
 
 
 def validate_analysis(analysis):
     q = analysis
+    if isinstance(q, dict) and q.get("kind") == "scenario":
+        _scenario_options(q)
+        return
     if isinstance(q, dict) and q.get("kind") == "range":
         _range_bounds(q)
         return
-    fields = _validate(q, (*_STATS, "growth", "percentage", "profile", "duplicates", "lookup"))
+    fields = _validate(q, (*_STATS, "growth", "percentage", "profile", "duplicates", "unique", "lookup"))
     fields.add("column")
     required = set() if q["kind"] == "profile" else {"column"}
     if q["kind"] == "percentage":
@@ -160,6 +188,14 @@ def validate_query(query, other_file_id=""):
     require(isinstance(other_file_id, str) and (not other_file_id or 8 <= len(other_file_id) <= 64),
             "Supply a file ID from your uploads.")
     q = query
+    if isinstance(q, dict) and q.get("kind") == "result":
+        analysis = q.get("analysis")
+        require(not other_file_id and set(q) == {"kind", "analysis"} and isinstance(analysis, dict)
+                and analysis.get("kind") in (*_STATS, "range", "scenario") and "group_by" not in analysis,
+                "Export one complete numerical result.")
+        validate_analysis(analysis)
+        require(not set(analysis.get("statistics", [])) & {"duplicates", "unique"}, "Choose scalar statistics.")
+        return
     fields = _validate(q, ("filter", "aggregate", "pivot", *_BINARY))
     kind = q["kind"]
     required = set()
@@ -210,6 +246,8 @@ def _check_cells(rows, headers=()):
 
 def _source(store, file_id, sheet, q, prefix=""):
     options = {key: q[prefix + key] for key in ("header_row", "cell_range") if prefix + key in q}
+    if q.get("arithmetic"):
+        options["arithmetic"] = True
     headers, rows = table(store, file_id, sheet, **options)
     _check_cells(rows, headers)
     if "filters" in q:
@@ -297,31 +335,44 @@ def _preview(columns, rows):
     return {"columns": columns, "rows": preview, "preview_truncated": len(preview) != len(rows)}
 
 
+def _unique(values):
+    return [[v] for v in {_identity(v): v for v in values if v not in _BLANK}.values()]
+
+
 def _duplicates(values):
     counts = Counter(_identity(v) for v in values if v not in _BLANK)
     return [[v, n] for (_, v), n in counts.items() if n > 1]
 
 
-def _range_analysis(store, file_id, sheet, q):
-    """One headerless rectangle, flattened in row order. Never infer a table or ignore a missing number."""
-    a, b, c, d = _range_bounds(q)
+def _rectangle(store, file_id, sheet, bounds, arithmetic=False):
+    """One headerless rectangle, flattened in row order. Never infer a table."""
+    a, b, c, d = bounds
     cells = []
     with workbook(store, file_id) as book:
         ws = worksheet(book, sheet)
-        for row in ws.iter_rows(min_col=a, min_row=b, max_col=c, max_row=d):
-            require(all(cell.data_type not in ("f", "e") for cell in row), "Choose a range without formulas or errors.")
-            cells.extend(cell_values(cell.value for cell in row))
+        if arithmetic:
+            from ._excel_arithmetic import read_rectangle
+            cells = read_rectangle(ws, bounds)
+        else:
+            for row in ws.iter_rows(min_col=a, min_row=b, max_col=c, max_row=d):
+                require(all(cell.data_type not in ("f", "e") for cell in row), "Choose a range without formulas or errors.")
+                cells.extend(cell_values(cell.value for cell in row))
         title = ws.title
     _check_cells([cells])
+    return title, cells, (c-a+1)*(d-b+1)
+
+
+def _range_analysis(store, file_id, sheet, q):
+    title, cells, expected = _rectangle(store, file_id, sheet, _range_bounds(q), q.get("arithmetic"))
     # Read-only iterators may omit trailing empty rows, including an entirely empty selection.
     if any(name not in _RANGE_UNITS for name in q["statistics"]):
-        require(len(cells) == (c-a+1)*(d-b+1) and all(v not in _BLANK for v in cells),
+        require(len(cells) == expected and all(v not in _BLANK for v in cells),
                 "Choose a range without blanks for numeric statistics.")
     statistics = {}
     for name in q["statistics"]:
-        if name == "duplicates":
-            preview = _preview([], _duplicates(cells))
-            require(not preview["preview_truncated"], "Too many duplicate values. Choose a smaller range.")
+        if name in ("duplicates", "unique"):
+            preview = _preview([], _duplicates(cells) if name == "duplicates" else _unique(cells))
+            require(not preview["preview_truncated"], "Too many values. Choose a smaller range.")
             statistics[name] = preview["rows"]
         else:
             statistics[name] = _stat(cells, name, q.get("locale"))
@@ -329,9 +380,54 @@ def _range_analysis(store, file_id, sheet, q):
             "units": {name: _RANGE_UNITS.get(name, "source cell values") for name in statistics}}
 
 
+def _scenario(store, file_id, sheet, q):
+    from openpyxl.utils import get_column_letter
+
+    bounds = _scenario_options(q)
+    if bounds:
+        left, top, right, _ = bounds
+        title, values, expected = _rectangle(store, file_id, sheet, bounds, q.get("arithmetic"))
+        require(len(values) == expected, "Use a complete range of numbers.")
+        width = right-left+1
+        labels = [f"{get_column_letter(left+i%width)}{top+i//width}" for i in range(expected)]
+        costs = None
+        source = {"sheet": title, "range": q["range"]}
+    else:
+        headers, rows = _source(store, file_id, sheet, q)
+        pos = index(headers, q["column"])
+        cost = index(headers, q["cost_column"]) if "cost_column" in q else None
+        values = [row[pos] for row in rows]
+        costs = [row[cost] for row in rows] if cost is not None else None
+        labels = list(range(1, len(rows)+1))
+        source = {k: q[k] for k in ("column", "cost_column") if k in q}
+    require(values, "Select at least one value.")
+    factor = 1 + number(q["percent"])/100
+    current = projected = 0
+    minimum = maximum = None
+    examples = []
+    for i, value in enumerate(values):
+        amount = _typed(value, "number", q.get("locale"))
+        cost = _typed(costs[i], "number", q.get("locale")) if costs is not None else 0
+        before, after = amount-cost, amount*factor-cost
+        minimum = after if minimum is None else min(minimum, after)
+        maximum = after if maximum is None else max(maximum, after)
+        current += before
+        projected += after
+        if i < 100:
+            examples.append([labels[i], _plain(before), _plain(after)])
+    preview = _preview(["Cell" if bounds else "Record", "Current", "Projected"], examples)
+    return {**source, **preview, "kind": "scenario", "percent": q["percent"], "count": len(values),
+            "projected_mean": _plain(projected/len(values)), "projected_min": _plain(minimum),
+            "projected_max": _plain(maximum), "current_mean": _plain(current/len(values)),
+            "current_total": _plain(current), "projected_total": _plain(projected), "change": _plain(projected-current),
+            "preview_truncated": len(preview["rows"]) < len(values)}
+
+
 def analyze(store, file_id, sheet, analysis):
     """Read only. Never calls save, even when the result is a grouped table."""
     q = analysis
+    if isinstance(q, dict) and q.get("kind") == "scenario":
+        return _scenario(store, file_id, sheet, q)
     if isinstance(q, dict) and q.get("kind") == "range":
         return _range_analysis(store, file_id, sheet, q)
     validate_analysis(q)
@@ -354,6 +450,10 @@ def analyze(store, file_id, sheet, analysis):
     if kind == "lookup":
         preview = _preview([q["column"]], values)
         return {**result, "values": preview["rows"], "preview_truncated": preview["preview_truncated"]}
+    if kind == "unique":
+        data = _preview([q["column"]], _unique(values))
+        require(not data["preview_truncated"], "Too many unique values. Choose a smaller range.")
+        return {**result, **data}
     if kind == "duplicates":
         return {**result, **_preview([q["column"], "Frequency"], _duplicates(values))}
     totals = None
@@ -440,12 +540,27 @@ def _distinct_sources(store, file_id, sheet, q):
         require(first.title != second.title or left != right, "Choose different source tables.")
 
 
+def _export_result(store, file_id, sheet, analysis):
+    """Recompute from the owned source. Never export assistant prose or truncated row previews."""
+    data = analyze(store, file_id, sheet, analysis)
+    if data["kind"] == "scenario":
+        keys = ["percent", "count", "current_total", "projected_total", "change", "projected_mean",
+                "projected_min", "projected_max"]
+        return keys, [[data[k] for k in keys]]
+    if data["kind"] == "range":
+        return ["Range", *data["statistics"]], [[data["cell_range"], *data["statistics"].values()]]
+    return ["Column", data["kind"]], [[data["column"], data["value"]]]
+
+
 def _export_rows(store, file_id, sheet, query, other_file_id):
     validate_query(query, other_file_id)
     q = query
     if q["kind"] in _BINARY and (not other_file_id or file_id == other_file_id):
         _distinct_sources(store, file_id, sheet, q)
-    headers, rows = _source(store, file_id, sheet, q)
+    if q["kind"] == "result":
+        headers, rows = _export_result(store, file_id, sheet, q["analysis"])
+    else:
+        headers, rows = _source(store, file_id, sheet, q)
     if q["kind"] in _BINARY:
         other = _source(store, other_file_id or file_id, q.get("other_sheet", ""), q, "other_")
         headers, rows = _combine((headers, rows), other, q)

@@ -239,7 +239,7 @@ def test_ambiguous_single_cell_edit():
 
 @pytest.mark.parametrize("prompt", [
     "What is the sum of North Sales!A2:A5?", "Calculate sum A1:A4 for completed rows only.",
-    "What is the sum of A2:A5 on Sales?", "What is the sum of A2:A5 plus 10?",
+    "What is the sum of A2:A5 plus 10?",
     "Tính tổng vùng A1:A4 cho các dòng đã hoàn tất.",
 ])
 def test_avoid_partial_range_answers(prompt):
@@ -265,3 +265,9 @@ def test_named_worksheet_in_numeric_export(prompt):
     args = bound(prompt, "data_filter")
     assert args["sheet"] == "Orders"
     assert args["query"]["filters"] == [dict(column="Cost", operator="gt", value="20", type="number")]
+
+
+def test_single_named_sheet_after_range():
+    args = bound("What is the sum of A2:A5 on Sales?", "data_analyze")
+    assert args["sheet"] == "Sales"
+    assert args["analysis"] == dict(kind="range", range="A2:A5", statistics=["sum"], arithmetic=True)

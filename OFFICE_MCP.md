@@ -389,7 +389,7 @@ is unavailable, chat stops the workflow before writing any files.
 | `find_files (list)`, `find_files (search)`, `inspect_file (metadata)`, `read_file (text)` | Newest files first, case-insensitive filename search, metadata and character paging with `next_offset`. |
 | `inspect_file (excel)`, `read_file (excel)` | Sheet names, dimensions, first headers and A1 ranges up to 100 rows by 30 columns. Formulas are shown as text. |
 | `write_excel (create)`, `write_excel (update)`, `write_excel (batch)` | For a batch, use the verified edits described below. For create and update, supply a two-dimensional `rows` array. Strings stay literal. Edits produce a copy for simple worksheets. Advanced workbook features may be lost. |
-| `profile_data (profile)`, `profile_data (analyze)`, `query_data (filter)`, `query_data (aggregate)` | XLSX, CSV or TSV with up to 100 columns and 250,000 cells. Analysis rejects formulas and errors. Filter and aggregate save reusable XLSX files. Rank by sum, mean, min, max or count of nonblank values in one column per group. |
+| `profile_data (profile)`, `profile_data (analyze)`, `query_data (filter)`, `query_data (aggregate)` | XLSX, CSV or TSV with up to 100 columns and 250,000 cells. Numeric analysis rejects errors and, by default, formulas. Filter and aggregate save reusable XLSX files. Rank by sum, mean, min, max or count of nonblank values in one column per group. |
 | `create_chart` | PNG horizontal bar chart of 1–20 rows. Pass the aggregation's file ID and a title. |
 | `read_file (word)`, `create_report (word)`, `fill_word_template (fill)` | Read paragraphs and tables, generate reports with an optional table and PNG, or fill `{{field}}` placeholders in body paragraphs and tables. Replacement resets inline formatting in changed paragraphs. |
 | `convert_file` | Reflow DOCX body text, basic tables and inline PNG/JPEG images into PDF. Complex layouts, headers, footers and exact pagination are unsupported. Also extracts DOCX or PDF to TXT. |
@@ -422,6 +422,13 @@ literal changes use `Set cells: B2 = 42; C3 = "0047"` or
 `Đặt các ô: B2 = 42; C3 = "0047"`. The structured calls below cover more combinations
 than the chat grammar.
 
+With one attached XLSX, a follow-up can reuse the immediately preceding user request.
+After “What is the sum of B2:B20?”, try “What about the average?” or “Còn trung bình thì sao?”
+To format a copy, “Now highlight those rows” fills the used cells of each referenced row
+in yellow (up to 50 rows). “Giờ tô vàng các ô đó” fills just the referenced cells.
+For ambiguous edits, supply the exact target and action. Specify the range again after
+a new attachment, a filtered subset or a follow-up.
+
 ### Analyze a table in chat
 
 Pass an `analysis` object to `profile_data` with `mode` set to `analyze` for a read-only result. For example, on an attached XLSX with a Date and a Sales column, this totals March sales without saving a file.
@@ -430,6 +437,7 @@ Pass an `analysis` object to `profile_data` with `mode` set to `analyze` for a r
 {"file_id":"sample_id","mode":"analyze","sheet":"Sales","analysis":{"kind":"sum","column":"Sales","filters":[{"column":"Date","operator":"gte","type":"date","value":"2026-03-01"},{"column":"Date","operator":"lt","type":"date","value":"2026-04-01"}]}}
 ```
 
+- Use `kind` of `unique` for an ordered list of nonblank values from one column or as a range statistic. Large lists require a narrower selection.
 - Use `kind` of `sum`, `mean`, `median`, `min`, `max`, `count`, `distinct`, `growth` or `percentage` with one exact `column`. Group any of these with `group_by`, an array of up to four headers. Counts and statistics exclude blanks. Growth uses the first and last nonblank values in source order. Percentage divides the sum of the chosen column by the sum of `total_column`. Both report percent units and reject a zero denominator.
 - `duplicates` returns repeated nonblank values and frequencies for one `column`. `lookup` returns the selected column for matching rows and requires filters. `profile` summarizes all columns or one selected `column`. Large previews are truncated.
 - Both `analysis` and `query` support a 1-based `header_row` or an A1 `cell_range` including its header. Use `locale` of `vi` for 1.234,50 and DD/MM/YYYY, or `en` for 1,234.50 and MM/DD/YYYY. Without a locale use decimal points and ISO dates. Numeric JSON values and numeric Excel cells are already numbers. Numeric magnitudes use decimal exponents from −100 to 100. Input and output table text is limited to 10 million characters.
@@ -441,7 +449,27 @@ For a raw XLSX range without a header, select one A1 rectangle up to 100 rows by
 {"file_id":"sample_id","mode":"analyze","sheet":"Costs","analysis":{"kind":"range","range":"B2:C8","statistics":["sum","mean","median","min","max","count","distinct","duplicates"]}}
 ```
 
-Choose one or more statistics. Numeric results use the source cell units and require a complete range of literal numbers or numeric text. Optionally pass `locale` for localized numeric text. Counts and duplicate checks skip blank cells. Duplicate results are pairs of the original value and its frequency. Numeric, text and logical values remain distinct. Narrow the range if more than 100 duplicate values would be returned. Formula and error cells are rejected.
+Choose one or more statistics. Numeric results use the source cell units and require a complete range of literal numbers or numeric text. Optionally pass `locale` for localized numeric text. Counts and duplicate checks skip blank cells. Duplicate results are pairs of the original value and its frequency. Numeric, text and logical values remain distinct. Narrow the range if more than 100 duplicate values would be returned. Error cells and, by default, formula cells are rejected.
+
+For a read-only projection, ask “If B2:B20 increased by 10%, what would the total be?”
+or “Nếu B2:B20 tăng 10% thì tổng sẽ là bao nhiêu?” This call returns the current and
+projected totals, the change, projected mean, minimum and maximum, and a bounded preview.
+
+```json
+{"mode":"analyze","file_id":"sample_id","sheet":"Sales","analysis":{"kind":"scenario","range":"B2:B20","percent":10}}
+```
+
+Use one numeric `range` or one `column` and a signed `percent` from −100 to 10,000.
+With a revenue column, add `cost_column` to subtract unchanged costs from both figures.
+
+An Excel range read returns formulas as text by default. With `"arithmetic":true` in the Excel read, the worker returns supported calculated values using the same earlier-column rules below. This returns numbers without applying Excel display formatting.
+
+For XLSX statistics, ranges, projections and filtered exports, `"arithmetic":true` inside
+`analysis` or `query` enables up to 1,000 data rows in columns A–CV. Raw ranges still span
+at most 30 columns. Each supported formula combines two earlier numeric cells in the same
+row with `+`, `-`, `*` or `/`, for example `=B2*C2`. Dependencies can extend left of the
+selection and follow the same rule. Headers must be literal. Blank operands, division by
+zero, functions and external references stop the calculation. Exports contain literal results.
 
 ### Export a query or combine workbooks
 
@@ -451,6 +479,16 @@ Use a `query` object with `query_data` filter mode for a saved XLSX. Grouping an
 {"file_id":"sample_id","mode":"filter","query":{"kind":"pivot","group_by":["Region"],"pivot_by":"Year","column":"Sales","operation":"sum"}}
 ```
 
+In chat, request the output explicitly. Try “Filter rows from Staff where Hours >= 40 and
+City equals "Hà Nội" and save matching rows in a new workbook.” Or use “Lọc các dòng trên
+trang Staff có Hours > 39,5 và City là "Hà Nội" rồi lưu kết quả vào tệp Excel mới.”
+Combine up to eight conditions using either AND or OR. Quote literal identifiers to preserve
+leading zeros. Specify the year for a calendar month and use ISO dates to avoid ambiguity.
+
+- `result` takes an `analysis` object and requires both `data_analyze` and `data_filter` grants.
+  “Now export that result as XLSX” or “Giờ xuất kết quả đó ra file Excel” recomputes the previous
+  scalar column statistic, range statistics or projection using the original workbook.
+  A projection exports the summary, including totals for all selected values.
 - `filter` requires filters or `sort_by`. `aggregate` and `pivot` take `group_by`, `column` and a statistic in `operation` (sum by default, or mean, median, min, max, count or distinct). `pivot` adds `pivot_by` and writes a static cross-tab. Use `sort_by` with an output header, `sort` of `asc` or `desc` and optional `limit` of 1–1000 for ranking. For dates or mixed columns, choose an explicit `sort_type` of `date`, `number` or `text`.
 - For two sources, pass a second top-level `other_file_id` or select another worksheet of this workbook with `query.other_sheet`. Use distinct source tables. For CSV and TSV supply different file IDs. The second source can use `other_header_row` or `other_cell_range`. `consolidate` appends rows after matching the same set of headers. `join` accepts a `key` and optional `other_key`, with `how` of `inner` (default) or `left`. The right key must be unique.
 - `compare` lists changes by `key` across matching columns. `reconcile` checks `column` against `other_column` (default same name), reporting left minus right. Both include unmatched keys and require unique nonblank keys in both sources. Keys match exactly as text, including leading zeros.
@@ -482,13 +520,34 @@ Use 1–50 changes on one visible worksheet of a simple XLSX. Select `sheet` exp
 | `replace` | `range`, `old` and `new` replace exact whole text values within that range. |
 | `update_by_key` | Match `key` to a unique first-row header and `value` to a single record. `values` maps other exact headers to their new values. |
 | `formula` | Target `cell` and an explicit `formula`. See supported syntax below. |
-| `style` | A `range` with a `format` of `integer`, `decimal`, `percent`, `date`, `usd`, `currency` (USD), `vnd` or `accounting`. Boolean options include `header`, `bands`, `borders`, `autofit`, `freeze` (through the first row of the range), `filter` and `conditional` (highlight negative values). `header` excludes the first row from numeric formatting. Choose `light_blue_header` instead of `header` for a bold first row with a light blue (#ADD8E6) background. |
+| `style` | Choose one target (below). Optional `format` values include `integer`, `decimal`, `percent`, `date`, `usd`, `currency` (USD), `vnd` or `accounting`. Boolean options include `header`, `bands`, `borders`, `autofit`, `freeze` (through the first row of the range), `filter` and `conditional` (highlight negative values). `header` excludes the first row from numeric formatting. Choose `light_blue_header` instead of `header` for a bold first row with a light blue (#ADD8E6) background. |
 | `chart` | A two-column `range` with headers, labels and 1–500 literal numeric values. Optional `headers` such as `["Region","Sales"]` must match the first row in label and metric order. Text labels keep leading zeros. Store the metric as numbers. Choose `type` of `bar`, `column`, `line` or `pie`, with optional `anchor` and `title`. |
 | `dashboard` | Same chart input without `anchor`. Adds a new Dashboard sheet with a native chart and a snapshot of total, average, minimum and maximum. |
 
-Data edits run first. Formulas and charts use the final data. A single arithmetic operation between numeric cells can be `=B2+C2`, `=B2-C2`, `=B2*C2` or `=B2/C2`. Division by zero and expressions with multiple operations are rejected. Use simple formulas such as `=SUM(B2:B6)`, `=IF(B2>=100,"Yes","No")`, `=SUMIFS(B2:B6,A2:A6,"East")`, `=COUNTIFS(B2:B6,">=100")` and `=XLOOKUP(D2,A2:A6,B2:B6)`. `MIN`, `MAX`, `COUNT` and `AVERAGE` also accept a single numeric range. Use populated literal inputs on the same sheet, at most 5,000 cells per formula. Conditional sums and counts accept up to four matching ranges and literal criteria without wildcards. `IF` compares a numeric cell with a number. `XLOOKUP` searches one column for the lookup cell's value and returns the first match from an equal-length column. Nested expressions, references to formulas, arbitrary functions and external references are rejected. The worker checks these supported operations locally. Excel calculates the workbook's displayed results on opening.
+A batch can style separate targets. “Bold the header, freeze the top row, format Revenue as VND
+and highlight negative values in red” and “In đậm hàng tiêu đề, cố định hàng đầu, định dạng cột
+Revenue theo VND và tô đỏ các giá trị âm” both produce this `changes` array.
 
-For read-only formula diagnostics use `profile_data` with `"mode":"analyze"` and `"analysis":{"kind":"formulas","cell":"D2"}`. Supply a cell or a rectangular range of up to 20 cells, such as `D2:E11`. The `no_formula` list identifies selected cells without formulas. Omit `cell` to review the whole sheet. Static review checks for missing sheets, broken references, inconsistent neighbors, circular dependencies and stale or absent caches, with a bounded list of findings. It never runs workbook code.
+```json
+[{"kind":"style","row":1,"bold":true,"freeze":true},{"kind":"style","column":"Revenue","format":"vnd","negative_fill":"FF0000"}]
+```
+
+Choose one `range` (A1 rectangle), `row` (used cells), `columns` (letters such as `B:D`,
+including headers), `column` (data below a unique first-row label) or `"used":true`.
+Quote ambiguous header names such as "ID" in chat or give an explicit range.
+Options include `bold`, `italic`, `font_size`, `wrap`, `alignment`, `border_mode`, `height`,
+`width` and `freeze_at`. Use six RGB hex digits for `fill_color`, `font_color` and
+`negative_fill`. The last adds a conditional rule that updates when the values change.
+
+Data edits run first. Formulas and charts use the final data. A single arithmetic operation between numeric cells can be `=B2+C2`, `=B2-C2`, `=B2*C2` or `=B2/C2`. Division by zero and expressions with multiple operations are rejected. Use simple formulas such as `=SUM(B2:B6)`, `=IF(B2>=100,"Yes","No")`, `=SUMIFS(B2:B6,A2:A6,"East")`, `=COUNTIFS(B2:B6,">=100")` and `=XLOOKUP(D2,A2:A6,B2:B6)`. `MIN`, `MAX`, `COUNT` and `AVERAGE` also accept a single numeric range. Use populated inputs on the same sheet, at most 5,000 cells per formula. Conditional sums and counts accept up to four matching ranges and literal criteria without wildcards. `IF` compares a numeric cell with a number. `XLOOKUP` searches one column for the lookup cell's value and returns the first match from an equal-length column. Nested expressions, arbitrary functions and external references are rejected. The worker checks these supported operations locally. Excel calculates the workbook's displayed results on opening.
+
+By default, formula inputs must be literal cells. To use existing same-row arithmetic
+as input to a binary formula or a single-range `SUM`, `AVERAGE`, `MIN`, `MAX` or `COUNT`,
+set `"arithmetic":true` on the `formula` change. Keep these inputs within columns A–CV
+and 1,000 cells per batch. In chat, “Enter =A2*B2 in C2” requests a saved copy.
+“Giải thích công thức ở ô C2” requests a read-only review.
+
+For read-only formula diagnostics use `profile_data` with `"mode":"analyze"` and `"analysis":{"kind":"formulas","cell":"D2"}`. Supply a cell or a rectangular range of up to 200 cells, such as `D2:E101`. A range report includes details for up to 20 formulas and up to 60 findings. Check `truncated` and narrow the range to see more. The `no_formula` list identifies selected cells without formulas. Omit `cell` to review the whole sheet. Static review checks for missing sheets, broken references, inconsistent neighbors, circular dependencies and stale or absent caches, with a bounded list of findings. It never runs workbook code.
 
 ### Editing, review and packaging
 

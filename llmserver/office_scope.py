@@ -179,7 +179,7 @@ def directive(text):
     return " ".join(text.split())
 
 
-PREVIEW = re.compile(r"\b(?:preview(?:ing)?|dry[ -]run|simulate|simulation|mô phỏng|xem trước|bản xem thử)\b")
+PREVIEW = re.compile(r"\b(?:preview(?:ing)?|dry[ -]run|simulate|simulation|mô phỏng|mo phong|xem trước|xem truoc|bản xem thử)\b")
 
 
 def change_request(text):
@@ -211,7 +211,7 @@ _EDIT_CUES = {
     "data_aggregate": r"aggregate|rank|ranking|highest|lowest|top|bottom|group(?:ed)? by|sum|total|add up|average|count|"
                       r"nhóm theo|xếp hạng|cao nhất|thấp nhất|tổng|cộng|trung bình|đếm|"
                       r"(?:calculate|compute|export|save|tính|xuất|lưu) .{0,60}(?:mean|maximum|minimum|lớn nhất|nhỏ nhất)",
-    "data_filter": r"i need a (?:new |separate )?\.?xlsx file with (?:only|just)|"
+    "data_filter": r"xuat|luu|loc|chi gom|chi lay|i need a (?:new |separate )?\.?xlsx file with (?:only|just)|"
                    r"(?:tôi|mình) cần một tệp \.?xlsx (?:riêng |mới )?chỉ gồm|filter|sort|arrange .{0,80}alphabetically by|keep|only|just|lọc|sắp xếp|lưu riêng|"
                    r"chỉ giữ|chỉ gồm|chỉ chứa|chỉ lấy|giữ lại|"
                    r"(?:save|export|put) .{0,60}(?:rows|records|entries|orders|items)|"
@@ -241,7 +241,12 @@ _EDIT_CUES = {
                        r"trộn thư (?!(?:là|có|được|cần)\b)\w+)",
     "word_apply_template": r"fill|populate|apply|điền|áp dụng|create|make|tạo",
     "excel_batch": r"enter|make|in đậm|apply|set|insert|put|place|add|format|create|build|append|replace|update|đặt|áp dụng|thêm|chèn|định dạng|"
-                   r"tạo|cập nhật|thay|nhập|freeze|cố định",
+                   r"tạo|cập nhật|thay|nhập|freeze|cố định|write|use|type|ghi|điền|viết|gán|đưa|gõ|"
+                   r"have|want|save|bold|italic|italici[sz]e|highlight|shade|fill|colou?r|paint|cent(?:er|re)|align|auto[ -]?fit|resize|widen|wrap|"
+                   r"can giua|can trai|can phai|chuyển|chuyen|draw|lock|pin|outline|mark|rotate|turn|display|"
+                   r"bật|xoay|ghim|nới|cho|dùng|sửa|luu|luu lai|tao|thiết lập|lưu|need|"
+                   r"style|underline|border|give|change|in nghiêng|tô|căn|canh|đổi|kẻ|đóng băng|bôi|chỉnh|"
+                   r"gạch chân|chinh|in dam|in nghieng|to mau|co dinh|dinh dang|ke vien|chen|nhap|them|viet|gan|dat|dien",
     "excel_write": r"set|change|replace|record|thay|update|edit|correct|make|give|save|lưu|điều chỉnh|"
                    r"rename|fix that cell|chỉnh ô đó|add (?:the |a )?note|i (?:need|want) (?:entered|the (?:column )?heading)|"
                    r"assign|overwrite|amend|revise|mark|reset|(?:apply|make) (?:that|this) correction|"
@@ -292,7 +297,13 @@ _PLACED = {"excel_write", "excel_batch", "word_edit", "word_add_comments", "word
            "pdf_fill_form", "ppt_edit_slide", "ppt_speaker_notes"}
 
 
-def permits_edits(text, writes):
+# Only a complete typed export may treat a requested output noun as an edit cue.
+_EXPORT_CUE = re.compile(
+    r"\b(?:save|export|put|pull|copy|extract|create|make|give|split|need|write|select|generate|want|another|"
+    r"their own|fresh|new|separate|filtered|xuất|lưu|trích|tách|riêng|tạo|gộp|lấy|cần|mới|chọn|muốn)\b")
+
+
+def permits_edits(text, writes, *, parsed_export=False):
     """Check every edit against the active clause, including edits in chains."""
     if not writes:
         return True
@@ -327,7 +338,10 @@ def permits_edits(text, writes):
     # cannot authorize that person's part of the work.
     assigned = _ASSIGNED.search(text)
     for name in writes:
-        if name not in _EDIT_CUES or not (cue := _EDIT_CUES[name].search(text)):
+        pattern = _EDIT_CUES.get(name)
+        if parsed_export and name == "data_filter" and not pattern.search(text):
+            pattern = _EXPORT_CUE
+        if not pattern or not (cue := pattern.search(text)):
             return False
         if assigned and assigned.start() < cue.start() and not _REQUEST.search(text, assigned.end(), cue.start()):
             # Future tense inside a notice does not cancel a separate imperative to convert it.

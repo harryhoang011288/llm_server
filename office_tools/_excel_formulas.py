@@ -48,7 +48,7 @@ def _typed(value):
     return Decimal(str(value))
 
 
-def formula(source, cell, sheet=None):
+def formula(source, cell, sheet=None, *, arithmetic=False, input_counts=None):
     """Return a canonical formula and, when a sheet is given, its independently calculated value."""
     require(isinstance(source, str) and len(source) <= 512 and not re.search(r"[\x00-\x1f]", source),
             "Use a short Excel formula.")
@@ -60,6 +60,8 @@ def formula(source, cell, sheet=None):
         require(match, "Use one supported Excel function or a single arithmetic operation on two cells.")
         function = match[1].upper().removeprefix("_XLFN.")
         args = [s.strip() for s in re.split(r',(?=(?:[^"]*"[^"]*")*[^"]*$)', match[2])]
+    require(type(arithmetic) is bool and (not arithmetic or binary or function in _AGGREGATE),
+            "Arithmetic mode requires a binary expression or one numeric aggregate.")
     _, (cx, cy, _, _) = w.address(cell, True)
     total = 0
     shapes = set()
@@ -70,11 +72,17 @@ def formula(source, cell, sheet=None):
         args[index] = area
         require(not (x <= cx <= u and y <= cy <= v), "Formula refers to its own cell.")
         total += (u-x+1)*(v-y+1)
-        require(total <= 5000, "Limit a formula to 5,000 input cells.")
+        if arithmetic:
+            require(u <= 100 and total <= 1000, "Use up to 1,000 arithmetic input cells in the first 100 columns.")
+        else:
+            require(total <= 5000, "Limit a formula to 5,000 input cells.")
         if not single:
             shapes.add((u-x+1, v-y+1))
         if sheet is None:
             return []
+        if arithmetic:
+            from ._excel_arithmetic import read_rectangle
+            return read_rectangle(sheet, (x, y, u, v), exclude=(cx, cy))
         vals = []
         for row in sheet.iter_rows(min_row=y, max_row=v, min_col=x, max_col=u):
             for c in row:
@@ -141,5 +149,7 @@ def formula(source, cell, sheet=None):
     if isinstance(computed, Decimal):
         computed = float(computed)
         require(math.isfinite(computed), "The result is outside Excel's supported range.")
+    if arithmetic and input_counts is not None:
+        input_counts.append(total)
     expression = function.join(args) if binary else f"{function}({','.join(args)})"
     return "=" + expression, computed

@@ -386,9 +386,71 @@ def test_range_audit_handles_late_matches_and_absent_cells_with_one_review(book,
     assert detail["formula_as_data"] == "=B2-B3" and detail["decimal_check"] == "-4"
     assert "subtract" in detail["steps"][0]
     assert all(f[0] == "D2" for f in answer["findings"])
-    with pytest.raises(ValueError, match="20"):
-        edits.audit(store, "uploaded", "Sales", "D1:D21")
+    with pytest.raises(ValueError, match="200"):
+        edits.audit(store, "uploaded", "Sales", "D1:D201")
     assert len(calls) == 2
     legacy = review(store.raw, "Sales")
     assert legacy["checked"] == 40 and len(legacy["details"]) == 12
     assert legacy["truncated"] and "no_formula" not in legacy and not store.outputs
+
+
+def test_opt_in_uses_local_arithmetic_for_new_formulas_and_reopens(book):
+    ws = book.active
+    for i in (2, 3, 4):
+        ws[f"D{i}"] = f"=B{i}*B{i}"
+        ws[f"E{i}"] = f"=D{i}-B{i}"
+    store = Store(book)
+    expressions = ["=SUM(E2:E4)", "=D2+E3", "=MIN(D2:D4)", "=AVERAGE(D2:D4)", "=COUNT(E2:E4)", "=MAX(E2:E4)"]
+    changes = [dict(kind="formula", cell=f"F{i}", formula=expr, arithmetic=True)
+               for i, expr in enumerate(expressions, 5)]
+    assert not store.run([dict(changes[0], arithmetic=False)])["success"]
+    preview = store.run(changes, preview=True)
+    assert preview["success"], preview
+    assert preview["data"]["calculated"] == {
+        "F5": 568, "F6": 196, "F7": 64, "F8": pytest.approx(608 / 3), "F9": 3, "F10": 380}
+    assert not store.outputs
+    reply = store.run(changes)
+    assert reply["success"] and reply["verification"], reply
+    saved = openpyxl.load_workbook(BytesIO(store.outputs[0]))
+    assert saved.active["F5"].value == "=SUM(E2:E4)"
+    assert saved.active["E3"].value == "=D3-B3"
+
+
+@pytest.mark.parametrize("existing", [
+    "=A2+B2", "=B3+B2", "=SUM(B2:B4)", "=B2+1", "=Sales!B2+B2", "=B2/F2", "#DIV/0!",
+])
+def test_arithmetic_never_follows_cycles_or_untrusted_dependencies(book, existing):
+    ws = book.active
+    ws["A2"] = 20
+    ws["D2"] = existing
+    ws["E2"] = "=D2*B2"
+    store = Store(book)
+    # The first case would loop through A2 -> E2 -> D2 -> A2 after insertion.
+    change = dict(kind="formula", cell="A2", formula="=E2+B2", arithmetic=True)
+    result = store.run([change])
+    assert not result["success"] and result["error"]["code"] == "INVALID_ARGUMENT"
+    assert not store.outputs
+
+
+def test_opt_in_limits_before_access():
+    item = dict(kind="formula", cell="F1", formula="=SUM(B1:B600)", arithmetic=True)
+    edits.validate_changes([item])
+    for changes in ([dict(item, arithmetic=1)], [dict(item, arithmetic="true")], [dict(item, arithmetic=None)],
+                    [dict(item, formula="=IF(B2>1,1,0)")], [dict(item, formula="=SUM(B1:B1001)")],
+                    [dict(item, formula="=CW1+B2")], [item, dict(item, cell="G1")]):
+        with pytest.raises(ValueError):
+            edits.validate_changes(changes)
+
+
+def test_range_audit_counts_all_formulas_with_capped_detail(book):
+    import json
+
+    for i in range(2, 122):
+        book.active[f"B{i}"] = i
+        book.active[f"D{i}"] = f"=B{i}*B{i}"
+    store = Store(book)
+    result = edits.audit(store, "uploaded", "Sales", "D2:D121")
+    assert result["checked"] == 120 and result["no_formula"] == []
+    assert len(result["details"]) == 20 and result["truncated"]
+    assert len(json.dumps(result, ensure_ascii=False)) <= 15000
+    assert not store.outputs

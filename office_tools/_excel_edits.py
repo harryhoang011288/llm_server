@@ -19,8 +19,8 @@ _FIELDS = {
     "append": ({"rows"}, set()),
     "replace": ({"range", "old", "new"}, set()),
     "update_by_key": ({"key", "value", "values"}, set()),
-    "formula": ({"cell", "formula"}, set()),
-    "style": ({"range"}, {"format"} | layout.OPTIONS),
+    "formula": ({"cell", "formula"}, {"arithmetic"}),
+    "style": (set(), layout.TARGETS | layout.FIELDS),
     "chart": ({"range"}, {"type", "title", "anchor", "headers"}),
     "dashboard": ({"range"}, {"type", "title", "headers"}),
 }
@@ -50,6 +50,7 @@ def validate_changes(changes):
     """Preflight before dispatch. Replay these checks in the isolated worker."""
     require(isinstance(changes, list) and 1 <= len(changes) <= 50, "Provide 1–50 Excel changes.")
     touched = work = 0
+    arithmetic_inputs = []
     for item in changes:
         require(isinstance(item, dict) and isinstance(item.get("kind"), str) and item["kind"] in _FIELDS,
                 "Specify a supported Excel change kind.")
@@ -88,17 +89,15 @@ def validate_changes(changes):
                 _literal(value)
         if kind == "formula":
             try:
-                formula(item["formula"], item["cell"])
+                formula(item["formula"], item["cell"], arithmetic=item.get("arithmetic", False),
+                        input_counts=arithmetic_inputs)
+                require(sum(arithmetic_inputs) <= 1000, "Limit arithmetic formulas to 1,000 combined inputs.")
             except OfficeError:
                 raise
             except ValueError as e:
                 raise OfficeError("INVALID_ARGUMENT", str(e)) from e
         if kind == "style":
-            require(all(type(item.get(k, False)) is bool for k in layout.OPTIONS)
-                    and not (item.get("header") and item.get("light_blue_header"))
-                    and ("format" not in item or isinstance(item["format"], str) and
-                         item["format"] in layout.FORMATS)
-                    and any(item.get(k) for k in optional), "Choose a supported format or Boolean style option.")
+            layout.validate_style(item)
         if kind in ("chart", "dashboard"):
             require(item.get("type", "bar") in ("bar", "column", "line", "pie") and
                     isinstance(item.get("title", ""), str), "Choose bar, column, line or pie with a text title.")
@@ -166,7 +165,7 @@ def _targets(ws, item):
     elif kind == "update_by_key":
         yield from _key_targets(ws, item)
     elif kind == "formula":
-        yield ws[item["cell"]], formula(item["formula"], item["cell"])[0]
+        yield ws[item["cell"]], formula(item["formula"], item["cell"], arithmetic=item.get("arithmetic", False))[0]
     else:
         if kind == "append":
             x, y = 1, ws.max_row+1
@@ -208,7 +207,8 @@ def _apply(book, sheet, changes, previewing):
         info = {"kind": kind}
         records.append(info)
         if kind in ("style", "chart", "dashboard"):
-            info["range"] = item["range"]
+            if "range" in item:
+                info["range"] = item["range"]
             continue
         before = len(seen)
         for cell, value in _targets(ws, item):
@@ -225,9 +225,22 @@ def _apply(book, sheet, changes, previewing):
                 put(ws, [[value]], ref)
         require(len(seen) > before, "No matching cells for the requested edit.")
         info["cells"] = len(seen)-before
-    for item in changes:
+    # Resolve all targets before any formatting can expand the worksheet.
+    styles = []
+    budget = w.MAX_CELLS
+    for item, info in zip(changes, records):
         if item["kind"] == "style":
-            layout.style(ws, item)
+            area = layout.target(ws, item)
+            info["range"] = area
+            if previewing:
+                info["options"] = {k: v for k, v in item.items() if k in layout.FIELDS}
+            styles.append(dict(item, range=area))
+        if "range" in info or item["kind"] == "replace":
+            _, (x, y, u, v) = _address(info.get("range") or item["range"])
+            budget -= (u-x+1)*(v-y+1)
+            require(budget >= 0, "Limit the combined area to 100,000 cells.")
+    for item in styles:
+        layout.style(ws, item)
     for item in changes:
         if item["kind"] in ("chart", "dashboard"):
             layout.chart(ws, item)
@@ -250,7 +263,7 @@ def _calculations(ws, changes):
     for item in changes:
         if item["kind"] == "formula":
             target = ws[item["cell"]]
-            code, result = formula(item["formula"], item["cell"], ws)
+            code, result = formula(item["formula"], item["cell"], ws, arithmetic=item.get("arithmetic", False))
             check(target.data_type == "f" and target.value == code, "formula text")
             values[target.coordinate] = result
     return values
@@ -266,14 +279,24 @@ def _fingerprint(book, calculated):
     def add(*parts):
         digest.update(repr(parts).encode("utf-8"))
 
+    def color(value):
+        return (value.type, value.value, value.tint) if value is not None else None
+
     # Excel stores 12 and 12.0 as the same number. XLOOKUP can return either.
     add({k: float(v) if type(v) in (int, float) else v for k, v in calculated.items()})
     for ws in book:
         add(ws.title, ws.sheet_state, ws.freeze_panes, ws.auto_filter.ref, sorted(map(str, ws.merged_cells.ranges)))
         for cf in ws.conditional_formatting:
-            add(str(cf.sqref), [(r.type, r.operator, r.formula) for r in cf.rules])
+            for rule in cf.rules:
+                dxf = rule.dxf
+                add(str(cf.sqref), rule.type, rule.operator, rule.formula,
+                    color(dxf.fill.fgColor) if dxf and dxf.fill else None,
+                    color(dxf.font.color) if dxf and dxf.font else None)
         for key, col in sorted(ws.column_dimensions.items()):
             add(key, col.width)
+        for key, row in sorted(ws.row_dimensions.items()):
+            if row.height is not None:
+                add(key, row.height)
         for key, cell in sorted(ws._cells.items()):
             value = cell.value
             if value in (None, "") and not cell.has_style:
@@ -284,8 +307,12 @@ def _fingerprint(book, calculated):
                 require(math.isfinite(value), "Invalid numeric cell.")
                 value = format(value, ".15g")
             add(key, "n" if cell.data_type == "d" else cell.data_type if value not in (None, "") else "",
-                None if value == "" else value, cell.number_format, cell.font.bold, cell.fill.patternType, cell.fill.fgColor.value,
-                getattr(cell.border.bottom, "style", None))
+                None if value == "" else value, cell.number_format, cell.font.bold, cell.font.italic,
+                cell.font.underline, cell.font.name, cell.font.size, color(cell.font.color), cell.fill.patternType,
+                color(cell.fill.fgColor), cell.alignment.horizontal, cell.alignment.vertical, cell.alignment.wrap_text,
+                cell.alignment.text_rotation, cell.alignment.indent,
+                [(side.style, color(side.color)) if side else None for side in (
+                    cell.border.top, cell.border.bottom, cell.border.left, cell.border.right)])
         for graph in ws._charts:
             anchor = graph.anchor
             position = coordinate_to_tuple(anchor) if isinstance(anchor, str) else (
@@ -331,11 +358,11 @@ def verify_edit(raw, args, result):
 def audit(store, file_id, sheet, cell_range=""):
     """Run the existing static reviewer without executing user-authored expressions."""
     from openpyxl import load_workbook
-    from .audit import review
+    from .audit import MAX_TARGETS, review
 
     if cell_range:
         _, (left, top, right, bottom) = _address(cell_range)
-        require((right-left+1)*(bottom-top+1) <= 20, "Choose a formula range of up to 20 cells.")
+        require((right-left+1)*(bottom-top+1) <= MAX_TARGETS, f"Choose a formula range of up to {MAX_TARGETS} cells.")
     raw = store.read(file_id, {"xlsx"})
     _xlsx.package(raw)
     with closing(load_workbook(BytesIO(raw), read_only=True, keep_links=False)) as book:
@@ -345,6 +372,8 @@ def audit(store, file_id, sheet, cell_range=""):
     except ValueError as e:
         raise OfficeError("INVALID_ARGUMENT", "Use a smaller sheet with ordinary formulas.") from e
     while len(json.dumps(report, ensure_ascii=False)) > 15000:
-        (report["details"] or report["findings"]).pop()
+        items = report["details"] or report["findings"]
+        require(items, "Select fewer cells for the formula report.")
+        items.pop()
         report["truncated"] = True
     return report

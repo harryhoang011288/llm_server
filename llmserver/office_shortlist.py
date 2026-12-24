@@ -99,13 +99,17 @@ def narrow(offered, active, extension, *, literal=False, limit=3):
         raise ValueError("Choose a menu of three or five candidates.")
     if extension not in _READ and extension not in TEXT_EXTS:
         return offered
-    first = _priority(active, extension, literal)
+    from .office_excel_router import classify
+    from .office_intent import ANALYZE_ONLY
+    calculation = (extension == "xlsx" and not _MIXED.search(active)
+                   and (active == ANALYZE_ONLY or classify(active, []) == "data_analyze"))
+    first = "profile_data" if calculation else _priority(active, extension, literal)
     if first is None or first not in offered:
         return offered
     candidates = {"read_file": _READ.get(extension, ("file_read_text",)),
                   "inspect_file": _INSPECT.get(extension, ("file_info",))}
     if extension in _TABLES:
-        candidates["profile_data"] = ("data_profile",)
+        candidates["profile_data"] = ("data_analyze",) if calculation else ("data_profile",)
     else:
         candidates["review_document"] = ("office_check_document", "contract_review")
     candidates.update(search_content=("office_search_content",), extract_fields=("office_extract_fields",),
@@ -118,4 +122,4 @@ def narrow(offered, active, extension, *, literal=False, limit=3):
             result[name] = spec
         if len(result) == limit:
             break
-    return result if first in result else offered
+    return result if first in result or calculation and result else offered

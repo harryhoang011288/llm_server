@@ -11,7 +11,8 @@ import re
 from pathlib import Path
 from time import perf_counter
 
-from . import (office_actions, office_cells, office_drafts, office_excel, office_plan, office_queries,
+from . import (office_actions, office_cells, office_drafts, office_excel, office_excel_filters, office_excel_router,
+               office_plan, office_queries,
                office_scope, office_semantics, office_workflows, state as shared)
 from .admission import estimate_tokens
 from .backends import text_only
@@ -19,7 +20,7 @@ from .tool_files import FileStore
 from .extract import TEXT_EXTS
 from .plan_execution import ExecutionPlan, LOCAL
 from .office_metrics import measure
-from .office_intent import (LITERAL, action_text, cell_edit, mask_literals, mentions_file, named_files,
+from .office_intent import (ANALYZE_ONLY, LITERAL, action_text, allow_writers, cell_edit, mask_literals, mentions_file, named_files,
                             quoted_correction, request_parts, selection_text)
 from .office_mcp import invoke, operations, ranking_text, validate_operation
 from .office_queries import row_comparison
@@ -165,6 +166,8 @@ def route(text, extensions, workflow_extensions=None):
     active = selection_text(action_text(text))
     if not active:
         return []
+    if active == ANALYZE_ONLY:
+        return [("data_analyze",)] if extensions == {"xlsx"} else []
     history, original = request_parts(text)
     if history:
         # A follow-up may refer implicitly to the previous subject. Keep the
@@ -181,17 +184,22 @@ def route(text, extensions, workflow_extensions=None):
         if "pptx" in extensions and re.search(r"\b(?:slide|trang chiếu)\b", history) and re.search(
                 r"\b(?:what (?:it says|they say)|tiêu đề|notes|ghi chú)\b", active):
             active += " slide"
-    advanced = office_excel.parse(original) if extensions & TABLE else None
+    if extensions == {"xlsx"} and (reader := office_excel_router.read_only(original)):
+        return [(reader,)]
+    advanced = office_excel.parse(original, xlsx="xlsx" in extensions) if extensions & TABLE else None
     if advanced and (advanced[0] not in ("excel_batch", "excel_inspect") or "xlsx" in extensions):
         stages = [(advanced[0],)]
     else:
         stages = _select(original, active, extensions, workflow_extensions)
+        if extensions == {"xlsx"} and (intent := office_excel_router.classify(original, stages or [])):
+            stages = [(intent,)]
     if stages:
         catalog = operations()
         writes = {name for group in stages for name in group if catalog[name].writes}
         if writes and office_scope.PREVIEW.search(mask_literals(text)):
             return []
-        if not office_scope.permits_edits(active, writes):
+        export = bool(advanced and advanced[0] == "data_filter" and advanced[1].get("query", {}).get("kind") == "filter")
+        if not office_scope.permits_edits(active, writes, parsed_export=export):
             return []
     return stages
 
@@ -572,6 +580,8 @@ class OfficeChat:
     correction = prior_query = None
     requested = frozenset()
     fallback = False  # Normal chat can take over when a step fails.
+    blocked = False
+    clarify = False
     advanced = None
     stages = ()  # A direct single-tool selection can run without a compiled plan.
 
@@ -585,7 +595,19 @@ class OfficeChat:
         if instance:
             instance.store = Store(shared.FILES, user["id"])
             instance.user = user
-            instance.fallback = instance.chat_can(messages, {t.name for t in helpers}, {f["id"] for f in uploads})
+            helper_names = {t.name for t in helpers}
+            # An unbound, read-only whole-table question may still be answerable with analyze_table.
+            # Keep previews, explicit targets, declined grants and ambiguous file scopes in the planner.
+            if instance.requested == {"data_analyze"}:
+                if (not instance.blocked and not instance.advanced and len(files) == 1
+                        and "analyze_table" in helper_names and not allow_writers(_latest(messages))
+                        and not office_scope.PREVIEW.search(_latest(messages))
+                        and not office_cells.ranges(mask_literals(instance.question))
+                        and instance.chat_can(messages, helper_names, {f["id"] for f in uploads})):
+                    return None
+            else:
+                instance.fallback = not instance.clarify and instance.chat_can(
+                    messages, helper_names, {f["id"] for f in uploads})
             if instance.fallback and (instance.blocked or instance.only_asks()):
                 return None
         return instance
@@ -630,6 +652,14 @@ class OfficeChat:
     def from_inputs(cls, messages, tools, files, web):
         """Compile the same stages for in-process chat and a remote MCP session."""
         text = _latest(messages)
+        follow = None
+        if any(ext(f) == "xlsx" for f in files):
+            from .office_excel_followup import resolve
+            follow = resolve(messages, files)
+            if follow is False:
+                instance = cls()
+                instance.clarify = True
+                return instance
         history, current = request_parts(text)
         scope = office_cells.source_text(current)
         # A previous description may be the only mention of the source. Never
@@ -643,7 +673,7 @@ class OfficeChat:
                 files = []
         named = [f for f in files if mentions_file(scope, f["name"])]
         # Workflows can refer to one file by name and several others by format.
-        stages = route(text, {ext(f) for f in named or files}, {ext(f) for f in files})
+        stages = [(follow[0],)] if follow else route(text, {ext(f) for f in named or files}, {ext(f) for f in files})
         if not stages:
             return None
         # Never substitute a different action for an unavailable requested operation.
@@ -663,10 +693,14 @@ class OfficeChat:
         # The request selects the steps and their inputs. The model still sees the facts stated before it.
         instance.background, instance.question = request_parts(question)
         if (len(stages) == 1 and stages[0][0] in ("excel_batch", "excel_inspect", "data_analyze", "data_filter")
-                and (advanced := office_excel.parse(instance.question)) and advanced[0] == stages[0][0]):
+                and (advanced := follow or office_excel.parse(
+                    instance.question, xlsx=any(ext(f) == "xlsx" for f in instance.files)))
+                and advanced[0] == stages[0][0]):
             instance.advanced = advanced
             if advanced[1].get("query", {}).get("kind") in ("pivot", "aggregate"):
                 instance.blocked |= "data_aggregate" not in tools
+            if advanced[1].get("query", {}).get("kind") == "result":
+                instance.blocked |= "data_analyze" not in tools
             if advanced[1].get("detail", {}).get("header_row", 1) != 1:
                 instance.blocked |= "excel_read" not in tools
         instance.correction = quoted_correction(history, current) if history and stages == [("excel_write",)] else None
@@ -745,6 +779,12 @@ class OfficeChat:
             schema = {"type": "object", "properties": {}, "additionalProperties": False, "required": []}
             return {"type": "function", "function": {"name": PUBLIC[name], "description": tool.description,
                                                       "parameters": schema}}, bound
+        if name == "data_filter" and any(ext(f) == "xlsx" for f in self.files) and (
+                office_excel_filters.unsupported(self.question) or
+                office_excel_router.classify(self.question, []) == "data_filter" and
+                ("data_filter",) not in (_select(self.question, selection_text(action_text(self.question.casefold())),
+                                                {"xlsx"}, None) or [])):
+            raise ValueError("Please specify the worksheet, column, comparison and value for each condition.")
         if name in ("excel_batch", "data_analyze"):
             raise ValueError("Specify the exact Excel action and target.")
         if name in ("chart_create", "word_create", "file_convert", "office_package_files"):
@@ -954,6 +994,10 @@ class OfficeChat:
                 bound["title"] = bound["value_column"] + joiner + bound["label_column"]
         if name in ("excel_read", "excel_write"):
             question = self.question
+            if name == "excel_read":
+                fields.pop("arithmetic", None)
+                if office_excel_router.calculated_values(question):
+                    bound["arithmetic"] = True
             if name == "excel_write":
                 question = office_actions.edit_before_zip(question) or question
             bound.update(office_cells.bindings(question, files[0]["name"], name == "excel_write",
@@ -1261,6 +1305,11 @@ class OfficeChat:
         """Run the steps. Return the tokens spent if normal chat should answer instead, otherwise None."""
         plan = policy if isinstance(policy, PlanOptions) else None
         cp = plan.checkpoint if plan else None
+        if self.clarify:
+            yield {"stage": "waiting"}
+            yield "Please specify one workbook and the exact range or calculation to use."
+            yield {"finish_reason": "stop"}
+            return
         if self.blocked:
             yield {"stage": "waiting"}
             yield "An Office action is unavailable. Check tool permissions and web access."
