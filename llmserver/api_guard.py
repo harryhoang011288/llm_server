@@ -4,7 +4,7 @@ import asyncio
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 
-from . import scopes
+from . import audit, scopes
 from .accounts import MIN_PASSWORD, Auth
 
 MAX_BODY = 64 * 1024 * 1024  # one request: fits a 40 MB chat or a 30 MB file
@@ -47,6 +47,8 @@ def add_guard(app, auth, cors):
             return JSONResponse({"detail": "Server shutting down"}, status_code=503)
         if path in ("/login", "/logout", "/sw.js", "/manifest.webmanifest") or path.startswith("/static/"):
             response = await call_next(request)
+            if path == "/login" and request.method == "POST":
+                await asyncio.to_thread(audit.record, auth.accounts, request, response.status_code, Auth.client_ip(request))
             if path.startswith("/static/") and not path.startswith("/static/vendor/"):
                 # The page's own CSS/JS: check for a newer copy every time (cheap, by ETag), so after
                 # an update the browser never mixes the new index.html with yesterday's scripts.
@@ -71,7 +73,10 @@ def add_guard(app, auth, cors):
             admin_area = path.startswith(ADMIN_PATHS) or (path.startswith("/api/kb") and request.method not in ("GET", "HEAD"))
             if admin_area and (u["role"] != "admin" or request.state.via == "key"):
                 return JSONResponse(status_code=403, content={"detail": "Only the admin can do this"})
-            return await call_next(request)
+            response = await call_next(request)
+            if request.method not in ("GET", "HEAD") and (admin_area or path.startswith("/api/me/")):
+                await asyncio.to_thread(audit.record, auth.accounts, request, response.status_code, Auth.client_ip(request))
+            return response
         if request.method in ("GET", "HEAD") and path == "/":
             return RedirectResponse("/login")
         if Auth.from_this_pc(request) and Auth.cross_site_reason(request):

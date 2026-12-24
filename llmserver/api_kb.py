@@ -40,7 +40,8 @@ def register(app, deps):
     def kb_create(body: dict, request: Request):
         owner_only(request)
         try:
-            return {"name": kb().create_collection(body.get("name", ""))}
+            request.state.about = kb().create_collection(body.get("name", ""))
+            return {"name": request.state.about}
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
 
@@ -48,6 +49,7 @@ def register(app, deps):
     @app.delete("/api/kb/collections/{name}")
     def kb_delete_collection(name: str, request: Request):
         owner_only(request)
+        request.state.about = name
         kb().delete_collection(name)
         return {"ok": True}
 
@@ -55,13 +57,15 @@ def register(app, deps):
     @app.post("/api/kb/upload")
     async def kb_upload(request: Request, collection: str = Form(...), files: List[UploadFile] = File(...)):
         owner_only(request)
-        added, errors = [], []
+        added, names, errors = [], [], []
         for f in files:
             try:
                 data = await f.read(MAX_FILE_BYTES + 1)
                 added.append(await asyncio.to_thread(kb().add_file, collection, f.filename, data))
+                names.append(f.filename)
             except ValueError as e:
                 errors.append(f"{f.filename}: {e}")
+        request.state.about = f"{collection}: {', '.join(names)}" if names else None
         return {"added": added, "errors": errors}
 
     @app.delete("/app/v1/kb/docs/{did}")
@@ -69,7 +73,7 @@ def register(app, deps):
     def kb_delete_doc(did: str, request: Request):
         owner_only(request)
         try:
-            kb().delete_doc(did)
+            request.state.about = kb().delete_doc(did)
         except ValueError as e:
             raise HTTPException(status_code=404, detail=str(e))
         return {"ok": True}
@@ -79,7 +83,7 @@ def register(app, deps):
     def kb_reindex(did: str, request: Request):
         owner_only(request)
         try:
-            kb().reindex(did)
+            request.state.about = kb().reindex(did)
         except ValueError as e:
             raise HTTPException(status_code=404, detail=str(e))
         return {"ok": True}

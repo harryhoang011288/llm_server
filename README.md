@@ -542,6 +542,8 @@ for chunk in client.chat.completions.create(
 - Other devices need a password session or an API key. Until one exists, only the PC can use the server.
 - For access away from home, use **Enable phone access**, which goes through Tailscale with HTTPS. Never forward a router port to the server.
 - Passwords need at least 12 characters and are stored as PBKDF2 hashes; API keys are stored as SHA-256 hashes.
+- Anyone can add a second step to their sign-in under **Settings > Second sign-in step**: a code from an authenticator app after the password. Lost the phone? Use one of the recovery codes, ask an admin to turn it off in **Users…**, or set the password again on the PC.
+- **Settings > Users… > Activity** lists what admins changed, when and from which address, for a year. It holds no passwords or keys.
 - After 10 wrong passwords, sign-in from that address is locked for 15 minutes. The count is kept in `accounts.db`, so restarting doesn't reset it.
 - On a public server, an account whose older password is shorter than 12 characters can still sign in, but has to choose a new password before anything else. On a PC those passwords keep working.
 - On a server, the server listens only on 127.0.0.1 and Caddy is the only way in. Requests through Caddy arrive on their own port and never get the machine's no-login admin access, whatever headers they carry.
@@ -792,7 +794,8 @@ runs first and repeat in pairs to reduce bias from cached prompts and variable r
 - **API:**
   - `GET /api/me`, `POST /api/me/password`
   - `GET/PUT/DELETE /api/chats/{id}`, `GET /api/chats?q=`
-  - admin only: `GET/POST /api/users`, `PATCH/DELETE /api/users/{id}`
+  - `POST /api/me/second-step/new`, `POST/DELETE /api/me/second-step`
+  - admin only: `GET/POST /api/users`, `PATCH/DELETE /api/users/{id}`, `GET /api/users/log`
 
 ## Knowledge base
 

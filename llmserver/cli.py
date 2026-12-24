@@ -86,6 +86,7 @@ def set_password(config_path: Optional[str], remove: bool = False, username: Opt
         sys.exit(f"No user named {username}")
     if remove:
         acc.set_password(u["id"], None)
+        acc.set_second_step(u["id"], None)
         print(f"Password removed for {u['username']}.")
         return
     pw = os.environ.get("LLM_NEW_PASSWORD")
@@ -105,6 +106,9 @@ def set_password(config_path: Optional[str], remove: bool = False, username: Opt
             break
     acc.set_password(u["id"], pw)
     print(f"Password saved for '{u['username']}'. Devices signed in as {u['username']} must sign in again.")
+    if u["second_step"]:    # the way back in after losing the phone and the recovery codes
+        acc.set_second_step(u["id"], None)
+        print("The second sign-in step is off now. Turn it on again in Settings.")
 
 
 def tools_dir(args) -> str:

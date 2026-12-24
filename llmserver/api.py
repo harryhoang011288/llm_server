@@ -10,6 +10,7 @@ register(app, deps), where deps holds the shared objects and helpers put togethe
 
 import asyncio
 import os
+import sqlite3
 from contextlib import asynccontextmanager, suppress
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Optional
@@ -54,12 +55,22 @@ async def tidy():
                 await asyncio.to_thread(shared.FILES.purge)
 
 
+async def index_chats(accounts):
+    """Prepares chats saved by an older version for searching, a little at a time."""
+    try:
+        while await asyncio.to_thread(accounts.index_chats):
+            await asyncio.sleep(0.1)
+    except sqlite3.Error as exc:
+        print(f"Preparing older chats for search stopped: {exc}. They are still found, only slower.", flush=True)
+
+
 def lifespan(deps):
     """What runs beside the requests, and the order in which everything ends."""
     @asynccontextmanager
     async def running(app):
         poller = asyncio.create_task(deps.monitor.poll()) if deps.use_gpu else None
-        writer, tidier = asyncio.create_task(recover_usage(deps.usage_db)), asyncio.create_task(tidy())
+        helpers = [asyncio.create_task(job) for job in
+                   (recover_usage(deps.usage_db), tidy(), index_chats(deps.auth.accounts))]
         worker = shared.OFFICE_WORKER
         try:
             if worker:
@@ -69,9 +80,9 @@ def lifespan(deps):
             app.state.draining = True
             workers.shutdown()
             await app.state.runs.close()
-            writer.cancel()
-            tidier.cancel()
-            await asyncio.gather(writer, tidier, return_exceptions=True)
+            for helper in helpers:
+                helper.cancel()
+            await asyncio.gather(*helpers, return_exceptions=True)
             if deps.usage_db.degraded:
                 await asyncio.gather(asyncio.to_thread(deps.usage_db.flush), return_exceptions=True)
             if poller:
@@ -129,7 +140,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
               backups: Optional["Backups"] = None, embed_batch_ms: float = 4, adaptive_gpu: bool = False, peer=None):
     from fastapi import FastAPI
     from fastapi.staticfiles import StaticFiles
-    from . import api_accounts, api_admin, api_chat, api_files, api_kb, api_monitor, api_ollama, api_requests
+    from . import api_accounts, api_admin, api_chat, api_files, api_kb, api_monitor, api_ollama, api_requests, api_second_step
     from .api_engines import Engines
     from .api_guard import add_guard
     from .api_usage import Usage
@@ -169,7 +180,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
         attached_files=api_requests.attached_files, user_text=api_requests.user_text, has_images=api_requests.has_images,
         clean_client_tools=api_requests.clean_client_tools, require_model=engines.require_model, do_embed=engines.do_embed)
     deps.generation = GenerationService(app.state.router, deps)
-    for area in (api_monitor, api_accounts, api_kb, api_admin, api_ollama, api_files, api_chat):
+    for area in (api_monitor, api_accounts, api_second_step, api_kb, api_admin, api_ollama, api_files, api_chat):
         area.register(app, deps)
     app.add_route("/mcp", OfficeEndpoint(deps), methods=["POST"])
     return app

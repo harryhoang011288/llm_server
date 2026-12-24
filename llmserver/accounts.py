@@ -15,7 +15,7 @@ import time
 import uuid
 from typing import List, Optional
 
-from . import chat_store
+from . import audit, chat_search, chat_store, second_step
 from .db_metrics import DbMetrics
 from .paths import HERE
 from .settings import PAGE
@@ -141,36 +141,6 @@ EXTRA_ENDPOINTS = ("tool result", "summary", "plan preview")
 EXTRAS_PER_MESSAGE, EXTRAS_FREE = 8, 2
 
 
-def chat_matches(raw, term):
-    """Search saved text, including older JSON with escaped Unicode, without matching image bytes."""
-    import unicodedata
-
-    def fold(s):
-        return unicodedata.normalize("NFC", s).casefold()
-
-    try:
-        chat = json.loads(raw)
-    except (ValueError, TypeError, RecursionError):
-        return False
-    if not isinstance(chat, dict):
-        return False
-    needle = fold(term)
-
-    def matches(obj, fields):
-        return isinstance(obj, dict) and any(isinstance(obj.get(k), str) and needle in fold(obj[k]) for k in fields)
-
-    if matches(chat, ("title",)):
-        return True
-    for msg in chat.get("messages", []) if isinstance(chat.get("messages"), list) else []:
-        if not isinstance(msg, dict):
-            continue
-        if matches(msg, ("text", "answer", "content", "reasoning")) or matches(msg.get("canvas"), ("text",)):
-            return True
-        if isinstance(msg.get("files"), list) and any(matches(f, ("name", "text", "preview")) for f in msg["files"]):
-            return True
-    return False
-
-
 def _locked(method):
     """One change to the users at a time, so a check (name free, last admin) still holds at the write."""
     @functools.wraps(method)
@@ -188,7 +158,6 @@ class Accounts:
         self.path = os.path.abspath(path)
         self.config_path = config_path
         self.db = sqlite3.connect(path, check_same_thread=False)
-        self.db.create_function("chat_matches", 2, chat_matches)
         self.metrics = DbMetrics()
         self.lock = threading.RLock()
         with self.lock:
@@ -208,20 +177,31 @@ class Accounts:
                 CREATE TABLE IF NOT EXISTS login_failures (ip TEXT, t REAL);
                 CREATE INDEX IF NOT EXISTS idx_login_failures ON login_failures(ip, t);
             """)
-            self.db.executescript(chat_store.SCHEMA)
+            self.db.executescript(chat_store.SCHEMA + chat_search.SCHEMA + audit.SCHEMA)
             self._init_chat_metadata()
             cols = [r[1] for r in self.db.execute("PRAGMA table_info(users)")]
             if "must_change" not in cols:  # added for public servers (short old passwords)
                 self.db.execute("ALTER TABLE users ADD COLUMN must_change INTEGER DEFAULT 0")
+            if "second_step" not in cols:  # what second_step.py keeps, as JSON
+                self.db.execute("ALTER TABLE users ADD COLUMN second_step TEXT")
             if not self.db.execute("SELECT 1 FROM users").fetchone():
                 # First start: the admin account takes over the existing password, if any.
                 old = read_json(config_path).get("password_hash") if config_path else None
                 self.db.execute("INSERT INTO users (id, username, role, pw_hash, created, limits) "
                                 "VALUES (?, 'admin', 'admin', ?, ?, '{}')", (uuid.uuid4().hex[:10], old, time.time()))
             self.db.commit()
+        # Searches read a lot. On their own connection they don't hold up everyone else's requests.
+        self.reader, self.reading = sqlite3.connect(path, check_same_thread=False), threading.Lock()
+        self.reader.create_function("chat_matches", 2, chat_search.chat_matches, deterministic=True)
+        self.reader.execute("PRAGMA query_only=ON")
+
+    def close(self):
+        self.reader.close()
+        self.db.close()
 
     # ---- users
-    COLS = ["id", "username", "role", "pw_hash", "created", "disabled", "limits", "token_version", "must_change"]
+    COLS = ["id", "username", "role", "pw_hash", "created", "disabled", "limits", "token_version", "must_change",
+            "second_step"]
 
     def _row(self, r) -> Optional[dict]:
         if not r:
@@ -230,6 +210,7 @@ class Accounts:
         u["limits"] = {**DEFAULT_LIMITS, **json.loads(u["limits"] or "{}")} if u["role"] != "admin" else {}
         u["disabled"] = bool(u["disabled"])
         u["must_change"] = bool(u["must_change"])
+        u["second_step"] = bool(u["second_step"])   # only whether it's on: the secret stays here
         return u
 
     def get(self, uid: Optional[str]) -> Optional[dict]:
@@ -259,7 +240,8 @@ class Accounts:
     @staticmethod
     def public(u: dict) -> dict:
         return {k: u[k] for k in ("id", "username", "role", "created", "disabled", "limits")} | \
-               {"has_password": bool(u.get("pw_hash")), "must_change": bool(u.get("must_change"))}
+               {"has_password": bool(u.get("pw_hash")), "must_change": bool(u.get("must_change")),
+                "second_step": bool(u.get("second_step"))}
 
     @staticmethod
     def check_username(name: str) -> str:
@@ -371,6 +353,24 @@ class Accounts:
             self.db.execute("DELETE FROM users WHERE id = ?", (uid,))
             self.db.commit()
 
+    def set_second_step(self, uid: str, saved: Optional[dict], sign_out=False):
+        """Turns the second sign-in step on (what second_step.start() returned) or off (None)."""
+        with self.lock:
+            self.db.execute("UPDATE users SET second_step = ?, token_version = token_version + ? WHERE id = ?",
+                            (json.dumps(saved) if saved else None, int(sign_out), uid))
+            self.db.commit()
+
+    @_locked
+    def second_step_passes(self, uid: str, given: str) -> bool:
+        """Checks a code. Each works once, also when two devices send it at the same time."""
+        row = self.db.execute("SELECT second_step FROM users WHERE id = ?", (uid,)).fetchone()
+        if not row or not row[0]:
+            return True
+        saved = second_step.check(json.loads(row[0]), given)
+        if saved:
+            self.set_second_step(uid, saved)
+        return bool(saved)
+
     def require_change(self, uid: str):
         """This user must choose a new password before doing anything else."""
         with self.lock:
@@ -396,6 +396,15 @@ class Accounts:
         with self.lock:
             self.db.execute("DELETE FROM login_failures WHERE ip = ?", (ip,))
             self.db.commit()
+
+    # ---- the admin log
+    def log_admin(self, username: str, ip: str, action: str, about: str = "", once_in: float = 0):
+        with self.lock, self.db:
+            audit.write(self.db, username, ip, action, about, once_in)
+
+    @_locked
+    def admin_log(self, before: Optional[int] = None) -> List[dict]:
+        return audit.read(self.db, before)
 
     # ---- chats (each user only ever sees their own)
     def _init_chat_metadata(self):
@@ -428,22 +437,41 @@ class Accounts:
 
     def list_chats(self, uid: str, q: Optional[str] = None, folder=None, favorites=False) -> List[dict]:
         sql = ("SELECT c.id, c.title, c.updated, m.assistant, m.folder, m.favorite "
-               "FROM chats c JOIN chat_meta m USING(user_id, id) WHERE c.user_id = ?")
-        args = [uid]
+               "FROM chats c JOIN chat_meta m USING(user_id, id) WHERE c.user_id = :uid")
+        args = {"uid": uid, "folder": folder, "q": q, "needle": chat_search.fold(q or "")}
         if folder is not None:
-            sql += " AND m.folder = ?"
-            args.append(folder)
+            sql += " AND m.folder = :folder"
         if favorites:
             sql += " AND m.favorite = 1"
-        if q:
-            sql += """ AND (instr(lower(c.title), lower(?)) OR chat_matches(c.data, ?) OR EXISTS (
-                SELECT 1 FROM chat_messages x WHERE x.user_id=c.user_id AND x.id=c.id
-                AND chat_matches('{"messages":[' || x.data || ']}', ?)))"""
-            args += [q, q, q]
-        with self.lock:
-            rows = self.db.execute(sql + " ORDER BY c.updated DESC LIMIT 500", args).fetchall()
+        sql += (chat_search.MATCH if q else "") + " ORDER BY c.updated DESC LIMIT 500"
+        with self.metrics.measure("chat_search" if q else "chat_list", self.reading):
+            rows = self.reader.execute(sql, args).fetchall()
         return [{"id": cid, "title": title, "updated": updated, "assistantId": aid,
                  "folder": name, "favorite": bool(star)} for cid, title, updated, aid, name, star in rows]
+
+    def index_chats(self, seconds=0.2) -> int:
+        """Stores the words of chats that an older version saved, for up to this long. Returns how many are left."""
+        end = time.monotonic() + seconds
+        with self.reading:
+            todo = self.reader.execute(f"""SELECT c.user_id, c.id, c.updated, m.bytes FROM chats c
+                JOIN chat_meta m USING(user_id, id) WHERE NOT {chat_search.CURRENT.format("")}""").fetchall()
+        for done, (uid, cid, updated, size) in enumerate(todo):
+            if done and time.monotonic() > end:
+                return len(todo) - done
+            try:
+                with self.reading, self.reader:
+                    self.reader.execute("BEGIN")
+                    chat = chat_store.load(self.reader, uid, cid)[0]
+            except (ValueError, RecursionError):
+                chat = None     # unreadable: no search finds it, and no page opens it
+            messages = chat.get("messages") if isinstance(chat, dict) else None
+            with self.lock, self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                if self.db.execute("""SELECT 1 FROM chats c JOIN chat_meta m USING(user_id, id) WHERE c.user_id=? AND c.id=?
+                                   AND c.updated IS ? AND m.bytes IS ?""", (uid, cid, updated, size)).fetchone():
+                    chat_search.store(self.db, "main", uid, cid, chat.get("title") if isinstance(chat, dict) else None,
+                                      messages if isinstance(messages, list) else [], 0, updated, size)
+        return 0
 
     def chat_folders(self, uid):
         with self.lock:

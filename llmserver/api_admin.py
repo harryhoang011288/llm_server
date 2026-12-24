@@ -1,5 +1,6 @@
 """Admin areas: tools, settings, connect info, backups, the model manager."""
 
+import argparse
 import asyncio
 import copy
 import threading
@@ -57,7 +58,8 @@ def register(app, deps):
         return {"ok": True, "tools": shared.TOOLS.listing(), "problems": shared.TOOLS.problems}
 
     @app.patch("/api/tools/{name}")
-    def tools_set(name: str, body: dict):
+    def tools_set(name: str, body: dict, request: Request):
+        request.state.about = f"{name} {'on' if body.get('enabled') else 'off'}"
         try:
             shared.TOOLS.set_enabled(name, bool(body.get("enabled")))
         except (KeyError, AttributeError):
@@ -214,9 +216,18 @@ def register(app, deps):
             changes.update(draft=enabled, draft_model=path or "")
         return candidate, changes
 
+    def changed(changes, sched):
+        """For the admin log. The page sends settings that stay the same too."""
+        now = {**vars(getattr(backend, "args", None) or argparse.Namespace()), "parallel": sched.parallel}
+        for k, v in changes.items():
+            if k == "brave_api_key":
+                yield "web search key " + ("set" if v else "removed")
+            elif v != (now.get(k) or "" if k == "draft_model" else now.get(k)):
+                yield f"{k.replace('_', ' ')} {os.path.basename(v) if k == 'draft_model' else v}"
+
     @app.post("/app/v1/settings")
     @app.post("/api/settings")
-    def set_settings(body: dict):
+    def set_settings(body: dict, request: Request):
         with settings_lock:
             if getattr(backend, "configuring", False):
                 raise HTTPException(409, "An engine settings change is still in progress")
@@ -231,6 +242,8 @@ def register(app, deps):
                     getattr(candidate, k) != getattr(backend.args, k, None) for k in changes)
             if "brave_api_key" in body:
                 changes["brave_api_key"] = str(body["brave_api_key"] or "").strip()
+
+            request.state.about = ", ".join(changed(changes, sched)) or None
 
             def commit():
                 if changes and auth.config_path:
@@ -314,7 +327,8 @@ def register(app, deps):
                 "status": getattr(backend, "status", "ok"), "folder": m.dir}
 
     @app.post("/api/models/activate")
-    def activate(body: dict):
+    def activate(body: dict, request: Request):
+        request.state.about = os.path.basename(body_path(body))
         with settings_lock:
             return activate_idle(body)
 
@@ -328,7 +342,8 @@ def register(app, deps):
         return {"ok": True}
 
     @app.post("/api/models/delete")
-    def delete_model(body: dict):
+    def delete_model(body: dict, request: Request):
+        request.state.about = os.path.basename(body_path(body))
         try:
             mgr().delete(body_path(body))
         except (ValueError, OSError) as e:
@@ -336,8 +351,9 @@ def register(app, deps):
         return {"ok": True}
 
     @app.post("/api/downloads")
-    def start_download(body: dict):
+    def start_download(body: dict, request: Request):
         m = mgr()
+        request.state.about = f"{body.get('repo', '')}/{body.get('file', '')}"
         try:
             ids = [m.start_download(body.get("repo", ""), body.get("file", ""))]
             if body.get("mmproj"):  # vision file goes into the same folder
@@ -347,7 +363,8 @@ def register(app, deps):
         return {"ids": ids}
 
     @app.post("/api/downloads/{did}/cancel")
-    def cancel_download(did: str):
+    def cancel_download(did: str, request: Request):
+        request.state.about = next((d["file"] for d in mgr().download_list() if d["id"] == did), None)
         mgr().cancel(did)
         return {"ok": True}
 

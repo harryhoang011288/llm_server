@@ -2,6 +2,8 @@
 import json
 import time
 
+from . import chat_search
+
 MAX_SIZE = 40 * 1024 * 1024
 MEMBER_MB = 500  # all saved chats of one member, unless the admin sets another limit (chats_mb)
 
@@ -89,11 +91,15 @@ def write(db, uid, cid, chat, *, attached=False, prefix=(0, 0), limited=True):
         updated = float(chat.get("updated") or time.time())
     except (TypeError, ValueError, OverflowError):
         raise ValueError("updated must be a number") from None
+    # Messages before `start` keep their words, if these belong to the chat as it is now.
+    searchable = not start or chat_search.is_current(db, schema, uid, cid)
     db.execute(f"""INSERT INTO {schema}.chats(user_id,id,title,updated,data) VALUES(?,?,?,?,?)
         ON CONFLICT(user_id,id) DO UPDATE SET title=excluded.title,updated=excluded.updated,data=excluded.data""",
                (uid, cid, title, updated, json.dumps(header)))
     db.execute(f"""INSERT INTO {schema}.chat_meta(user_id,id,bytes) VALUES(?,?,?)
         ON CONFLICT(user_id,id) DO UPDATE SET bytes=excluded.bytes""", (uid, cid, total))
+    if searchable:
+        chat_search.store(db, schema, uid, cid, chat.get("title"), messages, start, updated, total)
     db.execute(f"DELETE FROM {schema}.chat_messages WHERE user_id=? AND id=? AND pos>=?", (uid, cid, n))
     if not split:
         db.execute(f"DELETE FROM {schema}.chat_layout WHERE user_id=? AND id=?", (uid, cid))
