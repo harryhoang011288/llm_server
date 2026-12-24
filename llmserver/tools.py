@@ -26,7 +26,7 @@ TOOL_NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
 class Tool:
     """One server-side tool: an OpenAI function definition plus the Python function that runs it."""
 
-    office_file = False  # Bundled file tools also available through the general chat loop.
+    office_file = False  # Bundled tools that save a file. Normal chat hides them when nobody asked for one.
 
     def __init__(self, name: str, description: str, parameters: Optional[dict], run, source: str = "built-in",
                  timeout: float = TOOL_TIMEOUT, max_output: int = TOOL_OUTPUT, requires: Optional[str] = None,

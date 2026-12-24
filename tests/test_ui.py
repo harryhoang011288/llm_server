@@ -1471,6 +1471,39 @@ def test_office_chat(browser, make_server, tmp_path):
     pg.context.close()
 
 
+def test_office_steps_leave_questions_to_normal_chat(browser, make_server, tmp_path):
+    """The page decides which options and files each request carries, so check the split with its real requests."""
+    from conftest import FAKE_ENGINE
+    from test_office_mcp import sales
+
+    server = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
+    pg = page(browser, server)
+    ready(pg)
+    source = tmp_path / "Sales.xlsx"
+    source.write_bytes(sales())
+    pg.set_input_files("#fileInput", str(source))
+    pg.wait_for_function("pendingFiles[0]?.id")
+
+    def ask(question):
+        before = len(server.engine_requests())
+        send(pg, question)
+        reply = pg.evaluate("current.messages.at(-1)")
+        assert reply["answer"], reply
+        return [(s["tool"], s["status"]) for s in reply.get("searches") or []], server.engine_requests()[before:]
+
+    used, _ = ask('Which department earns the most? tool:analyze_table {"operation":"top","column":"Revenue","limit":1}')
+    assert used == [("analyze_table", "done")]
+    used, asked = ask("Write a Python function to validate an email address. tool:draft_email {}")
+    assert not used and all(r["tool_choice"] != "required" for r in asked)
+    # The writer needs the conversation. Without it "our results" means nothing.
+    used, asked = ask('Create a Word document about our results. tool:create_report {"title":"Results","content":"Design leads."}')
+    assert used == [("create_report", "done")]
+    writing = next(r for r in asked if r["tool_choice"] == "required")
+    assert writing["roles"] == ["system", "user", "assistant", "user", "assistant", "user"]
+    assert pg.locator(".downloads .dl").count() == 1 and not pg.errors
+    pg.context.close()
+
+
 def test_office_extended_browser(browser, make_server, tmp_path):
     """Same prompts and artifact checks as the live catalog, with deterministic inference."""
     import json

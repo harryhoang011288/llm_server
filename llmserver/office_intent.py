@@ -283,6 +283,39 @@ def protect_fallback(instruction, has_files):
     return has_files or read_request(instruction) or not office_scope.change_request(instruction)
 
 
+_FILE_WORD = (r"(?:files?|word|excel|powerpoint|pdf|docx|xlsx|pptx|csv|documents?|reports?|presentations?|slides?|"
+              r"spreadsheets?|workbooks?|downloads?|tệp|tập tin|tài liệu|báo cáo|bảng tính|bản trình chiếu|"
+              r"bài thuyết trình)")
+_FILE = re.compile(r"\b" + _FILE_WORD + r"\b")
+# Refusing a file or an edit. "Don't make it too long" only says what goes into one.
+_NO_FILE = re.compile(
+    r"\b(?:do not|don['’]t|didn['’]t|never|no need to|without|not to|đừng|chớ|không|chưa cần|khoan)\s+(?:\w+\s+){0,3}?"
+    r"(?:creat\w*|mak\w*|writ\w*|sav\w*|export\w*|generat\w*|edit\w*|chang\w*|updat\w*|set|want|need|send|"
+    r"tạo|lập|soạn|viết|lưu|xuất|sửa|đổi|ghi|cập nhật|cần|muốn|gửi)\b"
+    r"(?:(?:\s+(?:it|this|that|anything|nó|gì(?: cả)?))?\s*(?=[.,;!?]|$)|"
+    r"(?:\s+[\w-]+){0,3}?(?:\s+(?:" + _FILE_WORD + r"|(?:cell|ô) [a-z]{1,3}\d+))+\b)|"
+    r"\bno(?:\s+" + _FILE_WORD + r")+\b")
+_CANCELLED = re.compile(r"\b(?:scratch that|never ?mind|forget (?:it|that)|changed my mind|cancel (?:it|that)|"
+                        r"không làm nữa|thôi khỏi|bỏ qua yêu cầu)\W*$")
+_HOW_TO = re.compile(r"(?:how(?! about)|why|explain|show me how|teach me|hướng dẫn|làm sao|làm thế nào|cách|tại sao|"
+                     r"vì sao|giải thích)\b")
+_THEN = re.compile(r"\b(?:then|and|also|sau đó|rồi|và)\b|[.;,!?]\s+")
+
+
+def allow_writers(prompt):
+    """Offer normal chat's file tools unless the user refuses a file, asks how to do it, or only looks something up."""
+    if not prompt:
+        return True  # too long to judge
+    text = " ".join(mask_literals(LINK.sub(" ", prompt)).split())
+    if _CANCELLED.search(text):
+        return False
+    text = _NO_FILE.sub(" ", text).strip()
+    if _HOW_TO.match(text) or office_scope._LOOKUP.match(text):
+        # "Explain X and put it in a Word file" still asks for one.
+        return any(office_scope._CHANGE.search(part) for part in _THEN.split(text)[1:])
+    return bool(office_scope._CHANGE.search(text) or _FILE.search(text))
+
+
 def selection_text(text):
     """Collapse polite wrappers only for matching, after masking data and checking for refusals."""
     text = re.sub(r"\b(tra|lấy|trích|chỉ|tìm|làm|đọc|viết|tạo|soạn|dịch|nhập|điền) giúp(?: mình| tôi)?\b", r"\1", text)

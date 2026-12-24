@@ -3,6 +3,7 @@ import re
 
 from .office_actions import DOCUMENTS, TABLES, export_requested, extension, package_requested
 from .office_intent import LINK, LITERAL, mask_literals, named_files
+from .office_scope import request_for
 
 LABELS = {
     "web_research": "Research the topic and collect evidence",
@@ -30,6 +31,14 @@ LOOKUPS = {"web_search_advanced", "web_search_documents", "web_search_news", "we
 SINGLE = {"web_monitor_changes", "web_extract_table"}
 TRANSLATION = re.compile(r"\b(?:(?:need|want|prepare|make|provide|get) (?:a |an )?([\w-]+) translation|"
                          r"(?:cần|muốn|tạo|làm) (?:một )?bản dịch (tiếng [\w-]+))\b", re.I)
+
+# The email itself gets written, not an email address, signature or campaign.
+_WRITE = "draft|compose|write|prepare|soạn"
+_SAYING = r"(?: (?!marketing)\w+ing\b.*)?"  # "an email confirming the date"
+EMAIL = request_for(r"(?<!địa chỉ )e-?mails?(?: (?:reply|response|message|draft))?" + _SAYING,
+                    r"thư điện tử|e-?mails?(?= (?:xin|hỏi|báo|mời|cảm ơn|gửi|nhắc|xác nhận|thông báo|trả lời|phản hồi))",
+                    _WRITE)
+REPLY = request_for(r"(?:reply|replies|response|answer)" + _SAYING, r"(?:thư |câu )?(?:trả lời|phản hồi)", _WRITE)
 
 
 def actions(text, extensions, *, urls, local=False):
@@ -112,7 +121,7 @@ def actions(text, extensions, *, urls, local=False):
         if timeline and has(
                 r"create|make|build|draw|generate|prepare|turn|produce|export|tạo|vẽ|lập"):
             steps.append("project_timeline")
-    if has(r"draft|compose|write|prepare|soạn") and has(r"e-?mail|reply|thư điện tử"):
+    if has(EMAIL) or has(REPLY) and has(r"e-?mails?|thư điện tử"):
         steps.append("email_draft")
     if (extensions or steps) and has(r"executive (?:summary|brief(?:ing)?|report)|management (?:briefing|report)|"
                                     r"báo cáo (?:tóm tắt )?(?:cho ban )?(?:điều hành|lãnh đạo)"):
