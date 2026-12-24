@@ -68,6 +68,12 @@ def matches_ranking(rows, expected):
 def spreadsheet(buf, op, args, result, store):
     from openpyxl import load_workbook
     from openpyxl.utils.cell import coordinate_to_tuple
+    if op == "excel_batch":
+        from office_tools._excel_edits import verify_edit
+        return verify_edit(buf.getvalue(), args, result)
+    if op == "data_filter" and args.get("query"):
+        from office_tools._excel_analysis import verify_transform
+        return verify_transform(buf.getvalue(), store, args, result)
     book = load_workbook(buf, read_only=True, keep_links=False)
     try:
         sheet = book[args["sheet"]] if op == "excel_write" and args["sheet"] else book.worksheets[0]

@@ -3,12 +3,12 @@ import json
 import re
 import unicodedata
 
-from .office_intent import action_text, mask_literals
+from .office_intent import LITERAL, action_text, mask_literals
 from .office_mcp import artifact_path
 from .office_pool import MODE, PUBLIC
 
 OUTPUTS = {
-    "xlsx": "excel_create excel_write data_filter data_aggregate pdf_extract_tables web_extract_table "
+    "xlsx": "excel_create excel_write excel_batch data_filter data_aggregate pdf_extract_tables web_extract_table "
             "web_save_sources extract_action_items invoice_extract expense_reconcile project_timeline",
     "docx": "word_create word_apply_template word_edit word_find_replace word_add_comments meeting_minutes executive_report",
     "pptx": "ppt_create ppt_edit_slide ppt_speaker_notes ppt_insert_chart ppt_apply_template",
@@ -29,6 +29,7 @@ CHECKS = {
     "png": "Check the chart image and bar count.",
     "data_aggregate": "Recalculate the group values and compare the saved ranking.",
     "data_profile": "Count missing and numeric values in each column.",
+    "data_analyze": "Check the selected data and calculate a read-only result.",
     "excel_inspect": "Resolve worksheet names and headers before analysis.",
     "web_verify_claims": "Check each claim against its cited excerpts.",
     "expense_reconcile": "Check reference counts and reconciliation status.",
@@ -49,6 +50,14 @@ def valid_output(op, result, used, target=None):
     stem, _, suffix = data["name"].rpartition(".")
     if not stem or suffix.casefold() != (target if op in {"file_convert", "document_translate"} else FORMAT[op]):
         return False
+    if op == "data_filter":
+        # The report uses these counts and the chart can bind saved headers.
+        # Very wide tables legitimately omit the optional column preview.
+        saved, matched = data.get("saved_rows"), data.get("matched_rows")
+        columns = data.get("columns")
+        return (type(saved) is int and type(matched) is int and 0 <= saved <= matched and
+                ("columns" not in data or isinstance(columns, list) and 1 <= len(columns) <= 100
+                 and all(isinstance(h, str) and h.strip() for h in columns) and len(set(columns)) == len(columns)))
     if op == "data_aggregate":
         cols, rows = data.get("columns"), data.get("rows")
         saved, groups = data.get("saved_rows"), data.get("groups")
@@ -60,6 +69,25 @@ def valid_output(op, result, used, target=None):
                 and all(isinstance(row, list) and len(row) == 2 and isinstance(row[0], str)
                         and type(row[1]) in (int, float) for row in rows))
     return True
+
+
+def result_title(question, name):
+    """Resolve separate chart and report titles without taking a quoted filter value."""
+    start = 0
+    labels = []
+    for literal in LITERAL.finditer(question):
+        prefix = question[start:literal.start()].rstrip()
+        start = literal.end()
+        if not re.search(r"\b(?:titled|with (?:the )?title|(?:có |với )?tiêu đề(?: là)?)\s*:?$", prefix, re.I):
+            continue
+        subjects = re.findall(r"\b(chart|graph|plot|biểu đồ|report|báo cáo)\b", prefix, re.I)
+        if subjects:
+            chart = subjects[-1].casefold() in ("chart", "graph", "plot", "biểu đồ")
+            if chart == (name == "chart_create"):
+                labels.append(literal[0][1:-1])
+    if len(labels) > 1:
+        raise ValueError("Specify one title per chart or report.")
+    return labels[0] if labels else None
 
 
 def describe(step, operation, tools):
@@ -108,11 +136,12 @@ def inspection_answer(question, sheets):
     count = re.search(r"\b(?:(?:how many|number of|count(?: the)?|bao nhiêu|mấy|số(?: lượng)?) "
                       r"(?:(?:work)?sheets?|tabs?|trang tính)|(?:work)?sheet count)\b", text)
     names = re.search(r"\b(?:(?:work)?sheet names?|(?:work)?sheets? (?:are )?(?:called|named)|"
-                      r"(?:what|which|list|show|inspect|names? of) (?:all |the |workbook )*(?:(?:work)?sheets|tabs)|"
-                      r"tên (?:các )?(?:trang tính|sheet)|(?:trang tính|sheet) (?:nào|có tên gì)|"
+                      r"(?:what|which|list|show|inspect|names? of|inventory of|list of) "
+                      r"(?:all |the |workbook )*(?:(?:work)?sheets|tabs)|"
+                      r"tên (?:tất cả )?(?:các )?(?:trang tính|sheet|tab)|(?:trang tính|sheet) (?:nào|có tên gì)|"
                       r"(?:liệt kê|xem) (?:các )?(?:trang tính|sheet))\b", text)
-    headers = re.search(r"\b(?:headers?|column names?|structure|inspect (?:the |this )?(?:workbook|spreadsheet)|"
-                        r"tiêu đề|tên (?:các )?cột|cấu trúc)\b", text)
+    headers = re.search(r"\b(?:headers?|column (?:names?|headings?|titles?)|structure|inspect (?:the |this )?(?:workbook|spreadsheet)|"
+                        r"tiêu đề|tên (?:các )?cột|các cột .{1,60}có tên|cấu trúc)\b", text)
     if not (count or names or headers):
         return None
     vi = re.search(r"\b(?:trang tính|bao nhiêu|mấy|số|liệt kê|tên|tiêu đề|cấu trúc|bảng tính|nào|tiếng việt)\b", text)

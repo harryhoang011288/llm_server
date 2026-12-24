@@ -138,7 +138,7 @@ def test_schema_budget():
     size = sum(len(json.dumps(t.spec(), ensure_ascii=False, separators=(",", ":"))) for t in catalog())
     assert size <= 0.6 * 31251
     assert set(operations()) == set(PUBLIC)
-    assert sum(map(len, FAMILIES.values())) == len(PUBLIC) == 60
+    assert sum(map(len, FAMILIES.values())) == len(PUBLIC) == 62
 
 
 @pytest.mark.parametrize("op, file, prompt, expected", [
@@ -190,14 +190,14 @@ def test_correct_one_invalid_call(op, file, prompt, expected):
 
 def test_file_scope_and_restricted_grants():
     registry = ToolRegistry(None, None)
-    # Ten private searches and all fifteen family permission boundaries.
+    # Ten private searches and all sixteen family permission boundaries.
     for suffix in ("docx", "xlsx", "pdf", "pptx", "txt"):
         for prefix in ('Search for "secret" in', 'Tìm "bí mật" trong'):
             prompt = f"{prefix} Contract.{suffix}".casefold()
             assert local_scope(prompt)
             assert stages(prompt, suffix) == ["office_search_content"]
     grouped = [name for name, modes in FAMILIES.items() if len(modes) > 1]
-    assert len(grouped) == 15
+    assert len(grouped) == 16
     for name in grouped:
         ops = list(FAMILIES[name].values())
         user = {"role": "member", "limits": {"web": True, "tools": [ops[0]]}}

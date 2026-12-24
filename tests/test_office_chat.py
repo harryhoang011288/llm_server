@@ -9,7 +9,7 @@ from openpyxl import load_workbook
 from pypdf import PdfReader
 
 from conftest import FAKE_ENGINE, set_password
-from llmserver.office_chat import LABELS, cell_literal, route, row_comparison
+from llmserver.office_chat import LABELS, route, row_comparison
 from llmserver.office_workflows import links
 from llmserver.office_pool import PUBLIC
 from test_office_mcp import operation, BASE_NAMES, NAMES, sales, upload, verify_report
@@ -280,25 +280,28 @@ def test_presentation_topics(server):
 
 @pytest.mark.parametrize("amount,value", [
     ("1000", "1000"), ("1,000", "1000"), ("$1,250,000.50", "1250000.50"), ("$ 500", "500"), ("1.200.000", "1200000"),
-    ("100.000đ", "100000"), ("₫100.000", "100000"), ("1.234,5", "1234.5"), ("100.000", "100.000")])  # the last: like the file
+    ("100.000đ", "100000"), ("₫100.000", "100000"), ("25.000 VND", "25000"), ("100.000", "100.000")])  # the last: like the file
 def test_amounts_in_a_request_are_never_ignored(amount, value):
     """An amount that isn't understood means a ranking over all rows, without a word about it."""
     assert row_comparison(f"Rank departments with Revenue over {amount} by total Revenue") == {
         "column": "Revenue", "operator": "gt", "value": value}
+    assert row_comparison(f"Lọc các dòng có Doanh_thu từ {amount.replace('$ ', '$')} trở lên rồi lưu", ["Doanh_thu"]) == {
+        "column": "Doanh_thu", "operator": "gte", "value": value}
 
 
-@pytest.mark.parametrize("amount", ["5 triệu", "1,5 tỷ đồng", "100k", "5 million"])
-def test_scaled_amounts_are_asked_back(amount):
+@pytest.mark.parametrize("amount,hint", [
+    ("5 triệu", "all its digits"), ("100k", "all its digits"), ("1.5k", "all its digits"), ("2tr", "all its digits"),
+    ("5 million", "all its digits"), ("1.2.3", "all its digits"), ("1,5 tỷ đồng", "decimal point"), ("1.234,5", "decimal point")])
+def test_unusable_amounts_are_asked_back(amount, hint):
     """5 million isn't 5. The file's own unit can be millions, so it isn't multiplied either."""
-    with pytest.raises(ValueError, match="all its digits"):
+    with pytest.raises(ValueError, match=hint):
         row_comparison(f"Rank departments with Revenue over {amount} by total Revenue")
 
 
-def test_amounts_for_one_cell():
-    assert [cell_literal(t) for t in (" thành 25.000", " to 1.200.000", " to 12.5", " to 192.168.100.200")] == [
-        25000, 1200000, 12.5, "192.168.100.200"]
-    with pytest.raises(ValueError, match="Write 25000 or 25"):
-        cell_literal(" to 25.000")
+def test_words_and_codes_are_not_amounts():
+    assert row_comparison("Create a chart of Turnover 100k by Region") is None
+    assert row_comparison("Filter rows where Size is 100k.")["value"] == "100k"
+    assert row_comparison('Filter rows where Note contains "over 1.200.000đ".')["value"] == "over 1.200.000đ"
 
 
 def test_answer_says_how_unclear_amounts_were_read(server):

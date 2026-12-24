@@ -69,16 +69,10 @@ def values(row):
 
 
 @tool
-def excel_inspect(store, file_id: FileId):
+def excel_inspect(store, file_id: FileId, detail: dict | None = None):
     """Discover worksheet names, dimensions and first-row headers before reading or analyzing an XLSX."""
-    with workbook(store, file_id) as book:
-        require(len(book.worksheets) <= 50, "Inspect workbooks with at most 50 worksheets.")
-        sheets = []
-        for ws in book.worksheets:
-            first = next(ws.iter_rows(max_row=1, max_col=min(ws.max_column or 30, 30), values_only=True), ())
-            sheets.append({"sheet": ws.title, "rows": ws.max_row, "columns": ws.max_column,
-                           "first_30_headers": [str(v if v is not None else "")[:100] for v in first]})
-        return {"sheets": sheets}
+    from ._excel_navigation import inspect_sheets
+    return inspect_sheets(store, file_id, detail)
 
 
 @tool
@@ -151,17 +145,38 @@ def excel_write(store, file_id: FileId, rows: Rows, start_cell: str, sheet: str 
         return save_book(store, book, filename)
 
 
+@tool(writes=True)
+def excel_batch(store, file_id: FileId, changes: Annotated[list[dict], Field(min_length=1, max_length=50)],
+                sheet: str = "", filename: str = "Edited.xlsx"):
+    """Apply explicit changes to one worksheet of a new copy. Use formula only for a requested formula."""
+    from ._excel_edits import edit
+    return edit(store, file_id, sheet, filename, changes)
+
+
+@tool
+def data_analyze(store, file_id: FileId, analysis: dict, sheet: str = ""):
+    """Calculate statistics, inspect formulas or preview changes without saving any file."""
+    if analysis["kind"] == "preview":
+        from ._excel_edits import preview
+        return preview(store, file_id, sheet, analysis["changes"])
+    if analysis["kind"] == "formulas":
+        from ._excel_edits import audit
+        return audit(store, file_id, sheet, analysis.get("cell", ""))
+    from ._excel_analysis import analyze
+    return analyze(store, file_id, sheet, analysis)
+
+
 # FileStore assigns a new immutable ID to every upload and export. Check
 # ownership and expiry before every hit. Retain only small tables, never workbooks.
 _tables = OrderedDict()
 _table_lock = Lock()
 
 
-def table(store, file_id, sheet=""):
+def table(store, file_id, sheet="", *, header_row=1, cell_range=""):
     meta = store.get(file_id)
     if not getattr(store, "cache_tables", False):
-        return _read_table(store, file_id, sheet)
-    key = (store.user, file_id, meta["created"], sheet)
+        return _read_table(store, file_id, sheet, header_row, cell_range)
+    key = (store.user, file_id, meta["created"], sheet, header_row, cell_range)
     with _table_lock:
         now = monotonic()
         while _tables and next(iter(_tables.values()))[0] <= now:
@@ -170,7 +185,7 @@ def table(store, file_id, sheet=""):
     if cached:
         _, headers, rows = cached
         return list(headers), [list(row) for row in rows]
-    headers, rows = _read_table(store, file_id, sheet)
+    headers, rows = _read_table(store, file_id, sheet, header_row, cell_range)
     if (len(headers)*(len(rows)+1) <= 10000 and
             sum(len(str(v)) for row in [headers, *rows] for v in row) <= 100000):
         with _table_lock:
@@ -181,23 +196,28 @@ def table(store, file_id, sheet=""):
     return headers, rows
 
 
-def _read_table(store, file_id, sheet):
+def _read_table(store, file_id, sheet, header_row=1, cell_range=""):
+    from ._excel_navigation import table_bounds
+    require(type(header_row) is int and 1 <= header_row <= 1048576, "Use a positive header row.")
     ext = store.get(file_id)["name"].lower().rsplit(".", 1)[-1]
     if ext in ("csv", "tsv"):
+        require(not sheet, "CSV and TSV files have no worksheets.")
+        require(not cell_range, "Use header_row for a text table.")
         text = _decode_text(store.read(file_id, {ext}))
         reader = csv.reader(io.StringIO(text), delimiter="," if ext == "csv" else "\t")
         rows = []
-        for row in reader:
+        for i, row in enumerate(reader, 1):
+            if i < header_row:
+                continue
             require(len(row) <= 100 and (len(rows)+1)*max(1, len(row)) <= MAX_CELLS, "Table too large.")
             if row:
                 rows.append(row)
     else:
         with workbook(store, file_id) as book:
             ws = worksheet(book, sheet)
-            require(ws.max_row and ws.max_column and ws.max_column <= 100 and
-                    ws.max_row * ws.max_column <= MAX_CELLS, "Use a table up to 100 columns and 250,000 cells.")
+            bounds = table_bounds(ws, header_row, cell_range)
             rows = []
-            for row in ws.iter_rows():
+            for row in ws.iter_rows(**bounds):
                 require(all(c.data_type not in ("f", "e") for c in row),
                         "Formula or error cells found. Export values before analysis.")
                 rows.append(values(c.value for c in row))
@@ -254,8 +274,12 @@ def data_filter(store, file_id: FileId, column: str = "",
                 operation: Literal["eq", "ne", "gt", "lt", "gte", "lte", "contains"] = "eq",
                 value: str | int | float | None = None, sheet: str = "", filename: str = "Filtered.xlsx",
                 sort_by: str = "", sort: Literal["ascending", "descending", "asc", "desc"] = "ascending",
-                limit: Annotated[int, Field(ge=1, le=100)] | None = None):
+                limit: Annotated[int, Field(ge=1, le=100)] | None = None,
+                query: dict | None = None, other_file_id: FileId = ""):
     """Filter XLSX/CSV/TSV rows by one column. Comparisons gt/lt/gte/lte are numeric. Return a new XLSX file_id."""
+    if query is not None:
+        from ._excel_analysis import transform
+        return transform(store, file_id, sheet, filename, query, other_file_id)
     headers, rows = table(store, file_id, sheet)
     notes = []
     if column or value is not None:

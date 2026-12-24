@@ -84,7 +84,7 @@ def arithmetic(tokens, values):
         return str(answer)
 
 
-def review(data, sheet, cell=None):
+def review(data, sheet, cell=None, *, cell_range=None):
     import openpyxl
     from openpyxl.utils import get_column_letter as letter, coordinate_to_tuple
     from openpyxl.formula.tokenizer import Tokenizer
@@ -95,8 +95,16 @@ def review(data, sheet, cell=None):
     with closing(openpyxl.load_workbook(io.BytesIO(data), read_only=True, keep_links=False)) as book:
         path = book[sheet]._worksheet_path
         sheets = {s.title.casefold() for s in book.worksheets}
-    if cell:
-        cell = w.address(cell, True)[0]
+    # MCP requests can select a small rectangle. Analyze dependencies on the
+    # entire sheet once and narrow the report before truncating its details.
+    targets = None
+    if cell_range:
+        _, (left, top, right, bottom) = w.address(cell_range)
+        if (right-left+1)*(bottom-top+1) > 20 or cell:
+            raise ValueError("Choose one range of up to 20 cells.")
+        targets = [letter(col) + str(row) for row in range(top, bottom+1) for col in range(left, right+1)]
+    elif cell:
+        targets = [w.address(cell, True)[0]]
     records = {}
     nums = {}
     formulas = {}
@@ -192,8 +200,12 @@ def review(data, sheet, cell=None):
         item["steps"] = [explanations.get(fn.split(".")[-1], fn) for fn in funcs[:10]] or [
             "Direct reference or expression"
         ]
-        if cell:
+        if targets:
             item["formula_as_data"] = formula
+        if cell_range and len(toks) == 3 and toks[0].subtype == toks[2].subtype == "RANGE":
+            operation = {"+": "add", "-": "subtract", "*": "multiply", "/": "divide"}.get(toks[1].value)
+            if operation:
+                item["steps"] = [f"{operation} the two inputs in order"]
         if any(fn.endswith(("LOOKUP", "MATCH")) for fn in funcs):
             item["review"] = "Check lookup keys, exact matching and return range"
         if len(toks) <= 100:
@@ -212,7 +224,7 @@ def review(data, sheet, cell=None):
                 issues.append([ref, "division by zero"])
             except (KeyError, ValueError, ArithmeticError):
                 pass
-        if not cell or ref == cell:
+        if not targets or ref in targets:
             details.append(item)
         y, col = coordinate_to_tuple(ref)
         for dy, dx in ((1, 0), (0, 1)):
@@ -246,17 +258,22 @@ def review(data, sheet, cell=None):
     except CycleError as e:
         for ref in set(e.args[1]):
             issues.append([ref, "circular reference"])
-    if cell:
-        issues = [i for i in issues if i[0] == cell]
-    return dict(
+    if targets:
+        issues = [i for i in issues if i[0] in targets]
+    limit = 20 if cell_range else 12
+    result = dict(
         sheet=sheet,
         checked=len(formulas),
         warning="Static review only. Saved values may be stale. Decimal checks cover arithmetic and simple numeric SUM, AVERAGE, MIN and MAX ranges. Confirm in Excel.",
         finding_count=len(issues),
         findings=issues[:60],
-        details=details[:12],
-        truncated=len(issues) > 60 or len(details) > 12,
+        details=details[:limit],
+        truncated=len(issues) > 60 or len(details) > limit,
     )
+    if cell_range:
+        absent = [ref for ref in targets if ref not in records or records[ref].find(x.MAIN + "f") is None]
+        result.update(no_formula=absent, checked=len(targets)-len(absent))
+    return result
 
 
 def run(args, ctx):

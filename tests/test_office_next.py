@@ -14,11 +14,11 @@ from pypdf import PdfReader
 from reportlab.pdfgen.canvas import Canvas
 
 from office_tools._mcp_reports import font_path
-from test_office_mcp import call, connect, download, NEW_NAMES, upload
+from test_office_mcp import call, connect, download, NEW_NAMES, sales, upload
 
 
 def fixtures():
-    files = {}
+    files = {"Sales.xlsx": sales()}
     for name, value in [("Draft", "Monday"), ("Revision", "Tuesday")]:
         doc = Document()
         doc.add_heading("Schedule", 1)
@@ -104,6 +104,11 @@ def test_next_catalog(make_server):
                     return download(server, result)
                 return result
 
+            stats = await run("data_analyze", "Sales.xlsx", analysis={"kind": "median", "column": "Revenue"})
+            assert stats["value"] == 900
+            changes = [dict(kind="set", cell="C1", value="Total"), dict(kind="formula", cell="C2", formula="=SUM(B2:B8)")]
+            updated = load_workbook(await run("excel_batch", "Sales.xlsx", changes=changes))
+            assert updated.active["C1"].value == "Total" and updated.active["C2"].value == "=SUM(B2:B8)"
             draft = "Draft.docx"
             edit = await run("word_edit", draft, paragraph=2, text="New date")
             p = Document(edit).paragraphs[1]

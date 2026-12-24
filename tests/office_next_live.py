@@ -58,6 +58,11 @@ def exercise_catalog(browser, server, tmp_path, ocr_available=True):
                 results[operation(e)] = download.value.path().read_bytes()
         return msg.get("answer", ""), results
 
+    median, outputs = ask("Trung vị của cột Revenue trên trang tính Sales là bao nhiêu?", "data_analyze", "Sales.xlsx")
+    assert "900" in median and not outputs
+    _, updated = ask('Set cells: C1 = "Account"; C2 = "0047"', "excel_batch", "Sales.xlsx")
+    edited = load_workbook(io.BytesIO(updated["excel_batch"])).active
+    assert edited["C1"].value == "Account" and edited["C2"].value == "0047" and edited["B2"].value == 100.1
     _, revised = ask('Update paragraph 2 to "Launch Friday", add a comment to paragraph 2 saying "Confirm date", '
                      'export as PDF and package the results in a ZIP.',
                      'word_edit word_add_comments file_convert office_package_files', "Draft.docx")

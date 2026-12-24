@@ -2,6 +2,7 @@
 from io import BytesIO
 from types import SimpleNamespace
 
+from conftest import FAKE_ENGINE
 import pytest
 from openpyxl import Workbook, load_workbook
 
@@ -10,6 +11,8 @@ from llmserver.office_mcp import artifact_reply, operations
 from llmserver.office_verify import Pending
 from office_tools import _numbers, analyze_table, make_file, spreadsheets, workbook
 from office_tools._mcp_finance import amount
+from test_office_chat import CHAT
+from test_office_mcp import upload
 from workflow_examples import pdf
 
 BIG, SMALL = "1,000 times too big", "1,000 times too small"
@@ -148,6 +151,74 @@ def test_office_steps_add_up_amounts():
     assert BIG in result["note"]
     profile = operations()["data_profile"].func({"file_id": "sales.tsv"}, Pending(files))
     assert [c["numeric"] for c in profile["columns"]] == [0, 3]
+
+
+def test_table_answers_read_amounts():
+    """Answers without a file: "What is the total of Price?" said 120 for 45.000, 50.000 and 25.000."""
+    rows = [["A", "North", "45.000", "45.000 ₫"], ["B", "South", "50.000", "50.000 ₫"], ["C", "North", "25.000", "1.250.000 ₫"]]
+    files = Files({"items.tsv": tsv(["Item", "Region", "Price", "Fee"], *rows)})
+
+    def ask(kind, column, **options):
+        return operations()["data_analyze"].func(dict(file_id="items.tsv", analysis=dict(kind=kind, column=column, **options)),
+                                                 Pending(files))
+
+    total = ask("sum", "Price")
+    assert total["value"] == 120000 and "note" not in total  # the ₫ column shows how this table writes numbers
+    assert ask("sum", "Fee")["value"] == 1345000 and ask("max", "Fee")["value"] == 1250000
+    assert ask("sum", "Price", group_by=["Region"])["rows"] == [["North", 70000], ["South", 50000]]
+    assert ask("profile", "Price")["rows"] == [["Price", 0, 3, 3, 25000, 50000, 40000, 45000]]
+    assert ask("percentage", "Price", total_column="Fee")["value"] == pytest.approx(100 * 120000 / 1345000)
+    for limit in ("30.000", "30000", "30.000 ₫"):
+        found = ask("count", "Item", filters=[dict(column="Price", operator="gt", value=limit, type="number")])
+        assert found["value"] == 2, limit
+    files["items.tsv"] = tsv(["Item", "Price"], ["A", "25.000"], ["B", "18.500"])
+    unclear = ask("sum", "Price")
+    assert unclear["value"] == 43500 and BIG in unclear["note"]
+    files["items.tsv"] = tsv(["Item", "Seconds"], ["A", "58.123"], ["B", "59.456"])
+    assert ask("sum", "Seconds")["value"] == pytest.approx(117.579) and SMALL in ask("sum", "Seconds")["note"]
+    assert ask("sum", "Seconds", locale="vi")["value"] == 117579 and "note" not in ask("sum", "Seconds", locale="en")
+    assert "note" not in ask("count", "Seconds")
+
+
+def test_table_exports_read_amounts():
+    files = Files({"items.tsv": tsv(["Item", "Region", "Price"], ["A", "N", "45.000"], ["B", "S", "1.250.000"], ["C", "N", "9.500"]),
+                   "payments.tsv": tsv(["Item", "Paid"], ["A", "45,000 ₫"], ["B", "1.250.000"], ["C", "9.000"])})
+    _, saved = step(files, "data_filter", file_id="items.tsv", query=dict(kind="aggregate", group_by=["Region"], column="Price"))
+    assert saved[1:] == [["N", 54500], ["S", 1250000]]
+    _, saved = step(files, "data_filter", file_id="items.tsv", query=dict(kind="filter", sort_by="Price", sort="desc"))
+    assert [r[2] for r in saved[1:]] == ["1.250.000", "45.000", "9.500"]  # sorted as numbers, saved as they were
+    _, saved = step(files, "data_filter", file_id="items.tsv", other_file_id="payments.tsv",
+                    query=dict(kind="reconcile", key="Item", column="Price", other_column="Paid"))
+    assert [r[1:] for r in saved[1:]] == [["Matched", 45000, 45000, 0], ["Matched", 1250000, 1250000, 0],
+                                          ["Mismatch", 9500, 9000, 500]]
+
+
+def test_cell_ranges_read_amounts():
+    book, raw = Workbook(), BytesIO()
+    for row in (["45.000", 1.5, "12.5"], ["50.000", 2.5, "7.25"]):
+        book.active.append(row)
+    book.save(raw)
+    files = Files({"range.xlsx": raw.getvalue()})
+
+    def ask(area, *statistics):
+        return operations()["data_analyze"].func(dict(file_id="range.xlsx", analysis=dict(
+            kind="range", range=area, statistics=list(statistics))), Pending(files))
+
+    result = ask("A1:A2", "sum", "max", "distinct")
+    assert result["statistics"] == dict(sum=95000, max=50000, distinct=2) and BIG in result["note"]
+    assert ask("A1:C2", "sum")["statistics"]["sum"] == 95023.75  # each column has its own style
+    assert "note" not in ask("B1:C2", "sum")
+
+
+@pytest.mark.parametrize("prompt", ["What is the total of Price?", "Tổng của cột Price là bao nhiêu?"])
+def test_chat_answers_with_the_amounts(make_server, prompt):
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
+    ids = [upload(s, "prices.csv", data) for data in (b"Item,Price\nA,45.000\nB,50.000\nC,25.000\n",
+                                                      b"Item,Price\nA,45.000\nB,1.250.000\n")]
+    text, _ = s.stream(prompt, office_file_ids=ids[:1], **CHAT)
+    assert text.startswith("Price = 120000") and '"45.000" in Price was read as 45,000.' in text and "times too big." in text
+    text, _ = s.stream(prompt, office_file_ids=ids[1:], **CHAT)
+    assert text == "Price = 1295000"
 
 
 def test_management_report_adds_up_amounts():

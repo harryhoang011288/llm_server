@@ -11,8 +11,8 @@ import re
 from pathlib import Path
 from time import perf_counter
 
-from office_tools import _numbers
-from . import office_actions, office_drafts, office_plan, office_scope, office_semantics, office_workflows, state as shared
+from . import (office_actions, office_cells, office_drafts, office_excel, office_plan, office_queries,
+               office_scope, office_semantics, office_workflows, state as shared)
 from .admission import estimate_tokens
 from .backends import text_only
 from .tool_files import FileStore
@@ -22,24 +22,38 @@ from .office_metrics import measure
 from .office_intent import (LITERAL, action_text, cell_edit, mask_literals, mentions_file, named_files,
                             quoted_correction, request_parts, selection_text)
 from .office_mcp import invoke, operations, ranking_text, validate_operation
+from .office_queries import row_comparison
 from .office_pool import DESCRIPTIONS, MODE, PUBLIC, encode
 from .planning import PlanOptions, request_text
 from .tool_contract import ToolProtocolError, arguments
 from .tool_routing import _latest
 
 TABLE = {"xlsx", "csv", "tsv"}
-# A simple sheet name delimited by a workbook reference. Keep the sheet and
-# workbook distinct even when they share a name, e.g. Sales in Sales.xlsx.
-SHEET_LOCATION = re.compile(
-    r"\b(?:on|in|trên|tại)\s+(?:(?:the\s+)?([\w-]+)\s+(?:work)?sheet|"
-    r"(?:(?:work)?sheet|tab|trang tính)\s+([\w-]+))\s+(?:in|of|trong|của)\s+"
-    r"(?:(?:file|tệp|tập tin)\s+)?([\w-]+\.xlsx)\b", re.I)
+_EXACT_PAGE = re.compile(r"\b(?:word for word|verbatim|(?:full|entire|exact) (?:text|wording)|"
+                         r"transcribe|nguyên văn|toàn bộ nội dung)\b", re.I)
+
+
+def prior_phrase(history, current):
+    """Resolve one quoted search term for a location lookup, never a past operation."""
+    quotes = LITERAL.findall(history)
+    if len(quotes) != 1 or LITERAL.search(current):
+        return
+    text = current.casefold()
+    if re.search(r"\b(?:that exact phrase|đúng cụm đó)\b", text) or (
+            re.search(r"\b(?:phrase|word|term|text|cụm(?: từ)?|từ khóa)\b", mask_literals(history), re.I)
+            and re.search(r"\b(?:where|ở đâu|chỗ nào|vị trí nào)\b", text)
+            and re.search(r"\b(?:it|that phrase|cụm(?: từ)? (?:đó|này))\b", text)
+            and re.search(r"\b(?:occur[s]?|appear[s]?|xuất hiện|nằm)\b", text)):
+        return quotes[0][1:-1]
+
+
 # A complete declaration can go directly to the worker. Other XLSX requests
 # still need inspection to resolve the sheet and constrain header choices.
 COLUMN_PAIR = re.compile(
     r"\b(?:columns?(?: are)?|(?:hai )?cột(?: là)?)\s*:?\s+([\w-]+)\s+(?:and|và)\s+([\w-]+)"
     r"(?=\s*(?:$|[.?!;]|(?:in|trong|của)\b))", re.I)
 INPUTS = {
+    "excel_batch": {"xlsx"}, "data_analyze": TABLE,
     "excel_inspect": {"xlsx"}, "excel_read": {"xlsx"}, "excel_write": {"xlsx"},
     "data_filter": TABLE, "data_profile": TABLE, "data_aggregate": TABLE, "chart_create": TABLE,
     "word_read": {"docx"}, "word_apply_template": {"docx"},
@@ -82,6 +96,7 @@ OPERATIONS = {
     "file_read_text": "Read the text file", "file_convert": "Convert the document",
     "excel_inspect": "Inspect workbook sheets and headers", "excel_read": "Read spreadsheet cells",
     "excel_write": "Update a workbook copy", "excel_create": "Create the workbook",
+    "excel_batch": "Apply the specified changes to a copy", "data_analyze": "Analyze the spreadsheet",
     "data_profile": "Profile the data", "data_aggregate": "Calculate grouped results",
     "data_filter": "Filter the data", "chart_create": "Create the chart",
     "word_read": "Read the Word document", "word_create": "Write the Word report",
@@ -154,8 +169,10 @@ def route(text, extensions, workflow_extensions=None):
     if history:
         # A follow-up may refer implicitly to the previous subject. Keep the
         # type for lookup without restoring past operations or quoted values.
+        if extensions and prior_phrase(history, original) and not office_scope.change_request(active):
+            return [("office_search_content",)]
         history = mask_literals(history)
-        if ("docx" in extensions and extensions & TABLE and re.search(r"\b(?:figures|numbers|số liệu)\b", history)
+        if ("docx" in extensions and extensions & TABLE and re.search(r"\b(?:figures|numbers|totals|số liệu|tổng)\b", history)
                 and re.search(r"\b(?:check|verify|đối chiếu|kiểm tra)\b", active)):
             active += " figures"
         if re.search(r"\b(?:e-?mail|thư điện tử)\b", history):
@@ -164,10 +181,16 @@ def route(text, extensions, workflow_extensions=None):
         if "pptx" in extensions and re.search(r"\b(?:slide|trang chiếu)\b", history) and re.search(
                 r"\b(?:what (?:it says|they say)|tiêu đề|notes|ghi chú)\b", active):
             active += " slide"
-    stages = _select(original, active, extensions, workflow_extensions)
+    advanced = office_excel.parse(original) if extensions & TABLE else None
+    if advanced and (advanced[0] not in ("excel_batch", "excel_inspect") or "xlsx" in extensions):
+        stages = [(advanced[0],)]
+    else:
+        stages = _select(original, active, extensions, workflow_extensions)
     if stages:
         catalog = operations()
         writes = {name for group in stages for name in group if catalog[name].writes}
+        if writes and office_scope.PREVIEW.search(mask_literals(text)):
+            return []
         if not office_scope.permits_edits(active, writes):
             return []
     return stages
@@ -185,8 +208,42 @@ def _select(original, text, extensions, workflow_extensions):
     # for binding values and any subsequent export or packaging stages.
     if "xlsx" in extensions and has(r"(?:apply|make) (?:that|this) correction"):
         return [("excel_write",)]
-    if "xlsx" in extensions and cell_edit(original):
-        return [("excel_write",)] + ([("office_package_files",)] if office_actions.package_requested(text) else [])
+    if "xlsx" in extensions and office_cells.lookup(text):
+        return [("excel_read",)]
+    if "xlsx" in extensions and (cell_edit(original) or office_cells.requested_write(text) or (
+            has(r"put|enter|paste|type|write|set|update|change|edit|correct|fill|make (?:the )?cell|"
+                r"amend|revise|overwrite|assign|reset|mark|điều chỉnh|thay nội dung|"
+                r"save as the (?:\w+ ){1,3}in|lưu (?:\w+ ){0,3}vào ô|"
+                r"give (?:the )?cell|make [a-z]{1,3}\d+ .{0,50}read|"
+                r"record|replace (?:the )?(?:entry|value)|thay giá trị|"
+                r"nhập|ghi|đặt|điền|gõ|sửa|đổi|cập nhật")
+            and office_cells.ranges(text) and not has(r"chart|biểu đồ|slide|trang chiếu|create a new"))):
+        archive = office_actions.edit_before_zip(original) or office_actions.package_requested(text)
+        return [("excel_write",)] + ([("office_package_files",)] if archive else [])
+    if extensions & TABLE and (read := office_queries.metadata(text, "xlsx" in extensions)):
+        return [(read,)]
+    # A total can be evidence in a comparison or a count of missing entries.
+    # Neither by itself authorizes a new spreadsheet or chart.
+    sources = workflow_extensions or extensions
+    if extensions & TABLE and has(
+            r"missing (?:values?|entries)|(?:missing|blank|empty|numeric) cells?|(?:values|entries) (?:are )?(?:blank|missing)|"
+            r"ô (?:bị )?(?:bỏ )?trống|ô (?:bị )?thiếu|ô (?:chứa|có) số|giá trị (?:bị )?thiếu") and has(
+            r"columns?|numeric|numbers|cột|kiểu dữ liệu") and not has(
+            r"export|save|filter|remove|sort|fill in|xuất|lưu|lọc|sắp xếp|xóa"):
+        return [("data_profile",)]
+    if "xlsx" in extensions and has(r"used range|vùng đã (?:sử )?dùng|vùng đã sử dụng") and has(
+            r"dimensions|how many|rows|columns|kích thước|bao nhiêu") and not has(
+                r"change|update|save|filter|lưu|lọc|sửa|đổi"):
+        return [("excel_inspect",)]
+    if "xlsx" in extensions and has(r"tiêu đề (?:của )?(?:các )?cột|cột (?:có )?tiêu đề|tên (?:các )?cột|"
+                                    r"các cột .{1,60}có (?:tên|tiêu đề)") and has(
+            r"gì|nào|liệt kê|cho (?:tôi|mình)|xem|đọc|chép") and not has(
+                r"tạo|đổi|sửa|thay|cập nhật|xếp hạng|sau đó|rồi|lọc|sắp xếp"):
+        return [("excel_inspect",)]
+    if "xlsx" in extensions and has(r"(?:names? of (?:all )?(?:the )?|which )(?:work)?sheets?|"
+                                    r"(?:work)?sheet names?|(?:những |các )?trang tính nào") and not has(
+            r"create|save|export|update|change|tạo|lưu|xuất|đổi|sửa|cập nhật"):
+        return [("excel_inspect",)]
     if "docx" in extensions and has(r"swap (?:each|every|all) (?:for|with)") and len(LITERAL.findall(original)) == 2:
         text = re.sub(r"\bswap\b", "replace", text, count=1)
     if ("docx" in extensions and has(r"thay (?!(?:đổi|vì|thế)\b)(?:[\w ]{1,100} )?(?:bằng|thành)")
@@ -214,13 +271,26 @@ def _select(original, text, extensions, workflow_extensions):
                 r"what (?:is|are)|what['’]s|là gì|nói gì|what it says") and has(
                     r"notes?|title|tiêu đề|ghi chú|what it says"):
             return [("ppt_read",)]
+        # A literal lookup may be phrased as "give me" or "cho mình xin".
+        # Resolve the requested content before considering a new document.
+        if has(r"give me|let me see|quote|transcribe|paste|cho (?:mình|tôi) xin|chép(?: lại)?|"
+               r"trích nguyên văn") and not has(r"create|write|export|save|insert|put|translate|ocr|"
+                                               r"tạo|viết(?! gì)|lưu|chèn|dịch|xuất(?! hiện)|đổi|thay"):
+            if "pdf" in extensions and office_actions.positions(text, "page") and has(
+                    r"wording|text|verbatim|transcribe|nguyên văn|nội dung|chép"):
+                return [("pdf_read",)]
+            if "pptx" in extensions and office_actions.positions(text, "slide") and has(
+                    r"notes?|title|wording|text|ghi chú|tiêu đề|nguyên văn|nội dung"):
+                return [("ppt_read",)]
+            if "xlsx" in extensions and has(r"values?|contents?|giá trị|nội dung") and office_cells.ranges(text):
+                return [("excel_read",)]
     if (has(r"find|show|list|locate|search|which|look through|tìm|liệt kê|xem|tệp nào|tên tệp nào")
             and has(r"files?|filenames?|uploads?|documents|tệp|tập tin")
             and has(r"(?:file)?names? (?:contain|include|match)s?|in (?:the |their )?(?:file)?names?|trong tên|"
                     r"tên (?:tệp nào )?(?:có|chứa)")):
         return [("file_search",)]
     if not has(r"replace|thay thế|find (?:the )?(?:top|bottom|highest|lowest)|rà soát hợp đồng|có thể tìm kiếm") and has(
-            r"find|search|locate|tìm") and (
+            r"find|search|locate|look up the (?:exact )?phrase|tìm") and (
             extensions and has(r"that exact phrase|đúng cụm đó") or
             local and has(r"in|inside|within|across|contents?|trong") or
             extensions and has(r"inside|within|across|trong") and not has(r"web|online|domain|site")):
@@ -236,6 +306,10 @@ def _select(original, text, extensions, workflow_extensions):
     workflow = office_workflows.actions(text, workflow_extensions or extensions, urls=urls, local=local)
     if workflow:
         return workflow
+    if sources & TABLE and sources & (office_actions.DOCUMENTS - TABLE) and has(
+            r"figures?|numbers?|amounts?|totals?|subtotals?|counts?|số liệu|con số|tổng|số tiền|số lượng") and has(
+            r"match|agree|consistent|line up|check|compare|verify|khớp|kiểm tra|đối chiếu|so sánh|trùng"):
+        return [("office_check_numbers",)]
     if has(r"search the web|web search|tìm trên web"):
         return []
     # A chart may need a named table and a deck referenced only by format.
@@ -273,7 +347,7 @@ def _select(original, text, extensions, workflow_extensions):
             return [("file_read_text",)]
     if stages and stages[0] == ("data_filter",) and has(
             r"create|prepare|make|generate|write|draft|include|tạo|lập|viết|soạn|đưa"):
-        if has(r"word report|report in word|báo cáo (?:bằng )?word"):
+        if has(r"word report|report in word|báo cáo (?:bằng )?word") and ("word_create",) not in stages:
             stages.append(("word_create",))
             if has(r"pdf"):
                 stages.append(("file_convert",))
@@ -335,15 +409,26 @@ def basic_actions(extensions, has, quoted_types, *, inserting=False):
         return [("file_convert",)]
     if new_file and not inserting and has(r"powerpoint|pptx?|slide deck|presentation|slides|trình chiếu|bài thuyết trình"):
         return [("ppt_create",)]
-    grouping = has(r"by|per|for each|theo|groups?|grouped")
-    if table and has(r"sort|sắp xếp") and not has(r"group by|by total|per|aggregate|nhóm theo"):
-        return [("data_filter",)] + ([("chart_create",)] if chart else [])
-    aggregate = has(r"sum|total|add up|average|count|tổng|cộng (?:các |số )?|trung bình|đếm")
+    grouping = has(r"by|per|for each|theo|groups?|grouped|cho từng|mỗi")
+    metric = r"sum|total|add up|average|mean|count|maximum|minimum|tổng|cộng|trung bình|đếm|lớn nhất|nhỏ nhất"
+    aggregate = has(metric)
+    subset = table and office_queries.filtered_rows(has, create)
+    sort = has(r"sort|sorted by|alphabetically by|sắp xếp")
+    if table and office_queries.in_reply(has) and (
+            subset or sort or rank or aggregate or has(r"filter|lọc|keep|only|chỉ giữ")):
+        return []
+    if chart and not rank and has(r"rows total|already (?:aggregated|totaled|summed)|đã (?:được )?tính tổng"):
+        aggregate = False
     if chart and not rank and has(r"(?:chart|graph|plot|biểu đồ(?: cột| thanh)?) "
                                   r"(?:(?:of|showing|thể hiện) )?(?:total|count|average|sum|tổng) (?:by|theo)"):
         # In "chart Total by Region", Total is a column and there is no aggregation instruction.
         aggregate = False
-    if table and (rank and (grouping or chart or has(r"aggregate|xếp hạng|group by|table|workbook|spreadsheet")) or
+    grouped = has(r"group(?:ed)? by|nhóm theo|aggregate") or aggregate and has(
+        rf"(?:by|theo) (?:{metric})|(?:{metric}) (?:.{{1,60}} )?(?:by|theo|per|for each|cho từng)")
+    if table and not grouped and (sort or subset and not rank):
+        return [("data_filter",)] + ([("chart_create",)] if chart else [])
+    if table and (rank and (grouping or chart or has(
+            r"aggregate|xếp hạng|group by|table|workbook|spreadsheet|highest average|lowest average")) or
                   aggregate and (grouping or rank and has(r"which|nào"))):
         stages = [("excel_inspect",)] if "xlsx" in extensions else []
         stages.append(("data_aggregate",))
@@ -355,10 +440,6 @@ def basic_actions(extensions, has, quoted_types, *, inserting=False):
             if pdf:
                 stages.append(("file_convert",))
         return stages
-    if table and has(r"filter|lọc|keep (?:just |only )?(?:the )?rows (?:where|with)|"
-                     r"(?:just|only) (?:the )?rows .{0,50}where|lưu riêng (?:những |các )?dòng|chỉ giữ (?:lại|(?:những |các )?dòng)") and (
-            create or not has(r"show|view|display|what|why|explain|hiển thị|xem")):
-        return [("data_filter",)] + ([("chart_create",)] if chart else [])
     if chart and table and (create or has(r"plot|visuali[sz]e|draw|vẽ|show|(?:would like|['’]d like|want) an?")):
         return [("chart_create",)]
     if new_file and (word or pdf and has(r"report|document|báo cáo|tài liệu")):
@@ -373,7 +454,8 @@ def basic_actions(extensions, has, quoted_types, *, inserting=False):
                      r"(?:dữ liệu|giá trị) (?:bị )?thiếu|thiếu (?:dữ liệu|giá trị)|ô (?:bị )?(?:bỏ )?trống|"
                      r"trống (?:bao nhiêu|mấy) ô"):
         return [("data_profile",)] + ([("excel_create",)] if create and has(r"export|save|xuất|lưu") else [])
-    if new_file and has(r"excel|xlsx|workbook|spreadsheet|bảng tính"):
+    if (new_file and has(r"excel|xlsx|workbook|spreadsheet|bảng tính")
+            or has(r"(?:start|set up) (?:a )?(?:new|fresh) (?:excel|xlsx|workbook|spreadsheet|bảng tính)")):
         return [("excel_create",)]
     # Only a matching quoted filename is a read reference. Local scope alone
     # must never authorize using a different attachment or merging old PDFs.
@@ -383,7 +465,7 @@ def basic_actions(extensions, has, quoted_types, *, inserting=False):
         # cannot enumerate sheets. Keep alternatives for broad workbook questions.
         if has(r"[a-z]{1,3}\d+|range|cells?|ô"):
             return [("excel_read",)]
-        if has(r"sheets?|worksheets?|headers?|structure|inspect|trang tính|cấu trúc|tiêu đề"):
+        if has(r"sheets?|worksheets?|headers?|column (?:headings?|titles?|names?)|structure|inspect|trang tính|cấu trúc|tiêu đề"):
             return [("excel_inspect",)]
         if has(r"excel|workbook|xlsx|spreadsheet|bảng tính") or reference and len(extensions) == 1:
             return [("excel_inspect", "excel_read", "data_profile")]
@@ -403,63 +485,24 @@ def basic_actions(extensions, has, quoted_types, *, inserting=False):
     return []
 
 
-def row_comparison(question):
-    """Bind a single literal predicate before ranking. Reject ambiguous compound filters."""
-    pattern = (r'(?:"([^"]+)"|\b(\w+))\s+(?:is\s+)?(greater than|over|above|more than|less than|below|under|'
-               r'at least|at most|trên|dưới|lớn hơn|nhỏ hơn|>=|<=|>|<)\s*([$€£₫]?)\s*([+-]?\d+(?:[.,]\d+)*)'
-               r'((?:k|m|bn|tr|\s*(?:nghìn|ngàn|triệu|tỷ|tỉ|thousand|million|billion))\b)?'
-               r'(\s*(?:₫|(?:đ|vn[dđ]|đồng)\b))?(?!\w|[.,]\d)')
-    matches = list(re.finditer(pattern, question, re.I))
-    if len(matches) > 1:
-        raise ValueError("Use one comparison per query.")
-    if matches:
-        match = matches[0]
-        operators = {"lt": ("less than", "below", "under", "dưới", "nhỏ hơn", "<"),
-                     "gte": ("at least", ">="), "lte": ("at most", "<=")}
-        op = next((k for k, v in operators.items() if match[3].casefold() in v), "gt")
-        value = match[5] + ("₫" if match[4] == "₫" or match[7] else "")
-        if not _numbers.UNCLEAR.fullmatch(value):  # 100.000 is read like the numbers in the file
-            value = _numbers.plain(value, _numbers.typed(value, False))
-        if match[6] or value is None:
-            raise ValueError("Write the amount with all its digits, for example 5000000.")
-        return {"column": match[1] or match[2], "operator": op, "value": value}
-
-
-def cell_literal(text):
-    """Only accept a quoted value, plain word or unambiguous number at the end of an edit."""
-    match = re.fullmatch(r'\s+(?:to|as|(thành|nội dung|giá trị)|=)\s+(' + LITERAL.pattern +
-                         r'|-?\d{1,3}(?:\.\d{3})+|[\w-]+(?:\.\d+)?)'
-                         r'(?:\s+(?:in|trong)\s+[^/\\\n]+\.xlsx)?[.!]?\s*', text, re.I)
-    if match:
-        value = match[2]
-        if LITERAL.fullmatch(value):
-            return value[1:-1]
-        if _numbers.typed(value, bool(match[1])) and (whole := _numbers.plain(value, True)):
-            return int(whole)  # 1.200.000 in any request, 25.000 in a Vietnamese one
-        if _numbers.UNCLEAR.fullmatch(value) and value.endswith("00"):
-            raise ValueError(f"{value} is unclear. Write {value.replace('.', '')} or {float(value):g}.")
-        if re.fullmatch(r"-?(?:0|[1-9]\d{0,14})", value):
-            return int(value)
-        if re.fullmatch(r"-?(?:0|[1-9]\d*)\.\d+", value) and len(value) <= 15:
-            return float(value)
-        return value
-
-
 def ranking_constraints(question):
     """Lock unambiguous ranking instructions so 'top by total' cannot become MAX."""
     text = mask_literals(question.casefold())
     bound = {}
-    operations = {"sum": "sum|total|tổng", "mean": "mean|average|trung bình",
-                  "count": "count|đếm", "max": "maximum|max", "min": "minimum|min"}
+    operations = {"sum": "sum|total|add up|tổng|cộng", "mean": "mean|average|trung bình",
+                  "count": "count|đếm", "max": "maximum|max|lớn nhất", "min": "minimum|min|nhỏ nhất"}
     explicit = [op for op, words in operations.items() if re.search(r"\b(?:" + words + r")\b", text)]
     if len(explicit) == 1:
         bound["operation"] = explicit[0]
-    if re.search(r"\b(bottom|lowest|ascending|thấp nhất|tăng dần)\b", text):
+    if re.search(r"\b(highest to lowest|từ cao (?:đến|xuống) thấp)\b", text):
+        bound["order"] = "desc"
+    elif re.search(r"\b(bottom|lowest|ascending|thấp nhất|tăng dần|từ thấp (?:đến|lên) cao)\b", text):
         bound["order"] = "asc"
     elif re.search(r"\b(top|highest|descending|cao nhất|giảm dần|đứng đầu)\b", text):
         bound["order"] = "desc"
     counts = "one two three four five six seven eight nine ten".split()
-    count = re.search(r"\b(?:top|bottom|which|highest|lowest) ((?!(?:19|20)\d\d\b)\d+|" + "|".join(counts) + r")\b", text)
+    count = re.search(r"\b(?:top|bottom|which|highest|lowest|first) ((?!(?:19|20)\d\d\b)\d+|"
+                      + "|".join(counts) + r")\b", text)
     if not count and re.search(r"\b(?:(?:cao|thấp) nhất|đứng đầu)\b", text):
         # Require a category before nào so a year (năm 2025) isn't a limit.
         counts = "một hai ba bốn năm sáu bảy tám chín mười".split()
@@ -526,9 +569,11 @@ def requested_rows(rows, question):
 
 class OfficeChat:
     body = background = ""
-    correction = None
+    correction = prior_query = None
     requested = frozenset()
     fallback = False  # Normal chat can take over when a step fails.
+    advanced = None
+    stages = ()  # A direct single-tool selection can run without a compiled plan.
 
     @classmethod
     def for_request(cls, user, messages, ids, web=False, helpers=(), uploads=()):
@@ -573,20 +618,24 @@ class OfficeChat:
         if "data_aggregate" in self.requested:
             return self.requested <= {"excel_inspect", "data_aggregate"} and not _SAVES.search(mask_literals(self.question))
         exact = WHOLE_FILE.get(self.requested)
-        return bool(exact) and not exact.search(self.question if exact is _PHRASE else mask_literals(self.question))
+        if exact is _PHRASE:
+            return not self.prior_query and not exact.search(self.question)
+        text = mask_literals(self.question)
+        if exact is _PART and (("pdf_read" in self.requested and office_actions.positions(text, "page")) or
+                               ("ppt_read" in self.requested and office_actions.positions(text, "slide"))):
+            return False
+        return bool(exact) and not exact.search(text)
 
     @classmethod
     def from_inputs(cls, messages, tools, files, web):
         """Compile the same stages for in-process chat and a remote MCP session."""
         text = _latest(messages)
         history, current = request_parts(text)
-        edit = cell_edit(current)
-        scope = edit.source_text if edit else current
+        scope = office_cells.source_text(current)
         # A previous description may be the only mention of the source. Never
         # silently substitute a different attachment when it is unavailable.
         if history and not re.search(r"\b[\w-]+\.[a-z0-9]{2,5}\b", scope):
-            prior = cell_edit(history)
-            source = prior.source_text if prior else history
+            source = office_cells.source_text(history)
             mentioned = [f for f in files if mentions_file(source, f["name"])]
             if mentioned:
                 files = mentioned
@@ -613,10 +662,16 @@ class OfficeChat:
         question = request_text(messages)
         # The request selects the steps and their inputs. The model still sees the facts stated before it.
         instance.background, instance.question = request_parts(question)
+        if (len(stages) == 1 and stages[0][0] in ("excel_batch", "excel_inspect", "data_analyze", "data_filter")
+                and (advanced := office_excel.parse(instance.question)) and advanced[0] == stages[0][0]):
+            instance.advanced = advanced
+            if advanced[1].get("query", {}).get("kind") in ("pivot", "aggregate"):
+                instance.blocked |= "data_aggregate" not in tools
+            if advanced[1].get("detail", {}).get("header_row", 1) != 1:
+                instance.blocked |= "excel_read" not in tools
         instance.correction = quoted_correction(history, current) if history and stages == [("excel_write",)] else None
-        if history and stages == [("office_search_content",)] and re.search(
-                r"\b(?:that exact phrase|đúng cụm đó)\b", current) and len(LITERAL.findall(question)) == 1:
-            instance.background, instance.question = "", question
+        if history and stages == [("office_search_content",)]:
+            instance.prior_query = prior_phrase(instance.background, instance.question)
         if (history and len(stages) == 1 and stages[0][0] in ("ppt_read", "excel_read") and
                 re.search(r"\b(?:it|they|that (?:cell|slide)|its|(?:ô|slide|trang chiếu|ghi chú) (?:này|đó)|tiêu đề mới)\b",
                           mask_literals(current))):
@@ -648,8 +703,7 @@ class OfficeChat:
         if name == "file_convert" and not re.search(r"\b(txt|plain text|văn bản thuần)\b", self.question, re.I):
             formats = {"docx"}
         files = [f for f in self.files if not formats or ext(f) in formats]
-        edit = cell_edit(self.question) if name == "excel_write" else None
-        question = (edit.source_text if edit else self.question).casefold()
+        question = (office_cells.source_text(self.question) if name == "excel_write" else self.question).casefold()
         named = named_files(question, files)
         if name == "pdf_merge" and len(re.findall(r"\.pdf\b", question)) != len(named):
             raise ValueError("Please attach each named PDF and specify each filename once.")
@@ -669,21 +723,49 @@ class OfficeChat:
         if not headers or not sheet["columns"] or sheet["columns"] > len(headers):
             return
         if "filter" in bound:
-            clause = bound["filter"]
-            actual = [h for h in headers if h.casefold() == clause["column"].casefold()]
-            if len(actual) == 1:
-                clause["column"] = actual[0]
-        pattern = r"\b(?:total|sum|average|mean|min(?:imum)?|max(?:imum)?|tổng|trung bình) (?:of )?"
-        metrics = [h for h in headers if h and re.search(pattern + re.escape(h) + r"(?!\w)", self.question, re.I)]
-        if len(metrics) == 1 and bound.get("operation") in ("sum", "mean", "min", "max"):
-            bound["column"] = metrics[0]
-            groups = [h for h in headers if h and h != metrics[0]]
+            bound["filter"] = row_comparison(self.question, headers)
+        if group := office_queries.named_column(self.question, headers, "group_by"):
+            bound["group_by"] = group
+        if bound.get("operation") in ("sum", "mean", "min", "max") and (
+                metric := office_queries.named_column(self.question, headers, "column")):
+            if metric == bound.get("group_by"):
+                raise ValueError("Choose separate group and metric columns.")
+            bound["column"] = metric
+            groups = [h for h in headers if h and h != metric]
             if groups:
                 fields["group_by"] = {"type": "string", "enum": groups}
 
     def spec(self, name):
         tool = self.tools[name]
+        writing = name in ("excel_write", "excel_batch") or bool(
+            self.advanced and self.advanced[1].get("analysis", {}).get("kind") == "preview")
+        if (self.advanced or name in ("excel_write", "data_filter", "data_aggregate")) and (
+                office_excel.ambiguous_number(self.question, writing)):
+            raise ValueError("Specify a number without thousands separators or quote literal text.")
+        if self.advanced and self.advanced[0] == name:
+            bound = office_excel.bind(self.advanced, self.files)
+            schema = {"type": "object", "properties": {}, "additionalProperties": False, "required": []}
+            return {"type": "function", "function": {"name": PUBLIC[name], "description": tool.description,
+                                                      "parameters": schema}}, bound
+        if name in ("excel_batch", "data_analyze"):
+            raise ValueError("Specify the exact Excel action and target.")
+        if name in ("chart_create", "word_create", "file_convert", "office_package_files"):
+            # A missing intermediate output must never redirect the next stage
+            # to an unrelated upload, including on a resumed or shortened plan.
+            for group in self.stages:
+                if name in group:
+                    break
+                if len(group) == 1 and self.tools[group[0]].writes:
+                    if not self.results.get(group[0], {}).get("file_id"):
+                        raise ValueError("The preceding Office output is unavailable. Check the saved files.")
         fields = dict(tool.parameters["properties"])
+        # These options require a fully bound advanced request. A model completing
+        # a simple filter or inspection cannot introduce a second source or query.
+        if name == "data_filter":
+            fields.pop("query", None)
+            fields.pop("other_file_id", None)
+        if name == "excel_inspect":
+            fields.pop("detail", None)
         required = list(tool.parameters.get("required", []))
         bound = {}
         if name in office_workflows.LABELS:
@@ -712,14 +794,10 @@ class OfficeChat:
                                     instruction, re.I)
         if "sheet" in fields and name != "excel_create" and not sheet_requested:
             bound["sheet"] = ""
-        location = None
-        if name in ("excel_read", "excel_write", "data_profile") and sheet_requested:
-            match = SHEET_LOCATION.search(instruction)
-            if match and match[3].casefold() == files[0]["name"].casefold():
-                sheet = match[1] or match[2]
-                if sheet.casefold() not in ("first", "last", "active", "current", "each", "every"):
-                    bound["sheet"] = sheet
-                    location = match
+        if name == "data_profile" and sheet_requested:
+            match = office_cells.SHEET_LOCATION.search(instruction)
+            if match and match[3] and match[3].casefold() == files[0]["name"].casefold():
+                bound["sheet"] = match[1] or match[2]
         summary = self.results.get("data_aggregate")
         if name == "file_search":
             literal = re.search(r'\b(?:contain(?:ing|s)?|include[sd]?|named|matching|chứa|có chữ)\s+'
@@ -760,7 +838,7 @@ class OfficeChat:
             elif "data_filter" in self.results:
                 filtered = self.results["data_filter"]
                 bound["content"] = f'{filtered["saved_rows"]} rows saved from {filtered["matched_rows"]} matches.'
-                if filtered["saved_rows"] <= 100 and len(filtered.get("columns", ())) <= 8:
+                if filtered["saved_rows"] <= 100 and 1 <= len(filtered.get("columns", ())) <= 8:
                     bound["data_file_id"] = filtered["file_id"]
             elif (literal := office_drafts.literal_body(self.question)) is not None:
                 bound["content"] = literal
@@ -786,21 +864,30 @@ class OfficeChat:
                     bound.update(value_column=metrics[0], label_column=labels[0])
         if name == "file_convert":
             bound["target"] = "txt" if re.search(r"\b(txt|plain text|văn bản thuần)\b", self.question, re.I) else "pdf"
-        if "filename" in fields and not re.search(r"\b(named|called|save as|tên|lưu thành)\b", self.question, re.I):
+        if "filename" in fields and not re.search(r"\b(named|called|save as|tên(?! phòng ban\b)|lưu thành)\b", self.question, re.I):
             bound["filename"] = fields["filename"]["default"]
         if name == "data_filter":
-            clause = row_comparison(self.question)
-            sorting = re.search(r"\b(sort|sắp xếp)\b", self.question, re.I)
-            if not sorting or clause or re.search(r"\b(filter|lọc)\b", self.question, re.I):
+            headers = preview_headers(files[0], self.body)
+            clause = row_comparison(self.question, headers)
+            sorting = re.search(r"\b(sort|sorted by|alphabetically by|sắp xếp)\b", instruction, re.I)
+            if headers:
+                for key in ("sort_by", "column"):
+                    fields[key] = {"type": "string", "enum": list(headers)}
+            if not clause and re.search(r"\b(where|whose|filter out|loại bỏ)\b", instruction, re.I):
+                raise ValueError("Specify one filter column, comparison and value.")
+            if not sorting or clause or re.search(r"\b(filter|lọc)\b", instruction, re.I):
                 required.extend(("column", "operation", "value"))
                 if clause:
-                    # Keep header selection open for multi-word columns and exact capitalization.
                     bound.update(operation=clause["operator"], value=clause["value"])
+                    if headers:
+                        bound["column"] = clause["column"]
             else:
                 for key in ("column", "operation", "value"):
                     fields.pop(key)
             if sorting:
                 required.append("sort_by")
+                if headers and (key := office_queries.named_column(self.question, headers, "sort_by")):
+                    bound["sort_by"] = key
                 constraints = ranking_constraints(self.question)
                 bound["sort"] = constraints.get("order", "asc")
                 if "limit" in constraints:
@@ -815,8 +902,8 @@ class OfficeChat:
             threshold = row_comparison(self.question)
             if threshold:
                 bound["filter"] = threshold
-            elif re.search(r"\b(filter|lọc)\b", self.question, re.I):
-                raise ValueError("Specify the filter as a column and numeric comparison before ranking.")
+            elif re.search(r"\b(filter(?:ed)?|lọc|where)\b", instruction, re.I):
+                raise ValueError("Specify one filter column, comparison and value before ranking.")
             bound.update(ranking_constraints(self.question))
             if "order" not in bound:
                 bound["order"] = "desc"
@@ -838,7 +925,7 @@ class OfficeChat:
                 for key in ("column", "group_by"):
                     fields[key] = {"type": "string", "enum": list(headers)}
                 self.constrain_columns({"columns": len(headers), "first_30_headers": headers}, fields, bound)
-                if "column" in bound and len(headers) == 2:
+                if "column" in bound and "group_by" not in bound and len(headers) == 2:
                     other = next(h for h in headers if h != bound["column"])
                     if re.search(r"(?<!\w)" + re.escape(other) + r"(?:s|es)?(?!\w)", instruction, re.I):
                         bound["group_by"] = other
@@ -860,42 +947,29 @@ class OfficeChat:
             if count:
                 fields["slides"].update(minItems=count-1, maxItems=count-1)
             required.append("slides")
-        if name == "excel_write":
-            # A single contiguous write cannot represent independent edit targets.
-            targets = re.findall(r"\b(?:cell|ô)\s+([a-z]{1,3}[1-9]\d*)\b", instruction, re.I)
-            if not self.correction and re.search(r"\b(?:that|this) correction\b", instruction, re.I):
-                raise ValueError("Please specify one destination cell and its value.")
-            if not self.correction and (len({target.upper() for target in targets}) > 1 or
-                    re.search(r"\b(?:cell|ô)\b", instruction, re.I) and not re.search(
-                        r"\b[a-z]{1,3}[1-9]\d*\b", instruction, re.I)):
-                raise ValueError("Please specify one destination cell, for example B3.")
-            cell = re.search(r"\b(?:cell|ô)\s+([a-z]{1,3}[1-9]\d*)\b(?!\s*:)", instruction, re.I)
-            if assignment := self.correction or cell_edit(self.question):
-                bound.update(start_cell=assignment.address, rows=[[assignment.value]])
-            elif cell and not re.search(r"\b(?:starting|start|from|beginning|range)\b", instruction, re.I):
-                start = cell.end()
-                if location and location.start() > start and not self.question[start:location.start()].strip():
-                    start = location.end()
-                value = cell_literal(self.question[start:])
-                if value is not None:
-                    bound.update(start_cell=cell[1].upper(), rows=[[value]])
-                fields["start_cell"] = {"type": "string", "enum": [cell[1].upper()]}
-                rows = fields["rows"]
-                fields["rows"] = {**rows, "maxItems": 1, "items": {**rows["items"], "maxItems": 1}}
-        if name == "excel_read":
-            cells = re.search(r"\b[a-z]{1,3}\d+(?:(?::| (?:to|through|đến) )[a-z]{1,3}\d+)?\b", instruction, re.I)
-            if cells:
-                bound["cell_range"] = re.sub(r" (?:TO|THROUGH|ĐẾN) ", ":", cells[0].upper())
+        if name in ("word_create", "chart_create") and (summary or "data_filter" in self.results):
+            if title := office_plan.result_title(self.question, name):
+                bound["title"] = title
+            elif name == "chart_create" and "data_filter" in self.results and "value_column" in bound and not re.search(
+                    r"\b(?:title[ds]?|call(?:ed)?|nam(?:e|ed)|tiêu đề|tên)\b", self.question, re.I):
+                joiner = " theo " if re.search(r"\bbiểu đồ\b", instruction, re.I) else " by "
+                bound["title"] = bound["value_column"] + joiner + bound["label_column"]
+        if name in ("excel_read", "excel_write"):
+            question = self.question
+            if name == "excel_write":
+                question = office_actions.edit_before_zip(question) or question
+            bound.update(office_cells.bindings(question, files[0]["name"], name == "excel_write",
+                                               self.correction, fields))
         if name in ("pdf_read", "word_read", "file_read_text"):
             first = re.search(r"\b(?:first (\d{1,5}) characters?|(\d{1,5}) ký tự đầu(?: tiên)?)\b", instruction, re.I)
             if first and not re.search(r"\boffset\b", instruction, re.I):
                 bound.update(offset=0, limit=int(first[1] or first[2]))
             elif not re.search(r"\b(?:characters?|offset|limit|ký tự)\b", instruction, re.I):
-                bound.update(offset=0, limit=4000)
+                bound.update(offset=0, limit=8000 if name == "pdf_read" and _EXACT_PAGE.search(instruction) else 4000)
         if name == "pdf_read":
-            page = re.search(r"\b(?:page|trang) (?:số )?(\d{1,6})\b", instruction, re.I)
-            if page:
-                bound["page_number"] = int(page[1])
+            page = office_actions.page_number(instruction)
+            if page is not None:
+                bound["page_number"] = page
         for key in bound:
             fields.pop(key, None)
         schema = {"type": "object", "properties": fields, "additionalProperties": False,
@@ -1035,7 +1109,7 @@ class OfficeChat:
         # arguments (especially rows of a table) when a small model sees an empty schema.
         bound_step = len(group) == 1 and not (
             offers[group[0]][0]["function"]["parameters"]["properties"])
-        if planned and bound_step:
+        if (planned or self.advanced) and bound_step:
             op = group[0]
             bound = offers[op][1]
             validate_operation(op, bound)
@@ -1134,19 +1208,28 @@ class OfficeChat:
             yield office_actions.readout(name, data)
         elif name in ("file_list", "file_search"):
             yield f'Showing {len(data["files"])} of {data["total"]} saved files.'
+        elif name == "data_analyze" or name == "excel_inspect" and "headers" in data:
+            yield office_excel.answer({k: v for k, v in data.items() if k != "note"})
+            yield "".join("\n\n" + n for n in notes)
         elif name == "data_profile" and re.search(r"\b(profile|missing|thiếu)\b", self.question, re.I):
             yield f'{data["rows"]} rows\n\n' + "\n".join(
                 f'- {c["name"]} — {c["missing"]} missing, {c["numeric"]} numeric' for c in data["columns"])
         elif name == "excel_inspect" and (answer := office_plan.inspection_answer(self.question, data["sheets"])):
             yield answer
+        elif name == "excel_read" and (values := office_cells.addressed_rows(self.question, data["rows"])
+                                       or office_cells.formatted_rows(self.question, data["rows"])):
+            yield values
         elif name == "excel_read" and re.search(
-                r"\b(show|read|display|what values|xem|đọc|giá trị (?:gì|nào)|ghi gì)\b", self.question, re.I):
+                r"\b(?:show|read|display|what (?:are |is )?(?:the )?(?:exact |current )?values?|"
+                r"(?:exact|all|each|every) values?|xem|đọc|giá trị (?:gì|nào|chính xác)|"
+                r"cho (?:mình|tôi) xin|ghi gì)\b", mask_literals(self.question), re.I):
             # Return exact rows. Never ask a small model to transcribe cell positions.
             yield json.dumps(data["rows"], ensure_ascii=False, indent=2)
-        elif name == "pdf_read" and re.search(
-                r"\b(?:word for word|verbatim|nguyên văn)\b", mask_literals(self.question), re.I) and not re.search(
+        elif name == "pdf_read" and _EXACT_PAGE.search(mask_literals(self.question)) and not re.search(
                     r"\b(?:line|paragraph|sentence|dòng|đoạn|câu)\b", mask_literals(self.question), re.I):
             yield data["text"]
+            if data.get("next_offset") is not None:
+                yield "\n\nText truncated."
         elif name == "pdf_inspect" and re.search(r"how many|page count|bao nhiêu|mấy trang", self.question, re.I):
             yield f'{data["pages"]} page' + ("s" if data["pages"] != 1 else "")
         elif name == "file_info" and "slide_count" in data:

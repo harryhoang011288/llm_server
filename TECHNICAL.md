@@ -284,6 +284,9 @@ are never treated as local.
 operations to a supervised Python child on `127.0.0.1:8002`. The gateway reserves the
 socket and passes it to the child. Only the child accepts requests there. See
 [private worker](OFFICE_MCP.md#private-worker) for configuration and recovery.
+For Excel, `office_excel.py` binds explicit chat requests to the same MCP operations used by native
+clients. Analysis and previews stay read-only. The worker validates each batch, then reopens the saved
+copy for verification before publication. See [Excel modes and limits](OFFICE_MCP.md#navigate-an-excel-workbook).
 
 **Server mode (behind Caddy).** The gateway listens on two loopback ports: the normal port
 (default 8000, for the VM itself) and the **proxy port** (`--proxy-port`, default 8001), which only
@@ -1053,15 +1056,18 @@ problem). Each can be switched off in Manage tools and limited per member like a
 | `convert_currency` | `convert.py` | `amount`, `from_currency`, `to_currency` (codes or common names: dollar, euro, yen, dong…). Rates from open.er-api.com, then the jsDelivr currency-api as fallback (both free, no key), via `ctx.fetch` (public addresses only), cached 6 h per base currency; the answer names the rate date and source and that banks add a margin. If no feed answers, the error tells the model not to give a rate from memory. `REQUIRES = "web"`. | web access |
 
 **What a dot marks.** `25.000` is 25 thousand in Vietnam and 25 in English. `office_tools/_numbers.py` decides it for
-the table tools, `make_file`, the Office steps and the checks of their results:
+the table tools, `make_file`, the Office steps and the checks of their results. A `locale` in an Excel `analysis` or
+`query` wins over it.
 
 - `Dots.column()` looks at the whole column first. `1.200.000`, `1.234,5`, `12,5` or an amount in đồng (`₫`, `đ`, `VND`, also
   in the heading) mean thousands; `12.5` and `0.125` mean decimals. A `;` CSV counts as thousands.
 - Nothing in the column settles it: other columns with such numbers, Vietnamese text and amounts that all end in `00`
   each count as one sign. Two make it thousands. With one it is a guess, and without any it stays a decimal. In
   both cases the reply says how the number was read. A table with `1,234.50` in it is English.
-- A number in a request is read like the column it is compared with (`typed()`). The tools with a `decimal_comma` option
-  refuse `25.000` until the call sets it, and `edit_workbook` asks for plain digits.
+- A number in a request is read like the column it is compared with (`typed()`). In an Office filter, `1.200.000` and
+  `100.000đ` become plain digits first, and `5 triệu`, `100k` or `12,5` are asked back (`office_queries.py`). The tools
+  with a `decimal_comma` option refuse `25.000` until the call sets it. New cell values ask for plain digits, because no
+  file shows what the dot means.
 - Phone numbers, IDs and IP addresses written with dots (`090.123.456`, `192.168.100.200`) stay text. A version like
   `1.100.200` is read as a number.
 
