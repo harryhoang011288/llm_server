@@ -7,10 +7,12 @@ import functools
 import os
 import subprocess
 import sys
+import time
 
 import pytest
 
 from conftest import REMOTE, set_password
+from llmserver import second_step
 from test_search_models_kb import wait_indexed
 
 pytestmark = pytest.mark.browser
@@ -201,6 +203,59 @@ def test_member_sees_limited_page(browser, make_server):
     send(pg, "second")
     assert "limit of 1 messages" in pg.locator(".error").last.inner_text()
     assert pg.errors == []
+
+
+def test_second_sign_in_step_and_activity(browser, make_server):
+    """Turned on with the authenticator app's key, asked for at the next sign-in, listed under Activity, and turned off."""
+    s = make_server("--model", "echo")
+    set_password(s, "admin-pass-1")
+    pg = page(browser, s, remote=True)
+
+    def sign_in():
+        pg.fill("#user", "admin")
+        pg.fill("#pw", "admin-pass-1")
+        pg.click("#go")
+
+    def account(button):
+        ready(pg)
+        pg.click("#toggleSettings")
+        pg.click(f"#account button:has-text('{button}')")
+    sign_in()
+    account("Second sign-in step")
+    assert pg.is_visible("#stepBody .qr svg")
+    secret = pg.inner_text("#stepBody .key").replace(" ", "")
+    pg.fill("#stepBody [name=code]", "000000")
+    pg.fill("#stepBody [name=current]", "admin-pass-1")
+    pg.click("#stepBody button:has-text('Turn on')")
+    pg.wait_for_selector("#stepBody .err:has-text('That code')")
+    pg.fill("#stepBody [name=code]", second_step.code(secret, int(time.time()) // 30))
+    pg.click("#stepBody button:has-text('Turn on')")
+    recovery = pg.inner_text("#stepBody .codes").split()
+    assert len(recovery) == 8
+    pg.click("#stepBody button:has-text('I saved them')")
+    account("Sign out")
+    pg.wait_for_url("**/login")
+
+    sign_in()
+    pg.wait_for_selector("#code")
+    assert pg.inner_text("#err") == ""
+    pg.fill("#code", "123")
+    pg.click("#go")
+    pg.wait_for_selector("#err:has-text('That code')")
+    pg.fill("#code", recovery[0])
+    pg.click("#go")
+    pg.wait_for_url(s.url + "/")
+
+    account("Users")
+    pg.wait_for_selector("#usersList .badge:has-text('second step')")
+    pg.click("#logOpen")
+    pg.wait_for_selector("#adminLog .logline:has-text('Turned on the second sign-in step')")
+    pg.click("#usersClose")
+    account("Second sign-in step: on")
+    pg.fill("#stepBody [name=current]", "admin-pass-1")
+    pg.click("#stepBody button:has-text('Turn off')")
+    pg.wait_for_selector("#stepPanel", state="hidden")
+    assert s.get("/api/me").json()["user"]["second_step"] is False and pg.errors == []
 
 
 def test_switching_collections_while_files_load(browser, make_server):

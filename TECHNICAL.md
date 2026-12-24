@@ -169,6 +169,9 @@ working for tests and scripts.
 | `extract.py` | `extract_text()`, `table_preview()`, `check_zip_size()`, `FileError` | PDF (pypdf), DOCX (python-docx), XLSX (openpyxl), text/code; first rows of big sheets; zip-bomb guard. Never trust the size a sheet gives (`<dimension>`): it is optional, and some programs always write `A1`. |
 | `models.py` | `ModelManager`, `gpu_memory()`, `fit_label()`, presets, engine release picking | Hardware, VRAM/CPU presets, local models, Hugging Face search/files, resumable downloads. |
 | `accounts.py` | `Accounts`, `Auth`, `DEFAULT_LIMITS`, `write_json()`, `update_json()` | Users, roles, limits, passwords, chats; identity (local/key/session), sessions, lockout; atomic settings writes. |
+| `second_step.py`, `api_second_step.py` | `matching_step()`, `start()`, `check()` | The second sign-in step (§5.4). |
+| `audit.py` | `ACTIONS`, `record()` | The admin log (§5.7). |
+| `chat_store.py`, `chat_search.py` | `load()`, `write()`, `store()`, `MATCH` | Saved chats, one row per message, and the words a search reads. |
 | `stats.py`, `embeddings.py`, `backups.py`, `ollama.py` | `Stats`, `EmbedHolder`, backups, `ollama_messages()`, `ThinkSplitter` | Usage log and daily usage; embeddings engine; daily backups; Ollama format conversion. |
 | `api.py` | `build_app()` | Puts the app together from the parts below. |
 | `api_guard.py` | `add_guard()` | Who may call what, request size, other websites. |
@@ -391,6 +394,7 @@ can have their own limits.
 | Older short passwords | `users.must_change` | Passwords set before the 12-character rule keep working on a PC. On a **public server** (proxy port configured), signing in with one succeeds but sets `must_change`; the sign-in page then asks for a new password and nothing else works until it is changed (setting any password clears the flag). |
 | Sessions | Cookie `llm_session` | `<uid>.<token_version>.<expiry>.<HMAC-SHA256>`; key = `session_secret` in `config.json`; 30 days; `HttpOnly`, `SameSite=Lax`, `Secure` when forwarded/HTTPS. |
 | Sign-out everywhere | `users.token_version` | Incremented on password change and on disabling a user. |
+| Second sign-in step | `accounts.db` `users.second_step` | Optional, per account. RFC 6238 codes (SHA-1, 6 digits, 30 s, one step early or late accepted). JSON with the secret, the last step used, so a code works once, and SHA-256 hashes of 8 recovery codes, which also work once. The secret has to be readable, so it is in `accounts.db` and its backups like the sessions' key is in `config.json`. `/login` asks for the code only after the right password. 10 wrong codes in 15 min lock the account's sign-in from every address (`code:<user id>`). Turning it on or off needs the password, except on this PC, and turning it on signs out the account's other devices. API keys and this PC never need a code. Ways back in: a recovery code, an admin (members), or `set-password` on the server, which turns it off. A version without this feature ignores the column and asks for no code. |
 | API keys | `config.json` `api_keys[]` | Format `sk-local-<32 chars>`; stored as SHA-256 hex; shown once at creation; display prefix only. |
 | Brute force | `accounts.db` `login_failures` | 10 failed logins per client address (§5.1, `Auth.client_ip`) in 15 min → `429`; each failure delayed 1 s. An attempt counts before its password is checked, so parallel attempts can't pass, and at most 2 passwords are checked at a time. Stored in SQLite, so restarts don't reset it; rows older than a day are pruned. A success clears that address. Changing a password counts wrong current passwords the same way, per account (`password:<user id>`). |
 
@@ -477,6 +481,15 @@ file or a search result can't make the model fetch `https://attacker/?data=<chat
 Test-only override: `LLM_FETCH_ALLOW_PRIVATE` = comma-separated `ip:port` pairs that may be
 fetched although not public (the tests' fake result pages on `127.0.0.1`). Unset in normal use.
 
+### 5.7 The admin log (`audit.py`)
+
+`accounts.db` `admin_log` records what admins change, from anywhere: accounts, API keys, settings, tools, backups, models,
+downloads and the knowledge base. It also records admins signing in, addresses locked out after wrong passwords, and
+password and second-step changes by every account. The middleware writes one line after a request that worked, with the
+time, the account, the address, the action from `ACTIONS` and what it was about, such as a name. It never records request
+bodies, passwords, keys or other secrets. Lines are kept for a year, 20,000 at most. Admins read them under
+Settings > Users… > Activity. An admin of the PC itself can still edit the database file.
+
 ---
 
 ## 6. Data model and storage
@@ -541,8 +554,10 @@ CREATE TABLE users (
   disabled INTEGER DEFAULT 0,
   limits TEXT,                       -- JSON, merged over DEFAULT_LIMITS (members only)
   token_version INTEGER DEFAULT 0,
-  must_change INTEGER DEFAULT 0      -- must choose a new password first (added by ALTER TABLE)
+  must_change INTEGER DEFAULT 0,     -- must choose a new password first (added by ALTER TABLE)
+  second_step TEXT                   -- JSON: secret, last step used, recovery code hashes (added by ALTER TABLE)
 );
+CREATE TABLE admin_log (n INTEGER PRIMARY KEY AUTOINCREMENT, t REAL, username TEXT, ip TEXT, action TEXT, about TEXT);
 CREATE TABLE login_failures (ip TEXT, t REAL);   -- wrong passwords, for the lockout (address or password:<user id>)
 CREATE INDEX idx_login_failures ON login_failures(ip, t);
 CREATE TABLE chats (
@@ -564,11 +579,22 @@ CREATE TABLE chat_layout (
 CREATE TABLE chat_messages (
   user_id TEXT, id TEXT, pos INTEGER, data TEXT NOT NULL, PRIMARY KEY(user_id,id,pos)
 );
+CREATE TABLE chat_words (            -- what a search reads; pos -1 is the title
+  user_id TEXT, id TEXT, pos INTEGER, text TEXT NOT NULL, PRIMARY KEY(user_id,id,pos)
+);
+CREATE TABLE chat_indexed (          -- the chat its words belong to; another updated or size means they are old
+  user_id TEXT, id TEXT, updated REAL, bytes INTEGER, PRIMARY KEY(user_id,id)
+);
 ```
 
 On first start an `admin` user is created, taking over a legacy `password_hash` from
 `config.json` if present. Chat JSON is limited to 40 MiB per chat. Search checks the
-title and Unicode-normalized text fields in either format. Ordinary lists skip the JSON column.
+title and Unicode-normalized text fields in either format. It reads `chat_words`, which holds only the text of each
+message, lower case and without pictures, and is written in the same transaction as the chat. Chats saved by an older
+version are searched in their JSON until a background job has prepared them, a fifth of a second at a time. Lists and
+searches use a read-only connection of their own, so a long search doesn't hold up other requests.
+With 500 chats (102 MB, mostly pictures) a search takes about 70 ms, and used to take 400 ms in which everyone waited.
+Ordinary lists skip the JSON column.
 Startup fills missing metadata in
 one transaction, parsing a single legacy record at a time. PUT updates the assistant
 alongside the chat and preserves folder and favorite. A delete trigger removes metadata
@@ -801,18 +827,21 @@ Bodies are parsed as JSON regardless of `Content-Type` (Ollama clients often omi
 | Method | Path | Who | Description |
 |---|---|---|---|
 | GET | `/` , `/login` | all | Chat page / sign-in page (`no-store`). |
-| POST | `/login` | all | `{username?, password}` (blank username = admin) → sets cookie; answers `{ok, must_change, min_password}`. |
+| POST | `/login` | all | `{username?, password, code?}` (blank username = admin) → sets cookie; answers `{ok, must_change, min_password}`. `401` with `second_step: true`: the password is right, and the account also needs `code` (from the authenticator app, or a recovery code). |
 | POST | `/logout` | all | Clears cookie. |
 | GET | `/api/monitor` | admin | Process counters, rolling timing percentiles, current queue depth and GPU sample. |
 | GET | `/metrics` | admin | Same measurements as Prometheus text. Metric names start with `llm_server_`. |
 | GET | `/health` | signed in | Status, model, vision, ctx, parallel, effective_parallel, queue, `engine_pid`, `watchdog`, embeddings status. |
 | GET | `/api/me` | any user | Profile, limits, `usage_today` (`messages`, `tokens`, `extras`), `local`, `via`. |
 | POST | `/api/me/password` | user (not key) | `{current, new}`; current not required on the PC, `429` after 10 wrong ones in 15 min. Re-issues the cookie for this device. |
+| POST | `/api/me/second-step/new` | user (not key) | A new `{secret, link}` for an authenticator app. Saves nothing. |
+| POST/DELETE | `/api/me/second-step` | user (not key) | Turn it on with `{secret, code, current}` → `{recovery: [8 codes]}`, shown once / turn it off with `{current}`. |
 | GET | `/api/chats?q=` | user | Own chat metadata and folder names. Optional q, folder (empty for unfiled) and favorites=true apply before the newest 500 limit. |
 | PATCH | `/api/chats` | user | 1–500 distinct ids plus folder (≤64 printable characters, empty to unfile) and/or boolean favorite. Atomic, 404 if any chat is unavailable. |
 | GET/PUT/DELETE | `/api/chats/{id}` | user | Full chat JSON. |
 | GET/POST | `/api/users` | admin | List (with usage, chat counts, collections, default limits) / create `{username, password, role, limits}`. |
-| PATCH/DELETE | `/api/users/{id}` | admin | `{username?, limits?, role?, disabled?, password?}` / delete with chats, files, running replies and saved plans. Last admin protected. |
+| PATCH/DELETE | `/api/users/{id}` | admin | `{username?, limits?, role?, disabled?, password?, second_step?: false}` / delete with chats, files, running replies and saved plans. Last admin protected. |
+| GET | `/api/users/log?before=` | admin | The admin log (§5.7), newest first, 100 at a time: `{entries: [{n, t, username, ip, action, about}]}`. |
 | GET/POST | `/api/keys` | admin | List (owner, prefix, last used) / create `{name, user?}` → `{name, key, user, username}`, key shown once. Only omission defaults to admin. Unknown and disabled owners return 400. |
 | DELETE | `/api/keys/{id}` | admin | Revoke. |
 | GET | `/api/connect` | admin | Public (server mode), local, LAN and Tailscale URLs, model, embeddings status. |
@@ -2109,6 +2138,8 @@ each with its own temporary folder, and replace external systems with fakes:
 |---|---|
 | `test_chat.py` | Streaming, usage, continue (`length`), queue 503, parallel overlap, file extraction, CORS, embeddings, engine flags, vision routing, Ollama API, settings apply |
 | `test_auth.py` | PC-only default, password migration, sessions/sign-out, lockout (slow), keys, cross-site/DNS-rebinding refusal and key apps under CORS, member permissions and limits, collection filtering, private chats, disable/password change |
+| `test_second_step.py` | Authenticator codes against RFC 6238, codes and recovery codes that work once, sign-in with them, lockout, ways back in; the admin log: every admin endpoint has a name in it, what it says and what it must never hold |
+| `test_chat_search.py` | Words kept with every change, chats from older versions, pictures not searched, a slow search that holds nobody up |
 | `test_search_models_kb.py` | Web search (DDG, Brave, fallback), private-address blocking (direct, redirect, DNS, pinning), model manager flow, resume, chunking, knowledge base, embedding upgrade |
 | `test_ops.py` | Engine watchdog (crash, chats that wait for the restart, crash loop, freeze — POSIX/slow), no orphan engines, supervisor, tray notifications, engine update + rollback, installer build, PowerShell checks (real parser on Windows) |
 | `test_ui.py` | Playwright: rendering, member view + limit, document citations, phone header, voice input (stand-in recognizer), Markdown/PDF export, self-check panel |

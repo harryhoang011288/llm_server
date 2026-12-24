@@ -110,6 +110,9 @@ llmserver/               The application, one module per area:
   extract.py               extract_text (PDF/DOCX/XLSX/text)
   models.py                hardware, VRAM/CPU presets, engine release picking, ModelManager (HF)
   accounts.py              passwords, Accounts, Auth (sessions, keys, cross-site/proxy checks)
+  second_step.py           codes from an authenticator app and recovery codes for sign-in
+  audit.py                 the admin log: a new endpoint that changes something for admins needs a name in ACTIONS
+  chat_store.py, chat_search.py  saved chats as one row per message, and the words a search reads
   backups.py, stats.py, embeddings.py (EmbedHolder), ollama.py (format helpers)
   api.py                   build_app(): puts the app together from the parts
   api_guard.py             who may call what (guard), request size, other websites
@@ -117,6 +120,7 @@ llmserver/               The application, one module per area:
   api_requests.py, api_engines.py  what a request names (files, tools); waiting for a loading model, embeddings
   api_monitor.py           /health, live numbers, /metrics
   api_accounts.py          sign-in, /api/me, chats, users, API keys, stats, the page itself
+  api_second_step.py       turning the second sign-in step on and off
   api_kb.py, api_files.py  knowledge base endpoints; /v1/files/extract and each account's files
   api_chat.py              OpenAI-compatible /v1/chat/completions, /v1/models, /v1/embeddings
   api_ollama.py            Ollama-compatible /api/*
@@ -141,7 +145,7 @@ static/app-*.js          The chat page's script, one classic script per area, lo
                          (Markdown/PDF), settings, knowledge, tools, connect, usage, selfcheck, models, accounts,
                          main (start-up). One global scope: code that runs
                          while a file loads may only use names from files above it (tools/check_page.js checks)
-static/login.html        Username/password sign-in
+static/login.html        Username/password sign-in, with the second step's code when the account asks for one
 static/app.webmanifest, sw.js, icon-*.png, apple-touch-icon.png   Home-screen app; served as /manifest.webmanifest
                          and /sw.js (public, no-cache); sw.js only answers page loads and caches nothing
 static/vendor/           Bundled JS/CSS (replace from npm, don't edit)
