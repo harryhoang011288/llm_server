@@ -148,6 +148,22 @@ def test_sign_in_burst_checks_two_passwords_at_a_time(tmp_path, monkeypatch):
     assert (codes.count(401), codes.count(429), checked, peak) == (10, 30, 10, 2)
 
 
+@pytest.mark.parametrize("part", [
+    {"title": "cake \ud83c"},
+    {"messages": [{"role": "user", "text": "hi", "files": [{"name": "a.txt", "text": "cake \ud83c"}]}]},
+    {"memory": {"version": 2, "text": "cake \ud83c"}},
+])
+def test_a_chat_with_half_an_emoji_can_be_saved_and_opened(make_server, part):
+    """Older pages could cut a text in the middle of an emoji. A title like that could not be saved,
+    and a chat with such a file preview or notes could never be opened again."""
+    s = make_server("--model", "echo")
+    chat = {"title": "party \U0001f389", "messages": [{"role": "user", "text": "\U0001f389"}], **part}
+    assert s.client.put("/api/chats/c", content=json.dumps(chat)).status_code == 200    # half an emoji: \\ud83c
+    whole = json.loads(json.dumps(chat).replace("cake \\ud83c", "cake "))
+    assert s.get("/api/chats/c").json() == {**whole, "id": "c"}
+    assert s.get("/api/chats").json()["chats"][0]["title"] == whole["title"]
+
+
 def test_oversized_requests_are_refused(make_server):
     s = make_server("--model", "echo")
 

@@ -80,7 +80,7 @@ function memoryRecords(chat, from, cut) {
 }
 
 function memoryText(mem, query = "", limit = memoryLimit()) {
-  if (mem.version !== 2 || !Array.isArray(mem.records)) return String(mem.text || "").slice(0, limit);
+  if (mem.version !== 2 || !Array.isArray(mem.records)) return shorten(String(mem.text || ""), limit);
   const terms = new Set(memoryKey(query.slice(-1200)).match(/[\p{L}\p{N}_-]{3,}/gu) || []);
   const ranked = mem.records.slice(0, 32).filter(r => r && typeof r.text === "string" && r.text.length <= 300 &&
     Object.hasOwn(memoryKinds, r.kind)).map(r => {
@@ -109,13 +109,13 @@ function memoryText(mem, query = "", limit = memoryLimit()) {
     const line = memoryKinds[r.kind] + " · " + r.text;
     if (line.length + 1 <= left) { lines.push(line); left -= line.length + 1; }
   }
-  if (mem.overview && left > 32) lines.push(("Earlier discussion: " + mem.overview).slice(0, left));
+  if (mem.overview && left > 32) lines.push(shorten("Earlier discussion: " + mem.overview, left));
   return lines.join("\n");
 }
 
 function memoryTranscript(chat, from, cut, budget) {
   // Reserve space for early context and the end of long technical responses.
-  const clip = (s, n) => s.length <= n ? s : s.slice(0, Math.floor(n / 2)) + " … " + s.slice(-Math.floor(n / 2));
+  const clip = (s, n) => s.length <= n ? s : shorten(s, Math.floor(n / 2)) + " … " + shorten(s, -Math.floor(n / 2));
   const lines = [], seen = new Set();
   for (let i = cut - 1; i >= from && budget > 0; i--) {
     const m = chat.messages[i];
@@ -177,7 +177,7 @@ async function ensureMemory(chat, signal) {
   if (chat === current) { $("messages").appendChild(status); scrollDown(); }
   const {records, removed} = memoryRecords(chat, from, cut);
   const limit = memoryLimit();
-  const prior = String(previous?.overview ?? previous?.text ?? "").slice(0, limit);
+  const prior = shorten(String(previous?.overview ?? previous?.text ?? ""), limit);
   const transcript = memoryTranscript(chat, from, cut, Math.floor(info.ctx * 1.6) - prior.length);
   const prompt = (prior ? "Previous notes:\n" + prior + "\n" : "") + "Conversation:\n" + transcript;
   let overview, fallback = false;
@@ -194,7 +194,7 @@ async function ensureMemory(chat, signal) {
   } catch {
     // A missing summary must not erase the previous notes or skip every new turn.
     fallback = true;
-    overview = [prior.slice(0, Math.floor(limit / 2)), transcript.slice(-Math.floor(limit / 2))].filter(Boolean).join("\n");
+    overview = [shorten(prior, Math.floor(limit / 2)), shorten(transcript, -Math.floor(limit / 2))].filter(Boolean).join("\n");
   } finally { status.remove(); }
   if (signal.aborted || chat._deleted || chat.memory !== previous || chat !== current) return;
   const obsolete = [...removed];
@@ -203,7 +203,7 @@ async function ensureMemory(chat, signal) {
     return !obsolete.some(value => normalized.includes(value));
   }).join("\n");
   const notes = {version: 2, records, upto: cut, at: Date.now(), fallback,
-    overview: cleaned.slice(0, limit)};
+    overview: shorten(cleaned, limit)};
   notes.text = memoryText(notes);
   chat.memory = notes;
   await save(chat);

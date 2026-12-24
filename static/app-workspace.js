@@ -14,7 +14,7 @@ for (const id of ["canvasKey", "searchKey"]) {
 
 async function branchChat(i) {
   if (controller) return;
-  const chat = { id: uid(), title: ("Branch · " + current.title).slice(0, 200),
+  const chat = { id: uid(), title: shorten("Branch · " + current.title, 200),
     assistantId: current.assistantId, updated: Date.now(),
     messages: JSON.parse(serialize(current.messages.slice(0, i + 1))) };
   rememberChat(chat);

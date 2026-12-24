@@ -286,7 +286,7 @@ const taskProgress = (() => {
         link.rel = "noopener noreferrer";
         link.textContent = "[" + source.n + "] " + source.title;
         lines.push(link);
-        if (source.passage) lines.push(source.passage.slice(0, 320));
+        if (source.passage) lines.push(shorten(source.passage, 320));
       }
       for (const file of event.files || []) {
         if (!/^\/api\/files\/[\w-]+$/.test(file.url)) continue;
@@ -318,7 +318,7 @@ const taskProgress = (() => {
       }
       lines.push(...m.assessment.notes);
       if (!m.assessment.notes.length) lines.push("No issues flagged by these checks.");
-    } else if (row.tool === "answer" && m.finish && m.answer) lines.push(m.answer.slice(0, 320));
+    } else if (row.tool === "answer" && m.finish && m.answer) lines.push(shorten(m.answer, 320));
     else if (row.tool === "prepare" && row.state === "done") lines.push("Request reviewed. Work started.");
     const controls = m.planId && row.id && m === current?.messages.at(-1) && (m._pause || !controller)
       && m.progress.findLast(r => r.id === row.id) === row;

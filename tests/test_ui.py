@@ -66,6 +66,26 @@ def send(pg, text):
                          timeout=30000)
 
 
+def test_an_emoji_where_a_text_is_cut(browser, make_server):
+    """Titles hold 48 characters. With half an emoji at the end, nothing more could be sent in the chat
+    and it was gone after a reload."""
+    s = make_server("--model", "echo")
+    pg = page(browser, s)
+    ready(pg)
+    title = "Please write a friendly birthday message for me"       # 47 characters
+    send(pg, title + "\U0001f382\U0001f389 and keep it short")
+    send(pg, "hello again")
+    pg.reload()
+    ready(pg)
+    chat, = s.get("/app/v1/conversations").json()["chats"]
+    assert chat["title"] == title
+    messages = s.get("/app/v1/conversations/" + chat["id"]).json()["messages"]
+    assert [m["text"] for m in messages if m["role"] == "user"] == [title + "\U0001f382\U0001f389 and keep it short", "hello again"]
+    assert pg.evaluate("['a🎂', '🎂a', 'a🎂b'].map(t => [shorten(t, 2), shorten(t, -2), shorten(t, 3)])") == [
+        ["a", "🎂", "a🎂"], ["🎂", "a", "🎂a"], ["a", "b", "a🎂"]]
+    assert not pg.errors
+
+
 def test_canvas_branch_and_passage(browser, make_server):
     pg = page(browser, make_server("--model", "echo"))
     ready(pg)

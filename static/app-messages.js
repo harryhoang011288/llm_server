@@ -112,7 +112,7 @@ async function renameChat(meta) {
   const t = prompt("Rename chat", meta.title);
   if (!t || !t.trim()) return;
   const c = loadedChats.get(meta.id) || await Chats.get(meta.id);
-  c.title = meta.title = t.trim().slice(0, 80);
+  c.title = meta.title = shorten(t.trim(), 80);
   c._dirty = true; rememberChat(c);
   const m = chats.find(x => x.id === c.id); if (m) m.title = c.title;
   try { await Chats.put(c); } catch (e) { organizationError(e.message); }
@@ -262,7 +262,7 @@ function compareAnswers(i) {
   dlg.setAttribute("aria-label", "Compare answers");
   select.setAttribute("aria-label", "Earlier answer");
   for (const {msg, index} of choices.reverse())
-    select.add(new Option("Reply " + (index + 1) + " · " + (msg.stats?.model || msg.answer.slice(0, 48)), index));
+    select.add(new Option("Reply " + (index + 1) + " · " + (msg.stats?.model || shorten(msg.answer, 48)), index));
   const cols = document.createElement("div");
   const panel = msg => {
     const box = document.createElement("section"), title = document.createElement("strong");
