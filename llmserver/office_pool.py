@@ -41,6 +41,19 @@ FAMILIES = {
     "reconcile_expenses": {"reconcile": "expense_reconcile"},
     "create_project_timeline": {"timeline": "project_timeline"},
 }
+# Groups an MCP app can ask for with /mcp?tools=..., as listed in OFFICE_MCP.md.
+AREAS = {
+    "files": ("find_files", "inspect_file", "read_file", "search_content", "extract_fields", "convert_file",
+              "package_files"),
+    "data": ("write_excel", "query_data", "profile_data", "create_chart"),
+    "documents": ("create_report", "edit_word", "fill_word_template", "compare_documents", "review_document",
+                  "translate_document"),
+    "pdf": ("organize_pdf", "extract_pdf_tables", "fill_pdf_form", "redact_pdf"),
+    "slides": ("create_slides", "edit_slides", "apply_slide_template"),
+    "web": ("web_research", "web_extract", "web_verify_claims", "web_export", "web_monitor_changes"),
+    "work": ("process_meeting", "draft_email", "summarize_email", "extract_invoices", "reconcile_expenses",
+             "create_project_timeline"),
+}
 PUBLIC = {op: name for name, modes in FAMILIES.items() for op in modes.values()}
 MODE = {op: mode for modes in FAMILIES.values() for mode, op in modes.items()}
 

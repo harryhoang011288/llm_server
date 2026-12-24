@@ -285,6 +285,12 @@ operations to a supervised Python child on `127.0.0.1:8002`. The gateway reserve
 socket and passes it to the child. Only the child accepts requests there. See
 [private worker](OFFICE_MCP.md#private-worker) for configuration and recovery.
 
+`/mcp` (`office_mcp.OfficeEndpoint`, MCP SDK 2.x) builds one stateless server per POST. `?tools=`
+narrows the list and the calls to the named areas (`office_pool.AREAS`) or tools, and tool calls
+are limited per account in a 60-second window (`mcp_calls_per_minute`, default 120, 0 = off;
+refused calls return `RATE_LIMITED`). `cli.log_tool_calls` prints the one-line audit record that
+`invoke` writes for every Office tool call.
+
 For Excel, `office_excel.py` tries explicit syntax first. The language, style and filter parsers
 use normalized English or Vietnamese cues and retain original identifiers and values.
 `office_excel_router.py` can identify an operation before every input is known. A batch edit
@@ -2021,6 +2027,7 @@ for non-interactive use), `chat --model …` (terminal chat), `backup --config <
 | `gpu_layers` | you | Optional partial offload on a GPU (`--gpu-layers`) |
 | `tool_settings` | Manage tools | `{name: {"enabled": bool}}`; tools not listed use their default (built-ins on, plugins per `ENABLED`) |
 | `read_url_any_link` | you | `true` lets `read_url` open any public link, not only ones the user wrote (§5.7) |
+| `mcp_calls_per_minute` | you | Tool calls per account a minute on `/mcp` (default 120; 0 = no limit) |
 | `files_keep_days`, `files_quota_mb` | you | Files for tools (§9.4): days kept (default 7) and space per account (default 200 MB) |
 | `draft_model` | installer (12 GB+ GPU presets), Models (Use as draft) | Draft model path (§31); `""` = none (the installer then never adds one again) |
 | `draft` | Settings | `false` = keep the draft model set up but don't use it (`--no-draft`) |
@@ -2581,7 +2588,7 @@ embed_model, api_key (legacy), api_keys[] (id, name, prefix, sha256 hash, user, 
 password_hash (mirror of the admin's, read by setup scripts), session_secret, brave_api_key,
 start_at_boot; server mode: server_mode, domain, public_url, proxy_port; backup_dir, backup_keep,
 backup_hour; device (gpu | cpu), threads, gpu_layers (optional); tool_settings {name: {enabled}},
-read_url_any_link.
+read_url_any_link, mcp_calls_per_minute.
 
 **Linux layout**: server `/opt/llm-server` (root-owned: `app/`, `venv/`, `engine/`, `caddy/caddy` +
 `Caddyfile`, `*.sh`, `server-mode` marker, `data-dir.txt`), data `/var/lib/llm-server` (0711, llmserver;

@@ -11,3 +11,4 @@ TOOLS = None             # the server's ToolRegistry, set at startup
 FILES = None  # the server's FileStore, set at startup
 OFFICE_WORKER = None  # supervised private executor for both Office entry points
 READ_URL_ANY = False  # config read_url_any_link: let read_url open any public link, not only pasted ones
+MCP_CALLS_PER_MINUTE = 120  # config mcp_calls_per_minute: tool calls per account on /mcp, 0 = no limit

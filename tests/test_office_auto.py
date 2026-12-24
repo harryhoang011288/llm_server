@@ -2,7 +2,7 @@
 import asyncio
 import json
 
-import httpx
+import httpx2
 import pytest
 from openpyxl import load_workbook
 
@@ -52,14 +52,14 @@ def test_automatic_selection_asks_only_for_the_sort_column(make_server, source, 
     server = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf",
                          env={"FAKE_FUNCTIONS": json.dumps({"query_data": {"sort_by": "Revenue"}})})
     requests = []
-    post = httpx.AsyncClient.post
+    post = httpx2.AsyncClient.post
 
     async def record(client, url, **kwargs):
         if url == "/v1/chat/completions":
             requests.append(kwargs["json"])
         return await post(client, url, **kwargs)
 
-    monkeypatch.setattr(httpx.AsyncClient, "post", record)
+    monkeypatch.setattr(httpx2.AsyncClient, "post", record)
     result = asyncio.run(run(server.url, "Sort the spreadsheet by Revenue descending.", upload=source,
                              names=["inspect_file", "read_file", "query_data", "write_excel"]))
     request, = requests
