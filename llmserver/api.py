@@ -10,6 +10,7 @@ register(app, deps), where deps holds the shared objects and helpers put togethe
 
 import asyncio
 import os
+import sqlite3
 from contextlib import asynccontextmanager, suppress
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Optional
@@ -54,12 +55,22 @@ async def tidy():
                 await asyncio.to_thread(shared.FILES.purge)
 
 
+async def index_chats(accounts):
+    """Prepares chats saved by an older version for searching, a little at a time."""
+    try:
+        while await asyncio.to_thread(accounts.index_chats):
+            await asyncio.sleep(0.1)
+    except sqlite3.Error as exc:
+        print(f"Preparing older chats for search stopped: {exc}. They are still found, only slower.", flush=True)
+
+
 def lifespan(deps):
     """What runs beside the requests, and the order in which everything ends."""
     @asynccontextmanager
     async def running(app):
         poller = asyncio.create_task(deps.monitor.poll()) if deps.use_gpu else None
-        writer, tidier = asyncio.create_task(recover_usage(deps.usage_db)), asyncio.create_task(tidy())
+        helpers = [asyncio.create_task(job) for job in
+                   (recover_usage(deps.usage_db), tidy(), index_chats(deps.auth.accounts))]
         worker = shared.OFFICE_WORKER
         try:
             if worker:
@@ -69,9 +80,9 @@ def lifespan(deps):
             app.state.draining = True
             workers.shutdown()
             await app.state.runs.close()
-            writer.cancel()
-            tidier.cancel()
-            await asyncio.gather(writer, tidier, return_exceptions=True)
+            for helper in helpers:
+                helper.cancel()
+            await asyncio.gather(*helpers, return_exceptions=True)
             if deps.usage_db.degraded:
                 await asyncio.gather(asyncio.to_thread(deps.usage_db.flush), return_exceptions=True)
             if poller:
