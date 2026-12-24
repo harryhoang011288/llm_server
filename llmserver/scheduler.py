@@ -310,7 +310,8 @@ class Scheduler:
         cancel = threading.Event()
 
         tool_opts = {k: opts.pop(k, None) for k in ("web", "kb_collections", "server_tools", "client_tools",
-                                                    "tool_choice", "parallel_tool_calls", "tool_ctx", "kb_min_similarity", "office")}
+                                                    "tool_choice", "parallel_tool_calls", "tool_ctx", "kb_min_similarity", "office",
+                                                    "withheld_tools")}
         uses_tools = opts.get("task_plan") or any(
             tool_opts[k] for k in ("web", "kb_collections", "server_tools", "client_tools", "office"))
 

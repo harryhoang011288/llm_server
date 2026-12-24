@@ -105,6 +105,12 @@ def register(app, deps):
                         yield frame("plan.mode", planning_mode=mode, estimate_ms=estimate)
                     async for item in pieces:
                         piece = item.data
+                        if item.kind == Kind.DRAFT:  # only the page shows drafts: apps get the checked answer
+                            if application:
+                                if sample:
+                                    sample.observe(piece)
+                                yield frame("text.draft", **piece)
+                            continue
                         if sample:
                             sample.observe(piece)
                         if checker:

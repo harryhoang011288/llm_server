@@ -12,6 +12,9 @@ from .workers import document
 from .extract import FileError, MAX_FILE_CHARS
 
 
+UNCHECKED = "Draft, not checked"  # app-send.js says the same
+
+
 def user_message(deps, user, text, ids, cancel=None):
     if ids and user["role"] != "admin" and not user["limits"]["uploads"]:
         raise HTTPException(403, "Uploads disabled for this account")
@@ -69,11 +72,15 @@ def begin(db, owner, cid, rid, key, revision, new_message, parent, continuation)
 
 
 def answer(events, status, current):
-    text, searches, result = [], {}, dict(current)
+    text, draft, searches, result = [], [], {}, dict(current)
     result.pop("backgroundRun", None)
     for event in events:
         if event.get("type") == "text.delta":
             text.append(event["text"])
+        elif event.get("type") == "text.draft":
+            draft.append(event["draft"])
+        elif event.get("search") or event.get("stage") in ("drafting", "recovering"):
+            draft.clear()  # that draft made way for a tool call or a new one
         if event.get("search"):
             search = event["search"]
             key = search.get("event_id") or (search.get("kind"), search.get("tool"), search.get("query"))
@@ -88,6 +95,9 @@ def answer(events, status, current):
                                    tps=event.get("tokens_per_second"))
     if searches:
         result["searches"] = list(searches.values())
+    if draft and not "".join(text).strip():  # stopped or cut off before the check: keep what the reader saw
+        text = draft
+        result["verification"] = [UNCHECKED]
     # Match splitThink in the browser. Preserve indentation and literal tags
     # inside the answer, and never send private reasoning on the next turn.
     visible, thoughts = "".join(text), []

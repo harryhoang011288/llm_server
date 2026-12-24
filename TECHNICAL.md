@@ -859,7 +859,11 @@ Extra stream frames have empty choices and report the selected mode, plan labels
 tool bindings, search outcomes, draft review stages and a final assessment. Search
 events share an event ID per call. Standard streams ordinary answers and buffers drafts
 that may require correction, including explicit output formats. Deep holds
-the draft until review ends. A tool-free verifier sees bounded excerpts and returns
+the draft until review ends. The page (`/app/v1`) reads a held draft meanwhile in `text.draft` events
+(`draft` holds the text); the checked answer then arrives as `text.delta` and takes its place. A new
+`drafting` stage or a tool event drops the earlier draft. If a reply ends before its check, the saved
+message keeps the draft with the note "Draft, not checked". `/v1` and Ollama clients get no drafts.
+A tool-free verifier sees bounded excerpts and returns
 only issue codes. A single tool-free revision can replace the draft only if a second
 review finds strictly fewer issues and no new ones. The model review skips incomplete
 answers and requests over 2,400 characters or visible drafts over 12,000 characters.
@@ -1389,6 +1393,13 @@ Check effective batches in health. Profile thresholds are heuristics, especially
 The monitor reports prompt tokens and cache hits by workload. When all memory records fit, follow-ups use
 stable priority order. Under pressure, query relevance still selects records. No shared response cache is used.
 
+A chat template puts the tool definitions before the conversation, so another tool list means reading all of it
+again. From about 2,000 tokens of earlier messages (`tool_loop.LONG_CHAT`) a chat therefore keeps its full list.
+A hint at the end of the last message names the tools that a short chat's list would have been narrowed to.
+`make_file` stays listed too, but a call is turned down unless the user asked for a file. Chats with attached
+files still get definitions made for each question. Measured with Qwen3.5 0.8B on 4 CPU cores, ten questions
+after 4,400 tokens of chat: 6,371 instead of 24,951 tokens read, first text after 6.6 s instead of 18.4 s.
+
 ### Generation service
 
 `api_generation.prepare` binds the authenticated request to a `GenerationContext`.
@@ -1471,7 +1482,7 @@ and turn records are included in account backups.
 
 The separate temporary journal stores recovery options, standalone prompts and
 ordered events, including tool results. Text that arrives within 100 ms becomes one
-`text.delta` event, whose `pieces` says how many it joins. The input has a 2 MiB
+`text.delta` or `text.draft` event, whose `pieces` says how many it joins. The input has a 2 MiB
 ceiling per run. The events have 8 MiB and 65,536 events, enough for a reply of 50,000
 tokens. A longer reply ends as `run.incomplete` with `finish_reason` `length`. Its text
 stays, and the page offers to continue.

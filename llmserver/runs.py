@@ -260,7 +260,9 @@ class Runs:
 
     async def _run(self, rid, generation, render):
         seq = size = 0
-        rows, waiting = [], []  # numbered events, and text that becomes one more event
+        rows, waiting = [], []  # numbered events, and text of one kind that becomes one more event
+        joined = {"text.delta": "text", "text.draft": "draft"}
+        kind = "text.delta"
         deadline = None
         first_text = True
         writer = asyncio.Lock()
@@ -279,7 +281,7 @@ class Runs:
         def add_waiting(limited=True):
             if waiting:
                 pieces = {"pieces": len(waiting)} if len(waiting) > 1 else {}
-                add(dict(type="text.delta", text="".join(waiting), **pieces), limited)
+                add({"type": kind, joined[kind]: "".join(waiting), **pieces}, limited)
                 waiting.clear()
 
         async def flush(state="running"):
@@ -291,11 +293,14 @@ class Runs:
                 deadline = None
 
         async def write(event, state="running"):
-            nonlocal deadline, first_text
+            nonlocal deadline, first_text, kind
             async with writer:
-                text = event["type"] == "text.delta"
+                text = event["type"] in joined
                 if text:
-                    waiting.append(event["text"])
+                    if event["type"] != kind:
+                        add_waiting()
+                        kind = event["type"]
+                    waiting.append(event[joined[kind]])
                 else:
                     add_waiting()
                     add(event)

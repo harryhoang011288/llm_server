@@ -1118,6 +1118,46 @@ def test_continuing_answer_progress(browser, make_server):
     assert not pg.errors
 
 
+def test_draft_is_readable_while_it_is_checked(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"), width=375)
+    emit = start_step_stream(pg, "Compare the two plans.")
+    answer = lambda: pg.locator(".assistant .md").last.inner_text()
+    emit({"type": "plan.updated", "plan": ["Compare the plans", "Check it"], "plan_tools": ["answer", "verify"]})
+    emit({"type": "run.stage", "stage": "drafting"})
+    emit({"type": "text.draft", "draft": "Let me look"})
+    pg.wait_for_function("document.querySelector('.assistant .md').innerText === 'Let me look'")
+    emit({"search": {"kind": "docs", "query": "plans", "event_id": "1", "status": "searching"}})     # not an answer after all
+    emit({"search": {"kind": "docs", "query": "plans", "event_id": "1", "status": "done", "results": []}})
+    emit({"type": "run.stage", "stage": "drafting"})
+    emit({"type": "text.draft", "draft": "Plan A costs 10"})
+    emit({"type": "text.draft", "draft": " and plan B 12.", "pieces": 4})
+    emit({"type": "run.stage", "stage": "checking"})
+    pg.wait_for_selector('.stats:has-text("Draft, still being checked")')
+    assert answer() == "Plan A costs 10 and plan B 12."
+    pg.wait_for_selector('#replyStatus:has-text("Checking the draft")')
+    emit({"type": "answer.checked", "assessment": {"state": "done", "kind": "local checks", "notes": [], "corrected": True}})
+    emit({"type": "text.delta", "text": "Plan A costs 10 and plan B costs 11."})
+    emit({"type": "answer.finished", "finish_reason": "stop"})
+    emit(None)
+    pg.wait_for_selector("#send.primary")
+    assert answer() == "Plan A costs 10 and plan B costs 11."
+    assert "raft" not in pg.locator(".assistant .stats").last.inner_text()
+    assert pg.evaluate("current.messages.at(-1).answer") == answer() and not pg.errors
+
+
+def test_stopping_during_the_check_keeps_the_draft(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"), width=375)
+    emit = start_step_stream(pg, "Compare the two plans.")
+    emit({"type": "run.stage", "stage": "drafting"})
+    emit({"type": "text.draft", "draft": "<think>hm</think>Plan A is cheaper."})
+    pg.wait_for_selector('.stats:has-text("Draft, still being checked")')
+    pg.click("#send")
+    pg.wait_for_selector("#send.primary")
+    assert pg.locator(".assistant .md").last.inner_text() == "Plan A is cheaper."
+    assert "Draft, not checked" in pg.locator(".assistant .stats").last.inner_text()
+    assert "_draft" not in pg.evaluate("Object.keys(current.messages.at(-1))") and not pg.errors
+
+
 def test_live_step_progress(browser, make_server):
     pg = page(browser, make_server("--model", "echo"), width=1100)
     emit = start_step_stream(pg, "Find the latest release and compare it with the previous one.")

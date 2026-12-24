@@ -64,9 +64,9 @@ def test_shortlisted_calls_share_context():
         tools = ToolRegistry(None, None).for_user({"role": "admin"})
         sched = Scheduler(Backend(), 4, 2)
         messages = [{"role": "user", "content": "Describe the forest."},
-                    {"role": "assistant", "content": "leaf " * 2400},
+                    {"role": "assistant", "content": "leaf " * 1400},
                     {"role": "user", "content": "What is 12 + 34?"}]
-        opts = dict(server_tools=tools, max_tokens=4096)
+        opts = dict(server_tools=tools, max_tokens=5500)
         assert estimate_tokens(messages, opts) * 2 > sched.capacity
         tasks = [asyncio.create_task(Generation(sched, messages, opts, u, "interactive", ignore).collect())
                  for u in ("a", "b")]

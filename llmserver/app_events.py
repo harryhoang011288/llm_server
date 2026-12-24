@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 EventType = Literal[
     "run.queued", "run.started", "run.progress", "run.stage", "plan.mode", "plan.updated",
-    "tool.started", "tool.completed", "tool.failed", "tool.calls", "text.delta",
+    "tool.started", "tool.completed", "tool.failed", "tool.calls", "text.delta", "text.draft",
     "answer.checked", "answer.finished", "usage.updated", "run.completed", "run.failed",
     "run.waiting_input", "run.waiting_approval", "run.incomplete", "run.cancelled",
     "run.interrupted", "run.paused",
