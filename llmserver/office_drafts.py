@@ -12,12 +12,18 @@ _BODY = re.compile(r"\b(?:exact (?:body|text|content)|(?:body|content) verbatim|
 NO_HEADING = re.compile(r"\b(?:no (?:heading|title)|without (?:a )?(?:heading|title)|"
                         r"không (?:có |cần )?tiêu đề)\b", re.I)
 _TIME = r"\b(?:[01]?\d|2[0-3])(?::[0-5]\d(?:\s*(?:am|pm))?|\s*(?:am|pm|giờ|h))\b"
-_CLOCK = re.compile(_TIME, re.I)
+_HALF_DAY = r"a\.?m|p\.?m|sáng|trưa|chiều|tối"
+_CLOCK = re.compile(r"\b(noon|midnight)\b|(?<![\d.,:])([01]?\d|2[0-3])(?:[:.]([0-5]\d)(?!\d|\.\d)|"
+                    r"\s*(?:h|giờ|o['’]clock)(?![a-zà-ỹ])\s*([0-5]\d)?(?!\d)|(?=\s*(?:" + _HALF_DAY + r")\b))"
+                    r"\s*(?:(" + _HALF_DAY + r")\b)?")
+_DAYS = (("weekend|cuối tuần", r"weekend|\bsat(?:urday)?\b|\bsun(?:day)?\b|cuối tuần|thứ (?:bảy|7)|chủ nhật"),
+         ("weekday|ngày trong tuần", r"weekday|\bmon(?:day)?\b|(?:working|business) days?|ngày (?:trong tuần|thường|làm việc)|"
+                                     r"thứ (?:hai|2)"))
 _INCOMPLETE = re.compile(r"(?:^|\n)\s*(?:content|body|text|nội dung|phần nội dung)\s*:?\s*$|"
-                         r"\b(?:content|body|nội dung)\s*:\s*$|"
-                         r"\b(?:(?:this (?:document|article)|the content) will (?:contain|cover|include)|"
-                         r"(?:bài viết này|nội dung|tài liệu này) sẽ (?:cung cấp|bao gồm|được viết))\b|"
-                         r"\b(?:tôi có thể giúp bạn|you can copy and paste|bạn có thể copy và paste)\b", re.I)
+                         r"\b(?:content|body|nội dung)\s*:\s*$", re.I)
+_PROMISE = re.compile(r"\b(?:(?:this (?:document|article)|the content) will (?:contain|cover|include)|"
+                      r"(?:bài viết này|nội dung|tài liệu này) sẽ (?:cung cấp|bao gồm|được viết)|"
+                      r"tôi có thể giúp bạn|you can copy and paste|bạn có thể copy và paste)\b", re.I)
 
 
 def literal_body(question):
@@ -88,15 +94,36 @@ def opening_notice(question):
     return {}
 
 
+def clock_times(text):
+    """Times of day as (minutes, certain). 3:00 without am or pm can also mean 15:00."""
+    times = []
+    for word, hour, minutes, after, half in _CLOCK.findall(text):
+        if word:
+            times.append((720 if word == "noon" else 0, True))
+            continue
+        hour = int(hour)
+        if hour < 12 and (half[:1] in ("p", "c") or half == "tối" or half == "trưa" and hour < 10):
+            hour += 12
+        elif hour == 12 and (half[:1] == "a" or half == "sáng"):
+            hour = 0
+        times.append((60 * hour + int(minutes or after or 0), bool(half) or hour > 12))
+    return times
+
+
 def check_body(question, content):
     """Check the body itself. A plausible heading cannot complete a missing paragraph."""
-    if not content.strip() or _INCOMPLETE.search(content):
+    rest = [s for s in re.split(r"(?<=[.!?])\s+|\n+", content) if not _PROMISE.search(s)]
+    if (not content.strip() or _INCOMPLETE.search(content)
+            or _PROMISE.search(content) and len(" ".join(rest).split()) < 6):
         raise ValueError("Write the complete document body in content, without placeholders or a content label.")
-    text = mask_literals(question.casefold())
-    if re.search(r"\b(?:opening hours|business hours|giờ mở cửa|giờ làm việc)\b", text):
-        requested = _CLOCK.findall(text)
-        if requested and _CLOCK.findall(content.casefold()) != requested:
+    text, body = mask_literals(question.casefold()), content.casefold()
+    # Other languages have their own words for days and hours.
+    if (re.search(r"\b(?:opening hours|business hours|giờ mở cửa|giờ làm việc)\b", text)
+            and re.search(r"\b(?:the|and|are|is|we|from|to|open)\b|[ăđơưạ-ỹ]", body)):
+        found = iter(clock_times(body))
+        if not all(any(a == b or not (sure and certain) and (a - b) % 720 == 0 for b, certain in found)
+                   for a, sure in clock_times(text)):
             raise ValueError("Include the exact opening and closing times in content, in the requested order.")
-        for day in ("weekend", "weekday", "cuối tuần", "ngày trong tuần"):
-            if day in text and day not in content.casefold():
-                raise ValueError("Include the requested days in content: " + day)
+        for asked, words in _DAYS:
+            if (day := re.search(asked, text)) and not re.search(words, body):
+                raise ValueError("Include the requested days in content: " + day[0])

@@ -111,6 +111,36 @@ def test_promises_are_not_completed_notices(content):
         office_drafts.check_body("Write a notice.", content)
 
 
+HOURS = "Write a Word notice for the front desk with our weekend opening hours, 9 am to 3 pm."
+GIO = "Soạn một tài liệu Word thông báo giờ mở cửa cuối tuần từ 9 giờ đến 15 giờ."
+SAFETY = "Create a Word document about fire safety."
+
+
+@pytest.mark.parametrize("prompt, body", [
+    (HOURS, "We are open on weekends from 9:00 AM to 3:00 PM."), (HOURS, "Open every weekend, 9am–3pm."),
+    (HOURS, "We are open on Saturday and Sunday from 9 a.m. to 3 p.m."),
+    (HOURS, "Weekend hours are 09:00 to 15:00. Please arrive before 14:30."),
+    (HOURS, "Weekend opening hours: 9 am to 3 pm.\n\nThe front desk opens at 9 am."),
+    (HOURS + " Write it in French.", "Nous sommes ouverts le week-end de 9 h à 15 h."),
+    (HOURS.replace("9 am to 3 pm", "8 am to noon"), "We are open on weekends from 8:00 to 12:00."),
+    (GIO, "Cuối tuần chúng tôi mở cửa từ 9h đến 15h."), (GIO, "Thứ bảy và Chủ nhật: từ 9 giờ sáng đến 3 giờ chiều."),
+    (SAFETY, "This document will cover the basic rules.\n\n1. Know the exits.\n2. Never use the lift.\n3. Call 114."),
+    (SAFETY, "Tài liệu này sẽ cung cấp các quy tắc an toàn.\n\nKhông dùng thang máy khi có cháy. Gọi 114 ngay."),
+])
+def test_correct_drafts_may_word_times_and_days_differently(prompt, body):
+    office_drafts.check_body(prompt, body)
+
+
+@pytest.mark.parametrize("prompt, body", [
+    (HOURS, "We are open on weekends from 9 am to 5 pm."), (HOURS, "We are open on weekends from 9 pm to 3 am."),
+    (HOURS, "We are open from 9 am to 3 pm."), (GIO, "Cuối tuần mở cửa từ 9 giờ đến 17 giờ."),
+    (SAFETY, "Here is your document. You can copy and paste it into Word."),
+])
+def test_drafts_with_wrong_hours_or_without_a_body_are_refused(prompt, body):
+    with pytest.raises(ValueError):
+        office_drafts.check_body(prompt, body)
+
+
 class DraftBackend:
     def __init__(self, bodies):
         self.bodies = iter(bodies)
