@@ -18,11 +18,15 @@ With FAKE_REJECT_KV set, exits at once with code 1 when asked for a quantized KV
 If the file named by FAKE_CRASH_FILE exists at start, exits at once with code 3 (to test the
 watchdog's crash-loop handling). With a draft model (-md), timings include draft_n / draft_n_accepted
 (10 / 7); FAKE_REFUSE_DRAFT=1 makes it exit at start when given -md (like an engine without that option).
+FAKE_SLOW_EXIT=1: when it is terminated, its connections close one second before its process ends, as those
+of an engine that still has to free its GPU.
 Exits by itself after FAKE_MAX_LIFETIME seconds (default 600) so test crashes can't leave
 orphans behind forever.
 """
 import json
 import os
+import signal
+import socket
 import sys
 import threading
 import time
@@ -77,6 +81,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/v1/embeddings":
             inp = body["input"] if isinstance(body["input"], list) else [body["input"]]
             log("embed", count=len(inp))
+            if "slow embedding input" in inp:
+                time.sleep(0.5)
             if "reject embedding input" in inp:
                 self.send_error(400, "Invalid embedding input")
                 return
@@ -231,5 +237,28 @@ def lifetime_guard():
     os._exit(0)
 
 
+class Server(ThreadingHTTPServer):
+    connections = []
+
+    def get_request(self):
+        accepted = super().get_request()
+        self.connections.append(accepted[0])
+        return accepted
+
+
+def slow_exit(*_):
+    SERVER.socket.close()
+    for connection in SERVER.connections:
+        try:
+            connection.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass  # already closed
+    time.sleep(float(os.environ["FAKE_SLOW_EXIT"]))
+    os._exit(1)
+
+
 threading.Thread(target=lifetime_guard, daemon=True).start()
-ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+SERVER = Server(("127.0.0.1", PORT), Handler)
+if os.environ.get("FAKE_SLOW_EXIT"):
+    signal.signal(signal.SIGTERM, slow_exit)
+SERVER.serve_forever()

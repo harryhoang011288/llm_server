@@ -1608,6 +1608,10 @@ stateDiagram-v2
   wait as for any loading model: apps up to 120 s (`LOADING_WAIT`), while the chat page gets `503`, shows
   it and sends again. A chat that was queued or between two rounds waits in `ModelHolder.stream()`. Only
   the reply that was being written fails.
+- In a crash the engine's connections close a moment before its process ends, longer with a GPU to free.
+  A chat it refuses in that moment (`httpx.ConnectError`) never reached it, so `ends()` waits for the end
+  of the process and the chat goes to the next engine. If the process goes on running, the error is shown.
+  Texts for the embedding engine are handled the same way.
 - During the back-off another model or other settings can still be chosen. They start at once and the
   watchdog leaves them alone (`ModelHolder.starting` is true only while an engine is being started).
 - The embedding engine (`EmbedHolder`) has its own watchdog with the same limits: it restarts the
@@ -2011,7 +2015,7 @@ each with its own temporary folder, and replace external systems with fakes:
 
 | Fake | Imitates |
 |---|---|
-| `tests/fakes/fake_llama_server.py` | llama-server: loading phase, SSE with reasoning, fragmented tool calls (`news` → web_search, `policy` → search_documents, `tool:NAME {json}` → a call to any offered tool, several = parallel calls), usage/timings, embeddings, crash-on-start via `FAKE_CRASH_FILE`, self-exit after 10 min; logs roles, tool names, `tool_choice`, call/result ids |
+| `tests/fakes/fake_llama_server.py` | llama-server: loading phase, SSE with reasoning, fragmented tool calls (`news` → web_search, `policy` → search_documents, `tool:NAME {json}` → a call to any offered tool, several = parallel calls), usage/timings, embeddings, crash-on-start via `FAKE_CRASH_FILE`, an exit that takes a second via `FAKE_SLOW_EXIT`, self-exit after 10 min; logs roles, tool names, `tool_choice`, call/result ids |
 | `tests/fakes/fake_hf.py` | Hugging Face search, file tree, slow resumable downloads |
 | `tests/fakes/fake_search.py` | Brave API (key `good-key`, or `urls\|<url>\|…` to list given pages), DuckDuckGo HTML, result pages (also refused, empty and late ones), `/redirect?to=` |
 | `tests/fakes/fake_tailscale.py` | `tailscale serve status --json` / `status --json` |

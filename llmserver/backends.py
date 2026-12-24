@@ -518,6 +518,17 @@ def crashed(engine) -> bool:
     return proc is not None and proc.poll() is not None
 
 
+def ends(engine, holder, cancel=None, seconds=10) -> bool:
+    """After a lost connection: waits for the end of the engine's process. In a crash its connections close first,
+    and a GPU can take a moment to let go of it. False: it goes on running, so this was no crash."""
+    end = time.monotonic() + seconds
+    while holder.backend is engine and not crashed(engine):
+        if time.monotonic() >= end or cancel and cancel.is_set():
+            return False
+        time.sleep(0.05)
+    return True
+
+
 def next_check(closing, holder, interval) -> bool:
     """A watchdog's pause between two checks. A crash ends it at once. False: the server closes."""
     end = time.monotonic() + interval
@@ -717,14 +728,22 @@ class ModelHolder(Backend):
         self._respawn()
 
     def stream(self, messages, cancel, **opts):
-        # The engine crashed while this chat was in the queue or between two rounds: wait for the next one.
+        """If the engine crashes while a chat is in the queue or between two rounds, the chat waits for the next one."""
+        import httpx
         end = time.monotonic() + LOADING_WAIT
-        while self.status == "loading" and time.monotonic() < end and not (cancel.is_set() or self._closing.is_set()):
-            time.sleep(0.1)
-        b = self.backend
-        if not b or crashed(b):
-            raise RuntimeError(self.error or "Model is still loading")
-        return b.stream(messages, cancel, **opts)
+        while True:
+            b = self.backend
+            if b and not crashed(b):
+                try:
+                    yield from b.stream(messages, cancel, **opts)
+                    return
+                except httpx.ConnectError:  # it no longer listens, so it never got this chat
+                    if not ends(b, self, cancel):
+                        raise
+            elif self.status == "error" or time.monotonic() >= end or cancel.is_set() or self._closing.is_set():
+                raise RuntimeError(self.error or "Model is still loading")
+            else:
+                time.sleep(0.1)
 
 
 def prompt_cache_mb(device: str, ram_gb: Optional[float]) -> int:

@@ -6,9 +6,11 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -99,7 +101,6 @@ def test_old_page_encoding_is_read(monkeypatch):
 
 
 def test_slow_site_is_given_up(monkeypatch):
-    import httpx
     from llmserver.websearch import safe_get
 
     class Drip(BaseHTTPRequestHandler):
@@ -156,22 +157,51 @@ def test_embedding_engine_is_retried_after_a_failed_load(monkeypatch):
         holder.close()
 
 
-def test_a_crashed_embedding_engine_is_noticed_at_once(tmp_path, monkeypatch):
+@pytest.fixture
+def embed_holder(tmp_path, monkeypatch):
+    """The embedding engine as the server runs it, with a short pause before a restart."""
     from llmserver import embeddings
     monkeypatch.setattr(embeddings, "WATCHDOG_BACKOFF", [0.1])
+    monkeypatch.setenv("FAKE_SLOW_EXIT", "1")
     holder = embeddings.EmbedHolder(SimpleNamespace(
         embed_model="e.gguf", llama_server=os.path.join(ROOT, "tests", "fakes", "fake_llama_server.py"), gpu_layers=0,
         log_dir=str(tmp_path)))
-    try:
-        assert until(lambda: holder.status == "ok")
-        first = holder.backend
-        first.proc.kill()
-        first.proc.wait(10)
-        assert holder.status == "loading"   # documents and apps wait for the next one instead of failing
-        assert until(lambda: holder.status == "ok", seconds=8)      # the watchdog looks every 10 seconds
-        assert holder.backend is not first and holder.embed(["hi"]) == [[2.0, 0.5, -0.5]]
-    finally:
-        holder.close()
+    assert until(lambda: holder.status == "ok")
+    yield holder
+    holder.close()
+
+
+def test_a_crashed_embedding_engine_is_noticed_at_once(embed_holder):
+    first = embed_holder.backend
+    first.proc.kill()
+    first.proc.wait(10)
+    assert embed_holder.status == "loading"     # documents and apps wait for the next one instead of failing
+    assert until(lambda: embed_holder.status == "ok", seconds=8)        # the watchdog looks every 10 seconds
+    assert embed_holder.backend is not first and embed_holder.embed(["hi"]) == [[2.0, 0.5, -0.5]]
+
+
+def test_texts_wait_for_the_next_embedding_engine(embed_holder):
+    """Also one that comes when the engine no longer listens but its process hasn't ended yet. The text it was
+    working on isn't sent again: that could be what crashed it."""
+    first = embed_holder.backend
+
+    def listens():
+        try:
+            return httpx.get(first.base + "/health", trust_env=False)
+        except httpx.ConnectError:
+            return False
+        except httpx.TransportError:    # the crash cut off the answer
+            return True
+
+    with ThreadPoolExecutor() as pool:
+        cut_off = pool.submit(embed_holder.embed, ["slow embedding input"])
+        assert until(lambda: '"embed"' in first._log_tail())
+        first.proc.terminate()
+        assert until(lambda: not listens())
+        assert embed_holder.embed(["hi"]) == [[2.0, 0.5, -0.5]]
+        with pytest.raises(httpx.TransportError):
+            cut_off.result()
+    assert embed_holder.restarts == 1
 
 
 def test_indexing_goes_on_after_a_database_error(tmp_path, monkeypatch):
