@@ -142,6 +142,15 @@ jobs:
           }
           $busy = Get-NetTCPConnection -LocalPort 80 -State Listen -ErrorAction SilentlyContinue
           if ($busy) { "port 80 is still in use by process $($busy[0].OwningProcess)"; netsh http show servicestate view=requestq }
+      - name: a Python for this user only, first in PATH (the services can't run it, so the installer must skip it)
+        run: |
+          $setup = Join-Path $env:RUNNER_TEMP "python-for-one-user.exe"
+          Invoke-WebRequest https://www.python.org/ftp/python/3.13.17/python-3.13.17-amd64.exe -OutFile $setup
+          Start-Process $setup -ArgumentList "/quiet InstallAllUsers=0 Include_launcher=0 Include_test=0 Include_doc=0" -Wait
+          $mine = "$env:LOCALAPPDATA\Programs\Python\Python313"
+          & "$mine\python.exe" -V
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $mine >> $env:GITHUB_PATH
       - name: install (server mode, CPU) with Windows PowerShell 5.1
         shell: powershell
         run: |

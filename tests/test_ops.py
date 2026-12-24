@@ -377,8 +377,92 @@ def installer_functions() -> str:
 
 def run_powershell(script: Path, code: str):
     script.write_text('$ErrorActionPreference = "Stop"\n' + installer_functions() + code, encoding="utf-8-sig")
-    return subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+    return subprocess.run([shutil.which("powershell") or "pwsh", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
                           capture_output=True, text=True, timeout=180)
+
+
+def installer_step(start: str, end: str) -> str:
+    source = (ROOT / "windows" / "install.template.ps1").read_text(encoding="ascii")
+    return source[source.index("    # --- " + start):source.index("    # --- " + end)]
+
+
+@pytest.mark.skipif(not (shutil.which("powershell") or shutil.which("pwsh")), reason="PowerShell not installed")
+@pytest.mark.parametrize("mine,shared,gets,uses", [
+    ([], [], "3.12.8", "Python312"),
+    (["3.13"], [], "3.12.8", "Python312"),
+    (["3.12"], [], "3.13.17", "Python313"),     # a second 3.12 would replace mine
+    (["3.13"], ["3.12"], "", "Python312"),
+    (["3.12", "3.13"], [], "", ""),
+])
+def test_server_mode_skips_python_of_one_user(tmp_path, mine, shared, gets, uses):
+    """The services can't run a Python in a user's folder. `mine`: installed for one user, `shared`: for all."""
+    def table(versions, folder):
+        return "; ".join(rf"'-{v}' = 'C:\{folder}\Python{v.replace('.', '')}\python.exe'" for v in versions)
+    mine_table = table(mine, r"users\Admin\AppData\Local\Programs\Python")
+    r = run_powershell(tmp_path / "python.ps1", rf"""
+$ServerMode = $true
+$env:SystemDrive = "C:"; $env:ProgramFiles = $env:LOCALAPPDATA = $env:TEMP = "{tmp_path}"
+$mine = @{{ {mine_table} }}
+$shared = @{{ {table(shared, "Program Files")} }}
+function py {{
+    $global:LASTEXITCODE = 0      # like the real one, it prefers the user's own copy
+    if ($mine[$args[0]]) {{ $mine[$args[0]] }} elseif ($shared[$args[0]]) {{ $shared[$args[0]] }} else {{ $global:LASTEXITCODE = 103 }}
+}}
+function Get-Command($Name) {{ if ($Name -eq "py") {{ $Name }} }}
+function Test-Path($Path) {{
+    if ($Path -like "HKCU:*") {{ return $mine.ContainsKey("-" + ($Path -split "\\")[-1]) }}
+    Microsoft.PowerShell.Management\Test-Path $Path
+}}
+function Step($text) {{ }}
+function Get-File($Url, $OutFile) {{ Write-Host "GET $Url"; Set-Content $OutFile "x" }}
+function Get-AuthenticodeSignature {{ @{{ Status = "Valid"; SignerCertificate = @{{ Subject = "Python Software Foundation" }} }} }}
+function Start-Process($FilePath, $ArgumentList, [switch]$Wait, [switch]$PassThru) {{
+    if ($ArgumentList -match "InstallAllUsers=1" -and $FilePath -match "python-(3\.\d+)") {{
+        $shared["-" + $Matches[1]] = "C:\Program Files\Python$($Matches[1] -replace '\.')\python.exe"
+    }}
+    @{{ ExitCode = 0 }}
+}}
+try {{
+{installer_step("2a. Python", "2b. ")}
+    "USES $python"
+}} catch {{ "STOPS $_" }}
+""")
+    lines = r.stdout.splitlines()
+    assert [x for x in lines if x.startswith("GET")] == (
+        [f"GET https://www.python.org/ftp/python/{gets}/python-{gets}-amd64.exe"] if gets else []), r.stdout + r.stderr
+    last = rf"USES C:\Program Files\{uses}\python.exe" if uses else "STOPS The service needs Python for all users"
+    assert lines[-1].startswith(last), r.stdout + r.stderr
+
+
+ONE_USER = r"C:\Users\Admin\AppData\Local\Programs\Python\Python313"
+
+
+@pytest.mark.skipif(not (shutil.which("powershell") or shutil.which("pwsh")), reason="PowerShell not installed")
+@pytest.mark.parametrize("home,server,status,renewed", [
+    (ONE_USER, True, "Stopped", True),
+    (ONE_USER, True, "Running", False),     # the service was given access to it
+    (ONE_USER, False, "", False),           # on a PC the server runs as this user
+    (r"C:\Program Files\Python312", True, "Stopped", False),
+    ("", True, "", True),                   # a first install
+])
+def test_server_mode_replaces_an_environment_made_from_one_users_python(tmp_path, home, server, status, renewed):
+    venv = tmp_path / "venv"
+    if home:
+        (venv / "Scripts").mkdir(parents=True)
+        (venv / "Scripts" / "python.exe").write_text("x")
+        (venv / "pyvenv.cfg").write_text(f"home = {home}\ninclude-system-site-packages = false\nversion = 3.13.1\n")
+    step = installer_step("2c. Python packages", "2d. ")
+    r = run_powershell(tmp_path / "venv.ps1", rf"""
+$ServerMode = ${str(server).lower()}; $env:SystemDrive = "C:"
+$python = "python.exe"; $stage = "{tmp_path}"; $venv = "{venv}"; $venvPy = Join-Path $venv "Scripts\python.exe"
+function Step($text) {{ }}
+function Get-Service {{ if ("{status}") {{ @{{ Status = "{status}" }} }} }}
+function Invoke-Native($Exe, $ArgList) {{ "RUN $ArgList" }}
+{step[:step.index("    # Compiled now")]}
+""")
+    runs = [x for x in r.stdout.splitlines() if x.startswith("RUN")]
+    assert (runs[0] == f"RUN -m venv --clear {venv}" and runs[1].endswith("install") if renewed
+            else len(runs) == 1 and runs[0].endswith("get")), r.stdout + r.stderr
 
 
 @pytest.mark.skipif(not shutil.which("powershell"), reason="Windows PowerShell not installed")
