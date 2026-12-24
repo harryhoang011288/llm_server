@@ -56,9 +56,11 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
       $("latest").hidden = false;
     }
   };
-  let raw = "", t0 = 0, pieces = 0, usage = null, tps = null, failed = null, timer = null, finish = null;
+  // The server shows some answers as a draft while it checks them. The checked text then takes its place.
+  let raw = "", draft = "", t0 = 0, pieces = 0, usage = null, tps = null, failed = null, timer = null, finish = null;
   const apply = () => {
-    const p = splitThink(raw);
+    const p = splitThink(raw || draft);
+    if (!raw && draft) m._draft = true; else delete m._draft;
     if (base) m.answer = base.answer + p.answer;  // any new reasoning is dropped
     else { m.reasoning = p.reasoning; m.answer = p.answer; }
     return p;
@@ -234,6 +236,7 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
             taskProgress.specialize(m, j.specialist, j.local);
             if (controller === active && m.specialist) replyStatus(m.specialist + "…");
           } else taskProgress.stage(m, j.stage, j.assessment);
+          if (j.stage === "drafting" || j.stage === "recovering") draft = "";
           clearTimeout(timer);
           paint();
         }
@@ -253,6 +256,7 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
         finish = j.finish_reason || j.choices?.[0]?.finish_reason || finish;
         if (j.search) {  // the model is searching the web
           if (!m.progress && controller === active && j.search.status !== "searching") replyStatus("Reviewing results…");
+          draft = "";
           answerStart = splitThink(raw).answer.length;
           answering = false;
           m.searches = m.searches || [];
@@ -264,6 +268,11 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
           paint();
         }
         const piece = j.type === "text.delta" ? j.text : j.choices?.[0]?.delta?.content;
+        if (j.type === "text.draft") {
+          if (!t0) t0 = performance.now();
+          draft += j.draft;
+          if (!timer) timer = setTimeout(paint, Math.min(300, 80 + draft.length / 50));
+        }
         if (piece) {
           if (!t0) t0 = performance.now();
           if (!m.progress && controller === active && !$("replyStatus").hidden) replyStatus();
@@ -290,7 +299,12 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
     delete m._pause;
     release();
     clearTimeout(timer);
+    if (!raw && draft) {  // stopped or cut off before the check: keep what you saw
+      raw = draft;
+      m.verification = ["Draft, not checked"];
+    }
     apply();
+    delete m._draft;
     const secs = t0 ? (performance.now() - t0) / 1000 : 0;
     if (raw || m.progress) {
       m.finish = paused ? "paused" : active.signal.aborted ? "stopped" : failed ? "error" : finish || "stop";

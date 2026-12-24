@@ -127,14 +127,31 @@ def _calculator_spec(spec, text):
         "Copy the requested expression. Preserve all operands, their order, decimals and parentheses. "
         "Do not send a computed answer or an equation."
     )
-    # A short, literal arithmetic request can be copied without interpreting prose.
-    literal = re.fullmatch(r"(calculate|tính)\s+([0-9(). +*/×÷-]{3,120})[?]?", text)
-    if literal and re.search(r"\d\s*[+*/×÷-]\s*\d", literal[2]):
-        expression = literal[2].replace("×", "*").replace("÷", "/")
-        if literal[1] == "tính":  # 25.000 is 25 thousand in Vietnamese
-            expression = re.sub(r"(?<![\d.])[1-9]\d{0,2}(?:\.\d{3})+(?![\d.])", lambda m: m[0].replace(".", ""), expression)
+    if expression := literal_expression(text):
         field["description"] += " Expression from the request: " + expression
     return spec
+
+
+def literal_expression(text):
+    """A short, literal arithmetic request can be copied without interpreting prose."""
+    literal = re.fullmatch(r"(calculate|tính)\s+([0-9(). +*/×÷-]{3,120})[?]?", text)
+    if not literal or not re.search(r"\d\s*[+*/×÷-]\s*\d", literal[2]):
+        return ""
+    expression = literal[2].replace("×", "*").replace("÷", "/")
+    if literal[1] == "tính":  # 25.000 is 25 thousand in Vietnamese
+        expression = re.sub(r"(?<![\d.])[1-9]\d{0,2}(?:\.\d{3})+(?![\d.])", lambda m: m[0].replace(".", ""), expression)
+    return expression
+
+
+def tool_hint(plugins, fitting, messages):
+    """What a shorter tool list would have said, for the end of the last message. "" if every tool fits."""
+    if len(fitting) == len(plugins):
+        return ""
+    names = sorted(n for n, t in fitting.items() if t.source == "built-in")
+    if not names:
+        return "" if fitting else "(No tool is needed for this.)"
+    expression = literal_expression(_latest(messages)) if names == ["calculator"] else ""
+    return f"(Use {' or '.join(names)} for this{': ' + expression if expression else ''}.)"
 
 
 def _files(ctx):

@@ -934,7 +934,7 @@ msgs += [r.choices[0].message, {"role": "tool", "tool_call_id": call.id, "conten
 print(client.chat.completions.create(model="local", messages=msgs, tools=[weather]).choices[0].message.content)
 ```
 
-With automatic server tools, clear English and Vietnamese requests can narrow the list of built-in functions sent to the model. Routing uses the latest user question and attachment types. It keeps custom plugins, skips mixed client-tool requests, and falls back to the permitted list for unclear intent. It never enables a disabled tool. In web chat, search is automatic for accounts with web access. Enable **Docs** to search selected collections.
+With automatic server tools, clear English and Vietnamese requests can narrow the list of built-in functions sent to the model. Routing uses the latest user question and attachment types. It keeps custom plugins, skips mixed client-tool requests, and falls back to the permitted list for unclear intent. It never enables a disabled tool. A long chat keeps the full list and gets a hint instead, so the model doesn't reread the chat. In web chat, search is automatic for accounts with web access. Enable **Docs** to search selected collections.
 
 For read-only spreadsheet analysis, specify the filename, worksheet and measure when there are several choices. The server can ask for one missing choice at a time before calling a tool. Reply with the exact name and keep the originals attached. For example, after selecting a file and sheet, ask “Use the same file and sheet. Sum Gross instead of Net.” A new request that omits a file or sheet without referring back can trigger a new question.
 

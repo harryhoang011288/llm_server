@@ -236,6 +236,7 @@ class GenerationService:
             if not allow_writers(prompt):
                 # Do not tempt the model with make_file when nobody asked for a file.
                 opts["server_tools"] = [t for t in srv_tools or () if not t.office_file] or None
+                opts["withheld_tools"] = [t for t in srv_tools or () if t.office_file]
             if ids and local_scope(prompt):
                 # Keep questions about this chat's files off the web. Without a file, "Node.js" is only a name.
                 opts["web"] = False

@@ -103,8 +103,7 @@ def extend_answer(backend, cancel, prompt, opts, draft, stats, hold, charge, att
         draft.append(suffix)
         prefix += suffix
         stats = result
-        if not hold:
-            yield suffix
+        yield {"draft": suffix} if hold else suffix
         if stats["finish_reason"] == "stop":
             break
     return stats

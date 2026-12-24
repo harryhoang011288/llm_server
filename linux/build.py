@@ -43,6 +43,7 @@ def build() -> str:
             info.mode = 0o755 if arc.endswith(".sh") else 0o644
             tar.addfile(info, io.BytesIO(data))
     gz = gzip.compress(raw.getvalue(), 9, mtime=0)
+    gz = gz[:9] + b"\xff" + gz[10:]     # "unknown system": Python versions differ here, and the same commit must give the same file
     b64 = "\n".join(textwrap.wrap(base64.b64encode(gz).decode(), 100))
     template = open(os.path.join(HERE, "install.template.sh"), encoding="utf-8").read()
     assert template.count("__PAYLOAD__") == 1

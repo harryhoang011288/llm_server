@@ -19,6 +19,7 @@ class GenerationError(Exception):
 
 class Kind(str, Enum):
     TEXT = "text.delta"
+    DRAFT = "draft"
     PLAN = "plan"
     CHECK = "assessment"
     STAGE = "stage"
@@ -36,7 +37,7 @@ class Event:
     def parse(cls, value):
         if isinstance(value, str):
             return cls(Kind.TEXT, value)
-        for kind in (Kind.PLAN, Kind.CHECK, Kind.STAGE, Kind.TOOL, Kind.CALLS):
+        for kind in (Kind.PLAN, Kind.CHECK, Kind.STAGE, Kind.TOOL, Kind.CALLS, Kind.DRAFT):
             if kind.value in value:
                 return cls(kind, value)
         return cls(Kind.STATS, value)

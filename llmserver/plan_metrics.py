@@ -17,8 +17,9 @@ class Sample:
         self.escalated = self.waiting = self.incomplete = False
 
     def observe(self, piece):
-        if isinstance(piece, str):
-            if self.first is None and piece.strip():
+        text = piece if isinstance(piece, str) else piece.get("draft")
+        if text is not None:
+            if self.first is None and text.strip():
                 self.first = perf_counter()
             return
         if "planning_ms" in piece:
