@@ -18,7 +18,7 @@ def mask_literals(text):
 # A final "không?" often makes a request polite. Require a negative construction
 # or an action verb after không, rather than rejecting every occurrence.
 _DECLINED = re.compile(
-    r"\b(?:(?:do|would|should|must)(?: not|n['’]t)|never|no need to|(?:please|better|rather|you) not|avoid|refrain from|"
+    r"\b(?:(?:do|did|would|should|must)(?: not|n['’]t)|never|no need to|(?:please|better|rather|you) not|avoid|refrain from|"
     r"cancel|call off|withdraw (?:my |the )?request|not ready to|hold off|put off|postpone|"
     r"wait (?:before|until|for)|skip (?:\w+ing|the)|not yet|"
     r"without (?:creating|making|writing|saving|editing|changing|updating|exporting)|"

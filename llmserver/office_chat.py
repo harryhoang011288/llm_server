@@ -25,6 +25,12 @@ from .tool_routing import _latest
 TABLE = {"xlsx", "csv", "tsv"}
 VALUE_FIRST = re.compile(r"\b(?:put|điền)\s+(" + LITERAL.pattern + r")\s+(?:in(?:to)? cell|vào ô)\s+"
                          r"([a-z]{1,3}[1-9]\d*)\b(?!:)", re.I)
+# A simple sheet name delimited by a workbook reference. Keep the sheet and
+# workbook distinct even when they share a name, e.g. Sales in Sales.xlsx.
+SHEET_LOCATION = re.compile(
+    r"\b(?:on|in|trên|tại)\s+(?:(?:the\s+)?([\w-]+)\s+(?:work)?sheet|"
+    r"(?:(?:work)?sheet|tab|trang tính)\s+([\w-]+))\s+(?:in|of|trong|của)\s+"
+    r"(?:(?:file|tệp|tập tin)\s+)?([\w-]+\.xlsx)\b", re.I)
 INPUTS = {
     "excel_inspect": {"xlsx"}, "excel_read": {"xlsx"}, "excel_write": {"xlsx"},
     "data_filter": TABLE, "data_profile": TABLE, "data_aggregate": TABLE, "chart_create": TABLE,
@@ -82,7 +88,7 @@ def route(text, extensions, workflow_extensions=None):
             and has(r"where|ở đâu|chỗ nào|vị trí nào") and has(r"appear|occurs?|xuất hiện")):
         return [("office_search_content",)]
     if (has(r"find|show|list|locate|search|which|tìm|liệt kê|xem") and has(r"files?|uploads?|documents|tệp|tập tin")
-            and has(r"(?:file)?names? (?:contain|include|match)s?|in (?:the |their )?names?|trong tên|tên (?:có|chứa)")):
+            and has(r"(?:file)?names? (?:contain|include|match)s?|in (?:the |their )?(?:file)?names?|trong tên|tên (?:có|chứa)")):
         return [("file_search",)]
     if not has(r"replace|thay thế") and has(r"find|search|locate|tìm") and (
             local and has(r"in|inside|within|across|contents?|trong") or
@@ -117,9 +123,14 @@ def route(text, extensions, workflow_extensions=None):
 
 
 def basic_actions(extensions, has, quoted_types):
+    # Vietnamese "làm" can describe someone's job. Require a concrete output
+    # before treating it as a request to create a document.
     create = has(r"create|generate|prepare|build|make|write|draft|export|save|produce|give me|"
-                 r"tạo|lập|làm|xuất|soạn|viết(?! gì)|(?<!đã )lưu")
-    word = has(r"docx|word (?:document|file|report|template|doc|memo|letter|proposal)|(?:in|to|as|microsoft|báo cáo) word")
+                 r"tạo|lập|xuất|soạn|viết(?! gì)|(?<!đã )lưu|"
+                 r"làm (?:(?:giúp|cho) (?:tôi|mình) )?(?:một )?(?:bảng tính|báo cáo|tài liệu|bản trình chiếu|"
+                 r"biểu đồ|tệp|file|slide|powerpoint)")
+    word = has(r"docx|word (?:document|file|report|template|doc|memo|letter|proposal)|"
+               r"(?:in|to|as|microsoft|báo cáo|tài liệu|tệp) word")
     pdf = has(r"pdfs?")
     convert = has(r"convert|export|save (?:.{1,55} )?as|turn .{0,55}into|chuyển|đổi|xuất|lưu .{1,55} thành|"
                   r"(?:get|give me|make|create) a pdf copy of")
@@ -127,9 +138,9 @@ def basic_actions(extensions, has, quoted_types):
     chart = has(r"chart|graph|plot|visuali[sz]e|biểu đồ|đồ thị")
     rank = has(r"rank|ranking|top|bottom|group(?:ed)? by|aggregate|highest|lowest|xếp hạng|nhóm theo|cao nhất|thấp nhất")
     read = has(r"read|show|inspect|summari[sz]e|extract|display|list|check|what|which|how many|tell me|let me see|page count|"
-               r"đọc|xem|viết gì|tóm tắt|trích xuất|liệt kê|kiểm tra|bao nhiêu")
+               r"quote|đọc|xem|viết gì|tóm tắt|trích xuất|trích nguyên văn|liệt kê|kiểm tra|bao nhiêu")
     reference = has(r"files?|uploads?|attachments?|attached|uploaded|this|it|document|tệp|tập tin|đính kèm|tài liệu")
-    if extensions and not create and has(r"file size|file info|metadata|how big|kích thước|thông tin tệp|size of"):
+    if extensions and not create and has(r"file size|file info|metadata|how big|kích thước|dung lượng|thông tin tệp|size of"):
         return [("file_info",)]
     if has(r"files?|uploads?|attachments?|documents|tệp|tập tin") and not create:
         if has(r"find|search|named|containing|matching|tìm"):
@@ -167,9 +178,11 @@ def basic_actions(extensions, has, quoted_types):
         return [("chart_create",)]
     if create and (word or pdf and has(r"report|document|báo cáo|tài liệu")):
         return [("word_create",)] + ([("file_convert",)] if pdf else [])
-    if "xlsx" in extensions and has(r"write|set|update|edit|change|ghi|sửa|cập nhật") and has(r"cells?|[a-z]{1,3}\d+|ô"):
+    if "xlsx" in extensions and has(r"write|set|update|edit|change|ghi|sửa|cập nhật|đổi (?:giá trị )?ô") and has(
+            r"cells?|[a-z]{1,3}\d+|ô"):
         return [("excel_write",)]
     if table and has(r"profile|missing values|values (?:are )?missing|data types|missing data|kiểu dữ liệu|"
+                     r"(?:blank|empty) cells|cells (?:are )?(?:blank|empty)|"
                      r"(?:dữ liệu|giá trị) thiếu|thiếu (?:dữ liệu|giá trị)|ô (?:bị )?(?:bỏ )?trống"):
         return [("data_profile",)] + ([("excel_create",)] if create and has(r"export|save|xuất|lưu") else [])
     if create and has(r"excel|xlsx|workbook|spreadsheet|bảng tính"):
@@ -178,15 +191,21 @@ def basic_actions(extensions, has, quoted_types):
     # must never authorize using a different attachment or merging old PDFs.
     reference = reference or bool(extensions & quoted_types)
     if "xlsx" in extensions and (read or has(r"range|cells?|sheets?|worksheets?|headers?|trang tính|ô")):
+        # Metadata cannot answer a request for cell values and a range read
+        # cannot enumerate sheets. Keep alternatives for broad workbook questions.
         if has(r"[a-z]{1,3}\d+|range|cells?|ô"):
-            return [("excel_read", "excel_inspect")]
+            return [("excel_read",)]
         if has(r"sheets?|worksheets?|headers?|structure|inspect|trang tính|cấu trúc|tiêu đề"):
-            return [("excel_inspect", "excel_read")]
+            return [("excel_inspect",)]
         if has(r"excel|workbook|xlsx|spreadsheet|bảng tính") or reference and len(extensions) == 1:
             return [("excel_inspect", "excel_read", "data_profile")]
     if "pdf" in extensions and (pdf or len(extensions) == 1 and (reference or has(r"pages?|trang"))) and read:
+        if has(r"(?:page|trang) (?:số )?\d+"):
+            return [("pdf_read",)]
         if has(r"how many|number of pages|page count|inspect|bao nhiêu|số trang"):
-            return [("pdf_inspect", "pdf_read")]
+            return [("pdf_inspect",)]
+        if has(r"read|extract|summari[sz]e|đọc|trích xuất|tóm tắt"):
+            return [("pdf_read",)]
         return [("pdf_read", "pdf_inspect")]
     if "docx" in extensions and read and (word or reference and len(extensions) == 1):
         return [("word_read",)]
@@ -421,11 +440,22 @@ class OfficeChat:
                                     instruction, re.I)
         if "sheet" in fields and name != "excel_create" and not sheet_requested:
             bound["sheet"] = ""
+        location = None
+        if name in ("excel_read", "excel_write", "data_profile") and sheet_requested:
+            match = SHEET_LOCATION.search(instruction)
+            if match and match[3].casefold() == files[0]["name"].casefold():
+                sheet = match[1] or match[2]
+                if sheet.casefold() not in ("first", "last", "active", "current", "each", "every"):
+                    bound["sheet"] = sheet
+                    location = match
         summary = self.results.get("data_aggregate")
         if name == "file_search":
             literal = re.search(r'\b(?:contain(?:ing|s)?|include[sd]?|named|matching|chứa|có chữ)\s+'
                                 r'["“]?([\w.-]+?)["”]?(?: trong tên)?[.!?]?\s*$',
                                 self.question, re.I)
+            if not literal:
+                literal = re.search(r'\b(?:have|with)\s+["“]?([\w.-]+)["”]?\s+in (?:the |their )?(?:file)?names?\b',
+                                    self.question, re.I)
             if literal:
                 bound["query"] = literal[1]
         if name == "word_apply_template":
@@ -538,7 +568,10 @@ class OfficeChat:
         if name == "excel_write":
             cell = re.search(r"\b(?:cell|ô)\s+([a-z]{1,3}[1-9]\d*)\b(?!:)", instruction, re.I)
             if cell and not re.search(r"\b(?:starting|start|from|beginning|range)\b", instruction, re.I):
-                value = cell_literal(self.question[cell.end():])
+                start = cell.end()
+                if location and location.start() > start and not self.question[start:location.start()].strip():
+                    start = location.end()
+                value = cell_literal(self.question[start:])
                 assignment = VALUE_FIRST.search(self.question)
                 if assignment and assignment.end() == cell.end():
                     value = assignment[1][1:-1]
@@ -555,7 +588,7 @@ class OfficeChat:
                 r"\b(?:characters?|offset|limit|ký tự)\b", self.question, re.I):
             bound.update(offset=0, limit=4000)
         if name == "pdf_read":
-            page = re.search(r"\b(?:page|trang) (\d{1,6})\b", instruction, re.I)
+            page = re.search(r"\b(?:page|trang) (?:số )?(\d{1,6})\b", instruction, re.I)
             if page:
                 bound["page_number"] = int(page[1])
         for key in bound:
@@ -651,14 +684,13 @@ class OfficeChat:
         return graph, frame
 
     def select(self, backend, messages, cancel, group, opts, charge, *, planned=False):
-        names = {PUBLIC[n]: n for n in group}
         if planned and group[0] in ("pdf_read", "excel_read", "pdf_inspect", "excel_inspect"):
             group = group[:1]
-            names = {PUBLIC[group[0]]: group[0]}
+        names = {PUBLIC[n]: n for n in group}
         offers = {n: self.spec(n) for n in names.values()}
         if planned and group[0] in ("excel_read", "data_profile") and (match := office_plan.SHEET.search(self.question)):
             literal = match[1].strip()
-            if literal and " " not in literal:
+            if literal and " " not in literal and "sheet" not in offers[group[0]][1]:
                 spec, bound = offers[group[0]]
                 spec["function"]["parameters"]["properties"].pop("sheet", None)
                 bound["sheet"] = literal

@@ -74,10 +74,17 @@ python -m llmserver.office_agent --tools find_files,inspect_file \
   "Which files have sales in the filename? Include their sizes."
 ```
 
-**Shared plan mode** uses the same ordered stages as chat, with the tools and modes
-advertised by the MCP session. Repeat `--upload` for multiple files. Use `--tools` to
-restrict public names and opt into public web actions with `--web`. The client returns
-the step descriptions, completed tool events, answer and artifact references.
+**Automatic selection** uses the chat planner for recognized Office tasks by default.
+The client checks the MCP session's tools and modes, binds known inputs such as file IDs
+and ranges, and asks the model only for remaining fields. A fully specified step can run
+without a model call. Explicit cell reads, sheet listings, PDF page counts and page reads
+each have a single candidate. Broad workbook questions can still offer several choices in
+chat. Recognized requests for instructions or to take no action get a tool-free reply.
+
+Use `--tools` to restrict public tool names. Public web tools require `--web`, including
+in the general loop. Use **`--plan`** to require a recognized plan or to repeat `--upload`
+for multiple files. Planned results include steps, completed tool events, an answer and
+artifact references. A denied or failed step never restarts the request in the general loop.
 
 ```sh
 python -m llmserver.office_agent --plan --upload Sales.xlsx \
@@ -111,11 +118,13 @@ per sheet and a ten-row preview of the ranking. Check the model's choice of colu
 aggregation and summary before relying on the report. Each model step uses a chat request
 and counts toward normal account limits.
 
-**General mode** discovers tools from `tools/list`, passes their schemas to
+**General mode** runs when automatic selection finds no matching plan. It passes the
+remaining schemas from `tools/list` to
 `/v1/chat/completions` and sends each `tools/call` result back with its matching
 `tool_call_id`. It caps the conversation at 12 tool rounds and reuses identical successful
-writes within one run. Use `--tools` to limit exposure and context size. With no subset, the
-model can request any available MCP tool and read files retained for that account. Use a
+writes within one run. It excludes web tools for uploads and local file requests.
+Use `--tools` to limit exposure and context size. The model may have access to files
+retained for that account. Use a
 dedicated account for untrusted data. A small model may stop early or choose incorrect arguments.
 
 ## Access and files
