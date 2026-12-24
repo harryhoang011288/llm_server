@@ -46,6 +46,18 @@
 - Notice an engine crash at once. Chats wait for the restart instead of failing with "All connection attempts failed" for up to 14 seconds.
 - Use only the vision file that was made for the model. After a switch to a text-only model, an update downloaded one for another model, the engine did not start and the update was undone.
 - Skip a Python that is installed for one user when setting up a Windows server, because the service cannot run it. Running the installer again also replaces an environment made from one.
+- Keep long replies whole when "Keep working when I leave this chat" is on. They stopped at about 14,000 words without a message.
+- Read a reply to its end when the model writes a rare line-break character (U+2028, U+2029 or U+0085). It stopped with an error. Keep the rows of a CSV file whole that contains one, so totals miss no row.
+- Read Excel sheets whole, whatever size the file gives. Some export programs always write "A1" or leave the size out. The chat and the knowledge base then read one cell, and Office steps refused the file.
+- Read CSV files with semicolons, tabs or `|` between the cells in Office steps, such as charts and filters. Excel writes semicolons where numbers have a decimal comma. The steps refused these files.
+- Draw charts of amounts like `25.000 ₫` or `1.234,50`, which always failed, and compare such figures in a report correctly with a spreadsheet.
+- Start every numbered list in a Word file at its own number. A second list continued the first one's numbers.
+- Send `format` from Ollama apps to the engine, so apps that ask for JSON or a schema get it. It was ignored.
+- Send short replies and the results of Office steps at once. Each one on an open connection waited 40 ms.
+- Delete a member's files, saved plans and background replies with the account, and stop replies that are still running. Delete expired files while the server runs. Both waited for a restart.
+- Delete a knowledge base folder only when the collection exists. An admin request with a name like `..` deleted all collections' files.
+- Answer malformed API requests with HTTP 400 and the reason instead of HTTP 500.
+- Require FastAPI 0.133 and Starlette 1.0.1. With older versions a forged address could skip the sign-in. The access check no longer depends on it.
 - Publish MCP tool schemas without top-level conditions, which several clients and model APIs refuse.
 - Accept drafts that word opening hours differently ("9:00" for "9 am", "Saturday and Sunday" for "weekends") and refuse wrong hours. Requests for one slide or for more than 21 slides work again. The model chooses the size.
 - Read table filters strictly: empty and non-number cells never match `<` or `>`, dates cover the whole day, month or year, and an unclear filter gives an error instead of a wrong count. Understand amounts like `$1,000` in chat requests instead of ranking all rows.
