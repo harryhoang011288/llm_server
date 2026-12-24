@@ -24,6 +24,34 @@ WRITERS = {"docx": {"word_edit", "word_find_replace", "word_add_comments", "word
            "pdf": {"file_convert", "pdf_fill_form", "pdf_redact", "pdf_merge"}}
 
 
+_ORDINAL = "first second third fourth fifth sixth seventh eighth ninth tenth".split()
+_CARDINAL = "one two three four five six seven eight nine ten".split()
+_VI_NUMBER = "nhất hai ba tư năm sáu bảy tám chín mười".split()
+_NUMBERS = {word: n for words in (_ORDINAL, _CARDINAL, _VI_NUMBER) for n, word in enumerate(words, 1)}
+_NUMBERS.update({"đầu tiên": 1, "bốn": 4})
+
+
+def positions(text, kind):
+    """Return explicit positions, keeping page and slide references separate."""
+    noun = r"(?:page|trang(?! (?:chiếu|tính)))" if kind == "page" else r"(?:slide|trang chiếu)"
+    pattern = (rf"\b(?:(\d{{1,6}})(?:st|nd|rd|th) {noun}|({'|'.join(_ORDINAL)}) {noun}|"
+               rf"{noun}\s*(?:(?:#|no\.?|number|số|thứ)\s*)?(\d{{1,6}})|"
+               rf"{noun} (?:number )?({'|'.join(_CARDINAL)})|"
+               rf"{noun} (?:thứ ({'|'.join(_VI_NUMBER)}|bốn)|(đầu tiên)))\b")
+    found = []
+    for match in re.finditer(pattern, " ".join(text.casefold().split())):
+        value = next(v for v in match.groups() if v)
+        found.append(int(value) if value.isdecimal() else _NUMBERS[value])
+    return found
+
+
+def page_number(text, default=None):
+    pages = set(positions(text, "page"))
+    if len(pages) > 1 or re.search(r"\b(?:pages?|trang) \d+\s*(?:-|–|to|through|and|or|đến|và|hoặc)\s*\d+\b", text, re.I):
+        raise ValueError("Please specify one page number.")
+    return pages.pop() if pages else default
+
+
 def export_requested(text):
     """An explicit export of a Word result, including a translation or a filled template."""
     return bool(re.search(
@@ -50,8 +78,11 @@ def actions(text, extensions, *, literal=False):
             r"placeholders?|formatting|headings?|sections?|định dạng|đề mục|giữ chỗ|cấp tiêu đề"):
         return [("office_check_document",)]
     if "docx" in extensions:
-        if has(r"compare|diff|so sánh|differences between|what .{0,30}changed between|điểm khác nhau") and has(
-                r"word|documents?|versions?|docx|tài liệu|differences between them|điểm khác nhau giữa"):
+        if (has(r"compare|diff|so sánh|differences between|what .{0,30}changed between|điểm khác nhau|"
+                r"how did .{0,70}change from|thay đổi.{0,50}so với") and has(
+                r"word|documents?|versions?|docx|tài liệu|differences between them|điểm khác nhau giữa|bản gốc")
+                or has(r"original|bản gốc") and has(r"second|bản sau") and has(
+                    r"what .{0,40}(?:add|delete|remove|change)|(?:thêm|bỏ|xóa).{0,40}nào")):
             stages = [("word_compare",)]
             if has(r"add|insert|leave|attach|thêm|để lại") and has(r"comments?|nhận xét|bình luận"):
                 stages.append(("word_add_comments",))
@@ -103,17 +134,50 @@ def actions(text, extensions, *, literal=False):
             if extensions & TABLES and ("png" not in extensions or has(r"create|make|generate|tạo")):
                 steps.append("chart_create")
             steps.append("ppt_insert_chart")
-        if has(r"add|set|write|update|replace|insert|put|(?:change|đổi|thay) (?:the )?(?:speaker notes?|ghi chú)|"
+        if has(r"add|set|write|update|replace|insert|put|change (?:the )?(?:speaker|presenter) notes?|"
+               r"(?:đổi|thay)(?: thế)? (?:toàn bộ )?(?:phần |nội dung )?ghi chú|"
                r"thêm|chèn|viết(?! gì)|đặt|cập nhật|ghi vào") and has(
-                r"speaker notes?|presenter notes?|slide notes?|ghi chú"):
+                r"(?:speaker|presenter)(?:['’]s)? notes?|slide notes?|ghi chú"):
             steps.append("ppt_speaker_notes")
-        if not steps and has(r"read|list|show|what|summari[sz]e|đọc|xem|viết gì") and has(
+        if not steps and has(r"read|list|show|what|summari[sz]e|quote|transcribe|đọc|xem|viết gì|"
+                             r"cho (?:mình|tôi) xin|chép lại|trích nguyên văn") and has(
                 r"slides?|presentation|deck|pptx|powerpoint|trang chiếu"):
             steps.append("ppt_read")
     return [(step,) for step in steps]
 
 
+# An independent trailing archive instruction can otherwise look like part
+# of the Excel value. Only consume a reference to the generated copy, never
+# a file name, another assignment or a condition.
+_COPY = (r"(?:(?:just |only )?(?:(?:the |this |that )?(?:(?:new|edited|updated|modified|resulting|final) )?"
+         r"(?:excel )?(?:workbook|file|copy|spreadsheet|result|output)|it))")
+_VI_COPY = (r"(?:(?:chỉ )?(?:bản sao|bản|tệp|file|bảng tính)(?: excel)?"
+            r"(?: (?:vừa|đã))?(?: sửa| cập nhật| chỉnh sửa| đổi| mới| đó| này)?)")
+_ARCHIVE_COPY = re.compile(
+    r"(?:[.,;!] +| +(?:and|then|và|rồi|sau đó) +)(?:(?:then|please|sau đó|hãy|rồi)[, ]+){0,2}"
+    rf"(?:(?:zip|compress|archive) {_COPY}|"
+    rf"(?:put|save|package|bundle|compress) {_COPY} (?:in|into|as) (?:an? |one )?(?:zip(?: file| archive)?|archive)|"
+    rf"nén(?: {_VI_COPY})?(?: (?:thành|vào) (?:một )?(?:tệp |file )?zip)?|"
+    rf"(?:tạo|lưu) (?:một )?(?:tệp |file )?zip(?: (?:chỉ )?chứa {_VI_COPY})?)"
+    r"(?: nhé| giúp (?:mình|tôi))?[.!?]?\s*$", re.I)
+_REPORT_PAIR = re.compile(
+    r"\b(?:zip (?:just |only )?(?:the )?(?:word|docx) and pdf(?: files| reports| copies| versions)?|"
+    r"(?:chỉ )?nén (?:cả )?(?:hai )?(?:(?:tệp|bản|file) )?word và pdf)[.!?]?\s*$", re.I)
+
+
+def edit_before_zip(question):
+    """Return just the original assignment if the user also requests its ZIP."""
+    # Non-space masking keeps a quoted value out of the separator before
+    # "and zip" while retaining offsets into the case-sensitive request.
+    masked = LITERAL.sub(lambda m: "·" * len(m[0]), question)
+    if match := _ARCHIVE_COPY.search(masked):
+        return question[:match.start()].rstrip()
+
+
 def package_requested(text):
+    if _REPORT_PAIR.search(text):
+        return True
+    text = re.sub(r"\bzip codes?\b", "postal code", text)
     return bool(re.search(r"\b(?:zip (?:all )?(?:the |these |my )?(?:attached )?(?:files|documents|results|outputs|them|"
                           r"letter and (?:its |the )?(?:existing )?pdf copy|"
                           r"(?:two |both |[0-9]+ )?(?:output |finished |resulting )?(?:workbooks|copies|spreadsheets|files|versions)|"
@@ -207,6 +271,10 @@ def bindings(chat, name):
                                       "meeting_minutes", "document_translate") else extension(d)): d["file_id"]
                          for n, d in outputs if "file_id" in d}
             ids = list(generated.values())
+            if _REPORT_PAIR.search(instruction):
+                if not {"docx", "pdf"} <= generated.keys():
+                    raise ValueError("Please specify the generated Word and PDF copies to include.")
+                ids = [generated["docx"], generated["pdf"]]
         else:
             letter_pair = re.search(r"\bletter and (?:its |the )?(?:existing )?pdf copy\b", instruction)
             formats = set()
@@ -217,7 +285,8 @@ def bindings(chat, name):
                     formats.update(types)
             # Explicit filenames take precedence over general format hints.
             files = selected() if any(n in folded for n in names) else selected(formats or None)
-            if letter_pair and (len(files) != 2 or {extension(f) for f in files} != {"docx", "pdf"}):
+            if (letter_pair or _REPORT_PAIR.search(instruction)) and (
+                    len(files) != 2 or {extension(f) for f in files} != {"docx", "pdf"}):
                 raise ValueError("Name one Word document and its PDF copy.")
             if not chat.attached and not re.search(r"\b(?:attached|đính kèm)\b", folded) and not any(
                     mentions_file(folded, f["name"]) for f in files):
@@ -233,6 +302,8 @@ def bindings(chat, name):
         key = "other_file_id" if name == "word_compare" else "template_file_id"
         if name == "ppt_apply_template":
             files = template_pair(folded, files)
+        elif re.search(r"\b(?:original|bản gốc)\s+[“\"‘']?" + re.escape(files[1]["name"].casefold()), folded):
+            files = files[::-1]
         return {"file_id": files[0]["id"], key: files[1]["id"]}
     if name in ("office_search_content", "office_extract_fields"):
         ids = [f["id"] for f in selected(DOCUMENTS | TABLES)]
@@ -241,6 +312,8 @@ def bindings(chat, name):
         bound["file_ids"] = ids
         if name == "office_search_content" and len(quoted) == 1:
             bound["query"] = quoted[0]
+        elif name == "office_search_content" and getattr(chat, "prior_query", None):
+            bound["query"] = chat.prior_query
         if name == "office_extract_fields":
             bound["recognized_text"] = chat.results.get("pdf_ocr", {}).get("text", "")
             if quoted:
@@ -277,7 +350,7 @@ def bindings(chat, name):
     elif name.startswith("pdf_"):
         bound["file_id"] = one({"pdf"})
         if name in ("pdf_ocr", "pdf_extract_tables"):
-            bound["page_number"] = number(r"(?:page|trang)", 1)
+            bound["page_number"] = page_number(instruction, 1)
         if name == "pdf_extract_tables":
             bound["table_number"] = number(r"(?:table|bảng)", 1)
             ordinals = [("first", "nhất"), ("second", "hai"), ("third", "ba"), ("fourth", "tư"), ("fifth", "năm")]
@@ -296,21 +369,31 @@ def bindings(chat, name):
                 bound["fields"] = {quoted[1]: quoted[0]}
     elif name.startswith("ppt_"):
         bound["file_id"] = one({"pptx"})
-        indices = re.findall(r"(?:slide|trang chiếu)\s*(?:#|số)?\s*(\d{1,5})\b", instruction)
-        index = int(indices[-1 if name == "ppt_speaker_notes" else 0]) if indices else None
+        indices = positions(instruction, "slide")
+        paired = ("ppt_edit_slide",) in chat.stages and ("ppt_speaker_notes",) in chat.stages
+        if paired and name in ("ppt_edit_slide", "ppt_speaker_notes"):
+            # The host runs the title edit first even when the user mentioned
+            # the notes first. Keep the slide number and literal together.
+            notes = re.search(r"\b(?:notes?|ghi chú)\b", instruction)
+            title = re.search(r"\b(?:title|heading|rename|body|tiêu đề|phần nội dung)\b", instruction)
+            if not notes or not title or len(indices) > 2 or len(quoted) == 1 or len(quoted) > 2:
+                raise ValueError("Specify each slide and its new text separately.")
+            if notes.start() < title.start():
+                indices.reverse()
+                quoted.reverse()
+        index = indices[-1 if name == "ppt_speaker_notes" else 0] if indices else None
         if index is not None:
             bound["slide"] = index
-        elif re.search(r"\b(?:first slide|(?:slide|trang chiếu) đầu tiên)\b", instruction):
-            bound["slide"] = 1
-        if name in ("ppt_edit_slide", "ppt_speaker_notes") and (
-                "slide" not in bound or re.search(r"\b\d+\s+(?:or|hoặc|hay)\s+(?:(?:slide|trang chiếu) )?\d+\b",
-                                                 instruction)):
-            raise ValueError("Please specify one slide number for the edit.")
+        if name in ("ppt_edit_slide", "ppt_speaker_notes"):
+            # A title and its following note can target different slides.
+            if (not index or len(set(indices)) > (2 if paired else 1) or
+                    re.search(r"\b(?:or|hoặc|hay)\b|\d+\s*(?:[-–]|to|through|and|đến|và|,)\s*\d+", instruction)):
+                raise ValueError("Please specify one slide number for the edit.")
         if name == "ppt_read":
             if index is None and re.search(r"\bslides\b", instruction):
                 bound.update(slide=1, count=10)
-            elif len(indices) == 1 and not re.search(
-                    r"\b(?:slides|starting|following|through|onward|từ|đến|tiếp theo|bắt đầu)\b|"
+            elif len(set(indices)) == 1 and not re.search(
+                    r"\b(?:starting|following|through|onward|từ|đến|tiếp theo|bắt đầu)\b|"
                     r"\d+\s*(?:[-–]|to|and|và|,)\s*\d+", instruction):
                 # A request about one slide must not return the adjacent slides' notes.
                 bound["count"] = 1

@@ -26,8 +26,16 @@ def request_parts(question):
         return "·" * (len(value) - 1) + ("." if value[-2] in ".!?" else "·")
 
     masked = LINK.sub(lambda m: "·" * len(m[0]), LITERAL.sub(placeholder, question))
+    # A withdrawal can be followed by a different, explicit task. Keep
+    # canceled values and filenames out of both selection and binding.
+    restart = replacement_start(masked)
+    question, masked = question[restart:], masked[restart:]
     offset = office_scope.start(masked)
-    end = offset + office_scope.lookup_end(masked[offset:])
+    # A short declaration can describe an approved number in the past
+    # tense. Retain it only when the current edit explicitly adopts it.
+    if offset and _DECLARED_NUMBER.fullmatch(masked[:offset]) and cell_edit(question):
+        offset = 0
+    end = offset + office_scope.request_end(masked[offset:])
     if end < len(question) and _DECLINED.search(masked[end:].lower()):
         return question[:offset], ""
     return question[:offset], question[offset:end]
@@ -46,27 +54,70 @@ def named_files(text, files):
 
 class CellEdit(NamedTuple):
     address: str
-    value: str | int
+    value: str | int | float
     source_text: str
 
 
 _CELL = re.compile(r"\b(?:cell|ô)\s+([a-z]{1,3}[1-9]\d*)\b(?!\s*:)", re.I)
+# Allow a bare address only as the destination of an explicit assignment.
+# Sheet names, filenames and the endpoints of a range are not destinations.
+_ADDRESS = re.compile(r"(?<![\w.!:])([a-z]{1,3}[1-9]\d{0,6})\b(?!\s*:|\.\w)", re.I)
 _ENTRY = re.compile(
-    r"\b(?:enter|put|insert|write|type|paste|điền|nhập|gõ|ghi|dán)"
+    r"\b(?:enter|by entering|put|insert|write|type|paste|assign|save|điền|nhập|gõ|ghi|dán|lưu)"
     r"(?:\s+(?:the|this|exact|following|literal|text|words?|phrase|value|verbatim|"
-    r"giúp|mình|tôi|nguyên|văn|đúng|cụm|dòng|từ|chữ|nội dung|giá trị)){0,6}"
+    r"giúp|mình|tôi|nguyên|văn|đúng|cụm|dòng|từ|chữ|nội dung|giá trị|tên(?: \w+){0,2})){0,6}"
     r"(?:\s+(?:[\w-]+ )?code|\s+mã(?: [\w-]+)?)?\s*:?\s*$", re.I)
+_VALUE_PREFIX = re.compile(
+    r"(?:=|\b(?:to(?: say(?: exactly)?)?|as|with|the (?:new )?value|thành|nội dung|giá trị|bằng|là))"
+    r"(?: the text| văn bản| chữ| đúng câu)?\s*:?\s*$", re.I)
+
+
+def introduces_value(prefix):
+    """Use the assignment grammar even before a sheet qualifier is removed."""
+    return _VALUE_PREFIX.search(prefix) or _ENTRY.search(prefix)
+
+
 _INTEGER = r"(-?(?:0|[1-9]\d{0,14}))"
+_NUMBER = r"(-?(?:0|[1-9]\d{0,14})(?:\.\d{1,14})?)"
+_NUM_PREFIX = r"(?:(?:the )?(?:number|value|numeric value|số|giá trị|giá trị số) )?"
 _NUMBER_BEFORE = re.compile(
-    r"\b(?:enter|put|type|write|điền|nhập|ghi|gõ) (?:the )?(?:number|số) " + _INTEGER +
-    r" (?:in|into|vào|tại) (?:the )?$", re.I)
+    r"\b(?:enter|put|type|write|insert|paste|record|điền|nhập|ghi|gõ|dán) " + _NUM_PREFIX + _NUMBER +
+    r" (?:in|into|at|as the (?:new )?value of|vào|tại) (?:just |only |the |đúng )*$", re.I)
 _NUMBER_AFTER = re.compile(
-    r"(?: (?:in|of|trong|của) [\w.-]+\.xlsx)? (?:to|with|thành|bằng|là) (?:(?:the )?(?:number|số) )?"
-    + _INTEGER + r"(?: now| ngay)?(?: giúp (?:mình|tôi))?(?: nhé)?[.!]?\s*"
-    r"(?:(?:(?:we|i)(?: will|['’]ll) review|(?:ngày mai )?(?:nhóm )?(?:mình|tôi) sẽ xem lại) [^.!?]{1,100}[.!]?)?$",
+    r"(?: (?:in|of|trong|của) (?:[\w.-]+\.xlsx|(?:the |this )?(?:[\w-]+ ){0,3}(?:workbook|spreadsheet)|"
+    r"bảng tính(?: [\w-]+){0,4}?))? (?:to|with|read|=|thành|bằng|là) " + _NUM_PREFIX +
+    _NUMBER + r"(?: as a number)?(?: (?:in|trong) (?:(?:file|tệp) )?[\w-]+\.xlsx)?"
+    r"(?: now| ngay| only)?(?: (?:and (?:save a copy|leave the rest alone)|"
+    r"(?:rồi|và) lưu (?:một )?bản sao)(?: (?:for|cho) [\w -]{1,50})?)?"
+    r"(?: giúp (?:mình|tôi))?(?: nhé| (?:được )?không)?[.!?]?\s*"
+    r"(?:(?:(?:we|i)(?: will|['’]ll) review|(?:ngày mai )?(?:nhóm )?(?:mình|tôi) sẽ xem lại|"
+    r"that(?: is|['’]s)|đây là) [^\d.!?]{1,100}[.!]?|"
+    r"(?:keep everything else as it is|giữ nguyên (?:các|mọi) phần khác)[.!]?)?$",
     re.I)
-_SET_CELL = re.compile(r"\b(?:set|change|update|edit|fill|đổi|sửa|cập nhật|điền|nhập|ghi|đặt(?: giá trị)?)"
-                       r"\s+(?:(?:the|in|vào) )?$", re.I)
+_SET_CELL = re.compile(
+    r"\b(?:set|change|replace|update|edit|correct|make|fill|overwrite|mark|revise|amend|give|assign|"
+    r"thay|đổi|sửa|cập nhật|điền|nhập|ghi(?: đè)?|đặt|điều chỉnh)"
+    r"\s+(?:(?:just|only|the|entry|in|at|note|figure|opening|amount|label|value|of|name|"
+    r"vào|trong|giá trị|của|nội dung|số|đầu kỳ|tại|ở|ghi chú|tên) ){0,6}$", re.I)
+_REFERENCE = re.compile(
+    r"\b(?:enter|put|write|type|nhập|ghi|điền|gõ) (?:giúp (?:mình|tôi) )?"
+    r"(?:that (?:number|figure|value)|(?:con số|số|giá trị) (?:đó|này)) "
+    r"(?:in|into|vào|tại) (?:the )?$", re.I)
+_DECLARED_NUMBER = re.compile(
+    r"(?:" + _NUMBER + r" (?:is|là) [^\d.!?;]{1,90}|[^\d.!?;]{1,90} (?:is|là) " + _NUMBER +
+    r"|[^\d.!?;]{1,90} (?:received|took|taking|delivered|nhận|giao) " + _NUMBER +
+    r" (?:[^\W\d_]+(?: [^\W\d_]+){0,2}))[.!;]\s*"
+    r"(?:(?:please|can you|could you|now|just|only|hãy|vui lòng|chỉ|bạn) )*", re.I)
+_APPLY_NUMBER = re.compile(
+    r"\s+(?:should (?:now )?read|là) " + _NUMBER + r"[.!]\s+"
+    r"(?:(?:please )?update the (?:workbook|spreadsheet)(?: accordingly)?|"
+    r"(?:bạn |hãy )?cập nhật bảng tính(?: giúp (?:tôi|mình))?(?: nhé)?)[.!]?\s*", re.I)
+
+
+def _numeric_value(raw):
+    # Keep identifiers and ambiguous formats out of numeric assignments.
+    if len(raw.lstrip("-").replace(".", "")) <= 15:
+        return float(raw) if "." in raw else int(raw)
 
 
 def quoted_correction(history, current):
@@ -90,25 +141,41 @@ def cell_edit(question):
     """Resolve a literal and its destination together, in either word order."""
     instruction = mask_literals(question)
     cells = list(_CELL.finditer(instruction))
+    if not cells:
+        cells = list(_ADDRESS.finditer(instruction))
     if len(cells) != 1:
         return None
     cell = cells[0]
-    setting = _SET_CELL.search(instruction[:cell.start()])
-    number = _NUMBER_BEFORE.search(instruction[:cell.start()])
+    prefix = " ".join(instruction[:cell.start()].split()) + " "
+    setting = _SET_CELL.search(prefix)
+    number = _NUMBER_BEFORE.search(prefix)
     if not number and setting:
-        number = _NUMBER_AFTER.match(question[cell.end():])
-    if number:
-        return CellEdit(cell[1].upper(), int(number[1]), question)
+        number = _NUMBER_AFTER.fullmatch(" " + " ".join(question[cell.end():].split()))
+    # A declaration alone is not an edit. Require an explicit follow-up
+    # asking to apply this value to the workbook.
+    if not number:
+        number = _APPLY_NUMBER.fullmatch(question[cell.end():])
+    if number and (value := _numeric_value(number[1])) is not None:
+        return CellEdit(cell[1].upper(), value, question)
+    if ref := _REFERENCE.search(prefix):
+        # Adopt one explicit number from the immediately preceding assertion.
+        # A date, a second number or a quoted statement makes it ambiguous.
+        stated = _DECLARED_NUMBER.fullmatch(prefix[:ref.start()])
+        if stated and not LITERAL.search(question) and not re.search(
+                r"\b(?:or|if|was|old|previous|not|hoặc|nếu|cũ|không)\b", prefix, re.I):
+            value = _numeric_value(stated[1] or stated[2] or stated[3])
+            if value is not None:
+                return CellEdit(cell[1].upper(), value, question)
     for literal in LITERAL.finditer(question):
         if literal.end() < cell.start():
             between = question[literal.end():cell.start()].strip()
-            if not re.fullmatch(r"(?:in(?:to)?|to|vào|tại)(?: the)?", between, re.I):
+            if not re.fullmatch(r"(?:as the (?:\w+ ){1,3})?(?:in(?:to)?|to|at|vào|tại)(?: the)?", between, re.I):
                 continue
             if not _ENTRY.search(instruction[:literal.start()]):
                 continue
         elif literal.start() > cell.end():
             between = question[cell.end():literal.start()].strip()
-            if not setting or not re.fullmatch(r"(?:to|as|with|=|thành|nội dung|giá trị|bằng)\s*:?", between, re.I):
+            if not setting or not _VALUE_PREFIX.fullmatch(between):
                 continue
         else:
             continue
@@ -116,12 +183,67 @@ def cell_edit(question):
         return CellEdit(cell[1].upper(), literal[0][1:-1], question[:literal.start()] + " " + question[literal.end():])
 
 
+_WITHDRAWAL = re.compile(
+    r"(?:^|[.,;!?]\s+)(?:(?:actually|on second thought|no|please|wait|thôi|à|à khoan|nghĩ lại thì thôi|"
+    r"i|we|vui lòng|bên mình|mình|tôi)[, ]+){0,3}"
+    r"(?:cancel|withdraw|forget|drop|scratch that|skip (?:the|both|it)|never mind|"
+    r"bỏ (?:qua )?(?:yêu cầu|kế hoạch|ý định|đề nghị|việc|phần|biểu đồ|cả)|hủy|huỷ|rút lại|"
+    r"khỏi (?:vẽ|tạo|sửa|đổi|làm|đọc|tóm tắt)|"
+    r"(?:do not|don['’]t|no need to) (?:edit|write|change|modify|draw|update|create)|"
+    r"(?:đừng|không cần) (?:sửa|ghi|thay|đổi|vẽ|tạo|chỉnh sửa|cập nhật))\b", re.I)
+_NEXT_REQUEST = re.compile(
+    r"(?:[.!?;,]\s+|\s+and\s+)(?=(?:(?:instead|now|just|please|only|thay vào đó|bây giờ|chỉ cần|chỉ|hãy|"
+    r"vui lòng|bạn)[, ]+){0,4}(?:show|list|read|tell|give|check|verify|inspect|what|which|how many|convert|"
+    r"replace|create|filter|set|put|enter|update|pull|paste|đọc|xem|cho|kiểm tra|đối chiếu|liệt kê|chuyển|trích|nén|"
+    r"lấy|tạo|thay|tách|lọc|sửa|nhập|điền|tệp này có)\b)", re.I)
+
+
+def replacement_start(masked):
+    """Discard withdrawn requests, including their file references and literal values."""
+    # A read followed by "don't change the file" retains the read. Let
+    # action_text check that the preceding clause is actually read-only.
+    note = _READ_ONLY.search(masked.lower())
+    canceled = list(_WITHDRAWAL.finditer(masked, 0, note.start() if note else len(masked)))
+    if not canceled:
+        return 0
+    start = canceled[-1].end()
+    boundary = _NEXT_REQUEST.search(masked, start)
+    if not boundary:
+        return len(masked)
+    # A conjunction can join two canceled steps. Only split a weak
+    # boundary after a self-contained object or an explicit restart.
+    if boundary[0].strip().lower() in ("and", ","):
+        obj = masked[start:boundary.start()].strip()
+        if re.search(r"\b(?:do not|don['’]t|no need to|đừng|không cần)\b", canceled[-1][0], re.I):
+            return len(masked)
+        if not (re.match(r"(?:instead|thay vào đó)\b", masked[boundary.end():], re.I) or
+                re.fullmatch(r"(?:the |my )?(?:chart|plot|report)|"
+                             r"(?:yêu cầu )?(?:vẽ )?biểu đồ(?: đi)?", obj, re.I)):
+            return len(masked)
+    if re.search(r"\b(?:if|unless|until|nếu|trừ khi|đến khi)\b", masked[start:boundary.start()], re.I):
+        return len(masked)
+    return boundary.end()
+
+
+_READ_ONLY = re.compile(
+    r"[,.; ]+\s*(?:please )?(?:without (?:changing|editing|saving|modifying|updating|writing to)|"
+    r"(?:do not|don['’]t) (?:edit|modify|change|update|save)|"
+    r"(?:đừng|không|không cần) (?:sửa|đổi|chỉnh sửa|thay đổi|cập nhật|lưu))"
+    r"(?: (?:the|this|any|anything|file|original|workbook|spreadsheet|sheet|it|tệp|gì|bảng tính|này|gốc|nhé)){0,5}[.!]?$")
+
 # A final "không?" often makes a request polite. Require a negative construction
 # or an action verb after không, rather than rejecting every occurrence.
 _DECLINED = re.compile(
+    r"\b(?:(?:leave|keep) (?:the |these |both |all |my |those )*(?:files?|attachments?|documents?|uploads?|them) "
+    r"(?:closed|unopened|untouched)|without (?:opening|accessing|using|consulting) (?:any |the |these )?(?:files?|attachments?)|"
+    r"(?:no[ -]?one|nobody) (?:should|may|can) (?:access|open|read|edit)|không ai được|chờ tin nhắn|"
+    r"won['’]t(?! need )|will not(?! need )|not until|(?:chưa|không) (?:cần |được )?(?:mở|đụng (?:đến|vào)|chạm vào|dùng|xử lý) "
+    r"(?:các |hai |cả hai )?(?:tệp|file|tài liệu)|để (?:các |hai )?(?:tệp|file) (?:đóng|yên))\b|"
     r"\b(?:take back (?:the|my|that) request|scratch that|forget (?:it|that|my request)|changed (?:my|our) mind|never mind|nevermind|not now|"
-    r"ignore (?:that|the|my|our|this|previous)|please wait|để sau|thôi[, ]+để nguyên|"
-    r"à thôi|bỏ qua yêu cầu|để nguyên (?:đi|thôi|nhé)|bỏ (?:đi|qua) nhé|không làm nữa|no need for you to)\b|"
+    r"ignore (?:that|the|my|our|this|previous)|please wait|do nothing|đừng làm gì|để sau|thôi[, ]+để nguyên|"
+    r"à thôi|thôi[, ]+(?:mình|tôi) (?:đã )?(?:tìm thấy|tìm được|có đủ|xong)|"
+    r"bỏ (?:qua )?(?:yêu cầu|kế hoạch|ý định|đề nghị|việc)|để nguyên (?:đi|thôi|nhé)|"
+    r"bỏ (?:đi|qua) nhé|không làm nữa|no need for you to)\b|"
     r"\b(?:(?:do|did|would|should|must)(?: not|n['’]t)|never|no need to|(?:please|better|rather|you) not|avoid|refrain from|"
     r"cancel|call off|withdraw (?:my |the )?request|not ready to|hold off|put off|postpone|"
     r"wait (?:before|until|for)|skip (?:\w+ing|the)|not yet|"
@@ -129,17 +251,18 @@ _DECLINED = re.compile(
     r"đừng|chớ|khoan|hoãn|tạm dừng|hẵng|hủy|huỷ|rút lại|chưa sẵn sàng|"
     r"(?:chờ|đợi) (?:tôi|mình|đến|cho|xác nhận|phê duyệt)|"
     r"(?:không|chưa) (?:cần|được|muốn|nên|bao giờ|phải|vội|tạo|lập|soạn|viết|ghi|lưu|xuất|"
-    r"sửa|đổi|chỉnh sửa|thay|cập nhật|đặt|thêm|chèn|xóa|chuyển|dịch|tách|gộp|ghép|nén|"
+    r"sửa|đổi|chỉnh sửa|điều chỉnh|thay|cập nhật|đặt|thêm|chèn|xóa|chuyển|dịch|tách|gộp|ghép|nén|"
     r"lọc|sắp xếp|vẽ|đọc|tìm|trích xuất|điền|tóm tắt|kiểm tra|che|ẩn|bôi đen|xếp hạng|liệt kê|nhập|gõ|dán|trích|làm))\b"
 )
 _GUIDANCE = re.compile(
     r"\b(?:how (?:do|can|to|would|should|could)|how-to|show me how|walk me through|teach me|tutorial|"
-    r"instructions (?:for|to)|steps (?:to|for)|(?:which|what) (?:steps?|menu|button|option|command)|"
+    r"instructions (?:for|to)|steps (?:to|for)|(?:which|what) (?:steps?|menu|button|option|command|(?:excel )?shortcut)|"
+    r"thông thường khi|(?:is|are) .{1,60} the same (?:thing )?as|"
     r"(?:what|where) (?:in [\w -]{1,35} )?(?:do|should|can|would) i (?:click|select|press|go|choose)|"
     r"(?:only|just) (?:need|want) (?:the )?steps|"
     r"where (?:is|can i find) (?:the )?(?:menu|button|option)|what(?: is|['’]s) the difference between|"
     r"what (?:does|do) .{0,100}\bmean|why (?:do|does|is|are|should|would)|"
-    r"(?<!khoảng )cách|(?<!tài liệu )(?<!sách )(?<!cuốn )(?<!bản )(?<!buổi )(?<!dịch )(?<!tờ )hướng dẫn|"
+    r"(?<!khoảng )(?<!ngăn )cách(?! nhau)|(?<!tài liệu )(?<!sách )(?<!cuốn )(?<!bản )(?<!buổi )(?<!dịch )(?<!tờ )hướng dẫn|"
     r"làm sao|làm thế nào|"
     r"giải thích|tại sao|vì sao|khác gì|khác nhau (?:ra sao|thế nào|như thế nào)|như thế nào|"
     r"bước nào|các bước để|(?:bấm|nhấn|chọn) (?:vào )?đâu|(?:phải |cần )?vào đâu để|"
@@ -156,7 +279,7 @@ _QUESTION = re.compile(
 _INACTIVE = re.compile(
     r"\b(?:changed (?:my|our) mind|on hold|disregard (?:it|that|the|my)|no (?:longer (?:any )?)?(?:need|reason) to|"
     r"no longer (?:want|need)|(?:do|does) (?:i|we|it) (?:need|want)|does it make sense|"
-    r"leave .{0,50} (?:alone|untouched|as (?:it is|is))|"
+    r"leave (?!the rest alone).{0,50} (?:alone|untouched|as (?:it is|is))|"
     r"(?:i|we) (?:used to|was going to|were going to|asked \w+ to|(?:have )?already "
     r"(?:merged|changed|created|saved|added|updated|edited|translated|exported|wrote|written))|"
     r"khỏi (?:cần|phải|làm|nén|tạo|sửa|dịch|gộp|xuất|thêm|ghi|nhập)|cứ để nguyên|gác lại|"
@@ -182,7 +305,7 @@ _CHAT_ONLY = re.compile(
 _ADVICE = re.compile(
     r"\b(?:tips? (?:on|for|to|about)|any tips|advice (?:on|for|about)|"
     r"(?:best|easiest|quickest|safest|simplest) (?:way|practice)s? (?:for|to)|"
-    r"(?:is|would|will) it (?:be )?(?:more |a good )?(?:idea|safe|better|ok|possible|necessary|advisable|wise|polite|courteous)|"
+    r"(?:is|would|will) it (?:be )?(?:more |a good )?(?:idea|safe|better|ok|possible|necessary|advisable|wise|polite|courteous|correct|right)|"
     r"^(?:will|would|could) (?:i(?! (?:get|see|have))|we|it|this|that|merging|splitting|changing|adding|editing|creating)\b|"
     r"(?:if|when) (?:we|i) (?:add|write|export|merge|filter|sort|change|make|edit)|"
     r"suggested (?:that )?(?:we|i)|(?:can|does) (?:ocr|excel|word|powerpoint|this app|the software)|"
@@ -205,6 +328,16 @@ _ADVICE = re.compile(
 def action_text(text):
     """Return only the instruction in a normalized request, or '' to abstain."""
     history, current = request_parts(text)
+    # Counts already provided in the chat and paper exercises don't
+    # authorize an attachment lookup. Check before dropping the context.
+    plain = mask_literals(text)
+    if re.search(r"\b(?:no file is involved|without (?:any )?file access|paper exercise|"
+                 r"không liên quan đến tệp|chỉ (?:là )?bài tập giả định)\b", plain):
+        return ""
+    if re.search(r"\d", plain) and re.search(
+            r"\b(?:did (?:i|we) (?:find|count)|(?:mình|tôi) (?:đã )?(?:tìm thấy|đếm được))\b", current) and (
+            history or re.search(r"\b(?:i|we) counted\b", plain)):
+        return ""
     # Never discard a refusal when separating a reported edit from a request.
     if history:
         background = mask_literals(LINK.sub(" ", history))
@@ -218,7 +351,11 @@ def action_text(text):
     if not re.search(r"\w", text):
         return ""
     # Keep noun phrases out of verb matching (e.g. sản xuất = production).
-    text = re.sub(r"\b(?:sản xuất|lưu động|giữ nguyên cách viết|đã được điền)\b", " ", text)
+    text = re.sub(r"\b(?:sản xuất|lưu động|giữ nguyên cách viết|viết (?:hoa|thường)|đã được điền|ghi chép thủ công)\b", " ", text)
+    # A data export can be the input to an inspection. Preserve any later
+    # imperative to save the profile, but don't invent one from the source.
+    text = re.sub(r"\b(?:data|csv|this|the|that|attached) export\b(?! (?:it|as|to|into)\b)", "data", text)
+    text = re.sub(r"\b(?:tệp|file|dữ liệu) xuất(?: ra)?\b(?! (?:thành|sang|vào)\b)", "dữ liệu", text)
     text = re.sub(r"\btổng quan\b", "thống kê", text)
     text = re.sub(r"\bhow many pages (?:would|will) i need to print\b", "how many pages", text)
     # Drafting and summarizing never send mail.
@@ -229,7 +366,10 @@ def action_text(text):
     # "hướng dẫn" can modify a manual or a document being reviewed.
     text = re.sub(r"\b(tài liệu word|tệp word|sổ tay|bản pdf|pdf công khai|tờ|bản) hướng dẫn\b", r"\1", text)
     # Questions about a previous value must not repeat the assignment.
-    text = re.sub(r"\bwhat did (?:i|we|you) (?:put|write|enter|insert|type|add)\b", "what is", text)
+    text = re.sub(r"\bwhat did (?:i|we|you|he|she|they) (?:put|write|enter|insert|type|add)\b", "what is", text)
+    text = re.sub(r"\bwhich (.{1,40}?) did (?:i|we|you|he|she|they) (?:put|write|enter|insert|type|add)\b",
+                  r"which \1 is", text)
+    text = re.sub(r"\bnếu có thì (?:ô đó )?ghi gì\b", "có nội dung gì", text)
     text = re.sub(r"\b(?:đã )?(?:ghi|nhập|viết) gì\b", "có nội dung gì", text)
     if _CELL.search(text) and re.search(r"\bđã (?:ghi|nhập|điền)\b.*\bchưa\b", text):
         text = re.sub(r"\bđã (?:ghi|nhập|điền)\b", "có", text)
@@ -237,6 +377,12 @@ def action_text(text):
     if re.search(r"\b(?:chạy|dùng|thực hiện) ocr\b", text):
         text = re.sub(r"\bkhông (?:bôi đen|chọn) được (?:chữ|văn bản)\b", "bản quét", text)
     # Check the entire request for cancellation before discarding context.
+    if _DECLINED.search(text) and (note := _READ_ONLY.search(text)):
+        lookup = text[:note.start()]
+        if (read_request(lookup) or "give me" in lookup) and re.search(r"\b[a-z]{1,3}[1-9]\d*\b", lookup) and not re.search(
+                r"\b(?:create|export|save|write|change|edit|update|insert|put|set|enter|fill|"
+                r"tạo|lưu|xuất|ghi|nhập|viết|điền|đổi|thay|đặt|sửa|chèn|cập nhật)\b", lookup):
+            text = lookup
     if _DECLINED.search(text):
         return ""
     if re.search(r"\b(?:translate (?:the |this )?(?:phrase|sentence|quote)|dịch (?:câu|cụm từ))\b", text):
@@ -254,7 +400,7 @@ def action_text(text):
     if re.search(r"\b(?:template|theme|mẫu)\b", text) and re.search(
             r"^(?:does|did) .{0,70}\buse\b|\bcó dùng\b.{0,80}\bkhông\b", text):
         return ""
-    if _CELL.search(text) and re.search(r"\b(?:if|unless|or|nếu|trừ khi|hoặc|hay là)\b", text):
+    if (_CELL.search(text) or _ADDRESS.search(text)) and re.search(r"\b(?:if|unless|or|nếu|trừ khi|hoặc|hay là)\b", text):
         # A conditional or choice cannot be represented by a single literal write.
         if re.search(r"\b(?:set|update|change|enter|type|put|paste|write|insert|đổi|sửa|ghi|nhập|gõ|điền|dán)\b", text):
             return ""
@@ -266,6 +412,21 @@ def action_text(text):
             r"\b(?:này|đính kèm|trong|tiêu đề|ô|tên tệp|kích thước)\b", text):
         return ""
     return text
+
+
+def cell_choice(text):
+    """Ask for a destination when an otherwise unplanned edit names alternatives."""
+    _, request = request_parts(text)
+    request = mask_literals(request)
+    if (_DECLINED.search(request) or _GUIDANCE.search(request) or _ADVICE.search(request)
+            or not office_scope.directive(request)):
+        return
+    if not re.search(r"\b(?:put|enter|set|change|update|write|điền|nhập|ghi|đặt|đổi|sửa|cập nhật)\b", request):
+        return
+    if choice := re.search(r"\b[a-z]{1,3}[1-9]\d* (or|hay|hoặc) (?:cell |ô )?[a-z]{1,3}[1-9]\d*\b", request):
+        if choice[1] == "or":
+            return "Which cell should I use? Please confirm one destination address."
+        return "Bạn muốn điền vào ô nào? Vui lòng xác nhận một địa chỉ ô."
 
 
 def read_request(text):

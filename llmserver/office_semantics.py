@@ -82,19 +82,24 @@ _OUT_OF_SCOPE = re.compile(
     r"gộp|tách|dịch|biểu đồ|lọc|sắp xếp|xếp hạng|nén|zip)\b")
 
 
+def read_concepts(text):
+    """Return shared bilingual features for a possible local read."""
+    if _OUT_OF_SCOPE.search(text):
+        return None
+    return {key for key, pattern in _PATTERNS.items() if pattern.search(text)}
+
+
 def rerank(text, extensions, *, literal=False):
     """Return the best local read or None for weak, incompatible or competing evidence."""
     if not (read_request(text) or _PATTERNS["review"].search(text) or _PATTERNS["summary"].search(text)):
         return None
-    if _OUT_OF_SCOPE.search(text):
+    features = read_concepts(text)
+    if not features:
         return None
-    features = {key for key, pattern in _PATTERNS.items() if pattern.search(text)}
     if literal:
         features.add("literal")
     if re.search(r"\b(?:page|slide|trang(?: chiếu)?) (?:số )?\d+\b", text):
         features.add("position")
-    if not features:
-        return None
     scores = []
     for name, prototypes in _PROTOTYPES.items():
         formats = _PROFILES[name][0]
