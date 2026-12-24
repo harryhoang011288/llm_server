@@ -331,7 +331,9 @@ def test_linux_desktop_install_run_update_uninstall(tmp_path):
         assert cfg["mmproj"] == ""
         write_gguf(data / "models" / "mmproj-BF16.gguf", arch="clip", made_for=2560)    # of another model
         # Update: settings kept (Settings changes too), server restarted
+        assert cfg["backup_dir"] == str(data / "backups") and cfg["backup_keep"] == 7     # on by default
         cfg["ctx"] = 4096
+        cfg["backup_dir"], cfg["backup_keep"] = str(tmp_path / "nas"), 3
         (data / "config.json").write_text(json.dumps(cfg))
         env.pop("LLM_PASSWORD")  # no new password: the old one is kept
         refused, done = [], threading.Event()
@@ -353,8 +355,9 @@ def test_linux_desktop_install_run_update_uninstall(tmp_path):
         assert not refused, refused[:3]     # the port stayed open (llmserver/handover.py)
         assert not (data / "logs" / "handover.json").exists()
         assert "Keeping your current model" in r.stdout and "Python packages are up to date" in r.stdout
-        assert "Trying the new version" in r.stdout and len(list((data / "backups").glob("llm-backup-*.zip"))) == 1
+        assert "Trying the new version" in r.stdout and list((tmp_path / "nas").glob("llm-backup-*.zip"))
         cfg2 = json.loads((data / "config.json").read_text())
+        assert cfg2["backup_dir"] == str(tmp_path / "nas") and cfg2["backup_keep"] == 3
         assert cfg2["mmproj"] == "" and "image input stays off" in r.stdout
         assert cfg2["ctx"] == 4096 and cfg2["password_hash"] == cfg["password_hash"] and cfg2["threads"] == 2
         assert cfg2["embed_model"] == str(data / "models" / "embeddings" / "e.gguf")   # kept, not re-downloaded

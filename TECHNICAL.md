@@ -507,11 +507,11 @@ knowledge\
   knowledge.db
 files\<user hash>\    files for tools (§9.4): kept attachments + files tools made, <id>.bin + <id>.json;
                      deleted after files_keep_days; not in backups
-logs\                stats.db, llama-server.log, llama-server-embeddings.log,
+logs\                stats.db, llama-server.log, llama-server-embeddings.log (.1 to .3: earlier starts),
                      server.out.log, server.err.log (rotated at 5 MB),
                      watchdog.log, watchdog-state.json, supervisor.lock, tray.log,
                      backup.log, llmserver-service.*.log (server mode, WinSW)
-backups\             server mode default: llm-backup-YYYYMMDD-HHMMSS.zip (§6.6)
+backups\             default folder: llm-backup-YYYYMMDD-HHMMSS.zip (§6.6)
 caddy\               server mode: data\ (certificates, account keys), config\, logs\
 config.json          settings (see 16.2)
 accounts.db          users, chats, login failures
@@ -673,8 +673,8 @@ source of truth across restarts.
 
 ### 6.6 Backups (`Backups`)
 
-Turned on by `--backup-dir` (config `backup_dir`; the server-mode installer sets
-`<DataDir>\backups`). One zip per backup, `llm-backup-YYYYMMDD-HHMMSS.zip`, written as `.part`
+Turned on by `--backup-dir` (config `backup_dir`; the installers set `<DataDir>\backups` unless one is
+named, keep an earlier choice, and write `""` for `-BackupDir off`). One zip per backup, `llm-backup-YYYYMMDD-HHMMSS.zip`, written as `.part`
 and renamed when complete:
 
 | In the zip | Source |
@@ -689,8 +689,9 @@ and renamed when complete:
 SQLite files are copied with SQLite's online backup API (`Connection.backup`), so a backup taken
 while the server is writing is consistent. Models are left out (they can be downloaded again).
 Schedule: a thread runs one backup a day at `backup_hour` (local time, default 03:00), and one
-shortly after start if the newest is more than 26 hours old. Retention: newest `backup_keep`
-(default 14) by modification time. Also: `python llm_server.py backup --config … --backup-dir …`
+shortly after start if the newest is more than 26 hours old. The daily backup is refused if it would leave less
+than 1 GB free (`SPARE`; its size is taken from the newest one). Retention: newest `backup_keep`
+(installers: 14 on a server, 7 on a PC) by modification time. Also: `python llm_server.py backup --config … --backup-dir …`
 (works while the server runs) and `POST /api/backups`. Results go to `logs\backup.log`.
 
 **Before every update** the installers make one too (`rollback.py --backup-running`; `-NoBackup` /
@@ -1635,7 +1636,7 @@ stateDiagram-v2
   [*] --> loading
   loading --> ok: engine healthy
   loading --> error: load failed
-  ok --> loading: exited (at once) / 6 failed health checks (watchdog restart)
+  ok --> loading: exited (at once) / 6 failed health checks / no progress (watchdog restart)
   error --> loading: watchdog retry
   ok --> loading: switch() (deliberate, resets counter)
   error --> gave_up: 5 restarts in 10 min
@@ -1644,6 +1645,12 @@ stateDiagram-v2
 
 - Check every 10 s: health request failing 6 times in a row (each with a 10 s timeout; any HTTP
   answer counts as alive) → restart; status `error` → retry (covers GPU driver not ready at boot).
+- `/health` is answered by the engine's web part, also while the part that writes hangs, for example in the GPU
+  driver. So as long as a chat waits for text, each check also compares `/slots` (tokens read and written per chat)
+  with the last one (`LlamaServerBackend.stuck()`). While a step runs the engine repeats its last answer. The same
+  answer, or none, for the first-token timeout (180 s on a GPU, 600 s on a CPU) → restart. Tested on b13528 by
+  stopping only its main thread.
+- The last three engine logs are kept (`keep_logs()`: `llama-server.log.1` is the newest).
 - A process exit is noticed within half a second (`next_check()`) and restarted after the back-off.
   The status follows the process (`crashed()`), so it is `loading` from the first moment. Requests then
   wait as for any loading model: apps up to 120 s (`LOADING_WAIT`), while the chat page gets `503`, shows
@@ -1681,6 +1688,9 @@ stateDiagram-v2
   exits 0. As a service the server is started in its own process group on the supervisor's hidden
   console so Ctrl+Break can reach it; otherwise with `CREATE_NO_WINDOW` as before.
 - Waits for the server in 0.5 s steps so a stop request is noticed on Windows too.
+- Asks the running server for `/health` every 30 s, any answer counts. Six misses in a row (each up to 5 s) → it is
+  stopped and started again like after a crash. Counted only after its first answer, and not while an update
+  holds the port (`logs/handover.json`).
 - Engines of a server that died never outlive it: on Windows the server's job object kills them (§11.1),
   on POSIX the supervisor kills the server's process group (§23.5).
 - `stop.ps1` stops the `LLMServer` service if there is one, then terminates the supervisor
@@ -2041,6 +2051,7 @@ for non-interactive use), `chat --model …` (terminal chat), `backup --config <
 | `LLM_TAILSCALE` | server | Path to the `tailscale` CLI (tests use a fake) |
 | `LLM_FETCH_ALLOW_PRIVATE` | server | Tests only: `ip:port` pairs web search may fetch although not public (§5.7) |
 | `LLM_WATCHDOG_INTERVAL`, `LLM_WATCHDOG_MISSES`, `LLM_WATCHDOG_BACKOFF` | server, supervisor | Watchdog timing (defaults 10 s, 6, `5,15,30,60,120`) |
+| `LLM_SERVER_CHECK_INTERVAL`, `LLM_SERVER_CHECK_MISSES` | supervise.py | How often it asks the server, and after how many misses it restarts it (defaults 30 s, 6) |
 | `LLM_FILES_DIR` | server | Folder for files for tools (default `files` next to `config.json`, §9.4) |
 | `LLM_INSTALL_DIR` | supervise.py | Install folder override |
 | `LLM_DATA_DIR` | supervise.py | Data folder (set by the service; else `data-dir.txt`, else the install folder) |
@@ -2123,6 +2134,7 @@ with `$LASTEXITCODE` checks, `ConvertTo-Json -Depth 10`, nested JSON edited via 
 | Symptom | Where to look | Likely cause / action |
 |---|---|---|
 | Chat page doesn't open | `logs\server.err.log`, `logs\watchdog.log` | Server crashing at start (bad `config.json`, port in use); supervisor gave up → fix, then tray > Restart server. |
+| Engine restarted by itself | `logs\llama-server.log.1` | What the engine said before it crashed or hung; Self-check names the reason. |
 | "Model failed to load" | `logs\llama-server.log` | Out of VRAM (lower context, 1 slot, `-NoVision`), unsupported architecture (update engine), wrong file. |
 | Stuck on "loading model" | `logs\llama-server.log` | Large model still loading; engine may have stalled — watchdog restarts after ~2 min. |
 | Phone can't connect | Settings > phone section | Tailscale not signed in on phone/PC, HTTPS not enabled for the tailnet, PC asleep. |

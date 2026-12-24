@@ -45,8 +45,9 @@
     -NoVision            don't download the vision file (no image input; saves ~1 GB VRAM)
     -NoDraft             don't download the draft model (GPUs with 12 GB+ get a small one that speeds up replies)
     -NoEmbeddings        don't download the embedding model (no /v1/embeddings for apps)
-    -BackupDir <path>    daily backups go here (server default: <DataDir>\backups; PC: off unless set)
-    -BackupKeep <n>      backups to keep, default 14
+    -BackupDir <path>    daily backups go here (default: <DataDir>\backups, or the folder set before);
+                         "off" turns daily backups off
+    -BackupKeep <n>      backups to keep, default 14 on a server and 7 on a PC
     -NoBackup            don't back up the data before an update
     -EngineTag <bNNNN>   a llama.cpp release tag (default: the tested release)
     Server mode:
@@ -80,7 +81,7 @@ param(
     [string]$EmbedUrl = "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/main/nomic-embed-text-v1.5.Q8_0.gguf",
     [string[]]$VisionUrls = @(),
     [string]$BackupDir = "",
-    [int]$BackupKeep = 14,
+    [int]$BackupKeep = 0,
     [switch]$NoBackup,
     [switch]$ServerMode,
     [string]$Domain = "",
@@ -613,7 +614,9 @@ function Show-ServerDone([int]$Port) {
     Info "The model takes about 1-3 minutes to load after each start."
     Info "On this VM itself (Remote Desktop): $url  (admin without signing in)"
     Info "API for apps: https://$Domain/v1  (create a key: Settings > Connect an app)"
-    Info "Data: $DataDir   Backups: $($cfgObj.backup_dir) (daily at 03:00, keeps $($cfgObj.backup_keep))"
+    $backups = "off"
+    if ($cfgObj.backup_dir) { $backups = "$($cfgObj.backup_dir) (daily at 03:00, keeps $($cfgObj.backup_keep))" }
+    Info "Data: $DataDir   Backups: $backups"
     Info "Services: Get-Service LLMServer, LLMCaddy  (Restart-Service LLMServer after editing config.json)"
 }
 
@@ -1023,13 +1026,16 @@ function Install-LLMServer {
         $cfg["model"] = $modelPath; $cfg["mmproj"] = $mmprojPath; $cfg["embed_model"] = $embedPath
         if ($draftPath) { $cfg["draft_model"] = $draftPath }
         if ($ApiKey -or -not $cfg.Contains("api_key")) { $cfg["api_key"] = $ApiKey }
-        if (-not $BackupDir -and $ServerMode) { $BackupDir = Join-Path $DataDir "backups" }
-        if ($BackupDir) {
+        # Daily backups are on unless turned off ("" in the settings). An update keeps the folder chosen before.
+        if ($BackupDir -eq "off") { $cfg["backup_dir"] = "" }
+        elseif ($BackupDir -or -not $cfg.Contains("backup_dir")) {
+            if (-not $BackupDir) { $BackupDir = Join-Path $DataDir "backups" }
             $cfg["backup_dir"] = $BackupDir
-            if ($Given.ContainsKey("BackupKeep") -or -not $cfg.Contains("backup_keep")) { $cfg["backup_keep"] = $BackupKeep }
-            if (-not $cfg.Contains("backup_hour")) { $cfg["backup_hour"] = 3 }
-            New-Item -ItemType Directory -Force $BackupDir | Out-Null
         }
+        if ($cfg["backup_dir"]) { New-Item -ItemType Directory -Force ([string]$cfg["backup_dir"]) | Out-Null }
+        if ($Given.ContainsKey("BackupKeep")) { $cfg["backup_keep"] = $BackupKeep }
+        elseif (-not $cfg.Contains("backup_keep")) { $cfg["backup_keep"] = $(if ($ServerMode) { 14 } else { 7 }) }
+        if (-not $cfg.Contains("backup_hour")) { $cfg["backup_hour"] = 3 }
         if ($ServerMode) {
             $cfg["server_mode"] = $true
             $cfg["proxy_port"] = $ProxyPort
@@ -1129,6 +1135,8 @@ function Install-LLMServer {
     Info "The model takes about 10-60 seconds to load; the page shows when it's ready."
     Info "API for apps: http://127.0.0.1:$Port/v1  (OpenAI-compatible)"
     Info "Logs: $(Join-Path $DataDir 'logs')"
+    $backups = [string](Get-Content (Join-Path $DataDir "config.json") -Raw | ConvertFrom-Json).backup_dir
+    if ($backups) { Info "Daily backups: $backups" } else { Info "Daily backups are off (-BackupDir <folder> turns them on)." }
     Info "Look for the chat-bubble icon in the taskbar tray (it may be under the ^ arrow)."
     Info "To use the chat from your phone: Start menu > LLM Server > Enable phone access."
     Info "To connect other apps: chat page > Settings > Connect an app."

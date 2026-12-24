@@ -1,7 +1,7 @@
 """
 supervise.py - keeps the LLM server running (the outer half of the watchdog).
 
-Starts llm_server.py with the settings in config.json and restarts it if it crashes:
+Starts llm_server.py with the settings in config.json and restarts it if it crashes or stops answering:
 at most 5 times in 10 minutes, waiting 5 s, 15 s, 30 s, 1 min, 2 min, then gives up.
 (The server itself watches the llama.cpp engine the same way.)
 
@@ -15,6 +15,7 @@ else the folder named in data-dir.txt next to the app folder, else the install f
 
 State for the tray icon: logs/watchdog-state.json. History: logs/watchdog.log.
 """
+import http.client
 import json
 import os
 import signal
@@ -44,6 +45,10 @@ DATA_DIR = find_data_dir(INSTALL_DIR)
 LOGS = os.path.join(DATA_DIR, "logs")
 BACKOFF = [float(x) for x in os.environ.get("LLM_WATCHDOG_BACKOFF", "5,15,30,60,120").split(",")]
 MAX_RESTARTS, WINDOW, HEALTHY_AFTER = 5, 600, 600
+# A server that runs but answers nothing: looked at every 30 seconds, restarted after six misses (three minutes).
+CHECK_EVERY = float(os.environ.get("LLM_SERVER_CHECK_INTERVAL", 30))
+CHECK_MISSES = int(os.environ.get("LLM_SERVER_CHECK_MISSES", 6))
+HUNG = "hung"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 # As a Windows service the service wrapper (WinSW) restarts us when we give up, after a delay,
 # so a broken GPU driver or disk at boot is retried later instead of leaving the server off.
@@ -197,8 +202,33 @@ def stop_server(p):
     kill_leftovers(p)
 
 
-def wait_or_stop(p) -> int:
-    """Waits for the server to exit; returns None if we were asked to stop first."""
+def answers(cfg: dict) -> bool:
+    """Does the server answer at all? An error page counts too."""
+    host = str(cfg.get("host") or "").strip("[]")
+    conn = http.client.HTTPConnection("127.0.0.1" if host in ("", "0.0.0.0", "::") else host,
+                                      int(cfg.get("port", 8000)), timeout=5)
+    try:
+        conn.request("GET", "/health")
+        conn.getresponse()
+        return True
+    except (OSError, ValueError, http.client.HTTPException):
+        return False
+    finally:
+        conn.close()
+
+
+def updating() -> bool:
+    """An installer holds the port right now (llmserver/handover.py: ten minutes at most)."""
+    try:
+        return time.time() - os.path.getmtime(os.path.join(LOGS, "handover.json")) < 900
+    except OSError:
+        return False
+
+
+def wait_or_stop(p, cfg: dict):
+    """Waits for the server to exit and returns its exit code; None if we were asked to stop first, HUNG if it
+    no longer answers. Before its first answer it may still be starting, so only misses after that count."""
+    seen, misses, due = False, 0, time.monotonic() + CHECK_EVERY
     while True:
         try:
             return p.wait(timeout=0.5)  # short waits, so a stop request is noticed on Windows too
@@ -206,6 +236,16 @@ def wait_or_stop(p) -> int:
             if STOP.is_set():
                 stop_server(p)
                 return None
+        if time.monotonic() < due:
+            continue
+        if answers(cfg):
+            seen, misses = True, 0
+        elif seen and not updating():
+            misses += 1
+            if misses >= CHECK_MISSES:
+                stop_server(p)
+                return HUNG
+        due = time.monotonic() + CHECK_EVERY
 
 
 def rotate(path: str, limit: int = 5 * 1024 * 1024):
@@ -262,7 +302,7 @@ def main() -> int:
             p = subprocess.Popen(server_command(cfg), stdout=out, stderr=err, cwd=DATA_DIR,
                                  creationflags=flags, start_new_session=(os.name != "nt"))
             write_state(server_pid=p.pid)
-            rc = wait_or_stop(p)
+            rc = wait_or_stop(p, cfg)
             kill_leftovers(p)  # e.g. engines of a server that crashed
         if rc is None or STOP.is_set():
             log("asked to stop; server stopped")
@@ -274,7 +314,7 @@ def main() -> int:
         if now - t0 > HEALTHY_AFTER:
             recent = []  # it ran fine for a while: start counting afresh
         recent = [t for t in recent if now - t < WINDOW]
-        reason = f"the server exited unexpectedly (code {rc})"
+        reason = "the server stopped answering" if rc == HUNG else f"the server exited unexpectedly (code {rc})"
         if len(recent) >= MAX_RESTARTS:
             log(f"{reason}; giving up after {MAX_RESTARTS} restarts in 10 minutes")
             write_state(gave_up=True, last={"time": now, "reason": reason, "detail": tail(err_path)})

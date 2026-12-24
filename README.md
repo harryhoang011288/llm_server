@@ -325,7 +325,7 @@ Installer options:
 - `-ModelUrl <url-to-.gguf>` (default: picked from GPU memory)
 - `-InstallDir <path>`
 - `-DataDir <path>`: keep settings, accounts, models, the knowledge base and logs in another folder or disk
-- `-BackupDir <path>`, `-BackupKeep 14`: daily backups (on by default only in server mode)
+- `-BackupDir <path>`, `-BackupKeep 7`: the folder for daily backups and how many are kept. `-BackupDir off` turns them off
 - Server mode: `-ServerMode`, `-Domain <name>`, `-AcmeEmail <email>`, `-ProxyPort 8001`, `-WinSWSha256 <hash>`
 
 Running the installer again updates the server and the engine and keeps your model. Downloads happen first, so the server is only away while files are swapped and the model loads. On a Windows PC the model even stays loaded, unless the update changes the model, the engine or their settings. Requests that arrive meanwhile, also from apps, wait and are answered by the new version, so set an app's timeout to a minute or more. Running replies get up to 60 seconds to finish, the chat page shows "Restarting…" and sends a waiting message by itself, and the new version is first tried out next to the running one. If it still doesn't work after the switch, the previous one is started again with your settings and data. Settings are stored in `%LOCALAPPDATA%\LLMServer\config.json`, and logs in the `logs` folder next to it. The Start menu has **LLM Chat**, **Stop LLM Server** and **Uninstall LLM Server**.
@@ -623,10 +623,10 @@ engine. There is no automatic fallback between machines.
 
 ## Watchdog and start before login
 
-- **Watchdog, inside the server:** the server notices at once when the llama.cpp engine exits and restarts it. Chats sent meanwhile wait for it. Every 10 seconds it also checks whether the engine still answers, and restarts one that hasn't for about a minute or whose model failed to load (for example because the GPU driver wasn't ready yet just after boot). The embedding engine is restarted if it exits.
-- **Watchdog, around the server:** `app/supervise.py` starts `llm_server.py` with the settings in `config.json` and restarts it if the process crashes. `run.ps1`, the tray and the boot task all start the server through it, and a lock file allows only one copy.
+- **Watchdog, inside the server:** the server notices at once when the llama.cpp engine exits and restarts it. Chats sent meanwhile wait for it. Every 10 seconds it also checks whether the engine still answers, and restarts one that hasn't for about a minute or whose model failed to load (for example because the GPU driver wasn't ready yet just after boot). If the model hangs, so that no chat gets any text, it is restarted after 3 minutes (10 on a CPU, where a long prompt can take that long). The embedding engine is restarted if it exits.
+- **Watchdog, around the server:** `app/supervise.py` starts `llm_server.py` with the settings in `config.json` and restarts it if the process crashes or answers nothing for about three minutes. `run.ps1`, the tray and the boot task all start the server through it, and a lock file allows only one copy.
 - **Limits:** both watchdogs restart at most 5 times in 10 minutes, waiting 5 s, 15 s, 30 s, 1 min, then 2 min. After that they give up and the tray shows a warning, so a broken setup doesn't restart forever. A deliberate change, like switching model or applying settings, starts the count fresh.
-- **Logs and notifications:** restarts are logged in `logs/watchdog.log`, and the outer watchdog keeps its current state in `logs/watchdog-state.json`. `/health` reports engine restarts under `watchdog`, and the tray shows a notification for each restart.
+- **Logs and notifications:** restarts are logged in `logs/watchdog.log`, and the outer watchdog keeps its current state in `logs/watchdog-state.json`. `/health` reports engine restarts under `watchdog`, and the tray shows a notification for each restart. What the engine said before a restart is in `logs/llama-server.log.1` (`.2` and `.3` are older).
 - **Start before login:** use the tray menu checkmark, or Start menu > LLM Server > *Start before login - on/off*. This registers a scheduled task, "LLM Server (start before login)", that runs the watchdog at boot, 30 seconds after Windows starts. It runs as your Windows account without storing your password (S4U), and Windows asks for admin approval once. When you log in later, the tray icon connects to the server that's already running and can stop and restart it as usual.
 
 ## Replies at once
@@ -990,8 +990,11 @@ The first edit converts each saved chat to ordered message rows. Older versions 
 read those messages. To downgrade, stop the gateway and restore the pre-upgrade backup
 in a separate directory. Changes since that backup stay in the format 2 database.
 
-With a backup folder set (server mode sets `<data folder>\backups`; on a PC use `-BackupDir`),
-the server makes one backup a day at 03:00 and keeps the newest 14. Each backup is one zip file
+The server makes one backup a day at 03:00, or soon after it starts if it was off then. They go to
+`<data folder>\backups`, or to a folder you name with `-BackupDir` (`--backup-dir` on Linux), best on
+another drive: a broken disk takes the backups on it along. A PC keeps the newest 7 and a server 14.
+`-BackupDir off` turns daily backups off. A daily backup that would leave less than 1 GB free on its drive is
+skipped, and Self-check says so. Each backup is one zip file
 with `config.json`, `accounts.db` (users and chats), `stats.db`, the knowledge base and your
 tools folder (`tools/*.py`). Databases
 are copied with SQLite's backup function, so backups taken while people are chatting are

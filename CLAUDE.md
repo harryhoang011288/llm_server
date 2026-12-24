@@ -231,6 +231,8 @@ README.md                User-facing docs for every feature
 - **Watchdogs** (engine in ModelHolder, process in supervise.py): max 5 restarts / 10 min,
   backoff 5,15,30,60,120 s, then give up (supervisor exits 0 so Task Scheduler won't loop).
   The holder's `status` follows the engine's process: `loading` right after a crash, so requests wait.
+  A hung engine still answers `/health`; `LlamaServerBackend.stuck()` compares `/slots` while a chat waits.
+  The supervisor also asks the server's `/health` (`answers()`).
   Test knobs: `LLM_WATCHDOG_INTERVAL`, `LLM_WATCHDOG_MISSES`, `LLM_WATCHDOG_BACKOFF`.
 - **Chats**. Data format 2 stores ordered messages per account and chat in `accounts.db`.
   The first write migrates a legacy snapshot. `PUT /app/v1/conversations/{id}` checks
@@ -248,7 +250,7 @@ README.md                User-facing docs for every feature
   Lockout counts live in `accounts.db` `login_failures`.
 - **Backups** (`Backups`): zip per run (`config.json`, `accounts.db`, `stats.db`, knowledge db +
   files), SQLite online backup API, daily at `backup_hour`, catch-up at start if >26 h old,
-  keep newest N by mtime. CLI `backup`, `GET/POST /api/backups`. KB paths stored absolute but
+  keep newest N by mtime. On by default (config `backup_dir`; `""` = turned off). CLI `backup`, `GET/POST /api/backups`. KB paths stored absolute but
   `KnowledgeBase._locate` re-finds files after a move/restore.
 - **Service** (`LLM_SERVICE=1`): supervisor stops the server cleanly on SIGINT/SIGTERM/SIGBREAK
   (Ctrl+Break to its process group), exits 1 when it gives up so WinSW restarts it later

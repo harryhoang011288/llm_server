@@ -46,8 +46,8 @@
 #                          Server mode asks if none is set.
 #   --listen-all           desktop only: allow other devices on your network (set --api-key too!)
 #   --no-service           desktop only: don't create the systemd user service (use run.sh)
-#   --backup-dir <path>    daily backups (server default: <data>/backups; desktop: off unless set)
-#   --backup-keep <n>      backups to keep, default 14
+#   --backup-dir <path>    daily backups (default: <data>/backups, or the folder set before); "off" turns them off
+#   --backup-keep <n>      backups to keep, default 14 on a server and 7 on a desktop
 #   --no-backup            don't back up the data before an update
 #   --engine-tag <bNNNN>   a llama.cpp release tag (default: the tested release)
 #   --engine-file <tgz>    use a llama.cpp Linux build you already downloaded (no GitHub needed)
@@ -74,7 +74,7 @@ INSTALL_DIR=""; DATA_DIR=""; PORT=8000; CTX=""; PARALLEL=""; FORCE_CPU=0; THREAD
 MODEL_URL=""; MODEL_FILE=""; VISION_URLS=(); EMBED_FILE=""
 EMBED_URL="https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/main/nomic-embed-text-v1.5.Q8_0.gguf"
 EMBED_URL_SET=0; NO_MODEL=0; NO_VISION=0; NO_DRAFT=0; NO_EMBEDDINGS=0; API_KEY=""; API_KEY_SET=0; PASSWORD="${LLM_PASSWORD:-}"
-LISTEN_ALL=0; NO_SERVICE=0; BACKUP_DIR=""; BACKUP_KEEP=14; BACKUP_KEEP_SET=0; NO_BACKUP=0; PORT_SET=0
+LISTEN_ALL=0; NO_SERVICE=0; BACKUP_DIR=""; BACKUP_KEEP=""; NO_BACKUP=0; PORT_SET=0
 ENGINE_TAG=""; ENGINE_FILE=""; CADDY_VERSION=""; CADDY_FILE=""; NO_SYSTEMD=0
 
 usage() { sed -n '2,62p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; }
@@ -109,7 +109,7 @@ while [ $# -gt 0 ]; do
         --no-service) NO_SERVICE=1 ;;
         --backup-dir) need_value "$@"; BACKUP_DIR="$2"; shift ;;
         --no-backup) NO_BACKUP=1 ;;
-        --backup-keep) need_value "$@"; BACKUP_KEEP="$2"; BACKUP_KEEP_SET=1; shift ;;
+        --backup-keep) need_value "$@"; BACKUP_KEEP="$2"; shift ;;
         --engine-tag) need_value "$@"; ENGINE_TAG="$2"; shift ;;
         --caddy-version) need_value "$@"; CADDY_VERSION="$2"; shift ;;
         --engine-file) need_value "$@"; ENGINE_FILE="$2"; shift ;;
@@ -214,7 +214,7 @@ main() {
     fi
 
     # Validate numbers early
-    is_int "$PORT" && is_int "$PROXY_PORT" && is_int "$BACKUP_KEEP" || die "--port, --proxy-port and --backup-keep take numbers."
+    is_int "$PORT" && is_int "$PROXY_PORT" && is_int "${BACKUP_KEEP:-0}" || die "--port, --proxy-port and --backup-keep take numbers."
     [ -z "$CTX" ] || is_int "$CTX" || die "--ctx takes a number."
     [ -z "$THREADS" ] || is_int "$THREADS" || die "--threads takes a number."
     case "$PARALLEL" in ""|1|2|3|4) ;; *) die "--parallel must be 1, 2, 3 or 4." ;; esac
@@ -535,8 +535,15 @@ main() {
 
     # --- 5. Settings ---------------------------------------------------------------------
     step "Writing settings"
-    [ -z "$BACKUP_DIR" ] && [ "$SERVER_MODE" = 1 ] && BACKUP_DIR="$DATA_DIR/backups"
-    [ -z "$BACKUP_DIR" ] || { BACKUP_DIR=$(abspath "$BACKUP_DIR"); mkdir -p "$BACKUP_DIR"; }
+    # Daily backups are on unless turned off ("" in the settings). An update keeps the folder chosen before.
+    if [ "$BACKUP_DIR" = off ]; then
+        BACKUP_DIR=""
+    elif [ -z "$BACKUP_DIR" ] && grep -q '"backup_dir"' "$cfg_path" 2>/dev/null; then
+        BACKUP_DIR=$(json_get "$cfg_path" backup_dir)
+        [ -z "$BACKUP_DIR" ] || mkdir -p "$BACKUP_DIR" || die "the backup folder $BACKUP_DIR isn't available. Name another one with --backup-dir."
+    else
+        BACKUP_DIR=$(abspath "${BACKUP_DIR:-$DATA_DIR/backups}"); mkdir -p "$BACKUP_DIR"; chmod 700 "$BACKUP_DIR"
+    fi
     # Other devices never get in without signing in (a password) or an app key: only this computer has free access.
     if [ "$LISTEN_ALL" = 1 ] && [ -z "$API_KEY" ]; then info "--listen-all: other devices on your network can reach the server once you set a password or create an app key."; fi
     # Keeps everything from an earlier install (password, app keys, search key, chosen model,
@@ -556,7 +563,7 @@ main() {
     PARALLEL="$PARALLEL" THREADS="$THREADS" API_KEY="$API_KEY" API_KEY_SET="$API_KEY_SET" \
     TLS_INTERNAL="$TLS_INTERNAL" ACME_EMAIL="$ACME_EMAIL" \
     LISTEN_ALL="$LISTEN_ALL" SERVER_MODE="$SERVER_MODE" PROXY_PORT="$PROXY_PORT" DOMAIN="$DOMAIN" \
-    BACKUP_DIR="$BACKUP_DIR" BACKUP_KEEP="$BACKUP_KEEP" BACKUP_KEEP_SET="$BACKUP_KEEP_SET" \
+    BACKUP_DIR="$BACKUP_DIR" BACKUP_KEEP="$BACKUP_KEEP" \
     "$VENV_PY" - <<'PY'
 import json, os
 e = os.environ
@@ -591,11 +598,11 @@ if e["DRAFT_PATH"]:
     cfg["draft_model"] = e["DRAFT_PATH"]
 if e["API_KEY_SET"] == "1" or "api_key" not in cfg:
     cfg["api_key"] = e["API_KEY"]
-if e["BACKUP_DIR"]:
-    cfg["backup_dir"] = e["BACKUP_DIR"]
-    if e["BACKUP_KEEP_SET"] == "1" or "backup_keep" not in cfg:
-        cfg["backup_keep"] = int(e["BACKUP_KEEP"])
-    cfg.setdefault("backup_hour", 3)
+cfg["backup_dir"] = e["BACKUP_DIR"]
+if e["BACKUP_KEEP"]:
+    cfg["backup_keep"] = int(e["BACKUP_KEEP"])
+cfg.setdefault("backup_keep", 14 if server else 7)
+cfg.setdefault("backup_hour", 3)
 if server:
     cfg.update(server_mode=True, proxy_port=int(e["PROXY_PORT"]), public_url="https://" + e["DOMAIN"],
                domain=e["DOMAIN"], start_at_boot=True, tls_internal=e["TLS_INTERNAL"] == "1")
@@ -924,7 +931,9 @@ show_server_done() {
     info "The model takes about 1-3 minutes to load after each start (longer on a CPU)."
     info "On this VM itself (SSH): curl http://127.0.0.1:$PORT/health  (admin without signing in, e.g. ssh -L $PORT:127.0.0.1:$PORT)"
     info "API for apps: https://$DOMAIN/v1  (create a key: Settings > Connect an app)"
-    info "Data: $DATA_DIR   Backups: $BACKUP_DIR (daily at 03:00, keeps $(json_get "$DATA_DIR/config.json" backup_keep))"
+    local backups="off"
+    [ -z "$BACKUP_DIR" ] || backups="$BACKUP_DIR (daily at 03:00, keeps $(json_get "$DATA_DIR/config.json" backup_keep))"
+    info "Data: $DATA_DIR   Backups: $backups"
     info "Services: systemctl status llm-server llm-caddy   (sudo systemctl restart llm-server after editing config.json)"
     info "Logs: journalctl -u llm-server -u llm-caddy, and $DATA_DIR/logs"
 }
@@ -932,7 +941,6 @@ show_server_done() {
 # ------------------------------------------------------------------ desktop mode
 
 install_desktop_parts() {
-    if [ -n "$BACKUP_DIR" ]; then chmod 700 "$BACKUP_DIR"; fi
     chmod 700 "$DATA_DIR/logs" "$DATA_DIR/knowledge" 2>/dev/null || true
     local unit_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user" use_unit=0
     if [ "$NO_SERVICE" = 0 ] && have_systemd && systemctl --user show-environment >/dev/null 2>&1; then use_unit=1; fi
@@ -978,6 +986,7 @@ show_desktop_done() {
     [ "$host" != "0.0.0.0" ] || info "Other devices on your network: http://$(hostname -I 2>/dev/null | awk '{print $1}'):$PORT (they need a password or key)"
     info "Start / stop: $INSTALL_DIR/run.sh, $INSTALL_DIR/stop.sh   Password: $INSTALL_DIR/set-password.sh"
     info "Logs: $DATA_DIR/logs   Uninstall: $INSTALL_DIR/uninstall.sh"
+    if [ -n "$BACKUP_DIR" ]; then info "Daily backups: $BACKUP_DIR"; else info "Daily backups are off (--backup-dir <folder> turns them on)."; fi
 }
 
 # The app files (generated by linux/build.py: a gzip'd tar, base64)

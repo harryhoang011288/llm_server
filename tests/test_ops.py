@@ -129,6 +129,76 @@ def test_frozen_engine_is_replaced(make_server):
     assert not pid_alive(pid)
 
 
+def test_engine_that_stops_writing_is_replaced(make_server):
+    """Its web part still answers /health, so only the chats show it."""
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", "--first-token-timeout", 3, env=FAST)
+    pid = s.get("/health").json()["engine_pid"]
+    with ThreadPoolExecutor() as pool:
+        cut_off = pool.submit(s.chat, "stop writing")
+        h = wait_for(lambda: (lambda j: j if j["status"] == "ok" and j["engine_pid"] != pid else None)(s.get("/health").json()))
+        assert h["watchdog"]["restarts"] == 1 and h["watchdog"]["last"]["reason"] == "the engine stopped writing"
+        assert cut_off.result().status_code == 504
+    assert not pid_alive(pid) and "Hello" in s.chat("again").text
+    assert (s.dir / "logs" / "llama-server.log.1").exists()     # what the first engine said
+
+
+def test_slow_engine_is_not_replaced(make_server):
+    """A long prompt: no text in time, but the engine works on it."""
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", "--first-token-timeout", 3, env=FAST)
+    pid = s.get("/health").json()["engine_pid"]
+    assert "timed out" in s.chat("stall before token").text
+    time.sleep(2)
+    h = s.get("/health").json()
+    assert h["engine_pid"] == pid and not h["watchdog"]["restarts"]
+
+
+def test_stuck_engine_check(monkeypatch):
+    import httpx
+    from types import SimpleNamespace as Obj
+    from llmserver import backends
+    clock, answer = [100.0], [None]
+
+    def get(url, timeout):
+        if answer[0] is None:
+            raise httpx.ReadTimeout("no answer")
+        return Obj(status_code=answer[0][0], json=lambda: answer[0][1])
+
+    monkeypatch.setattr(backends.time, "monotonic", lambda: clock[0])
+    engine = backends.LlamaServerBackend.__new__(backends.LlamaServerBackend)
+    vars(engine).update(base="", client=Obj(get=get), first_token_timeout=60)
+
+    def looks(*replies):
+        """What stuck() says at each check, ten seconds apart."""
+        said = []
+        for answer[0] in replies:
+            clock[0] += 10
+            said.append(engine.stuck())
+        return said
+
+    reading = lambda n: (200, [{"is_processing": False}, {"is_processing": True, "n_prompt_tokens_processed": n}])
+    idle = (200, [{"is_processing": False}])
+    assert looks(*[None] * 9) == [False] * 9                    # no chat waits
+    engine.asked = 100.0
+    assert looks(*[reading(0)] * 7) == [False] * 6 + [True]     # the same for a minute
+    assert looks(reading(2048), *[reading(4096)] * 6) == [False] * 7
+    assert looks(*[None] * 7) == [False] * 6 + [True]
+    engine.asked = 101.0                                        # text arrived
+    assert looks(*[reading(4096)] * 6) == [False] * 6
+    assert looks(idle) == [False] and engine.asked              # the next chat may be on its way
+    assert looks(idle) == [False] and engine.asked is None
+    engine.asked = 102.0
+    assert looks(*[(501, {"error": "no /slots"})] * 9) == [False] * 9
+
+
+def test_engine_logs_of_the_last_starts_are_kept(tmp_path):
+    from llmserver.backends import keep_logs
+    log = tmp_path / "llama-server.log"
+    for n in range(6):
+        keep_logs(str(log))
+        log.write_text(str(n))
+    assert [p.read_text() for p in sorted(tmp_path.iterdir())] == ["5", "4", "3", "2"]
+
+
 def fake_engines_running(model: str) -> int:
     """Fake engines started with this model name (unique per test, so tests running
     side by side with pytest -n don't count each other's engines)."""
@@ -217,6 +287,78 @@ def test_supervisor_exits_on_normal_stop(install_dir):
         assert "stopped normally" in (d / "logs" / "watchdog.log").read_text()
     finally:
         sup.kill()
+
+
+@pytest.fixture
+def supervise(monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(str(ROOT / "windows"))
+    import supervise as module
+    monkeypatch.setattr(module, "LOGS", str(tmp_path))
+    monkeypatch.setattr(module, "CHECK_EVERY", 0)
+    monkeypatch.setattr(module, "CHECK_MISSES", 2)
+    return module
+
+
+def test_supervisor_notices_a_server_that_stops_answering(supervise, monkeypatch, tmp_path):
+    class Running:
+        def wait(self, timeout):
+            raise subprocess.TimeoutExpired("server", timeout)
+
+    stopped = []
+    monkeypatch.setattr(supervise, "stop_server", stopped.append)
+
+    def watch(*replies):
+        """Which of these checks got the server stopped."""
+        left = list(replies)
+        monkeypatch.setattr(supervise, "answers", lambda cfg: left.pop(0))
+        server = Running()
+        try:
+            assert supervise.wait_or_stop(server, {}) == supervise.HUNG and stopped.pop() is server
+        except IndexError:
+            return None
+        return len(replies) - len(left)
+
+    assert watch(True, False, True, False, False, True) == 5    # two misses in a row
+    assert watch(False, False, False, False) is None            # still starting: it never answered yet
+    (tmp_path / "handover.json").write_text("{}")               # an update holds the port
+    assert watch(True, False, False, False) is None
+    os.utime(tmp_path / "handover.json", (0, 0))                # left by one that was cut off
+    assert watch(True, False, False) == 3
+
+
+def test_supervisor_counts_any_answer(supervise):
+    class Page(SimpleHTTPRequestHandler):
+        def do_GET(self):
+            self.send_error(503)
+
+        def log_message(self, *a):
+            pass
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Page)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    port = httpd.server_address[1]
+    assert supervise.answers({"port": port, "host": "0.0.0.0"})
+    httpd.shutdown()
+    httpd.server_close()
+    assert not supervise.answers({"port": port})
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(IS_WIN, reason="freezing a process (SIGSTOP) is POSIX-only")
+def test_supervisor_replaces_a_frozen_server(install_dir):
+    d, port = install_dir
+    sup = run_supervisor(d, LLM_SERVER_CHECK_INTERVAL="0.5", LLM_SERVER_CHECK_MISSES="2")
+    try:
+        wait_http(f"http://127.0.0.1:{port}/health")
+        time.sleep(1.5)                                 # the supervisor has had an answer too
+        pid = state(d)["server_pid"]
+        os.kill(pid, signal.SIGSTOP)
+        wait_for(lambda: state(d)["server_pid"] != pid, timeout=60, step=0.5)
+        wait_http(f"http://127.0.0.1:{port}/health")
+        assert state(d)["last"]["reason"] == "the server stopped answering" and not pid_alive(pid)
+    finally:
+        sup.terminate()
+        sup.wait(30)
 
 
 # ---------------------------------------------------------------- tray logic
