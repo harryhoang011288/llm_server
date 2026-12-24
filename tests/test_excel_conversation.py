@@ -193,3 +193,16 @@ def test_describing_a_calculation_or_reply_does_not_authorize_writes(prompt, exp
 ])
 def test_read_values_opt_in(prompt):
     assert bound(prompt, "excel_read")["arithmetic"] is True
+
+
+@pytest.mark.parametrize("prompt", [
+    "What is our average per shipment?",
+    "Which division had the highest total per quarter?",
+    "Who sold the most? Add up Revenue by employee and include ties.",
+    "Trung bình mỗi lần giao hàng hết bao nhiêu?",
+    "Can you tell me the median of the Cost column in Expenses.xlsx?",
+])
+def test_statistical_question_cannot_create_a_workbook(prompt):
+    plan = request_plan(prompt, "Expenses.xlsx")
+    assert plan and plan.stages == [("data_analyze",)]
+    assert not any(plan.tools[n].writes for n in plan.requested)

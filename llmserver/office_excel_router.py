@@ -109,6 +109,16 @@ def classify(text, ordinary):
     if _ADVICE.search(words) or re.search(r"\b(?:chart|bieu do|pivot|dashboard|docx|pptx|pdf|web|"
                                          r"rank|xep hang|summarize by|gop theo|top \d+|data profile)\b", words):
         return
+    # Grouping language and a source ending in .xlsx are not output instructions.
+    # An explicit ranked report, grouping command or save request keeps the existing workflow.
+    if ordinary in ([("excel_create",)], [("excel_inspect",), ("data_aggregate",)]):
+        from .office_intent import read_request
+        if ((read_request(text) or re.search(r"\b(?:who|ai)\b", words)) and (_STAT.search(words) or _CALC.search(words))
+                and not re.search(r"\b(?:export|save|download|create|make|build|prepare|generate|new|separate|"
+                                  r"rank|ranking|top|bottom|group by|aggregate|sort|report|summary table|"
+                                  r"luu|xuat (?!hien)|tai ve|tao|lap bang|rieng|xep hang|nhom theo|sap xep|"
+                                  r"bang tong hop|bao cao|(?:tep|file|bang tinh) moi)\b", words)):
+            return "data_analyze"
     cell = _ADDRESS.search(words)
     if cell and ordinary and ordinary[0][0] in ("excel_read", "excel_write") and (
             re.search(r"\b(?:chinh xac|exactly|as written|verbatim|as is|nguyen van)\b", words)
