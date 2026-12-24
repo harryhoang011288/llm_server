@@ -88,7 +88,11 @@ llmserver/               The application, one module per area:
   tool_files.py            FileStore (files tools read and write)
   builtin_tools.py         calculator, get_datetime, read_url
   tool_registry.py         plugin loading (data folder + office_tools/), ToolRegistry
-  tool_loop.py             stream_with_tools (server + app tool rounds)
+  tool_loop.py             stream_with_tools (server + app tool rounds): class Reply, one method per step of a reply
+  office_route.py          Which Office steps a request asks for, by its words (rules)
+  office_menu.py           Requests no rule knows: the model picks one action from a short menu
+  office_inputs.py         The inputs of a step: what the host knows, what the model fills in, one function per operation
+  office_chat.py           OfficeChat: runs those steps in a chat and writes the answer
   scheduler.py             Workflow admission and per-round model permits
   admission.py             Weighted rotation and shared context estimates
   workers.py, worker_job.py  Disposable document and plugin workers
@@ -107,14 +111,20 @@ llmserver/               The application, one module per area:
   models.py                hardware, VRAM/CPU presets, engine release picking, ModelManager (HF)
   accounts.py              passwords, Accounts, Auth (sessions, keys, cross-site/proxy checks)
   backups.py, stats.py, embeddings.py (EmbedHolder), ollama.py (format helpers)
-  api.py                   build_app(): the app, the access check (guard), helpers the endpoints share, /health
+  api.py                   build_app(): puts the app together from the parts
+  api_guard.py             who may call what (guard), request size, other websites
+  api_usage.py             Usage: daily limits and accounting of each request
+  api_requests.py, api_engines.py  what a request names (files, tools); waiting for a loading model, embeddings
+  api_monitor.py           /health, live numbers, /metrics
   api_accounts.py          sign-in, /api/me, chats, users, API keys, stats, the page itself
   api_kb.py, api_files.py  knowledge base endpoints; /v1/files/extract and each account's files
   api_chat.py              OpenAI-compatible /v1/chat/completions, /v1/models, /v1/embeddings
   api_ollama.py            Ollama-compatible /api/*
   api_admin.py             admin areas: tools, settings (incl. draft), self-check, connect/remote, backups, model manager
                            (each api_*.py has register(app, deps); deps = the shared objects and helpers)
+  settings.py              every setting once; cli.py, supervise.py, takeover.py and the page's settings read this table
   cli.py                   terminal chat, set-password, main() and the CLI modes
+  server.py                uvicorn's part: handing the port to an update, stopping without cutting replies off
   takeover.py              keeps the engines running during an update (Windows PC): offer, wish/recipe (same engine?), take
   handover.py              keeps the port open during an update: Door (accepts connections), the installers' helper
   state.py                 objects set at start (KB, TOOLS, FILES, SETTINGS, READ_URL_ANY):
