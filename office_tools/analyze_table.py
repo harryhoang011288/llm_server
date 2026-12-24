@@ -14,6 +14,7 @@ import csv
 import datetime as _dt
 import difflib
 import io
+import itertools
 import math
 import re
 import statistics
@@ -65,14 +66,16 @@ def _attached(ctx):
 
 def _rows_from_csv(text):
     """(rows, decimal comma likely): a ';' separator usually means numbers like 1.234,56."""
-    lines = text.splitlines()
-    sample = "\n".join(lines[:20])
+    # Not splitlines(): it also ends a line at characters such as U+2028, and a quoted cell may hold several lines.
+    lines = io.StringIO(text, newline=None)
+    sample = "".join(itertools.islice(lines, 20))
+    lines.seek(0)
     try:
         dialect = csv.Sniffer().sniff(sample, delimiters=",;\t|")
         delim = dialect.delimiter
     except csv.Error:
         delim = "\t" if "\t" in sample else ("," if "," in sample else ";")
-    return [r for r in csv.reader(lines, delimiter=delim)], delim == ";"
+    return list(csv.reader(lines, delimiter=delim)), delim == ";"
 
 
 def _decode(data):

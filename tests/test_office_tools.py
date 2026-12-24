@@ -118,6 +118,11 @@ def test_make_xlsx_values_not_formulas(mf):
     mf.run({"format": "xlsx", "content": "name,amount\nAn,10\nBinh,\"1,500\""}, s2)
     ws = openpyxl.load_workbook(io.BytesIO(s2.saved["document.xlsx"][0])).active
     assert [c.value for c in ws["B"]] == ["amount", 10, 1500]
+    # a cell with several lines or a rare line break stays one cell; characters Office files can't hold go
+    s3 = Saver()
+    mf.run({"format": "xlsx", "content": 'name,address\nAn,"12 High St\nHanoi"\n\nBinh,5 Low St\u2028Hue\x0c'}, s3)
+    ws = openpyxl.load_workbook(io.BytesIO(s3.saved["document.xlsx"][0])).active
+    assert [c.value for c in ws["B"]] == ["address", "12 High St\nHanoi", "5 Low St\u2028Hue"]
 
 
 def test_make_pptx(mf):
@@ -255,6 +260,16 @@ def test_analyze_number_styles(at):
         col = text.split("\n")[0].replace("\t", ",").replace(";", ",").split(",")[-1]
         out = at.run({"operation": "total", "column": col}, Files((name, text.encode())))
         assert f"**{want}**" in out, (name, out)
+
+
+@pytest.mark.parametrize("note", ["left\u2028right", "left\u2029right", "left\x85right", "left\x0bright", '"left\r\nright"'],
+                         ids=["U+2028", "U+2029", "U+0085", "vertical tab", "two lines in quotes"])
+def test_analyze_keeps_rows_whole(at, note):
+    """Only the file's own line ends start a row. The rest of a split row was counted as another region's."""
+    data = f"Region,Note,Amount\r\nNorth,first,10\r\nSouth,{note},2000\r\nNorth,last,30\r\n".encode()
+    out = at.run({"operation": "group", "column": "Amount", "by": "Region"}, Files(("s.csv", data)))
+    assert "| South | 2,000 | 1 |" in out and "| North | 40 | 2 |" in out and "no number" not in out
+    assert re.search(r"left\sright", at.run({"operation": "rows"}, Files(("s.csv", data))))
 
 
 def test_analyze_filters_never_miscount(at):

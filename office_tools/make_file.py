@@ -272,12 +272,13 @@ def _tables_from_text(content: str):
     if out:
         return out
     import csv
-    lines = [ln for ln in str(content).splitlines() if ln.strip()]
-    if not lines:
+    lines = io.StringIO(str(content), newline=None)  # not splitlines(), as in analyze_table
+    first = next((ln for ln in lines if ln.strip()), None)
+    if first is None:
         return []
-    sep = "\t" if "\t" in lines[0] else (";" if lines[0].count(";") > lines[0].count(",") else ",")
-    rows = [r for r in csv.reader(lines, delimiter=sep)]
-    return [(None, rows)]
+    sep = "\t" if "\t" in first else (";" if first.count(";") > first.count(",") else ",")
+    lines.seek(0)
+    return [(None, [r for r in csv.reader(lines, delimiter=sep) if len(r) > 1 or "".join(r).strip()])]
 
 
 def _sheet_name(name, used):
@@ -534,7 +535,7 @@ def make_file(args, ctx):
            "powerpoint": "pptx", "ppt": "pptx", "slides": "pptx"}.get(fmt, fmt)
     if fmt not in MIME:
         raise ValueError("format must be docx (Word), xlsx (Excel) or pptx (PowerPoint)")
-    content = str(args.get("content") or "")
+    content = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", " ", str(args.get("content") or ""))  # not allowed in Office files
     if not content.strip():
         raise ValueError("content is empty: write the whole document in the content argument")
     if len(content) > MAX_CONTENT:
