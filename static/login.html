@@ -30,6 +30,8 @@
   button { font: inherit; padding: 11px; border-radius: 10px; border: none; background: var(--accent);
            color: #fff; cursor: pointer; }
   button:disabled { opacity: .6; }
+  #step { display: flex; flex-direction: column; gap: 8px; }
+  #step[hidden] { display: none; }
   #err { color: var(--err); font-size: 14px; min-height: 1.2em; }
 </style>
 </head>
@@ -39,6 +41,10 @@
   <p>Sign in with the username and password you were given.</p>
   <input id="user" autocomplete="username" placeholder="Username" autocapitalize="none" autocorrect="off" spellcheck="false" autofocus>
   <input id="pw" type="password" autocomplete="current-password" placeholder="Password" required>
+  <div id="step" hidden>
+    <p>Enter the code from your authenticator app, or one of your recovery codes.</p>
+    <input id="code" autocomplete="one-time-code" placeholder="6-digit code" autocapitalize="none" autocorrect="off" spellcheck="false">
+  </div>
   <button id="go" type="submit">Sign in</button>
   <div id="err" role="alert"></div>
 </form>
@@ -83,14 +89,16 @@ document.getElementById("f").addEventListener("submit", async e => {
   try {
     const r = await fetch("/login", { method: "POST", headers: { "Content-Type": "application/json" },
                                       body: JSON.stringify({ username: document.getElementById("user").value.trim(),
-                                                            password: document.getElementById("pw").value }) });
+                                                            password: document.getElementById("pw").value,
+                                                            code: $("code").value.trim() }) });
     const j = await r.json().catch(() => ({}));
     if (r.ok && j.must_change) { showChange(document.getElementById("pw").value); go.disabled = false; return; }
     if (r.ok) { location.href = "/"; return; }
+    if (j.second_step) { $("step").hidden = false; $("code").focus(); go.disabled = false; return; }
     err.textContent = j.detail || "Sign-in failed";
   } catch { err.textContent = "Can't reach the server"; }
   go.disabled = false;
-  document.getElementById("pw").select();
+  if ($("code").value) $("code").select(); else document.getElementById("pw").select();
 });
 </script>
 </body>

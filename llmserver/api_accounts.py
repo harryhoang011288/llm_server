@@ -14,10 +14,34 @@ from fastapi import HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 
 from . import state as shared
-from .accounts import Accounts, Auth, DEFAULT_LIMITS, MIN_PASSWORD, SESSION_DAYS, update_json, verify_password
+from .accounts import Accounts, Auth, DEFAULT_LIMITS, LOCKOUT_SECONDS, MIN_PASSWORD, SESSION_DAYS, update_json, verify_password
 from .office_pool import FAMILIES
 from .paths import HERE
 from .scopes import SCOPES, parse_scopes
+
+
+def confirm_password(request, auth, u, body):
+    """The account's password again, before a change that would let a stolen session keep the account."""
+    if Auth.is_local(request) or not u.get("pw_hash"):
+        return
+    # A stolen session must not allow endless guesses at the password.
+    attempts = "password:" + u["id"]
+    if not auth.accounts.start_attempt(attempts):
+        raise HTTPException(status_code=429, detail="Too many attempts. Wait 15 minutes.")
+    if not verify_password(str(body.get("current", "")), u["pw_hash"]):
+        raise HTTPException(status_code=400, detail="Your current password is wrong")
+    auth.accounts.clear_failures(attempts)
+
+
+def session_cookie(resp, request, auth, u):
+    resp.set_cookie("llm_session", auth.make_token(u), max_age=SESSION_DAYS * 86400, httponly=True, samesite="lax",
+                    secure=Auth.is_https(request))
+    return resp
+
+
+def stay_signed_in(resp, request, auth, uid):
+    """For a change that signs out the account's other devices."""
+    return session_cookie(resp, request, auth, auth.accounts.get(uid)) if request.state.via == "session" else resp
 
 
 def register(app, deps):
@@ -37,24 +61,12 @@ def register(app, deps):
         u = user_of(request)
         if request.state.via == "key":
             raise HTTPException(status_code=403, detail="Not with an API key")
-        if not Auth.is_local(request) and u.get("pw_hash"):
-            # A stolen session must not allow endless guesses at the password.
-            attempts = "password:" + u["id"]
-            if not auth.accounts.start_attempt(attempts):
-                raise HTTPException(status_code=429, detail="Too many attempts. Wait 15 minutes.")
-            if not verify_password(str(body.get("current", "")), u["pw_hash"]):
-                raise HTTPException(status_code=400, detail="Your current password is wrong")
-            auth.accounts.clear_failures(attempts)
+        confirm_password(request, auth, u, body)
         try:
             auth.accounts.set_password(u["id"], str(body.get("new", "")))
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
-        resp = JSONResponse({"ok": True})
-        if request.state.via == "session":  # stay signed in on this device
-            secure = Auth.is_https(request)
-            resp.set_cookie("llm_session", auth.make_token(auth.accounts.get(u["id"])),
-                            max_age=SESSION_DAYS * 86400, httponly=True, samesite="lax", secure=secure)
-        return resp
+        return stay_signed_in(JSONResponse({"ok": True}), request, auth, u["id"])
 
     @app.get("/app/v1/conversations")
     @app.get("/api/chats")
@@ -127,31 +139,49 @@ def register(app, deps):
 
     @app.post("/app/v1/users")
     @app.post("/api/users")
-    def create_user(body: dict):
+    def create_user(body: dict, request: Request):
         try:
             u = auth.accounts.create(body.get("username", ""), body.get("password", ""),
                                      body.get("role", "member"), body.get("limits"))
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
+        request.state.about = f"{u['username']} ({u['role']})"
         return Accounts.public(u)
 
     @app.patch("/app/v1/users/{uid}")
     @app.patch("/api/users/{uid}")
-    def update_user(uid: str, body: dict):
+    def update_user(uid: str, body: dict, request: Request):
+        old = auth.accounts.get(uid)
+        if body.get("second_step") is False and uid == user_of(request)["id"]:
+            raise HTTPException(status_code=400, detail="Turn off your own second step in Settings, with your password")
         try:
             fields = {k: body[k] for k in ("username", "limits", "role", "disabled") if k in body}
             auth.accounts.update(uid, **fields)
             if body.get("password"):
                 auth.accounts.set_password(uid, body["password"])
+            if body.get("second_step") is False:    # a member lost the phone and the recovery codes
+                auth.accounts.set_second_step(uid, None)
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
-        return Accounts.public(auth.accounts.get(uid))
+        new = auth.accounts.get(uid)
+        changed = [label for k, label in (("username", f"now called {new['username']}"), ("role", f"now {new['role']}"),
+                                          ("disabled", "disabled" if new["disabled"] else "enabled"), ("limits", "limits"),
+                                          ("second_step", "second sign-in step off")) if new[k] != old[k]]
+        changed += ["new password"] if body.get("password") else []
+        request.state.about = f"{old['username']}: {', '.join(changed)}" if changed else None
+        return Accounts.public(new)
+
+    @app.get("/api/users/log")
+    def admin_log(before: Optional[int] = None):
+        """What admins changed, newest first. For older lines, send the n of the last one as `before`."""
+        return {"entries": auth.accounts.admin_log(before)}
 
     @app.delete("/app/v1/users/{uid}")
     @app.delete("/api/users/{uid}")
     async def delete_user(uid: str, request: Request):
         if uid == user_of(request)["id"]:
             raise HTTPException(status_code=400, detail="You can't delete your own account")
+        request.state.about = (await asyncio.to_thread(auth.accounts.get, uid) or {}).get("username", "")
         try:
             await asyncio.to_thread(auth.accounts.delete, uid)
         except ValueError as e:
@@ -209,11 +239,13 @@ def register(app, deps):
             keys.append({"limits": limits, "expires_at": expires, "scopes": scopes, "id": uuid.uuid4().hex[:8], "name": name, "prefix": key[:13] + "…", "user": owner["id"],
                          "hash": hashlib.sha256(key.encode()).hexdigest(), "created": time.time()})
         update_json(auth.config_path, add)
+        request.state.about = f"{name}, for {owner['username']}"
         return {"key": key, "name": name, "user": owner["id"], "username": owner["username"]}
 
     @app.delete("/api/keys/{kid}")
     def delete_key(kid: str, request: Request):
         owner_only(request)
+        request.state.about = next((k["name"] for k in auth.keys if k["id"] == kid), None)
         update_json(auth.config_path,
                     lambda cfg: cfg.update(api_keys=[k for k in cfg.get("api_keys", []) if k["id"] != kid]))
         return {"ok": True}
@@ -271,7 +303,17 @@ def register(app, deps):
             u = auth.accounts.by_name(name) if name else auth.accounts.admin()
             password = str(body.get("password", ""))
             if not u or not u.get("pw_hash") or u["disabled"] or not verify_password(password, u["pw_hash"]):
-                return None
+                raise HTTPException(status_code=401, detail="Wrong username or password")
+            if u["second_step"]:
+                code = str(body.get("code") or "").strip()
+                if not code:
+                    return None
+                # Six digits can be guessed from many addresses at once, so count them for the account too.
+                if not auth.accounts.start_attempt("code:" + u["id"]):
+                    raise HTTPException(status_code=429, detail="Too many attempts. Wait 15 minutes.")
+                if not auth.accounts.second_step_passes(u["id"], code):
+                    raise HTTPException(status_code=401, detail="That code isn't right, or was used already")
+                auth.accounts.clear_failures("code:" + u["id"])
             auth.accounts.clear_failures(ip)
             if auth.public and len(password) < MIN_PASSWORD and not u.get("must_change"):
                 auth.accounts.require_change(u["id"])
@@ -279,18 +321,21 @@ def register(app, deps):
             return u
 
         if not await asyncio.to_thread(auth.accounts.start_attempt, ip):
+            await asyncio.to_thread(auth.accounts.log_admin, "", ip, "Sign-ins blocked after too many wrong passwords",
+                                    once_in=LOCKOUT_SECONDS)
             raise HTTPException(status_code=429, detail="Too many attempts. Wait 15 minutes.")
-        async with hashing:
-            u = await asyncio.to_thread(authenticate)
+        try:
+            async with hashing:
+                u = await asyncio.to_thread(authenticate)
+        except HTTPException as exc:
+            if exc.status_code == 401:
+                await asyncio.sleep(1)
+            raise
         if not u:
-            await asyncio.sleep(1)
-            raise HTTPException(status_code=401, detail="Wrong username or password")
-        must_change = u.get("must_change", False)
-        resp = JSONResponse({"ok": True, "must_change": must_change, "min_password": MIN_PASSWORD})
-        secure = Auth.is_https(request)
-        resp.set_cookie("llm_session", auth.make_token(u), max_age=SESSION_DAYS * 86400,
-                        httponly=True, samesite="lax", secure=secure)
-        return resp
+            return JSONResponse({"second_step": True, "detail": "Enter the code from your authenticator app"}, status_code=401)
+        request.state.user = u
+        resp = JSONResponse({"ok": True, "must_change": u.get("must_change", False), "min_password": MIN_PASSWORD})
+        return session_cookie(resp, request, auth, u)
 
     @app.post("/logout")
     def logout(request: Request):

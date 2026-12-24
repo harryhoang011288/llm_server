@@ -275,8 +275,17 @@
     <div class="hint">Each person signs in with their own username and password and sees only their own chats.
       Limits reset at midnight. On this PC you are always the admin.</div>
     <div id="usersList"></div>
-    <button id="userAdd" type="button" style="margin-top:8px">+ Add member</button>
+    <div class="row-actions"><button id="userAdd" type="button">+ Add member</button>
+      <button id="logOpen" type="button">Activity</button></div>
     <div id="userForm"></div>
+    <div id="adminLog" hidden></div>
+  </div>
+</div>
+
+<div id="stepPanel" class="modal">
+  <div class="panel">
+    <div class="head"><h2>Second sign-in step</h2><span class="sp"></span><button id="stepClose" type="button">Close</button></div>
+    <div id="stepBody"></div>
   </div>
 </div>
 

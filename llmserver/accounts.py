@@ -15,7 +15,7 @@ import time
 import uuid
 from typing import List, Optional
 
-from . import chat_search, chat_store
+from . import audit, chat_search, chat_store, second_step
 from .db_metrics import DbMetrics
 from .paths import HERE
 from .settings import PAGE
@@ -177,11 +177,13 @@ class Accounts:
                 CREATE TABLE IF NOT EXISTS login_failures (ip TEXT, t REAL);
                 CREATE INDEX IF NOT EXISTS idx_login_failures ON login_failures(ip, t);
             """)
-            self.db.executescript(chat_store.SCHEMA + chat_search.SCHEMA)
+            self.db.executescript(chat_store.SCHEMA + chat_search.SCHEMA + audit.SCHEMA)
             self._init_chat_metadata()
             cols = [r[1] for r in self.db.execute("PRAGMA table_info(users)")]
             if "must_change" not in cols:  # added for public servers (short old passwords)
                 self.db.execute("ALTER TABLE users ADD COLUMN must_change INTEGER DEFAULT 0")
+            if "second_step" not in cols:  # what second_step.py keeps, as JSON
+                self.db.execute("ALTER TABLE users ADD COLUMN second_step TEXT")
             if not self.db.execute("SELECT 1 FROM users").fetchone():
                 # First start: the admin account takes over the existing password, if any.
                 old = read_json(config_path).get("password_hash") if config_path else None
@@ -198,7 +200,8 @@ class Accounts:
         self.db.close()
 
     # ---- users
-    COLS = ["id", "username", "role", "pw_hash", "created", "disabled", "limits", "token_version", "must_change"]
+    COLS = ["id", "username", "role", "pw_hash", "created", "disabled", "limits", "token_version", "must_change",
+            "second_step"]
 
     def _row(self, r) -> Optional[dict]:
         if not r:
@@ -207,6 +210,7 @@ class Accounts:
         u["limits"] = {**DEFAULT_LIMITS, **json.loads(u["limits"] or "{}")} if u["role"] != "admin" else {}
         u["disabled"] = bool(u["disabled"])
         u["must_change"] = bool(u["must_change"])
+        u["second_step"] = bool(u["second_step"])   # only whether it's on: the secret stays here
         return u
 
     def get(self, uid: Optional[str]) -> Optional[dict]:
@@ -236,7 +240,8 @@ class Accounts:
     @staticmethod
     def public(u: dict) -> dict:
         return {k: u[k] for k in ("id", "username", "role", "created", "disabled", "limits")} | \
-               {"has_password": bool(u.get("pw_hash")), "must_change": bool(u.get("must_change"))}
+               {"has_password": bool(u.get("pw_hash")), "must_change": bool(u.get("must_change")),
+                "second_step": bool(u.get("second_step"))}
 
     @staticmethod
     def check_username(name: str) -> str:
@@ -348,6 +353,24 @@ class Accounts:
             self.db.execute("DELETE FROM users WHERE id = ?", (uid,))
             self.db.commit()
 
+    def set_second_step(self, uid: str, saved: Optional[dict], sign_out=False):
+        """Turns the second sign-in step on (what second_step.start() returned) or off (None)."""
+        with self.lock:
+            self.db.execute("UPDATE users SET second_step = ?, token_version = token_version + ? WHERE id = ?",
+                            (json.dumps(saved) if saved else None, int(sign_out), uid))
+            self.db.commit()
+
+    @_locked
+    def second_step_passes(self, uid: str, given: str) -> bool:
+        """Checks a code. Each works once, also when two devices send it at the same time."""
+        row = self.db.execute("SELECT second_step FROM users WHERE id = ?", (uid,)).fetchone()
+        if not row or not row[0]:
+            return True
+        saved = second_step.check(json.loads(row[0]), given)
+        if saved:
+            self.set_second_step(uid, saved)
+        return bool(saved)
+
     def require_change(self, uid: str):
         """This user must choose a new password before doing anything else."""
         with self.lock:
@@ -373,6 +396,15 @@ class Accounts:
         with self.lock:
             self.db.execute("DELETE FROM login_failures WHERE ip = ?", (ip,))
             self.db.commit()
+
+    # ---- the admin log
+    def log_admin(self, username: str, ip: str, action: str, about: str = "", once_in: float = 0):
+        with self.lock, self.db:
+            audit.write(self.db, username, ip, action, about, once_in)
+
+    @_locked
+    def admin_log(self, before: Optional[int] = None) -> List[dict]:
+        return audit.read(self.db, before)
 
     # ---- chats (each user only ever sees their own)
     def _init_chat_metadata(self):

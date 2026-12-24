@@ -140,7 +140,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
               backups: Optional["Backups"] = None, embed_batch_ms: float = 4, adaptive_gpu: bool = False, peer=None):
     from fastapi import FastAPI
     from fastapi.staticfiles import StaticFiles
-    from . import api_accounts, api_admin, api_chat, api_files, api_kb, api_monitor, api_ollama, api_requests
+    from . import api_accounts, api_admin, api_chat, api_files, api_kb, api_monitor, api_ollama, api_requests, api_second_step
     from .api_engines import Engines
     from .api_guard import add_guard
     from .api_usage import Usage
@@ -180,7 +180,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
         attached_files=api_requests.attached_files, user_text=api_requests.user_text, has_images=api_requests.has_images,
         clean_client_tools=api_requests.clean_client_tools, require_model=engines.require_model, do_embed=engines.do_embed)
     deps.generation = GenerationService(app.state.router, deps)
-    for area in (api_monitor, api_accounts, api_kb, api_admin, api_ollama, api_files, api_chat):
+    for area in (api_monitor, api_accounts, api_second_step, api_kb, api_admin, api_ollama, api_files, api_chat):
         area.register(app, deps)
     app.add_route("/mcp", OfficeEndpoint(deps), methods=["POST"])
     return app

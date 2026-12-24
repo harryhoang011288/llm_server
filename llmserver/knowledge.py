@@ -269,7 +269,8 @@ class KnowledgeBase:
         self._revision += 1
         self._vectors.pop(collection, None)
 
-    def delete_doc(self, did: str):
+    def delete_doc(self, did: str) -> str:
+        """Returns the document's name."""
         with self.lock:
             row = self.db.execute("SELECT path,collection,name,chunks FROM docs WHERE id=?", (did,)).fetchone()
             if not row:
@@ -287,14 +288,18 @@ class KnowledgeBase:
             for i, path in removed:
                 self.progress.pop(i, None)
                 self._unlink(self._locate(path, coll, name))
+        return name
 
-    def reindex(self, did: str):
+    def reindex(self, did: str) -> str:
+        """Returns the document's name."""
         with self.lock:
-            if not self.db.execute("UPDATE docs SET status = 'queued', error = NULL WHERE id = ?",
-                                   (did,)).rowcount:
+            row = self.db.execute("SELECT name FROM docs WHERE id = ?", (did,)).fetchone()
+            if not row:
                 raise ValueError("Document not found")
+            self.db.execute("UPDATE docs SET status = 'queued', error = NULL WHERE id = ?", (did,))
             self.db.commit()
         self.queue.put(did)
+        return row[0]
 
     def doc_file(self, did: str):
         with self.lock:
