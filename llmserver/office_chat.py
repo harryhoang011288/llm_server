@@ -11,13 +11,13 @@ import re
 from pathlib import Path
 from time import perf_counter
 
-from . import office_actions, office_drafts, office_plan, office_workflows, state as shared
+from . import office_actions, office_drafts, office_plan, office_semantics, office_workflows, state as shared
 from .tool_files import FileStore
 from .extract import TEXT_EXTS
 from .plan_execution import ExecutionPlan, LOCAL
 from .office_metrics import measure
 from .office_intent import LITERAL, action_text, cell_edit, mask_literals, selection_text
-from .office_mcp import invoke, ranking_text, validate_operation
+from .office_mcp import invoke, operations, ranking_text, validate_operation
 from .office_pool import DESCRIPTIONS, MODE, PUBLIC, encode
 from .planning import PlanOptions, request_text
 from .tool_contract import ToolProtocolError, arguments
@@ -117,6 +117,8 @@ def route(text, extensions, workflow_extensions=None):
     # for binding values and any subsequent export or packaging stages.
     if "xlsx" in extensions and cell_edit(original):
         return [("excel_write",)] + ([("office_package_files",)] if office_actions.package_requested(text) else [])
+    if "docx" in extensions and has(r"swap (?:each|every|all) (?:for|with)") and len(LITERAL.findall(original)) == 2:
+        text = re.sub(r"\bswap\b", "replace", text, count=1)
     if ("docx" in extensions and has(r"thay (?!(?:đổi|vì|thế)\b)(?:[\w ]{1,100} )?(?:bằng|thành)")
             and len(LITERAL.findall(original)) == 2):
         text = re.sub(r"\bthay\b", "thay thế", text, count=1)
@@ -126,13 +128,13 @@ def route(text, extensions, workflow_extensions=None):
         text = re.sub(r"\bchange\b", "replace", text, count=1)
     if (extensions and not urls and not has(r"web|online|internet|trên mạng") and LITERAL.search(original)
             and (has(r"where|ở đâu|chỗ nào|vị trí nào") and has(r"appear|occurs?|xuất hiện|nằm")
-                 or has(r"chỉ (?:ra )?(?:những |các )?chỗ có cụm"))):
+                 or has(r"(?:chỉ|tìm) (?:ra |tất cả )?(?:những |các )?chỗ có cụm"))):
         return [("office_search_content",)]
     # Reading a previously generated document must not re-run its creation workflow.
     if not has(r"then|also|and (?:create|make|write|export)|sau đó|rồi|và (?:tạo|lập|xuất)"):
         if "pdf" in extensions and has(r"pdf") and has(r"how many pages|page count|bao nhiêu trang|số trang"):
             return [("pdf_inspect",)]
-        if has(r"read|show|đọc|xem") and has(
+        if has(r"read|show|(?<!không thể )đọc|xem") and has(
                 r"executive (?:summary|briefing|report)|management (?:report|briefing)|biên bản|báo cáo điều hành"):
             if "pdf" in extensions and (has(r"pdf|page \d+") or extensions == {"pdf"}):
                 return [("pdf_read",)]
@@ -176,6 +178,17 @@ def route(text, extensions, workflow_extensions=None):
             stages[at:at+1] = table_steps[:table_steps.index(("chart_create",))+1]
     if not stages:
         stages = basic_actions(extensions, has, quoted_types)
+    # Use concepts only to disambiguate broad reads or recover an unrecognized
+    # local request. Do not substitute a different source for a named file.
+    if not urls and (not stages or len(stages) == 1 and stages[0][0] in {
+            "file_read_text", "word_read", "pdf_read", "excel_inspect", "ppt_read"}):
+        mentioned = (quoted_types - {""}) | set(re.findall(r"\.(docx?|xlsx?|pptx?|pdf|csv|tsv|txt|md)\b", text))
+        if not (mentioned - extensions):
+            name = office_semantics.rerank(text, extensions, literal=bool(LITERAL.search(original)))
+            if name:
+                tool = operations().get(name)
+                if tool and not tool.writes and tool.requires != "web":
+                    return [(name,)]
     if stages == [("word_apply_template",)] and office_actions.export_requested(text):
         stages.append(("file_convert",))
     if stages[:2] == [("excel_inspect",), ("data_aggregate",)] and declared_columns(original):
@@ -207,6 +220,7 @@ def basic_actions(extensions, has, quoted_types, *, inserting=False):
     # Vietnamese "làm" can describe someone's job. Require a concrete output
     # before treating it as a request to create a document.
     create = has(r"create|generate|prepare|build|make|write|draft|export|save|produce|give me|put together|"
+                 r"turn .{1,80} into (?:a |an )?(?:\w+ )?chart|"
                  r"tạo|lập|xuất|soạn|viết(?! gì)|(?<!đã )(?<!đang )lưu|"
                  r"làm (?:(?:giúp|cho) (?:tôi|mình) )?(?:một )?(?:bảng tính|báo cáo|tài liệu|bản trình chiếu|"
                  r"biểu đồ|tệp|file|slide|(?:(?:bản|bài) )?powerpoint|bài thuyết trình)")
@@ -215,7 +229,7 @@ def basic_actions(extensions, has, quoted_types, *, inserting=False):
                r"(?:in|to|as|microsoft|báo cáo|thông báo|tài liệu|văn bản|tệp|bằng) word")
     pdf = has(r"pdfs?")
     convert = has(r"convert|export|save (?:.{1,55} )?as|turn .{0,55}into|chuyển|đổi|xuất|lưu .{1,55} thành|"
-                  r"(?:get|give me|make|create|need|want) a pdf (?:copy|version) of|"
+                  r"(?:get|give me|make|create|need|want) a pdf (?:copy|version) of|(?:cần|muốn) (?:một )?bản pdf của|"
                   r"(?:would like|['’]d like|want|need) .{1,60} converted (?:to|into)")
     table = bool(TABLE & extensions)
     chart = has(r"chart|graph|plot|visuali[sz]e|biểu đồ|đồ thị")
@@ -694,6 +708,12 @@ class OfficeChat:
                 fields["slides"].update(minItems=count-1, maxItems=count-1)
             required.append("slides")
         if name == "excel_write":
+            # A single contiguous write cannot represent independent edit targets.
+            targets = re.findall(r"\b(?:cell|ô)\s+([a-z]{1,3}[1-9]\d*)\b", instruction, re.I)
+            if (len({target.upper() for target in targets}) > 1 or
+                    re.search(r"\b(?:cell|ô)\b", instruction, re.I) and not re.search(
+                        r"\b[a-z]{1,3}[1-9]\d*\b", instruction, re.I)):
+                raise ValueError("Please specify one destination cell, for example B3.")
             cell = re.search(r"\b(?:cell|ô)\s+([a-z]{1,3}[1-9]\d*)\b(?!\s*:)", instruction, re.I)
             if assignment := cell_edit(self.question):
                 bound.update(start_cell=assignment.address, rows=[[assignment.value]])
@@ -708,12 +728,15 @@ class OfficeChat:
                 rows = fields["rows"]
                 fields["rows"] = {**rows, "maxItems": 1, "items": {**rows["items"], "maxItems": 1}}
         if name == "excel_read":
-            cells = re.search(r"\b[a-z]{1,3}\d+(?::[a-z]{1,3}\d+)?\b", instruction, re.I)
+            cells = re.search(r"\b[a-z]{1,3}\d+(?:(?::| (?:to|through|đến) )[a-z]{1,3}\d+)?\b", instruction, re.I)
             if cells:
-                bound["cell_range"] = cells[0].upper()
-        if name in ("pdf_read", "word_read", "file_read_text") and not re.search(
-                r"\b(?:characters?|offset|limit|ký tự)\b", self.question, re.I):
-            bound.update(offset=0, limit=4000)
+                bound["cell_range"] = re.sub(r" (?:TO|THROUGH|ĐẾN) ", ":", cells[0].upper())
+        if name in ("pdf_read", "word_read", "file_read_text"):
+            first = re.search(r"\b(?:first (\d{1,5}) characters?|(\d{1,5}) ký tự đầu(?: tiên)?)\b", instruction, re.I)
+            if first and not re.search(r"\boffset\b", instruction, re.I):
+                bound.update(offset=0, limit=int(first[1] or first[2]))
+            elif not re.search(r"\b(?:characters?|offset|limit|ký tự)\b", instruction, re.I):
+                bound.update(offset=0, limit=4000)
         if name == "pdf_read":
             page = re.search(r"\b(?:page|trang) (?:số )?(\d{1,6})\b", instruction, re.I)
             if page:
@@ -933,7 +956,8 @@ class OfficeChat:
                 f'- {c["name"]} — {c["missing"]} missing, {c["numeric"]} numeric' for c in data["columns"])
         elif name == "excel_inspect" and (answer := office_plan.inspection_answer(self.question, data["sheets"])):
             yield answer
-        elif name == "excel_read" and re.search(r"\b(show|read|display|xem|đọc)\b", self.question, re.I):
+        elif name == "excel_read" and re.search(
+                r"\b(show|read|display|what values|xem|đọc|giá trị gì|ghi gì)\b", self.question, re.I):
             # Return exact rows. Never ask a small model to transcribe cell positions.
             yield json.dumps(data["rows"], ensure_ascii=False, indent=2)
         elif name == "pdf_inspect" and re.search(r"how many|page count|bao nhiêu", self.question, re.I):

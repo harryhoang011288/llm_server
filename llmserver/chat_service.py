@@ -220,16 +220,17 @@ class GenerationService:
                 and not client_tools and not summary and req.tool_choice in (None, "auto")
                 and msgs and msgs[-1]["role"] == "user" and (not lim or lim.get("uploads"))):
             from .office_chat import OfficeChat, local_scope
-            from .office_intent import action_text
+            from .office_intent import action_text, protect_fallback
             from .tool_routing import _latest
             prompt = _latest(msgs)
             ids = req.office_file_ids if req.office_file_ids is not None else (req.file_ids or [])[-20:]
-            if not action_text(prompt):
-                # Do not let a declined Office action fall through to make_file or
-                # a workbook tool, even when it is the only enabled server tool.
-                opts["server_tools"] = [t for t in srv_tools or () if not t.office_file] or None
-            elif office := await asyncio.to_thread(OfficeChat.for_request, user, msgs, ids, req.web_search):
+            active = action_text(prompt)
+            if active and (office := await asyncio.to_thread(OfficeChat.for_request, user, msgs, ids, req.web_search)):
                 opts["office"] = office
+            elif not active or protect_fallback(active, bool(ids)):
+                # Neither a declined task nor an unresolved read should expose a
+                # general file writer such as make_file to the model.
+                opts["server_tools"] = [t for t in srv_tools or () if not t.office_file] or None
             if local_scope(prompt):
                 # Also suppress ordinary web fallback when an Office operation is unavailable.
                 opts["web"] = False

@@ -79,21 +79,22 @@ def actions(text, extensions, *, literal=False):
         # Vietnamese paraphrases. A question about an earlier edit is read-only.
         if has(r"redact|black out|che thông tin") or (literal and (
                 re.match(r"^(?:(?:please|can you|could you|would you) )*mask\b", text) or
-                has(r"che|bôi đen|ẩn") and not has(r"đã|chưa|còn|xem|kiểm tra") and
+                has(r"che|bôi đen|ẩn") and not has(r"(?<!bản )đã|chưa|còn|xem|kiểm tra") and
                 has(r"cụm|nội dung|dòng chữ|vị trí|thông tin|mã|để (?:che|xóa)|mọi chỗ|tất cả"))):
             steps.append("pdf_redact")
         if has(r"split|separate|tách|extract pages?") and has(r"pages?|pdf|trang"):
             steps.append("pdf_split")
-        if has(r"extract|export|convert|pull|take (?:the )?table|extracted into|trích(?! nguyên văn)|xuất|lấy") and has(
+        if has(r"extract|export|convert|pull|take (?:the )?(?:first |second |third )?table|extracted into|"
+               r"trích(?! nguyên văn)|xuất|lấy") and has(
                 r"tables?|bảng(?! tính)"):
             steps.append("pdf_extract_tables")
-    if has(r"extract|pull(?: out)?|identify|get (?:the )?values?|trích xuất|trích ra|lấy ra|(?:lấy|xin) giá trị") and has(
-            r"fields?|labels?|trường"):
+    if has(r"extract|pull(?: out)?|identify|get (?:the )?values?|trích (?:xuất|ra|giá trị)|lấy ra|(?:lấy|xin) giá trị") and has(
+            r"fields?|labels?|labelled|labeled|trường"):
         steps.append("office_extract_fields")
     if "pptx" in extensions:
         if has(r"apply|use|áp dụng|dùng") and (has(r"template|theme|master|mẫu") or text.count(".pptx") == 2):
             steps.append("ppt_apply_template")
-        if has(r"rename slide \d+") or has(
+        if has(r"rename slide \d+|give (?:the )?slide \d+ .{0,80}new title") or has(
                 r"edit|rename|retitle|set|change|update|make the title|sửa|đổi|use as (?:the )?new title") and has(
                     r"title|body|heading|tiêu đề|phần nội dung"):
             steps.append("ppt_edit_slide")
@@ -101,7 +102,8 @@ def actions(text, extensions, *, literal=False):
             if extensions & TABLES and ("png" not in extensions or has(r"create|make|generate|tạo")):
                 steps.append("chart_create")
             steps.append("ppt_insert_chart")
-        if has(r"add|set|write|update|replace|insert|put|thêm|chèn|viết(?! gì)|đặt|cập nhật|ghi vào") and has(
+        if has(r"add|set|write|update|replace|insert|put|(?:change|đổi) (?:the )?(?:speaker notes?|ghi chú)|"
+               r"thêm|chèn|viết(?! gì)|đặt|cập nhật|ghi vào") and has(
                 r"speaker notes?|presenter notes?|slide notes?|ghi chú"):
             steps.append("ppt_speaker_notes")
         if not steps and has(r"read|list|show|what|summari[sz]e|đọc|xem|viết gì") and has(
@@ -113,10 +115,10 @@ def actions(text, extensions, *, literal=False):
 def package_requested(text):
     return bool(re.search(r"\b(?:zip (?:all )?(?:the |these |my )?(?:attached )?(?:files|documents|results|outputs|them|"
                           r"letter and (?:its |the )?(?:existing )?pdf copy|"
-                          r"(?:two |both |[0-9]+ )?(?:output |finished )?(?:workbooks|copies|spreadsheets|files|versions)|"
+                          r"(?:two |both |[0-9]+ )?(?:output |finished |resulting )?(?:workbooks|copies|spreadsheets|files|versions)|"
                           r"[\w-]+ word and pdf copies)|"
                           r"(?:save|create|make|put)\b.{0,80}\b(?:zip|archive)|"
-                          r"gom\b.{0,80}\bzip|(?:package|bundle|archive|compress|nén)\b.{0,80}\b"
+                          r"(?:gom|gói)\b.{0,80}\bzip|(?:package|bundle|archive|compress|nén)\b.{0,80}\b"
                           r"(?:zip|archive|files|outputs|documents|results|tệp))\b", text))
 
 
@@ -124,7 +126,7 @@ def package_only(text):
     """A ZIP as the direct object differs from a final ZIP of generated outputs."""
     return bool(package_requested(text) and re.match(
         r"^(?:(?:please|can you|could you|hãy|vui lòng) )*(?:put .{1,80} (?:into|in) (?:a |one |a single )?zip\b|"
-        r"(?:nén|gom)\b|(?:make|create|put together) (?:a |one )?zip\b)", text)
+        r"(?:nén|gom|gói)\b|(?:make|create|put together) (?:a |one )?zip\b)", text)
         and not re.search(r"\b(?:then|also|rồi|sau đó|cell|ô|create slides|export|convert|xuất|chuyển)\b", text))
 
 
@@ -299,8 +301,18 @@ def bindings(chat, name):
             bound["slide"] = index
         elif re.search(r"\b(?:first slide|(?:slide|trang chiếu) đầu tiên)\b", instruction):
             bound["slide"] = 1
-        if name == "ppt_read" and index is None and re.search(r"\bslides\b", folded):
-            bound.update(slide=1, count=10)
+        if name in ("ppt_edit_slide", "ppt_speaker_notes") and (
+                "slide" not in bound or re.search(r"\b\d+\s+(?:or|hoặc|hay)\s+(?:(?:slide|trang chiếu) )?\d+\b",
+                                                 instruction)):
+            raise ValueError("Please specify one slide number for the edit.")
+        if name == "ppt_read":
+            if index is None and re.search(r"\bslides\b", instruction):
+                bound.update(slide=1, count=10)
+            elif len(indices) == 1 and not re.search(
+                    r"\b(?:slides|starting|following|through|onward|từ|đến|tiếp theo|bắt đầu)\b|"
+                    r"\d+\s*(?:[-–]|to|and|và|,)\s*\d+", instruction):
+                # A request about one slide must not return the adjacent slides' notes.
+                bound["count"] = 1
         if name == "ppt_insert_chart":
             chart = chat.results.get("chart_create")
             bound["chart_file_id"] = chart["file_id"] if chart else one({"png"})

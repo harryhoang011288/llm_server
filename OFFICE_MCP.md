@@ -70,6 +70,23 @@ When requesting a ZIP, name the inputs to select a subset of attachments.
 An archive after a supported edit uses the generated copies. Review the plan
 when one request describes several actions or combines an edit with a question.
 
+For an unresolved request or a broad document read, the host can also rank
+local read operations. It maps English and Vietnamese phrases to shared concepts
+such as worksheet headings, missing values, page counts and speaker notes.
+For example, “What are the tabs called?” and “Cho mình biết tên các thẻ?”
+can both select workbook inspection. The ranking uses the request and file
+formats only. It runs locally without an embedding service or model download.
+Weak or closely competing scores leave the original selection unchanged.
+The ranker cannot add a write or web operation. Normal permissions and file
+checks still apply to its choice.
+
+When the automatic reference client recognizes an information request but
+cannot plan it, the fallback only offers tools marked read-only. If none are
+available, the client asks for clarification. In web chat, the same situation
+withholds the general Office file tools. Specify a cell address or slide number
+when editing. The language rules can still mistake a description of a past
+edit for an instruction. Review the proposed steps before approving a write.
+
 The browser uses the normal authenticated chat API. Chat and `/mcp` send authorized
 operations to the same private Office worker. No MCP key is sent to the page.
 `POST /v1/chat/completions` clients can opt in with `server_tools: true` and `office_tools: true`

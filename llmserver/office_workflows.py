@@ -92,7 +92,7 @@ def actions(text, extensions, *, urls, local=False):
                 r"identify|list|extract|export|create|find|pull|make|trích(?! nguyên văn)|lọc ra|liệt kê|xuất|"
                 r"lập bảng tính|danh sách|turn .{1,90} into|chuyển .{1,90} thành")):
             steps.append("extract_action_items")
-        if has(r"e-?mails?|mail thread|thư điện tử") and has(r"summarize|summarise|recap|summary|catch me up|tóm tắt"):
+        if has(r"e-?mails?|mail thread|thư điện tử") and has(r"summarize|summarise|recap|summary|sum up|catch me up|tóm tắt"):
             steps.append("email_summarize_thread")
         if has(r"contract|agreement|lease|hợp đồng") and has(r"review|flag|check|analy[sz]e|audit|rà soát|kiểm tra"):
             if has(r"sections?|headings?|placeholders?|đề mục"):
