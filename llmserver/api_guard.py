@@ -1,0 +1,90 @@
+"""The door of the server: how large a request may be, who may call what, and which other websites may ask."""
+import asyncio
+
+from fastapi import HTTPException, Request
+from fastapi.responses import JSONResponse, RedirectResponse
+
+from . import scopes
+from .accounts import MIN_PASSWORD, Auth
+
+MAX_BODY = 64 * 1024 * 1024  # one request: fits a 40 MB chat or a 30 MB file
+ADMIN_PATHS = ("/api/monitor", "/metrics", "/api/models", "/api/downloads", "/api/hf/", "/api/settings", "/api/remote",
+               "/api/connect", "/api/keys", "/api/users", "/api/backups", "/api/tools/",
+               "/api/selfcheck")
+# What a user who must choose a new password can still reach.
+CHANGE_PATHS = ("/api/me", "/api/me/password", "/health")
+
+
+def limit_body(app):
+    """Refuses larger requests while they arrive, before they fill the memory."""
+    async def wrapped(scope, receive, send):
+        # An admin adds many documents in one request; the form parser keeps files on disk.
+        if scope["type"] != "http" or scope["path"] in ("/api/kb/upload", "/app/v1/kb/upload"):
+            return await app(scope, receive, send)
+        size = 0
+
+        async def limited():
+            nonlocal size
+            message = await receive()
+            size += len(message.get("body", b""))
+            if size > MAX_BODY:
+                raise HTTPException(status_code=413, detail=f"Request too large (over {MAX_BODY >> 20} MB)")
+            return message
+        await app(scope, limited, send)
+    return wrapped
+
+
+def add_guard(app, auth, cors):
+    app.add_middleware(limit_body)  # before guard, so inside it: an error from outside it would become a 500
+
+    @app.middleware("http")
+    async def guard(request: Request, call_next):
+        path = request.scope["path"]  # as routing sees it: request.url also holds what the visitor sent as Host
+        # Both spellings go through the same admin, API-key and password checks.
+        if path.startswith(("/app/v1/monitor", "/app/v1/settings", "/app/v1/users", "/app/v1/kb")):
+            path = "/api/" + path.removeprefix("/app/v1/")
+        if app.state.draining and request.method == "POST":
+            return JSONResponse({"detail": "Server shutting down"}, status_code=503)
+        if path in ("/login", "/logout", "/sw.js", "/manifest.webmanifest") or path.startswith("/static/"):
+            response = await call_next(request)
+            if path.startswith("/static/") and not path.startswith("/static/vendor/"):
+                # The page's own CSS/JS: check for a newer copy every time (cheap, by ETag), so after
+                # an update the browser never mixes the new index.html with yesterday's scripts.
+                response.headers["Cache-Control"] = "no-cache"
+            return response
+        if await asyncio.to_thread(auth.allowed, request):
+            if not scopes.allowed(request):
+                return JSONResponse(status_code=403, content={"detail": "API key does not grant this operation"})
+            u = request.state.user
+            if request.state.scopes is not None and "tools:web" not in request.state.scopes:
+                # Restrict tool catalog discovery and invocation, including MCP, without
+                # changing account limits or mutating the stored user.
+                u = request.state.user = dict(u, restrict_web=True)
+            if request.state.via == "session" and u.get("must_change") and path not in CHANGE_PATHS:
+                if request.method in ("GET", "HEAD") and path == "/":
+                    return RedirectResponse("/login?change=1")
+                return JSONResponse(status_code=403, content={
+                    "detail": f"Choose a new password of at least {MIN_PASSWORD} characters first",
+                    "password_change_required": True}, headers={"X-Password-Change": "1"})
+            if path in ("/metrics", "/api/monitor") and Auth.request_key(request):
+                return JSONResponse(status_code=403, content={"detail": "Metrics require admin access"})
+            admin_area = path.startswith(ADMIN_PATHS) or (path.startswith("/api/kb") and request.method not in ("GET", "HEAD"))
+            if admin_area and (u["role"] != "admin" or request.state.via == "key"):
+                return JSONResponse(status_code=403, content={"detail": "Only the admin can do this"})
+            return await call_next(request)
+        if request.method in ("GET", "HEAD") and path == "/":
+            return RedirectResponse("/login")
+        if Auth.from_this_pc(request) and Auth.cross_site_reason(request):
+            return JSONResponse(status_code=403, content={"detail":
+                                "Requests from other websites don't get this PC's admin access. "
+                                "Open the server at http://127.0.0.1 or http://localhost, or send an API key."})
+        has_any = await asyncio.to_thread(lambda: auth.has_password or auth.api_key or auth.keys)
+        return JSONResponse(status_code=401, content={"detail": "Sign in or send an API key" if has_any else
+                            "Only this PC can use the server until you set a password or create an API key"})
+
+    # Lets web apps on other sites call the API with a key (cookies are never sent). Such
+    # requests never get this PC's admin trust: Auth.cross_site_reason() refuses them.
+    if cors:
+        from fastapi.middleware.cors import CORSMiddleware
+        app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"],
+                           allow_headers=["*"], allow_credentials=False)
