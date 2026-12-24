@@ -5,7 +5,8 @@ import pytest
 
 from conftest import FAKE_ENGINE
 from llmserver.office_agent import run
-from llmserver.office_chat import OfficeChat, route
+from llmserver.office_chat import OfficeChat
+from llmserver.office_route import route
 from llmserver.office_intent import action_text, protect_fallback
 from llmserver.office_mcp import operations
 from llmserver.tool_routing import _latest

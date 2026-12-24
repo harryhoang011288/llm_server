@@ -6,7 +6,8 @@ from threading import Event
 import pytest
 from openpyxl import load_workbook
 
-from llmserver.office_chat import OfficeChat, local_scope, route
+from llmserver.office_chat import OfficeChat
+from llmserver.office_route import local_scope, route
 from llmserver.office_mcp import catalog, operations
 from llmserver.office_pool import AREAS, FAMILIES, PUBLIC
 from llmserver.tool_registry import ToolRegistry

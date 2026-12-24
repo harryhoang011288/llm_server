@@ -3,7 +3,9 @@ import unicodedata
 
 import pytest
 
-from llmserver.office_chat import OfficeChat, ranking_constraints, route
+from llmserver.office_chat import OfficeChat
+from llmserver.office_inputs import ranking_constraints
+from llmserver.office_route import route
 from llmserver.office_mcp import operations
 from llmserver.planning import PlanOptions
 from llmserver.tool_routing import _latest

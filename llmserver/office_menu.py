@@ -1,6 +1,6 @@
 """When no rule recognises a change to an attached file, the model picks one action from a short menu.
 
-The rules in office_chat.route are fast and exact, but people word things in many ways. The menu holds only
+The rules in office_route.route are fast and exact, but people word things in many ways. The menu holds only
 actions that fit the attached files and that the account may use. The model names one of them, or none, and
 then fills in its fields. Every action saves a new copy, as with the rules."""
 import re
@@ -9,6 +9,7 @@ from typing import Callable, NamedTuple, Optional
 
 from . import office_scope
 from .office_intent import LINK, action_text, mask_literals, request_parts
+from .office_route import ext
 from .tool_contract import arguments
 
 XLSX = frozenset({"xlsx"})
@@ -24,7 +25,7 @@ class Action(NamedTuple):
     label: str                              # what the model reads
     files: frozenset
     op: str                                 # the Office operation that does it
-    fields: Optional[dict] = None           # None: office_chat.spec describes the fields
+    fields: Optional[dict] = None           # None: office_inputs.spec describes the fields
     build: Optional[Callable] = None        # turns the model's fields into the operation's arguments
 
 
@@ -203,7 +204,6 @@ def wants_change(text, reads=False, attached=False):
 
 def offered(files, tools):
     """The actions that fit these files and that this account may use."""
-    from .office_chat import ext
     types = {ext(f) for f in files}
     counts = {t: sum(ext(f) == t for f in files) for t in types}
     menu = {}

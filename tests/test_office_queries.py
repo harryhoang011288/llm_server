@@ -4,7 +4,9 @@ from io import BytesIO
 import pytest
 from openpyxl import load_workbook
 
-from llmserver.office_chat import OfficeChat, route, row_comparison
+from llmserver.office_chat import OfficeChat
+from llmserver.office_queries import row_comparison
+from llmserver.office_route import route
 from llmserver.office_mcp import operations
 from llmserver.office_pool import encode
 from test_office_chain_verify import Files, checked

@@ -9,7 +9,8 @@ import pytest
 from conftest import FAKE_ENGINE
 from llmserver import state
 from llmserver.admission import estimate_tokens
-from llmserver.office_chat import OfficeChat, route, shown_files
+from llmserver.office_chat import OfficeChat, shown_files
+from llmserver.office_route import route
 from llmserver.office_intent import allow_writers
 from llmserver.office_mcp import operations
 from llmserver.tool_files import FileStore

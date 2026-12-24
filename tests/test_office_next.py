@@ -188,7 +188,7 @@ def test_scan(make_server):
 
 def test_extended_routing_and_approval(make_server):
     from conftest import FAKE_ENGINE
-    from llmserver.office_chat import route
+    from llmserver.office_route import route
     from test_office_chat import PLANNED, done, operation, PUBLIC
 
     assert not route("what is a zip file?", {"docx"})

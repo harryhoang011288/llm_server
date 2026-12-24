@@ -246,7 +246,7 @@ async def run(url, prompt, *, key="", upload=None, names=None, trace=None, max_r
 
         # Only unrecognized requests use the original model-driven loop. A denied
         # operation or a failed/partially completed plan must never be retried here.
-        from .office_chat import local_scope
+        from .office_route import local_scope
         if files or local_scope(text) or not web:
             offered = {name: spec for name, spec in offered.items() if not name.startswith("web_")}
         readers = {t.name for t in catalog if t.annotations and t.annotations.read_only_hint}

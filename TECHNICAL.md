@@ -170,10 +170,16 @@ working for tests and scripts.
 | `models.py` | `ModelManager`, `gpu_memory()`, `fit_label()`, presets, engine release picking | Hardware, VRAM/CPU presets, local models, Hugging Face search/files, resumable downloads. |
 | `accounts.py` | `Accounts`, `Auth`, `DEFAULT_LIMITS`, `write_json()`, `update_json()` | Users, roles, limits, passwords, chats; identity (local/key/session), sessions, lockout; atomic settings writes. |
 | `stats.py`, `embeddings.py`, `backups.py`, `ollama.py` | `Stats`, `EmbedHolder`, backups, `ollama_messages()`, `ThinkSplitter` | Usage log and daily usage; embeddings engine; daily backups; Ollama format conversion. |
-| `api.py` | `build_app()` | The app, the access check (`guard`), helpers the endpoints share (`enforce`, `check_member`, …), `/health`. |
+| `api.py` | `build_app()` | Puts the app together from the parts below. |
+| `api_guard.py` | `add_guard()` | Who may call what, request size, other websites. |
+| `api_usage.py` | `Usage` | Daily limits (`enforce`, `check_member`) and what each request used. |
+| `api_engines.py`, `api_requests.py` | `Engines` | Waiting for a loading model and embeddings; the files, tools and pictures a request names. |
+| `api_monitor.py` | `register()` | `/health`, the Monitor page's numbers, `/metrics`. |
+| `settings.py` | `SETTINGS` | Every setting once: option, default, what restarts for it (§16.1). |
+| `server.py` | `Server` | uvicorn, handing the port to an update, stopping without cutting replies off. |
 | `api_generation.py` | `GenerationResponse`, `collect` | Queue admission and disconnect handling for both APIs. |
 | `api_accounts.py`, `api_kb.py`, `api_files.py`, `api_chat.py`, `api_ollama.py`, `api_admin.py` | `register(app, deps)` each | Endpoints per area: sign-in, chats, users, keys, stats, the page; knowledge base; files; OpenAI API; Ollama API; admin areas. |
-| `cli.py` | `main()`, `set_password()` | `serve`, `chat`, `set-password` and the other CLI modes. |
+| `cli.py` | `main()`, `serve()`, `set_password()` | `serve`, `chat`, `set-password` and the other CLI modes. |
 | `state.py`, `paths.py` | `KB`, `TOOLS`, `FILES`, `SETTINGS`; `HERE` | Objects set at start (always `from . import state as shared`); the app folder. |
 
 ### 3.2 Web client (`static/`)
@@ -1685,7 +1691,7 @@ stateDiagram-v2
 
 - Exclusive lock on `logs/supervisor.lock` (`msvcrt.locking` / `fcntl.flock`) — works across
   Windows sessions (boot task in session 0 vs. user session).
-- Re-reads `config.json` before each start; builds the command line; logs to
+- Re-reads `config.json` before each start; builds the command line (`options()` in `llmserver/settings.py`); logs to
   `server.out.log`/`server.err.log` (rotated at 5 MB).
 - Exit codes 0, −15, −2 = normal stop → supervisor exits. Others = crash → back-off restart.
   A run longer than 10 minutes resets the counter.
@@ -1986,7 +1992,9 @@ server install).
 
 ### 16.1 Command-line options (`llm_server.py serve`)
 
-Each option can also be set via environment variable `LLM_<NAME>` (e.g. `LLM_PORT`).
+Each option can also be set via environment variable `LLM_<NAME>` (e.g. `LLM_PORT`). All of them are defined
+once, in the table of `llmserver/settings.py`. The supervisor passes the same settings on from `config.json`, where
+each has the option's name with underscores (`--max-queue` is `max_queue`).
 
 | Option | Default | Description |
 |---|---|---|
@@ -2011,6 +2019,13 @@ Each option can also be set via environment variable `LLM_<NAME>` (e.g. `LLM_POR
 | `--api-key` | — | Legacy shared key (admin) |
 | `--password` | — | Sets the admin password at start |
 | `--max-queue` | 16 | Waiting requests before 503 |
+| `--auto-ctx` | off | Use `--ctx` as a ceiling and reduce it when GPU memory is short at start |
+| `--auto-batch` | off | Choose prompt batches for the GPU at start |
+| `--batch-size`, `--ubatch-size` | engine tuning | Prompt batch sizes in tokens; give both or neither |
+| `--adaptive-draft` | off | Tune the draft model's depth from recent acceptance |
+| `--mcp-worker-port` | 8002 | Loopback port of the Office worker (0 = any free one) |
+| `--threads` | automatic | CPU threads for the engines |
+| `--device` | `gpu` | `cpu` = no GPU |
 | `--adaptive-gpu` | off | Adjust the admission limit in response to GPU memory pressure. |
 | `--shutdown-grace` | 12 | Seconds to drain accepted requests (1–15). |
 | `--prompt-cache-mb` | automatic | Chat prompt cache RAM budget in MB. Set 0 to disable reuse. |
@@ -2049,6 +2064,7 @@ for non-interactive use), `chat --model …` (terminal chat), `backup --config <
 | `kv_cache` | you | Chat engine KV cache: `f16`, `q8_0`, `q4_0`; absent = the server's default `q8_0` (§11.1) |
 | `tls_internal`, `acme_email` | Linux installer (`acme_email` also Windows) | Kept so updates write the same Caddyfile |
 | `gpu_layers` | you | Optional partial offload on a GPU (`--gpu-layers`) |
+| `max_queue`, `llama_args`, `auto_batch`, `batch_size` with `ubatch_size`, and the other options of 16.1 | you | Passed on by the supervisor at the next start. Paths, `password` and `config` are not: an installed server has its own |
 | `tool_settings` | Manage tools | `{name: {"enabled": bool}}`; tools not listed use their default (built-ins on, plugins per `ENABLED`) |
 | `read_url_any_link` | you | `true` lets `read_url` open any public link, not only ones the user wrote (§5.7) |
 | `mcp_calls_per_minute` | you | Tool calls per account a minute on `/mcp` (default 120; 0 = no limit) |

@@ -13,6 +13,7 @@ from .accounts import Auth, read_json, remote_info, update_json, settings_io
 from .releases import VERSION, build_id
 from . import selfcheck as sc
 from . import tuning
+from .settings import KV_CACHE_TYPES, PAGE
 from .ollama import lan_ip
 
 
@@ -152,7 +153,6 @@ def register(app, deps):
         candidate = copy.copy(args)
         changes = {}
         if body.keys() & {"kv_cache", "prompt_cache_mb"}:
-            from .backends import KV_CACHE_TYPES
             if not getattr(args, "llama_server", None):
                 raise HTTPException(400, "Cache controls require llama.cpp")
             if "kv_cache" in body:
@@ -223,8 +223,7 @@ def register(app, deps):
             changes = {}
             restart = False
             sched = state["sched"]
-            if body.keys() & {"parallel", "ctx", "draft", "draft_model", "adaptive_draft", "auto_ctx",
-                              "kv_cache", "prompt_cache_mb"}:
+            if body.keys() & set(PAGE):
                 candidate, changes = engine_changes(body)
                 if sched.active or sched.waiting:
                     raise HTTPException(409, "Wait for loading and replies to finish")

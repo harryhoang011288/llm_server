@@ -2,7 +2,8 @@
 import pytest
 
 from llmserver import office_scope
-from llmserver.office_chat import OfficeChat, route
+from llmserver.office_chat import OfficeChat
+from llmserver.office_route import route
 from llmserver.office_intent import action_text, protect_fallback
 from llmserver.office_mcp import operations
 from llmserver.office_plan import inspection_answer

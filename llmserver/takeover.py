@@ -12,11 +12,9 @@ import os
 import subprocess
 
 from . import backends, draft, handover, tuning
+from .settings import engine_settings
 
-SETTINGS = {"chat": ("gpu_layers", "threads", "ctx", "parallel", "kv_cache", "llama_args", "prompt_cache_mb", "draft",
-                     "batch_size", "ubatch_size", "auto_batch", "auto_ctx", "adaptive_draft", "first_token_timeout",
-                     "idle_timeout", "log_dir"),
-            "embed": ("gpu_layers", "threads", "log_dir")}
+SETTINGS = {kind: engine_settings(kind) for kind in ("chat", "embed")}
 FILES = {"chat": ("llama_server", "model", "mmproj", "draft_model"), "embed": ("llama_server", "embed_model")}
 
 

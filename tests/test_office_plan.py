@@ -8,7 +8,8 @@ from openpyxl import Workbook, load_workbook
 
 from conftest import FAKE_ENGINE
 from llmserver.office_agent import run
-from llmserver.office_chat import OfficeChat, route
+from llmserver.office_chat import OfficeChat
+from llmserver.office_route import route
 from llmserver.office_mcp import OfficeError, execute, operations
 from llmserver.office_plan import align_columns, recover_read, sheet_choice
 from llmserver.office_verify import run as verify

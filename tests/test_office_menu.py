@@ -9,7 +9,8 @@ from docx import Document
 from openpyxl import load_workbook
 
 from llmserver import office_menu, state
-from llmserver.office_chat import OfficeChat, route
+from llmserver.office_chat import OfficeChat
+from llmserver.office_route import route
 from llmserver.office_mcp import operations
 from llmserver.tool_files import FileStore
 from llmserver.tool_routing import _latest

@@ -3,7 +3,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from llmserver.office_chat import OfficeChat, route
+from llmserver.office_chat import OfficeChat
+from llmserver.office_route import route
 from llmserver.office_intent import action_text, cell_edit
 from llmserver.office_mcp import operations
 from llmserver.office_plan import slide_count
