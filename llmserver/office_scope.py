@@ -175,10 +175,39 @@ _LOOKUP = re.compile(
 _NEXT = re.compile(r"\b(?:then|and|also|afterwards|sau đó|rồi|và|tiếp theo)\b|[.;]\s+")
 
 
+_LINK_WORDS = "about|for|on|in|into|to|as|that|which|with|using|from|by|and|về|cho|của|để|bằng|trong|thành|vào|và"
+_MAKE = "write|create|generate|build|make|give me|draft|compose|prepare|viết|tạo|lập|soạn"
+
+
+def request_for(english, vietnamese="(?!)", verbs=_MAKE):
+    """Match a request for the thing itself, "write a function", but not "write a report about functions"."""
+    return (r"(?:" + verbs + r")\s+(?:(?:for|cho|giúp) (?:me|us|tôi|mình|em)\s+)?"
+            r"(?:(?!(?:" + _LINK_WORDS + r"|of)\b)[\w'’+#-]+,?\s+){0,6}?"
+            # In English a following noun would be the actual object, as in "a formula sheet".
+            r"(?:(?:" + english + r")(?=\s+(?:" + _LINK_WORDS + r")\b|\s*(?:[.,;:!?(]|$))|(?:" + vietnamese + r")\b)")
+
+
+# A new file is what gets written, or where it goes. "A poem about slides" is neither.
+_FILE_TYPES = (r"(?:word|excel|powerpoint|docx?|xlsx|pptx?|pdf|spreadsheets?|workbooks?|documents?|presentations?|slides?|"
+               r"decks?|files?|reports?|tệp|tài liệu|văn bản|bảng tính|báo cáo|bài thuyết trình|bản trình chiếu)")
+NEW_FILE = (r"(?:in|as|into|to|bằng|thành|sang|ra|vào|trong) (?:(?:an?|one|new|microsoft|một) )*" + _FILE_TYPES + "|" +
+            request_for("(?!)", _FILE_TYPES, _MAKE + "|produce|save|export|put together|làm|xuất|lưu"))
+# Code is an answer, even when it works with Excel or email.
+_CODE = re.compile(r"\b" + request_for(
+    r"(?:functions?|scripts?|code|macros?|regex|regular expressions?|formulas?|quer(?:y|ies)|unit tests?|components?|"
+    r"snippets?|docstrings?|shortcuts?|apps?|websites?|plugins?|program(?= that| which))",
+    r"hàm|macro|công thức(?! nấu| làm| món)|đoạn mã|mã nguồn|truy vấn|phím tắt"))
+# These put the user's words in a place they name, as in "write the code X12 in cell B2".
+_PLACED = {"excel_write", "word_edit", "word_add_comments", "word_find_replace", "word_apply_template",
+           "pdf_fill_form", "ppt_edit_slide", "ppt_speaker_notes"}
+
+
 def permits_edits(text, writes):
     """Check every edit against the active clause, including edits in chains."""
     if not writes:
         return True
+    if _CODE.search(text) and not writes & _PLACED:
+        return False
     # The subject of a lookup can contain a complete edit instruction. Only
     # an independent following request can authorize an edit in this case.
     if _LOOKUP.match(text) and not (

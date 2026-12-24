@@ -164,6 +164,7 @@ tests/test_spreadsheets.py  Retained file transforms, reconciliation, safety and
 tools/benchmark_office.py  Deterministic exports and optional bilingual tool selection
 tests/test_workbook.py      XLSX tool regression checks. Generated cases live in tools/workbook_cases.py
 tests/test_office_tools.py  Office tools (files read back), FileStore, downloads owner-only end to end
+tests/test_office_split.py  Which chat requests run Office steps and which ones normal chat answers (page-like requests)
 tests/test_draft_selfcheck.py  Draft model (when/why not, flags, Settings, fallback) and every self-check
 tests/test_takeover.py   Engines passed on to the next server, loaded again when something changed, never left behind
 tests/test_handover.py   Port kept open while servers are replaced, closed installer, apps wait for a loading model

@@ -112,6 +112,11 @@ def run_plugin(tool, args, ctx, cancel):
     return run_job("plugin", job, tool.timeout, cancel, ctx=ctx)
 
 
+# Bundled tools that never save a file.
+READ_ONLY = {"convert_units", "convert_currency", "analyze_table", "audit_formulas", "table_insights",
+             "inspect_workbook"}
+
+
 class ToolRegistry:
     """The server's tools: built-in ones plus plugin files, each switched on or off by the admin
     (config.json tool_settings). Members get the ones their limits allow (limits.tools)."""
@@ -141,7 +146,7 @@ class ToolRegistry:
                 try:
                     for t in load_plugin(os.path.join(bundled, fn)):
                         t.source = "built-in"
-                        t.office_file = t.name not in ("convert_units", "convert_currency")
+                        t.office_file = t.name not in READ_ONLY
                         tools.setdefault(t.name, t)
                 except BaseException as e:
                     problems.append({"file": "office_tools/" + fn, "error": f"{type(e).__name__}: {e}"[:500]})

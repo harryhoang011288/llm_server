@@ -220,19 +220,18 @@ class GenerationService:
                 and not client_tools and not summary and req.tool_choice in (None, "auto")
                 and msgs and msgs[-1]["role"] == "user" and (not lim or lim.get("uploads"))):
             from .office_chat import OfficeChat, local_scope
-            from .office_intent import action_text, protect_fallback
+            from .office_intent import action_text, allow_writers
             from .tool_routing import _latest
             prompt = _latest(msgs)
             ids = req.office_file_ids if req.office_file_ids is not None else (req.file_ids or [])[-20:]
-            active = action_text(prompt)
-            if active and (office := await asyncio.to_thread(OfficeChat.for_request, user, msgs, ids, req.web_search)):
+            if action_text(prompt) and (office := await asyncio.to_thread(
+                    OfficeChat.for_request, user, msgs, ids, req.web_search, srv_tools or (), files)):
                 opts["office"] = office
-            elif not active or protect_fallback(active, bool(ids)):
-                # Neither a declined task nor an unresolved read should expose a
-                # general file writer such as make_file to the model.
+            if not allow_writers(prompt):
+                # Do not tempt the model with make_file when nobody asked for a file.
                 opts["server_tools"] = [t for t in srv_tools or () if not t.office_file] or None
-            if local_scope(prompt):
-                # Also suppress ordinary web fallback when an Office operation is unavailable.
+            if ids and local_scope(prompt):
+                # Keep questions about this chat's files off the web. Without a file, "Node.js" is only a name.
                 opts["web"] = False
                 opts["server_tools"] = [t for t in opts["server_tools"] or () if t.requires != "web"] or None
         endpoint = ("plan preview" if req.plan_preview else "summary" if summary else "tool result" if follow_up

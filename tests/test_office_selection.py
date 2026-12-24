@@ -115,6 +115,8 @@ def test_deck_size_includes_cover(prompt, count):
 def test_content_and_quoted_counts_do_not_constrain_total():
     assert slide_count("Create 4 content slides and a cover.") is None
     assert slide_count('Create a presentation titled "A 5-slide deck".') is None
+    # The deck tool makes 2–21 slides. Other sizes are the model's best effort, not an error.
+    assert slide_count("Create a one-slide presentation about tea.") is slide_count("Create 30 slides about tea.") is None
 
 
 @pytest.mark.parametrize("ext, prompt, operation", [

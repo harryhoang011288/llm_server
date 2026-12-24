@@ -94,9 +94,8 @@ def slide_count(text):
         match = re.search(r"\b" + _COUNT + r"\s+(?:slides|trang chiếu)\b", text)
     if match:
         count = int(match[1]) if match[1].isdecimal() else _NUMBERS[match[1]]
-        if not 2 <= count <= 21:
-            raise ValueError("Choose 2–21 slides including the cover.")
-        return count
+        if 2 <= count <= 21:
+            return count
     return None
 
 

@@ -80,7 +80,7 @@ INDICATORS = {"find_files": ("query", "search", "list"), "write_excel": ("file_i
 
 
 def model_schema(schema):
-    """Keep the flat function signature for models that cannot consume conditional schemas."""
+    """Keep the flat function signature for models and clients that cannot consume conditional schemas."""
     return {k: v for k, v in schema.items() if k not in ("allOf", "anyOf", "if", "then", "else")}
 
 
@@ -450,7 +450,7 @@ class OfficeEndpoint:
 
         @server.list_tools()
         async def discover():
-            return [types.Tool(name=t.name, description=t.description, inputSchema=t.parameters,
+            return [types.Tool(name=t.name, description=t.description, inputSchema=model_schema(t.parameters),
                                annotations=types.ToolAnnotations(readOnlyHint=not t.writes,
                                    destructiveHint=False, idempotentHint=not t.writes, openWorldHint=t.requires == "web"))
                     for t in shared.TOOLS.for_user(user, mcp=True)]

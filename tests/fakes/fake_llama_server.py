@@ -50,7 +50,8 @@ print("fake llama-server args:", json.dumps(ARGS), flush=True)
 
 
 def log(kind, **kw):
-    print(json.dumps({"event": kind, **kw}), flush=True)
+    # One write per line, or two requests at the same time can join their lines.
+    print(json.dumps({"event": kind, **kw}) + "\n", end="", flush=True)
 
 
 class Handler(BaseHTTPRequestHandler):

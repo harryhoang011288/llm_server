@@ -106,6 +106,11 @@ def test_report_workflow(server):
             tools = (await s.list_tools()).tools
             assert len(tools) == 35 and {t.name for t in tools} == NAMES
             assert all(t.description and not t.inputSchema["additionalProperties"] for t in tools)
+            # Several MCP clients and model APIs refuse a schema with these keys at the top. Calls are still checked.
+            assert not [t.name for t in tools if {"allOf", "anyOf", "oneOf", "if"} & t.inputSchema.keys()]
+            for name, missing in (("find_files", {"mode": "search"}), ("write_excel", {"mode": "update"})):
+                result = await s.call_tool(name, missing)
+                assert result.structuredContent["error"]["code"] == "INVALID_ARGUMENT", (name, result)
             assert all(t.annotations.destructiveHint is False for t in tools)
             found = (await call(s, "file_search", query="sales"))["files"][0]
             assert found["file_id"] == fid

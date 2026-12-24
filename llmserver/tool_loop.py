@@ -8,6 +8,7 @@ import json
 import re
 import threading
 from contextlib import nullcontext
+from dataclasses import replace
 import uuid
 from typing import List, Optional
 
@@ -210,9 +211,14 @@ def _stream(backend: Backend, messages: List[dict], cancel: threading.Event,
     calls one, this yields {"tool_calls": [...]} (only the client calls of that round) and ends
     with finish_reason "tool_calls"; the app runs them and sends the results in a new request.
     A client tool with the same name as a server tool replaces it."""
+    spent = {}
     if office:
-        yield from office.stream(backend, messages, cancel, task_plan, opts, _add_usage)
-        return
+        spent = yield from office.stream(backend, messages, cancel, task_plan, opts, _add_usage)
+        if spent is None:
+            return
+        # Normal chat takes over. The saved plan holds Office steps, so don't continue it with other tools.
+        if isinstance(task_plan, PlanOptions):
+            task_plan = replace(task_plan, checkpoint=None)
     ctx = tool_ctx or ToolContext()
     policy = task_plan if isinstance(task_plan, PlanOptions) else None
     preview = policy and policy.preview
@@ -350,7 +356,7 @@ def _stream(backend: Backend, messages: List[dict], cancel: threading.Event,
         else:
             msgs.insert(0, {"role": "system", "content": say})
 
-    n, total, stats = 0, {}, {}
+    n, total, stats = 0, spent, {}
     steps, outcomes = [], []
     gap, revised, guided = False, False, True
     recovery = Recovery()
