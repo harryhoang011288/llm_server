@@ -130,6 +130,8 @@ def test_the_model_sorts_with_the_real_headers(ask, worker):
     done = ask("Biggest revenue goes first", model, ("Sales.xlsx", sales()))
     column = model.asked[1][1]["parameters"]["properties"]["column"]
     assert column["enum"] == ["Department", "Revenue"]
+    hide = office_menu.spec(office_menu.ACTIONS["hide_columns"], [{"sheet": "S", "columns": 2, "first_30_headers": ["Name", ""]}])[0]
+    assert hide["properties"]["columns"]["items"]["enum"] == ["Name", "A", "B"]
     sheet = book(worker[0], done.files[0]).active
     assert [c.value for c in sheet["B"]] == ["Revenue", 1799.9, 1700, 1200, 900, 870, 650, 100.1]
     assert "Sorted 7 rows by Revenue" in done.text and done.spent["prompt_tokens"] == 20
@@ -143,7 +145,7 @@ def test_the_model_sorts_with_the_real_headers(ask, worker):
      lambda s: [c.value for c in s["A"]].count("Studio") == 2),
     ("Nobody should see the revenue column", "hide_columns", dict(columns=["Revenue"]), lambda s: s.column_dimensions["B"].hidden),
     ("Revenue in euros please", "number_format", dict(column="Revenue", format="euro"), lambda s: "€" in s["B2"].number_format),
-    ("Put Legal, 500 at the bottom", "add_row", dict(values=["Legal", 500]),
+    ("Put Legal, 500 at the bottom", "add_row", dict(values=["Legal", "500"]),
      lambda s: [c.value for c in s[s.max_row]] == ["Legal", 500]),
 ])
 def test_actions_change_a_copy_of_the_workbook(ask, worker, prompt, action, fields, check):

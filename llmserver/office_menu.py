@@ -36,19 +36,27 @@ def _change(**item):
     return {"changes": [item]}
 
 
+def _typed(value):
+    """A number typed as text becomes a number, as in Excel. A leading zero marks a code or a phone number."""
+    if isinstance(value, str) and re.fullmatch(r"-?(?:0|[1-9]\d{0,14})(?:\.\d+)?", value.strip()):
+        return float(value) if "." in value else int(value)
+    return value
+
+
 def _format(args):
     name = args["column"]
     where = {"columns": name.upper()} if re.fullmatch(r"[A-Za-z]{1,2}", name) else {"column": name}
     return _change(kind="style", format=FORMATS[args["format"]], **where)
 
 
-HEADER, FLAG = "header", {"type": "boolean"}    # HEADER becomes the list of the file's real headers
+FLAG = {"type": "boolean"}
+HEADER, COLUMN = "header", "column"     # become the file's real headers, and those plus the column letters
 ACTIONS = {
     "remove_empty_rows": Action("remove or delete the empty rows", XLSX, "excel_batch", {},
                                 lambda a: _change(kind="remove_rows", rows="empty")),
     "remove_duplicate_rows": Action("remove repeated (duplicate) rows", XLSX, "excel_batch", {},
                                     lambda a: _change(kind="remove_rows", rows="duplicate")),
-    "sort_rows": Action("sort the rows by a column", XLSX, "excel_batch",
+    "sort_rows": Action("sort the rows by a column, such as newest, oldest, largest or smallest first", XLSX, "excel_batch",
                         {"column": HEADER, "descending": {**FLAG, "description": "true for newest, largest or Z first"}},
                         lambda a: _change(kind="sort_rows", **a)),
     "keep_rows": Action("filter: save only the rows where a column matches a value", XLSX | {"csv", "tsv"}, "data_filter",
@@ -66,20 +74,20 @@ ACTIONS = {
     "add_row": Action("add a new row at the end", XLSX, "excel_batch",
                       {"values": {"type": "array", "items": {"type": ["string", "number", "null"]}, "minItems": 1, "maxItems": 100,
                                   "description": "One value for each column, in order"}},
-                      lambda a: _change(kind="append", rows=[a["values"]])),
+                      lambda a: _change(kind="append", rows=[[_typed(v) for v in a["values"]]])),
     "replace_value": Action("replace one cell text with another, everywhere in the sheet", XLSX, "excel_batch",
                             {"old": _text("The text now"), "new": {"type": "string", "description": "The new text"}},
                             lambda a: _change(kind="replace", range=a["used"], old=a["old"], new=a["new"])),
     "number_format": Action("change how a column's numbers or dates are shown", XLSX, "excel_batch",
-                            {"column": _text("Column letter or header"), "format": {"type": "string", "enum": list(FORMATS)}},
+                            {"column": COLUMN, "format": {"type": "string", "enum": list(FORMATS)}},
                             _format),
     "freeze_header": Action("keep the header row in view while scrolling (freeze)", XLSX, "excel_batch", {},
                             lambda a: _change(kind="style", used=True, freeze=True)),
     "hide_columns": Action("hide columns", XLSX, "excel_batch",
-                           {"columns": {"type": "array", "items": _text("Column letter or header"), "minItems": 1, "maxItems": 20}},
+                           {"columns": {"type": "array", "items": COLUMN, "minItems": 1, "maxItems": 20}},
                            lambda a: _change(kind="hide_columns", **a)),
     "show_columns": Action("show hidden columns again", XLSX, "excel_batch",
-                           {"columns": {"type": "array", "items": _text("Column letter or header"), "minItems": 1, "maxItems": 20}},
+                           {"columns": {"type": "array", "items": COLUMN, "minItems": 1, "maxItems": 20}},
                            lambda a: _change(kind="hide_columns", show=True, **a)),
     "rename_sheet": Action("rename a sheet or tab", XLSX, "excel_batch", {"name": _text("The new sheet name", maxLength=31)},
                            lambda a: _change(kind="rename_sheet", **a)),
@@ -109,12 +117,12 @@ _EDIT = (
     r"change|replace|swap|convert|format|merge|join|combine|stick|glue|staple|split|separate|"
     r"(?:should|must) (?:be|stay|look|say|read|have|start|end|not)|black out|blank out|redact|censor|anonymi[sz]e|annotate|translate|zip|compress|bundle|freeze|scan(?:ned)?|"
     r"xoá|xóa|bỏ|loại|sắp xếp|xếp|đổi|sửa|ẩn|hiện lại|tô|bôi|đánh dấu|thêm|chèn|thay|chuyển|gộp|ghép|nối|dán|tách|cắt|"
-    r"che|giấu|dịch|nén|gói|điền|định dạng|cố định|đóng băng|đặt tên|quét|"
+    r"che|giấu|dịch|nén|gói|điền|định dạng|cố định|đóng băng|đặt (?:lại )?tên|(?:cho|sang|thành) màu|quét|"
     r"xoa|loai bo|bo (?:het|may|cac|nhung|dong|hang|cot|di|trang)|sap xep|xep (?:lai|theo)|doi (?!tac|thu|song)|sua|"
     r"an (?:cot|dong|hang|sheet|di)|hien lai|to (?:mau|do|vang|xanh|cam|hong|tim|dam|nhung|cac)|boi|danh dau|"
     r"them (?:cot|dong|hang|ghi|nhan|binh|chu|mot|1|slide|trang)|chen|thay (?!vi)|chuyen|gop|ghep|noi (?:cac|hai|2|file|may|lai|nhung)|"
     r"dan (?:cac|hai|2|file|may|lai)|tach|giau|dich|nen (?:cac|hai|2|file|may|lai|thanh|nhung)|"
-    r"dien (?:vao|form|mau|thong)|dinh dang|co dinh|dong bang|dat ten|quet")
+    r"dien (?:vao|form|mau|thong)|dinh dang|co dinh|dong bang|dat (?:lai )?ten|(?:cho|sang|thanh) mau|quet")
 # These fit a question or a reading step just as well, so they count only when no rule knows a step.
 _MAYBE = (
     r"pull|order|put|show|switch|turn|make|display|extract|copy|get|grab|cover|comment|note|pack|save|export|fill|complete|"
@@ -209,14 +217,21 @@ def pick(backend, messages, question, files, menu, cancel, charge):
 
 def spec(action, sheets):
     """The fields the model fills in, with the file's real headers, and what is already known."""
+    from openpyxl.utils import get_column_letter
     headers = list(dict.fromkeys(h for s in sheets for h in s.get("first_30_headers", []) if h.strip()))
+    letters = [get_column_letter(i) for i in range(1, min(100, max((s.get("columns") or 0 for s in sheets), default=0)) + 1)]
+
+    def real(field):
+        if field == HEADER:
+            return {"type": "string", "enum": headers} if headers else _text("Exact column header")
+        if field == COLUMN:
+            return {"type": "string", "enum": list(dict.fromkeys(headers + letters))} if letters else _text("Column letter or header")
+        return {**field, "items": real(field["items"])} if "items" in field else field
+
     props, required = {}, []
     for key, field in action.fields.items():
         optional = isinstance(field, dict) and "optional" in field
-        field = field["optional"] if optional else field
-        if field == HEADER:
-            field = {"type": "string", "enum": headers} if headers else _text("Exact column header")
-        props[key] = field
+        props[key] = real(field["optional"] if optional else field)
         if not optional:
             required.append(key)
     bound = {"sheet": sheets[0]["sheet"]} if len(sheets) == 1 else {}
