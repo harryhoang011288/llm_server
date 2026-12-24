@@ -2,7 +2,7 @@
 
 chat_words holds the words of each message, ready to compare, without pictures and formatting. A search reads only that.
 chat_store.write() keeps it up to date in the same transaction. chat_indexed says which version of a chat the words
-belong to, so chats saved by an older version of the server are found the slow way until fill() has read them."""
+belong to, so chats saved by an older version of the server are found the slow way until Accounts.index_chats() has read them."""
 import json
 import unicodedata
 
