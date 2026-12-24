@@ -21,7 +21,7 @@ from llmserver.office_pool import FAMILIES, PUBLIC, encode
 BASE_NAMES = set("""file_list file_search file_info file_read_text file_convert excel_inspect excel_read
 excel_create excel_write data_profile data_filter data_aggregate chart_create word_read word_create
 word_apply_template pdf_inspect pdf_read pdf_merge ppt_create""".split())
-NEW_NAMES = set("""word_edit word_compare word_find_replace word_mail_merge word_add_comments
+NEW_NAMES = set("""excel_batch data_analyze word_edit word_compare word_find_replace word_mail_merge word_add_comments
 pdf_split pdf_extract_tables pdf_ocr pdf_fill_form pdf_redact ppt_read ppt_edit_slide ppt_apply_template
 ppt_insert_chart ppt_speaker_notes office_search_content office_extract_fields office_check_numbers
 office_check_document office_package_files""".split())

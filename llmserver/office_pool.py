@@ -10,9 +10,9 @@ FAMILIES = {
     "extract_fields": {"extract": "office_extract_fields"},
     "convert_file": {"convert": "file_convert"},
     "package_files": {"zip": "office_package_files"},
-    "write_excel": {"create": "excel_create", "update": "excel_write"},
+    "write_excel": {"create": "excel_create", "update": "excel_write", "batch": "excel_batch"},
     "query_data": {"filter": "data_filter", "aggregate": "data_aggregate"},
-    "profile_data": {"profile": "data_profile"},
+    "profile_data": {"profile": "data_profile", "analyze": "data_analyze"},
     "create_chart": {"chart": "chart_create"},
     "create_report": {"word": "word_create", "executive": "executive_report"},
     "edit_word": {"edit": "word_edit", "replace": "word_find_replace", "comment": "word_add_comments"},
@@ -46,15 +46,18 @@ MODE = {op: mode for modes in FAMILIES.values() for mode, op in modes.items()}
 
 DESCRIPTIONS = {
     "find_files": "List saved files or search filenames by query.",
-    "inspect_file": "Get metadata, Excel headers or PDF page count.",
+    "inspect_file": "Metadata, Excel headers (detail: sheet, header_row, offset, limit) or PDF pages.",
     "read_file": "Read text, Word, slides, Excel cell_range or PDF page. Use ocr for scans.",
     "search_content": "Search inside local documents and tables.",
     "extract_fields": "Extract labelled fields from local files.",
     "convert_file": "Convert Word to PDF or Word/PDF to text.",
     "package_files": "Bundle selected files in a ZIP.",
-    "write_excel": "Create XLSX rows or update a copy at start_cell.",
-    "query_data": "Filter or sort_by a header, or group_by a header and rank a metric. Save XLSX.",
-    "profile_data": "Count missing and numeric values per column.",
+    "write_excel": "Create XLSX rows or update a copy at start_cell. Batch changes: set, append, replace, "
+                   "update_by_key, formula, style, chart, dashboard. Require explicit formula requests.",
+    "query_data": "Filter or sort_by a header, or group_by and rank a metric. Filter mode also accepts query.kind "
+                  "filter, aggregate, pivot, join, compare, consolidate or reconcile. Saves XLSX.",
+    "profile_data": "Count missing/numeric cells. Analyze without saving: analysis.kind sum, mean, median, min, max, "
+                    "count, distinct, duplicates, percentage, growth, lookup, profile, formulas or preview.",
     "create_chart": "Chart 1–20 table rows as PNG.",
     "create_report": "Write a Word title and content or an executive brief from file_ids.",
     "edit_word": "Edit a paragraph or section, replace text or add a comment in a copy.",

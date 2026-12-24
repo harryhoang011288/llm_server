@@ -284,6 +284,9 @@ are never treated as local.
 operations to a supervised Python child on `127.0.0.1:8002`. The gateway reserves the
 socket and passes it to the child. Only the child accepts requests there. See
 [private worker](OFFICE_MCP.md#private-worker) for configuration and recovery.
+For Excel, `office_excel.py` binds explicit chat requests to the same MCP operations used by native
+clients. Analysis and previews stay read-only. The worker validates each batch, then reopens the saved
+copy for verification before publication. See [Excel modes and limits](OFFICE_MCP.md#navigate-an-excel-workbook).
 
 **Server mode (behind Caddy).** The gateway listens on two loopback ports: the normal port
 (default 8000, for the VM itself) and the **proxy port** (`--proxy-port`, default 8001), which only

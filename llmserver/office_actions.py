@@ -149,13 +149,15 @@ def actions(text, extensions, *, literal=False):
 # An independent trailing archive instruction can otherwise look like part
 # of the Excel value. Only consume a reference to the generated copy, never
 # a file name, another assignment or a condition.
-_COPY = (r"(?:(?:just |only )?(?:(?:the |this |that )?(?:(?:new|edited|updated|modified|resulting|final) )?"
-         r"(?:excel )?(?:workbook|file|copy|spreadsheet|result|output)|it))")
-_VI_COPY = (r"(?:(?:chỉ )?(?:bản sao|bản|tệp|file|bảng tính)(?: excel)?"
+_COPY = (r"(?:(?:just |only )?(?:(?:the |this |that )?(?:(?:new|edited|updated|modified|resulting|final|saved|revised) )?"
+         r"(?:excel )?(?:workbook|file|copy|spreadsheet|result|output|\.xlsx)|it))")
+_VI_COPY = (r"(?:(?:chỉ )?(?:bản sao|bản|tệp|file|bảng tính)(?: excel| \.xlsx)?"
             r"(?: (?:vừa|đã))?(?: sửa| cập nhật| chỉnh sửa| đổi| mới| đó| này)?)")
 _ARCHIVE_COPY = re.compile(
     r"(?:[.,;!] +| +(?:and|then|và|rồi|sau đó) +)(?:(?:then|please|sau đó|hãy|rồi)[, ]+){0,2}"
     rf"(?:(?:zip|compress|archive) {_COPY}|"
+    rf"(?:send|return) (?:me )?{_COPY} (?:back )?(?:as|in|inside) (?:a )?zip(?: file)?|"
+    rf"gửi (?:lại |mình |tôi )?{_VI_COPY} (?:dưới dạng|trong) (?:một )?(?:tệp |file )?zip|"
     rf"(?:put|save|package|bundle|compress) {_COPY} (?:in|into|as) (?:an? |one )?(?:zip(?: file| archive)?|archive)|"
     rf"nén(?: {_VI_COPY})?(?: (?:thành|vào) (?:một )?(?:tệp |file )?zip)?|"
     rf"(?:tạo|lưu) (?:một )?(?:tệp |file )?zip(?: (?:chỉ )?chứa {_VI_COPY})?)"

@@ -300,6 +300,8 @@ async def run(url, prompt, *, key="", upload=None, names=None, trace=None, max_r
                 if name not in offered:
                     raise ValueError("Select one of the offered tools.")
                 args = arguments(fn["arguments"], schemas[name])
+                if name == "write_excel" and args.get("mode") == "batch":
+                    raise ValueError("Batch edits need an explicit plan with user-supplied changes.")
                 validate_call(name, args, schemas[name])
             except ValueError as exc:
                 if correcting:

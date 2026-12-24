@@ -1,0 +1,505 @@
+"""Bounded read-only table answers and verified workbook exports for Office MCP."""
+
+from collections import Counter, defaultdict
+from datetime import datetime
+from io import BytesIO
+import json
+import operator
+import re
+from statistics import median
+
+from ._mcp_tables import MAX_CELLS, create, index, number, require, table, workbook, worksheet
+from ._mcp_tables import values as cell_values
+
+_STATS = ("sum", "mean", "min", "max", "median", "count", "distinct")
+_RANGE_UNITS = {"count": "nonblank cells", "distinct": "distinct nonblank values",
+                "duplicates": "nonblank value and occurrence count"}
+_BINARY = ("join", "consolidate", "compare", "reconcile")
+_COMPARISONS = {"eq": operator.eq, "ne": operator.ne, "lt": operator.lt, "lte": operator.le,
+                "gt": operator.gt, "gte": operator.ge}
+_BLANK = (None, "")
+_AMOUNTS = {"en": re.compile(r"[+-]?(?:[0-9]+|[1-9][0-9]{0,2}(?:,[0-9]{3})+)(?:\.[0-9]+)?"),
+            "vi": re.compile(r"[+-]?(?:[0-9]+|[1-9][0-9]{0,2}(?:\.[0-9]{3})+)(?:,[0-9]+)?")}
+_CURRENCY = re.compile(r"^(?:USD|VND|[$₫])\s*|\s*(?:USD|VND|[$₫đ])$", re.I)
+_MAX_TEXT = 10_000_000
+
+
+def _numeric(value, locale):
+    # Spreadsheet numbers already have a numeric type. Apply the locale only to text.
+    if type(value) not in (str, int, float) or type(value) is int and value.bit_length() > 336:
+        return None
+    if isinstance(value, str):
+        if len(value) > 128:
+            return None
+        value = value.strip()
+        if locale:
+            # A second currency marker must not disappear during normalization.
+            value = _CURRENCY.sub("", value, count=1)
+            if not _AMOUNTS[locale].fullmatch(value):
+                return None
+            value = value.replace(".", "").replace(",", ".") if locale == "vi" else value.replace(",", "")
+        elif not re.fullmatch(r"[+-]?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?", value):
+            return None
+    return number(value)
+
+
+def _typed(value, kind, locale):
+    if kind == "number":
+        n = _numeric(value, locale)
+        require(n is not None, "Expected a number. Check the selected locale and column.")
+        return n
+    if kind == "date":
+        text = str(value).strip()
+        # The workbook reader serializes Excel timestamps as YYYY-MM-DD HH:MM:SS.
+        if locale and (m := re.fullmatch(r"(\d{1,2})/(\d{1,2})/(\d{4})", text)):
+            month, day = (m[2], m[1]) if locale == "vi" else (m[1], m[2])
+            text = f"{m[3]}-{month.zfill(2)}-{day.zfill(2)}"
+        require(re.fullmatch(r"\d{4}-\d\d-\d\d(?:[ T]\d\d:\d\d:\d\d(?:\.\d{1,6})?)?", text),
+                "Use an ISO date or a date matching the selected locale.")
+        try:
+            return datetime.fromisoformat(text).date()
+        except ValueError:
+            require(False, "Invalid calendar date.")
+    return str(value)
+
+
+def _condition(clause, locale):
+    require(isinstance(clause, dict) and {"column", "operator"} <= clause.keys()
+            and clause.keys() <= {"column", "operator", "value", "type"}
+            and isinstance(clause["column"], str) and clause["column"].strip(),
+            "Supply a filter column and operator.")
+    op = clause["operator"]
+    if op in ("blank", "nonblank"):
+        require(len(clause) == 2, "Blank checks take only column and operator.")
+        return lambda v: (v in _BLANK) == (op == "blank")
+    literal = clause.get("value")
+    require(type(literal) in (str, int, float) and literal != "" and isinstance(op, str)
+            and (op in _COMPARISONS or op == "contains"), "Supply a supported operator and filter value.")
+    if not isinstance(literal, str):
+        require(_numeric(literal, None) is not None, "Filter value exceeds the numeric limits.")
+    kind = clause.get("type", "text" if op in ("eq", "ne", "contains") else "number")
+    require(kind in ("number", "date", "text") and (kind != "text" or op in ("eq", "ne", "contains")),
+            "Use number or date for ordered comparisons.")
+    if op == "contains":
+        require(kind == "text", "Use contains with text.")
+        needle = str(literal).casefold()
+        return lambda v: v not in _BLANK and needle in str(v).casefold()
+    expected = _typed(literal, kind, locale)
+    return lambda v: v not in _BLANK and _COMPARISONS[op](_typed(v, kind, locale), expected)
+
+
+def _validate(q, kinds):
+    require(isinstance(q, dict) and q.get("kind") in kinds, "Choose a supported table operation.")
+    kind = q["kind"]
+    fields = {"kind", "header_row", "cell_range", "locale"}
+    require(q.get("locale", "") in ("", "vi", "en"), "Choose locale en or vi.")
+    if kind not in _BINARY:
+        fields.update(("filters", "match"))
+        require("match" not in q or ("filters" in q and q["match"] in ("all", "any")), "Choose all or any for filters.")
+        if "filters" in q:
+            require(isinstance(q["filters"], list) and 1 <= len(q["filters"]) <= 8, "Use one to eight filters.")
+            for clause in q["filters"]:
+                _condition(clause, q.get("locale"))
+    if kind in (*_STATS, "growth", "percentage", "aggregate", "pivot"):
+        fields.add("group_by")
+        if "group_by" in q:
+            keys = q["group_by"]
+            require(isinstance(keys, list) and 1 <= len(keys) <= 4 and
+                    all(isinstance(k, str) and k.strip() for k in keys) and len(keys) == len(set(keys)),
+                    "Use one to four distinct grouping headers.")
+    for prefix in ("", "other_"):
+        header = q.get(prefix + "header_row", 1)
+        area = q.get(prefix + "cell_range", "")
+        require(type(header) is int and 1 <= header <= 1048576 and isinstance(area, str) and
+                (not area or header == 1 and re.fullmatch(r"[a-zA-Z]{1,3}[1-9][0-9]{0,6}:[a-zA-Z]{1,3}[1-9][0-9]{0,6}", area)),
+                "Supply a header row or a rectangular A1 table range.")
+    return fields
+
+
+def _check_fields(q, fields, required):
+    require(required <= q.keys() <= fields, "Missing or unexpected options for this table operation.")
+    for key in ("column", "total_column", "other_column", "key", "other_key", "sort_by", "pivot_by", "other_sheet"):
+        if key in q:
+            require(isinstance(q[key], str) and q[key].strip(), f"Supply a nonblank {key}.")
+
+
+def _range_bounds(q):
+    from openpyxl.utils import range_boundaries
+
+    require(q.keys() <= {"kind", "range", "statistics", "locale"} and q.get("locale", "") in ("", "en", "vi"),
+            "Use range, statistics and an optional locale.")
+    stats = q.get("statistics")
+    require(isinstance(stats, list) and 1 <= len(stats) <= len(_STATS) + 1
+            and all(name in (*_STATS, "duplicates") for name in stats) and len(stats) == len(set(stats)),
+            "Choose distinct statistics: sum, mean, median, min, max, count, distinct or duplicates.")
+    area = q.get("range")
+    require(isinstance(area, str) and re.fullmatch(r"[A-Za-z]{1,3}[1-9][0-9]{0,6}(?::[A-Za-z]{1,3}[1-9][0-9]{0,6})?", area),
+            "Specify one A1 range, e.g. B2:D15.")
+    a, b, c, d = range_boundaries(area.upper())
+    require(0 <= c-a < 30 and 0 <= d-b < 100 and c <= 16384 and d <= 1048576, "Use a range up to 100 rows by 30 columns.")
+    return a, b, c, d
+
+
+def validate_analysis(analysis):
+    q = analysis
+    if isinstance(q, dict) and q.get("kind") == "range":
+        _range_bounds(q)
+        return
+    fields = _validate(q, (*_STATS, "growth", "percentage", "profile", "duplicates", "lookup"))
+    fields.add("column")
+    required = set() if q["kind"] == "profile" else {"column"}
+    if q["kind"] == "percentage":
+        fields.add("total_column")
+        required.add("total_column")
+    if q["kind"] == "lookup":
+        required.add("filters")
+    _check_fields(q, fields, required)
+
+
+def validate_query(query, other_file_id=""):
+    require(isinstance(other_file_id, str) and (not other_file_id or 8 <= len(other_file_id) <= 64),
+            "Supply a file ID from your uploads.")
+    q = query
+    fields = _validate(q, ("filter", "aggregate", "pivot", *_BINARY))
+    kind = q["kind"]
+    required = set()
+    if kind in _BINARY:
+        fields.update(("other_sheet", "other_header_row", "other_cell_range"))
+        require(other_file_id or q.get("other_sheet"), "Specify a second workbook or worksheet.")
+        if kind != "consolidate":
+            fields.update(("key", "other_key"))
+            required.add("key")
+        if kind == "reconcile":
+            fields.update(("column", "other_column"))
+            required.add("column")
+        if kind == "join":
+            fields.add("how")
+            require(q.get("how", "inner") in ("inner", "left"), "Choose an inner or left join.")
+    else:
+        require(not other_file_id, "Only two-source operations accept a second file.")
+        fields.update(("sort_by", "sort", "sort_type", "limit"))
+        require("sort" not in q or ("sort_by" in q and q["sort"] in ("asc", "desc")), "Specify sort_by and asc or desc.")
+        require("sort_type" not in q or ("sort_by" in q and q["sort_type"] in ("text", "number", "date")),
+                "Specify sort_by and sort_type of text, number or date.")
+        require("limit" not in q or type(q["limit"]) is int and 1 <= q["limit"] <= 1000, "Limit must be 1–1000.")
+        if kind == "filter":
+            require("filters" in q or "sort_by" in q, "Choose filters or sort_by.")
+        else:
+            fields.update(("column", "operation"))
+            required.update(("group_by", "column"))
+            require(q.get("operation", "sum") in _STATS, "Choose a supported aggregation.")
+            if kind == "pivot":
+                fields.add("pivot_by")
+                required.add("pivot_by")
+                require(q.get("pivot_by") not in q.get("group_by", []), "Choose a separate pivot column.")
+    _check_fields(q, fields, required)
+
+
+def _check_cells(rows, headers=()):
+    # A shared string in an XLSX can expand to many references to a single large value.
+    # Bound the expanded text before case folding, grouping or sorting can copy it.
+    budget = _MAX_TEXT - sum(map(len, headers))
+    for row in rows:
+        for value in row:
+            if isinstance(value, str):
+                budget -= len(value)
+            elif type(value) in (int, float):
+                require(_numeric(value, None) is not None, "Table contains an unsupported numeric value.")
+    require(budget >= 0, "Table text too large. Reduce the selected range.")
+
+
+def _source(store, file_id, sheet, q, prefix=""):
+    options = {key: q[prefix + key] for key in ("header_row", "cell_range") if prefix + key in q}
+    headers, rows = table(store, file_id, sheet, **options)
+    _check_cells(rows, headers)
+    if "filters" in q:
+        rules = [(index(headers, c["column"]), _condition(c, q.get("locale"))) for c in q["filters"]]
+        match = any if q.get("match") == "any" else all
+        rows = [r for r in rows if match(test(r[pos]) for pos, test in rules)]
+    return headers, rows
+
+
+def _plain(n):
+    require(n.is_finite() and (not n or -300 <= n.adjusted() <= 300), "Result exceeds spreadsheet numeric limits.")
+    return int(n) if n == int(n) else float(n)
+
+
+def _identity(value):
+    # Python treats True and 1 as equal. Excel distinguishes logical and numeric cells.
+    return type(value) is bool, value
+
+
+def _stat(values, op, locale, totals=None):
+    present = [v for v in values if v not in _BLANK]
+    if op == "count":
+        return len(present)
+    if op == "distinct":
+        return len(set(map(_identity, present)))
+    require(present, "No nonblank values to analyze.")
+    numbers = [_typed(v, "number", locale) for v in present]
+    if op in ("growth", "percentage"):
+        if op == "growth":
+            require(len(numbers) >= 2, "Growth requires at least two values.")
+            numerator, denominator = numbers[-1] - numbers[0], numbers[0]
+        else:
+            numerator = sum(numbers)
+            denominator = sum(_typed(v, "number", locale) for v in totals if v not in _BLANK)
+        require(denominator, "Cannot divide by zero.")
+        return _plain(100 * numerator / denominator)
+    reduce = {"sum": sum, "mean": lambda ns: sum(ns) / len(ns), "min": min, "max": max, "median": median}
+    return _plain(reduce[op](numbers))
+
+
+def _group(headers, rows, q, op):
+    keys = q["group_by"]
+    positions = [index(headers, k) for k in keys]
+    pivot = index(headers, q["pivot_by"]) if "pivot_by" in q else None
+    value = index(headers, q["column"])
+    total = index(headers, q["total_column"]) if "total_column" in q else None
+    groups = defaultdict(lambda: defaultdict(list))
+    labels = {}
+    default_label = f"{op.title()} of {q['column']}"
+    for row in rows:
+        key = tuple(_identity(row[i]) for i in positions)
+        label = row[pivot] if pivot is not None else default_label
+        require(not any(v in _BLANK for _, v in key) and label not in _BLANK, "Filter out missing group labels first.")
+        require(labels.setdefault(str(label), _identity(label)) == _identity(label),
+                "Pivot headers must be unique after conversion to text.")
+        groups[key][str(label)].append(row)
+        require(len(keys) + len(labels) <= 100 and (len(groups) + 1) * (len(keys) + len(labels)) <= MAX_CELLS,
+                "Too many output cells. Filter the input first.")
+    require(groups, "No matching rows to group.")
+    out = []
+    for key, buckets in groups.items():
+        result = [v for _, v in key]
+        for label in labels:
+            members = buckets.get(label)
+            if members:
+                result.append(_stat([r[value] for r in members], op, q.get("locale"),
+                                    [r[total] for r in members] if total is not None else None))
+            else:
+                result.append(None)
+        out.append(result)
+    return [*keys, *labels], out
+
+
+def _preview(columns, rows):
+    # Leave room for the surrounding MCP envelope and file metadata.
+    require(len(json.dumps(columns, ensure_ascii=False)) <= 4000, "Use fewer or shorter headers.")
+    size = 0
+    preview = []
+    for row in rows[:100]:
+        size += len(json.dumps(row, ensure_ascii=False)) + 2
+        if size > 8000:
+            break
+        preview.append(row)
+    require(preview or not rows, "Use fewer columns or shorter cell values.")
+    return {"columns": columns, "rows": preview, "preview_truncated": len(preview) != len(rows)}
+
+
+def _duplicates(values):
+    counts = Counter(_identity(v) for v in values if v not in _BLANK)
+    return [[v, n] for (_, v), n in counts.items() if n > 1]
+
+
+def _range_analysis(store, file_id, sheet, q):
+    """One headerless rectangle, flattened in row order. Never infer a table or ignore a missing number."""
+    a, b, c, d = _range_bounds(q)
+    cells = []
+    with workbook(store, file_id) as book:
+        ws = worksheet(book, sheet)
+        for row in ws.iter_rows(min_col=a, min_row=b, max_col=c, max_row=d):
+            require(all(cell.data_type not in ("f", "e") for cell in row), "Choose a range without formulas or errors.")
+            cells.extend(cell_values(cell.value for cell in row))
+        title = ws.title
+    _check_cells([cells])
+    # Read-only iterators may omit trailing empty rows, including an entirely empty selection.
+    if any(name not in _RANGE_UNITS for name in q["statistics"]):
+        require(len(cells) == (c-a+1)*(d-b+1) and all(v not in _BLANK for v in cells),
+                "Choose a range without blanks for numeric statistics.")
+    statistics = {}
+    for name in q["statistics"]:
+        if name == "duplicates":
+            preview = _preview([], _duplicates(cells))
+            require(not preview["preview_truncated"], "Too many duplicate values. Choose a smaller range.")
+            statistics[name] = preview["rows"]
+        else:
+            statistics[name] = _stat(cells, name, q.get("locale"))
+    return {"kind": "range", "sheet": title, "cell_range": q["range"].upper(), "statistics": statistics,
+            "units": {name: _RANGE_UNITS.get(name, "source cell values") for name in statistics}}
+
+
+def analyze(store, file_id, sheet, analysis):
+    """Read only. Never calls save, even when the result is a grouped table."""
+    q = analysis
+    if isinstance(q, dict) and q.get("kind") == "range":
+        return _range_analysis(store, file_id, sheet, q)
+    validate_analysis(q)
+    headers, rows = _source(store, file_id, sheet, q)
+    kind = q["kind"]
+    result = {"kind": kind, "matched_rows": len(rows)}
+    col = index(headers, q["column"]) if "column" in q else None
+    if kind == "profile":
+        report = []
+        for i in [col] if col is not None else range(len(headers)):
+            values = [r[i] for r in rows if r[i] not in _BLANK]
+            nums = [x for v in values if (x := _numeric(v, q.get("locale"))) is not None]
+            stats = [_plain(n) for n in (min(nums), max(nums), sum(nums)/len(nums), median(nums))] if nums else [None]*4
+            report.append([headers[i], len(rows)-len(values), len(nums), len(set(map(_identity, values))), *stats])
+        return {**result, **_preview(["Column", "Missing", "Numeric", "Distinct", "Min", "Max", "Mean", "Median"], report)}
+    result["column"] = q["column"]
+    if "group_by" in q:
+        return {**result, **_preview(*_group(headers, rows, q, kind))}
+    values = [r[col] for r in rows]
+    if kind == "lookup":
+        preview = _preview([q["column"]], values)
+        return {**result, "values": preview["rows"], "preview_truncated": preview["preview_truncated"]}
+    if kind == "duplicates":
+        return {**result, **_preview([q["column"], "Frequency"], _duplicates(values))}
+    totals = None
+    if kind == "percentage":
+        denominator = index(headers, q["total_column"])
+        totals = [r[denominator] for r in rows]
+    return {**result, "value": _stat(values, kind, q.get("locale"), totals)}
+
+
+def _keyed(rows, pos):
+    keyed = {}
+    for row in rows:
+        key = str(row[pos])
+        require(row[pos] not in _BLANK and key.strip() and key not in keyed, "Choose a unique, nonblank key.")
+        keyed[key] = row
+    return keyed
+
+
+def _combine(left, right, q):
+    headers, rows = left
+    other, records = right
+    kind = q["kind"]
+    if kind == "consolidate":
+        require(set(headers) == set(other), "Consolidation requires the same set of column names.")
+        order = [other.index(h) for h in headers]
+        return headers, rows + [[r[i] for i in order] for r in records]
+    key = index(headers, q["key"])
+    foreign = index(other, q.get("other_key", q["key"]))
+    right_rows = _keyed(records, foreign)
+    out = []
+    if kind == "join":
+        positions = [i for i in range(len(other)) if i != foreign]
+        columns = headers + [("Right." if other[i] in headers else "") + other[i] for i in positions]
+        require(len(columns) <= 100, "Join exceeds 100 columns.")
+        for row in rows:
+            require(row[key] not in _BLANK and str(row[key]).strip(), "Join requires a nonblank key.")
+            partner = right_rows.get(str(row[key]))
+            if partner or q.get("how") == "left":
+                require((len(out) + 2) * len(columns) <= MAX_CELLS, "Join has too many cells.")
+                out.append(row + [partner[i] if partner else None for i in positions])
+        return columns, out
+
+    left_rows = _keyed(rows, key)
+    if kind == "compare":
+        names = [h for h in headers if h != q["key"]]
+        require(set(names) == {h for i, h in enumerate(other) if i != foreign}, "Compare requires matching columns.")
+        pairs = [(h, headers.index(h), other.index(h)) for h in names]
+        columns = ["Key", "Status", "Column", "Before", "After"]
+    else:
+        a = index(headers, q["column"])
+        b = index(other, q.get("other_column", q["column"]))
+        columns = ["Key", "Status", "Left", "Right", "Difference"]
+    for label in dict.fromkeys((*left_rows, *right_rows)):
+        before, after = left_rows.get(label), right_rows.get(label)
+        status = "Added" if not before else "Removed" if not after else ""
+        if kind == "compare":
+            if status:
+                out.append([label, status, None, None, None])
+            else:
+                for name, i, j in pairs:
+                    if _identity(before[i]) != _identity(after[j]) and not (before[i] in _BLANK and after[j] in _BLANK):
+                        out.append([label, "Changed", name, before[i], after[j]])
+        else:
+            x = _typed(before[a], "number", q.get("locale")) if before else None
+            y = _typed(after[b], "number", q.get("locale")) if after else None
+            out.append([label, status or ("Matched" if x == y else "Mismatch"), _plain(x) if before else None,
+                        _plain(y) if after else None, None if status else _plain(x-y)])
+        require((len(out) + 1) * len(columns) <= MAX_CELLS, "Too many differences to export.")
+    return columns, out
+
+
+def _distinct_sources(store, file_id, sheet, q):
+    """An omitted sheet or range can still name the same table as the explicit second source."""
+    from ._excel_navigation import table_bounds
+
+    require(store.get(file_id)["name"].lower().endswith(".xlsx"), "Use two different files for text tables.")
+    other_sheet = q.get("other_sheet", "")
+    if sheet and other_sheet and sheet != other_sheet:
+        return  # Each explicitly named sheet is checked by table().
+    with workbook(store, file_id) as book:
+        first, second = worksheet(book, sheet), worksheet(book, other_sheet)
+        left = table_bounds(first, q.get("header_row", 1), q.get("cell_range", ""))
+        right = table_bounds(second, q.get("other_header_row", 1), q.get("other_cell_range", ""))
+        require(first.title != second.title or left != right, "Choose different source tables.")
+
+
+def _export_rows(store, file_id, sheet, query, other_file_id):
+    validate_query(query, other_file_id)
+    q = query
+    if q["kind"] in _BINARY and (not other_file_id or file_id == other_file_id):
+        _distinct_sources(store, file_id, sheet, q)
+    headers, rows = _source(store, file_id, sheet, q)
+    if q["kind"] in _BINARY:
+        other = _source(store, other_file_id or file_id, q.get("other_sheet", ""), q, "other_")
+        headers, rows = _combine((headers, rows), other, q)
+    elif q["kind"] in ("aggregate", "pivot"):
+        headers, rows = _group(headers, rows, q, q.get("operation", "sum"))
+    require(len(headers) == len(set(headers)), "Output labels conflict. Rename the source columns.")
+    if "sort_by" in q:
+        pos = index(headers, q["sort_by"])
+        nonblank = [r for r in rows if r[pos] not in _BLANK]
+        kind = q.get("sort_type")
+        if kind is None:
+            numbers = [_numeric(r[pos], q.get("locale")) for r in nonblank]
+            require(None not in numbers or all(v is None for v in numbers),
+                    "Choose an explicit sort_type for a mixed column.")
+            kind = "text" if None in numbers else "number"
+        keys = ([str(r[pos]).casefold() for r in nonblank] if kind == "text" else
+                [_typed(r[pos], kind, q.get("locale")) for r in nonblank])
+        order = sorted(range(len(keys)), key=keys.__getitem__, reverse=q.get("sort") == "desc")
+        rows = [nonblank[i] for i in order] + [r for r in rows if r[pos] in _BLANK]
+    matched = len(rows)
+    rows = rows[:q.get("limit")]
+    require(len(headers) <= 100 and (len(rows) + 1) * len(headers) <= MAX_CELLS,
+            "Export must fit 100 columns and 250,000 cells.")
+    # A many-to-one join may repeat a large string across many rows.
+    require(sum(len(v) for r in rows for v in r if isinstance(v, str)) <= _MAX_TEXT,
+            "Table text too large. Reduce the selected range.")
+    result = {"sheet": "Data", "matched_rows": matched, "saved_rows": len(rows)}
+    if len(json.dumps(headers, ensure_ascii=False)) <= 4000:
+        result["columns"] = headers
+    return [headers, *rows], result
+
+
+def transform(store, file_id, sheet, filename, query, other_file_id=""):
+    rows, result = _export_rows(store, file_id, sheet, query, other_file_id)
+    return {**create(store, rows, filename), **result}
+
+
+def verify_transform(raw, store, args, result):
+    """Replay the query against the scoped source IDs and check the actual saved cells."""
+    from openpyxl import load_workbook
+    from llmserver.office_verify import check, equal
+
+    rows, metadata = _export_rows(store, args["file_id"], args.get("sheet", ""), args["query"],
+                                  args.get("other_file_id", ""))
+    check(all(type(result.get(k)) is type(v) and result[k] == v for k, v in metadata.items()), "export metadata")
+    book = load_workbook(BytesIO(raw), read_only=True, keep_links=False)
+    try:
+        ws = book.active
+        check(book.sheetnames == ["Data"] and ws.max_row == len(rows) and ws.max_column == len(rows[0]),
+              "query dimensions")
+        for actual, expected in zip(ws.iter_rows(), rows, strict=True):
+            check(all(cell.data_type not in ("f", "e") and (type(cell.value) is bool) == (type(value) is bool)
+                      and equal(cell.value, value)
+                      for cell, value in zip(actual, expected, strict=True)), "exported values and order")
+    finally:
+        book.close()
+    return "Query dimensions, rows, literal values and ordering"

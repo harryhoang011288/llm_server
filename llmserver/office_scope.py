@@ -14,7 +14,7 @@ _HISTORY = re.compile(
     r"(?:changed|updated|edited|merged|split|added|inserted|filled|wrote|saved|typed|entered|copied|"
     r"replaced|renamed|redacted|converted|exported|translated|combined|created|deleted|"
     r"requested|suggested|said|asked|says?)|(?:i|we|they|she|he) (?:put|set|did)|"
-    r"đã|vừa|mới đây|hôm qua|lúc trước|trước đây|lần trước|tuần trước|"
+    r"đã|vừa(?! tải lên\b)|mới đây|hôm qua|lúc trước|trước đây|lần trước|tuần trước|"
     r"nãy|lúc nãy|dặn|nhờ tôi|bảo mình|nhắn|yêu cầu (?:tôi|mình)|viên bảo|có ghi|ghi rằng|có câu|nói rằng|"
     r"để lại nhận xét|nói về|sáng nay|chiều nay|tối qua|đề xuất|hôm nay .{0,40} xong|"
     r"(?:xuất|gộp|điền|tách|sửa) .{1,40} xong|"
@@ -76,7 +76,8 @@ def start(masked):
 _DISCUSSION = re.compile(
     r"^(?:(?:do you think |would you (?:recommend|suggest) (?:that )?)?(?:i|we) should|"
     r"if we|can (?:a|an)|should (?:we|i)|would you (?:recommend|suggest)|would it|is it (?:worth|better)|"
-    r"(?:bạn|anh|chị) (?:có )?(?:nghĩ|thấy)|theo (?:bạn|anh|chị)|mình có nên|"
+    r"(?:bạn|anh|chị) (?:có )?(?:nghĩ|thấy(?! .{0,60}\bnào trong (?:hai |các )?ô\b))|"
+    r"theo (?:bạn|anh|chị)|mình có nên|"
     r"(?:mình|tôi) (?:chỉ )?(?:muốn hỏi|xin ý kiến))\b|"
     r"^(?:do(?:es)? .{0,70} (?:support|allow|mean|require|work with)|"
     r"(?:mail merge|trộn thư) (?:is|has|was|means|requires|là|có|cần|được)|"
@@ -89,6 +90,7 @@ _DISCUSSION = re.compile(
     r"will .{0,90} (?:normally|usually)|(?:bình thường|thông thường) hàm|"
     r"có (?:khôi phục|giữ lại|làm mất|ảnh hưởng|làm thay đổi) được .{0,100} không|"
     r"no need for (?:you|us) to|offered to|taking care of it|quyết định để .{0,60} làm|"
+    r"leave the (?:sheet|file|workbook) to (?:her|him|them)|"
     r"asking about (?:the )?terminology|phím tắt nào|"
     r"trường hợp nào nên|(?:khi nào|bao giờ|thì) nên|nên .{1,80} hay |chỉ để tham khảo|chỉ muốn biết .{0,80} không)\b|"
     r"\b(?:any (?:downsides?|risks?|objections?|suggestions?)|(?:pros and cons|risks|effects) of|"
@@ -153,6 +155,9 @@ def directive(text):
     text = re.sub(r"\bđề xuất\b", "gợi ý", text)
     if _DISCUSSION.search(text) or _REPORT.search(text):
         return ""
+    if (assigned := _ASSIGNED.search(text)) and not (_DIRECT.match(text) or _REQUEST.search(text)) and re.match(
+            r" (?:list|read|inspect|liệt kê|xem|đọc)\b", text[assigned.end():]):
+        return ""
     if "put " in text or "set " in text:
         text = _REPORTED_CELL.sub(" ", text)
     # A future commitment is not permission to carry out the described work.
@@ -174,8 +179,13 @@ def directive(text):
     return " ".join(text.split())
 
 
+PREVIEW = re.compile(r"\b(?:preview(?:ing)?|dry[ -]run|simulate|simulation|mô phỏng|xem trước|bản xem thử)\b")
+
+
 def change_request(text):
     """Require an instruction before allowing general file tools as fallback."""
+    if PREVIEW.search(text):
+        return False
     if re.search(r"\b(?:mail merge|trộn thư)\b", text) and not _EDIT_CUES["word_mail_merge"].search(text):
         return False
     return bool(_CHANGE.search(text) and not _LOOKUP.match(text) and not _ASSIGNED.search(text))
@@ -201,9 +211,12 @@ _EDIT_CUES = {
     "data_aggregate": r"aggregate|rank|ranking|highest|lowest|top|bottom|group(?:ed)? by|sum|total|add up|average|count|"
                       r"nhóm theo|xếp hạng|cao nhất|thấp nhất|tổng|cộng|trung bình|đếm|"
                       r"(?:calculate|compute|export|save|tính|xuất|lưu) .{0,60}(?:mean|maximum|minimum|lớn nhất|nhỏ nhất)",
-    "data_filter": r"filter|sort|arrange .{0,80}alphabetically by|keep|only|just|lọc|sắp xếp|lưu riêng|"
+    "data_filter": r"i need a (?:new |separate )?\.?xlsx file with (?:only|just)|"
+                   r"(?:tôi|mình) cần một tệp \.?xlsx (?:riêng |mới )?chỉ gồm|filter|sort|arrange .{0,80}alphabetically by|keep|only|just|lọc|sắp xếp|lưu riêng|"
                    r"chỉ giữ|chỉ gồm|chỉ chứa|chỉ lấy|giữ lại|"
                    r"(?:save|export|put) .{0,60}(?:rows|records|entries|orders|items)|"
+                   r"(?:save|export|lưu|xuất) (?:a |bảng )?(?:pivot|join|comparison|consolidation|"
+                   r"reconciliation|ghép|so sánh|gộp|đối soát)|"
                    r"(?:lưu|xuất) (?:những |các )?(?:hàng|dòng|bản ghi|đơn hàng)",
     "file_convert": r"convert(?:ed)?|export|save|turn|pdf|txt|plain text|chuyển|đổi|xuất|lưu|văn bản thuần",
     "document_translate": r"translate|translation|dịch",
@@ -227,7 +240,10 @@ _EDIT_CUES = {
                        r"dùng|tạo|soạn|thực hiện|mail merge (?!(?:was|worked|used|for|theory)\b)\w+|"
                        r"trộn thư (?!(?:là|có|được|cần)\b)\w+)",
     "word_apply_template": r"fill|populate|apply|điền|áp dụng|create|make|tạo",
+    "excel_batch": r"enter|make|in đậm|apply|set|insert|put|place|add|format|create|build|append|replace|update|đặt|áp dụng|thêm|chèn|định dạng|"
+                   r"tạo|cập nhật|thay|nhập|freeze|cố định",
     "excel_write": r"set|change|replace|record|thay|update|edit|correct|make|give|save|lưu|điều chỉnh|"
+                   r"rename|fix that cell|chỉnh ô đó|add (?:the |a )?note|i (?:need|want) (?:entered|the (?:column )?heading)|"
                    r"assign|overwrite|amend|revise|mark|reset|(?:apply|make) (?:that|this) correction|"
                    r"enter|put|insert|write|type|paste|fill|"
                    r"điền|nhập|gõ|ghi|dán|sửa|đổi|cập nhật|đặt",
@@ -272,7 +288,7 @@ _CODE = re.compile(r"\b" + request_for(
     r"snippets?|docstrings?|shortcuts?|apps?|websites?|plugins?|program(?= that| which))",
     r"hàm|macro|công thức(?! nấu| làm| món)|đoạn mã|mã nguồn|truy vấn|phím tắt"))
 # These put the user's words in a place they name, as in "write the code X12 in cell B2".
-_PLACED = {"excel_write", "word_edit", "word_add_comments", "word_find_replace", "word_apply_template",
+_PLACED = {"excel_write", "excel_batch", "word_edit", "word_add_comments", "word_find_replace", "word_apply_template",
            "pdf_fill_form", "ppt_edit_slide", "ppt_speaker_notes"}
 
 
@@ -280,12 +296,14 @@ def permits_edits(text, writes):
     """Check every edit against the active clause, including edits in chains."""
     if not writes:
         return True
+    if PREVIEW.search(text):
+        return False
     if _CODE.search(text) and not writes & _PLACED:
         return False
     # Evaluate the whole active clause, including qualified addresses such as
     # Sales!D7. An assignment inside a question or condition is not delegated.
     if "excel_write" in writes and re.search(
-            r"\b(?:did|said|says|say to|(?:has|have) yet to|(?:want|expect)s? to|"
+            r"^(?:(?:i|we) (?:might|could|may)|ví dụ|for example|example)\b|\b(?:did|said|says|say to|(?:has|have) yet to|(?:want|expect)s? to|"
             r"(?:wants?|expects?|tells?|asks?|asked|told|instructed) (?:me|us|them|him|her) to|"
             r"(?:ghi chú|sếp|quản lý|đồng nghiệp|tin nhắn) (?:ghi|nói|yêu cầu|bảo|dặn)|bảo (?:là|rằng))\b|"
             r"\b(?:if|unless|only after|when (?:i|we|approved)|after (?:approval|confirmation)|"

@@ -28,6 +28,10 @@ def sample(name, op):
     args = {k: value(schema["properties"][k]) for k in schema["required"] if k != "mode"}
     if len(FAMILIES[name]) > 1:
         args["mode"] = MODE[op]
+    if op == "excel_batch":
+        args["changes"] = [{"kind": "set", "cell": "A2", "value": "x"}]
+    if op == "data_analyze":
+        args["analysis"] = {"kind": "median", "column": "Sales"}
     if op == "data_filter":
         args["sort_by"] = "Sales"
     return args
@@ -65,7 +69,7 @@ def test_all_grant_sets_and_per_mode_requirements():
                         with pytest.raises(mcp.OfficeError):
                             mcp.validate_call(name, missing, schema)
                         omissions.add((op, key))
-    assert len(omissions) == 26 and len({op for op, _ in omissions}) == 20
+    assert len(omissions) == 33 and len({op for op, _ in omissions}) == 23
 
 
 @pytest.fixture
