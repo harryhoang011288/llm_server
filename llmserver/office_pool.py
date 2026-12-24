@@ -66,7 +66,8 @@ DESCRIPTIONS = {
     "convert_file": "Convert Word to PDF or Word/PDF to text.",
     "package_files": "Bundle selected files in a ZIP.",
     "write_excel": "Create XLSX rows or update a copy at start_cell. Batch changes: set, append, replace, "
-                   "update_by_key, formula, style, chart, dashboard. Require explicit formula requests.",
+                   "update_by_key, formula, style, chart, dashboard, or alone: remove_rows, sort_rows, add_column, mark_cells, "
+                   "hide_columns, rename_sheet. Require explicit formula requests.",
     "query_data": "Filter or sort_by a header, or group_by and rank a metric. Filter mode also accepts query.kind "
                   "filter, aggregate, pivot, join, compare, consolidate, reconcile or result. Saves XLSX.",
     "profile_data": "Count missing/numeric cells. Analyze without saving: analysis.kind sum, mean, median, min, max, "

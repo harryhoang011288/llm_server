@@ -9,6 +9,8 @@
 - Keep the backup folder chosen before when updating a server without naming it again. It went back to the default folder.
 - Show answers that are checked before they are final, such as Deep ones, while they are being written, marked as a draft. The page used to stay empty until the check ended. If you stop during the check, the draft stays, marked as not checked. Apps still get only the checked answer.
 - Start answers in long chats much sooner. The model kept rereading the whole chat because the list of tools changed from question to question.
+- Understand many more requests about attached files, also in Vietnamese without accents. When no rule fits a request such as “Biggest revenue goes first” or “to do o tren 1000”, the model picks one action from a short list and fills in its fields. The reply names the chosen action, and the change goes into a new copy as before.
+- Edit workbooks in more ways: remove empty or repeated rows, sort rows, add a calculated column, color the cells that match a value, hide or show columns, rename a sheet and show amounts in euros.
 - Download the installers from the [newest build](https://github.com/harryhoang011288/llm_server/releases/tag/newest) instead of the `dist` folder, which is no longer in the repository. GitHub builds them after each merge whose checks pass.
 - Install the exact Python package versions that were tested, from `constraints.txt`. The installers used to take the newest ones on the day.
 - `read_url` opens only links the user typed. A link that appears only in an attached file or in saved chat notes must now be pasted.

@@ -72,6 +72,14 @@ use the existing chat tools. This covers specific workflows and individual actio
 For more complex combinations, ask for one step at a time. Document reads can cover just
 one page or excerpt. The model can still choose an incorrect argument or miss an intent.
 
+When no rule fits, or the rules found only a step that reads a file you ask to change, the
+model picks one action from a short menu (`llmserver/office_menu.py`). The menu lists only
+actions for the attached file types that your account may use, plus “none”, which leaves
+the request to normal chat. The model then fills in the action's fields, choosing columns
+and sheets from the file's real ones. The reply says which action it chose. Questions,
+refusals such as “don't change the file” and requests for a text to read skip the menu.
+It costs one short extra answer from the model, and every change goes into a new copy.
+
 ### Selecting spreadsheet actions
 
 A range in a reply request is a source. “Put the readings from B2:D2 on one line”
@@ -545,8 +553,14 @@ Use 1–50 changes on one visible worksheet of a simple XLSX. Select `sheet` exp
 | `replace` | `range`, `old` and `new` replace exact whole text values within that range. |
 | `update_by_key` | Match `key` to a unique first-row header and `value` to a single record. `values` maps other exact headers to their new values. |
 | `formula` | Target `cell` and an explicit `formula`. See supported syntax below. |
-| `style` | Choose one target (below). Optional `format` values include `integer`, `decimal`, `percent`, `date`, `usd`, `currency` (USD), `vnd` or `accounting`. Boolean options include `header`, `bands`, `borders`, `autofit`, `freeze` (through the first row of the range), `filter` and `conditional` (highlight negative values). `header` excludes the first row from numeric formatting. Choose `light_blue_header` instead of `header` for a bold first row with a light blue (#ADD8E6) background. |
+| `style` | Choose one target (below). Optional `format` values include `integer`, `decimal`, `percent`, `date`, `usd`, `currency` (USD), `vnd`, `eur` or `accounting`. Boolean options include `header`, `bands`, `borders`, `autofit`, `freeze` (through the first row of the range), `filter` and `conditional` (highlight negative values). `header` excludes the first row from numeric formatting. Choose `light_blue_header` instead of `header` for a bold first row with a light blue (#ADD8E6) background. |
 | `chart` | A two-column `range` with headers, labels and 1–500 literal numeric values. Optional `headers` such as `["Region","Sales"]` must match the first row in label and metric order. Text labels keep leading zeros. Store the metric as numbers. Choose `type` of `bar`, `column`, `line` or `pie`, with optional `anchor` and `title`. |
+| `remove_rows` | `rows` of `empty` or `duplicate`. The first of the repeated rows stays. |
+| `sort_rows` | Sort all rows below the header by the exact header `column`. `descending` of `true` puts the largest or newest first. Dates typed as text such as `03/02/2026` sort as dates. |
+| `add_column` | Add a column `name` at the right that combines the headers `left` and `right` with an `operator` of `+`, `-`, `*` or `/`, as a formula in each row. |
+| `mark_cells` | Fill the cells that match `operator` (`gt`, `gte`, `lt`, `lte`, `eq`, `ne` or `contains`) and `value` with a `color` name. Give an exact header as `column`, or `""` for the whole table. |
+| `hide_columns` | `columns` by letter or exact header. `show` of `true` shows them again. |
+| `rename_sheet` | The new `name`, up to 31 characters. |
 | `dashboard` | Same chart input without `anchor`. Adds a new Dashboard sheet with a native chart and a snapshot of total, average, minimum and maximum. |
 
 A batch can style separate targets. “Bold the header, freeze the top row, format Revenue as VND
@@ -563,6 +577,10 @@ Quote ambiguous header names such as "ID" in chat or give an explicit range.
 Options include `bold`, `italic`, `font_size`, `wrap`, `alignment`, `border_mode`, `height`,
 `width` and `freeze_at`. Use six RGB hex digits for `fill_color`, `font_color` and
 `negative_fill`. The last adds a conditional rule that updates when the values change.
+
+The six kinds from `remove_rows` to `rename_sheet` move or rename parts of the sheet, so each must be the only
+change in its batch. Rows keep their formatting and height when they move, and a total row at the end stays last. A change
+that would leave a formula pointing at the wrong cells is refused.
 
 Data edits run first. Formulas and charts use the final data. A single arithmetic operation between numeric cells can be `=B2+C2`, `=B2-C2`, `=B2*C2` or `=B2/C2`. Division by zero and expressions with multiple operations are rejected. Use simple formulas such as `=SUM(B2:B6)`, `=IF(B2>=100,"Yes","No")`, `=SUMIFS(B2:B6,A2:A6,"East")`, `=COUNTIFS(B2:B6,">=100")` and `=XLOOKUP(D2,A2:A6,B2:B6)`. `MIN`, `MAX`, `COUNT` and `AVERAGE` also accept a single numeric range. Use populated inputs on the same sheet, at most 5,000 cells per formula. Conditional sums and counts accept up to four matching ranges and literal criteria without wildcards. `IF` compares a numeric cell with a number. `XLOOKUP` searches one column for the lookup cell's value and returns the first match from an equal-length column. Nested expressions, arbitrary functions and external references are rejected. The worker checks these supported operations locally. Excel calculates the workbook's displayed results on opening.
 

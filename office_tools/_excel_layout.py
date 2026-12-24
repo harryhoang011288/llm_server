@@ -10,6 +10,7 @@ FORMATS = {name: name for name in w.FORMATS} | {"currency": "usd", "percentage":
 EXTRA_FORMATS = {
     "dmy": "dd/mm/yyyy", "mdy": "mm/dd/yyyy", "date_short_month": "dd-mmm-yyyy",
     "negative_integer": '#,##0;[Red](#,##0);0', "accounting_usd": '"$"#,##0;[Red]("$"#,##0);"-"',
+    "eur": '"€"#,##0.00',
 }
 
 

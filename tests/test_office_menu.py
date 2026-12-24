@@ -1,0 +1,252 @@
+"""Requests the Office rules do not know: the model picks one action from a short menu and fills in its fields."""
+import io
+import json
+from threading import Event
+from types import SimpleNamespace
+
+import pytest
+from docx import Document
+from openpyxl import load_workbook
+
+from llmserver import office_menu, state
+from llmserver.office_chat import OfficeChat, route
+from llmserver.office_mcp import operations
+from llmserver.tool_files import FileStore
+from llmserver.tool_routing import _latest
+from office_requests import REQUESTS
+from test_office_mcp import sales
+
+ALL = operations()
+
+
+def reached(prompt, types, attached=True):
+    """The operations a request can lead to: by the rules, or else through the menu."""
+    ruled = {n for stage in route(_latest([{"role": "user", "content": prompt}]), set(types), set(types)) or [] for n in stage}
+    if not types or any(ALL[n].writes for n in ruled) or not office_menu.wants_change(prompt, bool(ruled), attached):
+        return ruled, set()
+    files = [{"name": f"File {i}.{t}"} for i, t in enumerate(types)]
+    return ruled, {action.op for action in office_menu.offered(files, ALL).values()}
+
+
+@pytest.mark.parametrize("language", REQUESTS)
+def test_everyday_requests_reach_an_action_that_fits(language):
+    missed = []
+    for prompt, types, accepted in REQUESTS[language]:
+        ruled, menu = reached(prompt, types.split())
+        if not (ruled & accepted or menu & accepted or not ruled and "" in accepted):
+            missed.append((prompt, ruled, menu))
+    assert not missed
+
+
+@pytest.mark.parametrize("prompt", [
+    "Which customer spent the most?", "What does this file say?", "How do I sort by date in Excel?", "Total revenue by region",
+    "Summarize this document", "Explain the numbers in this sheet", "thanks", "ok cảm ơn bạn", "Tài liệu này nói về gì?",
+    "Doanh thu Hà Nội là bao nhiêu?", "khach nao mua nhieu nhat", "Tổng doanh thu theo tháng", "Should I remove the empty rows?",
+    "What happens if I delete column B?", "Don't change the file", "Đừng sửa file", "Create a copy. Never mind.",
+    "Có nên xoá cột này không?", "Tìm lỗi trong file này",
+])
+def test_questions_never_ask_the_model_for_an_action(prompt):
+    assert not office_menu.wants_change(prompt, attached=True)
+
+
+def test_words_are_told_apart_by_their_accents():
+    assert office_menu.wants_change("Nối hai file này") and not office_menu.wants_change("Tài liệu nói về đối tác")
+    assert office_menu.wants_change("doi ten sheet 2") and not office_menu.wants_change("I want to know more")
+
+
+def test_not_showing_something_is_a_change():
+    for prompt in ("Please don't show the Status column", "Đừng hiện cột Status", "Cột chi phí không cần hiện ra"):
+        assert office_menu.wants_change(prompt)
+
+
+def test_later_messages_must_name_a_part_of_the_file():
+    """The file came with an earlier message. The chat may have moved on."""
+    for prompt in ("Now hide the cost column", "sort by date", "xoa cac dong trung", "Đổi tên sheet thứ hai", "add a row with the total"):
+        assert office_menu.wants_change(prompt)
+    for prompt in ("Write a Python function to validate an email address", "Change the tone, more formal", "Translate that into French",
+                   "Add two more ideas", "Remove the second point", "Sửa lại câu trả lời cho ngắn hơn", "Make it shorter"):
+        assert not office_menu.wants_change(prompt)
+
+
+def test_the_menu_fits_the_files_and_the_account():
+    xlsx, docx, pdf = ({"name": "A." + e} for e in ("xlsx", "docx", "pdf"))
+    assert {"sort_rows", "hide_columns", "zip_files"} <= office_menu.offered([xlsx], ALL).keys()
+    assert "sort_rows" not in office_menu.offered([docx], ALL)
+    assert "join_pdfs" not in office_menu.offered([pdf], ALL) and "join_pdfs" in office_menu.offered([pdf, pdf], ALL)
+    allowed = {n: t for n, t in ALL.items() if n != "excel_batch"}
+    assert "sort_rows" not in office_menu.offered([xlsx], allowed)
+
+
+class Model:
+    """Answers the menu with `action`, then the fields. Keeps what it was asked."""
+    ctx = 8192
+
+    def __init__(self, action, **fields):
+        self.action, self.fields, self.asked = action, fields, []
+
+    def stream(self, messages, cancel, tools, **options):
+        self.asked.append((messages, tools[0]["function"]))
+        name = tools[0]["function"]["name"]
+        args = {"action": self.action} if name == "choose_action" else {
+            k: v for k, v in self.fields.items() if k in tools[0]["function"]["parameters"]["properties"]}
+        yield {"tool_calls": [{"function": {"name": name, "arguments": json.dumps(args)}}]}
+        yield {"usage": {"prompt_tokens": 10, "completion_tokens": 5}}
+
+
+@pytest.fixture(scope="module")
+def worker(tmp_path_factory):
+    from llmserver.office_worker import OfficeWorker
+    store = FileStore(str(tmp_path_factory.mktemp("files")))
+    running = OfficeWorker(0, store)
+    running.start()
+    yield store, running
+    running.close()
+
+
+@pytest.fixture
+def ask(worker, monkeypatch):
+    """Run one request as the chat does. Returns (events, new files), or None when normal chat answers it."""
+    store, running = worker
+    monkeypatch.setattr(state, "FILES", store)
+    monkeypatch.setattr(state, "OFFICE_WORKER", running)
+    monkeypatch.setattr(state, "TOOLS", SimpleNamespace(office_operations=lambda user: dict(ALL)))
+
+    def run(prompt, model, *uploads):
+        files = [store.save("u", name, data, kind="upload") for name, data in uploads]
+        text = "".join(f'<file name="{name}">\nText.\n</file>\n\n' for name, _ in uploads) + prompt
+        messages = [{"role": "user", "content": text}]
+        office = OfficeChat.for_request({"id": "u"}, messages, [f["id"] for f in files], False, [], files)
+        if not office:
+            return None
+        spent = {}
+
+        def add(total, piece):
+            for key, value in piece.get("usage", {}).items():
+                total[key] = spent[key] = total.get(key, 0) + value
+        steps, events = office.stream(model, messages, Event(), None, {"max_tokens": 500}, add), []
+        while True:
+            try:
+                events.append(next(steps))
+            except StopIteration as end:
+                handed_over = end.value is not None
+                break
+        made = [f for e in events if isinstance(e, dict) for f in e.get("search", {}).get("files", [])]
+        return SimpleNamespace(text="".join(e for e in events if isinstance(e, str)), files=made, spent=spent, chat=handed_over)
+    return run
+
+
+def book(store, made):
+    with open(store.get("u", made["id"])["path"], "rb") as file:
+        return load_workbook(io.BytesIO(file.read()))
+
+
+def test_the_model_sorts_with_the_real_headers(ask, worker):
+    model = Model("sort_rows", column="Revenue")
+    done = ask("Biggest revenue goes first", model, ("Sales.xlsx", sales()))
+    column = model.asked[1][1]["parameters"]["properties"]["column"]
+    assert column["enum"] == ["Department", "Revenue"]
+    hide = office_menu.spec(office_menu.ACTIONS["hide_columns"], [{"sheet": "S", "columns": 2, "first_30_headers": ["Name", ""]}])[0]
+    assert hide["properties"]["columns"]["items"]["enum"] == ["Name", "A", "B"]
+    sheet = book(worker[0], done.files[0]).active
+    assert [c.value for c in sheet["B"]] == ["Revenue", 1799.9, 1700, 1200, 900, 870, 650, 100.1]
+    assert "Sorted 7 rows by Revenue" in done.text and done.spent["prompt_tokens"] == 20
+
+
+@pytest.mark.parametrize("prompt, action, fields, check", [
+    ("tô đỏ những ô lớn hơn 1000", "color_cells", dict(column="Revenue", comparison="greater", value="1000", color="red"),
+     lambda s: [c.row for c in s["B"] if c.fill.fgColor.rgb not in ("00000000", None) and c.row > 1] == [3, 5, 6]),
+    ("doi ten sheet 1 thanh Doanh thu", "rename_sheet", dict(name="Doanh thu"), lambda s: s.title == "Doanh thu"),
+    ("Every Design must say Studio", "replace_value", dict(old="Design", new="Studio"),
+     lambda s: [c.value for c in s["A"]].count("Studio") == 2),
+    ("Nobody should see the revenue column", "hide_columns", dict(columns=["Revenue"]), lambda s: s.column_dimensions["B"].hidden),
+    ("Revenue in euros please", "number_format", dict(column="Revenue", format="euro"), lambda s: "€" in s["B2"].number_format),
+    ("Put Legal, 500 at the bottom", "add_row", dict(values=["Legal", "500"]),
+     lambda s: [c.value for c in s[s.max_row]] == ["Legal", 500]),
+])
+def test_actions_change_a_copy_of_the_workbook(ask, worker, prompt, action, fields, check):
+    done = ask(prompt, Model(action, **fields), ("Sales.xlsx", sales()))
+    assert len(done.files) == 1, done.text
+    assert check(book(worker[0], done.files[0]).active)
+
+
+def test_the_answer_says_what_the_model_chose(ask):
+    done = ask("Every Design must say Studio", Model("replace_value", old="Design", new="Studio"), ("Sales.xlsx", sales()))
+    assert "Chosen action: replace one cell text" in done.text and "old: Design; new: Studio" in done.text
+
+
+def test_the_answer_names_the_slide(ask):
+    from pptx import Presentation
+    deck, data = Presentation(), io.BytesIO()
+    for _ in range(3):
+        deck.slides.add_slide(deck.slide_layouts[1]).shapes.title.text = "Old"
+    deck.save(data)
+    done = ask("Tiêu đề slide 3 là Ngân sách", Model("edit_slide", title="Ngân sách"), ("Deck.pptx", data.getvalue()))
+    assert "slide" in done.text and "3" in done.text and "title: Ngân sách" in done.text
+
+
+@pytest.mark.parametrize("prompt, color", [
+    ("to vang khach o Hue", "yellow"), ("Tô đỏ các ô Unpaid", "red"), ("Highlight the totals in green", "green"),
+    ("xanh dương cho khách ở Huế", "blue"), ("Đơn đã trả thì tô xanh", None), ("Red or green, whatever fits", None),
+])
+def test_a_named_color_is_not_left_to_the_model(prompt, color):
+    fields, bound = office_menu.spec(office_menu.ACTIONS["color_cells"], [{"sheet": "S", "columns": 1, "first_30_headers": ["A"]}], prompt)
+    assert bound.get("color") == color and ("color" in fields["properties"]) == (color is None)
+
+
+@pytest.mark.parametrize("prompt, down", [
+    ("xep theo doanh thu giam dan", True), ("Xếp doanh thu từ thấp đến cao", False), ("Mới nhất lên đầu", True),
+    ("Oldest entries first please", False), ("Sort by city", None), ("Smallest amounts at the bottom", None),
+])
+def test_a_named_order_is_not_left_to_the_model(prompt, down):
+    assert office_menu.named_order(prompt) is down
+
+
+def test_two_workbooks_need_a_name(ask):
+    model = Model("sort_rows", column="Revenue", descending=True)
+    done = ask("Biggest revenue goes first", model, ("Sales.xlsx", sales()), ("Old.xlsx", sales()))
+    assert "Please specify one filename" in done.text and not done.files
+    assert ask("Biggest revenue in Old.xlsx goes first", model, ("Sales.xlsx", sales()), ("Old.xlsx", sales())).files
+
+
+def test_the_word_last_does_not_leave_out_a_pdf(ask, worker):
+    from pypdf import PdfReader, PdfWriter
+    data = io.BytesIO()
+    with PdfWriter() as pdf:
+        pdf.add_blank_page(100, 100)
+        pdf.write(data)
+    done = ask("Both PDFs in one file, Annex last", Model("join_pdfs"), ("Report.pdf", data.getvalue()), ("Annex.pdf", data.getvalue()))
+    assert len(PdfReader(worker[0].get("u", done.files[0]["id"])["path"]).pages) == 2
+
+
+def test_an_action_without_fields_needs_one_answer_from_the_model(ask, worker):
+    model = Model("remove_duplicate_rows")
+    done = ask("Take out the repeats", model, ("Sales.xlsx", sales()))
+    assert len(model.asked) == 1 and "There are no duplicate rows." in done.text and not done.files
+
+
+def test_a_word_request_uses_the_same_steps_as_the_rules(ask, worker):
+    doc, data = Document(), io.BytesIO()
+    doc.add_paragraph("The client pays. The client signs.")
+    doc.save(data)
+    done = ask("Anywhere it reads client I need customer", Model("replace_words", find="client", replacement="customer"),
+               ("Contract.docx", data.getvalue()))
+    with open(worker[0].get("u", done.files[0]["id"])["path"], "rb") as file:
+        assert Document(io.BytesIO(file.read())).paragraphs[0].text == "The customer pays. The customer signs."
+
+
+def test_normal_chat_answers_when_no_action_fits(ask):
+    model = Model("none")
+    done = ask("A haiku for this sheet please", model, ("Sales.xlsx", sales()))
+    assert done.chat and not done.files and not done.text and len(model.asked) == 1 and done.spent["prompt_tokens"] == 10
+    assert ask("What does this file say?", model, ("Sales.xlsx", sales())) is None and len(model.asked) == 1
+
+
+def test_an_answer_outside_the_menu_changes_nothing(ask):
+    done = ask("Merge it with nothing", Model("format_the_disk"), ("Sales.xlsx", sales()))
+    assert done.chat and not done.files
+
+
+def test_the_rules_come_first(ask, worker):
+    model = Model("sort_rows", column="Revenue", descending=True)
+    ask("Freeze the top row", model, ("Sales.xlsx", sales()))
+    assert "choose_action" not in [spec["name"] for _, spec in model.asked]
