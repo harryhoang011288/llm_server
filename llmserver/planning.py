@@ -5,6 +5,7 @@ import re
 from dataclasses import dataclass
 
 from .backends import text_only
+from .office_intent import action_text
 from .plan_requirements import requirements
 from .verification import arithmetic
 
@@ -253,9 +254,9 @@ class PlanOptions:
                                "[web_search] " + ("Tra cứu nguồn trực tuyến" if vi else "Find online sources"))
             if ("make_file" in tools and not names.intersection({"make_file", "excel_template", "excel_dashboard",
                     "transform_table", "edit_workbook", "preserve_workbook", "workbook_charts"}) and
-                    not re.match(r"(?:how (?:can|do|to)|explain|show me how|cách|hướng dẫn|làm sao)\b", text) and
                     re.search(r"\b(?:make|create|export|generate|tạo|xuất)\b.{0,100}\b"
-                              r"(?:pptx|powerpoint|docx|xlsx|excel file|slide deck|word document|trình chiếu)\b", text)):
+                              r"(?:pptx|powerpoint|docx|xlsx|excel file|slide deck|word document|trình chiếu)\b",
+                              action_text(text))):
                 actions.append("[make_file] " + ("Tạo tệp để tải xuống" if vi else "Create the downloadable file"))
         # Preserve explicitly distinct lookups while removing redundant steps.
         actions = list(dict.fromkeys(actions))

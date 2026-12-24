@@ -7,8 +7,10 @@ from decimal import Decimal
 import httpx
 
 from .builtin_tools import calculate
+from .office_intent import action_text
 from .plan_evidence import evidence_report
 from .plan_requirements import requirements
+from .tool_routing import _latest
 
 
 def arithmetic(prompt):
@@ -155,11 +157,11 @@ class AnswerCheck:
         if re.search(r"\b(?:answer|reply|respond|write) in english\b|\bbằng tiếng anh\b", prompt):
             if len(re.findall(r"\b\w*[đăâêôơưạ-ỹ]\w*\b", text.casefold())) >= 5:
                 notes.append("Check the requested English language.")
-        if re.search(r"\b(create|generate|make|export|download|save|build|tạo|xuất|lưu|tải xuống)\b", prompt) and not re.match(
-                r"(?:how (?:can|do|to)|explain|show me how|cách|hướng dẫn|làm sao)\b", prompt):
+        instruction = action_text(_latest([{"role": "user", "content": self.prompt}]))
+        if re.search(r"\b(create|generate|make|export|download|save|build|tạo|xuất|lưu|tải xuống)\b", instruction):
             types = {"pptx": r"pptx|powerpoint|slide deck|trình chiếu", "xlsx": r"xlsx|excel|workbook",
                      "docx": r"docx|word document", "pdf": "pdf", "csv": "csv"}
-            target = re.split(r"\b(?:from|using|based on|từ|dựa trên)\b", prompt)[0]
+            target = re.split(r"\b(?:from|using|based on|từ|dựa trên)\b", instruction)[0]
             target = re.split(r"\b(?:to|into|as|sang|thành)\b", target)[-1]
             for ext, words in types.items():
                 if re.search(r"\b(?:" + words + r")\b", target) and not any(

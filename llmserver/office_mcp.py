@@ -39,11 +39,14 @@ class OfficeTool(Tool):
 
         def invoke(args, store):
             from .office_verify import run
-            return run(fn, store, model.model_validate(args).model_dump(), writes)
+            values = model.model_validate(args).model_dump()
+            _check_values(fn.__name__, values)
+            return run(fn, store, values, writes)
 
         super().__init__(fn.__name__, inspect.getdoc(fn), schema, invoke, source="Office MCP",
                          requires="web" if fn.__name__.startswith("web_") else None)
         self.writes = writes
+        self.validate = model.model_validate
 
 
 def tool(fn=None, *, writes=False):
@@ -71,10 +74,58 @@ def compact(field):
 
 
 WEB_FILTERS = ("domain", "after", "before", "country", "language", "file_type", "source_type")
+# In these families the presence of one field selects a mode even without an explicit mode.
+INDICATORS = {"find_files": ("query", "search", "list"), "write_excel": ("file_id", "update", "create"),
+              "query_data": ("group_by", "aggregate", "filter")}
+
+
+def model_schema(schema):
+    """Keep the flat function signature for models that cannot consume conditional schemas."""
+    return {k: v for k, v in schema.items() if k not in ("allOf", "anyOf", "if", "then", "else")}
+
+
+class OfficeFamily(Tool):
+    def spec(self):
+        spec = super().spec()
+        spec["function"]["parameters"] = model_schema(self.parameters)
+        return spec
+
+
+def _mode_rules(name, schema, variants):
+    """Constrain only the fields that differ from the shared family signature."""
+    fields = schema["properties"]
+    branches = {}
+    for op, (props, needed) in variants.items():
+        branch = {}
+        if required := needed.difference(schema["required"]):
+            branch["required"] = sorted(required)
+        # A missing property here belongs exclusively to another mode.
+        overrides = {k: props.get(k, False) for k, v in fields.items() if k != "mode" and props.get(k) != v}
+        if overrides:
+            branch["properties"] = overrides
+        if op == "data_filter":
+            branch["anyOf"] = [{"required": ["filter"]}, {"required": ["sort_by"]}]
+            branch["if"] = {"required": ["sort"]}
+            branch["then"] = {"required": ["sort_by"]}
+        branches[MODE[op]] = branch
+    if len(branches) == 1:
+        # The shared signature already has this mode's required fields and bounds.
+        schema.update(next(iter(branches.values())))
+    elif name in INDICATORS:
+        key, present, absent = INDICATORS[name]
+        for mode, branch in branches.items():
+            branch.setdefault("properties", {})["mode"] = {"const": mode}
+        schema.update({"if": {"required": [key]}, "then": branches[present], "else": branches[absent]})
+    else:
+        # File type inference needs account-owned metadata unavailable to a schema validator.
+        rules = [{"if": {"required": ["mode"], "properties": {"mode": {"const": mode}}}, "then": branch}
+                 for mode, branch in branches.items() if branch]
+        if rules:
+            schema["allOf"] = rules
 
 
 def public_schema(name, allowed):
-    fields, required = {}, None
+    variants = {}
     for op in allowed:
         schema = operations()[op].parameters
         props = {k: compact(v) for k, v in schema["properties"].items()}
@@ -85,6 +136,7 @@ def public_schema(name, allowed):
                 items["value"]["anyOf"] = [t for t in items["value"]["anyOf"] if t["type"] != "null"]
                 props["filter"] = {"type": "object", "additionalProperties": False,
                                    "properties": items, "required": list(items)}
+                props["limit"] = {**props["limit"]["anyOf"][0], "type": ["integer", "null"]}
                 needed = {"file_id"}
             else:
                 props["metric"] = props.pop("column")
@@ -93,16 +145,86 @@ def public_schema(name, allowed):
                 props.pop("order")
                 props["sort"] = {"enum": ["ascending", "descending", "asc", "desc"], "type": "string"}
                 needed = {"file_id", "group_by", "metric"}
-        fields.update(props)
-        required = needed if required is None else required & needed
+        if op == "pdf_ocr":
+            props["page_number"]["minimum"] = 1
+        variants[op] = props, needed
+    if "data_filter" in variants and "data_aggregate" in variants:
+        variants["data_aggregate"][0]["filter"] = variants["data_filter"][0]["filter"]
     if name == "web_research" and "web_search_advanced" in allowed:
-        fields["filters"] = {"type": "object", "additionalProperties": False,
-                             "properties": {k: fields[k] for k in WEB_FILTERS}}
+        # Also accept the nested form of each allowed filter, e.g. documents' domain.
+        for props, _ in variants.values():
+            props["filters"] = {"type": "object", "additionalProperties": False,
+                                "properties": {k: props[k] for k in WEB_FILTERS if k in props}}
+    fields = {k: v for props, _ in variants.values() for k, v in props.items()}
+    required = set.intersection(*(needed for _, needed in variants.values()))
+    # The flat fields must accept every legal variant, independent of merge order.
+    if "word_create" in variants:
+        fields["title"] = variants["word_create"][0]["title"]
+    if "data_filter" in variants:
+        fields["limit"] = variants["data_filter"][0]["limit"]
+    if "web_search_advanced" in variants:
+        fields["filters"] = variants["web_search_advanced"][0]["filters"]
     if len(FAMILIES[name]) > 1:
         fields["mode"] = {"type": "string", "enum": [MODE[op] for op in allowed]}
-        if name not in {"web_research", "query_data", "find_files", "inspect_file", "read_file", "write_excel"}:
+        if name not in INDICATORS and name not in {"web_research", "inspect_file", "read_file"}:
             required.add("mode")
-    return dict(type="object", properties=fields, required=sorted(required), additionalProperties=False)
+    schema = dict(type="object", properties=fields, required=sorted(required), additionalProperties=False)
+    if len(FAMILIES[name]) > 1:
+        _mode_rules(name, schema, variants)
+    return schema
+
+
+def _filter_args(clause):
+    if (not isinstance(clause, dict) or set(clause) != {"column", "operator", "value"}
+            or not clause["column"] or clause["value"] is None):
+        raise OfficeError("INVALID_ARGUMENT", "Supply filter with column, operator and value.")
+    return dict(column=clause["column"], operation=clause["operator"], value=clause["value"])
+
+
+def _check_values(op, params):
+    if op == "word_create" and (not params["title"].strip() or not params["content"].strip()):
+        raise OfficeError("INVALID_ARGUMENT", "Supply a non-blank title and content.")
+    if op == "pdf_ocr" and params.get("page_number", 1) < 1:
+        raise OfficeError("INVALID_ARGUMENT", "Page numbers start at 1.")
+    if op == "data_aggregate" and params.get("filter") is not None:
+        # The aggregate signature carries this nested clause as a dict. Apply
+        # the same typed filter validation as a stand-alone row filter.
+        operations()["data_filter"].validate({"file_id": params["file_id"], **_filter_args(params["filter"])})
+
+
+def _validation_message(exc):
+    err = exc.errors(include_input=False)[0]
+    return ".".join(map(str, err["loc"]))[:100] + ": " + err["msg"]
+
+
+def validate_operation(op, params):
+    """Check the full host-bound operation before sending it to the worker."""
+    try:
+        operations()[op].validate(params)
+        _check_values(op, params)
+    except ValidationError as exc:
+        raise OfficeError("INVALID_ARGUMENT", _validation_message(exc)) from exc
+
+
+def validate_call(name, args, schema):
+    """Client preflight for public calls. The server rechecks grants and file ownership."""
+    modes = FAMILIES.get(name)
+    if not modes:
+        return  # An external tool has its own argument contract.
+    offered = schema["properties"].get("mode", {}).get("enum", ())
+    allowed = tuple(op for mode, op in modes.items() if len(modes) == 1 or mode in offered)
+    if name in ("read_file", "inspect_file") and "mode" not in args:
+        # A remote client may not know the source extension. Accept any possible
+        # authorized match and leave the actual lookup and choice to the gateway.
+        for op in allowed:
+            try:
+                validate_operation(op, args)
+                return
+            except OfficeError:
+                continue
+        raise OfficeError("INVALID_ARGUMENT", "Check the file ID and fields for the requested file type.")
+    op, params = resolve(name, args, None, allowed)
+    validate_operation(op, params)
 
 
 def resolve(name, args, store, allowed):
@@ -123,12 +245,9 @@ def resolve(name, args, store, allowed):
             mode = {"xlsx": "excel", "pdf": "pdf"}.get(suffix)
             if not mode:
                 mode = "metadata" if name == "inspect_file" else {"docx": "word", "pptx": "slides"}.get(suffix, "text")
-        elif name == "find_files":
-            mode = "search" if "query" in params else "list"
-        elif name == "write_excel":
-            mode = "update" if "file_id" in params else "create"
-        elif name == "query_data":
-            mode = "aggregate" if "group_by" in params else "filter"
+        elif name in INDICATORS:
+            key, present, absent = INDICATORS[name]
+            mode = present if key in params else absent
         elif name == "web_research":
             mode = "advanced" if set(WEB_FILTERS) & params.keys() else "research"
     if not isinstance(mode, str) or mode not in modes:
@@ -145,11 +264,7 @@ def resolve(name, args, store, allowed):
             if "sort" in params and not params.get("sort_by"):
                 raise OfficeError("INVALID_ARGUMENT", "Choose a sort_by column.")
             if "filter" in params:
-                clause = params.pop("filter")
-                if (not isinstance(clause, dict) or set(clause) != {"column", "operator", "value"}
-                        or not clause["column"] or clause["value"] is None):
-                    raise OfficeError("INVALID_ARGUMENT", "Supply filter with column, operator and value.")
-                params.update(column=clause["column"], operation=clause["operator"], value=clause["value"])
+                params.update(_filter_args(params.pop("filter")))
             elif not params.get("sort_by"):
                 raise OfficeError("INVALID_ARGUMENT", "Supply a filter or sort_by column.")
         else:
@@ -175,8 +290,8 @@ def family(name, allowed):
         op, params = resolve(name, args, store, allowed)
         return operations()[op].func(params, store)
 
-    selected = Tool(name, DESCRIPTIONS[name], public_schema(name, allowed), dispatch,
-                    source="Office MCP", requires=first.requires)
+    selected = OfficeFamily(name, DESCRIPTIONS[name], public_schema(name, allowed), dispatch,
+                            source="Office MCP", requires=first.requires)
     selected.writes = first.writes
     return selected
 
@@ -198,9 +313,7 @@ def execute(selected, args, store):
             raise OfficeError("OUTPUT_TOO_LARGE", "Request fewer rows, columns or characters.")
         return result
     except ValidationError as exc:
-        err = exc.errors(include_input=False)[0]
-        message = ".".join(map(str, err["loc"]))[:100] + ": " + err["msg"]
-        code = "INVALID_ARGUMENT"
+        code, message = "INVALID_ARGUMENT", _validation_message(exc)
     except OfficeError as exc:
         code, message = exc.code, str(exc)
     except Exception as exc:
@@ -222,6 +335,7 @@ def invoke(user, name, arguments, store):
             op = name  # Unadvertised legacy call, subject to the same permission checks.
         else:
             raise OfficeError("PERMISSION_DENIED", "Tool unavailable. Refresh tools/list.")
+        validate_operation(op, arguments)
         if not shared.OFFICE_WORKER:
             raise OfficeError("WORKER_UNAVAILABLE", "Office worker unavailable.")
         prepared = getattr(store, "prepared", None)
@@ -248,13 +362,18 @@ def ranking_text(summary):
     return f"{label} ranks first in this selection with {value:,} ({metric})."
 
 
-def artifact_reply(name, data):
-    """Render a completed Office write without asking the model to copy paths or infer units."""
+def artifact_path(data):
     fid = data.get("file_id")
     if not isinstance(fid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", fid):
         return None
     path = "/api/files/" + fid
-    if data.get("kind") != "made" or data.get("url") != path:
+    return path if data.get("kind") == "made" and data.get("url") == path else None
+
+
+def artifact_reply(name, data):
+    """Render a completed Office write without asking the model to copy paths or infer units."""
+    path = artifact_path(data)
+    if not path:
         return None
     lines = []
     if name in ("data_aggregate", "query_data"):

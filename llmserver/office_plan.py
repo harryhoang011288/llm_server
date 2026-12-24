@@ -1,6 +1,10 @@
 """Shared Office execution policy. Only the host chooses file identities and recovery paths."""
+import json
 import re
+import unicodedata
 
+from .office_intent import action_text, mask_literals
+from .office_mcp import artifact_path
 from .office_pool import MODE, PUBLIC
 
 OUTPUTS = {
@@ -34,6 +38,30 @@ CHECKS = {
 SHEET = re.compile(r'\b(?:worksheet|sheet|tab|trang tính)\b\s*(?:named\s+)?["“]?([^"”.,;!?\n]+)', re.I)
 
 
+def valid_output(op, result, used, target=None):
+    """Require a new, verified file before passing an MCP result to another operation."""
+    data = result.get("data")
+    checks = result.get("verification")
+    if (result.get("success") is not True or not isinstance(data, dict) or not artifact_path(data) or data["file_id"] in used
+            or not isinstance(checks, list) or not checks or not all(isinstance(c, str) and c for c in checks)
+            or type(data.get("size")) is not int or data["size"] <= 0 or not isinstance(data.get("name"), str)):
+        return False
+    stem, _, suffix = data["name"].rpartition(".")
+    if not stem or suffix.casefold() != (target if op in {"file_convert", "document_translate"} else FORMAT[op]):
+        return False
+    if op == "data_aggregate":
+        cols, rows = data.get("columns"), data.get("rows")
+        saved, groups = data.get("saved_rows"), data.get("groups")
+        return (data.get("sheet") == "Data" and isinstance(cols, list) and len(cols) == 2
+                and all(isinstance(h, str) and h for h in cols)
+                and type(saved) is int and type(groups) is int and 0 < saved <= groups
+                and data.get("preview_truncated") is (saved > 10)
+                and isinstance(rows, list) and len(rows) == min(saved, 10)
+                and all(isinstance(row, list) and len(row) == 2 and isinstance(row[0], str)
+                        and type(row[1]) in (int, float) for row in rows))
+    return True
+
+
 def describe(step, operation, tools):
     """Only display metadata. Approval is still matched to the original ordered stages."""
     if operation not in tools:
@@ -49,15 +77,68 @@ def describe(step, operation, tools):
                 criterion=criterion, recovery="never replay a write" if tool.writes else "bounded read recovery")
 
 
+_NUMBERS = {word: n for words in ("one two three four five six seven eight nine ten",
+                                  "một hai ba bốn năm sáu bảy tám chín mười")
+            for n, word in enumerate(words.split(), 1)}
+_COUNT = r"(\d{1,3}|" + "|".join(_NUMBERS) + r")"
+
+
 def slide_count(text):
-    """Interpret an explicit total, not a content-only slide count."""
-    match = re.search(r"\b(\d{1,2})\s+(?:slides|trang chiếu)\b", text, re.I)
-    if match and re.search(r"\b(?:including|includes?|total|exactly|bao gồm|tổng cộng)\b", text, re.I):
-        count = int(match[1])
+    """Interpret an explicit deck size separately from a count of content slides."""
+    text = mask_literals(text.casefold())
+    match = re.search(r"\b" + _COUNT + r"[- ]slide (?:powerpoint|presentation|deck)\b", text)
+    if not match:
+        match = re.search(r"\b(?:powerpoint|bản trình chiếu|bài thuyết trình) (?:gồm |dài |có )?"
+                          + _COUNT + r" (?:trang(?: chiếu)?|slides?)\b", text)
+    if not match and re.search(r"\b(?:including|includes?|total|exactly|bao gồm|tổng cộng)\b", text):
+        match = re.search(r"\b" + _COUNT + r"\s+(?:slides|trang chiếu)\b", text)
+    if match:
+        count = int(match[1]) if match[1].isdecimal() else _NUMBERS[match[1]]
         if not 2 <= count <= 21:
             raise ValueError("Choose 2–21 slides including the cover.")
         return count
     return None
+
+
+def inspection_answer(question, sheets):
+    """Answer structure questions from metadata. Leave content-dependent questions to the model."""
+    text = action_text(unicodedata.normalize("NFC", question.casefold()))
+    if re.search(r"\b(?:(?:work)?sheets?|tabs?|trang tính)(?: nào)? "
+                 r"(?:has|have|contains?|include[sd]?|chứa|có(?! tên)|with(?:out)?(?! (?:their )?headers))\b", text):
+        return None
+    count = re.search(r"\b(?:(?:how many|number of|count(?: the)?|bao nhiêu|mấy|số(?: lượng)?) "
+                      r"(?:(?:work)?sheets?|tabs?|trang tính)|(?:work)?sheet count)\b", text)
+    names = re.search(r"\b(?:(?:work)?sheet names?|(?:work)?sheets? (?:are )?(?:called|named)|"
+                      r"(?:what|which|list|show|inspect|names? of) (?:all |the |workbook )*(?:(?:work)?sheets|tabs)|"
+                      r"tên (?:các )?(?:trang tính|sheet)|(?:trang tính|sheet) (?:nào|có tên gì)|"
+                      r"(?:liệt kê|xem) (?:các )?(?:trang tính|sheet))\b", text)
+    headers = re.search(r"\b(?:headers?|column names?|structure|inspect (?:the |this )?(?:workbook|spreadsheet)|"
+                        r"tiêu đề|tên (?:các )?cột|cấu trúc)\b", text)
+    if not (count or names or headers):
+        return None
+    vi = re.search(r"\b(?:trang tính|bao nhiêu|mấy|số|liệt kê|tên|tiêu đề|cấu trúc|bảng tính|nào|tiếng việt)\b", text)
+    lines = []
+    if count:
+        n = len(sheets)
+        lines.append(f"Có {n} trang tính." if vi else f"The workbook has {n} sheet" + ("." if n == 1 else "s."))
+        if not (names or headers or re.search(r"\b(?:names?|called|tên)\b", text)):
+            return lines[0]
+    # Quote metadata as data. Embedded newlines, Markdown and chat tags cannot open a new block.
+    if headers:
+        lines.append("Tên trang tính và tiêu đề ở hàng đầu tiên" if vi else "Sheet names and first-row headers")
+        if SHEET.search(question) and (sheet := sheet_choice(question, sheets)):
+            sheets = [sheet]
+        values = {s["sheet"]: s["first_30_headers"] for s in sheets}
+        if any((s["columns"] or 0) > len(s["first_30_headers"]) or any(len(h) == 100 for h in s["first_30_headers"])
+               for s in sheets):
+            lines.append("Chỉ hiển thị tối đa 30 cột và 100 ký tự mỗi tiêu đề." if vi else
+                         "Showing up to 30 columns and 100 characters per header.")
+    else:
+        lines.append("Tên trang tính" if vi else "Sheet names")
+        values = [s["sheet"] for s in sheets]
+    literal = json.dumps(values, ensure_ascii=False).replace("<", r"\u003c")
+    lines.append("```json\n" + literal + "\n```")
+    return "\n\n".join(lines)
 
 
 def exact(value, choices):

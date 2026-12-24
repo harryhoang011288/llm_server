@@ -35,6 +35,69 @@ use the existing chat tools. This covers specific workflows and individual actio
 For more complex combinations, ask for one step at a time. Document reads can cover just
 one page or excerpt. The model can still choose an incorrect argument or miss an intent.
 
+For explicit questions about worksheets, chat and the reference client use the sheet
+list and first-row headers from workbook inspection. The sheet count comes from the
+number of worksheets. Inspection covers up to 30 headers per sheet, each limited to
+100 characters. More general questions may still require a model answer.
+
+For Word documents, place an exact body in quotes after “with the exact body” or
+“với nội dung nguyên văn”. The host binds that text directly. It can also write a
+simple weekday or weekend opening-hours notice from an explicit schedule.
+Use “no heading” or “không có tiêu đề” to omit the visible title. Native callers
+can pass `include_heading: false` in Word mode while retaining the document metadata title.
+More complex drafts use the model. The client checks for unfinished content labels
+and omitted hours, and can request one correction before writing. Review the result
+for unsupported claims, missing context or other wording errors.
+
+Automatic chat and the reference client's `--plan` mode distinguish common English and
+Vietnamese instructions from requests for guidance or a delay. For example, “How do I
+merge these PDFs?” and “Khoan gộp hai tệp PDF” both leave the files alone. Quoted
+phrases in edits are values. “Set cell A2 to ‘Create a Word report’” writes the text
+to a workbook copy. It creates no Word file. If a request mixes a prohibition with
+another task, ask for the permitted task separately. These checks are language heuristics.
+Clients that call MCP tools directly still decide which action to request.
+
+For single-cell edits, give one destination and one value. “Enter ‘00412’ in cell
+A4 of Dispatch.xlsx” preserves the leading zeros. “Điền số 37 vào ô B2” writes
+a number. A filename inside the quoted cell value does not select a workbook.
+Name the target workbook when several are attached. For slide templates, name
+both roles, for example “Dùng Brand.pptx làm mẫu cho Talk.pptx”. The template
+and destination can appear in either attachment order. For deck creation, an
+explicit size such as “a four-slide presentation” or “PowerPoint bốn trang”
+includes the cover.
+
+When requesting a ZIP, name the inputs to select a subset of attachments.
+An archive after a supported edit uses the generated copies. Review the plan
+when one request describes several actions or combines an edit with a question.
+
+For an unresolved request or a broad document read, the host can also rank
+local read operations. It maps English and Vietnamese phrases to shared concepts
+such as worksheet headings, missing values, page counts and speaker notes.
+For example, “What are the tabs called?” and “Cho mình biết tên các thẻ?”
+can both select workbook inspection. The ranking uses the request and file
+formats only. It runs locally without an embedding service or model download.
+Weak or closely competing scores leave the original selection unchanged.
+The ranker cannot add a write or web operation. Normal permissions and file
+checks still apply to its choice.
+
+When you describe a previous change, put the current instruction in a separate
+sentence. For example, “Yesterday I changed cell B2. Now show me cell C3.”
+and “Hôm qua mình đã sửa ô B2. Giờ cho mình xem ô C3.” both request a read
+of C3. Selection and argument binding use the current request. Specify the
+destination cell or slide number again for an edit. An earlier target can
+help resolve a read such as “What is in that cell now?” A quoted numeric
+correction such as “D8 should be 125” can supply the address and value when
+you explicitly ask to apply that correction. Multiple or ambiguous quoted
+values require clarification.
+
+If the automatic reference client cannot plan a request involving an upload,
+it offers only tools marked read-only. The same limit applies to unresolved
+information requests and requests without a recognized change instruction.
+With no eligible reader the client asks for clarification. Web chat withholds
+the general Office file tools on these paths. The language rules can still
+mistake a description for an instruction. Review the proposed steps before
+approving a write.
+
 The browser uses the normal authenticated chat API. Chat and `/mcp` send authorized
 operations to the same private Office worker. No MCP key is sent to the page.
 `POST /v1/chat/completions` clients can opt in with `server_tools: true` and `office_tools: true`
@@ -66,10 +129,17 @@ python -m llmserver.office_agent --tools find_files,inspect_file \
   "Which files have sales in the filename? Include their sizes."
 ```
 
-**Shared plan mode** uses the same ordered stages as chat, with the tools and modes
-advertised by the MCP session. Repeat `--upload` for multiple files. Use `--tools` to
-restrict public names and opt into public web actions with `--web`. The client returns
-the step descriptions, completed tool events, answer and artifact references.
+**Automatic selection** uses the chat planner for recognized Office tasks by default.
+The client checks the MCP session's tools and modes, binds known inputs such as file IDs
+and ranges, and asks the model only for remaining fields. A fully specified step can run
+without a model call. Explicit cell reads, sheet listings, PDF page counts and page reads
+each have a single candidate. Broad workbook questions can still offer several choices in
+chat. Recognized requests for instructions or to take no action get a tool-free reply.
+
+Use `--tools` to restrict public tool names. Public web tools require `--web`, including
+in the general loop. Use **`--plan`** to require a recognized plan or to repeat `--upload`
+for multiple files. Planned results include steps, completed tool events, an answer and
+artifact references. A denied or failed step never restarts the request in the general loop.
 
 ```sh
 python -m llmserver.office_agent --plan --upload Sales.xlsx \
@@ -87,9 +157,26 @@ These repairs require permission, allow one retry and never replay a write. A re
 or resumed plan cannot add these extra operations. Specify the sheet or request OCR
 in a new prompt if necessary. Check OCR against the original image.
 
+For a single-sheet ranking, you can supply a pair of headers directly, for example
+“Rank the top three branches by total Revenue. The columns are Branch and Revenue.”
+The planner can skip inspection for this form. Name the worksheet for a multi-sheet
+workbook. For CSV and TSV, a complete header line in the preview can constrain the
+group and metric choices. Check the resulting columns when using informal names.
+
+For a ranking followed by a chart and a report, the host passes the ranked workbook
+to both steps, embeds the chart and exports the resulting Word document. It can also
+place a chart of filtered or ranked data on a slide in an attached presentation.
+For example, “Xếp hạng hai nhóm có tổng Cost cao nhất từ Costs.csv, vẽ biểu đồ và
+chèn vào trang chiếu 3.” When editing slides or reviewing a Word document, a later
+step uses the edited copy. A ZIP of generated results excludes the source attachments.
+
 Generated files are checked in memory before they are published. Depending on the
 operation, checks include recalculated rankings, literal cells, chart values, report
 tables, embedded images, slide counts, translated segments, form fields and ZIP contents.
+The worker compares the ranking preview and headers with the saved workbook and
+checks that later comments or speaker notes preserve earlier edits. The planner
+checks each new file ID, format, download reference and verification record before
+continuing. If the response is inconsistent, check saved files before trying again.
 Successful responses list the checks in `verification`. A `VERIFICATION_FAILED` error
 withholds that output. Earlier successful files stay available. These checks cannot
 judge translation quality, factual truth, every visual detail or image-only redactions.
@@ -103,11 +190,13 @@ per sheet and a ten-row preview of the ranking. Check the model's choice of colu
 aggregation and summary before relying on the report. Each model step uses a chat request
 and counts toward normal account limits.
 
-**General mode** discovers tools from `tools/list`, passes their schemas to
+**General mode** runs when automatic selection finds no matching plan. It passes the
+remaining schemas from `tools/list` to
 `/v1/chat/completions` and sends each `tools/call` result back with its matching
 `tool_call_id`. It caps the conversation at 12 tool rounds and reuses identical successful
-writes within one run. Use `--tools` to limit exposure and context size. With no subset, the
-model can request any available MCP tool and read files retained for that account. Use a
+writes within one run. It excludes web tools for uploads and local file requests.
+Use `--tools` to limit exposure and context size. The model may have access to files
+retained for that account. Use a
 dedicated account for untrusted data. A small model may stop early or choose incorrect arguments.
 
 ## Access and files
@@ -138,8 +227,9 @@ out of reverse proxy and firewall rules. Its internal API requires a fresh secre
 at startup. To run multiple servers, specify distinct `--mcp-worker-port` values or
 set `LLM_MCP_WORKER_PORT=0` for automatic assignment.
 
-The gateway checks permissions and resolves the tool mode on every call. The worker
-validates arguments, reads account-owned inputs, runs the operation and verifies its
+The gateway checks permissions, resolves the mode and validates the arguments against
+that operation before dispatch. The worker independently validates the arguments,
+reads account-owned inputs, runs the operation and verifies its
 output. The gateway saves successful outputs under the same quota lock as uploads.
 Translation inference runs on the existing model. The worker extracts the text and
 writes the translated file.
@@ -173,6 +263,12 @@ Discovery lists **35 public tools** for an unrestricted account. The 15 multi-mo
 cover the related operations described below. Parentheses in a table indicate a separate
 `mode` value. For example, call `edit_word` with `"mode":"comment"`, a file ID,
 a 1-based paragraph and a comment. Send only the fields for that mode.
+The MCP discovery schema includes conditional requirements and excludes fields that
+belong to other modes. For example, `find_files` with `mode` set to `list` rejects
+a search query, and `write_excel` with `mode` set to `create` rejects an existing
+file ID. The reference client keeps a compact function signature for the model and
+checks the full contract locally before calling MCP. A rejected proposal can get
+one correction. A submitted write is never retried automatically on failure.
 The chat host binds the mode and file IDs and offers at most three functions at once.
 It passes outputs directly to the next step, including a PDF table to a chart, research
 excerpts and links to slides, or translated slides to the speaker notes editor.

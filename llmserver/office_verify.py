@@ -54,7 +54,14 @@ def ranking(store, args):
             groups[str(row[key])].append(1 if op == "count" else Decimal(str(row[value])))
     reduce = {"mean": lambda vs: sum(vs)/len(vs), "sum": sum, "max": max, "min": min, "count": len}[op]
     pairs = [(k, reduce(v)) for k, v in groups.items()]
-    return sorted(pairs, key=lambda x: x[1], reverse=args["order"] == "desc")[:args["limit"]]
+    pairs.sort(key=lambda x: x[1], reverse=args["order"] == "desc")
+    return pairs[:args["limit"]], len(pairs)
+
+
+def matches_ranking(rows, expected):
+    return len(rows) == len(expected) and all(
+        label == key and type(value) in (float, int) and equal(value, total)
+        for (label, value), (key, total) in zip(rows, expected))
 
 
 def spreadsheet(buf, op, args, result, store):
@@ -79,10 +86,15 @@ def spreadsheet(buf, op, args, result, store):
             check(sheet.max_row == result["row_count"], "table row count")
         if op == "data_aggregate":
             saved = list(sheet.values)
-            expected = ranking(store, args)
-            check(list(saved[0]) == result["columns"] and len(saved)-1 == len(expected) and all(
-                row[0] == k and equal(row[1], v) for row, (k, v) in zip(saved[1:], expected)), "group totals or order")
-            return "Groups, values and ranking"
+            expected, groups = ranking(store, args)
+            columns = [args["group_by"], args["operation"].title() + " of " + args["column"]]
+            check(list(saved[0]) == columns and matches_ranking(saved[1:], expected), "group totals or order")
+            # The chart, report and answer use the preview independently of the workbook.
+            check(result["columns"] == columns and result["sheet"] == sheet.title == "Data" and
+                  result["groups"] == groups and result["saved_rows"] == len(expected) and
+                  result["preview_truncated"] is (len(expected) > 10), "ranking metadata")
+            check(matches_ranking(result["rows"], expected[:10]), "ranking preview")
+            return "Groups, values, ranking and preview"
         if op == "data_filter":
             from office_tools._mcp_tables import table, matching_rows, number
             headers, rows = table(store, args["file_id"], args["sheet"])
@@ -96,7 +108,7 @@ def spreadsheet(buf, op, args, result, store):
                 rows = sorted(filled, key=lambda r: key(r[pos]), reverse=args["sort"] in ("desc", "descending")) + [
                     r for r in rows if r[pos] in (None, "")]
             actual = iter(sheet.values)
-            check(list(next(actual)) == headers, "filtered headers")
+            check(list(next(actual)) == headers and result.get("columns", headers) == headers, "filtered headers")
             rows = rows[:args["limit"]]
             check(len(rows) == result["saved_rows"] and sheet.max_column == len(headers) and all(
                 all(equal(a, b) for a, b in zip(row, expected)) for row, expected in zip(actual, rows, strict=True)),
@@ -133,10 +145,14 @@ def artifact(store, op, args, result, ext, raw):
         doc = Document(buf)
         check(doc.paragraphs or doc.tables, "document body")
         if op == "word_create":
-            check(doc.paragraphs[0].text == args["title"], "document title")
+            check(doc.core_properties.title == args["title"], "document title")
             expected = [line[3:] if line.startswith("## ") else line for line in args["content"].splitlines()
                         if line.strip()]
-            check([p.text for p in doc.paragraphs[1:1+len(expected)]] == expected, "report content")
+            if args.get("include_heading", True):
+                expected.insert(0, args["title"])
+            if args["chart_file_id"]:
+                expected.append("")  # python-docx puts the drawing in its own paragraph.
+            check([p.text for p in doc.paragraphs] == expected, "report content")
             if args["chart_file_id"]:
                 chart = store.read(args["chart_file_id"], {"png"})
                 check(doc.inline_shapes and any(rel.reltype.endswith("/image") and rel.target_part.blob == chart
@@ -159,7 +175,19 @@ def artifact(store, op, args, result, ext, raw):
                 check(saved == [p.text.replace(args["find"], args["replacement"]) for p in paragraphs(original_doc)],
                       "replaced text")
         if op == "word_add_comments":
-            check(any(c.text == args["comment"] for c in doc.comments), "comment")
+            from office_tools._mcp_reports import word
+            from office_tools._mcp_word import paragraphs
+            source = word(store, args["file_id"])
+            check([p.text for p in paragraphs(doc)] == [p.text for p in paragraphs(source)], "reviewed document text")
+            original = {c.comment_id: c.text for c in source.comments}
+            reviewed = {c.comment_id: c.text for c in doc.comments}
+            check(original.items() <= reviewed.items(), "preserved comments")
+            new = reviewed.keys() - original.keys()
+            target = doc.paragraphs[args["paragraph"]-1]
+            check(len(new) == 1, "one new comment")
+            comment_id = new.pop()
+            check(reviewed[comment_id] == args["comment"] and
+                  str(comment_id) in target._p.xpath(".//w:commentReference/@w:id"), "new comment and paragraph")
         return "Word structure and requested elements"
     if ext == "pptx":
         from pptx import Presentation
@@ -180,8 +208,15 @@ def artifact(store, op, args, result, ext, raw):
             if args.get("body"):
                 check(any(p.has_text_frame and p.text.rstrip("\n") == args["body"].rstrip("\n")
                           for p in slide.placeholders), "edited body")
-            if op == "ppt_speaker_notes":
-                check(slide.notes_slide.notes_text_frame.text == args["notes"], "speaker notes")
+            if op in ("ppt_speaker_notes", "ppt_insert_chart"):
+                from office_tools._mcp_ppt import load, slide_data
+                source = load(store, args["file_id"]).slides
+                check(len(source) == len(slides), "preserved slide count")
+                for number, (before, after) in enumerate(zip(source, slides), 1):
+                    expected = slide_data(before)
+                    if op == "ppt_speaker_notes" and number == args["slide"]:
+                        expected["notes"] = args["notes"]
+                    check(slide_data(after) == expected, "slide content and speaker notes")
             if op == "ppt_insert_chart":
                 check(slide.shapes[-1].image.blob == store.read(args["chart_file_id"], {"png"}), "chart bytes")
         return f"{len(slides)} slides and requested elements"

@@ -4,6 +4,7 @@ import json
 from contextlib import closing
 
 import pytest
+from docx import Document
 from openpyxl import load_workbook
 from pypdf import PdfReader
 
@@ -133,6 +134,50 @@ def test_no_hidden_binding_or_implicit_office_calls(server):
                                      office_file_ids=[source], **options)
         assert not {e.get("tool") for e in done(events)} & NAMES
         assert not set(server.engine_requests()[-1]["tools"]) & NAMES
+
+
+@pytest.mark.parametrize("options", [CHAT, PLANNED], ids=["chat", "planned"])
+def test_negated_and_instructional_requests_do_not_write(server, options):
+    source = upload(server, "Sales.xlsx", sales())
+    # The scripted model will call the regular file writer if Office routing falls through.
+    preview = '<file name="Sales.xlsx">tool:make_file {"format":"docx","content":"Unexpected"}</file>\n'
+    for prompt in ("Do not create a Word document.", "Đừng cập nhật ô A2 thành 5.",
+                   "How do I create an Excel file?", "Hướng dẫn tạo bảng tính."):
+        before = len(server.engine_requests())
+        text, events = server.stream(preview + prompt, office_file_ids=[source], **options)
+        assert text and not any("error" in e or "search" in e for e in events), (prompt, events)
+        assert all("make_file" not in e.get("plan_tools", []) for e in events)
+        assert all("make_file" not in r["tools"] for r in server.engine_requests()[before:])
+    assert [f["id"] for f in server.get("/api/files").json()["files"]] == [source]
+
+
+def test_office_guidance_preserves_client_calls(server):
+    # A client can own a function with the same name as the bundled writer.
+    tool = {"type": "function", "function": {"name": "make_file", "parameters": {"type": "object"}}}
+    response = server.chat("How do I create an Excel file? tool:make_file {}", tools=[tool], **CHAT)
+    choice = response.raise_for_status().json()["choices"][0]
+    assert choice["finish_reason"] == "tool_calls"
+    assert choice["message"]["tool_calls"][0]["function"]["name"] == "make_file"
+    assert not server.get("/api/files").json()["files"]
+
+
+def test_quoted_instructions_are_literal_edit_values(server):
+    def edited(prompt, name, raw, expected):
+        source = upload(server, name, raw)
+        text, events = server.stream(prompt, office_file_ids=[source], **PLANNED)
+        results = done(events)
+        assert [operation(e) for e in results] == [expected], (text, events)
+        assert server.get("/api/files/" + source).content == raw
+        return io.BytesIO(server.get(results[0]["files"][0]["url"]).raise_for_status().content)
+
+    workbook = edited("Cập nhật ô A2 thành “Tạo báo cáo Word”.", "Sales.xlsx", sales(), "excel_write")
+    assert load_workbook(workbook).active["A2"].value == "Tạo báo cáo Word"
+    doc = Document()
+    doc.add_paragraph("Do not edit")
+    buf = io.BytesIO()
+    doc.save(buf)
+    copy = edited("Replace “Do not edit” with “Done”.", "Draft.docx", buf.getvalue(), "word_find_replace")
+    assert Document(copy).paragraphs[0].text == "Done"
 
 
 def test_member_limits_and_disabled_tools(server):

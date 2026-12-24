@@ -60,7 +60,7 @@ def word_read(store, file_id: FileId, offset: Offset = 0, limit: Chars = 4000):
 
 @tool(writes=True)
 def word_create(store, title: Title, content: Body, data_file_id: str = "", chart_file_id: str = "",
-                filename: str = "Report.docx"):
+                filename: str = "Report.docx", include_heading: bool = True):
     """Create a Word report. Write summary paragraphs in content. Embed exact results via data_file_id (summary XLSX) and chart_file_id (chart PNG)."""
     from docx import Document
     from docx.shared import Inches, Pt, RGBColor
@@ -72,7 +72,8 @@ def word_create(store, title: Title, content: Body, data_file_id: str = "", char
     section.top_margin = section.bottom_margin = Inches(.7)
     doc.styles["Normal"].font.size = Pt(11)
     doc.styles["Title"].font.color.rgb = RGBColor.from_string("143858")
-    doc.add_heading(title, 0)
+    if include_heading:
+        doc.add_heading(title, 0)
     for line in content.splitlines():
         if line.strip():
             if line.startswith("## "):
