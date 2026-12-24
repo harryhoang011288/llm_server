@@ -12,7 +12,7 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
 from .office_intent import action_text
-from .office_mcp import artifact_reply, ranking_text
+from .office_mcp import artifact_reply, model_schema, ranking_text, validate_call
 from .tool_contract import arguments
 from .tool_routing import _latest
 
@@ -24,6 +24,12 @@ Correct failed calls. Only claim files that were successfully created. Stop when
 
 
 REPORT = ("inspect_file", "query_data", "create_chart", "create_report", "convert_file")
+
+
+def rejected_call(response):
+    """Only a malformed model prediction can use the correction attempt."""
+    return (response.status_code == 502 and response.headers.get("content-type", "").startswith("application/json")
+            and response.json().get("error", {}).get("type") == "invalid_tool_call")
 
 
 async def ranked_report(client, session, offered, prompt, source, trace):
@@ -38,11 +44,11 @@ async def ranked_report(client, session, offered, prompt, source, trace):
             schema = {"type": "object", "additionalProperties": False, "required": list(fields),
                       "properties": {k: dict(schema["properties"][k]) for k in fields}}
             if name == "query_data":
-                schema["properties"]["limit"]["maximum"] = 20
+                schema["properties"]["limit"].update(type="integer", maximum=20)
                 schema["properties"]["limit"].pop("default", None)
             fn = dict(fn, parameters=schema)
         feedback = ""
-        for _ in range(3):
+        for _ in range(2):
             params = {}
             if fields:
                 response = await client.post("/v1/chat/completions", json={
@@ -54,28 +60,33 @@ async def ranked_report(client, session, offered, prompt, source, trace):
                     "tools": [{"type": "function", "function": fn}], "tool_choice": "required",
                     "parallel_tool_calls": False, "chat_template_kwargs": {"enable_thinking": False},
                     "temperature": 0, "max_tokens": 400})
-                calls = response.raise_for_status().json()["choices"][0]["message"].get("tool_calls") or []
-                if len(calls) != 1 or calls[0]["function"]["name"] != name:
+                choice = {} if rejected_call(response) else response.raise_for_status().json()["choices"][0]
+                calls = choice.get("message", {}).get("tool_calls") or []
+                if choice.get("finish_reason") == "length" or len(calls) != 1 or calls[0]["function"]["name"] != name:
                     feedback = "\nCall only " + name
                     continue
                 try:
                     params = arguments(calls[0]["function"]["arguments"], schema)
+                    validate_call(name, {**params, **bound}, offered[name]["function"]["parameters"])
                 except ValueError as exc:
                     feedback = "\nCorrect the parameters: " + str(exc)
                     continue
-            reply = await session.call_tool(name, {**params, **bound})
-            result = reply.structuredContent
-            if trace:
-                trace(name, result)
-            if not reply.isError:
-                data = result["data"]
-                if data.get("file_id"):
-                    artifacts.append({k: data[k] for k in ("file_id", "name", "url")})
-                return data
-            feedback = "\n" + reply.content[0].text
-            if not fields or result["error"]["code"] not in ("INVALID_ARGUMENT", "COLUMN_NOT_FOUND", "SHEET_NOT_FOUND"):
-                break
-        raise RuntimeError(f"{name} failed: {feedback}")
+            else:
+                validate_call(name, bound, schema)
+            break
+        else:
+            raise RuntimeError(f"{name} failed: {feedback}")
+        # Only selection can be corrected. Never resubmit a dispatched write.
+        reply = await session.call_tool(name, {**params, **bound})
+        result = reply.structuredContent
+        if trace:
+            trace(name, result)
+        if reply.isError or not result or not result.get("success"):
+            raise RuntimeError(f"{name} failed: " + reply.content[0].text)
+        data = result["data"]
+        if data.get("file_id"):
+            artifacts.append({k: data[k] for k in ("file_id", "name", "url")})
+        return data
 
     details = await step("inspect_file", {"file_id": source, "mode": "excel"})
     summary = await step("query_data", {"file_id": source, "mode": "aggregate"},
@@ -112,9 +123,7 @@ async def planned_request(client, session, offered, prompt, files, trace, max_ro
         # The HTTP gateway rejects malformed calls before they reach select().
         # Treat only that specific protocol error as a missing call so select()
         # can request its single correction. Never retry a transport failure.
-        if (response.status_code == 502 and body.get("tool_choice") == "required"
-                and response.headers.get("content-type", "").startswith("application/json")
-                and response.json().get("error", {}).get("type") == "invalid_tool_call"):
+        if body.get("tool_choice") == "required" and rejected_call(response):
             return {"message": {}, "finish_reason": "stop"}
         return response.raise_for_status().json()["choices"][0]
 
@@ -186,9 +195,10 @@ async def run(url, prompt, *, key="", upload=None, names=None, trace=None, max_r
             streamable_http_client(url.rstrip("/") + "/mcp", http_client=client) as (read, write, _), \
             ClientSession(read, write) as session:
         await session.initialize()
+        catalog = (await session.list_tools()).tools
         offered = {t.name: {"type": "function", "function": {
             "name": t.name, "description": t.description, "parameters": t.inputSchema}}
-            for t in (await session.list_tools()).tools if not names or t.name in names}
+            for t in catalog if not names or t.name in names}
         if not offered or (names and set(names) - offered.keys()):
             raise ValueError("Requested tools unavailable. Check the account's tool permissions.")
         files = []
@@ -235,10 +245,20 @@ async def run(url, prompt, *, key="", upload=None, names=None, trace=None, max_r
         artifacts = {}
         receipts = {}
         completed = {}
+        correcting = False
+        readers = {t.name for t in catalog if t.annotations and t.annotations.readOnlyHint}
+        schemas = {name: spec["function"]["parameters"] for name, spec in offered.items()}
+        for spec in offered.values():
+            fn = spec["function"]
+            fn["parameters"] = model_schema(fn["parameters"])
         for step in range(max_rounds + 1):
             response = await client.post("/v1/chat/completions", json={
                 "messages": messages, "tools": list(offered.values()), "temperature": 0,
                 "parallel_tool_calls": False, "chat_template_kwargs": {"enable_thinking": False}})
+            if rejected_call(response) and not correcting and step < max_rounds:
+                correcting = True
+                messages.append({"role": "user", "content": "Correct the call. Choose one tool with valid arguments."})
+                continue
             choice = response.raise_for_status().json()["choices"][0]
             message = choice["message"]
             calls = message.get("tool_calls")
@@ -247,38 +267,48 @@ async def run(url, prompt, *, key="", upload=None, names=None, trace=None, max_r
                     raise RuntimeError("Model response incomplete")
                 answer = "\n\n".join(receipts.values()) if receipts else message.get("content")
                 return {"answer": answer, "artifacts": list(artifacts.values())}
-            if step == max_rounds or len(calls) > 4:
+            if step == max_rounds:
                 raise RuntimeError("Office agent call limit reached")
+            if len(calls) != 1 or choice["finish_reason"] == "length":
+                raise RuntimeError("Expected one complete Office tool call.")
             messages.append(message)
-            for call in calls:
-                fn = call["function"]
-                name = fn["name"]
-                try:
-                    if name not in offered:
-                        raise ValueError("Select one of the offered tools.")
-                    args = arguments(fn["arguments"], offered[name]["function"]["parameters"])
-                except ValueError as exc:
-                    result = {"success": False, "error": str(exc)[:500]}
+            call = calls[0]
+            fn = call["function"]
+            name = fn["name"]
+            try:
+                if name not in offered:
+                    raise ValueError("Select one of the offered tools.")
+                args = arguments(fn["arguments"], schemas[name])
+                validate_call(name, args, schemas[name])
+            except ValueError as exc:
+                if correcting:
+                    raise ValueError("Could not get a valid Office call.") from exc
+                correcting = True
+                result = {"success": False, "error": str(exc)[:500]}
+            else:
+                correcting = False
+                signature = (name, json.dumps(args, sort_keys=True))
+                if signature in completed:
+                    result = completed[signature]
                 else:
-                    signature = (name, json.dumps(args, sort_keys=True))
-                    if signature in completed:
-                        result = completed[signature]
+                    reply = await session.call_tool(name, args)
+                    result = reply.structuredContent or {"success": False, "error": reply.content[0].text}
+                    if trace:
+                        trace(name, result)
+                    if reply.isError or not result.get("success"):
+                        if name not in readers:
+                            raise RuntimeError(f"{name} failed. Check the result before retrying.")
                     else:
-                        reply = await session.call_tool(name, args)
-                        result = reply.structuredContent or {"success": False, "error": reply.content[0].text}
-                        if not reply.isError:
-                            data = result["data"]
-                            if data.get("kind") == "made" and name != "inspect_file":
-                                receipt = artifact_reply(name, data)
-                                if not receipt:
-                                    raise RuntimeError("Invalid Office download reference")
-                                receipts[data["file_id"]] = receipt
-                                artifacts[data["file_id"]] = {k: data[k] for k in ("file_id", "name", "url")}
-                                completed[signature] = result
-                if trace:
-                    trace(name, result)
-                messages.append({"role": "tool", "tool_call_id": call["id"],
-                                 "content": json.dumps(result, ensure_ascii=False)})
+                        data = result["data"]
+                        if data.get("kind") == "made" and name != "inspect_file":
+                            receipt = artifact_reply(name, data)
+                            if not receipt:
+                                raise RuntimeError("Invalid Office download reference")
+                            receipts[data["file_id"]] = receipt
+                            artifacts[data["file_id"]] = {k: data[k] for k in ("file_id", "name", "url")}
+                            completed[signature] = result
+            messages.append({"role": "tool", "tool_call_id": call["id"],
+                             "content": json.dumps(result, ensure_ascii=False)})
 
 
 if __name__ == "__main__":

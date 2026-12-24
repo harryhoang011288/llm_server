@@ -1,6 +1,9 @@
 """Shared Office execution policy. Only the host chooses file identities and recovery paths."""
+import json
 import re
+import unicodedata
 
+from .office_intent import action_text
 from .office_pool import MODE, PUBLIC
 
 OUTPUTS = {
@@ -58,6 +61,47 @@ def slide_count(text):
             raise ValueError("Choose 2–21 slides including the cover.")
         return count
     return None
+
+
+def inspection_answer(question, sheets):
+    """Answer structure questions from metadata. Leave content-dependent questions to the model."""
+    text = action_text(unicodedata.normalize("NFC", question.casefold()))
+    if re.search(r"\b(?:(?:work)?sheets?|tabs?|trang tính)(?: nào)? "
+                 r"(?:has|have|contains?|include[sd]?|chứa|có(?! tên)|with(?:out)?(?! (?:their )?headers))\b", text):
+        return None
+    count = re.search(r"\b(?:(?:how many|number of|count(?: the)?|bao nhiêu|mấy|số(?: lượng)?) "
+                      r"(?:(?:work)?sheets?|tabs?|trang tính)|(?:work)?sheet count)\b", text)
+    names = re.search(r"\b(?:(?:work)?sheet names?|(?:work)?sheets? (?:are )?(?:called|named)|"
+                      r"(?:what|which|list|show|inspect|names? of) (?:all |the |workbook )*(?:(?:work)?sheets|tabs)|"
+                      r"tên (?:các )?(?:trang tính|sheet)|(?:trang tính|sheet) (?:nào|có tên gì)|"
+                      r"(?:liệt kê|xem) (?:các )?(?:trang tính|sheet))\b", text)
+    headers = re.search(r"\b(?:headers?|column names?|structure|inspect (?:the |this )?(?:workbook|spreadsheet)|"
+                        r"tiêu đề|tên (?:các )?cột|cấu trúc)\b", text)
+    if not (count or names or headers):
+        return None
+    vi = re.search(r"\b(?:trang tính|bao nhiêu|mấy|số|liệt kê|tên|tiêu đề|cấu trúc|bảng tính|nào|tiếng việt)\b", text)
+    lines = []
+    if count:
+        n = len(sheets)
+        lines.append(f"Có {n} trang tính." if vi else f"The workbook has {n} sheet" + ("." if n == 1 else "s."))
+        if not (names or headers or re.search(r"\b(?:names?|called|tên)\b", text)):
+            return lines[0]
+    # Quote metadata as data. Embedded newlines, Markdown and chat tags cannot open a new block.
+    if headers:
+        lines.append("Tên trang tính và tiêu đề ở hàng đầu tiên" if vi else "Sheet names and first-row headers")
+        if SHEET.search(question) and (sheet := sheet_choice(question, sheets)):
+            sheets = [sheet]
+        values = {s["sheet"]: s["first_30_headers"] for s in sheets}
+        if any((s["columns"] or 0) > len(s["first_30_headers"]) or any(len(h) == 100 for h in s["first_30_headers"])
+               for s in sheets):
+            lines.append("Chỉ hiển thị tối đa 30 cột và 100 ký tự mỗi tiêu đề." if vi else
+                         "Showing up to 30 columns and 100 characters per header.")
+    else:
+        lines.append("Tên trang tính" if vi else "Sheet names")
+        values = [s["sheet"] for s in sheets]
+    literal = json.dumps(values, ensure_ascii=False).replace("<", r"\u003c")
+    lines.append("```json\n" + literal + "\n```")
+    return "\n\n".join(lines)
 
 
 def exact(value, choices):

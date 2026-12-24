@@ -35,6 +35,20 @@ use the existing chat tools. This covers specific workflows and individual actio
 For more complex combinations, ask for one step at a time. Document reads can cover just
 one page or excerpt. The model can still choose an incorrect argument or miss an intent.
 
+For explicit questions about worksheets, chat and the reference client use the sheet
+list and first-row headers from workbook inspection. The sheet count comes from the
+number of worksheets. Inspection covers up to 30 headers per sheet, each limited to
+100 characters. More general questions may still require a model answer.
+
+For Word documents, place an exact body in quotes after “with the exact body” or
+“với nội dung nguyên văn”. The host binds that text directly. It can also write a
+simple weekday or weekend opening-hours notice from an explicit schedule.
+Use “no heading” or “không có tiêu đề” to omit the visible title. Native callers
+can pass `include_heading: false` in Word mode while retaining the document metadata title.
+More complex drafts use the model. The client checks for unfinished content labels
+and omitted hours, and can request one correction before writing. Review the result
+for unsupported claims, missing context or other wording errors.
+
 Automatic chat and the reference client's `--plan` mode distinguish common English and
 Vietnamese instructions from requests for guidance or a delay. For example, “How do I
 merge these PDFs?” and “Khoan gộp hai tệp PDF” both leave the files alone. Quoted
@@ -155,8 +169,9 @@ out of reverse proxy and firewall rules. Its internal API requires a fresh secre
 at startup. To run multiple servers, specify distinct `--mcp-worker-port` values or
 set `LLM_MCP_WORKER_PORT=0` for automatic assignment.
 
-The gateway checks permissions and resolves the tool mode on every call. The worker
-validates arguments, reads account-owned inputs, runs the operation and verifies its
+The gateway checks permissions, resolves the mode and validates the arguments against
+that operation before dispatch. The worker independently validates the arguments,
+reads account-owned inputs, runs the operation and verifies its
 output. The gateway saves successful outputs under the same quota lock as uploads.
 Translation inference runs on the existing model. The worker extracts the text and
 writes the translated file.
@@ -190,6 +205,12 @@ Discovery lists **35 public tools** for an unrestricted account. The 15 multi-mo
 cover the related operations described below. Parentheses in a table indicate a separate
 `mode` value. For example, call `edit_word` with `"mode":"comment"`, a file ID,
 a 1-based paragraph and a comment. Send only the fields for that mode.
+The MCP discovery schema includes conditional requirements and excludes fields that
+belong to other modes. For example, `find_files` with `mode` set to `list` rejects
+a search query, and `write_excel` with `mode` set to `create` rejects an existing
+file ID. The reference client keeps a compact function signature for the model and
+checks the full contract locally before calling MCP. A rejected proposal can get
+one correction. A submitted write is never retried automatically on failure.
 The chat host binds the mode and file IDs and offers at most three functions at once.
 It passes outputs directly to the next step, including a PDF table to a chart, research
 excerpts and links to slides, or translated slides to the speaker notes editor.

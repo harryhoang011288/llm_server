@@ -34,7 +34,7 @@ _GUIDANCE = re.compile(
     r"(?:what|where) (?:do|should|can|would) i (?:click|select|press|go|choose)|"
     r"where (?:is|can i find) (?:the )?(?:menu|button|option)|what(?: is|['’]s) the difference between|"
     r"what (?:does|do) .{0,100}\bmean|why (?:do|does|is|are|should|would)|"
-    r"(?<!khoảng )cách|(?<!tài liệu )(?<!sách )(?<!bản )hướng dẫn|làm sao|làm thế nào|"
+    r"(?<!khoảng )cách|(?<!tài liệu )(?<!sách )(?<!bản )(?<!buổi )hướng dẫn|làm sao|làm thế nào|"
     r"giải thích|tại sao|vì sao|khác gì|bước nào|các bước để|(?:bấm|nhấn|chọn) (?:vào )?đâu|"
     r"(?:menu|nút|lệnh|tùy chọn) nào|tùy chọn .{0,100}ở đâu|nghĩa là gì)\b"
 )

@@ -62,6 +62,19 @@ def arguments(raw, schema, *, web=False):
     return obj
 
 
+def _condition(obj, rule):
+    """Match only presence tests and literal mode discriminators. Ignore unsupported conditions."""
+    if not isinstance(rule, dict) or rule.keys() - {"required", "properties"}:
+        return None
+    required, props = rule.get("required", []), rule.get("properties", {})
+    if not isinstance(required, list) or not all(isinstance(k, str) for k in required):
+        return None
+    if not isinstance(props, dict) or not all(
+            isinstance(v, dict) and v.keys() == {"const"} and isinstance(v["const"], str) for v in props.values()):
+        return None
+    return all(k in obj for k in required) and all(k not in obj or obj[k] == v["const"] for k, v in props.items())
+
+
 def _validate(value, schema, path, depth):
     if depth > 32:
         raise ValueError("tool arguments nested too deeply")
@@ -75,11 +88,26 @@ def _validate(value, schema, path, depth):
               type(None): "null", int: "integer", float: "number"}[type(value)]
     if kind and actual not in types and not (actual == "integer" and "number" in types):
         raise ValueError(f"{path} must be {str(kind)[:100]}")
+    if isinstance(schema.get("const"), str) and value != schema["const"]:
+        raise ValueError(f"{path} must be {schema['const'][:100]}")
     options = schema.get("enum")
     if isinstance(options, list) and not any(value == x and isinstance(value, bool) == isinstance(x, bool)
                                               for x in options):
         raise ValueError(f"{path} must be one of {str(options)[:200]}")
     if actual == "object":
+        # Office families share a flat signature. Apply the selected mode's
+        # restrictions without evaluating arbitrary client schemas or references.
+        rules = schema.get("allOf")
+        if isinstance(rules, list) and len(rules) <= 32:
+            for rule in rules:
+                if isinstance(rule, dict) and "if" in rule:
+                    _validate(value, rule, path, depth + 1)
+        if "if" in schema and (matches := _condition(value, schema["if"])) is not None:
+            _validate(value, schema.get("then" if matches else "else"), path, depth + 1)
+        choices = schema.get("anyOf")
+        if isinstance(choices, list) and 0 < len(choices) <= 32:
+            if all(_condition(value, choice) is False for choice in choices):
+                raise ValueError(f"{path} does not match any allowed field combination")
         required = schema.get("required")
         for key in required if isinstance(required, list) else ():
             if isinstance(key, str) and key not in value:

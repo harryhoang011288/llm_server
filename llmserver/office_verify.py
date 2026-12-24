@@ -133,10 +133,14 @@ def artifact(store, op, args, result, ext, raw):
         doc = Document(buf)
         check(doc.paragraphs or doc.tables, "document body")
         if op == "word_create":
-            check(doc.paragraphs[0].text == args["title"], "document title")
+            check(doc.core_properties.title == args["title"], "document title")
             expected = [line[3:] if line.startswith("## ") else line for line in args["content"].splitlines()
                         if line.strip()]
-            check([p.text for p in doc.paragraphs[1:1+len(expected)]] == expected, "report content")
+            if args.get("include_heading", True):
+                expected.insert(0, args["title"])
+            if args["chart_file_id"]:
+                expected.append("")  # python-docx puts the drawing in its own paragraph.
+            check([p.text for p in doc.paragraphs] == expected, "report content")
             if args["chart_file_id"]:
                 chart = store.read(args["chart_file_id"], {"png"})
                 check(doc.inline_shapes and any(rel.reltype.endswith("/image") and rel.target_part.blob == chart
