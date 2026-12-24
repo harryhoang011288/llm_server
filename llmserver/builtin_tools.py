@@ -52,6 +52,17 @@ def _drop_thousands(text: str) -> str:
     return group.sub(fix, text)
 
 
+def _check_dots(text: str):
+    """25.000 is 25 thousand in Vietnamese and 25 in English, so it is refused like an unclear comma."""
+    for n in re.findall(r"(?<![\w.])[1-9]\d{0,2}(?:\.\d{3})+(?![\w.])", text):
+        whole = n.replace(".", "")
+        if n.count(".") > 1:
+            raise ValueError(f"write {n} without dots: {whole}")
+        if n.endswith("00"):
+            raise ValueError(f"unclear number {n}: write {whole} if its dot marks thousands (as in Vietnamese), "
+                             f"or {float(n):g} if it marks decimals")
+
+
 def calculate(expr: str):
     """Evaluates arithmetic safely (no eval): numbers, + - * / // % ** (or ^), parentheses and a
     few math functions. Refuses anything else, and numbers that would get huge."""
@@ -64,6 +75,7 @@ def calculate(expr: str):
     if len(text) > 500:
         raise ValueError("expression too long (max 500 characters)")
     text = text.replace("^", "**").replace("\u00d7", "*").replace("\u00f7", "/").replace("\u2212", "-")
+    _check_dots(text)
     text = _drop_thousands(text)
     text = re.sub(r"(\d+(?:\.\d+)?)\s*%(?!\s*[\d(a-z])", r"(\1/100)", text)  # 15% -> (15/100)
     tree = ast.parse(text, mode="eval")

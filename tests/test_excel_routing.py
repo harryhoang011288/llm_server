@@ -232,9 +232,17 @@ def test_no_action_after_refusal_or_guidance(prompt):
     assert not chat or not chat.stages
 
 
-def test_ambiguous_single_cell_edit():
+@pytest.mark.parametrize("prompt", [
+    "Đặt ô B2 thành 25.000", "Set cell B2 to 25.000", "Put 25.000 in cell B2", "Set cell B2 to 1.200.000",
+    "Set cells: B2 = 25.000; C2 = 26.000", "Preview: set B2 to 25.000",
+])
+def test_ambiguous_new_cell_values(prompt):
+    """25.000 was written as 25. No file shows what it means as a new value, in any language."""
+    chat = request_plan(prompt)
     with pytest.raises(ValueError, match="thousands"):
-        request_plan("Đặt ô B2 thành 25.000").spec("excel_write")
+        chat.spec(chat.stages[0][0])
+    assert request_plan("Set cell B2 to 12.5").spec("excel_write")[1]["rows"] == [[12.5]]
+    assert request_plan("Set cell B2 to 3.125").spec("excel_write")[1]["rows"] == [[3.125]]
 
 
 @pytest.mark.parametrize("prompt", [

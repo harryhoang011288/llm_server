@@ -344,7 +344,7 @@ function sendMessage() {
   followLatest();
   current.messages.push({ role: "user", createdAt: Date.now(), text, images: pendingImages.slice(), files: pendingFiles.slice() });
   if (current.title === "New chat")
-    current.title = (text || (pendingFiles[0] && pendingFiles[0].name) || "Image").replace(/\s+/g, " ").slice(0, 48);
+    current.title = shorten((text || (pendingFiles[0] && pendingFiles[0].name) || "Image").replace(/\s+/g, " "), 48);
   pendingImages = []; pendingFiles = []; renderAttachments();
   const chat = current;
   const prep = controller = new AbortController();
@@ -437,7 +437,7 @@ async function addDocument(f) {
     // A kept document can still be read in slices or converted by the Office tools.
     if (big && !j.preview && j.id && myTools.some(t => t.source === "Office MCP")) {
       const chars = Math.min(3000, Math.floor(limit / 3));
-      j.text = j.text.slice(0, chars) + "\n[Preview only]";
+      j.text = shorten(j.text, chars) + "\n[Preview only]";
       j.tokens_estimate = chars;
       j.truncated = true;
     } else if (big && !j.preview) {

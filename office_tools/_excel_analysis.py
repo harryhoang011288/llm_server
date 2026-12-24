@@ -2,13 +2,15 @@
 
 from collections import Counter, defaultdict
 from datetime import datetime
+from decimal import Decimal
 from io import BytesIO
 import json
 import operator
 import re
 from statistics import median
 
-from ._mcp_tables import MAX_CELLS, create, index, number, require, table, workbook, worksheet
+from . import _numbers
+from ._mcp_tables import MAX_CELLS, create, index, noted, number, require, table, workbook, worksheet
 from ._mcp_tables import values as cell_values
 
 _STATS = ("sum", "mean", "min", "max", "median", "count", "distinct")
@@ -21,18 +23,39 @@ _BLANK = (None, "")
 _AMOUNTS = {"en": re.compile(r"[+-]?(?:[0-9]+|[1-9][0-9]{0,2}(?:,[0-9]{3})+)(?:\.[0-9]+)?"),
             "vi": re.compile(r"[+-]?(?:[0-9]+|[1-9][0-9]{0,2}(?:\.[0-9]{3})+)(?:,[0-9]+)?")}
 _CURRENCY = re.compile(r"^(?:USD|VND|[$₫])\s*|\s*(?:USD|VND|[$₫đ])$", re.I)
+_DOTS = "dots"  # no locale in the request, but this column's dots mark thousands
 _MAX_TEXT = 10_000_000
+
+
+class _Columns:
+    """How each column of a table writes its numbers. A locale in the request wins. Without one, the column shows
+    whether 25.000 is 25 thousand, and the result says so if that is a guess."""
+
+    def __init__(self, headers, rows, locale):
+        self.headers, self.locale, self.notes = headers, locale, []
+        self.dots = _numbers.Dots(headers, rows)
+
+    def style(self, column, *more):
+        if self.locale:
+            return self.locale
+        thousands, note = self.dots.column(index(self.headers, column), *more)
+        self.notes.append(note)
+        return _DOTS if thousands else ""
 
 
 def _numeric(value, locale):
     # Spreadsheet numbers already have a numeric type. Apply the locale only to text.
+    if isinstance(value, Decimal):
+        return value
     if type(value) not in (str, int, float) or type(value) is int and value.bit_length() > 336:
         return None
     if isinstance(value, str):
         if len(value) > 128:
             return None
         value = value.strip()
-        if locale:
+        if locale == _DOTS or not locale and _numbers.dong(value):
+            value = _numbers.plain(value, bool(locale))
+        elif locale:
             # A second currency marker must not disappear during normalization.
             value = _CURRENCY.sub("", value, count=1)
             if not _AMOUNTS[locale].fullmatch(value):
@@ -63,7 +86,7 @@ def _typed(value, kind, locale):
     return str(value)
 
 
-def _condition(clause, locale):
+def _condition(clause, locale, columns=None):
     require(isinstance(clause, dict) and {"column", "operator"} <= clause.keys()
             and clause.keys() <= {"column", "operator", "value", "type"}
             and isinstance(clause["column"], str) and clause["column"].strip(),
@@ -84,7 +107,14 @@ def _condition(clause, locale):
         require(kind == "text", "Use contains with text.")
         needle = str(literal).casefold()
         return lambda v: v not in _BLANK and needle in str(v).casefold()
-    expected = _typed(literal, kind, locale)
+    wanted = locale
+    if kind == "number" and not locale:
+        text = [literal] if isinstance(literal, str) else []
+        locale = columns.style(clause["column"], *text) if columns else ""
+        # 1.200.000 and 12.5 mean the same with any file. 25.000 is read like this column.
+        if text and _numbers.typed(literal, locale == _DOTS) and _numbers.plain(literal, True):
+            wanted = _DOTS
+    expected = _typed(literal, kind, wanted)
     return lambda v: v not in _BLANK and _COMPARISONS[op](_typed(v, kind, locale), expected)
 
 
@@ -250,11 +280,12 @@ def _source(store, file_id, sheet, q, prefix=""):
         options["arithmetic"] = True
     headers, rows = table(store, file_id, sheet, **options)
     _check_cells(rows, headers)
+    columns = _Columns(headers, rows, q.get("locale", ""))
     if "filters" in q:
-        rules = [(index(headers, c["column"]), _condition(c, q.get("locale"))) for c in q["filters"]]
+        rules = [(index(headers, c["column"]), _condition(c, q.get("locale"), columns)) for c in q["filters"]]
         match = any if q.get("match") == "any" else all
         rows = [r for r in rows if match(test(r[pos]) for pos, test in rules)]
-    return headers, rows
+    return headers, rows, columns
 
 
 def _plain(n):
@@ -267,33 +298,41 @@ def _identity(value):
     return type(value) is bool, value
 
 
-def _stat(values, op, locale, totals=None):
+def _styles(q, op, columns):
+    """How to read the value column and, for a percentage, the total column."""
+    if op in ("count", "distinct"):
+        return "", ""
+    return columns.style(q["column"]), columns.style(q["total_column"]) if "total_column" in q else ""
+
+
+def _stat(values, op, styles, totals=None):
     present = [v for v in values if v not in _BLANK]
     if op == "count":
         return len(present)
     if op == "distinct":
         return len(set(map(_identity, present)))
     require(present, "No nonblank values to analyze.")
-    numbers = [_typed(v, "number", locale) for v in present]
+    numbers = [_typed(v, "number", styles[0]) for v in present]
     if op in ("growth", "percentage"):
         if op == "growth":
             require(len(numbers) >= 2, "Growth requires at least two values.")
             numerator, denominator = numbers[-1] - numbers[0], numbers[0]
         else:
             numerator = sum(numbers)
-            denominator = sum(_typed(v, "number", locale) for v in totals if v not in _BLANK)
+            denominator = sum(_typed(v, "number", styles[1]) for v in totals if v not in _BLANK)
         require(denominator, "Cannot divide by zero.")
         return _plain(100 * numerator / denominator)
     reduce = {"sum": sum, "mean": lambda ns: sum(ns) / len(ns), "min": min, "max": max, "median": median}
     return _plain(reduce[op](numbers))
 
 
-def _group(headers, rows, q, op):
+def _group(headers, rows, q, op, columns):
     keys = q["group_by"]
     positions = [index(headers, k) for k in keys]
     pivot = index(headers, q["pivot_by"]) if "pivot_by" in q else None
     value = index(headers, q["column"])
     total = index(headers, q["total_column"]) if "total_column" in q else None
+    styles = _styles(q, op, columns)
     groups = defaultdict(lambda: defaultdict(list))
     labels = {}
     default_label = f"{op.title()} of {q['column']}"
@@ -313,7 +352,7 @@ def _group(headers, rows, q, op):
         for label in labels:
             members = buckets.get(label)
             if members:
-                result.append(_stat([r[value] for r in members], op, q.get("locale"),
+                result.append(_stat([r[value] for r in members], op, styles,
                                     [r[total] for r in members] if total is not None else None))
             else:
                 result.append(None)
@@ -362,12 +401,27 @@ def _rectangle(store, file_id, sheet, bounds, arithmetic=False):
     return title, cells, (c-a+1)*(d-b+1)
 
 
+def _rectangle_numbers(cells, bounds, locale):
+    """The numbers in a flattened rectangle. Each column shows how it writes them."""
+    from openpyxl.utils import get_column_letter
+
+    a, b, c, d = bounds
+    width = c-a+1
+    names = [f"{get_column_letter(i)}{b}:{get_column_letter(i)}{d}" for i in range(a, c+1)]
+    columns = _Columns(names, [cells[i:i+width] for i in range(0, len(cells), width)], locale)
+    styles = [columns.style(name) for name in names]
+    return [_typed(v, "number", styles[i % width]) for i, v in enumerate(cells)], columns.notes
+
+
 def _range_analysis(store, file_id, sheet, q):
-    title, cells, expected = _rectangle(store, file_id, sheet, _range_bounds(q), q.get("arithmetic"))
+    bounds = _range_bounds(q)
+    title, cells, expected = _rectangle(store, file_id, sheet, bounds, q.get("arithmetic"))
+    numbers, notes = [], []
     # Read-only iterators may omit trailing empty rows, including an entirely empty selection.
     if any(name not in _RANGE_UNITS for name in q["statistics"]):
         require(len(cells) == expected and all(v not in _BLANK for v in cells),
                 "Choose a range without blanks for numeric statistics.")
+        numbers, notes = _rectangle_numbers(cells, bounds, q.get("locale"))
     statistics = {}
     for name in q["statistics"]:
         if name in ("duplicates", "unique"):
@@ -375,9 +429,9 @@ def _range_analysis(store, file_id, sheet, q):
             require(not preview["preview_truncated"], "Too many values. Choose a smaller range.")
             statistics[name] = preview["rows"]
         else:
-            statistics[name] = _stat(cells, name, q.get("locale"))
+            statistics[name] = _stat(cells if name in _RANGE_UNITS else numbers, name, ("", ""))
     return {"kind": "range", "sheet": title, "cell_range": q["range"].upper(), "statistics": statistics,
-            "units": {name: _RANGE_UNITS.get(name, "source cell values") for name in statistics}}
+            "units": {name: _RANGE_UNITS.get(name, "source cell values") for name in statistics}, **noted(*notes)}
 
 
 def _scenario(store, file_id, sheet, q):
@@ -388,26 +442,30 @@ def _scenario(store, file_id, sheet, q):
         left, top, right, _ = bounds
         title, values, expected = _rectangle(store, file_id, sheet, bounds, q.get("arithmetic"))
         require(len(values) == expected, "Use a complete range of numbers.")
+        amounts, notes = _rectangle_numbers(values, bounds, q.get("locale"))
         width = right-left+1
         labels = [f"{get_column_letter(left+i%width)}{top+i//width}" for i in range(expected)]
         costs = None
         source = {"sheet": title, "range": q["range"]}
     else:
-        headers, rows = _source(store, file_id, sheet, q)
-        pos = index(headers, q["column"])
-        cost = index(headers, q["cost_column"]) if "cost_column" in q else None
-        values = [row[pos] for row in rows]
-        costs = [row[cost] for row in rows] if cost is not None else None
+        headers, rows, columns = _source(store, file_id, sheet, q)
+
+        def read(name):
+            pos, style = index(headers, name), columns.style(name)
+            return [_typed(row[pos], "number", style) for row in rows]
+
+        amounts = read(q["column"])
+        costs = read(q["cost_column"]) if "cost_column" in q else None
+        notes = columns.notes
         labels = list(range(1, len(rows)+1))
         source = {k: q[k] for k in ("column", "cost_column") if k in q}
-    require(values, "Select at least one value.")
+    require(amounts, "Select at least one value.")
     factor = 1 + number(q["percent"])/100
     current = projected = 0
     minimum = maximum = None
     examples = []
-    for i, value in enumerate(values):
-        amount = _typed(value, "number", q.get("locale"))
-        cost = _typed(costs[i], "number", q.get("locale")) if costs is not None else 0
+    for i, amount in enumerate(amounts):
+        cost = costs[i] if costs is not None else 0
         before, after = amount-cost, amount*factor-cost
         minimum = after if minimum is None else min(minimum, after)
         maximum = after if maximum is None else max(maximum, after)
@@ -416,11 +474,11 @@ def _scenario(store, file_id, sheet, q):
         if i < 100:
             examples.append([labels[i], _plain(before), _plain(after)])
     preview = _preview(["Cell" if bounds else "Record", "Current", "Projected"], examples)
-    return {**source, **preview, "kind": "scenario", "percent": q["percent"], "count": len(values),
-            "projected_mean": _plain(projected/len(values)), "projected_min": _plain(minimum),
-            "projected_max": _plain(maximum), "current_mean": _plain(current/len(values)),
+    return {**source, **preview, "kind": "scenario", "percent": q["percent"], "count": len(amounts),
+            "projected_mean": _plain(projected/len(amounts)), "projected_min": _plain(minimum),
+            "projected_max": _plain(maximum), "current_mean": _plain(current/len(amounts)),
             "current_total": _plain(current), "projected_total": _plain(projected), "change": _plain(projected-current),
-            "preview_truncated": len(preview["rows"]) < len(values)}
+            "preview_truncated": len(preview["rows"]) < len(amounts), **noted(*notes)}
 
 
 def analyze(store, file_id, sheet, analysis):
@@ -431,7 +489,12 @@ def analyze(store, file_id, sheet, analysis):
     if isinstance(q, dict) and q.get("kind") == "range":
         return _range_analysis(store, file_id, sheet, q)
     validate_analysis(q)
-    headers, rows = _source(store, file_id, sheet, q)
+    headers, rows, columns = _source(store, file_id, sheet, q)
+    result = _analysis(headers, rows, columns, q)
+    return {**result, **noted(*columns.notes)}
+
+
+def _analysis(headers, rows, columns, q):
     kind = q["kind"]
     result = {"kind": kind, "matched_rows": len(rows)}
     col = index(headers, q["column"]) if "column" in q else None
@@ -439,13 +502,14 @@ def analyze(store, file_id, sheet, analysis):
         report = []
         for i in [col] if col is not None else range(len(headers)):
             values = [r[i] for r in rows if r[i] not in _BLANK]
-            nums = [x for v in values if (x := _numeric(v, q.get("locale"))) is not None]
+            style = columns.style(headers[i])
+            nums = [x for v in values if (x := _numeric(v, style)) is not None]
             stats = [_plain(n) for n in (min(nums), max(nums), sum(nums)/len(nums), median(nums))] if nums else [None]*4
             report.append([headers[i], len(rows)-len(values), len(nums), len(set(map(_identity, values))), *stats])
         return {**result, **_preview(["Column", "Missing", "Numeric", "Distinct", "Min", "Max", "Mean", "Median"], report)}
     result["column"] = q["column"]
     if "group_by" in q:
-        return {**result, **_preview(*_group(headers, rows, q, kind))}
+        return {**result, **_preview(*_group(headers, rows, q, kind, columns))}
     values = [r[col] for r in rows]
     if kind == "lookup":
         preview = _preview([q["column"]], values)
@@ -460,7 +524,7 @@ def analyze(store, file_id, sheet, analysis):
     if kind == "percentage":
         denominator = index(headers, q["total_column"])
         totals = [r[denominator] for r in rows]
-    return {**result, "value": _stat(values, kind, q.get("locale"), totals)}
+    return {**result, "value": _stat(values, kind, _styles(q, kind, columns), totals)}
 
 
 def _keyed(rows, pos):
@@ -473,8 +537,8 @@ def _keyed(rows, pos):
 
 
 def _combine(left, right, q):
-    headers, rows = left
-    other, records = right
+    headers, rows, columns_left = left
+    other, records, columns_right = right
     kind = q["kind"]
     if kind == "consolidate":
         require(set(headers) == set(other), "Consolidation requires the same set of column names.")
@@ -505,6 +569,7 @@ def _combine(left, right, q):
     else:
         a = index(headers, q["column"])
         b = index(other, q.get("other_column", q["column"]))
+        styles = columns_left.style(headers[a]), columns_right.style(other[b])
         columns = ["Key", "Status", "Left", "Right", "Difference"]
     for label in dict.fromkeys((*left_rows, *right_rows)):
         before, after = left_rows.get(label), right_rows.get(label)
@@ -517,8 +582,8 @@ def _combine(left, right, q):
                     if _identity(before[i]) != _identity(after[j]) and not (before[i] in _BLANK and after[j] in _BLANK):
                         out.append([label, "Changed", name, before[i], after[j]])
         else:
-            x = _typed(before[a], "number", q.get("locale")) if before else None
-            y = _typed(after[b], "number", q.get("locale")) if after else None
+            x = _typed(before[a], "number", styles[0]) if before else None
+            y = _typed(after[b], "number", styles[1]) if after else None
             out.append([label, status or ("Matched" if x == y else "Mismatch"), _plain(x) if before else None,
                         _plain(y) if after else None, None if status else _plain(x-y)])
         require((len(out) + 1) * len(columns) <= MAX_CELLS, "Too many differences to export.")
@@ -543,13 +608,14 @@ def _distinct_sources(store, file_id, sheet, q):
 def _export_result(store, file_id, sheet, analysis):
     """Recompute from the owned source. Never export assistant prose or truncated row previews."""
     data = analyze(store, file_id, sheet, analysis)
+    notes = [data.get("note", "").removesuffix(".")]
     if data["kind"] == "scenario":
         keys = ["percent", "count", "current_total", "projected_total", "change", "projected_mean",
                 "projected_min", "projected_max"]
-        return keys, [[data[k] for k in keys]]
+        return keys, [[data[k] for k in keys]], notes
     if data["kind"] == "range":
-        return ["Range", *data["statistics"]], [[data["cell_range"], *data["statistics"].values()]]
-    return ["Column", data["kind"]], [[data["column"], data["value"]]]
+        return ["Range", *data["statistics"]], [[data["cell_range"], *data["statistics"].values()]], notes
+    return ["Column", data["kind"]], [[data["column"], data["value"]]], notes
 
 
 def _export_rows(store, file_id, sheet, query, other_file_id):
@@ -558,26 +624,31 @@ def _export_rows(store, file_id, sheet, query, other_file_id):
     if q["kind"] in _BINARY and (not other_file_id or file_id == other_file_id):
         _distinct_sources(store, file_id, sheet, q)
     if q["kind"] == "result":
-        headers, rows = _export_result(store, file_id, sheet, q["analysis"])
+        headers, rows, notes = _export_result(store, file_id, sheet, q["analysis"])
     else:
-        headers, rows = _source(store, file_id, sheet, q)
+        headers, rows, columns = _source(store, file_id, sheet, q)
+        notes = columns.notes
     if q["kind"] in _BINARY:
         other = _source(store, other_file_id or file_id, q.get("other_sheet", ""), q, "other_")
-        headers, rows = _combine((headers, rows), other, q)
+        headers, rows = _combine((headers, rows, columns), other, q)
+        notes = notes + other[2].notes
     elif q["kind"] in ("aggregate", "pivot"):
-        headers, rows = _group(headers, rows, q, q.get("operation", "sum"))
+        headers, rows = _group(headers, rows, q, q.get("operation", "sum"), columns)
+        columns = _Columns(headers, rows, q.get("locale", ""))  # the results have columns of their own
     require(len(headers) == len(set(headers)), "Output labels conflict. Rename the source columns.")
     if "sort_by" in q:
         pos = index(headers, q["sort_by"])
         nonblank = [r for r in rows if r[pos] not in _BLANK]
-        kind = q.get("sort_type")
+        kind, locale = q.get("sort_type"), q.get("locale")
+        if kind in (None, "number"):
+            locale = columns.style(q["sort_by"])
         if kind is None:
-            numbers = [_numeric(r[pos], q.get("locale")) for r in nonblank]
+            numbers = [_numeric(r[pos], locale) for r in nonblank]
             require(None not in numbers or all(v is None for v in numbers),
                     "Choose an explicit sort_type for a mixed column.")
             kind = "text" if None in numbers else "number"
         keys = ([str(r[pos]).casefold() for r in nonblank] if kind == "text" else
-                [_typed(r[pos], kind, q.get("locale")) for r in nonblank])
+                [_typed(r[pos], kind, locale) for r in nonblank])
         order = sorted(range(len(keys)), key=keys.__getitem__, reverse=q.get("sort") == "desc")
         rows = [nonblank[i] for i in order] + [r for r in rows if r[pos] in _BLANK]
     matched = len(rows)
@@ -587,7 +658,7 @@ def _export_rows(store, file_id, sheet, query, other_file_id):
     # A many-to-one join may repeat a large string across many rows.
     require(sum(len(v) for r in rows for v in r if isinstance(v, str)) <= _MAX_TEXT,
             "Table text too large. Reduce the selected range.")
-    result = {"sheet": "Data", "matched_rows": matched, "saved_rows": len(rows)}
+    result = {"sheet": "Data", "matched_rows": matched, "saved_rows": len(rows), **noted(*notes)}
     if len(json.dumps(headers, ensure_ascii=False)) <= 4000:
         result["columns"] = headers
     return [headers, *rows], result

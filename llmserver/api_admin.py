@@ -226,7 +226,7 @@ def register(app, deps):
             if body.keys() & {"parallel", "ctx", "draft", "draft_model", "adaptive_draft", "auto_ctx",
                               "kv_cache", "prompt_cache_mb"}:
                 candidate, changes = engine_changes(body)
-                if backend.status == "loading" or sched.active or sched.waiting:
+                if sched.active or sched.waiting:
                     raise HTTPException(409, "Wait for loading and replies to finish")
                 restart = backend.status != "ok" or any(
                     getattr(candidate, k) != getattr(backend.args, k, None) for k in changes)

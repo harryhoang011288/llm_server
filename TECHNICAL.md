@@ -566,7 +566,8 @@ as the revision change. A layout row records message count and serialized messag
 bytes excluding separators. New turns append a question and placeholder. Finalization
 reads and updates the last reply, with a full lookup for older approvals. All rows
 use the owner and chat ID. Deleting the chat removes the layout and messages.
-GET assembles a consistent snapshot. Transcript construction still reads the history,
+GET assembles a consistent snapshot. `chat_store.read()` drops half an emoji that an older page saved in a
+message, because UTF-8 can't hold it and the reply failed. Transcript construction still reads the history,
 and a full client PUT still compares serialized messages. Keep a verified format 1
 backup for downgrades. Never open a converted database with an old gateway.
 
@@ -1043,7 +1044,7 @@ Files starting with `_` or `.` are skipped. `ctx` (`ToolContext`): `user`, `role
 
 | Built-in | Parameters | What it does |
 |---|---|---|
-| `calculator` | `expression` | `calculate()`: parses with `ast` and evaluates only numbers, `+ - * / // % **` (`^` = power, `×`, `÷`, `1,234` and `15%` understood; `gcd(12,180)` keeps two numbers, and a call whose commas make sense both ways, like `max(1,200,3,400)`, is refused with a hint), parentheses, `pi/e/tau`, `abs/min/max/round` and `math` functions (sqrt, log, log10, log2, exp, trig, factorial ≤ 400, gcd, lcm, hypot…). No names, attributes, strings, lists or lambdas. Results over ~1000 digits, huge powers, 500+ characters or 300+ syntax nodes are refused. Returns `"<expr> = <result>"` (floats to 12 significant digits). |
+| `calculator` | `expression` | `calculate()`: parses with `ast` and evaluates only numbers, `+ - * / // % **` (`^` = power, `×`, `÷`, `1,234` and `15%` understood; `gcd(12,180)` keeps two numbers, and a call whose commas make sense both ways, like `max(1,200,3,400)`, is refused with a hint, as are `25.000` and `1.500.000`, which are thousands in Vietnamese; `3.125` is a decimal), parentheses, `pi/e/tau`, `abs/min/max/round` and `math` functions (sqrt, log, log10, log2, exp, trig, factorial ≤ 400, gcd, lcm, hypot…). No names, attributes, strings, lists or lambdas. Results over ~1000 digits, huge powers, 500+ characters or 300+ syntax nodes are refused. Returns `"<expr> = <result>"` (floats to 12 significant digits). |
 | `get_datetime` | `timezone` (optional IANA) | Day, date, time, zone and UTC offset, plus ISO 8601. Default zone: the request's `timezone`, else the server's. Uses `zoneinfo` (+ `tzdata` package on Windows, installed by both installers). |
 | `read_url` | `url` | Fetches with `safe_get()` (12 s, 3 MB), reads HTML (title + text), text/JSON/XML, and PDF (via `extract_text`); other types refused. Only links/sites in the user's own messages (§5.7). `REQUIRES = "web"`. |
 
@@ -1060,17 +1061,34 @@ problem). Each can be switched off in Manage tools and limited per member like a
 | Tool | File | What it does | Needs |
 |---|---|---|---|
 | `make_file` | `make_file.py` | `format` docx / xlsx / pptx, `title`, `content` (Markdown), `file_name`, `totals` (Excel). Word: headings, paragraphs, bullet/numbered lists (nested), bold/italic/code, links as "text (url)", tables, code blocks. Excel: one sheet per Markdown table (sheet named after the `##` heading above it), else CSV/TSV text; numbers, money, percents and ISO dates become real values with formats (codes with a leading zero, `+` phone numbers and numbers of 16+ digits stay text); bold header, frozen first row, filter, widths; `totals` adds a Total row of `=SUM()` for columns that are mostly numbers (not percents). PowerPoint 16:9: title slide, one slide per `#`/`##` heading ("Slide 2:" prefixes dropped), 14 lines per slide (then "(cont.)"), tables on their own slide, `Notes: …` → speaker notes. Result to the model: "Saved X (size, summary). The user now sees a download button…". | python-docx, openpyxl, python-pptx; `ctx.save_file` |
-| `analyze_table` | `analyze_table.py` | `operation` describe / total / group / top / rows; `column`, `function` (sum, average, count, min, max, median, count_distinct), `by`, `period` (day…year for a date column), `across` (pivot, ≤12 columns), `where` (`Region = North and Amount > 1000`; `>= <= != > < = contains, not contains, starts with, in A, B, is empty`; a date covers its whole day, month or year, `> 2026-03` = after March; empty and non-number cells never match `<`/`>`; unclear dates and text compared with numbers are errors; no `or`), `order`, `limit` (≤100), `columns`, `file`, `sheet`. Header row found among the first 10 rows; column names matched loosely ("amount" → "Amount (USD)"); text numbers parsed per column (`1,234.5`, `1.234,5` when the column or a `;` CSV shows that style, `$`, `₫`, `%`, `(5)`). Reads `ctx.files` (kept originals: whole file) or, without them, the `<file name=…>` text the web client put in the chat (Excel: first 5,000 rows per sheet, and the result says so). Caps: 30 MB, 500,000 rows, 5,000,000 cells. Read-only. | openpyxl |
+| `analyze_table` | `analyze_table.py` | `operation` describe / total / group / top / rows; `column`, `function` (sum, average, count, min, max, median, count_distinct), `by`, `period` (day…year for a date column), `across` (pivot, ≤12 columns), `where` (`Region = North and Amount > 1000`; `>= <= != > < = contains, not contains, starts with, in A, B, is empty`; a date covers its whole day, month or year, `> 2026-03` = after March; empty and non-number cells never match `<`/`>`; unclear dates and text compared with numbers are errors; no `or`), `order`, `limit` (≤100), `columns`, `file`, `sheet`. Header row found among the first 10 rows; column names matched loosely ("amount" → "Amount (USD)"); text numbers parsed per column (`1,234.5`, `1.234,5` or `25.000` when the table shows that style, see "What a dot marks" below, `$`, `₫`, `%`, `(5)`). Reads `ctx.files` (kept originals: whole file) or, without them, the `<file name=…>` text the web client put in the chat (Excel: first 5,000 rows per sheet, and the result says so). Caps: 30 MB, 500,000 rows, 5,000,000 cells. Read-only. | openpyxl |
 | `convert_units` | `convert.py` | `value`, `from_unit`, `to_unit`; pint plus aliases (°C/°F, sq ft, m2, kph, mph, L/100km ↔ mpg, GB…). `Mb`/`Gb` are bits, `MB`/`GB` and all-lowercase `mb`/`gb` bytes. | pint |
 | `convert_currency` | `convert.py` | `amount`, `from_currency`, `to_currency` (codes or common names: dollar, euro, yen, dong…). Rates from open.er-api.com, then the jsDelivr currency-api as fallback (both free, no key), via `ctx.fetch` (public addresses only), cached 6 h per base currency; the answer names the rate date and source and that banks add a margin. If no feed answers, the error tells the model not to give a rate from memory. `REQUIRES = "web"`. | web access |
 
+**What a dot marks.** `25.000` is 25 thousand in Vietnam and 25 in English. `office_tools/_numbers.py` decides it for
+the table tools, `make_file`, the Office steps and the checks of their results. A `locale` in an Excel `analysis` or
+`query` wins over it.
+
+- `Dots.column()` looks at the whole column first. `1.200.000`, `1.234,5`, `12,5` or an amount in đồng (`₫`, `đ`, `VND`, also
+  in the heading) mean thousands; `12.5` and `0.125` mean decimals. A `;` CSV counts as thousands.
+- Nothing in the column settles it: other columns with such numbers, Vietnamese text and amounts that all end in `00`
+  each count as one sign. Two make it thousands. With one it is a guess, and without any it stays a decimal. In
+  both cases the reply says how the number was read. A table with `1,234.50` in it is English.
+- A number in a request is read like the column it is compared with (`typed()`). In an Office filter, `1.200.000` and
+  `100.000đ` become plain digits first, and `5 triệu` or `100k` are asked back (`office_queries.py`). A Vietnamese
+  request with `25.000` or `1.200.000` is asked back as well (`office_excel.ambiguous_number()`). The tools with a
+  `decimal_comma` option refuse `25.000` until the call sets it. New cell values ask for plain digits, because no file
+  shows what the dot means.
+- Phone numbers, IDs and IP addresses written with dots (`090.123.456`, `192.168.100.200`) stay text. A version like
+  `1.100.200` is read as a number.
+
 **Spreadsheet exports (Phase 8F).** `office_tools/spreadsheets.py` registers two disabled-by-default tools. Enable each separately and keep the existing member allowlist. The browser uses its spreadsheet preview when any of the table tools is selected. Exports require the retained original from the current request. Exact file and sheet selection avoids guessing between similar names. The stricter reader shares the analyzer's ZIP guards and number patterns but skips its fuzzy headers, automatic numeric conversions and fallback to pasted text. Results use the normal owner-only download events and refuse to evict files for quota space.
 
-- `transform_table` takes optional `file`, `sheet`, `delimiter` and `format` (xlsx by default, or csv). Operations run in this order: `drop_empty`, `where`, `replace` (column, find, value), `split` (column, separator, names), `combine` (columns, separator, name), `numbers`, `dates`, `unique_by` (first row per nonempty key), `group_by` with optional `sum`, `sort_by` with optional `numeric_sort` and `descending`, `columns`, then `rename` (old-to-new mapping). Column lists are arrays. Filters join exact = or !=, case-insensitive contains, or numeric >, >=, <, <= clauses with and. Use `decimal_comma` for 1.234,56. Date inputs default to YYYY-MM-DD, with %d/%m/%Y and %m/%d/%Y also available through `date_format`. Group results include Count and Sum followed by the source name. Example: `{"file":"sales.csv","group_by":["Region"],"sum":["Amount"]}`.
+- `transform_table` takes optional `file`, `sheet`, `delimiter` and `format` (xlsx by default, or csv). Operations run in this order: `drop_empty`, `where`, `replace` (column, find, value), `split` (column, separator, names), `combine` (columns, separator, name), `numbers`, `dates`, `unique_by` (first row per nonempty key), `group_by` with optional `sum`, `sort_by` with optional `numeric_sort` and `descending`, `columns`, then `rename` (old-to-new mapping). Column lists are arrays. Filters join exact = or !=, case-insensitive contains, or numeric >, >=, <, <= clauses with and. Use `decimal_comma` for 1.234,56 and for 25.000 as 25 thousand. Date inputs default to YYYY-MM-DD, with %d/%m/%Y and %m/%d/%Y also available through `date_format`. Group results include Count and Sum followed by the source name. Example: `{"file":"sales.csv","group_by":["Region"],"sum":["Amount"]}`.
 - `compare_tables` takes `before`, `after`, `keys` and optional `before_sheet`, `after_sheet`, `columns` and `delimiter`. Columns may be reordered. Specify a common subset for different schemas. By default values compare as case-sensitive text. Empty keys fail. Duplicate keys are isolated before generating added, removed and changed records. Example: `{"before":"old.csv","after":"new.csv","keys":["Invoice","Line"]}`.
 - No code execution or formula evaluation. Strings are explicit text cells in XLSX. Formula-like CSV fields are refused. Input limits per file are 30 MB, 100,000 data rows, 256 columns, 500,000 cells and 12 million text characters. Outputs have a 30 MB limit, at most twice the row, cell and text budgets and 32,767 characters per cell. XLSX output uses write-only mode. Checks during loading and before saving enforce a cooperative 50-second budget inside the 60-second registry timeout.
 
-**Excel reports (Phase 8G).** The three opt-in tools in `office_tools/reports.py` share the Phase 8F reader, deadlines, quota protections and workbook writer. Each produces one private XLSX. The existing `compare_tables` also accepts optional amount fields. Keys are exact text, including leading zeros. For numeric inputs use plain numbers and specify `decimal_comma: true` for comma decimals. Decimal operations reject invalid inputs instead of guessing a zero.
+**Excel reports (Phase 8G).** The three opt-in tools in `office_tools/reports.py` share the Phase 8F reader, deadlines, quota protections and workbook writer. Each produces one private XLSX. The existing `compare_tables` also accepts optional amount fields. Keys are exact text, including leading zeros. For numeric inputs use plain numbers and specify `decimal_comma: true` for comma decimals and dotted thousands. Decimal operations reject invalid inputs instead of guessing a zero.
 
 - `merge_tables` takes `{"mode":"append","sources":[{"file":"sales.xlsx","sheet":"Jan"},{"file":"sales.xlsx","sheet":"Feb"}]}`. Each source supports a delimiter for text data. Supply 2–20 distinct sources with identical sets of headings. Combined inputs are capped at 200,000 rows, one million cells and 24 million text characters. For a one-to-one join, use two sources, `keys` and mode `inner`, `left` or `full`. The tool prefixes overlapping right-hand fields with `Right.` and checks the maximum possible output cell count before joining.
 - `compare_tables` accepts `{"before":"old.csv","after":"new.csv","keys":["Invoice","Line"],"amounts":["Net"],"tolerance":"0.01"}`. Tolerance is a nonnegative dot-decimal string, default zero. Changes excludes numeric differences within the threshold. Variances shows all nonzero matched differences, after minus before. Balances covers every input record, including unmatched and duplicate keys. Non-amount fields retain exact matching.
@@ -1313,7 +1331,9 @@ process exits (last 25 log lines reported).
 - `Q4/model.gguf` is saved as `Q4-model.gguf` (`ModelManager.local_name`), so files with the same
   name in different repo folders don't replace each other.
 - Split GGUFs (`-0000n-of-0000m`) are hidden; a vision projector (`mmproj*.gguf`) in the same
-  folder is used automatically on activation.
+  folder is used automatically on activation, if it was made for the model: the width it projects to
+  (`clip.vision.projection_dim` in its header) must be the model's `embedding_length` (`models.vision_file()`).
+  llama-server exits when they differ. A file that doesn't name its width is used.
 - **Fit label**: need = file size + 1.2 GB (+0.9 GB with vision) vs total VRAM from `nvidia-smi`:
   `fits` if ≤ VRAM, `tight` if ≤ VRAM + 2.5 GB, else `too big`.
 
@@ -1570,7 +1590,10 @@ The 11, 15 and 22 GB presets also get the **draft model** `unsloth/Qwen3.5-0.8B-
 `Qwen3.5-0.8B-Q8_0.gguf` (0.81 GB; `draft_url` in the `recommend` output; §31). Not the 8 GB one
 (the 9B model and its vision file nearly fill it) or the 35B-A3B MoE one (no gain expected).
 
-Vision files come from the same repo (`mmproj-BF16.gguf`, then `mmproj-F16.gguf`). All preset file
+Vision files come from the same repo (`mmproj-BF16.gguf`, then `mmproj-F16.gguf`). The installers ask
+`llm_server.py vision --model <file> [--url <where it came from>]` for `{"file", "urls"}`: the vision file next to
+the model, else where its own repository has one (known from the URL, the folder `<owner>__<repo>` or a preset with that file name).
+A model without one stays text-only. All preset file
 names (9B Q4_K_M/Q8_0, 27B Q4_K_M 16.7 GB, 35B-A3B Q4_K_M 22.0 GB, their mmproj files, the 2B/4B CPU
 presets and nomic-embed Q8_0) were checked on Hugging Face on 2026-12-20: all exist.
 
@@ -1588,24 +1611,33 @@ stateDiagram-v2
   [*] --> loading
   loading --> ok: engine healthy
   loading --> error: load failed
-  ok --> loading: exited / 6 failed health checks (watchdog restart)
+  ok --> loading: exited (at once) / 6 failed health checks (watchdog restart)
   error --> loading: watchdog retry
   ok --> loading: switch() (deliberate, resets counter)
   error --> gave_up: 5 restarts in 10 min
   gave_up --> loading: switch() / apply settings / server restart
 ```
 
-- Check every 10 s: process exit → restart; health request failing 6 times in a row (each with a
-  10 s timeout; any HTTP answer counts as alive) → restart; status `error` → retry (covers GPU
-  driver not ready at boot).
+- Check every 10 s: health request failing 6 times in a row (each with a 10 s timeout; any HTTP
+  answer counts as alive) → restart; status `error` → retry (covers GPU driver not ready at boot).
+- A process exit is noticed within half a second (`next_check()`) and restarted after the back-off.
+  The status follows the process (`crashed()`), so it is `loading` from the first moment. Requests then
+  wait as for any loading model: apps up to 120 s (`LOADING_WAIT`), while the chat page gets `503`, shows
+  it and sends again. A chat that was queued or between two rounds waits in `ModelHolder.stream()`. Only
+  the reply that was being written fails.
+- In a crash the engine's connections close a moment before its process ends, longer with a GPU to free.
+  A chat it refuses in that moment (`httpx.ConnectError`) never reached it, so `ends()` waits for the end
+  of the process and the chat goes to the next engine. If the process goes on running, the error is shown.
+  Texts for the embedding engine are handled the same way.
+- During the back-off another model or other settings can still be chosen. They start at once and the
+  watchdog leaves them alone (`ModelHolder.starting` is true only while an engine is being started).
 - The embedding engine (`EmbedHolder`) has its own watchdog with the same limits: it restarts the
-  engine after an exit and also after a failed load.
+  engine after an exit and also after a failed load. Indexing and `/v1/embeddings` wait for it.
 - `_respawn()` sets status to `loading` immediately, closes the old process (terminate → 5 s →
   kill), starts a new load thread.
 - Every spawned process is tracked in `_ENGINES` and stopped on shutdown, including one still
   loading.
 - Exposed in `/health` → `watchdog: {restarts, last: {time, reason, detail}, gave_up, embed_restarts}`.
-- The embedding engine is restarted on exit with the same limits.
 
 ### 13.2 Process watchdog (`supervise.py`)
 
@@ -1765,16 +1797,18 @@ notes and the recent unsummarized turns are unchanged.
 1. Check NVIDIA driver (`nvidia-smi`; driver ≥ 528; warn under 7.5 GB VRAM).
 2. Unpack the embedded payload into `.install-<id>`. **Steps 2 to 6 run while the old server still
    works**; a failure there removes the unpacked files and changes nothing.
-3. Find Python ≥ 3.10 (py launcher, PATH excluding the Store stub, `Program Files\Python312`) or
-   install 3.12: **server mode** for all users from python.org (Windows Server has no winget; the
-   installer's Authenticode signature must be valid and from the Python Software Foundation; a
-   Python under `C:\Users` is ignored because the service account can't use it); PC mode per user
-   (winget, else python.org).
+3. Find Python ≥ 3.10 (py launcher, PATH excluding the Store stub, `Program Files\Python313` and
+   `Python312`) or install 3.12: **server mode** for all users from python.org (Windows Server has no winget; the
+   installer's Authenticode signature must be valid and from the Python Software Foundation); PC mode per user
+   (winget, else python.org). Server mode ignores a Python under `C:\Users`, because the service account can't
+   use it. Python's own installer doesn't add a copy for all users next to the same version of one user, so
+   3.13 is installed if this user has 3.12 (`HKCU:\Software\Python\PythonCore`). With both, the installer stops
+   and says so.
    3b. If the Microsoft Visual C++ runtime is missing (fresh Windows Server), install it from
    `aka.ms/vs/17/release/vc_redist.x64.exe` (signature checked) in server mode or when elevated;
    otherwise warn.
 4. `packages.py get` downloads missing or outdated Python packages; a first install creates `venv` and
-   installs them. **Trial start** (`rollback.py --try-staged`): the new version runs next to the old one with
+   installs them. So does a server whose `venv` was made from one user's Python, unless its service runs. **Trial start** (`rollback.py --try-staged`): the new version runs next to the old one with
    an empty data folder, the `echo` model and a free port, new packages in a folder only it sees, and must
    serve its page and a chat reply. A version that doesn't work here never replaces the old one. The
    user's data, model and engine are not part of the trial; step 8 covers those.
@@ -1998,7 +2032,7 @@ each with its own temporary folder, and replace external systems with fakes:
 
 | Fake | Imitates |
 |---|---|
-| `tests/fakes/fake_llama_server.py` | llama-server: loading phase, SSE with reasoning, fragmented tool calls (`news` → web_search, `policy` → search_documents, `tool:NAME {json}` → a call to any offered tool, several = parallel calls), usage/timings, embeddings, crash-on-start via `FAKE_CRASH_FILE`, self-exit after 10 min; logs roles, tool names, `tool_choice`, call/result ids |
+| `tests/fakes/fake_llama_server.py` | llama-server: loading phase, SSE with reasoning, fragmented tool calls (`news` → web_search, `policy` → search_documents, `tool:NAME {json}` → a call to any offered tool, several = parallel calls), usage/timings, embeddings, crash-on-start via `FAKE_CRASH_FILE`, an exit that takes a second via `FAKE_SLOW_EXIT`, self-exit after 10 min; logs roles, tool names, `tool_choice`, call/result ids |
 | `tests/fakes/fake_hf.py` | Hugging Face search, file tree, slow resumable downloads |
 | `tests/fakes/fake_search.py` | Brave API (key `good-key`, or `urls\|<url>\|…` to list given pages), DuckDuckGo HTML, result pages (also refused, empty and late ones), `/redirect?to=` |
 | `tests/fakes/fake_tailscale.py` | `tailscale serve status --json` / `status --json` |
@@ -2009,8 +2043,10 @@ each with its own temporary folder, and replace external systems with fakes:
 | `test_chat.py` | Streaming, usage, continue (`length`), queue 503, parallel overlap, file extraction, CORS, embeddings, engine flags, vision routing, Ollama API, settings apply |
 | `test_auth.py` | PC-only default, password migration, sessions/sign-out, lockout (slow), keys, cross-site/DNS-rebinding refusal and key apps under CORS, member permissions and limits, collection filtering, private chats, disable/password change |
 | `test_search_models_kb.py` | Web search (DDG, Brave, fallback), private-address blocking (direct, redirect, DNS, pinning), model manager flow, resume, chunking, knowledge base, embedding upgrade |
-| `test_ops.py` | Engine watchdog (crash, crash loop, freeze — POSIX/slow), no orphan engines, supervisor, tray notifications, engine update + rollback, installer build, PowerShell checks (real parser on Windows) |
+| `test_ops.py` | Engine watchdog (crash, chats that wait for the restart, crash loop, freeze — POSIX/slow), no orphan engines, supervisor, tray notifications, engine update + rollback, installer build, PowerShell checks (real parser on Windows) |
 | `test_ui.py` | Playwright: rendering, member view + limit, document citations, phone header, voice input (stand-in recognizer), Markdown/PDF export, self-check panel |
+| `test_number_styles.py` | What a dot marks (`25.000`) in the table tools, `make_file`, Office steps, filters, cell edits and the calculator; phone numbers, IDs and IP addresses stay text |
+| `test_vision_file.py` | Which vision file belongs to a model, switching to a text-only model, and what both installers do with it on an update |
 | `test_draft_selfcheck.py` | GGUF header reading, when the draft is used and why not, engine flags, Settings on/off and another draft, engine that refuses the draft, each self-check (engine, draft, disk, backups, HTTPS with a local TLS server), `/api/selfcheck` admin-only |
 | `test_server_mode.py` | Proxy port never local (any headers), proxied sign-in/keys/Secure cookie, 12-character rule, forced change of short old passwords on a public server (not on a PC), loopback-only host check, lockout by the proxy's address that survives a restart (slow), GPU presets, backup contents/consistency/retention, restore into another folder (documents still open), backup schedule, supervisor data folder, clean stop and service exit code, server-mode options, installer contents |
 
@@ -2072,7 +2108,7 @@ with `$LASTEXITCODE` checks, `ConvertTo-Json -Depth 10`, nested JSON edited via 
 | Web search returns nothing | `server.err.log` | DuckDuckGo HTML changed or rate-limited → add a Brave key. |
 | Server: `https://<domain>` doesn't load | `<data>\caddy\logs`, `Get-Service LLMCaddy` | DNS A record not pointing at the VM yet; cloud firewall missing 80/443; another program (IIS) on 80/443; certificate rate limit after many retries. |
 | Server: `502` from Caddy | `<data>\logs\server.err.log`, `llmserver-service*.log` | LLMServer service stopped or crashing; `Restart-Service LLMServer`. |
-| Server: service won't start | Event Viewer > Windows Logs > System; WinSW logs | Python/venv not readable by `NT SERVICE\LLMServer` (per-user Python), missing Visual C++ runtime, data-folder permissions. |
+| Server: service won't start | Event Viewer > Windows Logs > System; WinSW logs | Python/venv not readable by `NT SERVICE\LLMServer` (made from one user's Python: run the installer again, it rebuilds it), missing Visual C++ runtime, data-folder permissions. |
 | "Choose a new password" after signing in | — | The account's password is shorter than 12 characters and the server is public; choose a new one. |
 
 ---
@@ -2217,7 +2253,7 @@ against GitHub's `digest` and rolls back if the model doesn't load. The
 tarball's top folder is stripped; cudart's libraries go next to `llama-server`, which finds them through
 its `$ORIGIN` rpath (verified with `ldd`). `engine/VERSION.txt` holds `b13528 cpu` / `b13528 cuda-12.8`.
 
-**Updates** keep: the model (unless `--model-url`/`--model-file`), the vision file, the embedding model
+**Updates** keep: the model (unless `--model-url`/`--model-file`), its own vision file, the embedding model
 (unless `--embed-url`/`--embed-file`), ctx/parallel (unless given, or the device changed), password,
 keys, all other keys in config.json. The Windows installer got the same embedding-model rule.
 

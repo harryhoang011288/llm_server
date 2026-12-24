@@ -427,9 +427,11 @@ def answer(result):
     return json.dumps(result, ensure_ascii=False, indent=2)
 
 
-def ambiguous_number(question):
-    """A decimal point with three digits can denote a thousands group in Vietnamese."""
+def ambiguous_number(question, writing=False):
+    """A decimal point with three digits can denote a thousands group in Vietnamese.
+    No file shows what 25.000 means as a new value (`writing`), so ask in every language then."""
     text = mask_literals(question)
-    return (bool(re.search(r"\b(?:đặt|áp dụng|lọc|xuất|cột|tính|vùng|thêm|nhập|chèn|giá trị|trong|"
-                           r"sửa|đổi|điền|ghi|cập nhật)\b", text, re.I))
-            and bool(re.search(r"(?<![\w.])[1-9]\d{0,2}\.\d{3}(?!\w)", text)))
+    unclear = re.findall(r"(?<![\w.])[1-9]\d{0,2}\.\d{3}(?!\w)", text)
+    return bool(unclear) and (writing and any(n.endswith("00") for n in unclear) or bool(
+        re.search(r"\b(?:đặt|áp dụng|lọc|xuất|cột|tính|vùng|thêm|nhập|chèn|giá trị|trong|"
+                  r"sửa|đổi|điền|ghi|cập nhật)\b", text, re.I)))

@@ -9,7 +9,7 @@ from ._mcp_files import FileId
 from ._mcp_ppt import load, save
 from ._mcp_reports import save_word, word
 from ._mcp_review import content, sources
-from ._mcp_tables import create, number, require, table
+from ._mcp_tables import create, reader, require, table
 from ._mcp_word import paragraphs, rewrite
 
 Title = Annotated[str, Field(min_length=1, max_length=150)]
@@ -186,9 +186,10 @@ def table_report(doc, store, fid):
     for i, header in enumerate(headers):
         if not re.search(r"\b(total|revenue|cost|amount|sales|quantity|qty|expense|budget|profit)\b", header, re.I):
             continue
-        values = [number(r[i]) for r in rows]
+        read, note = reader(headers, rows, header)
+        values = [read(r[i]) for r in rows]
         if all(v is not None for v in values):
-            doc.add_paragraph(f"{header} total — {sum(values):,}")
+            doc.add_paragraph(f"{header} total — {sum(values):,}" + (f". {note}." if note else ""))
     grid = doc.add_table(rows=0, cols=min(5, len(headers)))
     grid.style = "Light Shading Accent 1"
     for row in [headers, *rows[:8]]:

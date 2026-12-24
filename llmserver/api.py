@@ -14,7 +14,7 @@ from . import scopes, state as shared, workers
 from .paths import HERE
 from .releases import VERSION
 from .accounts import Auth, EXTRAS_FREE, EXTRAS_PER_MESSAGE, MIN_PASSWORD
-from .backends import Backend, EmbeddingInputError, stop_all_engines, text_only
+from .backends import LOADING_WAIT, Backend, EmbeddingInputError, stop_all_engines, text_only
 from .chat_service import BAD_UNICODE, utf8_safe
 from .embeddings import EmbedHolder, EmbeddingBatcher
 from .models import ModelManager
@@ -26,7 +26,6 @@ from .routing import Router
 from .stats import AccountingUnavailable, Stats
 from .tools import Tool
 
-LOADING_WAIT = 120  # seconds an app's request waits for a model that is still loading
 MAX_BODY = 64 * 1024 * 1024  # one request: fits a 40 MB chat or a 30 MB file
 
 

@@ -41,6 +41,11 @@
 - Keep `make_file` and `analyze_table` available in normal chat. They were hidden for many requests, for example when one said "don't include the honeymoon".
 - Give the model the whole message when it writes a document, slides, a workbook or an email. Facts written before the request were left out.
 - Keep web search on for questions that only contain a name like "Node.js". It was switched off as if the chat had such a file.
+- Read amounts such as `25.000` as 25 thousand in Vietnamese tables, requests and created files. They were read as 25. When a table does not show what the dot means, the reply says how it was read. The calculator and new cell values ask for plain digits.
+- Save and open chats whose title, notes or file preview was cut in the middle of an emoji. Such a chat could not be saved, or not be opened again.
+- Notice an engine crash at once. Chats wait for the restart instead of failing with "All connection attempts failed" for up to 14 seconds.
+- Use only the vision file that was made for the model. After a switch to a text-only model, an update downloaded one for another model, the engine did not start and the update was undone.
+- Skip a Python that is installed for one user when setting up a Windows server, because the service cannot run it. Running the installer again also replaces an environment made from one.
 - Publish MCP tool schemas without top-level conditions, which several clients and model APIs refuse.
 - Accept drafts that word opening hours differently ("9:00" for "9 am", "Saturday and Sunday" for "weekends") and refuse wrong hours. Requests for one slide or for more than 21 slides work again. The model chooses the size.
 - Read table filters strictly: empty and non-number cells never match `<` or `>`, dates cover the whole day, month or year, and an unclear filter gives an error instead of a wrong count. Understand amounts like `$1,000` in chat requests instead of ranking all rows.

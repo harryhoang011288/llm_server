@@ -278,11 +278,42 @@ def test_presentation_topics(server):
         "Welcome", "Orientation", "Training"]
 
 
-@pytest.mark.parametrize("amount,value", [("1000", "1000"), ("1,000", "1000"), ("$1,250,000.50", "1250000.50"), ("$ 500", "500")])
+@pytest.mark.parametrize("amount,value", [
+    ("1000", "1000"), ("1,000", "1000"), ("$1,250,000.50", "1250000.50"), ("$ 500", "500"), ("1.200.000", "1200000"),
+    ("100.000đ", "100000"), ("₫100.000", "100000"), ("25.000 VND", "25000"), ("100.000", "100.000")])  # the last: like the file
 def test_amounts_in_a_request_are_never_ignored(amount, value):
     """An amount that isn't understood means a ranking over all rows, without a word about it."""
     assert row_comparison(f"Rank departments with Revenue over {amount} by total Revenue") == {
         "column": "Revenue", "operator": "gt", "value": value}
+    assert row_comparison(f"Lọc các dòng có Doanh_thu từ {amount.replace('$ ', '$')} trở lên rồi lưu", ["Doanh_thu"]) == {
+        "column": "Doanh_thu", "operator": "gte", "value": value}
+
+
+@pytest.mark.parametrize("amount,hint", [
+    ("5 triệu", "all its digits"), ("100k", "all its digits"), ("1.5k", "all its digits"), ("2tr", "all its digits"),
+    ("5 million", "all its digits"), ("1.2.3", "all its digits"), ("1,5 tỷ đồng", "decimal point"), ("1.234,5", "decimal point")])
+def test_unusable_amounts_are_asked_back(amount, hint):
+    """5 million isn't 5. The file's own unit can be millions, so it isn't multiplied either."""
+    with pytest.raises(ValueError, match=hint):
+        row_comparison(f"Rank departments with Revenue over {amount} by total Revenue")
+
+
+def test_words_and_codes_are_not_amounts():
+    assert row_comparison("Create a chart of Turnover 100k by Region") is None
+    assert row_comparison("Filter rows where Size is 100k.")["value"] == "100k"
+    assert row_comparison('Filter rows where Note contains "over 1.200.000đ".')["value"] == "over 1.200.000đ"
+
+
+def test_answer_says_how_unclear_amounts_were_read(server):
+    """25.000 is 25 thousand in Vietnam. The header is untrusted text, so its Markdown must not work."""
+    data = "Region,*Amount*\nN,25.000\nS,18.500\n".encode()
+    prompt = ('Create a chart ranking *Amount* by Region from Prices.csv. '
+              'tool:query_data {"group_by":"Region","column":"*Amount*","operation":"sum"} '
+              'tool:create_chart {"title":"Prices"}')
+    text, events = server.stream(prompt, office_file_ids=[upload(server, "Prices.csv", data)], **CHAT)
+    assert done(events)[-1]["tool"] == "create_chart", text
+    assert "N ranks first in this selection with 25,000" in text
+    assert text.count('"25.000" in \\*Amount\\* was read as 25,000.') == 1 and "1,000 times too big." in text
 
 
 def test_links_keep_their_own_brackets():

@@ -150,6 +150,11 @@ function Get-File {
     Move-Item $part $OutFile -Force
 }
 
+# Server mode: the services run under their own accounts, which can't use a Python installed for one user.
+function Test-OneUser([string]$Path) {
+    return $ServerMode -and $Path.StartsWith("$env:SystemDrive\Users\", [StringComparison]::OrdinalIgnoreCase)
+}
+
 function Find-Python {
     $cands = New-Object System.Collections.ArrayList
     if (Get-Command py -ErrorAction SilentlyContinue) {
@@ -158,7 +163,7 @@ function Find-Python {
     foreach ($c in @(Get-Command python -All -ErrorAction SilentlyContinue)) {
         if ($c.Source -and $c.Source -notlike "*WindowsApps*") { [void]$cands.Add(@($c.Source)) }
     }
-    [void]$cands.Add(@((Join-Path $env:ProgramFiles "Python312\python.exe")))
+    foreach ($n in "Python313", "Python312") { [void]$cands.Add(@((Join-Path $env:ProgramFiles "$n\python.exe"))) }
     [void]$cands.Add(@((Join-Path $env:LOCALAPPDATA "Programs\Python\Python312\python.exe")))
     $check = "import sys;print(sys.executable if sys.version_info>=(3,10) else '')"
     foreach ($c in $cands) {
@@ -168,7 +173,7 @@ function Find-Python {
         try {
             $ErrorActionPreference = "Continue"
             $out = & $exe @rest -c $check 2>$null
-            if ($LASTEXITCODE -eq 0 -and $out) { return ([string]$out).Trim() }
+            if ($LASTEXITCODE -eq 0 -and $out -and -not (Test-OneUser $out)) { return ([string]$out).Trim() }
         } catch { }
     }
     return $null
@@ -697,15 +702,16 @@ function Install-LLMServer {
     # --- 2a. Python ---------------------------------------------------------
     Step "Checking Python"
     $python = Find-Python
-    if ($python -and $ServerMode -and $python.StartsWith((Join-Path $env:SystemDrive "Users"), [StringComparison]::OrdinalIgnoreCase)) {
-        # The services run under their own accounts, which can't use a Python installed for one user.
-        Info "Found $python, but it's installed for one user only; the service needs Python for all users."
-        $python = $null
-    }
     if (-not $python -and $ServerMode) {
-        Info "Installing Python 3.12 for all users from python.org (Windows Server has no winget)..."
-        $pyInst = Join-Path $env:TEMP "python-3.12.8-amd64.exe"
-        Get-File "https://www.python.org/ftp/python/3.12.8/python-3.12.8-amd64.exe" $pyInst
+        # Not the version you have for yourself: Python's installer would replace your copy instead of adding one.
+        $pyVer = "3.12.8", "3.13.17" | Where-Object { -not (Test-Path "HKCU:\Software\Python\PythonCore\$($_.Substring(0, 4))") } |
+            Select-Object -First 1
+        if (-not $pyVer) {
+            throw "The service needs Python for all users, but 3.12 and 3.13 are both installed for you only. Uninstall one (Settings > Apps) and run this again."
+        }
+        Info "Installing Python $pyVer for all users from python.org (the service can't use one installed for a single user)..."
+        $pyInst = Join-Path $env:TEMP "python-$pyVer-amd64.exe"
+        Get-File "https://www.python.org/ftp/python/$pyVer/python-$pyVer-amd64.exe" $pyInst
         $sig = Get-AuthenticodeSignature $pyInst
         if ($sig.Status -ne "Valid" -or $sig.SignerCertificate.Subject -notmatch "Python Software Foundation") {
             Remove-Item $pyInst -Force
@@ -758,11 +764,15 @@ function Install-LLMServer {
 
     # --- 2c. Python packages -----------------------------------------------
     Step "Getting the Python packages"
-    if (Test-Path $venvPy) {
+    # The service can't start with an environment made from one user's Python. If it runs, it was given access to it.
+    $madeFrom = @(Get-Content (Join-Path $venv "pyvenv.cfg") -ErrorAction SilentlyContinue) -match "^home\s*="
+    $useless = $madeFrom -and (Test-OneUser ($madeFrom[0] -replace "^home\s*=\s*")) -and
+               (Get-Service -Name "LLMServer" -ErrorAction SilentlyContinue).Status -ne "Running"
+    if ((Test-Path $venvPy) -and -not $useless) {
         Invoke-Native $venvPy @("-I", (Join-Path $stage "app\packages.py"), "get")
     } else {
         Info "Creating Python environment..."
-        Invoke-Native $python @("-m", "venv", $venv)
+        Invoke-Native $python @("-m", "venv", "--clear", $venv)
         Invoke-Native $venvPy @("-I", (Join-Path $stage "app\packages.py"), "install")
     }
     # Compiled now, the new version starts a second sooner.
@@ -857,26 +867,24 @@ function Install-LLMServer {
         $mmprojPath = ""
     } elseif (-not $mmprojPath) {
         Step "Getting the vision file (lets the model read images)"
-        $modelFolder = Split-Path $modelPath -Parent
-        $existing = Get-ChildItem $modelFolder -Filter "mmproj*.gguf" -ErrorAction SilentlyContinue | Select-Object -First 1
+        # Only this model's own file: the engine does not start with the one of another model.
+        $ask = @($newApp, "vision", "--model", $modelPath)
+        $newModel = -not $NoModel -and -not $keepOld
+        if ($newModel) { $ask += @("--url", $modelUrlNow) }
+        $own = (Invoke-Native $python $ask | Out-String) | ConvertFrom-Json
         $urls = $VisionUrls
-        if (-not $urls -or $urls.Count -eq 0) {
-            # Vision files sit next to the model in its Hugging Face repo.
-            $urls = @()
-            if ($modelUrlNow -match '^(https://huggingface\.co/[^/]+/[^/]+/resolve/[^/]+/)') {
-                $urls = @("$($Matches[1])mmproj-BF16.gguf", "$($Matches[1])mmproj-F16.gguf")
-            }
-        }
-        if ($existing) {
-            $mmprojPath = $existing.FullName
+        if (-not $urls -or $urls.Count -eq 0) { $urls = @($own.urls) }
+        if ($own.file) {
+            $mmprojPath = [string]$own.file
             Info "Already downloaded."
         } else {
             foreach ($u in $urls) {
-                $dest = Join-Path $modelFolder ([IO.Path]::GetFileName(([uri]$u).AbsolutePath))
+                $dest = Join-Path (Split-Path $modelPath -Parent) ([IO.Path]::GetFileName(([uri]$u).AbsolutePath))
                 try { Get-File $u $dest; $mmprojPath = $dest; break }
                 catch { Info "Not available: $u" }
             }
-            if (-not $mmprojPath) { Warn "Could not download a vision file; image input will be off. Everything else works." }
+            if ($newModel -and -not $mmprojPath) { Warn "Could not download a vision file; image input will be off. Everything else works." }
+            elseif (-not $mmprojPath) { Info "No vision file for this model, so image input stays off." }
         }
     }
     if ($mmprojPath) { Info "Vision: $mmprojPath" }

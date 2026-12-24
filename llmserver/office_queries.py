@@ -1,6 +1,7 @@
 """Select a spreadsheet operation and bind only user-specified query arguments."""
 import re
 
+from office_tools import _numbers
 from .office_intent import LITERAL, mask_literals
 
 
@@ -67,6 +68,12 @@ _COMPARISON = re.compile(
     r"(?<![\w·])(?P<column>\w+|·{2,})\s*(?:is\s+)?(?:" +
     "|".join(f"(?P<{op}>{words})" for op, words in _OPS.items()) +
     r")\s*[$€£]?\s*(?P<value>·{2,}|[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|[\w-]+)(?![\w·]|[.,]\d)", re.I)
+# _COMPARISON skips every amount it doesn't know, and a skipped filter means a result over all rows.
+_AMOUNT = re.compile(
+    r"(?<![\w·])(?P<column>\w+|·{2,})\s*(?:is\s+)?(?P<op>" + "|".join(_OPS[k] for k in ("gte", "lte", "gt", "lt")) +
+    r")\s*(?P<amount>(?P<sign>[$€£₫]?)\s*(?P<digits>[+-]?\d+(?:[.,]\d+)*)"
+    r"(?P<scale>(?:k|m|bn|tr|\s*(?:nghìn|ngàn|triệu|tỷ|tỉ|thousand|million|billion))\b)?"
+    r"(?P<dong>\s*(?:₫|(?:đ|vn[dđ]|đồng)\b))?)(?![\w·]|[.,]\d)", re.I)
 _FILTER_CONTEXT = re.compile(
     r"\b(?:filter(?:ed)?|where|with|whose|keep|rows|records|lọc|có|chỉ (?:giữ|gồm|chứa)|dòng|hàng)\b", re.I)
 _BAD_DECIMAL = re.compile(
@@ -95,15 +102,32 @@ def _header(value, choices):
     return matches[0]
 
 
+def _plain_amounts(masked):
+    """Write 1.200.000, 100.000đ or $1,250 as plain digits at the same length, so that offsets stay aligned.
+    100.000 alone stays as it is, because it is read like the numbers in the file."""
+    def digits(m):
+        if m["op"][0].isalpha() and (m.start("op") == m.end("column") or m.end("op") == m.start("amount")):
+            return m[0]  # "Turnover 100" is no comparison
+        text = m["digits"] + ("₫" if m["sign"] == "₫" or m["dong"] else "")
+        if not _numbers.UNCLEAR.fullmatch(text):
+            text = _numbers.plain(text, _numbers.typed(text, False))
+        if m["scale"] or text is None:
+            raise ValueError("Write the amount with all its digits, for example 5000000.")
+        return m[0][:-len(m["amount"])] + text.ljust(len(m["amount"]))
+    return _AMOUNT.sub(digits, masked)
+
+
 def row_comparison(question, headers=()):
     """Extract a single literal filter. Numeric operators keep decimal precision as text."""
     masked = LITERAL.sub(lambda m: "·" * len(m[0]), question)
     # Keep offsets aligned with the original question for exact column and value binding.
-    masked = re.sub(r"\btừ(?= [+-]?\d+(?:\.\d+)? trở lên\b)", "≥ ", masked, flags=re.I)
+    masked = re.sub(r"\btừ(?= [$€£₫+-]?\d[^\s·]*(?: (?:₫|đ|vn[dđ]|đồng|nghìn|ngàn|triệu|tỷ|tỉ))* trở lên\b)", "≥ ",
+                    masked, flags=re.I)
     if _BAD_DECIMAL.search(masked):
         raise ValueError("Use a decimal point for the filter value.")
     if _FILTER_CONTEXT.search(masked) and _UNSUPPORTED.search(masked):
         raise ValueError("Specify one supported comparison for the filter.")
+    masked = _plain_amounts(masked)
     clause = None
     for m in _COMPARISON.finditer(masked):
         op = next(k for k in _OPS if m[k])
@@ -113,7 +137,9 @@ def row_comparison(question, headers=()):
         if op in ("eq", "ne", "contains") and m[op][0].isalpha() and not _FILTER_CONTEXT.search(masked[:m.start()]):
             continue
         name = question[slice(*m.span("column"))]
-        value = question[slice(*m.span("value"))]
+        value = masked[slice(*m.span("value"))]
+        if value.startswith("·"):
+            value = question[slice(*m.span("value"))]
         tail = masked[m.end():]
         if re.match(r"[%‰]|[-/]\d", tail):
             raise ValueError("Specify the exact stored value for this filter.")

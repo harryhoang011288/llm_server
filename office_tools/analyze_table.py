@@ -18,6 +18,8 @@ import math
 import re
 import statistics
 
+from office_tools import _numbers
+
 MAX_BYTES = 30_000_000
 MAX_UNZIPPED = 200 * 1024 * 1024  # an .xlsx is a zip: refuse ones that unpack to more (zip bombs)
 MAX_XML_PART = 50 * 1024 * 1024   # parts openpyxl reads whole (shared strings, styles); sheets are streamed
@@ -33,6 +35,7 @@ PERIODS = ("day", "week", "month", "quarter", "year")
 class Table:
     def __init__(self, file, sheet, header, rows, note=""):
         self.file, self.sheet, self.header, self.rows, self.note = file, sheet, header, rows, note
+        self.dots, self.eu = {}, False  # column -> (dots mark thousands, note), and the file's likely answer
 
 
 def _ext(name):
@@ -270,8 +273,9 @@ def load_table(ctx, file=None, sheet=None, area=None, header_rows=1) -> Table:
         note="INCOMPLETE: missing calculation or Excel error. "+note
     if len([sh for sh in sheets if len(sh[1])>1])>1 and not sheet:
         raise ValueError("Multiple worksheets with data. Specify sheet.")
-    for i in range(width):  # text numbers -> numbers, with the column's own decimal style
-        strs = [_bare(r[i]) for r in data
+    dots, styles = _numbers.Dots(header, data, hint), {}
+    for i in range(width):
+        strs = [r[i].strip() for r in data
                 if isinstance(r[i], str) and r[i].strip()]
         if not strs:
             continue
@@ -280,7 +284,8 @@ def load_table(ctx, file=None, sheet=None, area=None, header_rows=1) -> Table:
                 if r[i] is not None:
                     r[i]=Identifier(str(r[i]))
             continue
-        eu = hint or any(_EU_SURE.match(x.rstrip("%").strip()) for x in strs[:5000])
+        styles[i] = dots.column(i)
+    for i, (eu, _) in styles.items():  # text numbers -> numbers, with the column's own decimal style
         for r in data:
             if isinstance(r[i], str):
                 x = _num(r[i], eu)
@@ -288,14 +293,13 @@ def load_table(ctx, file=None, sheet=None, area=None, header_rows=1) -> Table:
                     r[i] = x
     if len(sheets) > 1 and not sheet:
         note = (note + "; " if note else "") + "other sheets: " + ", ".join(x[0] for x in sheets[1:])
-    return Table(chosen[0], s[0], header, data, note)
+    t = Table(chosen[0], s[0], header, data, note)
+    t.dots, t.eu = {i: style for i, style in styles.items() if style[1] is not None}, hint
+    return t
 
 
 # ------------------------------------------------------------------ values
 
-_NUMRE = re.compile(r"^[-+]?(\d{1,3}([,\s]\d{3})+|\d+)(\.\d+)?$")
-_NUMRE_EU = re.compile(r"^[-+]?(\d{1,3}([.\s]\d{3})+|\d+)(,\d+)?$")
-_EU_SURE = re.compile(r"^[-+]?(\d{1,3}(\.\d{3}){2,}(,\d+)?|\d{1,3}(\.\d{3})+,\d+|\d+,\d{1,2})$")
 _ISO = re.compile(r"^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?)?")
 
 
@@ -303,15 +307,8 @@ class Identifier(str):
     pass
 
 
-def _bare(s):
-    """'-$40' -> '-40': the text without its currency sign, keeping a minus in front of it."""
-    s = s.strip().replace("\u2212", "-")
-    sign = re.match(r"([-+])\s*(?=[$€£¥₫₩₹])", s)
-    s = (s[sign.end():] if sign else s).strip("$€£¥₫₩₹ ").replace("đ", "").strip()
-    return sign[1] + s if sign else s
-
-
 def _num(v, eu=False):
+    """A cell as a number, or None. `eu`: dots mark thousands, as in 1.234.567,89."""
     if isinstance(v,Identifier):
         return None
     if isinstance(v, bool):
@@ -326,18 +323,12 @@ def _num(v, eu=False):
     neg = t.startswith("(") and t.endswith(")")
     if neg:
         t = t[1:-1]
-    t = _bare(t)
+    t = t.strip()
     pct = t.endswith("%")
-    if pct:
-        t = t[:-1].strip()
-    if eu:  # 1.234.567,89
-        if not _NUMRE_EU.match(t):
-            return None
-        t = t.replace(".", "").replace(",", ".")
-    elif not _NUMRE.match(t):
+    x = _numbers.plain(t[:-1] if pct else t, eu)
+    if x is None:
         return None
-    x = float(re.sub(r"[,\s]", "", t))
-    x = x / 100 if pct else x
+    x = float(x) / 100 if pct else float(x)
     return -x if neg else x
 
 
@@ -507,12 +498,11 @@ def _check_value(name, op, val, ctype):
         raise ValueError(f"write dates for {name} as YYYY-MM-DD (or YYYY-MM, YYYY), not {val!r}")
 
 
-def _number(val):
-    x = _num(val)
-    return _num(val, True) if x is None else x
+def _number(val, eu=False):
+    return _num(val, _numbers.typed(val, eu))
 
 
-def _match(cell, op, val, ctype):
+def _match(cell, op, val, ctype, number):
     s = _text(cell)
     if op == "empty":
         return s == ""
@@ -536,7 +526,7 @@ def _match(cell, op, val, ctype):
             return {"=": lo <= d < hi, "!=": not lo <= d < hi, ">": d >= hi, "<": d < lo,
                     ">=": d >= lo, "<=": d < hi}[op]
     else:
-        a, b = _num(cell), _number(val)
+        a, b = _num(cell), number
         if a is not None and b is not None:
             return {"=": a == b, "!=": a != b, ">": a > b, "<": a < b, ">=": a >= b, "<=": a <= b}[op]
     if ctype in ("number", "date") and op in _ORDER:
@@ -549,9 +539,15 @@ def apply_where(t: Table, conds):
     if not conds:
         return t.rows
     types = {c: _col_type([r[c] for r in t.rows]) for c, _, _ in conds}
+    tests = []
     for c, op, v in conds:
         _check_value(t.header[c], op, v, types[c])
-    return [r for r in t.rows if all(_match(r[c], op, v, types[c]) for c, op, v in conds)]
+        if c not in t.dots:  # the column's own numbers don't show what a dot means
+            style = _numbers.Dots(t.header, t.rows, t.eu).column(c, v)
+            if style[1] is not None:
+                t.dots[c] = style
+        tests.append((c, op, v, _number(v, t.dots.get(c, (False,))[0])))
+    return [r for r in t.rows if all(_match(r[c], op, v, types[c], n) for c, op, v, n in tests)]
 
 
 def _period(v, period):
@@ -612,9 +608,10 @@ def analyze(args, ctx):
     where_txt = f" where {args.get('where')}" if conds else ""
     head = f"{t.file}" + (f", sheet {t.sheet}" if t.sheet else "") + \
            f": {len(t.rows):,} rows" + (f", {len(rows):,} match{where_txt}" if conds else "")
-    notes = []
+    notes, read = [], [c for c, _, _ in conds]  # read: the columns this result comes from
 
     if op == "describe":
+        read += range(len(t.header))
         out = []
         for i, h in enumerate(t.header):
             vals = [r[i] for r in rows]
@@ -642,6 +639,7 @@ def analyze(args, ctx):
     elif op == "total":
         func = str(args.get("function") or "sum").lower()
         col = find_col(t, args.get("column")) if func != "count" or args.get("column") else None
+        read.append(col)
         vals = [r[col] for r in rows] if col is not None else [1 for _ in rows]
         res = aggregate(vals, func) if col is not None else len(rows)
         label = f"{func} of {t.header[col]}" if col is not None else "number of rows"
@@ -660,6 +658,7 @@ def analyze(args, ctx):
         if col is None and func not in ("count",):
             raise ValueError(f"column is missing: which column to {func}? Columns: {', '.join(t.header)}")
         across = find_col(t, args.get("across"), "across") if args.get("across") else None
+        read += [by, col, across]
         if col is not None and func not in ("count", "count_distinct"):
             skipped = sum(1 for r in rows if _num(r[col]) is None)
             if skipped:
@@ -717,6 +716,7 @@ def analyze(args, ctx):
                 sel = sorted([r for r in rows if _num(r[col]) is not None], key=lambda r: _num(r[col]), reverse=desc)
             else:
                 sel = sorted(rows, key=lambda r: _text(r[col]).lower(), reverse=desc)
+        read += cols
         shown = sel[:limit]
         text = head + "\n\n" + md_table([t.header[c] for c in cols], [[_fmt(_num(r[c])) if isinstance(r[c], (int, float)) else _text(r[c]) for c in cols] for r in shown])
         if len(sel) > len(shown):
@@ -725,6 +725,10 @@ def analyze(args, ctx):
             notes.append("more columns: " + ", ".join(h for i, h in enumerate(t.header) if i not in cols))
     else:
         raise ValueError("operation must be describe, total, group, top or rows")
+    unclear = list(dict.fromkeys(t.dots[c][1] for c in read if c in t.dots and t.dots[c][1]))
+    if unclear:
+        more = f"; {len(unclear) - 3} more columns are like this" if len(unclear) > 3 else ""
+        notes.append("tell the user that " + "; ".join(unclear[:3]) + more)
     if args.get("range"):
         text+="\nRange: "+args["range"]
     if t.note:

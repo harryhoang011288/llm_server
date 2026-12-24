@@ -17,6 +17,14 @@ END;
 """
 
 
+def read(data):
+    """Without half an emoji, which an older page could leave where it cut a text: JSON can hold one,
+    a reply in UTF-8 can't, so the chat would never open again."""
+    if "\\ud" in data:
+        data = json.dumps(json.loads(data), ensure_ascii=False).encode("utf-8", "ignore")
+    return json.loads(data)
+
+
 def load(db, uid, cid, *, attached=False, tail=None):
     """Return the snapshot and (count, JSON bytes) of the untouched prefix.
     A legacy chat has no layout row. Its first edit converts it atomically.
@@ -27,7 +35,7 @@ def load(db, uid, cid, *, attached=False, tail=None):
                      (uid, cid)).fetchone()
     if not row:
         return None, (0, 0)
-    chat = json.loads(row[0])
+    chat = read(row[0])
     n, size = row[1:]
     if n is None:
         return chat, (0, 0)
@@ -38,7 +46,7 @@ def load(db, uid, cid, *, attached=False, tail=None):
         if pos != start + len(messages):
             raise ValueError("Missing chat message")
         size -= len(data)
-        messages.append(json.loads(data))
+        messages.append(read(data))
     if start + len(messages) != n or size < 0 or (not start and size):
         raise ValueError("Inconsistent chat layout")
     chat["messages"] = messages
@@ -75,9 +83,10 @@ def write(db, uid, cid, chat, *, attached=False, prefix=(0, 0), limited=True):
         raise ValueError("This chat is too large to save (over 40 MB)")
     if limited:
         check_room(db, schema, uid, cid, total)
+    title = str(chat.get("title", ""))[:200].encode("utf-8", "ignore").decode()   # see read()
     db.execute(f"""INSERT INTO {schema}.chats(user_id,id,title,updated,data) VALUES(?,?,?,?,?)
         ON CONFLICT(user_id,id) DO UPDATE SET title=excluded.title,updated=excluded.updated,data=excluded.data""",
-               (uid, cid, str(chat.get("title", ""))[:200], float(chat.get("updated") or time.time()), json.dumps(header)))
+               (uid, cid, title, float(chat.get("updated") or time.time()), json.dumps(header)))
     db.execute(f"""INSERT INTO {schema}.chat_meta(user_id,id,bytes) VALUES(?,?,?)
         ON CONFLICT(user_id,id) DO UPDATE SET bytes=excluded.bytes""", (uid, cid, total))
     db.execute(f"DELETE FROM {schema}.chat_messages WHERE user_id=? AND id=? AND pos>=?", (uid, cid, n))

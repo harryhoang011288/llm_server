@@ -103,7 +103,8 @@ async def ranked_report(client, session, offered, prompt, source, trace):
     doc = await step("create_report", {"mode": "word", "data_file_id": summary["file_id"], "chart_file_id": chart["file_id"],
                                        "content": text}, ("title",), context)
     await step("convert_file", {"file_id": doc["file_id"], "target": "pdf"})
-    return {"answer": "Created the ranked table, chart, Word report and PDF.", "artifacts": artifacts}
+    unclear = f" {summary['note']}" if summary.get("note") else ""
+    return {"answer": "Created the ranked table, chart, Word report and PDF." + unclear, "artifacts": artifacts}
 
 
 async def planned_request(client, session, offered, prompt, files, trace, max_rounds, web, *, automatic=False):

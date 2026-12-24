@@ -10,6 +10,10 @@ const uid = () => (crypto.randomUUID ? crypto.randomUUID()
                    : Date.now().toString(36) + Math.random().toString(36).slice(2));
 const MAX_IMAGES = 4;
 
+// The first n characters of a text (the last ones if n is negative) without half an emoji at the cut:
+// a chat with one can't be sent.
+const shorten = (text, n) => (n < 0 ? text.slice(n) : text.slice(0, n)).replace(/^[\udc00-\udfff]|[\ud800-\udbff]$/g, "");
+
 // Chats are saved on the server under the signed-in account.
 const serialize = c => JSON.stringify(c, (k, v) => (k.startsWith("_") ? undefined : v));
 const Chats = {

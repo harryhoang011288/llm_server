@@ -9,6 +9,7 @@ import math
 import re
 from collections import defaultdict
 from contextlib import contextmanager
+from functools import partial
 from decimal import Decimal, InvalidOperation
 from typing import Annotated, Literal
 
@@ -16,7 +17,7 @@ from pydantic import Field
 
 from llmserver.extract import _decode_text
 from llmserver.office_mcp import OfficeError, tool
-from office_tools import _xlsx
+from office_tools import _numbers, _xlsx
 from office_tools._mcp_files import FileId
 
 Rows = Annotated[list[Annotated[list[str | int | float | bool | None], Field(min_length=1, max_length=100)]],
@@ -242,7 +243,10 @@ def index(headers, column):
     return headers.index(column)
 
 
-def number(value):
+def number(value, thousands=False):
+    """`thousands`: dots mark thousands in this column, as in 1.234,56."""
+    if isinstance(value, str) and (thousands or _numbers.dong(value)):
+        value = _numbers.plain(value, thousands)
     try:
         n = Decimal(str(value))
     except InvalidOperation:
@@ -251,13 +255,27 @@ def number(value):
         return n
 
 
+def reader(headers, rows, column):
+    """(function that reads this column's values as numbers, a note if an amount like 25.000 was unclear)"""
+    thousands, note = _numbers.Dots(headers, rows).column(index(headers, column))
+    return partial(number, thousands=thousands), note
+
+
+def noted(*notes):
+    """The notes about unclear amounts, for the result of an operation."""
+    notes = [n + "." for n in dict.fromkeys(notes) if n]
+    return {"note": " ".join(notes)} if notes else {}
+
+
 @tool
 def data_profile(store, file_id: FileId, sheet: str = ""):
     """Profile an XLSX sheet or CSV/TSV with headers. Count missing and numeric values per column."""
     headers, rows = table(store, file_id, sheet)
+    dots = _numbers.Dots(headers, rows)
+    thousands = [dots.column(i)[0] for i in range(len(headers))]
     return {"rows": len(rows), "columns": [
         {"name": name, "missing": sum(r[i] in (None, "") for r in rows),
-         "numeric": sum(number(r[i]) is not None for r in rows)} for i, name in enumerate(headers)]}
+         "numeric": sum(number(r[i], thousands[i]) is not None for r in rows)} for i, name in enumerate(headers)]}
 
 
 @tool(writes=True)
@@ -272,42 +290,52 @@ def data_filter(store, file_id: FileId, column: str = "",
         from ._excel_analysis import transform
         return transform(store, file_id, sheet, filename, query, other_file_id)
     headers, rows = table(store, file_id, sheet)
+    notes = []
     if column or value is not None:
         require(column and value is not None, "Supply a filter column and value.")
-        filtered = matching_rows(headers, rows, column, operation, value)
+        filtered, note = matching_rows(headers, rows, column, operation, value)
+        notes.append(note)
     else:
         require(sort_by, "Specify a filter or a sort column.")
         filtered = rows
     matched = len(filtered)
     if sort_by:
         pos = index(headers, sort_by)
+        read, note = reader(headers, rows, sort_by)
+        notes.append(note)
         filled = [row for row in filtered if row[pos] not in (None, "")]
-        numeric = all(number(row[pos]) is not None for row in filled)
-        filled.sort(key=lambda r: number(r[pos]) if numeric else str(r[pos]).casefold(),
+        numeric = all(read(row[pos]) is not None for row in filled)
+        filled.sort(key=lambda r: read(r[pos]) if numeric else str(r[pos]).casefold(),
                     reverse=sort in ("descending", "desc"))
         filtered = filled + [row for row in filtered if row[pos] in (None, "")]
     if limit is not None:
         filtered = filtered[:limit]
-    result = {**create(store, [headers, *filtered], filename), "matched_rows": matched, "saved_rows": len(filtered)}
+    result = {**create(store, [headers, *filtered], filename), "matched_rows": matched, "saved_rows": len(filtered),
+              **noted(*notes)}
     if len(str(headers)) <= 3000:
         result["columns"] = headers
     return result
 
 
 def matching_rows(headers, rows, column, operation, value):
+    """(the rows, a note if an amount was unclear)"""
     import operator
     pos = index(headers, column)
+    thousands, note, limit = False, "", None
+    if operation in ("gt", "lt", "gte", "lte"):
+        thousands, note = _numbers.Dots(headers, rows).column(pos, value)
+        limit = number(value, isinstance(value, str) and _numbers.typed(value, thousands))
 
     def matches(v):
         if operation == "contains":
             return str(value).casefold() in str(v if v is not None else "").casefold()
         if operation in ("eq", "ne"):
             return (str(v) == str(value)) == (operation == "eq")
-        a, b = number(v), number(value)
-        require(a is not None and b is not None, "Comparison needs numeric values.")
-        return {"gt": operator.gt, "lt": operator.lt, "gte": operator.ge, "lte": operator.le}[operation](a, b)
+        n = number(v, thousands)
+        require(n is not None and limit is not None, "Comparison needs numeric values.")
+        return {"gt": operator.gt, "lt": operator.lt, "gte": operator.ge, "lte": operator.le}[operation](n, limit)
 
-    return [r for r in rows if matches(r[pos])]
+    return [r for r in rows if matches(r[pos])], note
 
 
 @tool(writes=True)
@@ -317,11 +345,14 @@ def data_aggregate(store, file_id: FileId, group_by: str, column: str,
                    order: Literal["desc", "asc"] = "desc", filename: str = "Summary.xlsx", filter: dict | None = None):
     """Group XLSX/CSV/TSV by one header and rank numeric results. Set limit=5 for top five. Pass returned file_id to chart_create and word_create."""
     headers, rows = table(store, file_id, sheet)
+    read, note = reader(headers, rows, column) if operation != "count" else (number, "")
+    notes = [note]
     if filter:
         require(set(filter) == {"column", "operator", "value"} and isinstance(filter["column"], str)
                 and filter["operator"] in ("eq", "ne", "gt", "lt", "gte", "lte", "contains")
                 and type(filter["value"]) in (str, int, float), "Use a column, operator and value for filter.")
-        rows = matching_rows(headers, rows, filter["column"], filter["operator"], filter["value"])
+        rows, note = matching_rows(headers, rows, filter["column"], filter["operator"], filter["value"])
+        notes.append(note)
     key, metric = index(headers, group_by), index(headers, column)
     groups = defaultdict(list)
     for row in rows:
@@ -329,7 +360,7 @@ def data_aggregate(store, file_id: FileId, group_by: str, column: str,
         value = row[metric]
         if value in ("", None):
             continue
-        n = 1 if operation == "count" else number(value)
+        n = 1 if operation == "count" else read(value)
         require(n is not None, f"Column {column} contains non-numeric values.")
         groups[str(row[key])].append(n)
     require(groups, "No nonblank values to aggregate.")
@@ -339,7 +370,7 @@ def data_aggregate(store, file_id: FileId, group_by: str, column: str,
     columns = [group_by, operation.title() + " of " + column]
     require(len(str(columns)) < 500 and all(len(label) <= 200 for label, _ in top), "Shorten headers or group labels.")
     return {**create(store, [columns, *top], filename), "sheet": "Data", "columns": columns, "rows": top[:10],
-            "groups": len(groups), "saved_rows": len(top), "preview_truncated": len(top) > 10}
+            "groups": len(groups), "saved_rows": len(top), "preview_truncated": len(top) > 10, **noted(*notes)}
 
 
 @tool(writes=True)
@@ -352,7 +383,8 @@ def chart_create(store, file_id: FileId, title: str, label_column: str = "", val
     headers, rows = table(store, file_id, sheet)
     require(len(headers) >= 2 and 1 <= len(rows) <= 20, "Use query_data for 1–20 rows.")
     x, y = index(headers, label_column or headers[0]), index(headers, value_column or headers[1])
-    nums = [number(row[y]) for row in rows]
+    read, note = reader(headers, rows, headers[y])
+    nums = [read(row[y]) for row in rows]
     require(all(n is not None and math.isfinite(n) for n in nums), "Choose a numeric value_column.")
     lo, hi = min(0, min(nums)), max(0, max(nums))
     scale = (hi-lo) or 1
@@ -379,4 +411,4 @@ def chart_create(store, file_id: FileId, title: str, label_column: str = "", val
         draw.text((1245, cy), amount, anchor="rm", font=font, fill="#143858")
     buf = io.BytesIO()
     image.save(buf, "PNG")
-    return store.save(filename, "png", buf.getvalue())
+    return {**store.save(filename, "png", buf.getvalue()), **noted(note)}

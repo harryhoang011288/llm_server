@@ -8,15 +8,23 @@ from typing import Annotated
 from pydantic import Field
 
 from llmserver.office_mcp import tool
+from . import _numbers
 from ._mcp_files import FileId
 from ._mcp_pdf import recognize_page
 from ._mcp_reports import pdf
 from ._mcp_review import sources
-from ._mcp_tables import create, put, require, save_book, table
+from ._mcp_tables import create, noted, put, require, save_book, table
 
 
-def amount(value):
+def amount(value, currency="", thousands=None):
+    """The exact number, or None for a person to check. 25.000 is 25 thousand in VND. In another currency
+    `thousands` tells what its dot marks, or None if that is not known."""
     text = str(value).strip()
+    if isinstance(value, str):
+        if currency == "VND" or thousands or _numbers.dong(text):
+            text = _numbers.plain(text + "₫", bool(thousands)) or text
+        elif thousands is None and _numbers.UNCLEAR.fullmatch(text):
+            return None
     if re.fullmatch(r"-?(?:\d{1,14}|\d{1,3}(?:,\d{3}){1,3})(?:\.\d{1,4})?", text):
         return Decimal(text.replace(",", ""))
 
@@ -52,10 +60,12 @@ def invoice_extract(store, file_ids: Annotated[list[FileId], Field(min_length=1,
         raw = labelled(text, r"grand total|amount due|total due|tổng cộng") or labelled(text, r"total")
         code = labelled(text, "currency").upper()
         currency = re.search(r"\b[A-Z]{3}\b|[$€£]", raw)
-        if currency:
+        if _numbers.dong(raw):
+            code = "VND"
+        elif currency:
             code = currency[0]
             raw = raw.replace(code, "").strip()
-        money = amount(raw)
+        money = amount(raw, code)
         for label, value in zip(rows[0], [key, vendor, day, money, code]):
             if value is None or value == "":
                 notes.append("Check " + label)
@@ -76,26 +86,31 @@ def ledger(store, fid):
     key = column({"invoice", "invoice number", "invoice id", "receipt", "receipt id", "reference"})
     value = column({"total", "amount", "paid", "payment"})
     require(0 < len(records) <= 5000, "Use 1–5000 rows.")
+    thousands, unclear = _numbers.Dots(headers, records).column(value)
     grouped = defaultdict(list)
     for row in records:
         code = str(row[key]).strip()
         require(row[key] is not None and code, "Every row needs a reference.")
         currency = str(row[columns.index("currency")] or "").strip().upper() if "currency" in columns else ""
         note = row[columns.index("review")] if "review" in columns else ""
-        grouped[code].append((row[value], currency, note))
-    return grouped
+        cell, money = row[value], amount(row[value], currency, thousands)
+        if isinstance(cell, str) and money is not None and str(money) != cell.strip().replace(",", ""):
+            cell = int(money) if money == int(money) else float(money)  # 25.000 ₫ is saved as the number 25000
+        grouped[code].append((cell, money, currency, note))
+    return grouped, unclear
 
 
 @tool(writes=True)
 def expense_reconcile(store, expense_file_id: FileId, payment_file_id: FileId, filename: str = "Reconciliation.xlsx"):
     """Match two tables by Invoice or Receipt ID. Report duplicate, unmatched, flagged and discrepant amounts."""
     require(expense_file_id != payment_file_id, "Choose two different files.")
-    left, right = ledger(store, expense_file_id), ledger(store, payment_file_id)
+    left, unclear = ledger(store, expense_file_id)
+    right, unclear_too = ledger(store, payment_file_id)
     rows = [["Reference", "Expense", "Payment", "Expense currency", "Payment currency", "Status", "Difference"]]
     for key in dict.fromkeys([*left, *right]):
         a, b = left[key], right[key]
-        x, u, note = a[0] if a else (None, "", "")
-        y, v, warning = b[0] if b else (None, "", "")
+        x, spent, u, note = a[0] if a else (None, None, "", "")
+        y, paid, v, warning = b[0] if b else (None, None, "", "")
         delta = None
         if len(a) > 1 or len(b) > 1:
             status = f"Duplicate ({len(a)} expenses, {len(b)} payments)"
@@ -103,14 +118,15 @@ def expense_reconcile(store, expense_file_id: FileId, payment_file_id: FileId, f
             status = "Missing expense" if not a else "Missing payment"
         elif u != v:
             status = "Check currency"
-        elif note or warning or amount(x) is None or amount(y) is None:
+        elif note or warning or spent is None or paid is None:
             status = "Review source"
         else:
-            delta = amount(y)-amount(x)
+            delta = paid-spent
             status = "Matched" if delta == 0 else "Amount mismatch"
         rows.append([key, x, y, u, v, status, str(delta) if delta is not None else None])
     count = sum(row[5] != "Matched" for row in rows[1:])
-    return {**create(store, rows, filename), "summary": f"Checked {len(rows)-1} references. Flagged {count} for review."}
+    return {**create(store, rows, filename), "summary": f"Checked {len(rows)-1} references. Flagged {count} for review.",
+            **noted(unclear, unclear_too)}
 
 
 @tool(writes=True)

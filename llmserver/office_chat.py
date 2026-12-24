@@ -771,8 +771,10 @@ class OfficeChat:
 
     def spec(self, name):
         tool = self.tools[name]
+        writing = name in ("excel_write", "excel_batch") or bool(
+            self.advanced and self.advanced[1].get("analysis", {}).get("kind") == "preview")
         if (self.advanced or name in ("excel_write", "data_filter", "data_aggregate")) and (
-                office_excel.ambiguous_number(self.question)):
+                office_excel.ambiguous_number(self.question, writing)):
             raise ValueError("Specify a number without thousands separators or quote literal text.")
         if self.advanced and self.advanced[0] == name:
             bound = office_excel.bind(self.advanced, self.files)
@@ -1224,6 +1226,7 @@ class OfficeChat:
     def answer(self, backend, messages, cancel, opts, charge, call):
         name = next(reversed(self.results))
         data = self.results[name]
+        notes = [office_workflows.text(n) for n in dict.fromkeys(d.get("note") for d in self.results.values()) if n]
         if any(n in office_workflows.LABELS for n in self.results):
             lines = [office_actions.readout(n, data) for n, data in self.results.items()
                      if n in office_actions.LABELS and not self.tools[n].writes]
@@ -1231,7 +1234,7 @@ class OfficeChat:
             files = [d["name"] for d in self.results.values() if "file_id" in d]
             if files:
                 lines.append("Created " + ", ".join(files) + ".")
-            yield "\n\n".join(lines)
+            yield "\n\n".join(lines + notes)
         elif self.tools[name].writes:
             if "word_compare" in self.results:
                 yield office_actions.readout("word_compare", self.results["word_compare"]) + "\n\n"
@@ -1244,12 +1247,14 @@ class OfficeChat:
             if "pdf_redact" in self.results:
                 yield f' Redacted {self.results["pdf_redact"]["matches"]} text matches.'
                 yield " Inspect the copy before sharing. Text matching does not detect text inside images."
+            yield "".join("\n\n" + n for n in notes)
         elif name in office_actions.LABELS:
             yield office_actions.readout(name, data)
         elif name in ("file_list", "file_search"):
             yield f'Showing {len(data["files"])} of {data["total"]} saved files.'
         elif name == "data_analyze" or name == "excel_inspect" and "headers" in data:
-            yield office_excel.answer(data)
+            yield office_excel.answer({k: v for k, v in data.items() if k != "note"})
+            yield "".join("\n\n" + n for n in notes)
         elif name == "data_profile" and re.search(r"\b(profile|missing|thiếu)\b", self.question, re.I):
             yield f'{data["rows"]} rows\n\n' + "\n".join(
                 f'- {c["name"]} — {c["missing"]} missing, {c["numeric"]} numeric' for c in data["columns"])

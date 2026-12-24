@@ -8,7 +8,8 @@ import threading
 import time
 from typing import List
 
-from .backends import EmbeddingInputError, LlamaServerBackend, WATCHDOG_BACKOFF, WATCHDOG_INTERVAL, WATCHDOG_MAX, WATCHDOG_WINDOW
+from .backends import (EmbeddingInputError, LOADING_WAIT, LlamaServerBackend, WATCHDOG_BACKOFF, WATCHDOG_INTERVAL,
+                       WATCHDOG_MAX, WATCHDOG_WINDOW, crashed, ends, next_check)
 
 
 class EmbedHolder:
@@ -30,9 +31,8 @@ class EmbedHolder:
 
     def _watchdog(self, args):
         recent = []
-        while not self._closing.wait(WATCHDOG_INTERVAL):
-            b = self.backend
-            exited = isinstance(b, LlamaServerBackend) and b.proc.poll() is not None
+        while next_check(self._closing, self, WATCHDOG_INTERVAL):
+            exited = crashed(self.backend)
             # A failed load is retried as well: often the GPU memory was only full for a moment.
             if exited or self.status == "error":
                 now = time.time()
@@ -77,7 +77,10 @@ class EmbedHolder:
     def status(self) -> str:
         if not self.model:
             return "off"
-        return "ok" if self.backend else ("error" if self.error else "loading")
+        b = self.backend
+        if b and not crashed(b):
+            return "ok"
+        return "error" if self.error else "loading"  # a crashed engine is started again
 
     @property
     def name(self) -> str:
@@ -92,10 +95,20 @@ class EmbedHolder:
                 n = sum(x * x for x in v) ** 0.5 or 1
                 out.append([x / n for x in v])
             return out
-        if not self.backend:
-            raise RuntimeError(self.error or ("Embedding model is still loading" if self.model
-                                              else "No embedding model is set up"))
-        return self.backend.embed(texts)
+        import httpx
+        while True:
+            b = self.backend
+            if not b:
+                raise RuntimeError(self.error or ("Embedding model is still loading" if self.model
+                                                  else "No embedding model is set up"))
+            try:
+                return b.embed(texts)
+            except httpx.ConnectError:  # it no longer listens, so it never got these texts
+                if not ends(b, self) or self._closing.is_set():
+                    raise
+            end = time.monotonic() + LOADING_WAIT
+            while self.status == "loading" and time.monotonic() < end and not self._closing.is_set():
+                time.sleep(0.1)
 
     def close(self):
         self._closing.set()

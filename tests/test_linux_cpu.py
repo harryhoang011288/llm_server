@@ -18,7 +18,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from conftest import FAKE_ENGINE, IS_WIN, ROOT, SERVER, free_port, wait_http
+from conftest import FAKE_ENGINE, IS_WIN, ROOT, SERVER, free_port, wait_http, write_gguf
 
 sys.path.insert(0, str(ROOT / "windows"))
 
@@ -298,13 +298,13 @@ def test_linux_desktop_install_run_update_uninstall(tmp_path):
     and model files: venv, config, CPU settings, run.sh/stop.sh, update keeps data, uninstall."""
     build_linux()
     inst, data = tmp_path / "inst", tmp_path / "data"
-    (tmp_path / "m.gguf").write_bytes(b"GGUF" + b"\0" * 64)
+    write_gguf(tmp_path / "m.gguf", width=4096)     # not a preset's model: no vision file to download
     (tmp_path / "e.gguf").write_bytes(b"GGUF" + b"\0" * 64)
     port = free_port()
     env = {**os.environ, "HOME": str(tmp_path / "home"), "XDG_CONFIG_HOME": str(tmp_path / "home" / ".config"),
            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LLM_PASSWORD": "a-long-admin-pass"}
     common = ["bash", str(INSTALL_SH), "--install-dir", str(inst), "--data-dir", str(data), "--port", str(port),
-              "--engine-file", str(make_fake_engine_tgz(tmp_path)), "--no-service", "--no-vision"]
+              "--engine-file", str(make_fake_engine_tgz(tmp_path)), "--no-service"]
     # settings that can't be read stop the installer before anything changes (they hold the password and keys)
     data.mkdir()
     (data / "config.json").write_text('{"password_hash": "keep-me",')
@@ -328,6 +328,8 @@ def test_linux_desktop_install_run_update_uninstall(tmp_path):
         assert args[args.index("-ngl") + 1] == "0" and args[args.index("-t") + 1] == "2"
         c = httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=60)
         assert "engine." in c.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": "hi"}]}).text
+        assert cfg["mmproj"] == ""
+        write_gguf(data / "models" / "mmproj-BF16.gguf", arch="clip", made_for=2560)    # of another model
         # Update: settings kept (Settings changes too), server restarted
         cfg["ctx"] = 4096
         (data / "config.json").write_text(json.dumps(cfg))
@@ -353,6 +355,7 @@ def test_linux_desktop_install_run_update_uninstall(tmp_path):
         assert "Keeping your current model" in r.stdout and "Python packages are up to date" in r.stdout
         assert "Trying the new version" in r.stdout and len(list((data / "backups").glob("llm-backup-*.zip"))) == 1
         cfg2 = json.loads((data / "config.json").read_text())
+        assert cfg2["mmproj"] == "" and "image input stays off" in r.stdout
         assert cfg2["ctx"] == 4096 and cfg2["password_hash"] == cfg["password_hash"] and cfg2["threads"] == 2
         assert cfg2["embed_model"] == str(data / "models" / "embeddings" / "e.gguf")   # kept, not re-downloaded
         wait_http(f"http://127.0.0.1:{port}/health", timeout=60)

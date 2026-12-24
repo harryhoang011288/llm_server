@@ -7,7 +7,7 @@ async function chatFor(meta) {
   return c;
 }
 function exportFileName(chat, ext) {
-  const base = (chat.title || "chat").replace(/[\\/:*?"<>|\u0000-\u001f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
+  const base = shorten((chat.title || "chat").replace(/[\\/:*?"<>|\u0000-\u001f]+/g, " ").replace(/\s+/g, " ").trim(), 80);
   return (base || "chat") + ext;
 }
 function exportDate(t) {
