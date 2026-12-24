@@ -47,6 +47,38 @@ use the existing chat tools. This covers specific workflows and individual actio
 For more complex combinations, ask for one step at a time. Document reads can cover just
 one page or excerpt. The model can still choose an incorrect argument or miss an intent.
 
+### Selecting spreadsheet actions
+
+A range in a reply request is a source. “Put the readings from B2:D2 on one line”
+and “Ghi các số đo tại B2:D2 trên một dòng” read the workbook. “Put 42 in B2”
+and “Ghi 42 vào ô B2” update a copy. Give a single literal value and destination.
+Use quotes around a sheet name with spaces or a value with leading zeros.
+Quoted cell values cannot select another attachment. A refusal, a reported edit
+or several possible values can stop the edit.
+
+For a CSV or TSV, ask for a single comparison against an exact header, with
+an optional sort. For example, “Filter rows where Units > 20 and sort by Price
+descending” saves a filtered workbook. “Lọc các dòng có Units trên 20 rồi
+tính tổng Sales theo Region” groups the matching rows in one query. Both
+filter and aggregate permissions are needed to group a subset. The host
+checks available headers and asks for clarification on ambiguous comparisons.
+Keep numeric thresholds unscaled and use a decimal point. Both query modes
+create files, so a reply-only constraint can leave the request unanswered.
+Profiling counts missing and numeric entries per column.
+
+A chart or report can reuse a filtered or grouped result. An archive of a
+workbook edit uses the saved copy. Each subsequent writer needs permission,
+approval when enabled, and a successful preceding result. Review any outputs
+already saved if a later step stops.
+
+For an unresolved read of one upload, the reference client can offer the
+model up to three permitted local tool families, restricted to applicable
+modes. Weak or conflicting cues retain the permitted read menu. This does
+not change native MCP discovery. New public modes should preserve the
+family's permissions, file effects and result contract. Check for a repeated
+unmet need before adding a family. Prefer a plan when the existing operations
+already perform the individual steps.
+
 For explicit questions about worksheets, chat and the reference client use the sheet
 list and first-row headers from workbook inspection. The sheet count comes from the
 number of worksheets. Inspection covers up to 30 headers per sheet, each limited to
@@ -103,6 +135,33 @@ help resolve a read such as “What is in that cell now?” A quoted numeric
 correction such as “D8 should be 125” can supply the address and value when
 you explicitly ask to apply that correction. Multiple or ambiguous quoted
 values require clarification.
+
+The automatic planner checks each proposed write against the current
+instruction. For example, “Phúc will draft the reply. Summarize this email
+thread.” and “Anh Phúc sẽ soạn thư trả lời. Bạn tóm tắt chuỗi email này nhé.”
+request only a summary. To create a draft as well, explicitly ask for it.
+Asking what mail merge does or asking to leave the files closed should not
+generate letters. Use “Run a mail merge with Letter.docx and Names.csv” to
+request the merge.
+
+For an exact lookup, specify a single page, slide, cell or contiguous range.
+The planner recognizes page and slide numbers in digits and common ordinal
+words in both languages. It can bind a single edit such as “Put 34 in D7 on
+the Stock sheet in Parts.xlsx” or “Đặt ô D7 trên trang tính Stock của
+Parts.xlsx thành 34”. Give separate instructions for disjoint cell edits.
+Long page excerpts can be truncated.
+
+For spreadsheet lookups, ask for the cell addresses in the reply if you need
+labels. “Read B2:C3 and label each value with its cell address” and “Đọc
+B2:C3 và ghi địa chỉ ô bên cạnh từng giá trị” return the values in chat.
+To change a cell in a copy, give one destination, the exact value and the
+worksheet name when there are multiple tabs. For example, “Set Sales!C3
+to 46” writes a number. “Đặt ô C3 trên trang tính Sales thành ‘0046’”
+keeps the quoted code as text. A direct request can refer to a single
+number in the preceding statement. Repeat the value if there is more
+than one possible interpretation. The automatic planner asks for
+clarification on ambiguous or disjoint targets. The MCP operation itself
+still accepts an explicit matrix of literal rows.
 
 If the automatic reference client cannot plan a request involving an upload,
 it offers only tools marked read-only. The same limit applies to unresolved
