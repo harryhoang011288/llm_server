@@ -462,6 +462,8 @@ projected totals, the change, projected mean, minimum and maximum, and a bounded
 Use one numeric `range` or one `column` and a signed `percent` from −100 to 10,000.
 With a revenue column, add `cost_column` to subtract unchanged costs from both figures.
 
+An Excel range read returns formulas as text by default. With `"arithmetic":true` in the Excel read, the worker returns supported calculated values using the same earlier-column rules below. This returns numbers without applying Excel display formatting.
+
 For XLSX statistics, ranges, projections and filtered exports, `"arithmetic":true` inside
 `analysis` or `query` enables up to 1,000 data rows in columns A–CV. Raw ranges still span
 at most 30 columns. Each supported formula combines two earlier numeric cells in the same

@@ -171,3 +171,25 @@ def test_deferred_or_incomplete_formula_never_bound(prompt):
 def test_ambiguous_filter_stays_unbound(prompt):
     assert not parse_export(prompt)
     assert unsupported(prompt)
+
+
+@pytest.mark.parametrize("prompt,expected", [
+    ("Is this expression correct? Check =F2-D2 against the column names.", "data_analyze"),
+    ("Mình dùng =F2-D2. Xem giúp thứ tự phép trừ có đúng không nhé.", "data_analyze"),
+    ("Give me total Sales divided by total Units in this chat.", "data_analyze"),
+    ("Tính tổng Sales chia cho tổng Units rồi báo kết quả.", "data_analyze"),
+    ("Show D2:D5 in order and include all duplicates.", "excel_read"),
+    ("Đọc lần lượt D2:D5, giữ những tên bị lặp.", "excel_read"),
+    ("Cho mình xem B2 và B3, ghi kèm địa chỉ từng ô.", "excel_read"),
+])
+def test_describing_a_calculation_or_reply_does_not_authorize_writes(prompt, expected):
+    chat = request_plan(prompt)
+    assert chat and chat.stages == [(expected,)]
+    assert not chat.tools[expected].writes
+
+
+@pytest.mark.parametrize("prompt", [
+    "Can you paste the values from B2:C4 here?", "Chép các giá trị từ B2:C4 vào đây nhé.",
+])
+def test_read_values_opt_in(prompt):
+    assert bound(prompt, "excel_read")["arithmetic"] is True

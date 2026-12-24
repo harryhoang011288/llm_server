@@ -1,7 +1,7 @@
 """Resolve narrow Excel follow-ups from the preceding user request, never from a model answer."""
 import re
 
-from . import office_cells, office_excel
+from . import office_cells, office_excel, office_excel_router
 from .backends import text_only
 from .office_excel_language import fold
 from .office_intent import action_text, mask_literals, request_parts
@@ -67,6 +67,8 @@ def _previous(message, source):
         return
     history, command = request_parts(text)
     if history or not command or _INACTIVE.search(_words(mask_literals(command))):
+        return
+    if office_excel_router.read_only(command):
         return
     if plan := office_excel.parse(command):
         if plan[0] != "data_analyze" or plan[2]:

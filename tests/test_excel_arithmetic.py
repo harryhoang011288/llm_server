@@ -108,3 +108,12 @@ def test_independent_cells_and_bounded_repeated_dependencies():
     for bounds in [(1, 1, 101, 1), (1, 1, 1, 1001), (2, 1, 1, 2)]:
         with pytest.raises(OfficeError, match="100 columns"):
             read_rectangle(ws, bounds)
+
+
+def test_value_read_is_distinct_from_formula_text(prices):
+    store, fid = prices
+    args = dict(file_id=fid, cell_range="C3:E4")
+    operation = operations()["excel_read"]
+    assert execute(operation, args, store)["data"]["rows"][0] == ["=A3*B3", 2, "=C3-D3"]
+    actual = execute(operation, dict(args, arithmetic=True), store)
+    assert actual["data"]["rows"] == [[7.5, 2, 5.5], [20, 2, 18]]

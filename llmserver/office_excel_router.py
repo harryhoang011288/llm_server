@@ -70,6 +70,37 @@ _NO_OUTPUT = re.compile(r"\b(?:do not|don't|don’t|without|khong (?:can |duoc )
                         r"dung (?:sua|tao|ghi|luu|xuat)|no edits|no changes|in chat|trong chat|preview|xem truoc)\b")
 
 
+def calculated_values(text):
+    """Only an explicit request for values opts in to reading supported arithmetic as numbers."""
+    words = fold(mask_literals(text))
+    return (not re.search(r"\b(?:formulas?|cong thuc|verbatim|nguyen van|as written|literal)\b", words)
+            and bool(re.search(r"\b(?:computed (?:values?|results?)|calculated values?|values from|"
+                               r"(?:value|figure) (?:currently )?displayed|displayed (?:figure|value)|"
+                               r"(?:chep|dan) (?:cac )?gia tri|gia tri (?:dang )?hien thi)\b", words)))
+
+
+def read_only(text):
+    """An example expression or requested answer format never authorizes a workbook edit."""
+    if len(text) > 1800:
+        return
+    words = fold(mask_literals(text))
+    if re.search(r"\b(?:export|save|create|write (?:to|into)|insert|replace|put|update|enter|set|fill down|"
+                 r"tao|chen|dat|dien|nhap|ghi vao|xuat (?!hien)|luu|cap nhat|sua)\b", words):
+        return
+    if _FORMULA.search(words) and re.search(
+            r"\b(?:review|audit|check|explain|verify|is this|is it|kiem tra|xem giup|ra soat|"
+            r"giai thich|dung khong|co dung|dung hay sai)\b", words):
+        return "data_analyze"
+    if re.search(r"\b(?:sum|total|tong)\b.{1,55}\b(?:divided by|over|chia cho)\b.{0,15}\b(?:sum|total|tong)\b", words):
+        return "data_analyze"
+    if not _ADDRESS.search(words):
+        return
+    if (_READ.search(words) and re.search(
+            r"\b(?:(?:include|including|keep|retain|giu|ke ca) .{0,40}(?:duplicates?|repeated|repeats|bi lap|trung lap)|"
+            r"ghi (?:kem|ro) (?:ca )?(?:dia chi|ten o)|with (?:their|the) (?:cell )?addresses)\b", words)):
+        return "excel_read"
+
+
 def classify(text, ordinary):
     """Prefer unambiguous task words over generic cell, chart, or new file cues."""
     if len(text) > 1800 or len(ordinary) > 1 and ordinary != [("excel_inspect",), ("data_aggregate",)]:

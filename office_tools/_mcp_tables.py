@@ -75,8 +75,8 @@ def excel_inspect(store, file_id: FileId, detail: dict | None = None):
 
 
 @tool
-def excel_read(store, file_id: FileId, cell_range: str, sheet: str = ""):
-    """Read an XLSX A1 range like A1:D20, up to 100 rows and 30 columns. Formulas are shown as text."""
+def excel_read(store, file_id: FileId, cell_range: str, sheet: str = "", arithmetic: bool = False):
+    """Read an XLSX A1 range like A1:D20, up to 100 rows and 30 columns. Formulas are text unless arithmetic is enabled."""
     from openpyxl.utils import range_boundaries
 
     require(re.fullmatch(r"[A-Za-z]{1,3}[1-9]\d{0,6}(:[A-Za-z]{1,3}[1-9]\d{0,6})?", cell_range),
@@ -85,6 +85,10 @@ def excel_read(store, file_id: FileId, cell_range: str, sheet: str = ""):
     require(0 <= c-a < 30 and 0 <= d-b < 100 and c <= 16384 and d <= 1048576, "Use a smaller valid range.")
     with workbook(store, file_id) as book:
         ws = worksheet(book, sheet)
+        if arithmetic:
+            from ._excel_arithmetic import read_rows
+            rows = read_rows(ws, min_col=a, min_row=b, max_col=c, max_row=d)
+            return {"sheet": ws.title, "rows": list(rows)}
         return {"sheet": ws.title, "rows": [values(row) for row in ws.iter_rows(
             min_col=a, min_row=b, max_col=c, max_row=d, values_only=True)]}
 

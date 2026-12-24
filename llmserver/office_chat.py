@@ -184,6 +184,8 @@ def route(text, extensions, workflow_extensions=None):
         if "pptx" in extensions and re.search(r"\b(?:slide|trang chiếu)\b", history) and re.search(
                 r"\b(?:what (?:it says|they say)|tiêu đề|notes|ghi chú)\b", active):
             active += " slide"
+    if extensions == {"xlsx"} and (reader := office_excel_router.read_only(original)):
+        return [(reader,)]
     advanced = office_excel.parse(original, xlsx="xlsx" in extensions) if extensions & TABLE else None
     if advanced and (advanced[0] not in ("excel_batch", "excel_inspect") or "xlsx" in extensions):
         stages = [(advanced[0],)]
@@ -981,6 +983,10 @@ class OfficeChat:
                 bound["title"] = bound["value_column"] + joiner + bound["label_column"]
         if name in ("excel_read", "excel_write"):
             question = self.question
+            if name == "excel_read":
+                fields.pop("arithmetic", None)
+                if office_excel_router.calculated_values(question):
+                    bound["arithmetic"] = True
             if name == "excel_write":
                 question = office_actions.edit_before_zip(question) or question
             bound.update(office_cells.bindings(question, files[0]["name"], name == "excel_write",
