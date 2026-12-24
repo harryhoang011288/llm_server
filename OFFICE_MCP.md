@@ -35,6 +35,14 @@ use the existing chat tools. This covers specific workflows and individual actio
 For more complex combinations, ask for one step at a time. Document reads can cover just
 one page or excerpt. The model can still choose an incorrect argument or miss an intent.
 
+Automatic chat and the reference client's `--plan` mode distinguish common English and
+Vietnamese instructions from requests for guidance or a delay. For example, “How do I
+merge these PDFs?” and “Khoan gộp hai tệp PDF” both leave the files alone. Quoted
+phrases in edits are values. “Set cell A2 to ‘Create a Word report’” writes the text
+to a workbook copy. It creates no Word file. If a request mixes a prohibition with
+another task, ask for the permitted task separately. These checks are language heuristics.
+Clients that call MCP tools directly still decide which action to request.
+
 The browser uses the normal authenticated chat API. Chat and `/mcp` send authorized
 operations to the same private Office worker. No MCP key is sent to the page.
 `POST /v1/chat/completions` clients can opt in with `server_tools: true` and `office_tools: true`

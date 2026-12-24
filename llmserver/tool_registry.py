@@ -141,6 +141,7 @@ class ToolRegistry:
                 try:
                     for t in load_plugin(os.path.join(bundled, fn)):
                         t.source = "built-in"
+                        t.office_file = t.name not in ("convert_units", "convert_currency")
                         tools.setdefault(t.name, t)
                 except BaseException as e:
                     problems.append({"file": "office_tools/" + fn, "error": f"{type(e).__name__}: {e}"[:500]})

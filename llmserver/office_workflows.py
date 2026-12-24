@@ -2,6 +2,7 @@
 import re
 
 from .office_actions import DOCUMENTS, TABLES, extension, package_requested
+from .office_intent import LINK
 
 LABELS = {
     "web_research": "Research the topic and collect evidence",
@@ -25,18 +26,14 @@ LABELS = {
     "project_timeline": "Create a weekly Gantt chart",
     "executive_report": "Prepare a management briefing",
 }
-LINK = re.compile(r'https?://[^\s<>"“”]+', re.I)
 QUOTED = re.compile(r'["“]([^"”]+)["”]')
 LOOKUPS = {"web_search_advanced", "web_search_documents", "web_search_news", "web_research"}
 SINGLE = {"web_monitor_changes", "web_extract_table"}
 
 
-def actions(text, extensions, *, local=False):
-    urls = LINK.findall(text)
-    intent = LINK.sub(" ", QUOTED.sub(" ", text))
-
+def actions(text, extensions, *, urls, local=False):
     def has(pat):
-        return bool(re.search(r"\b(?:" + pat + r")\b", intent))
+        return bool(re.search(r"\b(?:" + pat + r")\b", text))
 
     steps = []
     if has(r"what is|what are|why|describe how|can you explain|là gì|without|avoid|do not|don't|don’t"):
@@ -45,7 +42,7 @@ def actions(text, extensions, *, local=False):
     public = has(r"web|online|internet|public|published|trên mạng|trên web")
     if has(r"research|investigate online|nghiên cứu") and not has(r"research papers?|research documents?"):
         if has(r"web research|online|on the web|public sources|research on|nghiên cứu") or re.match(
-                r"^(?:please |can you |could you )?(?:research|investigate online)\b", intent):
+                r"^(?:please |can you |could you )?(?:research|investigate online)\b", text):
             steps.append("web_research")
     elif find and has(r"news|headlines|tin tức"):
         steps.append("web_search_news")
@@ -60,9 +57,9 @@ def actions(text, extensions, *, local=False):
     if local:
         urls = []
     if urls:
-        if has(r"monitor|watch|snapshot|check (?:for )?changes|changed|theo dõi"):
+        if has(r"monitor|watch|snapshot|check (?:for )?changes|changed|theo dõi|(?:có|đã) thay đổi"):
             steps.append("web_monitor_changes")
-        if has(r"extract|export|download|save|copy|trích xuất|xuất") and has(r"table|bảng"):
+        if has(r"extract|export|download|save|copy|trích xuất|xuất|lưu") and has(r"table|bảng"):
             steps.append("web_extract_table")
         elif has(r"extract|collect|pull|trích xuất") and has(r"fields?|data|prices?|values?|trường"):
             steps.append("web_extract_data")
