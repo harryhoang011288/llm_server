@@ -836,7 +836,7 @@ The model can call tools: the server's own (they run on the server), and an app'
 
 - **calculator**: exact arithmetic, percentages, powers, square roots, logarithms and trigonometry. It never runs code: anything that isn't plain math is refused.
 - **get_datetime**: the date and time in your time zone (your browser sends it), or in a city's zone ("what time is it in Tokyo?").
-- **read_url**: reads a web page or online PDF **at a link you paste** and gives the model its text. It only opens links and sites that someone wrote in the chat, never a link found inside a page, and never addresses on this PC or the home network. Only for people allowed to use Web search.
+- **read_url**: reads a web page or online PDF **at a link you paste** and gives the model its text. It only opens links and sites that someone typed in the chat, never a link found only inside a page or an attached file, and never addresses on this PC or the home network. Only for people allowed to use Web search.
 
 **Office tools** also come with the server:
 

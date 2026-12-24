@@ -178,8 +178,8 @@ def _tool_read_url(args, ctx):
     if not re.match(r"(?i)https?://", url):
         url = "https://" + url
     host = httpx.URL(url).host
-    if not shared.READ_URL_ANY and not _same_site(host, hosts_in(ctx.user_text)):
-        return ("Not opened: this tool only reads links (or sites) the user wrote in the chat, and "
+    if not shared.READ_URL_ANY and not _same_site(host, hosts_in(ctx.typed_text)):
+        return ("Not opened: this tool only reads links (or sites) the user typed in the chat, and "
                 f"{host} isn't one of them. Ask the user to paste the link if they want it read.")
     r = ctx.fetch(url, timeout=12, max_bytes=3_000_000)
     final = getattr(r, "url_final", url)

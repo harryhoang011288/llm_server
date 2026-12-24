@@ -205,8 +205,8 @@ README.md                User-facing docs for every feature
 - Backends yield **str** pieces plus **dict** metadata (`usage`, `tokens_per_second`,
   `finish_reason`, `tool_calls`, `search`). Reasoning is normalized to `<think>…</think>`;
   the UI's `splitThink` handles one think block per tool round.
-- **Tool loop** (`stream_with_tools`): up to 3 server tool rounds, the 4th must answer; results
-  numbered globally; SSE `{"search": {...}}` events (kind `web` | `docs` | `tool`). A call to an app
+- **Tool loop** (`stream_with_tools`): up to 3 server tool rounds and 10 server calls per reply, then
+  it must answer; long results are cut to fit the context; results numbered globally; SSE `{"search": {...}}` events (kind `web` | `docs` | `tool`). A call to an app
   tool ends the request (only the app's calls of that round are returned, `finish_reason
   tool_calls`); app tool with a server tool's name wins; pure pass-through leaves messages alone.
   `tool_choice` required/named → only app tools, plus a system line (llama.cpp b13528 doesn't force
