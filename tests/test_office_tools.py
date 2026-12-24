@@ -98,6 +98,56 @@ def test_make_docx(mf):
     assert [c.text for c in d.tables[0].rows[0].cells] == ["Region", "Q2", "Q3", "Share"]
 
 
+NUMBERED = """## Shopping
+1. Milk
+2. Bread
+
+## Steps
+1. Open the app
+   - on the phone
+2. Sign in
+
+   Use your own password.
+3. Save
+
+The contract goes on:
+
+5. Payment
+   1. By card
+   2. By transfer
+6. Delivery
+   1. By post
+
+The same number for every item, as Markdown allows:
+
+1. one
+1. two
+"""
+
+
+def test_numbered_lists_start_at_their_own_number(mf):
+    """They counted on from the list before: "Open the app" was number 3."""
+    import docx
+    from pptx import Presentation
+    want = [("Milk", 1), ("Bread", 2), ("Open the app", 1), ("Sign in", 2), ("Save", 3), ("Payment", 5), ("By card", 1),
+            ("By transfer", 2), ("Delivery", 6), ("By post", 1), ("one", 1), ("two", 2)]
+    s = Saver()
+    for fmt in ("docx", "pptx"):
+        mf.run({"format": fmt, "title": "Lists", "content": NUMBERED}, s)
+    d = docx.Document(io.BytesIO(s.saved["Lists.docx"][0]))
+    shown, counts, lists = [], {}, d.part.numbering_part.element
+    for p in d.paragraphs:  # count as Word does: one count per list, from its start number
+        if p.style.name.startswith("List Number"):
+            own = p._p.pPr.numPr if p._p.pPr.numPr is not None else p.style.element.pPr.numPr
+            starts = [level.startOverride.val for level in lists.num_having_numId(own.numId.val).lvlOverride_lst]
+            counts[own.numId.val] = counts.get(own.numId.val, (starts or [1])[0] - 1) + 1
+            shown.append((p.text, counts[own.numId.val]))
+    assert shown == want
+    slides = Presentation(io.BytesIO(s.saved["Lists.pptx"][0])).slides
+    lines = [p.text for sl in slides for sh in sl.placeholders for p in sh.text_frame.paragraphs]
+    assert [x for x in lines if re.match(r"\d", x)] == [f"{n}. {text}" for text, n in want]
+
+
 def test_make_xlsx_values_not_formulas(mf):
     import openpyxl
     s = Saver()
