@@ -13,6 +13,7 @@ PARAMETERS = ss.schema({"file": ss.STRING, "sheet": ss.STRING, "cell": ss.STRING
 TIMEOUT = 60
 ENABLED = False
 MAX_OUTPUT = 16000
+MAX_TARGETS = 200
 
 
 def arithmetic(tokens, values):
@@ -100,8 +101,8 @@ def review(data, sheet, cell=None, *, cell_range=None):
     targets = None
     if cell_range:
         _, (left, top, right, bottom) = w.address(cell_range)
-        if (right-left+1)*(bottom-top+1) > 20 or cell:
-            raise ValueError("Choose one range of up to 20 cells.")
+        if (right-left+1)*(bottom-top+1) > MAX_TARGETS or cell:
+            raise ValueError(f"Choose one range of up to {MAX_TARGETS} cells.")
         targets = [letter(col) + str(row) for row in range(top, bottom+1) for col in range(left, right+1)]
     elif cell:
         targets = [w.address(cell, True)[0]]

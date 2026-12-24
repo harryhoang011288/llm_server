@@ -393,6 +393,9 @@ def invoke(user, name, arguments, store):
         if (op == "data_filter" and isinstance(arguments.get("query"), dict)
                 and arguments["query"].get("kind") in ("pivot", "aggregate") and "data_aggregate" not in allowed):
             raise OfficeError("PERMISSION_DENIED", "Aggregation unavailable.")
+        if (op == "data_filter" and isinstance(arguments.get("query"), dict)
+                and arguments["query"].get("kind") == "result" and "data_analyze" not in allowed):
+            raise OfficeError("PERMISSION_DENIED", "Analysis unavailable.")
         validate_operation(op, arguments)
         if not shared.OFFICE_WORKER:
             raise OfficeError("WORKER_UNAVAILABLE", "Office worker unavailable.")

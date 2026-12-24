@@ -113,3 +113,14 @@ def test_unoffered_family_is_rejected_before_dispatch(make_server, tmp_path, mon
                                  trace=lambda name, result: calls.append(name)))
     assert len(sent) == 2 and not calls
     assert "offered tools" in sent[1]["content"]
+
+
+@pytest.mark.parametrize("prompt", ["what's the median in f2:f20?", "trung vị của vùng f2:f20 là bao nhiêu?"])
+def test_uncertain_calculation_limits_model_to_authorized_readers(readers, prompt):
+    original = deepcopy(readers)
+    menu = narrow(readers, prompt, "xlsx")
+    assert next(iter(menu)) == "profile_data" and len(menu) <= 3
+    assert menu["profile_data"]["function"]["parameters"]["properties"]["mode"]["enum"] == ["analyze"]
+    assert readers == original
+    readers["profile_data"]["function"]["parameters"] = public_schema("profile_data", ["data_profile"])
+    assert "profile_data" not in narrow(readers, prompt, "xlsx")

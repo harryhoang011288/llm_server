@@ -55,9 +55,9 @@ DESCRIPTIONS = {
     "write_excel": "Create XLSX rows or update a copy at start_cell. Batch changes: set, append, replace, "
                    "update_by_key, formula, style, chart, dashboard. Require explicit formula requests.",
     "query_data": "Filter or sort_by a header, or group_by and rank a metric. Filter mode also accepts query.kind "
-                  "filter, aggregate, pivot, join, compare, consolidate or reconcile. Saves XLSX.",
+                  "filter, aggregate, pivot, join, compare, consolidate, reconcile or result. Saves XLSX.",
     "profile_data": "Count missing/numeric cells. Analyze without saving: analysis.kind sum, mean, median, min, max, "
-                    "count, distinct, duplicates, percentage, growth, lookup, profile, formulas or preview.",
+                    "count, distinct, unique, duplicates, percentage, growth, lookup, profile, formulas, preview or scenario (range or column, percent).",
     "create_chart": "Chart 1–20 table rows as PNG.",
     "create_report": "Write a Word title and content or an executive brief from file_ids.",
     "edit_word": "Edit a paragraph or section, replace text or add a comment in a copy.",

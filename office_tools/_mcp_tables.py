@@ -171,11 +171,12 @@ _tables = OrderedDict()
 _table_lock = Lock()
 
 
-def table(store, file_id, sheet="", *, header_row=1, cell_range=""):
+def table(store, file_id, sheet="", *, header_row=1, cell_range="", arithmetic=False):
+    require(type(arithmetic) is bool, "Specify arithmetic as true or false.")
     meta = store.get(file_id)
     if not getattr(store, "cache_tables", False):
-        return _read_table(store, file_id, sheet, header_row, cell_range)
-    key = (store.user, file_id, meta["created"], sheet, header_row, cell_range)
+        return _read_table(store, file_id, sheet, header_row, cell_range, arithmetic)
+    key = (store.user, file_id, meta["created"], sheet, header_row, cell_range, arithmetic)
     with _table_lock:
         now = monotonic()
         while _tables and next(iter(_tables.values()))[0] <= now:
@@ -184,7 +185,7 @@ def table(store, file_id, sheet="", *, header_row=1, cell_range=""):
     if cached:
         _, headers, rows = cached
         return list(headers), [list(row) for row in rows]
-    headers, rows = _read_table(store, file_id, sheet, header_row, cell_range)
+    headers, rows = _read_table(store, file_id, sheet, header_row, cell_range, arithmetic)
     if (len(headers)*(len(rows)+1) <= 10000 and
             sum(len(str(v)) for row in [headers, *rows] for v in row) <= 100000):
         with _table_lock:
@@ -195,7 +196,7 @@ def table(store, file_id, sheet="", *, header_row=1, cell_range=""):
     return headers, rows
 
 
-def _read_table(store, file_id, sheet, header_row=1, cell_range=""):
+def _read_table(store, file_id, sheet, header_row=1, cell_range="", arithmetic=False):
     from ._excel_navigation import table_bounds
     require(type(header_row) is int and 1 <= header_row <= 1048576, "Use a positive header row.")
     ext = store.get(file_id)["name"].lower().rsplit(".", 1)[-1]
@@ -215,11 +216,15 @@ def _read_table(store, file_id, sheet, header_row=1, cell_range=""):
         with workbook(store, file_id) as book:
             ws = worksheet(book, sheet)
             bounds = table_bounds(ws, header_row, cell_range)
-            rows = []
-            for row in ws.iter_rows(**bounds):
-                require(all(c.data_type not in ("f", "e") for c in row),
-                        "Formula or error cells found. Export values before analysis.")
-                rows.append(values(c.value for c in row))
+            if arithmetic:
+                from ._excel_arithmetic import read_rows
+                rows = list(read_rows(ws, **bounds, header=True))
+            else:
+                rows = []
+                for row in ws.iter_rows(**bounds):
+                    require(all(c.data_type not in ("f", "e") for c in row),
+                            "Formula or error cells found. Export values before analysis.")
+                    rows.append(values(c.value for c in row))
     require(rows, "Empty table.")
     headers = [str(v).strip() if v is not None else "" for v in rows[0]]
     require(all(headers) and len(set(headers)) == len(headers), "First row must contain unique, nonblank headers.")

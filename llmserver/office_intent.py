@@ -5,6 +5,7 @@ from typing import NamedTuple
 from . import office_scope
 
 
+ANALYZE_ONLY = "analyze spreadsheet only"
 LINK = re.compile(r'https?://[^\s<>"“”]+', re.I)
 # Keep format hints without treating the stem of e.g. Draft.docx or Split.pdf
 # as a verb. The host still resolves actual filenames from the original request.
@@ -26,6 +27,13 @@ def request_parts(question):
         return "·" * (len(value) - 1) + ("." if value[-2] in ".!?" else "·")
 
     masked = LINK.sub(lambda m: "·" * len(m[0]), LITERAL.sub(placeholder, question))
+    # Keep a trailing restriction on editing from cancelling an explicit read.
+    # Reject any other refusal in the ordinary action checks below.
+    if len(question) <= 1800 and re.search(
+            r"\b(?:without|don['’]t|do not|leave|keep|đừng|dung|không|khong|giữ|giu|khoan|chưa)\b", masked, re.I):
+        from .office_excel_language import conversational, read_clause
+        if (prefix := read_clause(question)) != question and conversational(question):
+            question, masked = prefix, masked[:len(prefix)]
     # A withdrawal can be followed by a different, explicit task. Keep
     # canceled values and filenames out of both selection and binding.
     restart = replacement_start(masked)
@@ -399,6 +407,10 @@ def action_text(text):
     # Counts already provided in the chat and paper exercises don't
     # authorize an attachment lookup. Check before dropping the context.
     plain = mask_literals(text)
+    if re.search(r"\b(?:nên dùng|nen dung|nên nhập|nen nhap) (?:công thức|cong thuc) (?:nào|nao)\b", plain):
+        return ""
+    if re.search(r"^(?:please |hay |hãy |xin )?(?:dừng|đừng|huy (?:viec|yeu cau|lenh)|khong (?:can |duoc )?(?:mo|doc|xuat|luu|sua))\b", plain):
+        return ""
     if re.search(r"\b(?:no file is involved|without (?:any )?file access|paper exercise|"
                  r"không liên quan đến tệp|chỉ (?:là )?bài tập giả định)\b", plain):
         return ""
@@ -413,6 +425,11 @@ def action_text(text):
         background = re.sub(r"\b(?:was going to wait until|định chờ đến)\b", " ", background)
         if _DECLINED.search(background):
             return ""
+    if re.search(r"%|\b(?:formulas?|công thức|cong thuc|percent|phần trăm)\b", current):
+        from .office_excel_router import read_exception
+        from .office_excel_language import read_clause
+        if read_exception(current) and not _INACTIVE.search(read_clause(plain)):
+            return ANALYZE_ONLY
     text = current
     text = " ".join(mask_literals(LINK.sub(" ", text)).split())
     text = _FILENAME.sub(r".\1", text)
@@ -461,6 +478,10 @@ def action_text(text):
             text = lookup
     if _DECLINED.search(text):
         return ""
+    if re.search(r"%|\b(?:percent|phần trăm|phan tram|formula[s]?|công thức|cong thuc)\b", text):
+        from .office_excel_language import conversational
+        if (plan := conversational(current)) and plan[1]["analysis"]["kind"] in ("scenario", "formulas"):
+            return text
     if _VI_CORRECTION.fullmatch(text):
         return "apply that correction" if quoted_correction(history, current) else ""
     # Explain a formula at a specific location only. General questions on
@@ -500,7 +521,7 @@ def action_text(text):
         return ""
     # A definition is different from asking what a specific file contains.
     if re.search(r"\blà gì\b", text) and not re.search(
-            r"\b(?:này|đính kèm|trong|tiêu đề|ô|tên tệp|kích thước|bao nhiêu tab)\b", text):
+            r"\b(?:này|đính kèm|trong|tiêu đề|ô|tên tệp|kích thước|bao nhiêu tab|vùng đã dùng|tên các tab)\b", text):
         return ""
     return text
 

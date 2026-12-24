@@ -284,9 +284,19 @@ are never treated as local.
 operations to a supervised Python child on `127.0.0.1:8002`. The gateway reserves the
 socket and passes it to the child. Only the child accepts requests there. See
 [private worker](OFFICE_MCP.md#private-worker) for configuration and recovery.
-For Excel, `office_excel.py` binds explicit chat requests to the same MCP operations used by native
-clients. Analysis and previews stay read-only. The worker validates each batch, then reopens the saved
-copy for verification before publication. See [Excel modes and limits](OFFICE_MCP.md#navigate-an-excel-workbook).
+
+For Excel, `office_excel.py` tries explicit syntax first. The language, style and filter parsers
+use normalized English or Vietnamese cues and retain original identifiers and values.
+`office_excel_router.py` can identify an operation before every input is known. A batch edit
+still requires a complete host-bound plan. For uncertain calculations, `office_shortlist.py`
+prioritizes the permitted read-only analysis mode. `office_excel_followup.py` resolves a
+reference against the preceding user request and a single workbook. Exporting a result
+requires both analysis and filter grants, including for direct MCP calls.
+
+The worker keeps previews and projections read-only. Its XLSX table cache separates strict
+reads from opt-in arithmetic reads. The worker reopens saved copies to verify data, styles,
+dimensions, freeze panes and conditional formatting before publication.
+See [Excel modes and limits](OFFICE_MCP.md#navigate-an-excel-workbook).
 
 **Server mode (behind Caddy).** The gateway listens on two loopback ports: the normal port
 (default 8000, for the VM itself) and the **proxy port** (`--proxy-port`, default 8001), which only
