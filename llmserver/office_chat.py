@@ -236,7 +236,7 @@ def _select(original, text, extensions, workflow_extensions):
                 r"change|update|save|filter|lưu|lọc|sửa|đổi"):
         return [("excel_inspect",)]
     if "xlsx" in extensions and has(r"tiêu đề (?:của )?(?:các )?cột|cột (?:có )?tiêu đề|tên (?:các )?cột|"
-                                    r"các cột .{1,60}có tên") and has(
+                                    r"các cột .{1,60}có (?:tên|tiêu đề)") and has(
             r"gì|nào|liệt kê|cho (?:tôi|mình)|xem|đọc|chép") and not has(
                 r"tạo|đổi|sửa|thay|cập nhật|xếp hạng|sau đó|rồi|lọc|sắp xếp"):
         return [("excel_inspect",)]

@@ -49,7 +49,7 @@ def unquote(token):
     return token[1:-1] if LITERAL.fullmatch(token) else token
 
 
-_WORDS = {"is": "=", "equals": "=", "bằng": "=", "là": "=", "exceeds": ">", "lớn hơn": ">",
+_WORDS = {"is": "=", "equals": "=", "bằng": "=", "là": "=", "exceeds": ">", "is above": ">", "lớn hơn": ">",
           "is at least": ">=", "ít nhất là": ">=", "is at most": "<=", "at or below": "<=", "nhỏ hơn hoặc bằng": "<=", "tối đa là": "<="}
 
 
@@ -261,9 +261,16 @@ def _fill_down(text):
 
 def _export_selection(text):
     """Explicit output plus one named worksheet and one bounded comparison."""
-    match = re.fullmatch(rf"(?:save|export) (?:a )?(?:new |separate )?(?:workbook|xlsx file) (?:containing |with )?"
-                         rf"(?:only |just )?(?:the )?rows on ({_NAME}) (?:where|with) (.+?)"
-                         r"(?:\. Keep the original (?:file )?intact)?", text, re.I)
+    match = re.fullmatch(rf"export (?:only )?(?:the )?rows from ({_NAME}) where (.+?) "
+                         r"to a (?:new|separate) (?:excel )?workbook(?:\. include the headers)?", text, re.I)
+    if not match:
+        match = re.fullmatch(rf"lọc (?:các )?(?:hàng|dòng) trên trang(?: tính)? ({_NAME}) có (.+?) "
+                             r"rồi xuất (?:riêng )?(?:các )?(?:hàng|dòng) đó (?:cùng hàng tiêu đề )?"
+                             r"sang (?:một )?tệp excel mới", text, re.I)
+    if not match:
+        match = re.fullmatch(rf"(?:save|export) (?:a )?(?:new |separate )?(?:workbook|xlsx file) (?:containing |with )?"
+                             rf"(?:only |just )?(?:the )?rows on ({_NAME}) (?:where|with) (.+?)"
+                             r"(?:\. Keep the original (?:file )?intact)?", text, re.I)
     if not match:
         match = re.fullmatch(rf"(?:lưu|xuất) (?:các )?(?:hàng|dòng) (?:ở|trên) trang(?: tính)? ({_NAME}) có "
                              r"(.+?) (?:vào|ra) (?:một )?(?:tệp excel|bảng tính|sổ tính) (?:riêng|mới)"
@@ -291,7 +298,7 @@ def parse(question):
             r"check|audit|xem|trung|tổng|tính|trong|cho|giải thích|nếu vùng|kiểm tra)\b", text, re.I):
         if found := _range_answer(text):
             return "data_analyze", dict(sheet=found[0], analysis=found[1]), ()
-    if re.match(r"^(?:save|export|lưu|xuất|i need|tôi cần|mình cần)\b", text, re.I) and (plan := _export_selection(text)):
+    if re.match(r"^(?:save|export|lưu|xuất|lọc|i need|tôi cần|mình cần)\b", text, re.I) and (plan := _export_selection(text)):
         return plan
     if not _START.match(text) and not _SHEET.match(text) and not re.match(r"^(?:make|enter|in đậm)\b", text, re.I):
         return

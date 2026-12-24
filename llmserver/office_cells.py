@@ -213,6 +213,9 @@ def sheet_reference(question, workbook, writing):
             continue
         matches.append((m.start(), m.end(), name))
     if not matches and not writing:
+        # A purpose clause can follow a shorthand tab name in a lookup.
+        for m in re.finditer(rf"{_ADDRESS}\s+(on ([\w-]+))(?= for (?:a|the|my|our)\b)", masked, re.I):
+            matches.append((m.start(1), m.end(1), m[2]))
         for m in re.finditer(r"\b(?:trang(?: tính)?|tab) ([\w-]+)(?= (?:ghi |trong bảng tính|rồi cho ))", masked, re.I):
             matches.append((m.start(), m.end(), m[1]))
     if not matches:

@@ -245,3 +245,23 @@ def test_ambiguous_single_cell_edit():
 def test_avoid_partial_range_answers(prompt):
     chat = request_plan(prompt)
     assert not chat or (not chat.advanced and not any(chat.tools[n].writes for n in chat.requested))
+
+
+def test_header_question_with_workbook_context():
+    prompt = "Các cột trong bảng tính này có tiêu đề là gì? Tôi cần nguyên văn từng tiêu đề."
+    assert bound(prompt, "excel_inspect") == {"file_id": "upload000"}
+
+
+def test_explicit_worksheet_before_purpose_clause():
+    args = bound("I need the value in cell C4 on Sales for a meeting. What does it say?", "excel_read")
+    assert args["sheet"] == "Sales" and args["cell_range"] == "C4"
+
+
+@pytest.mark.parametrize("prompt", [
+    "Export the rows from Orders where Cost is above 20 to a new Excel workbook.",
+    "Lọc các hàng trên trang Orders có Cost lớn hơn 20 rồi xuất riêng các hàng đó sang một tệp Excel mới.",
+])
+def test_named_worksheet_in_numeric_export(prompt):
+    args = bound(prompt, "data_filter")
+    assert args["sheet"] == "Orders"
+    assert args["query"]["filters"] == [dict(column="Cost", operator="gt", value="20", type="number")]
