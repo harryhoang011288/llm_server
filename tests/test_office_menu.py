@@ -59,6 +59,15 @@ def test_not_showing_something_is_a_change():
         assert office_menu.wants_change(prompt)
 
 
+def test_later_messages_must_name_a_part_of_the_file():
+    """The file came with an earlier message. The chat may have moved on."""
+    for prompt in ("Now hide the cost column", "sort by date", "xoa cac dong trung", "Đổi tên sheet thứ hai", "add a row with the total"):
+        assert office_menu.wants_change(prompt)
+    for prompt in ("Write a Python function to validate an email address", "Change the tone, more formal", "Translate that into French",
+                   "Add two more ideas", "Remove the second point", "Sửa lại câu trả lời cho ngắn hơn", "Make it shorter"):
+        assert not office_menu.wants_change(prompt)
+
+
 def test_the_menu_fits_the_files_and_the_account():
     xlsx, docx, pdf = ({"name": "A." + e} for e in ("xlsx", "docx", "pdf"))
     assert {"sort_rows", "hide_columns", "zip_files"} <= office_menu.offered([xlsx], ALL).keys()

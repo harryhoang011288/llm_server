@@ -139,14 +139,22 @@ _EDIT = (
 # These fit a question or a reading step just as well, so they count only when no rule knows a step.
 _MAYBE = (
     r"pull|order|put|show|switch|turn|make|display|extract|copy|get|grab|cover|comment|note|pack|save|export|fill|complete|"
-    r"write|update|fix|correct|edit|move|set|keep|filter|draw|plot|pin|compare|differences?|"
+    r"write (?:\w+ )?(?:notes?|comments?)|update|fix|correct|edit|move|set|keep|filter|draw|plot|pin|compare|differences?|"
     r"what(?:['’]s| is| has)? (?:changed|different)|(?:they|he|she|it|anyone|anything) change|"
     r"(?:nobody|no one) should|as (?:(?:a|an|one|its|own|new|separate) ){0,3}(?:pdf|file|zip|word|"
     r"excel|docx|xlsx|document)|new (?:document|file|version|copy)|(?:one|single) (?:pdf|file|document)|"
-    r"trích|gom|lưu|xuất|viết|ghi|nhận xét|bình luận|cập nhật|hiển thị|giữ|lọc|vẽ|lấy|làm|đặt|so sánh|khác nhau|khác gì|"
+    r"trích|gom|lưu|xuất|viết (?:ghi chú|nhận xét)|ghi|nhận xét|bình luận|cập nhật|hiển thị|giữ|lọc|vẽ|lấy|làm|đặt|so sánh|khác nhau|khác gì|"
     r"đừng để|(?:thành|ra) (?:một |1 )?(?:file|pdf|word|excel|bản)|"
     r"trich|gom|luu|xuat|nhan xet|binh luan|cap nhat|hien thi|chi giu|loc|ve (?:bieu do|do thi|chart|so do)|lay|lam|dat lai|"
     r"so sanh|khac (?:nhau|gi)|dung de|(?:thanh|ra) (?:mot |1 )?(?:file|pdf|word|excel|ban)")
+# Without a file in the same message, a change word may be about something else in the chat: "write a function",
+# "change the tone". It needs a part of a file next to it, unless it says that itself.
+_PARTS = re.compile(
+    r"\b(?:files?|(?:work|spread)?sheets?|workbooks?|tabs?|columns?|rows?|cells?|tables?|headers?|totals?|charts?|duplicates?|"
+    r"pages?|pdfs?|slides?|decks?|paragraphs?|documents?|docx?|word|excel|xlsx|csv|contracts?|reports?|"
+    r"sort|rename|hide|unhide|highlight|freeze|merge|zip|redact|black out|"
+    r"tệp|cột|dòng|hàng|ô|bảng|trang|tài liệu|đoạn|biểu đồ|hợp đồng|báo cáo|sắp xếp|ẩn|nén|ghép|"
+    r"tep|cot|dong|hang|bang|trang|tai lieu|doan|bieu do|hop dong|bao cao|sap xep|ghep)\b")
 _CHANGE = {True: re.compile(rf"\b(?:{_EDIT})\b"), False: re.compile(rf"\b(?:{_EDIT}|{_MAYBE})\b")}
 _QUESTION = re.compile(
     r"^(?:(?:ok|okay|so|and|then|also|vay|the|con)[, ]+)*(?:how|why|when|where|who|explain|tell me|should|would it|do you|does|"
@@ -178,7 +186,8 @@ def wants_change(text, reads=False, attached=False):
     """A request to do something with a file, as far as words can tell. The model decides which action, if any.
 
     reads: a rule already found a step that only reads the file, so the words must be clear.
-    attached: the file came with this message, so anything that is not plainly a question may be about changing it."""
+    attached: the file came with this message, so anything that is not plainly a question may be about changing it.
+    Otherwise the words must also name a part of a file."""
     text = _UNSHOWN.sub("hide", unicodedata.normalize("NFC", text))    # a change, not a refusal
     if not action_text(text):
         return False
@@ -187,7 +196,9 @@ def wants_change(text, reads=False, attached=False):
     flat = plain(current)
     if _QUESTION.match(flat) or _LEAVE.search(flat) or _DISCUSSED.search(flat) or office_scope.PREVIEW.search(flat):
         return False
-    return bool(_CHANGE[reads].search(current)) or (attached and not reads and " " in flat and not _ASKS.search(flat))
+    if _CHANGE[reads].search(current):
+        return attached or bool(_PARTS.search(current))
+    return attached and not reads and " " in flat and not _ASKS.search(flat)
 
 
 def offered(files, tools):
