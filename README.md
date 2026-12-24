@@ -179,8 +179,9 @@ no-login admin access.
 
 What the installer sets up on the VM:
 
-- Python 3.12 for all users and the Microsoft C++ runtime from their official installers
-  (Windows Server has no winget), the llama.cpp engine, Caddy and the WinSW service wrapper.
+- Python 3.12 for all users (3.13 if 3.12 is already installed for one user, which a service can't use)
+  and the Microsoft C++ runtime from their official installers (Windows Server has no winget),
+  the llama.cpp engine, Caddy and the WinSW service wrapper.
 - Two services that start at boot and restart after a crash: **LLMServer** (the server and its
   watchdog) and **LLMCaddy** (HTTPS). Each runs under its own limited account.
 - A Windows Firewall rule for ports 80 and 443 (Caddy only).
@@ -622,7 +623,7 @@ engine. There is no automatic fallback between machines.
 
 ## Watchdog and start before login
 
-- **Watchdog, inside the server:** every 10 seconds the server checks the llama.cpp engine. It restarts the engine if it exited, if it hasn't answered for about a minute, or if the model failed to load (for example because the GPU driver wasn't ready yet just after boot). The embedding engine is restarted if it exits.
+- **Watchdog, inside the server:** the server notices at once when the llama.cpp engine exits and restarts it. Chats sent meanwhile wait for it. Every 10 seconds it also checks whether the engine still answers, and restarts one that hasn't for about a minute or whose model failed to load (for example because the GPU driver wasn't ready yet just after boot). The embedding engine is restarted if it exits.
 - **Watchdog, around the server:** `app/supervise.py` starts `llm_server.py` with the settings in `config.json` and restarts it if the process crashes. `run.ps1`, the tray and the boot task all start the server through it, and a lock file allows only one copy.
 - **Limits:** both watchdogs restart at most 5 times in 10 minutes, waiting 5 s, 15 s, 30 s, 1 min, then 2 min. After that they give up and the tray shows a warning, so a broken setup doesn't restart forever. A deliberate change, like switching model or applying settings, starts the count fresh.
 - **Logs and notifications:** restarts are logged in `logs/watchdog.log`, and the outer watchdog keeps its current state in `logs/watchdog-state.json`. `/health` reports engine restarts under `watchdog`, and the tray shows a notification for each restart.
@@ -831,7 +832,7 @@ The model can call tools: the server's own (they run on the server), and an app'
 **Office tools** also come with the server:
 
 - **make_file**: makes a **Word, Excel or PowerPoint** file from what the model wrote, with a download button under the reply. Ask for "a Word memo", "this table as an Excel file with a total row" or "5 slides on…". Excel cells hold values, never formulas copied from text; the only formulas are the Total row's sums.
-- **analyze_table**: totals, averages, counts, group-by (also by month or year), pivots, top N and filtered rows from an **Excel or CSV file you attach**. The server calculates from the selected records. Saved formula values may be stale. Recalculate in Excel before analysis. Use the range option to isolate a detail table and exclude subtotals. It never changes the file. While this tool is on, the model sees only the first 50 rows of each sheet you attach (so it answers sooner), and the tool reads the whole file; sheets too big for the model's context can then be attached too.
+- **analyze_table**: totals, averages, counts, group-by (also by month or year), pivots, top N and filtered rows from an **Excel or CSV file you attach**. The server calculates from the selected records. Saved formula values may be stale. Recalculate in Excel before analysis. Use the range option to isolate a detail table and exclude subtotals. Vietnamese amounts such as `25.000 ₫` count as 25 thousand. If the table doesn't show what a dot means, the reply says how it was read. It never changes the file. While this tool is on, the model sees only the first 50 rows of each sheet you attach (so it answers sooner), and the tool reads the whole file; sheets too big for the model's context can then be attached too.
 - **transform_table** (off by default) saves the full filtered or cleaned table to a new Excel or UTF-8 CSV file. It can sort, remove duplicate keys, drop empty rows and columns, split or combine fields, replace whole values, normalize dates and numbers, and export grouped counts and sums.
 - **compare_tables** (off by default) reconciles two uploads by one or more key columns. The Excel report has Added, Removed, Changes (one row per changed cell) and Duplicates sheets. Keys repeated in either file go to Duplicates with all corresponding records from both files. Review them manually.
 - **merge_tables** (off by default) stacks up to 20 tables in order, including named worksheets from the same workbook. It aligns matching column names even if the order differs. To join two tables instead, choose matching rows (inner), all rows from the first table (left), or all rows from both (full). Join keys must be unique and nonempty on both sides.
@@ -1056,7 +1057,7 @@ Once a day, the tray checks GitHub for a newer llama.cpp CUDA build and shows a 
 - `GET /api/hf/search?q=`
 - `GET /api/hf/files?repo=`
 
-Downloads go into `models/<owner>__<repo>/`. A vision file (`mmproj*.gguf`) in the same folder is used automatically. Set `HF_TOKEN` for gated models, and `HF_ENDPOINT` to use a mirror.
+Downloads go into `models/<owner>__<repo>/`. A vision file (`mmproj*.gguf`) in the same folder is used automatically if it was made for that model. Set `HF_TOKEN` for gated models, and `HF_ENDPOINT` to use a mirror.
 
 ## Image input
 

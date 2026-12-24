@@ -119,9 +119,10 @@ llmserver/               The application, one module per area:
   handover.py              keeps the port open during an update: Door (accepts connections), the installers' helper
   state.py                 objects set at start (KB, TOOLS, FILES, SETTINGS, READ_URL_ANY):
                            always `from . import state as shared` and `shared.KB`, never `from .state import KB`
-  setup_info.py            engine-pick, recommend, hardware for the installers (standard library only)
+  setup_info.py            engine-pick, recommend, hardware, vision for the installers (standard library only)
   paths.py                 HERE = the app folder (static/, office_tools/, default data paths)
 office_tools/*.py        Bundled server tools in plugin format, loaded as built-ins (make_file, analyze_table, spreadsheets, reports, workbook, dashboard, inspection, preserve, audit, insights, charts, convert)
+                         _numbers.py: whether a dot marks thousands (25.000 in Vietnamese); read numbers in tables only through it
 static/index.html        Chat page markup with all panels (Settings, Models, Knowledge, Users, Connect, Usage, Assistants)
 static/app.css           The chat page's styles; it and the scripts are served with Cache-Control: no-cache
 static/app-*.js          The chat page's script, one classic script per area, loaded in the order index.html lists:
@@ -164,6 +165,8 @@ tests/test_spreadsheets.py  Retained file transforms, reconciliation, safety and
 tools/benchmark_office.py  Deterministic exports and optional bilingual tool selection
 tests/test_workbook.py      XLSX tool regression checks. Generated cases live in tools/workbook_cases.py
 tests/test_office_tools.py  Office tools (files read back), FileStore, downloads owner-only end to end
+tests/test_number_styles.py  Amounts like 25.000 in every tool, Office step and the calculator
+tests/test_vision_file.py  Which vision file belongs to a model (server and both installers)
 tests/test_office_split.py  Which chat requests run Office steps and which ones normal chat answers (page-like requests)
 tests/test_draft_selfcheck.py  Draft model (when/why not, flags, Settings, fallback) and every self-check
 tests/test_takeover.py   Engines passed on to the next server, loaded again when something changed, never left behind
@@ -225,6 +228,7 @@ README.md                User-facing docs for every feature
   watchdog restart (status flips to "loading" immediately). `/health` exposes `engine_pid`.
 - **Watchdogs** (engine in ModelHolder, process in supervise.py): max 5 restarts / 10 min,
   backoff 5,15,30,60,120 s, then give up (supervisor exits 0 so Task Scheduler won't loop).
+  The holder's `status` follows the engine's process: `loading` right after a crash, so requests wait.
   Test knobs: `LLM_WATCHDOG_INTERVAL`, `LLM_WATCHDOG_MISSES`, `LLM_WATCHDOG_BACKOFF`.
 - **Chats**. Data format 2 stores ordered messages per account and chat in `accounts.db`.
   The first write migrates a legacy snapshot. `PUT /app/v1/conversations/{id}` checks
