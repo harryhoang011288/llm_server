@@ -19,6 +19,8 @@ from typing import List, Optional
 
 from .paths import HERE
 
+SPARE = 1_000_000_000   # bytes the daily backup leaves free: with a full disk, chats couldn't be saved either
+
 
 def data_format() -> int:
     try:
@@ -94,23 +96,35 @@ class Backups:
                     out.append((full, "knowledge/" + rel, False))
         return [x for x in out if os.path.isfile(x[0])]
 
-    def run(self) -> dict:
-        """Makes one backup now; returns {"ok", "file", "size"} or raises."""
+    def check_space(self, spare: int):
+        """Raises if a backup would leave less than `spare` bytes free on its disk."""
+        made = self.list()[:1]  # the next one is about as big; before the first one, the files themselves tell
+        need = made[0]["size"] if made else sum(os.path.getsize(path) for path, _, _ in self.sources())
+        free = shutil.disk_usage(self.dest).free
+        if free - need < spare:
+            raise OSError(f"not enough free disk space: a backup needs about {need / 1e9:.1f} GB "
+                          f"and {spare / 1e9:.0f} GB must stay free, but {free / 1e9:.1f} GB are free")
+
+    def run(self, spare: int = 0) -> dict:
+        """Makes one backup now; returns {"ok", "file", "size"} or raises. `spare`: bytes that must stay free."""
         with self.lock:
-            os.makedirs(self.dest, exist_ok=True)
-            name = self.PREFIX + time.strftime("%Y%m%d-%H%M%S") + ".zip"
-            final = os.path.join(self.dest, name)
-            n = 1
-            while os.path.exists(final):  # two in the same second
-                final = os.path.join(self.dest, f"{name[:-4]}-{n}.zip"); n += 1
-            part = final + ".part"
-            for n in os.listdir(self.dest):  # left by a backup that was cut off (only one runs at a time)
-                if n.startswith(self.PREFIX) and n.endswith(".zip.part"):
-                    try:
-                        os.remove(os.path.join(self.dest, n))
-                    except OSError:
-                        pass
+            part = None
             try:
+                os.makedirs(self.dest, exist_ok=True)
+                name = self.PREFIX + time.strftime("%Y%m%d-%H%M%S") + ".zip"
+                final = os.path.join(self.dest, name)
+                n = 1
+                while os.path.exists(final):  # two in the same second
+                    final = os.path.join(self.dest, f"{name[:-4]}-{n}.zip"); n += 1
+                for n in os.listdir(self.dest):  # left by a backup that was cut off (only one runs at a time)
+                    if n.startswith(self.PREFIX) and n.endswith(".zip.part"):
+                        try:
+                            os.remove(os.path.join(self.dest, n))
+                        except OSError:
+                            pass
+                if spare:
+                    self.check_space(spare)
+                part = final + ".part"
                 with tempfile.TemporaryDirectory() as tmp, \
                         zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED) as z:
                     for i, (src, arc, is_db) in enumerate(self.sources()):
@@ -129,7 +143,8 @@ class Backups:
                 os.replace(part, final)
             except Exception as e:
                 try:
-                    os.remove(part)
+                    if part:
+                        os.remove(part)
                 except OSError:
                     pass
                 self.last = {"time": time.time(), "ok": False, "error": str(e)}
@@ -199,7 +214,7 @@ class Backups:
         """A failed backup is tried again after an hour, up to 3 times, not only the next night."""
         for wait in (3600, 3600, None):
             try:
-                self.run()
+                self.run(spare=SPARE)
                 return
             except Exception:  # run() has logged it
                 if wait:

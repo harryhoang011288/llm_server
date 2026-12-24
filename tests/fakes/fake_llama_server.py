@@ -14,6 +14,8 @@ Behaviour:
       - if the last message is a tool result: an answer citing [1]
       - "repeat:TEXT" is answered with TEXT, one word per event
       - text goes out as UTF-8, not escaped (like the real engine)
+      - "stop writing": from then on no chat gets a word and /slots always says the same, but /health still
+        answers, like an engine that hangs in the GPU driver
       - every request is logged as one JSON line to stdout (the server's engine log)
   * POST /v1/embeddings: tiny deterministic vectors.
 With FAKE_REJECT_KV set, exits at once with code 1 when asked for a quantized KV cache (-ctk).
@@ -51,6 +53,8 @@ DRAFT = {"draft_n": 10, "draft_n_accepted": 7} if "-md" in ARGS else {}
 PORT = int(ARGS[ARGS.index("--port") + 1])
 LOAD = float(os.environ.get("FAKE_LOAD_SECONDS", "0.5"))
 HOLD_LOADING = os.environ.get("FAKE_LOADING_WHILE", "")  # still loading as long as this file exists
+STUCK = threading.Event()
+WORK = {"chats": 0, "steps": 0}  # for /slots
 T0 = time.time()
 print("fake llama-server args:", json.dumps(ARGS), flush=True)
 
@@ -82,6 +86,8 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path == "/slots":
+            return self._json([{"id": 0, "is_processing": WORK["chats"] > 0, "n_prompt_tokens_processed": WORK["steps"]}])
         ready = time.time() - T0 > LOAD and not os.path.exists(HOLD_LOADING)
         self.send_response(200 if ready else 503)
         self.send_header("Content-Type", "application/json")
@@ -96,6 +102,13 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(b)
 
     def do_POST(self):
+        WORK["chats"] += 1
+        try:
+            self._post()
+        finally:
+            WORK["chats"] -= 1
+
+    def _post(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if self.path == "/v1/embeddings":
             inp = body["input"] if isinstance(body["input"], list) else [body["input"]]
@@ -134,6 +147,10 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b)
             return
+        if content == "stop writing":
+            STUCK.set()
+        if STUCK.is_set():
+            time.sleep(600)
         if content == "stall before headers":
             time.sleep(15)
             return
@@ -204,6 +221,7 @@ class Handler(BaseHTTPRequestHandler):
                 for _ in range(150):
                     self.wfile.write(b': heartbeat\n\ndata: {"timings":{"prompt_n":1}}\n\n')
                     self.wfile.flush()
+                    WORK["steps"] += 1
                     time.sleep(0.1)
                 return
             tools = [t["function"]["name"] for t in body.get("tools") or []]

@@ -383,6 +383,8 @@ class LlamaServerBackend(CompletionStream):
 
     wish = None     # what it was started for (takeover.py)
     handed = False  # an update passes it on to the next server
+    asked = None    # time.monotonic() when a chat asked for text, or got the last piece; None: no chat waits
+    look, moved = None, 0.0  # what stuck() saw last, and since when
 
     @classmethod
     def running(cls, state, proc, draft_depth):
@@ -448,6 +450,7 @@ class LlamaServerBackend(CompletionStream):
         log_dir = log_dir or os.path.join(HERE, "..", "logs")
         os.makedirs(log_dir, exist_ok=True)
         self.log_path = os.path.join(log_dir, log_name)
+        keep_logs(self.log_path)
         self._log = open(self.log_path, "w", encoding="utf-8", errors="replace")
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
         print("Starting engine:", " ".join(cmd))
@@ -489,6 +492,39 @@ class LlamaServerBackend(CompletionStream):
             raise RuntimeError("Embedding engine returned invalid indices")
         return [d["embedding"] for d in data]
 
+    def _chunks(self, body, cancel):
+        if self.asked is None:
+            self.asked = time.monotonic()
+        for event in super()._chunks(body, cancel):
+            self.asked = time.monotonic()
+            yield event
+
+    def stuck(self) -> bool:
+        """For the watchdog, at every check: True if a chat waits for text and the engine has made no progress at
+        all for as long as a chat waits for its first token (3 minutes on a GPU, 10 on a CPU). One step can take
+        minutes on a slow CPU, but if it takes longer than that, no chat gets an answer any more.
+
+        /health can't tell: the engine's web part answers it by itself. /slots says how many tokens each chat has
+        read and written. While a step runs it repeats its last answer, so an engine that hangs in one always
+        says the same. One that hangs between two steps doesn't answer."""
+        if self.asked is None:
+            return False
+        import httpx
+        try:
+            r = self.client.get(self.base + "/slots", timeout=10)
+            slots = r.json() if r.status_code == 200 else []
+            busy = any(slot.get("is_processing") for slot in slots)
+        except httpx.TimeoutException:
+            slots, busy = None, True
+        except Exception:
+            return False  # it has ended or was replaced: the watchdog's other checks see that
+        look, now = (self.asked, slots), time.monotonic()
+        if look != self.look:
+            self.look, self.moved = look, now
+        elif not busy:
+            self.asked = None  # all chats are done
+        return busy and now - self.moved >= self.first_token_timeout
+
     def _log_tail(self, n=25) -> str:
         try:
             with open(self.log_path, encoding="utf-8", errors="replace") as f:
@@ -522,6 +558,16 @@ WATCHDOG_MISSES = int(os.environ.get("LLM_WATCHDOG_MISSES", 6))          # faile
 WATCHDOG_BACKOFF = [float(x) for x in os.environ.get("LLM_WATCHDOG_BACKOFF", "5,15,30,60,120").split(",")]
 WATCHDOG_MAX, WATCHDOG_WINDOW = 5, 600  # at most 5 restarts in 10 minutes, then give up
 LOADING_WAIT = 120  # seconds a request waits for a model that is still loading
+
+
+def keep_logs(path, count=3):
+    """Moves the log of the last start aside (.1 is the newest): after a crash the next engine starts by itself,
+    and what the old one said would be lost."""
+    for n in range(count, 0, -1):
+        try:
+            os.replace(f"{path}.{n - 1}" if n > 1 else path, f"{path}.{n}")
+        except OSError:
+            pass  # there is none yet, or another program has it open (Windows)
 
 
 def crashed(engine) -> bool:
@@ -590,7 +636,9 @@ class ModelHolder(Backend):
                         misses += 1
                         if misses >= WATCHDOG_MISSES:
                             problem = "the engine stopped responding"
-            if problem:
+                    if not problem and b.stuck():
+                        problem = "the engine stopped writing"
+            if problem and self.backend is b:  # else another model was chosen during the check
                 misses = 0
                 self._auto_restart(problem)
 

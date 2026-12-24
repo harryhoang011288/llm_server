@@ -87,7 +87,8 @@ def check_engine(backend, restart_hint: str) -> dict:
                     detail + f" The watchdog restarted it {_ago(time.time() - last['time'])} because "
                     f"{last['reason']} ({watch.get('restarts', 0)} restarts since the server started).",
                     "One restart can be a one-off; Usage > Server performance shows restarts as they happen. If it "
-                    "keeps happening, read logs/llama-server.log: running out of GPU memory is the usual cause "
+                    "keeps happening, read logs/llama-server.log.1, the log from before the last restart: "
+                    "running out of GPU memory is the usual cause "
                     "(a smaller context or fewer replies at once in Settings helps).")
     return item("engine", name, "ok", detail)
 
@@ -203,8 +204,9 @@ def check_backups(backups, server_mode: bool) -> dict:
         if server_mode:
             return item("backups", name, "fail", "Off: no backup folder is set.",
                         "Run the installer again with a backup folder (server mode sets one by default).")
-        return item("backups", name, "off", "Off: no backup folder is set.",
-                    "Optional on a PC: run the installer again with a backup folder for daily backups.")
+        return item("backups", name, "off", "Daily backups are off.",
+                    "To turn them on, run the installer again with a folder for them "
+                    "(-BackupDir on Windows, --backup-dir on Linux).")
     last = backups.last
     if last and not last.get("ok"):
         return item("backups", name, "fail", f"The last backup failed {_ago(time.time() - last['time'])}: "

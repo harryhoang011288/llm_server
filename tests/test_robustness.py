@@ -1,6 +1,7 @@
 """Regressions for hostile pages, failed embedding loads, and interrupted backups and indexing."""
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -243,7 +244,8 @@ def test_failed_scheduled_backup_is_tried_again(tmp_path, monkeypatch):
     b = backups.Backups(str(tmp_path), None, None, None)
     results, waits = [OSError("disk full"), None], []
 
-    def run():
+    def run(spare):
+        assert spare > 0
         if error := results.pop(0):
             raise error
 
@@ -251,6 +253,34 @@ def test_failed_scheduled_backup_is_tried_again(tmp_path, monkeypatch):
     monkeypatch.setattr(backups.time, "sleep", waits.append)
     b._run_scheduled()
     assert results == [] and waits == [3600]
+
+
+def test_a_backup_that_cannot_start_is_reported(tmp_path, monkeypatch):
+    """E.g. the drive with the backup folder is gone. The last good backup must not hide it."""
+    from llmserver import backups, selfcheck
+    config = tmp_path / "config.json"
+    config.write_text("{}")
+    b = backups.Backups(str(tmp_path / "drive" / "backups"), str(config), None, None, log_dir=str(tmp_path / "logs"))
+    assert b.run()["ok"]
+    os.rename(tmp_path / "drive", tmp_path / "unplugged")
+    (tmp_path / "drive").write_text("")
+    with pytest.raises(OSError):
+        b.run()
+    assert not b.last["ok"] and b.last["error"]
+    assert "backup failed" in (tmp_path / "logs" / "backup.log").read_text()
+    assert selfcheck.check_backups(b, False)["status"] == "fail"
+
+
+def test_daily_backup_leaves_free_space(tmp_path, monkeypatch):
+    from llmserver import backups
+    (tmp_path / "config.json").write_text("{}")
+    b = backups.Backups(str(tmp_path / "backups"), str(tmp_path / "config.json"), None, None)
+    usage = shutil.disk_usage(tmp_path)
+    monkeypatch.setattr(backups.shutil, "disk_usage", lambda path: usage._replace(free=backups.SPARE // 2))
+    with pytest.raises(OSError, match="not enough free disk space"):
+        b.run(spare=backups.SPARE)
+    assert not b.last["ok"] and not os.listdir(b.dest)
+    assert b.run()["ok"]    # asked for by hand, or by an update
 
 
 def test_service_supervisor_reports_a_broken_config(tmp_path):
