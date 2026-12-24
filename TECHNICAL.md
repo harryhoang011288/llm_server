@@ -775,8 +775,8 @@ rounds included.
 | GET | `/api/tags` | The loaded model with quantization parsed from the file name. |
 | GET | `/api/ps` | Running model. |
 | POST | `/api/show` | Details, context length, capabilities (`completion`, `tools`, and `vision` if a projector is loaded). |
-| POST | `/api/chat` | `messages` (with optional `images` base64), `stream` (default **true**, NDJSON), `options.{temperature, top_p, num_predict}`, `think`, `tools` (OpenAI-style definitions). Reasoning returned in `message.thinking`; tool calls in `message.tool_calls` as `[{"function":{"name","arguments":{…object…}}}]` (a chunk of their own when streaming, the final message otherwise). Results come back as `{"role":"tool","content":…,"tool_name"?:…}` without ids: `ollama_messages()` gives the assistant's calls ids and pairs each result with the next unanswered call (by `tool_name` when given). |
-| POST | `/api/generate` | `prompt`, `system`, `images`; `response` (+ `thinking`). Empty prompt = load request. |
+| POST | `/api/chat` | `messages` (with optional `images` base64), `stream` (default **true**, NDJSON), `options.{temperature, top_p, num_predict}`, `format` (`"json"` or a JSON schema, sent on as `response_format`; `400` for anything else), `think`, `tools` (OpenAI-style definitions). Reasoning returned in `message.thinking`; tool calls in `message.tool_calls` as `[{"function":{"name","arguments":{…object…}}}]` (a chunk of their own when streaming, the final message otherwise). Results come back as `{"role":"tool","content":…,"tool_name"?:…}` without ids: `ollama_messages()` gives the assistant's calls ids and pairs each result with the next unanswered call (by `tool_name` when given). |
+| POST | `/api/generate` | `prompt`, `system`, `images`, `format`; `response` (+ `thinking`). Empty prompt = load request. |
 | POST | `/api/embed` | `input` str/list → `embeddings`. |
 | POST | `/api/embeddings` | Legacy: `prompt` → `embedding`. |
 

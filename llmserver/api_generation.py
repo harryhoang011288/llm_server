@@ -37,8 +37,8 @@ def generation_error_status(exc):
         return 429
     if isinstance(exc, IncompleteGeneration):
         return 502
-    if isinstance(exc, EngineError) and 400 <= exc.status < 500:
-        return 400  # the engine refused this request (bad image, too long for the context, ...)
+    if isinstance(exc, EngineError) and (400 <= exc.status < 500 or "JSON schema" in str(exc)):
+        return 400  # the engine refused this request (bad image, too long for the context, a schema it can't use, ...)
     return 504 if isinstance(exc, TimeoutError) else 500
 
 

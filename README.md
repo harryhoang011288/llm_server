@@ -546,7 +546,7 @@ See `CLAUDE.md` for the architecture: the request path, the engine lifecycle, th
 | Kind | Address | Notes |
 |---|---|---|
 | OpenAI-compatible | `http://<pc>:8000/v1` | `/chat/completions` (streaming, images, `tools`, `web_search`, `server_tools`), `/models`, `/embeddings` |
-| Ollama-compatible | `http://<pc>:8000` | `/api/chat` (with `tools`), `/api/generate`, `/api/tags`, `/api/show`, `/api/ps`, `/api/embed`, `/api/embeddings`, `/api/version` |
+| Ollama-compatible | `http://<pc>:8000` | `/api/chat` (with `tools`), `/api/generate` (both with `format` for JSON), `/api/tags`, `/api/show`, `/api/ps`, `/api/embed`, `/api/embeddings`, `/api/version` |
 
 - Apps on the PC itself need no key (browser apps from other websites do, see below).
 - Apps on other devices need a key, sent as `Authorization: Bearer <key>` or `X-API-Key`. Create a key for each app in the chat page under **Settings > Connect an app**, which also shows ready-to-copy settings and examples. Keys are stored only as hashes and can be revoked. A key can't be used to create other keys.

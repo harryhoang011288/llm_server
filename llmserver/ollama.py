@@ -47,6 +47,17 @@ def ollama_messages(messages: List[dict]) -> List[dict]:
     return out
 
 
+def ollama_format(fmt) -> Optional[dict]:
+    """Ollama's `format` ("json" or a JSON schema) as an OpenAI response_format. As in Ollama, "" and null are no format."""
+    if fmt in (None, ""):
+        return None
+    if fmt == "json":
+        return {"type": "json_object"}
+    if not isinstance(fmt, dict):
+        raise ValueError('format must be "json" or a JSON schema object')
+    return {"type": "json_schema", "json_schema": {"name": "answer", "schema": fmt}}
+
+
 def ollama_tool_calls(calls: List[dict]) -> List[dict]:
     """OpenAI-style tool calls -> Ollama's (arguments as an object)."""
     out = []

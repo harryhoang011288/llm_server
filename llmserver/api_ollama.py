@@ -14,7 +14,7 @@ from .quality import Sampling
 from .generation import Kind
 from .chat_service import ChatRequest
 from .api_generation import GenerationResponse, collect, generation_error_status, prepare
-from .ollama import ollama_messages, ollama_time, ollama_tool_calls, ThinkSplitter
+from .ollama import ollama_format, ollama_messages, ollama_time, ollama_tool_calls, ThinkSplitter
 
 
 def register(app, deps):
@@ -68,6 +68,10 @@ def register(app, deps):
     async def ollama_run(msgs, body, request, endpoint, make_chunk, make_final):
         o = body.get("options") or {}
         try:
+            fmt = ollama_format(body.get("format"))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        try:
             sampling = Sampling.model_validate(o).model_dump(exclude_none=True)
             max_t = o.get("num_predict")
             req = ChatRequest(
@@ -75,7 +79,7 @@ def register(app, deps):
                 max_tokens=max_t if type(max_t) is int and max_t > 0 else None,
                 **sampling, temperature=o.get("temperature", 0.7), top_p=o.get("top_p", 0.9),
                 chat_template_kwargs={"enable_thinking": bool(body["think"])} if "think" in body else None,
-                tools=body.get("tools"))
+                tools=body.get("tools"), response_format=fmt)
         except ValidationError as exc:
             raise HTTPException(400, "Invalid sampling options or messages") from exc
         generation = (await prepare(deps, req, request, endpoint)).generation

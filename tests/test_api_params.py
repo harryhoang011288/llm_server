@@ -2,6 +2,22 @@
 from conftest import FAKE_ENGINE
 
 
+def test_ollama_format_reaches_the_engine(make_server):
+    """It was ignored: an app that asked for JSON got plain text."""
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
+    schema = {"type": "object", "properties": {"age": {"type": "integer"}}, "required": ["age"]}
+    wanted = [("json", {"type": "json_object"}), ("", None), (None, None),
+              (schema, {"type": "json_schema", "json_schema": {"name": "answer", "schema": schema}})]
+    for path, ask in (("/api/chat", {"messages": [{"role": "user", "content": "hi"}]}), ("/api/generate", {"prompt": "hi"})):
+        for fmt, sent in wanted:
+            for stream in (True, False):
+                assert s.post(path, json={**ask, "stream": stream, "format": fmt}).is_success
+                assert s.engine_requests()[-1]["extras"].get("response_format") == sent
+        for wrong in ("xml", 5, ["json"], True):
+            r = s.post(path, json={**ask, "format": wrong})
+            assert r.status_code == 400 and "JSON schema" in r.text, wrong
+
+
 def test_stop_seed_and_response_format_reach_the_engine(make_server):
     s = make_server("--llama-server", FAKE_ENGINE, "--model", "Qwen3-4B.gguf")
     fmt = {"type": "json_object"}
