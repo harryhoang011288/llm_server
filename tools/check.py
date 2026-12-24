@@ -8,8 +8,8 @@
     python tools/check.py -- -k ollama   # extra arguments after -- go to pytest
 
 Run it from anywhere; it works in the folder above tools/. Exit code 0 only if every step passed.
-The builds rewrite dist/install.ps1 and dist/install.sh, which is intended: they must always
-match the app files.
+The builds write dist/install.ps1 and dist/install.sh. Git ignores that folder: GitHub builds the
+downloads itself, from main (.github/workflows/newest.yml) and from version tags (release.yml).
 """
 import argparse
 import os
@@ -56,9 +56,9 @@ def main() -> int:
     else:
         results.append(("style (ruff)", "FAILED (not installed: pip install -r requirements-dev.txt)", 0.0))
 
-    run("PowerShell 5.1 rules", [py, "tools/check_ps.py"], results)
     run("build dist/install.ps1", [py, "windows/build.py"], results)
     run("build dist/install.sh", [py, "linux/build.py"], results)
+    run("PowerShell 5.1 rules", [py, "tools/check_ps.py"], results)
     run("page scripts load in order", ["node", "tools/check_page.js"], results, optional_tool="node")
     run("bash syntax of dist/install.sh", ["bash", "-n", "dist/install.sh"], results, optional_tool="bash")
     sh = sorted(os.path.join("linux", f) for f in os.listdir(os.path.join(ROOT, "linux")) if f.endswith(".sh"))

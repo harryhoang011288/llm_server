@@ -1,4 +1,5 @@
-# Runtime dependencies. Both installers install this list (tools/packages.py).
+# Runtime dependencies. Both installers install this list (tools/packages.py) in the exact versions of
+# constraints.txt. After a change here: python tools/lock.py
 fastapi>=0.133            # the first that allows this starlette
 starlette>=1.0.1          # older ones let a forged Host header change the path of a request
 uvicorn>=0.29

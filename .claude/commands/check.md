@@ -10,4 +10,4 @@ Use `--fast` to skip slow and browser tests, `--all` to include browser tests or
   installed, browser tests without Chromium) are fine; say which were skipped.
 - For a failure, fix the cause (see /test for test failures), re-run that step's command alone,
   then run the whole check once more.
-- The builds rewrite dist/install.ps1 and dist/install.sh on purpose; never edit those by hand.
+- The builds write dist/install.ps1 and dist/install.sh, which Git ignores.

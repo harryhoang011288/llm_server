@@ -7,6 +7,8 @@
 - Show a daily backup that could not start, for example because its drive is gone, as failed. Self-check still showed the last good one.
 - Back up every day by default on a PC and a Linux desktop too, into the `backups` folder in the data folder, keeping 7. `-BackupDir off` / `--backup-dir off` turns it off. A daily backup that would leave less than 1 GB free is skipped and reported.
 - Keep the backup folder chosen before when updating a server without naming it again. It went back to the default folder.
+- Download the installers from the [newest build](https://github.com/harryhoang011288/llm_server/releases/tag/newest) instead of the `dist` folder, which is no longer in the repository. GitHub builds them after each merge whose checks pass.
+- Install the exact Python package versions that were tested, from `constraints.txt`. The installers used to take the newest ones on the day.
 - `read_url` opens only links the user typed. A link that appears only in an attached file or in saved chat notes must now be pasted.
 - When no more tool calls are possible in a reply, the model is told to answer, and a call it writes as plain `<tool_call>` text is hidden instead of becoming the reply.
 - A reply runs at most 10 server tool calls, and long tool results are cut to fit the model's context.

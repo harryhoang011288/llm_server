@@ -1,11 +1,11 @@
-"""Installs requirements.txt into the environment that runs this file. Both installers use it, standard library only.
+"""Installs requirements.txt, in the exact versions of constraints.txt, into the environment that runs this file.
+Both installers use it, standard library only.
 
   get      downloads what is missing or outdated and changes nothing, so the server can keep running
   install  installs what "get" downloaded, or downloads it now if "get" didn't run
   restore  puts back the versions that "install" replaced, without a network
 
-The first two do nothing if the same list was installed in the last 30 days and every package is still there.
-After 30 days they look for newer versions again, for the security fixes.
+The first two do nothing if the same versions were installed before and every package is still there.
 """
 import importlib.metadata
 import json
@@ -14,12 +14,11 @@ import re
 import shutil
 import subprocess
 import sys
-import time
 
 REQUIREMENTS = Path(__file__).resolve().with_name("requirements.txt")
-STAMP = Path(sys.prefix) / "llmserver-packages.txt"     # the list that was installed
+CONSTRAINTS = REQUIREMENTS.with_name("constraints.txt")
+STAMP = Path(sys.prefix) / "llmserver-packages.txt"     # what was installed: both lists
 WHEELS = Path(sys.prefix) / "llmserver-wheels"          # "get" leaves its downloads here for "install"
-MAX_AGE = 30 * 24 * 3600
 
 
 def pip(*args):
@@ -27,18 +26,18 @@ def pip(*args):
 
 
 def wanted():
-    return REQUIREMENTS.read_text(encoding="utf-8")
+    return REQUIREMENTS.read_text(encoding="utf-8") + CONSTRAINTS.read_text(encoding="utf-8")
 
 
 def names():
-    lines = (line.split("#")[0].strip() for line in wanted().splitlines())
+    lines = (line.split("#")[0].strip() for line in REQUIREMENTS.read_text(encoding="utf-8").splitlines())
     return [re.split(r"[\s\[<>=!~;]", line)[0] for line in lines
             if line and not (line.endswith('sys_platform == "win32"') and sys.platform != "win32")]
 
 
 def current():
     try:
-        if STAMP.read_text(encoding="utf-8") != wanted() or time.time() - STAMP.stat().st_mtime > MAX_AGE:
+        if STAMP.read_text(encoding="utf-8") != wanted():
             return False
         for name in names():
             importlib.metadata.version(name)
@@ -55,7 +54,7 @@ def get():
     print("    Downloading Python packages...", flush=True)
     WHEELS.mkdir()
     report = WHEELS / "report.json"
-    pip("install", "--dry-run", "--upgrade", "--report", str(report), "-r", str(REQUIREMENTS))
+    pip("install", "--dry-run", "--upgrade", "--report", str(report), "-r", str(REQUIREMENTS), "-c", str(CONSTRAINTS))
     found = [p["metadata"] for p in json.loads(report.read_text(encoding="utf-8"))["install"]]
     pins = [f"{p['name']}=={p['version']}" for p in found]
     if pins:
@@ -98,7 +97,7 @@ def install():
     except OSError:
         ready = False
     if not ready:
-        pip("install", "--upgrade", "-r", str(REQUIREMENTS))
+        pip("install", "--upgrade", "-r", str(REQUIREMENTS), "-c", str(CONSTRAINTS))
     elif (WHEELS / "pins.txt").stat().st_size:
         pip("install", "--no-deps", "--no-index", "--find-links", str(WHEELS), "-r", str(WHEELS / "pins.txt"))
     STAMP.write_text(wanted(), encoding="utf-8")

@@ -13,6 +13,7 @@ FILES = {  # path inside the install folder -> source
     "app/DATA_FORMAT": os.path.join(ROOT, "DATA_FORMAT"),
     "rollback.py": os.path.join(ROOT, "tools", "rollback.py"),
     "app/requirements.txt": os.path.join(ROOT, "requirements.txt"),
+    "app/constraints.txt": os.path.join(ROOT, "constraints.txt"),
     "app/packages.py": os.path.join(ROOT, "tools", "packages.py"),
     "app/llm_server.py": os.path.join(ROOT, "llm_server.py"),
     "app/supervise.py": os.path.join(ROOT, "windows", "supervise.py"),   # shared by both systems

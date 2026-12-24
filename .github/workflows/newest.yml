@@ -1,0 +1,57 @@
+# Offers the installers built from the newest main as one download, "Newest build". It is a
+# prerelease, so the latest release stays the latest version (llmserver/releases.py asks for that).
+# Runs after the checks passed on main.
+name: newest build
+
+on:
+  workflow_run:
+    workflows: [check]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: newest-build
+
+jobs:
+  publish:
+    if: github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      COMMIT: ${{ github.event.workflow_run.head_sha }}
+      TAG: newest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build the installers
+        run: |
+          python linux/build.py
+          python windows/build.py
+          cd dist && sha256sum install.sh install.ps1 > SHA256SUMS
+      - name: Replace the download
+        run: |
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" != "$COMMIT" ]; then
+            echo "main has moved on: the build of the newer commit replaces the download."
+            exit 0
+          fi
+          title="Newest build"
+          notes="Built from main at $COMMIT after its checks passed. Each merge replaces these files. The numbered releases don't change."
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$TAG" dist/install.sh dist/install.ps1 dist/SHA256SUMS --clobber -R "$GITHUB_REPOSITORY"
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG" -f sha="$COMMIT" -F force=true --silent
+            gh release edit "$TAG" --title "$title" --notes "$notes" --prerelease -R "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" dist/install.sh dist/install.ps1 dist/SHA256SUMS --target "$COMMIT" \
+              --title "$title" --notes "$notes" --prerelease -R "$GITHUB_REPOSITORY"
+          fi

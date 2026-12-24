@@ -1,7 +1,5 @@
 # PowerShell scripts use Windows line endings when checked out.
 *.ps1 text eol=crlf
-# The generated installer is stored exactly as built (CRLF, ASCII) - never converted.
-dist/install.ps1 -text
 # Everything else: normalize to LF in the repository.
 *.py text eol=lf
 *.md text eol=lf

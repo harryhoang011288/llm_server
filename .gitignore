@@ -5,6 +5,9 @@ __pycache__/
 venv/
 .pytest_cache/
 
+# The built installers (python tools/check.py builds them; GitHub offers them as downloads)
+dist/
+
 # Local data from running the server in the repo (never commit these)
 dev/
 data/
