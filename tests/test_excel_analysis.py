@@ -1,13 +1,18 @@
 """Exercise bounded table queries on actual uploads and XLSX output."""
 
+import re
+import zipfile
 from io import BytesIO
 
 import pytest
 from openpyxl import Workbook, load_workbook
 
-from llmserver.office_mcp import OfficeError
+from llmserver.extract import extract_text
+from llmserver.office_mcp import OfficeError, execute, operations
 from llmserver.tool_files import FileStore
+from office_tools import _mcp_tables
 from office_tools._excel_analysis import analyze, transform, validate_analysis, validate_query, verify_transform
+from office_tools._excel_navigation import inspect_sheets
 from office_tools._mcp_files import Store
 
 
@@ -358,3 +363,36 @@ def test_range_analysis_preserves_types_and_refuses_unsupported_cells(sales):
 def test_bad_range_queries_rejected_in_preflight(options):
     with pytest.raises(OfficeError):
         validate_analysis({**dict(kind="range", range="A1:AD100", statistics=["mean"]), **options})
+
+
+@pytest.mark.parametrize("change", [
+    (rb"<dimension [^>]*>", b""),                               # optional, openpyxl's write-only mode leaves it out
+    (rb"<dimension [^>]*>", b'<dimension ref="A1"/>'),          # some export programs always write this
+    (rb"<dimension [^>]*>", b'<dimension ref="A1:XFD1048576"/>'),
+    (rb'<dimension [^>]*>|(?<=<c) r="[A-Z]+\d+"|(?<=<row) r="\d+"', b""),   # so are the addresses of the cells
+])
+def test_the_whole_sheet_is_read_whatever_size_the_file_gives(tmp_path, change):
+    store = Store(FileStore(str(tmp_path)), "owner")
+    book = Workbook()
+    book.active.append(["Region", "Amount"])
+    for i in range(1, 61):
+        book.active.append(["North" if i % 2 else "South", i])
+    book.create_sheet("Empty")
+    saved, data = BytesIO(), BytesIO()
+    book.save(saved)
+    with zipfile.ZipFile(saved) as old, zipfile.ZipFile(data, "w") as new:
+        for name in old.namelist():
+            new.writestr(name, re.sub(*change, old.read(name)) if name.startswith("xl/worksheets/") else old.read(name))
+    fid = upload(store, "Sales.xlsx", data.getvalue())
+
+    lines = extract_text("Sales.xlsx", data.getvalue()).splitlines()
+    assert len(lines) == 62 and lines[1] == "Region\tAmount" and lines[-1] == "South\t60"
+    assert [(s["rows"], s["columns"], s["first_30_headers"]) for s in inspect_sheets(store, fid)["sheets"]][0] == (
+        61, 2, ["Region", "Amount"])
+    for area in ("", "A1:B61"):
+        headers, rows = _mcp_tables.table(store, fid, "Sheet", cell_range=area)
+        assert headers == ["Region", "Amount"] and len(rows) == 60 and sum(r[1] for r in rows) == 1830
+    cells = execute(operations()["excel_read"], dict(file_id=fid, cell_range="A61:B61", sheet="Sheet"), store)
+    assert cells["data"]["rows"] == [["South", 60]]
+    with pytest.raises(OfficeError, match="within the worksheet"):
+        _mcp_tables.table(store, fid, "Sheet", cell_range="A1:B62")

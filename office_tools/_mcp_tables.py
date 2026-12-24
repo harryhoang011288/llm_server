@@ -50,6 +50,9 @@ def workbook(store, file_id, edit=False):
                 require(budget >= 0, "Workbook too large for editing.")
     book = load_workbook(io.BytesIO(raw), read_only=not edit, keep_links=False)
     try:
+        if not edit:
+            for ws in book.worksheets:
+                ws._max_row, ws._max_column = _xlsx.size(parts[ws._worksheet_path])
         yield book
     finally:
         book.close()
