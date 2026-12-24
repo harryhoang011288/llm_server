@@ -15,7 +15,8 @@ pint>=0.24                # unit conversion (convert_units tool)
 pystray>=0.19; sys_platform == "win32"   # Windows tray icon (windows/tray.py)
 pillow>=10                # tray icon image
 
-mcp>=1.30,<2             # Office tools over Streamable HTTP
+mcp>=2.3,<3              # Office tools over Streamable HTTP (2.3 is the last for Python 3.10)
+httpx2>=2.10              # the MCP client's HTTP library (llmserver/office_agent.py)
 reportlab>=4              # DOCX report rendering
 defusedxml>=0.7           # hardened XML parsing for openpyxl
 beautifulsoup4>=4.12,<5   # public HTML tables and metadata

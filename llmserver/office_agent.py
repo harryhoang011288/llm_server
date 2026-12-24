@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 
 import anyio
-import httpx
+import httpx2
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
@@ -79,10 +79,10 @@ async def ranked_report(client, session, offered, prompt, source, trace):
             raise RuntimeError(f"{name} failed: {feedback}")
         # Only selection can be corrected. Never resubmit a dispatched write.
         reply = await session.call_tool(name, {**params, **bound})
-        result = reply.structuredContent
+        result = reply.structured_content
         if trace:
             trace(name, result)
-        if reply.isError or not result or not result.get("success"):
+        if reply.is_error or not result or not result.get("success"):
             raise RuntimeError(f"{name} failed: " + reply.content[0].text)
         if name != "inspect_file":
             op = {"query_data": "data_aggregate", "create_chart": "chart_create",
@@ -151,8 +151,8 @@ async def planned_request(client, session, offered, prompt, files, trace, max_ro
                 raise RuntimeError("Office agent call limit reached")
             self.remaining -= 1
             reply = anyio.from_thread.run(session.call_tool, PUBLIC[name], encode(name, args))
-            result = reply.structuredContent
-            if not result or (reply.isError and result.get("success")):
+            result = reply.structured_content
+            if not result or (reply.is_error and result.get("success")):
                 raise RuntimeError("Invalid MCP reply for " + PUBLIC[name])
             if trace:
                 trace(PUBLIC[name], result)
@@ -198,13 +198,13 @@ async def run(url, prompt, *, key="", upload=None, names=None, trace=None, max_r
             raise ValueError("Use --report with --upload and without --tools")
         names = REPORT
     headers = {"Authorization": "Bearer " + key} if key else {}
-    async with httpx.AsyncClient(base_url=url, headers=headers, timeout=180) as client, \
-            streamable_http_client(url.rstrip("/") + "/mcp", http_client=client) as (read, write, _), \
+    async with httpx2.AsyncClient(base_url=url, headers=headers, timeout=180) as client, \
+            streamable_http_client(url.rstrip("/") + "/mcp", http_client=client) as (read, write), \
             ClientSession(read, write) as session:
         await session.initialize()
         catalog = (await session.list_tools()).tools
         offered = {t.name: {"type": "function", "function": {
-            "name": t.name, "description": t.description, "parameters": t.inputSchema}}
+            "name": t.name, "description": t.description, "parameters": t.input_schema}}
             for t in catalog if not names or t.name in names}
         if not offered or (names and set(names) - offered.keys()):
             raise ValueError("Requested tools unavailable. Check the account's tool permissions.")
@@ -249,7 +249,7 @@ async def run(url, prompt, *, key="", upload=None, names=None, trace=None, max_r
         from .office_chat import local_scope
         if files or local_scope(text) or not web:
             offered = {name: spec for name, spec in offered.items() if not name.startswith("web_")}
-        readers = {t.name for t in catalog if t.annotations and t.annotations.readOnlyHint}
+        readers = {t.name for t in catalog if t.annotations and t.annotations.read_only_hint}
         read_only = protect_fallback(active, bool(files))
         if read_only:
             # The same allowlist guards both the model schema and dispatch below.
@@ -316,10 +316,10 @@ async def run(url, prompt, *, key="", upload=None, names=None, trace=None, max_r
                     result = completed[signature]
                 else:
                     reply = await session.call_tool(name, args)
-                    result = reply.structuredContent or {"success": False, "error": reply.content[0].text}
+                    result = reply.structured_content or {"success": False, "error": reply.content[0].text}
                     if trace:
                         trace(name, result)
-                    if reply.isError or not result.get("success"):
+                    if reply.is_error or not result.get("success"):
                         if name not in readers:
                             raise RuntimeError(f"{name} failed. Check the result before retrying.")
                     else:

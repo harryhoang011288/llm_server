@@ -71,8 +71,8 @@ from llmserver.websearch import (
 )
 from llmserver.knowledge import chunk_text, KnowledgeBase, docs_tool
 from llmserver.tools import (
-    TOOL_ROUNDS, TOOL_TIMEOUT, TOOL_TIMEOUT_MAX, TOOL_OUTPUT, TOOL_OUTPUT_MAX, RESERVED_TOOLS, TOOL_NAME_RE,
-    Tool, zone, ToolContext, AttachedFile,
+    TOOL_ROUNDS, TOOL_CALLS, TOOL_TIMEOUT, TOOL_TIMEOUT_MAX, TOOL_OUTPUT, TOOL_OUTPUT_MAX, RESERVED_TOOLS, TOOL_NAME_RE,
+    Tool, zone, ToolContext, AttachedFile, typed_text,
 )
 from llmserver.tool_files import FileStore, secrets_token
 from llmserver.builtin_tools import (
@@ -103,8 +103,8 @@ from llmserver.stats import Stats
 from llmserver.embeddings import EmbedHolder
 from llmserver.ollama import ollama_time, ollama_messages, ollama_tool_calls, ThinkSplitter, lan_ip
 from llmserver.api import build_app
-from llmserver.cli import chat_loop, accounts_path, set_password, env, tools_dir, files_dir, main
-from llmserver.state import SETTINGS, KB, TOOLS, FILES, READ_URL_ANY
+from llmserver.cli import chat_loop, accounts_path, set_password, env, tools_dir, files_dir, log_tool_calls, main
+from llmserver.state import SETTINGS, KB, TOOLS, FILES, READ_URL_ANY, MCP_CALLS_PER_MINUTE
 
 if __name__ == "__main__":
     main()

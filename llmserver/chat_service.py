@@ -16,7 +16,7 @@ from .planning import PlanOptions, approved_steps, choose_mode, request_text
 from .quality import PROFILES, Sampling, apply_profile
 from .scopes import check_features
 from .tool_contract import check_choice
-from .tools import ToolContext
+from .tools import ToolContext, typed_text
 from .verification import AnswerCheck
 
 SUMMARY_MAX_TOKENS = 900
@@ -220,7 +220,7 @@ class GenerationService:
                     tool_choice=req.tool_choice, parallel_tool_calls=req.parallel_tool_calls,
                     **({"response_format": req.response_format}
                        if req.response_format and req.response_format.get("type") != "text" else {}),
-                    tool_ctx=ToolContext(user, req.timezone, deps.user_text(msgs), files))
+                    tool_ctx=ToolContext(user, req.timezone, deps.user_text(msgs), files, typed_text(msgs)))
         if (req.office_tools and req.server_tools is True and shared.TOOLS and shared.FILES
                 and not client_tools and not summary and req.tool_choice in (None, "auto")
                 and msgs and msgs[-1]["role"] == "user" and (not lim or lim.get("uploads"))):

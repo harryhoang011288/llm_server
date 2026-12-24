@@ -811,7 +811,8 @@ web chat. Attach a workbook with Department and Revenue columns and ask “Rank 
 departments by total revenue. Create a bar chart, a Word report and a PDF copy.” A tool-capable
 model can work through the steps and return downloads in the chat. Ask “How many pages are
 in the latest PDF?” to use the result. Admins can manage the tools in Settings → Tools.
-Native MCP clients can also use `/mcp`. The 35 entries cover 62 operations. Chat chooses
+Native MCP clients can also use `/mcp`, and an app with a small model can
+[ask for fewer tools](OFFICE_MCP.md#fewer-tools-for-a-small-model). The 35 entries cover 62 operations. Chat chooses
 a mode for each step and supplies only the relevant inputs to the model. Try “Filter Sales.xlsx
 to Revenue over 1000 and rank departments by total Revenue.”
 
@@ -836,7 +837,7 @@ The model can call tools: the server's own (they run on the server), and an app'
 
 - **calculator**: exact arithmetic, percentages, powers, square roots, logarithms and trigonometry. It never runs code: anything that isn't plain math is refused.
 - **get_datetime**: the date and time in your time zone (your browser sends it), or in a city's zone ("what time is it in Tokyo?").
-- **read_url**: reads a web page or online PDF **at a link you paste** and gives the model its text. It only opens links and sites that someone wrote in the chat, never a link found inside a page, and never addresses on this PC or the home network. Only for people allowed to use Web search.
+- **read_url**: reads a web page or online PDF **at a link you paste** and gives the model its text. It only opens links and sites that someone typed in the chat, never a link found only inside a page or an attached file, and never addresses on this PC or the home network. Only for people allowed to use Web search.
 
 **Office tools** also come with the server:
 

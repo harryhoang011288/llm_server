@@ -28,7 +28,7 @@ def test_workflow_catalog(make_server):
                     return result
 
                 tools = (await s.list_tools()).tools
-                assert {t.name for t in tools if t.annotations.openWorldHint} == {
+                assert {t.name for t in tools if t.annotations.open_world_hint} == {
                     "web_research", "web_extract", "web_verify_claims", "web_export", "web_monitor_changes"}
                 evidence = await run("web_research", query="Atlas shipping")
                 assert len(evidence["queries"]) == 2 and len(evidence["sources"]) == 3
@@ -37,7 +37,7 @@ def test_workflow_catalog(make_server):
                 assert "site:127.0.0.1" in site.queries[-1]["q"][0]
                 limited = await s.call_tool("web_research", {"query": "Atlas", "max_results": 1,
                     "filters": {"source_type": "official", "country": "us", "language": "en"}})
-                assert len(limited.structuredContent["data"]["sources"]) == 1
+                assert len(limited.structured_content["data"]["sources"]) == 1
                 assert "official" in site.queries[-1]["q"][0]
                 docs = await run("web_search_documents", query="Atlas shipping")
                 assert docs["sources"][0]["kind"] == "pdf"

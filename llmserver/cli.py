@@ -1,6 +1,7 @@
 """Command line: terminal chat, set-password and the other modes, main()."""
 
 import argparse
+import logging
 import math
 import os
 import sys
@@ -22,6 +23,18 @@ from .models import ModelManager
 from .stats import Stats
 from .tool_files import FileStore
 from .tool_registry import ToolRegistry
+
+
+def log_tool_calls():
+    """Print the Office tools' audit lines (account, operation, outcome; never arguments or file contents).
+    Python drops INFO messages unless a handler asks for them."""
+    audit = logging.getLogger("llmserver.office_mcp")
+    if sys.stdout and not audit.handlers:
+        handler = logging.StreamHandler(sys.stdout)
+        handler.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
+        audit.addHandler(handler)
+        audit.setLevel(logging.INFO)
+        audit.propagate = False
 
 
 def chat_loop(backend: Backend, system: Optional[str], max_tokens: int):
@@ -301,6 +314,9 @@ def main():
         from .office_worker import OfficeWorker
         shared.OFFICE_WORKER = OfficeWorker(args.mcp_worker_port, shared.FILES)
     shared.READ_URL_ANY = bool(read_json(args.config).get("read_url_any_link"))
+    calls = cfg.get("mcp_calls_per_minute")
+    shared.MCP_CALLS_PER_MINUTE = calls if isinstance(calls, int) else shared.MCP_CALLS_PER_MINUTE
+    log_tool_calls()
     parallel = args.parallel if (args.llama_server or args.model == "echo") else 1
     backups = make_backups()
     if backups:

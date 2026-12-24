@@ -15,6 +15,7 @@ from .websearch import UA, safe_get
 # are the OpenAI `tools` an app sends: the model's calls to them go back to the app.
 
 TOOL_ROUNDS = 3          # rounds of server tool calls per reply; the round after that must answer
+TOOL_CALLS = 10          # server tool calls per reply, over all rounds
 TOOL_TIMEOUT = 15        # seconds per call (a plugin may set TIMEOUT, up to TOOL_TIMEOUT_MAX)
 TOOL_TIMEOUT_MAX = 120
 TOOL_OUTPUT = 6000       # characters of one result the model sees (plugin MAX_OUTPUT, up to TOOL_OUTPUT_MAX)
@@ -61,11 +62,31 @@ def zone(name: str):
         raise ValueError(f"unknown time zone {name!r}; use a name like Europe/London or Asia/Tokyo")
 
 
+def _typed(content: str) -> str:
+    """One user message without what the chat put before the typed text: saved chat notes and
+    attached files. A file can hold "</file>" itself, so only what follows the last one counts."""
+    if content.startswith("Earlier chat notes"):
+        content = content.rpartition("\nCurrent conversation:\n")[2]
+    return content.rpartition("</file>")[2]
+
+
+def typed_text(messages: List[dict]) -> str:
+    """What the person typed in this chat. Links that are only in a file or in notes aren't theirs."""
+    out = []
+    for m in messages:
+        if m.get("role") == "user":
+            body = m.get("content")
+            if isinstance(body, list):
+                body = "\n".join(p.get("text", "") for p in body if p.get("type") == "text")
+            out.append(_typed(str(body or "")))
+    return "\n".join(out)
+
+
 class ToolContext:
     """The second argument of a tool's run(args, ctx): who is asking, and a few safe helpers."""
 
     def __init__(self, user: Optional[dict] = None, timezone: Optional[str] = None, user_text: str = "",
-                 files: Optional[List[dict]] = None):
+                 files: Optional[List[dict]] = None, typed_text: Optional[str] = None):
         self.user = (user or {}).get("username", "")   # who is chatting
         self.role = (user or {}).get("role", "")
         self._user_id = (user or {}).get("id")
@@ -79,7 +100,9 @@ class ToolContext:
                 self.timezone = str(timezone).strip()
             except ValueError:
                 pass
-        self.user_text = user_text or ""                # everything the user wrote in this chat
+        self.user_text = user_text or ""                # their messages, attached files' text included
+        # Only what they typed: the links read_url may open.
+        self.typed_text = typed_text if typed_text is not None else _typed(self.user_text)
 
     def now(self, tz: Optional[str] = None):
         """The current time, aware: in tz, else the user's time zone, else the server's."""

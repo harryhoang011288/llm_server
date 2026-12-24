@@ -8,7 +8,7 @@ from openpyxl import load_workbook
 
 from llmserver.office_chat import OfficeChat, local_scope, route
 from llmserver.office_mcp import catalog, operations
-from llmserver.office_pool import FAMILIES, PUBLIC
+from llmserver.office_pool import AREAS, FAMILIES, PUBLIC
 from llmserver.tool_registry import ToolRegistry
 from test_office_mcp import NAMES, connect, download, sales, upload
 
@@ -134,6 +134,10 @@ def test_routing_corpus():
     assert not [(prompt, expected, actual) for expected, ext, prompt in cases if (actual := stages(prompt, ext)) != expected]
 
 
+def test_every_public_tool_is_in_one_area():
+    assert sorted(name for names in AREAS.values() for name in names) == sorted(FAMILIES)
+
+
 def test_schema_budget():
     size = sum(len(json.dumps(t.spec(), ensure_ascii=False, separators=(",", ":"))) for t in catalog())
     assert size <= 0.6 * 31251
@@ -217,18 +221,18 @@ def test_combined_query_and_compatibility(make_server):
         async with connect(server) as s:
             params = dict(file_id=source, group_by="Department", metric="Revenue", aggregation="sum",
                           filter={"column": "Revenue", "operator": "gt", "value": 1000}, sort="descending", limit=5)
-            result = (await s.call_tool("query_data", params)).structuredContent
+            result = (await s.call_tool("query_data", params)).structured_content
             assert result["success"], result
             sheet = load_workbook(download(server, result["data"])).active
             assert list(sheet.values)[1:] == [("Design", 1799.9), ("Sales", 1700), ("Ops", 1200)]
             sorted_result = (await s.call_tool("query_data", dict(file_id=source, sort_by="Revenue",
-                                                                  sort="descending", limit=1))).structuredContent
+                                                                  sort="descending", limit=1))).structured_content
             assert list(load_workbook(download(server, sorted_result["data"])).active.values)[1:] == [("Design", 1799.9)]
             for invalid in ({}, {"column": "Revenue", "operator": "delete", "value": 1000}):
                 reply = await s.call_tool("query_data", {**params, "filter": invalid})
-                assert reply.isError and reply.structuredContent["error"]["code"] == "INVALID_ARGUMENT"
-            assert not (await s.call_tool("file_list", {})).isError
+                assert reply.is_error and reply.structured_content["error"]["code"] == "INVALID_ARGUMENT"
+            assert not (await s.call_tool("file_list", {})).is_error
             server.client.patch("/api/tools/find_files", json={"enabled": False}).raise_for_status()
-            assert (await s.call_tool("file_list", {})).isError
-            assert (await s.call_tool("find_files", {})).isError
+            assert (await s.call_tool("file_list", {})).is_error
+            assert (await s.call_tool("find_files", {})).is_error
     asyncio.run(run())
