@@ -399,7 +399,7 @@ class ModelManager:
         full = self.safe_path(path)
         if not os.path.isfile(full):
             raise ValueError("Model file not found")
-        if self.holder.status == "loading":
+        if self.holder.starting:
             raise ValueError("A model is still loading; try again when it's ready")
         mm = vision_file(full) if self.holder.args.llama_server else None
         self.holder.switch(full, mm)

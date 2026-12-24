@@ -8,7 +8,8 @@ import threading
 import time
 from typing import List
 
-from .backends import EmbeddingInputError, LlamaServerBackend, WATCHDOG_BACKOFF, WATCHDOG_INTERVAL, WATCHDOG_MAX, WATCHDOG_WINDOW
+from .backends import (EmbeddingInputError, LlamaServerBackend, WATCHDOG_BACKOFF, WATCHDOG_INTERVAL, WATCHDOG_MAX,
+                       WATCHDOG_WINDOW, crashed, next_check)
 
 
 class EmbedHolder:
@@ -30,9 +31,8 @@ class EmbedHolder:
 
     def _watchdog(self, args):
         recent = []
-        while not self._closing.wait(WATCHDOG_INTERVAL):
-            b = self.backend
-            exited = isinstance(b, LlamaServerBackend) and b.proc.poll() is not None
+        while next_check(self._closing, self, WATCHDOG_INTERVAL):
+            exited = crashed(self.backend)
             # A failed load is retried as well: often the GPU memory was only full for a moment.
             if exited or self.status == "error":
                 now = time.time()
@@ -77,7 +77,10 @@ class EmbedHolder:
     def status(self) -> str:
         if not self.model:
             return "off"
-        return "ok" if self.backend else ("error" if self.error else "loading")
+        b = self.backend
+        if b and not crashed(b):
+            return "ok"
+        return "error" if self.error else "loading"  # a crashed engine is started again
 
     @property
     def name(self) -> str:

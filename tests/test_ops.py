@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -53,16 +54,47 @@ def wait_for(fn, timeout=30, step=0.2):
 
 # ---------------------------------------------------------------- engine watchdog
 
-def test_failed_reply_is_an_error_on_both_apis(make_server):
-    """When the engine fails mid-request, a non-streaming reply is HTTP 500 with the error, on
-    Ollama's /api/chat (as Ollama itself answers) as on /v1/chat/completions."""
-    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", env={"LLM_WATCHDOG_INTERVAL": "600"})
-    proc = s.get("/health").json()["engine_pid"]
-    os.kill(proc, signal.SIGTERM)
-    time.sleep(1)
-    r = s.post("/api/chat", json={"stream": False, "messages": [{"role": "user", "content": "hi"}]})
-    assert r.status_code == 500 and r.json()["error"]
-    assert s.chat("hi").status_code == 500
+def crash(server) -> int:
+    """Ends the engine's process as a crash does, and returns its number."""
+    pid = server.get("/health").json()["engine_pid"]
+    os.kill(pid, signal.SIGTERM)
+    wait_for(lambda: server.get("/health").json()["status"] == "loading", step=0.05)
+    return pid
+
+
+def test_chats_wait_while_a_crashed_engine_restarts(make_server):
+    """The reply an engine crash cuts off is HTTP 500 with the error, on Ollama's /api/chat (as Ollama itself
+    answers) as on /v1/chat/completions. New chats and one that was in the queue wait for the next engine."""
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", "--parallel", 1, env={"LLM_WATCHDOG_BACKOFF": "1"})
+
+    def ollama(text):
+        return s.post("/api/chat", json={"stream": False, "messages": [{"role": "user", "content": text}]})
+    for running, other in ((ollama, s.chat), (s.chat, ollama)):
+        before = len(s.engine_requests())
+        with ThreadPoolExecutor() as pool:
+            cut_off = pool.submit(running, "stall before headers")
+            wait_for(lambda: len(s.engine_requests()) > before)
+            queued = pool.submit(other, "in the queue")
+            wait_for(lambda: s.get("/health").json()["waiting"])
+            crash(s)
+            new = pool.submit(running, "after the crash")
+            # The chat page isn't kept waiting: it shows that the model is loading and sends again.
+            page = s.post("/app/v1/chat/completions", json={"messages": [{"role": "user", "content": "hi"}]})
+            assert page.status_code == 503 and "loading" in page.text
+            assert cut_off.result().status_code == 500 and cut_off.result().json()["error"]
+            assert [queued.result().status_code, new.result().status_code] == [200, 200]
+    assert s.get("/health").json()["watchdog"]["restarts"] == 2
+
+
+def test_a_change_does_not_wait_for_a_crashed_engines_restart(make_server, tmp_path):
+    for name in ("a.gguf", "b.gguf"):
+        (tmp_path / name).write_bytes(b"GGUF")
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", tmp_path / "a.gguf", env={"LLM_WATCHDOG_BACKOFF": "600"})
+    for path, body in (("/api/settings", {"parallel": 1}), ("/api/models/activate", {"path": "b.gguf"})):
+        pid = crash(s)
+        assert s.post(path, json=body).status_code == 200
+        assert wait_http(s.url + "/health")["engine_pid"] != pid
+    assert s.get("/health").json()["model"] == "b.gguf"
 
 
 def test_engine_crash_is_restarted_and_crash_loop_gives_up(make_server, tmp_path):

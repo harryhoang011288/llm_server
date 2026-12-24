@@ -43,6 +43,11 @@ def _gb(n: float) -> str:
 
 def check_engine(backend, restart_hint: str) -> dict:
     name = "Engine"
+    engine = getattr(backend, "backend", None)
+    proc, base = getattr(engine, "proc", None), getattr(engine, "base", None)
+    if proc is not None and proc.poll() is not None:    # the status is "loading" then
+        return item("engine", name, "fail", f"The engine has stopped (exit code {proc.returncode}).",
+                    f"The watchdog restarts it within a minute; if it doesn't, {restart_hint}.")
     status = getattr(backend, "status", "ok")
     if status == "loading":
         return item("engine", name, "warn", "The model is still loading.",
@@ -53,13 +58,8 @@ def check_engine(backend, restart_hint: str) -> dict:
                     "Read logs/llama-server.log in the data folder for the engine's own message. Common causes: "
                     "not enough GPU memory (pick a smaller model or context in Settings), or a damaged model "
                     f"file (download it again in Models). Then {restart_hint}.")
-    engine = getattr(backend, "backend", None)
-    proc, base = getattr(engine, "proc", None), getattr(engine, "base", None)
     if proc is None or base is None:
         return item("engine", name, "ok", f"Running ({getattr(engine, 'name', 'test model')}).")
-    if proc.poll() is not None:
-        return item("engine", name, "fail", f"The engine has stopped (exit code {proc.returncode}).",
-                    f"The watchdog restarts it within a minute; if it doesn't, {restart_hint}.")
     t0 = time.time()
     try:
         r = engine.client.get(base + "/health", timeout=5)

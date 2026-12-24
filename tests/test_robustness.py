@@ -156,6 +156,24 @@ def test_embedding_engine_is_retried_after_a_failed_load(monkeypatch):
         holder.close()
 
 
+def test_a_crashed_embedding_engine_is_noticed_at_once(tmp_path, monkeypatch):
+    from llmserver import embeddings
+    monkeypatch.setattr(embeddings, "WATCHDOG_BACKOFF", [0.1])
+    holder = embeddings.EmbedHolder(SimpleNamespace(
+        embed_model="e.gguf", llama_server=os.path.join(ROOT, "tests", "fakes", "fake_llama_server.py"), gpu_layers=0,
+        log_dir=str(tmp_path)))
+    try:
+        assert until(lambda: holder.status == "ok")
+        first = holder.backend
+        first.proc.kill()
+        first.proc.wait(10)
+        assert holder.status == "loading"   # documents and apps wait for the next one instead of failing
+        assert until(lambda: holder.status == "ok", seconds=8)      # the watchdog looks every 10 seconds
+        assert holder.backend is not first and holder.embed(["hi"]) == [[2.0, 0.5, -0.5]]
+    finally:
+        holder.close()
+
+
 def test_indexing_goes_on_after_a_database_error(tmp_path, monkeypatch):
     from llmserver.knowledge import KnowledgeBase
     kb = KnowledgeBase(str(tmp_path), None)

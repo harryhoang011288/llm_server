@@ -509,6 +509,22 @@ WATCHDOG_INTERVAL = float(os.environ.get("LLM_WATCHDOG_INTERVAL", 10))   # secon
 WATCHDOG_MISSES = int(os.environ.get("LLM_WATCHDOG_MISSES", 6))          # failed checks = hung
 WATCHDOG_BACKOFF = [float(x) for x in os.environ.get("LLM_WATCHDOG_BACKOFF", "5,15,30,60,120").split(",")]
 WATCHDOG_MAX, WATCHDOG_WINDOW = 5, 600  # at most 5 restarts in 10 minutes, then give up
+LOADING_WAIT = 120  # seconds a request waits for a model that is still loading
+
+
+def crashed(engine) -> bool:
+    """True if the engine's process is gone: an engine in use is never ended on purpose."""
+    proc = getattr(engine, "proc", None)
+    return proc is not None and proc.poll() is not None
+
+
+def next_check(closing, holder, interval) -> bool:
+    """A watchdog's pause between two checks. A crash ends it at once. False: the server closes."""
+    end = time.monotonic() + interval
+    while not closing.wait(min(0.5, interval)):
+        if crashed(holder.backend) or time.monotonic() >= end:
+            return True
+    return False
 
 
 class ModelHolder(Backend):
@@ -532,8 +548,8 @@ class ModelHolder(Backend):
 
     def _watchdog(self):
         misses = 0
-        while not self._closing.wait(WATCHDOG_INTERVAL):
-            if self.watch["gave_up"] or self.status == "loading":
+        while next_check(self._closing, self, WATCHDOG_INTERVAL):
+            if self.watch["gave_up"] or self.starting:
                 misses = 0
                 continue
             problem = None
@@ -541,7 +557,7 @@ class ModelHolder(Backend):
             if self.status == "error":
                 problem = "the model failed to load"
             elif isinstance(b, LlamaServerBackend):
-                if b.proc.poll() is not None:
+                if crashed(b):
                     problem = f"the engine exited unexpectedly (code {b.proc.returncode})"
                 else:
                     try:
@@ -582,7 +598,7 @@ class ModelHolder(Backend):
     def reconfigure(self, candidate, commit, sched):
         """Publish new settings only after loading succeeds. On failure reload the original args."""
         self.configuring = True
-        if sched.active or sched.waiting or self.status == "loading":
+        if sched.active or sched.waiting or self.starting:
             self.configuring = False
             return False
         self.watch["gave_up"], self._recent = False, []
@@ -644,7 +660,16 @@ class ModelHolder(Backend):
 
     @property
     def status(self) -> str:
-        return "ok" if self.backend else ("error" if self.error else "loading")
+        b = self.backend
+        if b and not crashed(b):
+            return "ok"
+        return "error" if self.error else "loading"  # a crashed engine is started again
+
+    @property
+    def starting(self) -> bool:
+        """An engine is being started, so a change must wait. After a crash the status is "loading" too, but
+        until the watchdog starts the next engine another model or other settings can be chosen."""
+        return not self.backend and not self.error
 
     @property
     def vision(self) -> bool:
@@ -692,9 +717,14 @@ class ModelHolder(Backend):
         self._respawn()
 
     def stream(self, messages, cancel, **opts):
-        if not self.backend:
+        # The engine crashed while this chat was in the queue or between two rounds: wait for the next one.
+        end = time.monotonic() + LOADING_WAIT
+        while self.status == "loading" and time.monotonic() < end and not (cancel.is_set() or self._closing.is_set()):
+            time.sleep(0.1)
+        b = self.backend
+        if not b or crashed(b):
             raise RuntimeError(self.error or "Model is still loading")
-        return self.backend.stream(messages, cancel, **opts)
+        return b.stream(messages, cancel, **opts)
 
 
 def prompt_cache_mb(device: str, ram_gb: Optional[float]) -> int:
