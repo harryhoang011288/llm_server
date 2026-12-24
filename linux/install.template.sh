@@ -431,20 +431,24 @@ main() {
         step "Skipping the vision file (--no-vision)"; MMPROJ_PATH=""
     elif [ -z "$MMPROJ_PATH" ]; then
         step "Getting the vision file (lets the model read images)"
-        local mfolder existing; mfolder=$(dirname "$MODEL_PATH")
-        existing=$(find "$mfolder" -maxdepth 1 -name 'mmproj*.gguf' 2>/dev/null | head -n1 || true)
+        # Only this model's own file: the engine does not start with the one of another model.
+        local mfolder own from="$model_url_now"; mfolder=$(dirname "$MODEL_PATH")
+        if [ "$NO_MODEL" = 1 ] || [ -n "$MODEL_FILE" ] || [ "$keep_model" = 1 ]; then from=""; fi
+        own=$("$SYS_PY" "$NEW_APP" vision --model "$MODEL_PATH" --url "$from") || die "could not look for a vision file (llm_server.py vision failed)."
+        MMPROJ_PATH=$(printf '%s' "$own" | "$SYS_PY" -c 'import json,sys; print(json.load(sys.stdin)["file"])')
         local urls=("${VISION_URLS[@]+"${VISION_URLS[@]}"}")
-        if [ ${#urls[@]} -eq 0 ] && [[ "$model_url_now" =~ ^(https://huggingface\.co/[^/]+/[^/]+/resolve/[^/]+/) ]]; then
-            urls=("${BASH_REMATCH[1]}mmproj-BF16.gguf" "${BASH_REMATCH[1]}mmproj-F16.gguf")
+        if [ ${#urls[@]} -eq 0 ]; then
+            read -r -a urls < <(printf '%s' "$own" | "$SYS_PY" -c 'import json,sys; print(*json.load(sys.stdin)["urls"])')
         fi
-        if [ -n "$existing" ]; then MMPROJ_PATH="$existing"; info "Already downloaded."
+        if [ -n "$MMPROJ_PATH" ]; then info "Already downloaded."
         else
             local v
             for v in "${urls[@]+"${urls[@]}"}"; do
                 if get_file "$v" "$mfolder/$(url_file "$v")" 2>/dev/null; then MMPROJ_PATH="$mfolder/$(url_file "$v")"; break
                 else info "Not available: $v"; fi
             done
-            [ -n "$MMPROJ_PATH" ] || warn "Could not get a vision file; image input will be off. Everything else works."
+            if [ -n "$from" ] && [ -z "$MMPROJ_PATH" ]; then warn "Could not get a vision file; image input will be off. Everything else works."
+            elif [ -z "$MMPROJ_PATH" ]; then info "No vision file for this model, so image input stays off."; fi
         fi
     fi
     [ -z "$MMPROJ_PATH" ] || info "Vision: $MMPROJ_PATH"

@@ -10,7 +10,7 @@ import uuid
 from typing import TYPE_CHECKING, List, Optional
 
 from .accounts import update_json
-from .draft import DRAFT_FILE, DRAFT_REPO
+from .draft import DRAFT_FILE, DRAFT_REPO, gguf_info
 
 
 if TYPE_CHECKING:  # only named in a quoted type hint
@@ -184,6 +184,38 @@ CPU_PRESETS = [  # (minimum RAM in GB, minimum physical cores, preset); the firs
 CPU_FALLBACK = ("unsloth/Qwen3.5-2B-GGUF", "Qwen3.5-2B-Q4_K_M.gguf")
 
 
+VISION_FILES = ("mmproj-BF16.gguf", "mmproj-F16.gguf")  # their names in the presets' repositories
+
+
+def vision_file(model: str) -> Optional[str]:
+    """The vision file (mmproj*.gguf) next to this model. One that was made for another model is skipped,
+    because the engine doesn't start with it."""
+    folder = os.path.dirname(model)
+    try:
+        names = sorted(n for n in os.listdir(folder) if n.lower().startswith("mmproj") and n.lower().endswith(".gguf"))
+    except OSError:
+        return None
+    for path in (os.path.join(folder, n) for n in names):
+        made_for = (gguf_info(path, brief=True) or {}).get("for_width")
+        width = made_for and (gguf_info(model, brief=True) or {}).get("width")
+        if not width or width == made_for:
+            return path
+    return None
+
+
+def vision_urls(model: str, url: str = "") -> List[str]:
+    """Where this model's own vision file can be: in the repository it came from. `url`: it was downloaded from
+    there just now. Without it, the folder is named after the repository, or a preset has the same file name."""
+    folder, name = os.path.split(os.path.abspath(model))
+    base = re.match(r"https://huggingface\.co/[^/]+/[^/]+/resolve/[^/]+/", url)
+    if url:
+        return [base[0] + f for f in VISION_FILES] if base else []
+    owner, found, repo = os.path.basename(folder).partition("__")
+    repo = f"{owner}/{repo}" if found else next(
+        (p["repo"] for *_, p in VRAM_PRESETS + CPU_PRESETS if p["file"] == name), "")
+    return [HF_RESOLVE.format(repo=repo, file=f) for f in VISION_FILES] if repo else []
+
+
 def recommend_cpu_settings(ram_mb: int, cores: int) -> dict:
     """Model, context and replies-at-once for a machine without an NVIDIA GPU."""
     gb = max(0, int(ram_mb)) / 1024
@@ -192,7 +224,7 @@ def recommend_cpu_settings(ram_mb: int, cores: int) -> dict:
     return {"device": "cpu", "ram_gb": round(gb, 1), "cores": int(cores), "label": preset["label"],
             "ctx": preset["ctx"], "parallel": preset["parallel"], "gpu_layers": 0,
             "model_url": HF_RESOLVE.format(repo=repo, file=preset["file"]), "draft_url": "",
-            "vision_urls": [HF_RESOLVE.format(repo=repo, file=f) for f in ("mmproj-BF16.gguf", "mmproj-F16.gguf")],
+            "vision_urls": [HF_RESOLVE.format(repo=repo, file=f) for f in VISION_FILES],
             "fallback_url": HF_RESOLVE.format(repo=CPU_FALLBACK[0], file=CPU_FALLBACK[1])}
 
 
@@ -204,7 +236,7 @@ def recommend_settings(vram_mb: int) -> dict:
     return {"device": "gpu", "vram_gb": round(gb, 1), "label": preset["label"], "ctx": preset["ctx"],
             "parallel": preset["parallel"], "model_url": HF_RESOLVE.format(repo=repo, file=preset["file"]),
             "draft_url": HF_RESOLVE.format(repo=DRAFT_REPO, file=DRAFT_FILE) if preset.get("draft") else "",
-            "vision_urls": [HF_RESOLVE.format(repo=repo, file=f) for f in ("mmproj-BF16.gguf", "mmproj-F16.gguf")],
+            "vision_urls": [HF_RESOLVE.format(repo=repo, file=f) for f in VISION_FILES],
             "fallback_url": HF_RESOLVE.format(repo="unsloth/Qwen3.5-9B-GGUF", file="Qwen3.5-9B-Q4_K_M.gguf")}
 
 
@@ -323,15 +355,6 @@ class ModelManager:
             raise ValueError("Path is outside the models folder")
         return full
 
-    @staticmethod
-    def find_mmproj(folder: str) -> Optional[str]:
-        try:
-            names = sorted(n for n in os.listdir(folder)
-                           if n.lower().startswith("mmproj") and n.lower().endswith(".gguf"))
-        except OSError:
-            return None
-        return os.path.join(folder, names[0]) if names else None
-
     @property
     def can_switch(self) -> bool:
         return self.holder.args.model != "echo"
@@ -360,7 +383,7 @@ class ModelManager:
                     "size": os.path.getsize(full),
                     "active": full == active,
                     "draft": full == draft,  # the draft model (draft.py), if set
-                    "vision": bool(self.find_mmproj(root)),
+                    "vision": bool(vision_file(full)),
                 })
         return sorted(out, key=lambda m: (not m["active"], m["name"].lower()))
 
@@ -378,7 +401,7 @@ class ModelManager:
             raise ValueError("Model file not found")
         if self.holder.status == "loading":
             raise ValueError("A model is still loading; try again when it's ready")
-        mm = self.find_mmproj(os.path.dirname(full)) if self.holder.args.llama_server else None
+        mm = vision_file(full) if self.holder.args.llama_server else None
         self.holder.switch(full, mm)
         self.save_config()
 

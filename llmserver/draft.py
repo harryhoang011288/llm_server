@@ -24,18 +24,19 @@ _T = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i", 6: "f", 7: "?", 10: "Q", 1
 _cache, _lock = {}, threading.Lock()
 
 
-def gguf_info(path: str) -> Optional[dict]:
-    """What plan() needs from a GGUF file's header: architecture, tokenizer, experts, size.
+def gguf_info(path: str, brief: bool = False) -> Optional[dict]:
+    """What plan() and models.vision_file() need from a GGUF file's header: architecture, tokenizer, experts, size.
+    `brief` stops before the tokenizer, which takes nearly all the time.
     None if the file is missing or not a GGUF file. Cached per (path, size, mtime)."""
     try:
         st = os.stat(path)
     except OSError:
         return None
-    key = (os.path.abspath(path), st.st_size, st.st_mtime)
+    key = (os.path.abspath(path), st.st_size, st.st_mtime, brief)
     with _lock:
         if key in _cache:
             return _cache[key]
-    info = _read_header(path)
+    info = _read_header(path, brief)
     if info is not None:
         info["size"] = st.st_size
     with _lock:
@@ -43,7 +44,7 @@ def gguf_info(path: str) -> Optional[dict]:
     return info
 
 
-def _read_header(path: str) -> Optional[dict]:
+def _read_header(path: str, brief: bool = False) -> Optional[dict]:
     def rd(f, fmt):
         n = struct.calcsize("<" + fmt)
         b = f.read(n)
@@ -85,6 +86,8 @@ def _read_header(path: str) -> Optional[dict]:
             kv = {}
             for _ in range(min(n_kv, 100000)):
                 k = rstr(f)
+                if brief and k.startswith("tokenizer.") and any(x.endswith(".embedding_length") for x in kv):
+                    break
                 (t,) = rd(f, "I")
                 kv[k] = rval(f, t)
     except (OSError, ValueError, struct.error):
@@ -95,7 +98,9 @@ def _read_header(path: str) -> Optional[dict]:
             "tokenizer": (kv.get("tokenizer.ggml.model"), kv.get("tokenizer.ggml.pre"),
                           kv.get("tokenizer.ggml.bos_token_id"), kv.get("tokenizer.ggml.eos_token_id")),
             "vocab": tokens[1] if isinstance(tokens, tuple) else None,
-            "experts": kv.get(f"{arch}.expert_count") or 0}
+            "experts": kv.get(f"{arch}.expert_count") or 0, "width": kv.get(f"{arch}.embedding_length"),
+            # Vision files say which width they were made for (older ones without this type mean something else by it).
+            "for_width": kv.get("clip.vision.projection_dim") if kv.get("general.type") == "mmproj" else None}
 
 
 def plan(model: str, draft: Optional[str], device: str, enabled: bool = True) -> dict:

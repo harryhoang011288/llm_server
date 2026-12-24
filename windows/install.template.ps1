@@ -857,26 +857,24 @@ function Install-LLMServer {
         $mmprojPath = ""
     } elseif (-not $mmprojPath) {
         Step "Getting the vision file (lets the model read images)"
-        $modelFolder = Split-Path $modelPath -Parent
-        $existing = Get-ChildItem $modelFolder -Filter "mmproj*.gguf" -ErrorAction SilentlyContinue | Select-Object -First 1
+        # Only this model's own file: the engine does not start with the one of another model.
+        $ask = @($newApp, "vision", "--model", $modelPath)
+        $newModel = -not $NoModel -and -not $keepOld
+        if ($newModel) { $ask += @("--url", $modelUrlNow) }
+        $own = (Invoke-Native $python $ask | Out-String) | ConvertFrom-Json
         $urls = $VisionUrls
-        if (-not $urls -or $urls.Count -eq 0) {
-            # Vision files sit next to the model in its Hugging Face repo.
-            $urls = @()
-            if ($modelUrlNow -match '^(https://huggingface\.co/[^/]+/[^/]+/resolve/[^/]+/)') {
-                $urls = @("$($Matches[1])mmproj-BF16.gguf", "$($Matches[1])mmproj-F16.gguf")
-            }
-        }
-        if ($existing) {
-            $mmprojPath = $existing.FullName
+        if (-not $urls -or $urls.Count -eq 0) { $urls = @($own.urls) }
+        if ($own.file) {
+            $mmprojPath = [string]$own.file
             Info "Already downloaded."
         } else {
             foreach ($u in $urls) {
-                $dest = Join-Path $modelFolder ([IO.Path]::GetFileName(([uri]$u).AbsolutePath))
+                $dest = Join-Path (Split-Path $modelPath -Parent) ([IO.Path]::GetFileName(([uri]$u).AbsolutePath))
                 try { Get-File $u $dest; $mmprojPath = $dest; break }
                 catch { Info "Not available: $u" }
             }
-            if (-not $mmprojPath) { Warn "Could not download a vision file; image input will be off. Everything else works." }
+            if ($newModel -and -not $mmprojPath) { Warn "Could not download a vision file; image input will be off. Everything else works." }
+            elseif (-not $mmprojPath) { Info "No vision file for this model, so image input stays off." }
         }
     }
     if ($mmprojPath) { Info "Vision: $mmprojPath" }
