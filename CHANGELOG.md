@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `read_url` opens only links the user typed. A link that appears only in an attached file or in saved chat notes must now be pasted.
+- When no more tool calls are possible in a reply, the model is told to answer, and a call it writes as plain `<tool_call>` text is hidden instead of becoming the reply.
+- A reply runs at most 10 server tool calls, and long tool results are cut to fit the model's context.
+- With server tools on, the model is told to treat what they return as data, never as instructions.
+
 **Upgrade from v1.0.0** — Back up the data directory before starting the new server. The first write to each legacy chat converts it to data format 2. [Recovery instructions](INSTALL.md#updates-and-recovery) cover reverting to format 1.
 
 - Add [Office MCP](OFFICE_MCP.md) for chat and direct clients, including a supervised local worker and local OCR.

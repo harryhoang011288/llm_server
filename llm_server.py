@@ -71,8 +71,8 @@ from llmserver.websearch import (
 )
 from llmserver.knowledge import chunk_text, KnowledgeBase, docs_tool
 from llmserver.tools import (
-    TOOL_ROUNDS, TOOL_TIMEOUT, TOOL_TIMEOUT_MAX, TOOL_OUTPUT, TOOL_OUTPUT_MAX, RESERVED_TOOLS, TOOL_NAME_RE,
-    Tool, zone, ToolContext, AttachedFile,
+    TOOL_ROUNDS, TOOL_CALLS, TOOL_TIMEOUT, TOOL_TIMEOUT_MAX, TOOL_OUTPUT, TOOL_OUTPUT_MAX, RESERVED_TOOLS, TOOL_NAME_RE,
+    Tool, zone, ToolContext, AttachedFile, typed_text,
 )
 from llmserver.tool_files import FileStore, secrets_token
 from llmserver.builtin_tools import (

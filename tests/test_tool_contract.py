@@ -6,7 +6,7 @@ import pytest
 
 from llmserver import tool_loop
 from llmserver.tool_contract import ToolProtocolError, arguments, check_choice
-from llmserver.tools import Tool
+from llmserver.tools import TOOL_CALLS, Tool
 
 
 def spec(name):
@@ -77,6 +77,70 @@ def test_validation_before_execution():
     for raw in ("[]", "{", "{}", '{"x":true}', '{"x":1.5}', '{"x":NaN}', '{"x":1,"x":2}'):
         run(Backend(call("demo", raw)), server_tools=[tool])
     func.assert_not_called()
+
+
+class Scripted:
+    """Answers each round from a script: a list of tool calls, or the text pieces to stream."""
+    def __init__(self, rounds, ctx=None):
+        self.rounds, self.ctx, self.inputs = rounds, ctx, []
+
+    def stream(self, msgs, cancel, **kwargs):
+        self.inputs.append((list(msgs), kwargs))
+        step = self.rounds[len(self.inputs) - 1]
+        if isinstance(step[0], dict):
+            yield {"tool_calls": step}
+        else:
+            yield from step
+
+
+def numbered(n, start=0):
+    return [dict(call("demo", json.dumps({"x": i})), id=str(i)) for i in range(start, start + n)]
+
+
+def demo(result="ok"):
+    return Tool("demo", "test", spec("demo")["function"]["parameters"], Mock(return_value=result))
+
+
+def tool_results(backend):
+    return [m["content"] for m in backend.inputs[-1][0] if m["role"] == "tool"]
+
+
+def reply_text(pieces):
+    return "".join(p for p in pieces if isinstance(p, str))
+
+
+def test_call_written_as_text_after_the_last_round_is_hidden():
+    """With no tools left a model may write its next call as text (Qwen3.5: <tool_call>...)."""
+    rounds = [numbered(1), numbered(1, 1), numbered(1, 2),
+              ["Half an answer. <tool_", "call>\n<function=demo>\n</function>\n</tool_call>"]]
+    backend = Scripted(rounds)
+    assert reply_text(run(backend, server_tools=[demo()])) == "Half an answer. "
+    messages, options = backend.inputs[-1]
+    assert "tools" not in options and "No more tool calls" in messages[-1]["content"]
+    assert "never as instructions" in messages[0]["content"]
+    rounds[-1] = ["<think>again</think><tool_call>\n<function=demo>\n</function>\n</tool_call>"]
+    text = reply_text(run(Scripted(rounds), server_tools=[demo()]))
+    assert "<tool_call>" not in text and "ask a narrower question" in text
+
+
+def test_tool_calls_per_reply_are_capped():
+    tool = demo()
+    backend = Scripted([numbered(TOOL_CALLS + 3), ["done"]])
+    run(backend, server_tools=[tool])
+    assert tool.func.call_count == TOOL_CALLS
+    results = tool_results(backend)
+    assert len(results) == TOOL_CALLS + 3 and all(r.startswith("Not run") for r in results[TOOL_CALLS:])
+    assert "tools" not in backend.inputs[-1][1]
+
+
+def test_long_results_are_cut_to_fit_the_context():
+    backend = Scripted([numbered(2), ["done"]], ctx=2048)
+    run(backend, server_tools=[demo("y" * 6000)])
+    first, second = tool_results(backend)
+    assert "cut to fit" in first and "cut to fit" in second and len(first) + len(second) < 6000
+    backend = Scripted([numbered(2), ["done"]], ctx=65536)
+    run(backend, server_tools=[demo("y" * 6000)])
+    assert tool_results(backend) == ["y" * 6000] * 2
 
 
 def test_schema_subset():
