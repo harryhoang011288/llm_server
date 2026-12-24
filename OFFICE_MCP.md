@@ -26,6 +26,18 @@ The original stays unchanged. Review the plan before execution if you want to ch
 proposed actions. A saved plan can reuse completed steps, including downloads that still
 exist. If a write was interrupted, check the saved files before starting over.
 
+**Which requests use these tools.** Chat runs Office steps when you ask for a new or changed
+file, a conversion, one exact part of a file (a page, slide, cell range, sheet name, row count
+or quoted phrase), a specialized review, or your saved files. Other questions get a normal
+answer. For “Summarize this document” or “Total Amount by Region” the model uses the whole
+attached text, the conversation and `analyze_table`. Code, ideas and short texts are answers
+too, even when they mention Excel or email. When a step is switched off or fails before it
+saves a file, normal chat answers instead if it has the tools and the text for the request.
+
+When the model writes a document, slides, a workbook or an email, it sees the conversation,
+your whole message and the attached text. Older messages are left out first if the
+context is too small.
+
 The chat host recognizes common English and Vietnamese requests, narrows the available
 actions by file format and account permissions, and asks the model for uncertain
 arguments one step at a time. With a task plan, steps with all inputs bound skip inference. The host binds file IDs, explicit ranges and supported
@@ -46,7 +58,8 @@ simple weekday or weekend opening-hours notice from an explicit schedule.
 Use “no heading” or “không có tiêu đề” to omit the visible title. Native callers
 can pass `include_heading: false` in Word mode while retaining the document metadata title.
 More complex drafts use the model. The client checks for unfinished content labels
-and omitted hours, and can request one correction before writing. Review the result
+and wrong or missing opening hours, and can request one correction before writing.
+A draft may word times and days differently, such as 9:00 for 9 am. Review the result
 for unsupported claims, missing context or other wording errors.
 
 Automatic chat and the reference client's `--plan` mode distinguish common English and
@@ -64,7 +77,8 @@ Name the target workbook when several are attached. For slide templates, name
 both roles, for example “Dùng Brand.pptx làm mẫu cho Talk.pptx”. The template
 and destination can appear in either attachment order. For deck creation, an
 explicit size such as “a four-slide presentation” or “PowerPoint bốn trang”
-includes the cover.
+includes the cover. Sizes from 2 to 21 slides are exact. For any other
+number the model chooses the size.
 
 When requesting a ZIP, name the inputs to select a subset of attachments.
 An archive after a supported edit uses the generated copies. Review the plan
@@ -93,10 +107,11 @@ values require clarification.
 If the automatic reference client cannot plan a request involving an upload,
 it offers only tools marked read-only. The same limit applies to unresolved
 information requests and requests without a recognized change instruction.
-With no eligible reader the client asks for clarification. Web chat withholds
-the general Office file tools on these paths. The language rules can still
-mistake a description for an instruction. Review the proposed steps before
-approving a write.
+With no eligible reader the client asks for clarification. Web chat hides the
+tools that save files when you refuse a file, ask how to do something or only
+look something up. Tools that only read, such as `analyze_table`, stay available.
+The language rules can still mistake a description for an instruction. Review the
+proposed steps before approving a write.
 
 The browser uses the normal authenticated chat API. Chat and `/mcp` send authorized
 operations to the same private Office worker. No MCP key is sent to the page.
@@ -133,8 +148,8 @@ python -m llmserver.office_agent --tools find_files,inspect_file \
 The client checks the MCP session's tools and modes, binds known inputs such as file IDs
 and ranges, and asks the model only for remaining fields. A fully specified step can run
 without a model call. Explicit cell reads, sheet listings, PDF page counts and page reads
-each have a single candidate. Broad workbook questions can still offer several choices in
-chat. Recognized requests for instructions or to take no action get a tool-free reply.
+each have a single candidate. Broad workbook questions can still offer several choices.
+Recognized requests for instructions or to take no action get a tool-free reply.
 
 Use `--tools` to restrict public tool names. Public web tools require `--web`, including
 in the general loop. Use **`--plan`** to require a recognized plan or to repeat `--upload`
@@ -263,12 +278,12 @@ Discovery lists **35 public tools** for an unrestricted account. The 15 multi-mo
 cover the related operations described below. Parentheses in a table indicate a separate
 `mode` value. For example, call `edit_word` with `"mode":"comment"`, a file ID,
 a 1-based paragraph and a comment. Send only the fields for that mode.
-The MCP discovery schema includes conditional requirements and excludes fields that
-belong to other modes. For example, `find_files` with `mode` set to `list` rejects
-a search query, and `write_excel` with `mode` set to `create` rejects an existing
-file ID. The reference client keeps a compact function signature for the model and
-checks the full contract locally before calling MCP. A rejected proposal can get
-one correction. A submitted write is never retried automatically on failure.
+The MCP discovery schema is one flat list of fields, because several clients and model
+APIs refuse conditions at the top of a schema. The server checks the rules of each mode
+on every call and names the problem. For example, `find_files` with `mode` set to `list`
+rejects a search query, and `write_excel` with `mode` set to `create` rejects an existing
+file ID. The reference client checks the same rules locally before calling MCP. A rejected
+proposal can get one correction. A submitted write is never retried automatically on failure.
 The chat host binds the mode and file IDs and offers at most three functions at once.
 It passes outputs directly to the next step, including a PDF table to a chart, research
 excerpts and links to slides, or translated slides to the speaker notes editor.

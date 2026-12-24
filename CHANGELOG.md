@@ -37,6 +37,12 @@
 - Answer 400 instead of crashing on text with half a surrogate pair. Answer HEAD requests on `/`, `/login` and `/health`. Keep a Windows update going when a server process exits before the stop script ends it.
 - Pass `stop`, `seed` and `response_format` to the engine (they were ignored). Check `max_tokens`, `temperature` and `top_p` ranges. Answer 400 instead of 500 for empty or user-less messages, unknown roles, `n` > 1, `logprobs`, and requests the engine refuses (bad image, prompt too long).
 - Limit each member's saved chats to 500 MB (adjustable per member, empty for no limit). Limit wrong guesses when changing a password. Refuse to delete the draft model in use.
+- Answer questions about an attached file from its whole text and the conversation. Office steps read only a part of it and now run when a file, a conversion or an exact part is requested. Code and short texts that mention Excel, slides or email no longer start a file. When an Office step is switched off or fails without saving, normal chat answers instead of showing an error.
+- Keep `make_file` and `analyze_table` available in normal chat. They were hidden for many requests, for example when one said "don't include the honeymoon".
+- Give the model the whole message when it writes a document, slides, a workbook or an email. Facts written before the request were left out.
+- Keep web search on for questions that only contain a name like "Node.js". It was switched off as if the chat had such a file.
+- Publish MCP tool schemas without top-level conditions, which several clients and model APIs refuse.
+- Accept drafts that word opening hours differently ("9:00" for "9 am", "Saturday and Sunday" for "weekends") and refuse wrong hours. Requests for one slide or for more than 21 slides work again. The model chooses the size.
 - Read table filters strictly: empty and non-number cells never match `<` or `>`, dates cover the whole day, month or year, and an unclear filter gives an error instead of a wrong count. Understand amounts like `$1,000` in chat requests instead of ranking all rows.
 - Keep codes with leading zeros, phone numbers and very long numbers as text in created Excel files. Convert Mb and Gb as bits. Keep brackets that belong to a web link.
 - Delete only LLM Server's own files when uninstalling, so other files in a shared data or backup folder stay.

@@ -822,7 +822,7 @@ See [workflow formats and limitations](OFFICE_MCP.md#research-and-professional-w
 
 The model can call tools: the server's own (they run on the server), and an app's own (the call goes back to the app).
 
-**Web chat** automatically makes all enabled tools available to the model within each user’s permissions. When the model uses one, the reply shows it, for example "🛠 Used calculator: 48213 * 3917". These tools come with the server:
+**Web chat** automatically makes all enabled tools available to the model within each user’s permissions. When the model uses one, the reply shows it, for example "🛠 Used calculator: 48213 * 3917". Questions about an attached file are answered from its text. To get a file, ask for one, for example “as a Word document”. These tools come with the server:
 
 - **calculator**: exact arithmetic, percentages, powers, square roots, logarithms and trigonometry. It never runs code: anything that isn't plain math is refused.
 - **get_datetime**: the date and time in your time zone (your browser sends it), or in a city's zone ("what time is it in Tokyo?").

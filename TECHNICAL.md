@@ -1113,6 +1113,27 @@ Updates take text or dot-decimal number strings. SUM, AVERAGE, MIN, MAX and COUN
   are deleted first. Max 30 MB per file. Files aren't in backups.
 - The API key owner owns files made through that key.
 
+**Office steps or normal chat.** `chat_service.py` asks `OfficeChat.for_request()` for the steps of a
+request with `office_tools`. `None` means that `stream_with_tools()` answers it as usual.
+
+- `route()` finds steps by wording and file type. A new file must be what the user asks to write
+  (`NEW_FILE` in `office_scope.py`). Code, an email signature or a poem about slides is an answer.
+- `chat_can()` tells whether normal chat could do every step: with text that the messages contain
+  (`shown_files()`, so no cut documents and no files made in the chat) and with `make_file` or
+  `analyze_table`. If so, and the request is a question about a whole file (`only_asks()`) or a step is
+  switched off, the result is `None`. `WHOLE_FILE` lists the wording that keeps a read exact.
+- If a step fails and nothing was saved, `OfficeChat.stream()` returns the tokens spent and the
+  loop continues as normal chat. Approved and resumed plans never change to other tools.
+- `prompt()` sends the conversation when the model writes content (`conversation()` fits it into the
+  context). Other steps get the request, the facts before it and 4,000 characters of data.
+- `allow_writers()` hides tools with `office_file` (they save files) when the user refuses a file, asks how
+  to do something or only looks something up. Add a bundled tool that never saves to `READ_ONLY`
+  in `tool_registry.py`.
+- Web search is off for a question about this chat's files. Without files, "Node.js" is only a name.
+- The remote client (`office_agent.py`) shares `route()` but not this choice. Requests without a step
+  use its own tool loop, limited by `protect_fallback()`.
+- Tests: `tests/test_office_split.py` sends what the page sends.
+
 ### 9.3 Web search and documents
 
 | Tool | Parameters | Result content given to the model |
