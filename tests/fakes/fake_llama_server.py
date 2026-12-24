@@ -12,6 +12,8 @@ Behaviour:
       - if tools are offered and the last user message contains "tool:NAME {json args}" (NAME
         offered): a call to NAME with those arguments; several such parts = parallel calls
       - if the last message is a tool result: an answer citing [1]
+      - "repeat:TEXT" is answered with TEXT, one word per event
+      - text goes out as UTF-8, not escaped (like the real engine)
       - every request is logged as one JSON line to stdout (the server's engine log)
   * POST /v1/embeddings: tiny deterministic vectors.
 With FAKE_REJECT_KV set, exits at once with code 1 when asked for a quantized KV cache (-ctk).
@@ -122,7 +124,7 @@ class Handler(BaseHTTPRequestHandler):
 
         def send(delta=None, finish=None, extra=None):
             chunk = {"choices": [{"delta": delta or {}, "finish_reason": finish}]} if extra is None else extra
-            self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+            self.wfile.write(f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n".encode())
             self.wfile.flush()
             time.sleep(0.02)
 
@@ -211,7 +213,10 @@ class Handler(BaseHTTPRequestHandler):
                 return tool_call("web_search", {"query": "llama.cpp latest release"})
             if last["role"] == "user" and "search_documents" in tools and "policy" in text:
                 return tool_call("search_documents", {"query": "vacation policy"})
-            if not tools and os.environ.get("FAKE_TRANSLATION") and text.startswith("translate the following"):
+            if last["role"] == "user" and str(content).startswith("repeat:"):
+                for w in str(content)[7:].split(" "):
+                    send({"content": w + " "})
+            elif not tools and os.environ.get("FAKE_TRANSLATION") and text.startswith("translate the following"):
                 send({"content": os.environ["FAKE_TRANSLATION"]})
             elif last["role"] == "tool":
                 send({"reasoning_content": "The results answer it."})

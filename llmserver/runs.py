@@ -14,7 +14,7 @@ from fastapi.responses import StreamingResponse
 
 from . import turns
 from .db_metrics import DbMetrics
-from .app_events import event_frame, Outcome, sse
+from .app_events import encode, event_frame, Outcome, sse
 from .scheduler import QueueFull
 
 LIVE = ("queued", "running")
@@ -268,7 +268,7 @@ class Runs:
         async def write(event, state="running"):
             nonlocal seq, size, deadline, first_text
             seq += 1
-            encoded = json.dumps(event_frame(rid, seq, event), ensure_ascii=False)
+            encoded = encode(event_frame(rid, seq, event))
             size += len(encoded.encode())
             if size > MAX_BYTES or seq > 16384:
                 raise ValueError("Run output limit reached")
