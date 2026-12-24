@@ -794,7 +794,8 @@ runs first and repeat in pairs to reduce bias from cached prompts and variable r
 - **API:**
   - `GET /api/me`, `POST /api/me/password`
   - `GET/PUT/DELETE /api/chats/{id}`, `GET /api/chats?q=`
-  - admin only: `GET/POST /api/users`, `PATCH/DELETE /api/users/{id}`
+  - `POST /api/me/second-step/new`, `POST/DELETE /api/me/second-step`
+  - admin only: `GET/POST /api/users`, `PATCH/DELETE /api/users/{id}`, `GET /api/users/log`
 
 ## Knowledge base
 
