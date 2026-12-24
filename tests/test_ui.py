@@ -1101,7 +1101,7 @@ def test_continuing_answer_progress(browser, make_server):
     assert panel.locator("[data-state=active]").inner_text() == "Write the guide"
     assert panel.locator("[data-state=pending]").inner_text() == "Check the guide"
     assert pg.locator(".assistant .md").last.inner_text() == "First part"
-    emit({"type": "text.delta", "text": " and second part."})
+    emit({"type": "text.delta", "text": " and second part.", "pieces": 4})  # a stored reply joins what it got at once
     emit({"type": "run.stage", "stage": "checking"})
     pg.wait_for_selector('[data-state=active]:has-text("Check the guide")')
     emit({"type": "answer.checked", "assessment": {"state": "done", "kind": "local checks", "notes": []}})
@@ -1110,6 +1110,7 @@ def test_continuing_answer_progress(browser, make_server):
     pg.wait_for_selector("#send.primary")
     assert pg.locator(".assistant").count() == 1
     assert pg.locator(".assistant .md").last.inner_text() == "First part and second part."
+    assert pg.evaluate("current.messages.at(-1).stats.completion") == 5
     assert "2 of 2 complete" in panel.inner_text()
     assert pg.is_hidden("#replyStatus")
     assert not pg.errors

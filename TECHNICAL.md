@@ -577,7 +577,7 @@ One gateway owns each data directory. Each SSE reader subscribes before querying
 the journal and clears its wake flag before the next read. Commits wake every reader
 for that run. The persisted cursor supports reconnects and 128-row pages. A 15-second
 heartbeat also checks the journal. First text and control events commit immediately.
-Later text flushes at 32 events or on a 100 ms timer, plus SQLite commit time.
+Later text flushes at 32 pieces or on a 100 ms timer, plus SQLite commit time.
 
 Admin endpoints `/api/monitor` and `/metrics` expose active run followers and
 `follower_read_seconds` from notification to completed journal read. Database
@@ -1449,8 +1449,11 @@ that supplies raw messages keeps control over the complete prompt. Chat history
 and turn records are included in account backups.
 
 The separate temporary journal stores recovery options, standalone prompts and
-ordered events, including tool results. Text writes are batched. Input and event
-logs each have a 2 MiB ceiling per run, with at most 16,384 stored events.
+ordered events, including tool results. Text that arrives within 100 ms becomes one
+`text.delta` event, whose `pieces` says how many it joins. The input has a 2 MiB
+ceiling per run. The events have 8 MiB and 65,536 events, enough for a reply of 50,000
+tokens. A longer reply ends as `run.incomplete` with `finish_reason` `length`. Its text
+stays, and the page offers to continue.
 Entries expire after a day and a new submission keeps up to 31 previous finished
 runs per account. Deleting a chat does not immediately purge the separate journal.
 

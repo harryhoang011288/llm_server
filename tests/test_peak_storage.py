@@ -115,6 +115,63 @@ def test_first_text_and_stalled_producer(tmp_path):
     asyncio.run(run())
 
 
+def test_long_replies_are_kept(tmp_path, monkeypatch):
+    """After about 14,000 words a reply just failed: every word was one stored event, and 2 MB was the limit."""
+    accounts = Accounts(str(tmp_path / "accounts.db"))
+    owner = accounts.admin()["id"]
+    words = [f"{i} " for i in range(20000)]
+
+    @asynccontextmanager
+    async def generate(notify):
+        yield None
+
+    async def render(events):
+        for word in words:
+            yield dict(type="text.delta", text=word)
+        yield dict(type="answer.finished", finish_reason="stop")
+
+    async def stopped(events):
+        yield dict(type="text.delta", text="one ")
+        yield dict(type="text.delta", text="two ")
+        yield dict(type="text.delta", text="three")
+        asyncio.current_task().cancel()
+        await asyncio.sleep(1)
+
+    async def run():
+        runs = Runs(str(tmp_path / "stats.db"), lambda _: None, accounts)
+
+        async def reply(cid, render=render):
+            state = dict(run_source=dict(conversation_id=cid), new_message=dict(role="user", text="count"))
+            rid = await runs._admit(owner, cid, "sig", state, SimpleNamespace(open=generate), render)
+            await runs.tasks[rid]
+            rows = runs.journal.db.execute("SELECT seq,data FROM events WHERE run=? ORDER BY seq", (rid,)).fetchall()
+            events = [json.loads(data) for _, data in rows]
+            assert [seq for seq, _ in rows] == [e["sequence"] for e in events] == list(range(1, len(rows) + 1))
+            message = accounts.get_chat(owner, cid)["messages"][-1]
+            text = [e for e in events if e["type"] == "text.delta"]
+            assert message["answer"] == "".join(e["text"] for e in text)
+            return message, events, sum(e.get("pieces", 1) for e in text)
+
+        try:
+            message, events, pieces = await reply("whole")
+            assert message["answer"] == "".join(words) and message["status"] == "completed"
+            assert pieces == len(words) and len(events) < 1000
+            for name, limit in (("MAX_OUTPUT", 20000), ("MAX_EVENTS", 9)):  # what is written stays, and "Continue" is offered
+                with monkeypatch.context() as m:
+                    m.setattr("llmserver.runs." + name, limit)
+                    message, events, pieces = await reply(name)
+                assert message["status"] == "incomplete" and message["finish"] == "length"
+                assert "".join(words).startswith(message["answer"]) and 200 < pieces < len(words)
+                assert events[-1]["type"] == "answer.finished"
+            message, _, _ = await reply("stopped", stopped)  # text that still waited to be stored
+            assert message["answer"] == "one two three" and message["status"] == "interrupted"
+        finally:
+            await runs.close()
+            accounts.db.close()
+
+    asyncio.run(run())
+
+
 def test_mixed_storage_and_incremental_turn(tmp_path):
     accounts = Accounts(str(tmp_path / "accounts.db"))
     uid = accounts.admin()["id"]
