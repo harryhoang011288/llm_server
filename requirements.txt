@@ -1,5 +1,6 @@
 # Runtime dependencies. Both installers install this list (tools/packages.py).
-fastapi>=0.110
+fastapi>=0.133            # the first that allows this starlette
+starlette>=1.0.1          # older ones let a forged Host header change the path of a request
 uvicorn>=0.29
 httpx>=0.27
 pydantic>=2

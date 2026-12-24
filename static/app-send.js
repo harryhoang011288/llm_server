@@ -278,7 +278,7 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
         if (piece) {
           if (!t0) t0 = performance.now();
           if (!m.progress && controller === active && !$("replyStatus").hidden) replyStatus();
-          pieces++; raw += piece;
+          pieces += j.pieces || 1; raw += piece;
           if (!timer) timer = setTimeout(paint, Math.min(300, 80 + raw.length / 50));
         }
       }

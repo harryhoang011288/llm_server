@@ -53,6 +53,20 @@ def displayed(cell):
     return v
 
 
+def size(raw):
+    """The last row and column with a cell. The size written in a sheet is optional, and some programs always write A1."""
+    from openpyxl.utils.cell import coordinate_to_tuple
+
+    row = rows = columns = 0
+    for node in xml(raw).iter(MAIN + "row"):
+        row = int(node.get("r") or row + 1)
+        cells = node.findall(MAIN + "c")
+        if cells:
+            last = cells[-1].get("r")       # the address is optional too
+            rows, columns = row, max(columns, coordinate_to_tuple(last)[1] if last else len(cells))
+    return rows or None, columns or None
+
+
 def markers(archive, path):
     """Read formula metadata even when the cached value is absent."""
     found = {}

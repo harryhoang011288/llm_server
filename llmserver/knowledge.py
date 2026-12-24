@@ -170,11 +170,12 @@ class KnowledgeBase:
         with self.lock:
             self.db.execute("DELETE FROM chunks WHERE collection = ?", (name,))
             self.db.execute("DELETE FROM docs WHERE collection = ?", (name,))
-            self.db.execute("DELETE FROM collections WHERE name = ?", (name,))
+            known = self.db.execute("DELETE FROM collections WHERE name = ?", (name,)).rowcount
             self.db.commit()
             self._invalidate(name)
-            import shutil
-            shutil.rmtree(os.path.join(self.files, name), ignore_errors=True)
+            if known:  # any other name could be a path to somewhere else
+                import shutil
+                shutil.rmtree(os.path.join(self.files, name), ignore_errors=True)
 
     def docs(self, collection: Optional[str] = None) -> List[dict]:
         sql = "SELECT id, collection, name, size, added, status, error, chunks, embed_model FROM docs"

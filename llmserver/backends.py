@@ -210,6 +210,18 @@ class EmbeddingInputError(RuntimeError):
     """The engine rejected the input and a combined batch may need splitting."""
 
 
+async def lines_of(response):
+    """The lines of an event stream. httpx's aiter_lines also ends a line at U+2028, U+2029 and U+0085, which a
+    JSON text may contain as they are."""
+    rest = ""
+    async for text in response.aiter_text():
+        *lines, rest = (rest + text).split("\n")
+        for line in lines:
+            yield line
+    if rest:
+        yield rest
+
+
 class CompletionStream(Backend):
     """Streaming transport for a private llama.cpp child or a configured peer."""
     headers = None
@@ -227,7 +239,7 @@ class CompletionStream(Backend):
                     raise EngineError(response.status_code, detail)
                 metadata = {}
                 finished = False
-                async for line in response.aiter_lines():
+                async for line in lines_of(response):
                     if not line.startswith("data:"):
                         continue
                     data = line[5:].strip()

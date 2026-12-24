@@ -347,3 +347,14 @@ def test_deleting_a_model_keeps_a_download_next_to_it(tmp_path):
     (folder / "new.gguf.part").rename(folder / "new.gguf")
     m.delete("repo/new.gguf")
     assert not folder.exists()
+
+
+def test_two_test_servers_never_share_a_port(make_server, monkeypatch):
+    """Tests that run side by side can get the same free port. The second server ended then, and its test went on
+    with the first test's server: another model, another context size, other chats."""
+    import conftest
+    first, free = make_server("--model", "echo"), conftest.free_port
+    ports = iter([first.port])
+    monkeypatch.setattr(conftest, "free_port", lambda: next(ports, 0) or free())
+    second = make_server("--model", "echo")
+    assert second.port != first.port and second.proc.poll() is None

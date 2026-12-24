@@ -14,13 +14,18 @@ from fastapi.responses import StreamingResponse
 
 from . import turns
 from .db_metrics import DbMetrics
-from .app_events import event_frame, Outcome, sse
+from .app_events import encode, event_frame, Outcome, sse
 from .scheduler import QueueFull
 
 LIVE = ("queued", "running")
 HEARTBEAT = 15
-MAX_BYTES = 2 * 1024 * 1024
+MAX_INPUT = 2 * 1024 * 1024
+MAX_OUTPUT, MAX_EVENTS = 8 * 1024 * 1024, 65536  # the events of one run: room for a reply of 50,000 tokens
 log = logging.getLogger(__name__)
+
+
+class OutputLimit(Exception):
+    """This run may not store more events."""
 
 
 class Journal:
@@ -71,7 +76,7 @@ class Journal:
         source = source or {}
         cid = source.get("conversation_id")
         encoded = json.dumps(source, ensure_ascii=False)
-        if len(encoded.encode()) > MAX_BYTES:
+        if len(encoded.encode()) > MAX_INPUT:
             raise HTTPException(413, "Use a saved conversation for large background requests")
         with self.metrics.measure("run_create", self.lock), self.db as db:
             db.execute("BEGIN IMMEDIATE")
@@ -147,6 +152,10 @@ class Journal:
                                     ORDER BY created DESC LIMIT 100""",
                                    (owner, cid, cid, int(active), time.time() - 86400)).fetchall()
             return {"runs": [self.read(owner, rid) for rid, in rows]}
+
+    def forget(self, owner):
+        with self.lock, self.db as db:
+            db.execute("DELETE FROM runs WHERE owner=?", (owner,))
 
     def decline(self, owner, rid):
         with self.lock, self.db as db:
@@ -251,31 +260,46 @@ class Runs:
 
     async def _run(self, rid, generation, render):
         seq = size = 0
-        rows = []
+        rows, waiting = [], []  # numbered events, and text that becomes one more event
         deadline = None
         first_text = True
         writer = asyncio.Lock()
         status = "failed"
         outcome = Outcome()
 
+        def add(event, limited=True):
+            nonlocal seq, size
+            encoded = encode(event_frame(rid, seq + 1, event))
+            size += len(encoded.encode())
+            if limited and (size > MAX_OUTPUT or seq >= MAX_EVENTS):
+                raise OutputLimit
+            seq += 1
+            rows.append((rid, seq, encoded))
+
+        def add_waiting(limited=True):
+            if waiting:
+                pieces = {"pieces": len(waiting)} if len(waiting) > 1 else {}
+                add(dict(type="text.delta", text="".join(waiting), **pieces), limited)
+                waiting.clear()
+
         async def flush(state="running"):
             nonlocal deadline
+            add_waiting()
             if rows:
                 await self._append(rid, state, rows.copy())
                 rows.clear()
                 deadline = None
 
         async def write(event, state="running"):
-            nonlocal seq, size, deadline, first_text
-            seq += 1
-            encoded = json.dumps(event_frame(rid, seq, event), ensure_ascii=False)
-            size += len(encoded.encode())
-            if size > MAX_BYTES or seq > 16384:
-                raise ValueError("Run output limit reached")
+            nonlocal deadline, first_text
             async with writer:
-                rows.append((rid, seq, encoded))
                 text = event["type"] == "text.delta"
-                immediate = not text or first_text or len(rows) >= 32
+                if text:
+                    waiting.append(event["text"])
+                else:
+                    add_waiting()
+                    add(event)
+                immediate = not text or first_text or len(waiting) >= 32
                 if text:
                     first_text = False
                 if immediate:
@@ -318,6 +342,11 @@ class Runs:
                     if "error" in frame:
                         return
             status = outcome.status
+        except OutputLimit:
+            # Like an answer that reached its token limit: keep the text and let the user continue.
+            add_waiting(limited=False)
+            add(dict(type="answer.finished", finish_reason="length"), limited=False)
+            status = "incomplete"
         except asyncio.CancelledError:
             status = self.stops.get(rid, "interrupted")
         except QueueFull:
@@ -325,6 +354,7 @@ class Runs:
         except Exception:
             log.exception("Run %s failed", rid)
         finally:
+            add_waiting(limited=False)
             await self._finalize(rid, status, rows)
 
     async def _finalize(self, rid, status, rows):
@@ -423,7 +453,7 @@ class Runs:
 
         @app.get("/app/v1/runs/{rid}/events")
         async def replay(rid: str, request: Request, after: int = 0):
-            if after < 0:
+            if not 0 <= after < 2**53:
                 raise HTTPException(400, "Use a non-negative event cursor")
             await lookup(rid, request)
             return self.stream(request.state.user["id"], rid, after)
@@ -440,6 +470,12 @@ class Runs:
                 # observe the terminal status immediately on a healthy DB.
                 status, rows, _ = self.finalizers[rid]
                 await self._finalize(rid, status, rows)
+
+    async def forget(self, owner):
+        """Stops and deletes every run of an account that was deleted."""
+        for run in (await asyncio.to_thread(self.journal.listing, owner, active=True))["runs"]:
+            await self.stop(run["run_id"])
+        await asyncio.to_thread(self.journal.forget, owner)
 
     def stream(self, owner, rid, after=0, background=None):
         async def follow(cursor):

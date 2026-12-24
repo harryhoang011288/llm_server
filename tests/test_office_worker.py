@@ -53,6 +53,27 @@ def test_server_answers_before_the_worker_and_early_calls_wait(monkeypatch, tmp_
         worker.close()
 
 
+def test_steps_do_not_wait(tmp_path):
+    """Every step on an open connection took 40 ms longer: the system held back the end of the answer until its
+    start was confirmed (TCP_NODELAY was missing on the connections the worker accepts)."""
+    from llmserver.office_worker import OfficeWorker
+    from llmserver.tool_files import FileStore
+    from office_tools._mcp_files import Store
+
+    store = Store(FileStore(str(tmp_path), 7), "me")
+    worker = OfficeWorker(0, store.files)
+    worker.start()
+    times = []
+    try:
+        for _ in range(21):
+            start = time.perf_counter()
+            assert worker.call("file_list", {}, store)["success"]
+            times.append(time.perf_counter() - start)
+    finally:
+        worker.close()
+    assert worker.snapshot()["reused"] == 20 and sorted(times)[10] < 0.03, times
+
+
 def test_graceful_stop_releases_worker_port(make_server):
     server = make_server("--model", "echo")
     worker = status(server)

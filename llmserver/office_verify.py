@@ -244,13 +244,14 @@ def artifact(store, op, args, result, ext, raw):
         return f"{len(pdf.pages)} readable pages"
     if ext == "png":
         from PIL import Image
-        from office_tools._mcp_tables import table
+        from office_tools._mcp_tables import reader, table
         headers, rows = table(store, args["file_id"], args["sheet"])
         with Image.open(buf) as image:
             check(image.format == "PNG" and image.size == (1280, 140+70*len(rows)), "chart dimensions")
             image.verify()
-        col = headers.index(args["value_column"] or headers[1])
-        values = [Decimal(str(row[col])) for row in rows]
+        column = args["value_column"] or headers[1]
+        read, _ = reader(headers, rows, column)
+        values = [read(row[headers.index(column)]) for row in rows]
         lo, hi = min(0, min(values)), max(0, max(values))
         scale = (hi-lo) or 1
         zero = int(400 + 620*(-lo)/scale)

@@ -30,6 +30,10 @@ async def prepare(deps, req, request, adapter, background=False):
         raise HTTPException(exc.status_code, str(exc)) from exc
 
 
+# The engine answers these with a 500, although the request is wrong and would fail again.
+REQUEST_FAULTS = ("JSON schema", "Failed to parse messages", "Failed to parse tool call arguments")
+
+
 def generation_error_status(exc):
     if isinstance(exc, AccountingUnavailable):
         return 503
@@ -37,8 +41,8 @@ def generation_error_status(exc):
         return 429
     if isinstance(exc, IncompleteGeneration):
         return 502
-    if isinstance(exc, EngineError) and 400 <= exc.status < 500:
-        return 400  # the engine refused this request (bad image, too long for the context, ...)
+    if isinstance(exc, EngineError) and (400 <= exc.status < 500 or any(x in str(exc) for x in REQUEST_FAULTS)):
+        return 400  # the engine refused this request (bad image, too long for the context, a schema it can't use, ...)
     return 504 if isinstance(exc, TimeoutError) else 500
 
 

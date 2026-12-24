@@ -1,5 +1,85 @@
 """OpenAI/Ollama request options reach the engine, and bad requests get 4xx instead of 500."""
+import json
+
+import pytest
+
 from conftest import FAKE_ENGINE
+
+HI = [{"role": "user", "content": "hi"}]
+TOOL = {"type": "function", "function": {"name": "f", "description": "d", "parameters": {"type": "object"}}}
+CALL = {"id": "1", "type": "function", "function": {"name": "f", "arguments": "{}"}}
+LIMITS = {"messages_per_day": 1, "tokens_per_day": 1, "chats_mb": 1, "collections": ["x"], "tools": ["x"]}
+SAVED = {"title": "t", "updated": 1, "revision": "", "assistantId": "a", "memory": {"version": 2, "text": "x"},
+         "messages": [{"role": "user", "text": "hi", "createdAt": 1, "files": [{"name": "a", "text": "b"}]}]}
+CHAT = {"messages": HI, "max_tokens": 1}
+
+
+@pytest.mark.parametrize("method,path,body", [
+    ("POST", "/v1/chat/completions", {**CHAT, "stop": ["x"], "seed": 1, "tools": [TOOL], "tool_choice": "auto"}),
+    ("POST", "/v1/chat/completions", {**CHAT, "response_format": {"type": "json_schema", "json_schema": {"schema": {}}},
+                                      "chat_template_kwargs": {"enable_thinking": False}, "server_tools": ["x"], "file_ids": ["x"]}),
+    ("POST", "/v1/chat/completions", {"messages": [{"role": "user", "content": [
+        {"type": "text", "text": "hi"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}]}]}),
+    ("POST", "/v1/chat/completions", {"messages": [*HI, {"role": "assistant", "content": "", "tool_calls": [CALL]},
+                                                   {"role": "tool", "tool_call_id": "1", "content": "x"}], "max_tokens": 1}),
+    ("POST", "/api/chat", {"messages": [{"role": "user", "content": "hi", "images": ["AAAA"]}], "stream": False, "think": False,
+                           "options": {"seed": 1, "num_predict": 1}, "tools": [TOOL], "format": {"type": "object"}}),
+    ("POST", "/api/chat", {"messages": [{"role": "assistant", "content": "", "tool_calls": [CALL]},
+                                        {"role": "tool", "content": "x", "tool_name": "f"}, *HI], "stream": False}),
+    ("POST", "/api/generate", {"prompt": "hi", "system": "s", "images": ["AAAA"], "stream": False}),
+    ("PUT", "/api/chats/c", SAVED),
+    ("PATCH", "/api/chats", {"ids": ["c"], "folder": "f", "favorite": True}),
+    ("POST", "/api/users", {"username": "new", "password": "member-pass-1", "role": "member", "limits": LIMITS}),
+    ("PATCH", "/api/users/MEMBER", {"username": "new", "password": "member-pass-1", "limits": LIMITS}),
+    ("POST", "/api/keys", {"name": "k", "user": "MEMBER", "limits": {"concurrent": 1}, "expires_at": 1, "scopes": ["chat"]}),
+    ("POST", "/api/models/activate", {"path": "x.gguf"}),
+    ("POST", "/api/models/delete", {"path": "x.gguf"}),
+    ("POST", "/api/downloads", {"repo": "a b", "file": "x.gguf", "mmproj": "m.gguf"}),
+], ids=lambda x: x if isinstance(x, str) else "")
+def test_odd_values_are_client_errors(make_server, method, path, body):
+    """A value of the wrong kind gave a 500. Some were even saved, and the chat or the list never opened again."""
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", env={"HF_ENDPOINT": "http://127.0.0.1:9"})
+    s.client.put("/api/chats/c", json=SAVED).raise_for_status()
+    member = s.post("/api/users", json={"username": "maria", "password": "member-pass-1"}).raise_for_status().json()["id"]
+
+    def variants(node, put):
+        for key, value in node.items() if isinstance(node, dict) else enumerate(node):
+            def put_here(x, key=key):
+                return put({**node, key: x} if isinstance(node, dict) else [*node[:key], x, *node[key + 1:]])
+            for odd in (5, "x", [1], {"a": [1]}, "\ud800", float("inf")):
+                yield put_here(odd)
+            if isinstance(value, (dict, list)):
+                yield from variants(value, put_here)
+
+    for new in variants(body, lambda x: x):
+        raw = json.dumps(new).replace("Infinity", "1e400")  # JSON may say that, and it is read as infinite
+        r = s.client.request(method, path.replace("MEMBER", member), content=raw.replace("MEMBER", member),
+                             headers={"Content-Type": "application/json"})
+        assert r.status_code < 500, (raw, r.text)
+        for page in ("/api/chats", "/api/chats/c", "/api/users", "/api/keys") if method != "POST" else ():
+            assert s.get(page).is_success, (raw, page)
+
+
+def test_a_wrong_event_cursor_is_refused(make_server):
+    s = make_server("--model", "echo")
+    run = s.post("/app/v1/runs", json={"messages": HI}).json()["run_id"]
+    assert s.get(f"/app/v1/runs/{run}/events?after=1{'0' * 30}").status_code == 400
+
+
+def test_ollama_format_reaches_the_engine(make_server):
+    """It was ignored: an app that asked for JSON got plain text."""
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
+    schema = {"type": "object", "properties": {"age": {"type": "integer"}}, "required": ["age"]}
+    wanted = [("json", {"type": "json_object"}), ("", None), (None, None),
+              (schema, {"type": "json_schema", "json_schema": {"name": "answer", "schema": schema}})]
+    for path, ask in (("/api/chat", {"messages": [{"role": "user", "content": "hi"}]}), ("/api/generate", {"prompt": "hi"})):
+        for fmt, sent in wanted:
+            for stream in (True, False):
+                assert s.post(path, json={**ask, "stream": stream, "format": fmt}).is_success
+                assert s.engine_requests()[-1]["extras"].get("response_format") == sent
+        for wrong in ("xml", 5, ["json"], True):
+            r = s.post(path, json={**ask, "format": wrong})
+            assert r.status_code == 400 and "JSON schema" in r.text, wrong
 
 
 def test_stop_seed_and_response_format_reach_the_engine(make_server):
@@ -70,6 +150,9 @@ def test_unpaired_surrogates_are_refused(make_server):
     for path in ("/v1/embeddings", "/api/embed", "/v1/kb/search"):
         r = s.post(path, content='{"input":"x\\ud800y","query":"x\\ud800y"}', headers=json_type)
         assert r.status_code == 400 and "Unicode" in r.text, (path, r.text)
+    s.post("/api/users", json={"username": "maria", "password": "member-pass-1"}).raise_for_status()
+    r = s.post("/login", content='{"username":"x\\ud800y","password":"x"}', headers=json_type)
+    assert r.status_code == 400 and "Unicode" in r.text, r.text
     r = s.post("/v1/chat/completions", content=ok.replace("hi", "\\ud83c\\udf89") % "", headers=json_type)
     assert r.is_success, r.text  # a whole pair is an ordinary emoji
 

@@ -135,6 +135,7 @@ def extract_text(filename: str, data: bytes) -> str:
         try:
             for ws in wb.worksheets:
                 flags=x.markers(wb._archive, ws._worksheet_path)
+                ws.reset_dimensions()       # the size written in the file is optional and sometimes wrong
                 rows = []
                 for i, record in enumerate(ws.iter_rows()):
                     row=[]

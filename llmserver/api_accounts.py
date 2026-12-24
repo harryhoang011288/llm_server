@@ -149,13 +149,18 @@ def register(app, deps):
 
     @app.delete("/app/v1/users/{uid}")
     @app.delete("/api/users/{uid}")
-    def delete_user(uid: str, request: Request):
+    async def delete_user(uid: str, request: Request):
         if uid == user_of(request)["id"]:
             raise HTTPException(status_code=400, detail="You can't delete your own account")
         try:
-            auth.accounts.delete(uid)
+            await asyncio.to_thread(auth.accounts.delete, uid)
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
+        # The chats are gone. So are the replies in progress, their journal, saved plans and files.
+        await app.state.runs.forget(uid)
+        await asyncio.to_thread(app.state.plans.forget, uid)
+        if shared.FILES:
+            await asyncio.to_thread(shared.FILES.forget, uid)
         return {"ok": True}
 
     # ---------------------------------------------------------- API keys

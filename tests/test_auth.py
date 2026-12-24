@@ -1,7 +1,10 @@
 """Sign-in, API keys, members, limits, private chats, admin-only areas, usage stats."""
+import contextlib
 import json
 import re
+import sqlite3
 import struct
+import time
 
 import httpx
 import pytest
@@ -15,6 +18,15 @@ def test_only_this_pc_until_something_is_set_up(make_server):
     r = s.remote().get("/v1/models")
     assert r.status_code == 401 and "Only this PC" in r.json()["detail"]
     assert s.remote().get("/").status_code in (302, 307)    # web page -> sign-in
+
+
+def test_a_forged_address_does_not_skip_the_sign_in(make_server):
+    """With an older starlette, "Host: x/static/?" made every request look like one for a public file."""
+    s = make_server("--model", "echo")
+    set_password(s, "admin-pass-1")
+    for host in ("x/static/?", "x/login?", "x/static/#", "x/static/"):
+        for path in ("/v1/models", "/api/users", "/api/me"):
+            assert s.remote(headers={"Host": host}).get(path).status_code in (400, 401), (host, path)
 
 
 def test_existing_password_becomes_admin(make_server):
@@ -162,6 +174,38 @@ def test_a_chat_with_half_an_emoji_can_be_saved_and_opened(make_server, part):
     whole = json.loads(json.dumps(chat).replace("cake \\ud83c", "cake "))
     assert s.get("/api/chats/c").json() == {**whole, "id": "c"}
     assert s.get("/api/chats").json()["chats"][0]["title"] == whole["title"]
+
+
+def test_a_deleted_member_leaves_nothing_behind(make_server):
+    """The uploaded files stayed on the disk until the server restarted, a week later at the earliest."""
+    from llmserver.plan_store import PlanStore
+    s = make_server("--model", "echo")
+    set_password(s, "admin-pass-1")
+    clients = {}
+    for name in ("maria", "john"):
+        uid = s.post("/api/users", json={"username": name, "password": name + "-password-1"}).raise_for_status().json()["id"]
+        c = clients[uid] = s.login(name, name + "-password-1")
+        c.post("/v1/files/extract", files={"file": (name + ".txt", b"private")}, data={"keep": "true"}).raise_for_status()
+        c.put("/api/chats/c", json={"title": name, "messages": []}).raise_for_status()
+        plans = PlanStore(str(s.dir / "logs" / "stats.db"))
+        plans.save(name, uid, {"text": "private"})
+        plans.close()
+    maria, john = clients
+    for uid, text in ((john, "hi"), (maria, "private " * 400)):
+        clients[uid].post("/app/v1/runs", json={"messages": [{"role": "user", "content": text}]}).raise_for_status()
+    end = time.monotonic() + 10
+    while (s.get("/health").json()["active"], s.get("/health").json()["served"]) != (1, 1):  # John's reply is done
+        assert time.monotonic() < end
+        time.sleep(.05)
+    assert s.client.delete("/api/users/" + maria).json() == {"ok": True}
+    assert s.get("/health").json()["active"] == 0  # the reply that was being written has stopped
+    for db, table, column in (("logs/runs.db", "runs", "owner"), ("logs/plan-checkpoints.db", "plans", "owner"),
+                              ("accounts.db", "chats", "user_id"), ("accounts.db", "chat_messages", "user_id")):
+        with contextlib.closing(sqlite3.connect(s.dir / db)) as con:
+            owners = {o for o, in con.execute(f"SELECT {column} FROM {table}")}
+            assert maria not in owners and (table == "chat_messages" or john in owners), table
+    names = [json.loads(p.read_text())["name"] for p in (s.dir / "files").rglob("*.json")]
+    assert names == ["john.txt"] and len(list((s.dir / "files").rglob("*.bin"))) == 1
 
 
 def test_oversized_requests_are_refused(make_server):

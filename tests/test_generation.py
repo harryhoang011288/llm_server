@@ -1,5 +1,6 @@
 """Regression tests for inference deadlines, cancellation and admission."""
 import asyncio
+import json
 import time
 
 import httpx
@@ -124,6 +125,21 @@ def test_incomplete_engine_reply_never_reports_success(make_server):
     for prompt, reason in (("finish only", "length"), ("done only", "stop")):
         choice = s.chat(prompt).raise_for_status().json()["choices"][0]
         assert choice["message"]["content"] == "complete" and choice["finish_reason"] == reason
+
+
+def test_reply_with_rare_line_breaks(make_server):
+    """httpx and splitlines() end a line at U+2028, U+2029 and U+0085 too. The engine sends them as they are, inside
+    one line. Here they go out escaped, so a client that reads this server the same way isn't stopped either."""
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
+    text = "one\u2028two\u2029three\x85four, Ti\u1ebfng Vi\u1ec7t \U0001f600"
+    assert s.chat("repeat:" + text).json()["choices"][0]["message"]["content"].strip() == text
+    assert s.stream("repeat:" + text)[0].strip() == text
+    body = {"messages": [{"role": "user", "content": "repeat:" + text}]}
+    lines = s.post("/api/chat", json=body).text.splitlines()
+    assert "".join(json.loads(line)["message"]["content"] for line in lines).strip() == text
+    run = s.post("/app/v1/runs", json=body).json()["run_id"]
+    lines = [line for line in s.get(f"/app/v1/runs/{run}/events").text.splitlines() if line.startswith("data: {")]
+    assert "".join(json.loads(line[6:]).get("text", "") for line in lines).strip() == text
 
 
 def test_member_quota_spans_streams_queues_and_both_apis(make_server):

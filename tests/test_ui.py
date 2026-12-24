@@ -3,6 +3,7 @@
 Setup once:  pip install playwright && python -m playwright install chromium
 Use another Chromium/Chrome with:  set PLAYWRIGHT_CHROMIUM=C:\\path\\to\\chrome.exe
 """
+import functools
 import os
 import subprocess
 import sys
@@ -24,6 +25,9 @@ def browser():
                                   args=["--no-sandbox"])
         except Exception as e:  # browser not installed
             pytest.skip(f"Chromium not available: {e}")
+        # Answers replaced with route() are missed when the service worker takes over the page at that moment.
+        # test_installable_as_an_app covers the worker, in a browser of its own.
+        b.new_context = functools.partial(b.new_context, service_workers="block")
         yield b
         b.close()
 
@@ -419,9 +423,7 @@ def test_stop_while_queued(browser, make_server):
 
 
 def test_manual_release_check(browser, make_server, request):
-    # Keep the mocked POST under Playwright's control from the first navigation.
-    # The separate installability test exercises the real service worker.
-    ctx = browser.new_context(viewport={"width": 1100, "height": 800}, service_workers="block")
+    ctx = browser.new_context(viewport={"width": 1100, "height": 800})
     request.addfinalizer(ctx.close)
     endpoint = "**/app/v1/settings/check-update"
     ctx.route(endpoint, lambda route: route.fulfill(json={"latest": "2.0.0", "available": True}))
@@ -1101,7 +1103,7 @@ def test_continuing_answer_progress(browser, make_server):
     assert panel.locator("[data-state=active]").inner_text() == "Write the guide"
     assert panel.locator("[data-state=pending]").inner_text() == "Check the guide"
     assert pg.locator(".assistant .md").last.inner_text() == "First part"
-    emit({"type": "text.delta", "text": " and second part."})
+    emit({"type": "text.delta", "text": " and second part.", "pieces": 4})  # a stored reply joins what it got at once
     emit({"type": "run.stage", "stage": "checking"})
     pg.wait_for_selector('[data-state=active]:has-text("Check the guide")')
     emit({"type": "answer.checked", "assessment": {"state": "done", "kind": "local checks", "notes": []}})
@@ -1110,6 +1112,7 @@ def test_continuing_answer_progress(browser, make_server):
     pg.wait_for_selector("#send.primary")
     assert pg.locator(".assistant").count() == 1
     assert pg.locator(".assistant .md").last.inner_text() == "First part and second part."
+    assert pg.evaluate("current.messages.at(-1).stats.completion") == 5
     assert "2 of 2 complete" in panel.inner_text()
     assert pg.is_hidden("#replyStatus")
     assert not pg.errors

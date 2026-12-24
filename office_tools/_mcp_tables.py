@@ -2,6 +2,7 @@
 
 import csv
 from collections import OrderedDict
+from copy import copy
 from threading import Lock
 from time import monotonic
 import io
@@ -50,6 +51,9 @@ def workbook(store, file_id, edit=False):
                 require(budget >= 0, "Workbook too large for editing.")
     book = load_workbook(io.BytesIO(raw), read_only=not edit, keep_links=False)
     try:
+        if not edit:
+            for ws in book.worksheets:
+                ws._max_row, ws._max_column = _xlsx.size(parts[ws._worksheet_path])
         yield book
     finally:
         book.close()
@@ -189,13 +193,13 @@ def table(store, file_id, sheet="", *, header_row=1, cell_range="", arithmetic=F
         cached = _tables.get(key)
     if cached:
         _, headers, rows = cached
-        return list(headers), [list(row) for row in rows]
+        return copy(headers), [list(row) for row in rows]
     headers, rows = _read_table(store, file_id, sheet, header_row, cell_range, arithmetic)
     if (len(headers)*(len(rows)+1) <= 10000 and
             sum(len(str(v)) for row in [headers, *rows] for v in row) <= 100000):
         with _table_lock:
             _tables.pop(key, None)
-            _tables[key] = monotonic()+60, tuple(headers), tuple(map(tuple, rows))
+            _tables[key] = monotonic()+60, copy(headers), tuple(map(tuple, rows))
             while len(_tables) > 16:
                 _tables.popitem(last=False)
     return headers, rows
@@ -209,7 +213,8 @@ def _read_table(store, file_id, sheet, header_row=1, cell_range="", arithmetic=F
         require(not sheet, "CSV and TSV files have no worksheets.")
         require(not cell_range, "Use header_row for a text table.")
         text = _decode_text(store.read(file_id, {ext}))
-        reader = csv.reader(io.StringIO(text), delimiter="," if ext == "csv" else "\t")
+        sign = _numbers.separator(text) if ext == "csv" else "\t"
+        reader = csv.reader(io.StringIO(text), delimiter=sign)
         rows = []
         for i, row in enumerate(reader, 1):
             if i < header_row:
@@ -231,7 +236,8 @@ def _read_table(store, file_id, sheet, header_row=1, cell_range="", arithmetic=F
                             "Formula or error cells found. Export values before analysis.")
                     rows.append(values(c.value for c in row))
     require(rows, "Empty table.")
-    headers = [str(v).strip() if v is not None else "" for v in rows[0]]
+    headers = _numbers.Header(str(v).strip() if v is not None else "" for v in rows[0])
+    headers.likely = ext == "csv" and sign == ";"
     require(all(headers) and len(set(headers)) == len(headers), "First row must contain unique, nonblank headers.")
     require(all(len(row) == len(headers) for row in rows), "Table rows must match header width.")
     return headers, [row for row in rows[1:] if any(v not in (None, "") for v in row)]

@@ -2,6 +2,7 @@
 
 import os
 import re
+import shutil
 import threading
 import time
 from typing import List, Optional
@@ -95,6 +96,11 @@ class FileStore:
                                 os.remove(os.path.join(d, n))
                         except OSError:
                             pass
+
+    def forget(self, user_id):
+        """Deletes every file of an account that was deleted."""
+        with self.lock:
+            shutil.rmtree(self._dir(user_id), ignore_errors=True)
 
     def save(self, user_id, name: str, data: bytes, mime: str = "application/octet-stream",
              kind: str = "made", *, preserve_existing: bool = False) -> dict:

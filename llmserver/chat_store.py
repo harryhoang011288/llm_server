@@ -74,19 +74,24 @@ def write(db, uid, cid, chat, *, attached=False, prefix=(0, 0), limited=True):
     header = dict(chat)
     split = isinstance(header.get("messages"), list)
     messages = header.pop("messages") if split else []
-    encoded = [json.dumps(m) for m in messages]
+    # A number like 1e400 becomes infinite, and no reply can hold it: the chat would never open again.
+    encoded = [json.dumps(m, allow_nan=False) for m in messages]
     size += sum(map(len, encoded))
     n = start + len(encoded)
     # json.dumps defaults to ASCII and two bytes between list elements.
-    total = len(json.dumps({**header, "messages": []} if split else header)) + size + 2 * max(0, n - 1)
+    total = len(json.dumps({**header, "messages": []} if split else header, allow_nan=False)) + size + 2 * max(0, n - 1)
     if total > MAX_SIZE:
         raise ValueError("This chat is too large to save (over 40 MB)")
     if limited:
         check_room(db, schema, uid, cid, total)
     title = str(chat.get("title", ""))[:200].encode("utf-8", "ignore").decode()   # see read()
+    try:
+        updated = float(chat.get("updated") or time.time())
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError("updated must be a number") from None
     db.execute(f"""INSERT INTO {schema}.chats(user_id,id,title,updated,data) VALUES(?,?,?,?,?)
         ON CONFLICT(user_id,id) DO UPDATE SET title=excluded.title,updated=excluded.updated,data=excluded.data""",
-               (uid, cid, title, float(chat.get("updated") or time.time()), json.dumps(header)))
+               (uid, cid, title, updated, json.dumps(header)))
     db.execute(f"""INSERT INTO {schema}.chat_meta(user_id,id,bytes) VALUES(?,?,?)
         ON CONFLICT(user_id,id) DO UPDATE SET bytes=excluded.bytes""", (uid, cid, total))
     db.execute(f"DELETE FROM {schema}.chat_messages WHERE user_id=? AND id=? AND pos>=?", (uid, cid, n))

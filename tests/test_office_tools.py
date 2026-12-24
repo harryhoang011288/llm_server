@@ -1,6 +1,7 @@
 """Office tools: make_file (Word/Excel/PowerPoint), analyze_table (attached Excel/CSV),
 convert_units / convert_currency, and the file store behind them (attachments kept for tools,
 files tools make, downloads only for their owner)."""
+import asyncio
 import datetime as dt
 import importlib.util
 import io
@@ -98,6 +99,56 @@ def test_make_docx(mf):
     assert [c.text for c in d.tables[0].rows[0].cells] == ["Region", "Q2", "Q3", "Share"]
 
 
+NUMBERED = """## Shopping
+1. Milk
+2. Bread
+
+## Steps
+1. Open the app
+   - on the phone
+2. Sign in
+
+   Use your own password.
+3. Save
+
+The contract goes on:
+
+5. Payment
+   1. By card
+   2. By transfer
+6. Delivery
+   1. By post
+
+The same number for every item, as Markdown allows:
+
+1. one
+1. two
+"""
+
+
+def test_numbered_lists_start_at_their_own_number(mf):
+    """They counted on from the list before: "Open the app" was number 3."""
+    import docx
+    from pptx import Presentation
+    want = [("Milk", 1), ("Bread", 2), ("Open the app", 1), ("Sign in", 2), ("Save", 3), ("Payment", 5), ("By card", 1),
+            ("By transfer", 2), ("Delivery", 6), ("By post", 1), ("one", 1), ("two", 2)]
+    s = Saver()
+    for fmt in ("docx", "pptx"):
+        mf.run({"format": fmt, "title": "Lists", "content": NUMBERED}, s)
+    d = docx.Document(io.BytesIO(s.saved["Lists.docx"][0]))
+    shown, counts, lists = [], {}, d.part.numbering_part.element
+    for p in d.paragraphs:  # count as Word does: one count per list, from its start number
+        if p.style.name.startswith("List Number"):
+            own = p._p.pPr.numPr if p._p.pPr.numPr is not None else p.style.element.pPr.numPr
+            starts = [level.startOverride.val for level in lists.num_having_numId(own.numId.val).lvlOverride_lst]
+            counts[own.numId.val] = counts.get(own.numId.val, (starts or [1])[0] - 1) + 1
+            shown.append((p.text, counts[own.numId.val]))
+    assert shown == want
+    slides = Presentation(io.BytesIO(s.saved["Lists.pptx"][0])).slides
+    lines = [p.text for sl in slides for sh in sl.placeholders for p in sh.text_frame.paragraphs]
+    assert [x for x in lines if re.match(r"\d", x)] == [f"{n}. {text}" for text, n in want]
+
+
 def test_make_xlsx_values_not_formulas(mf):
     import openpyxl
     s = Saver()
@@ -118,6 +169,11 @@ def test_make_xlsx_values_not_formulas(mf):
     mf.run({"format": "xlsx", "content": "name,amount\nAn,10\nBinh,\"1,500\""}, s2)
     ws = openpyxl.load_workbook(io.BytesIO(s2.saved["document.xlsx"][0])).active
     assert [c.value for c in ws["B"]] == ["amount", 10, 1500]
+    # a cell with several lines or a rare line break stays one cell; characters Office files can't hold go
+    s3 = Saver()
+    mf.run({"format": "xlsx", "content": 'name,address\nAn,"12 High St\nHanoi"\n\nBinh,5 Low St\u2028Hue\x0c'}, s3)
+    ws = openpyxl.load_workbook(io.BytesIO(s3.saved["document.xlsx"][0])).active
+    assert [c.value for c in ws["B"]] == ["address", "12 High St\nHanoi", "5 Low St\u2028Hue"]
 
 
 def test_make_pptx(mf):
@@ -257,6 +313,16 @@ def test_analyze_number_styles(at):
         assert f"**{want}**" in out, (name, out)
 
 
+@pytest.mark.parametrize("note", ["left\u2028right", "left\u2029right", "left\x85right", "left\x0bright", '"left\r\nright"'],
+                         ids=["U+2028", "U+2029", "U+0085", "vertical tab", "two lines in quotes"])
+def test_analyze_keeps_rows_whole(at, note):
+    """Only the file's own line ends start a row. The rest of a split row was counted as another region's."""
+    data = f"Region,Note,Amount\r\nNorth,first,10\r\nSouth,{note},2000\r\nNorth,last,30\r\n".encode()
+    out = at.run({"operation": "group", "column": "Amount", "by": "Region"}, Files(("s.csv", data)))
+    assert "| South | 2,000 | 1 |" in out and "| North | 40 | 2 |" in out and "no number" not in out
+    assert re.search(r"left\sright", at.run({"operation": "rows"}, Files(("s.csv", data))))
+
+
 def test_analyze_filters_never_miscount(at):
     c = Files(("s.csv", ("Region,Date,Amount,Amount in stock,Origin\n"
                          "N,2026-03-14 09:00,$100,1,made in China\nN,2026-03-15 10:30,-$40,9,USA\n"
@@ -372,6 +438,33 @@ def test_file_store(tmp_path):
     assert st.get(1, old["id"]) is None
     st.purge()
     assert not Path(old["path"]).exists()
+
+
+def test_expired_files_go_while_the_server_runs(tmp_path, monkeypatch):
+    """Only a start deleted them, and a server can run for months."""
+    from llmserver import state as shared
+    from llmserver.accounts import Accounts, Auth
+    from llmserver.api import build_app
+    from llmserver.backends import EchoBackend
+    from llmserver.stats import Stats
+    from llmserver.tool_files import FileStore
+    monkeypatch.setattr("llmserver.api.TIDY_SECONDS", .02)
+    files = FileStore(str(tmp_path / "files"), keep_days=1)
+    monkeypatch.setattr(shared, "FILES", files)
+    old, new = (files.save("maria", name, b"x") for name in ("old.txt", "new.txt"))
+    meta = Path(old["path"]).with_suffix(".json")
+    meta.write_text(json.dumps({**json.loads(meta.read_text()), "created": time.time() - 2 * 86400}))
+    app = build_app(EchoBackend(), None, 1, 4, auth=Auth(None, None, None, Accounts(str(tmp_path / "accounts.db"))),
+                    stats=Stats(str(tmp_path / "stats.db")))
+
+    async def run():
+        async with app.router.lifespan_context(app):
+            end = time.monotonic() + 5
+            while meta.exists() and time.monotonic() < end:
+                await asyncio.sleep(.01)
+
+    asyncio.run(run())
+    assert not meta.exists() and not Path(old["path"]).exists() and files.get("maria", new["id"])
 
 
 # ---------------------------------------------------------------- server end to end

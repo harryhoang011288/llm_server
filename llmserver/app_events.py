@@ -27,8 +27,16 @@ def event_frame(rid, sequence, event):
     return Envelope.model_validate({**event, "run_id": rid, "sequence": sequence}).model_dump()
 
 
+def encode(data):
+    """JSON in one line for every client: some end a line at U+0085, U+2028 and U+2029 too, such as httpx in Python."""
+    text = json.dumps(data, ensure_ascii=False)
+    for char in "\x85\u2028\u2029":
+        text = text.replace(char, f"\\u{ord(char):04x}")
+    return text
+
+
 def sse(data):
-    return "data: " + json.dumps(data, ensure_ascii=False) + "\n\n"
+    return "data: " + encode(data) + "\n\n"
 
 
 class Outcome:

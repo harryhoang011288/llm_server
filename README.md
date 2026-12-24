@@ -546,7 +546,7 @@ See `CLAUDE.md` for the architecture: the request path, the engine lifecycle, th
 | Kind | Address | Notes |
 |---|---|---|
 | OpenAI-compatible | `http://<pc>:8000/v1` | `/chat/completions` (streaming, images, `tools`, `web_search`, `server_tools`), `/models`, `/embeddings` |
-| Ollama-compatible | `http://<pc>:8000` | `/api/chat` (with `tools`), `/api/generate`, `/api/tags`, `/api/show`, `/api/ps`, `/api/embed`, `/api/embeddings`, `/api/version` |
+| Ollama-compatible | `http://<pc>:8000` | `/api/chat` (with `tools`), `/api/generate` (both with `format` for JSON), `/api/tags`, `/api/show`, `/api/ps`, `/api/embed`, `/api/embeddings`, `/api/version` |
 
 - Apps on the PC itself need no key (browser apps from other websites do, see below).
 - Apps on other devices need a key, sent as `Authorization: Bearer <key>` or `X-API-Key`. Create a key for each app in the chat page under **Settings > Connect an app**, which also shows ready-to-copy settings and examples. Keys are stored only as hashes and can be revoked. A key can't be used to create other keys.
@@ -767,7 +767,7 @@ runs first and repeat in pairs to reduce bias from cached prompts and variable r
 ## Users and limits
 
 - **Admin:** the PC itself is always the admin, with no sign-in. Elsewhere, sign in as `admin`. An existing password becomes the admin's password. **Set password** in the Start menu changes it.
-- **Members:** the admin adds them in the chat page under **Settings > Users…**. Each member gets a username and password, and can change their password under Settings.
+- **Members:** the admin adds them in the chat page under **Settings > Users…**. Each member gets a username and password, and can change their password under Settings. Deleting a member also deletes their chats and files.
 - **Limits** are set per member: messages per day, tokens per day, space for saved chats (500 MB unless you change it), and which features they can use (Web search, Docs and which collections, Tools and which ones, uploading files and images, Thinking). Daily message and token allowances reset at midnight. Saved chats continue to count toward storage until deleted. Memory summaries don't count as messages, and neither does an app sending back its tools' results (the tokens still count); a member gets at most 8 of these per message sent that day, so they can't be used to get past the message limit. The admin has no limits.
 - **Private chats:** each person's chats are stored on the server under their account (`accounts.db` next to `config.json`). They follow that person to every device and nobody else can see them. Chats that were saved in a browser before accounts existed move into the first account that signs in there.
 - **Admin only:** models, downloads, the knowledge base (members can search the collections they're allowed), app keys, users, search settings, and phone and home-network setup. Disabling a member, or changing their password, signs them out everywhere.

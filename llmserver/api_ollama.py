@@ -14,7 +14,7 @@ from .quality import Sampling
 from .generation import Kind
 from .chat_service import ChatRequest
 from .api_generation import GenerationResponse, collect, generation_error_status, prepare
-from .ollama import ollama_messages, ollama_time, ollama_tool_calls, ThinkSplitter
+from .ollama import ollama_format, ollama_messages, ollama_time, ollama_tool_calls, ThinkSplitter
 
 
 def register(app, deps):
@@ -65,8 +65,12 @@ def register(app, deps):
                 "model_info": {"general.architecture": "llama", "llama.context_length": backend.ctx or 0},
                 "capabilities": caps, "modified_at": e["modified_at"]}
 
-    async def ollama_run(msgs, body, request, endpoint, make_chunk, make_final):
+    async def ollama_run(messages, body, request, endpoint, make_chunk, make_final):
         o = body.get("options") or {}
+        try:
+            msgs, fmt = ollama_messages(messages), ollama_format(body.get("format"))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
         try:
             sampling = Sampling.model_validate(o).model_dump(exclude_none=True)
             max_t = o.get("num_predict")
@@ -75,7 +79,7 @@ def register(app, deps):
                 max_tokens=max_t if type(max_t) is int and max_t > 0 else None,
                 **sampling, temperature=o.get("temperature", 0.7), top_p=o.get("top_p", 0.9),
                 chat_template_kwargs={"enable_thinking": bool(body["think"])} if "think" in body else None,
-                tools=body.get("tools"))
+                tools=body.get("tools"), response_format=fmt)
         except ValidationError as exc:
             raise HTTPException(400, "Invalid sampling options or messages") from exc
         generation = (await prepare(deps, req, request, endpoint)).generation
@@ -128,7 +132,6 @@ def register(app, deps):
     @app.post("/api/chat")
     async def ollama_chat(request: Request):
         body = await json_body(request)
-        msgs = ollama_messages(body.get("messages") or [])
         base = {"model": backend.name}
 
         def chunk(th, an):
@@ -144,7 +147,7 @@ def register(app, deps):
             if not body.get("stream", True) and h.get("tool_calls"):
                 msg["tool_calls"] = h["tool_calls"]
             return dict(base, created_at=ollama_time(), message=msg, **f)
-        return await ollama_run(msgs, body, request, "ollama chat", chunk, final)
+        return await ollama_run(body.get("messages"), body, request, "ollama chat", chunk, final)
 
     @app.post("/api/generate")
     async def ollama_generate(request: Request):
@@ -155,7 +158,7 @@ def register(app, deps):
             return {"model": backend.name, "created_at": ollama_time(), "response": "", "done": True,
                     "done_reason": "load"}
         msgs = ([{"role": "system", "content": body["system"]}] if body.get("system") else []) + \
-            ollama_messages([{"role": "user", "content": body.get("prompt", ""), "images": body.get("images")}])
+            [{"role": "user", "content": body.get("prompt", ""), "images": body.get("images")}]
         base = {"model": backend.name}
 
         def chunk(th, an):

@@ -15,7 +15,7 @@ from .paths import HERE
 from .releases import VERSION
 from .accounts import Auth, EXTRAS_FREE, EXTRAS_PER_MESSAGE, MIN_PASSWORD
 from .backends import LOADING_WAIT, Backend, EmbeddingInputError, stop_all_engines, text_only
-from .chat_service import BAD_UNICODE, utf8_safe
+from .chat_service import BAD_UNICODE, json_problem
 from .embeddings import EmbedHolder, EmbeddingBatcher
 from .models import ModelManager
 from .monitoring import ResourceMonitor, prometheus
@@ -27,6 +27,7 @@ from .stats import AccountingUnavailable, Stats
 from .tools import Tool
 
 MAX_BODY = 64 * 1024 * 1024  # one request: fits a 40 MB chat or a 30 MB file
+TIDY_SECONDS = 3600  # how often expired files are deleted
 
 
 if TYPE_CHECKING:  # only named in a quoted type hint
@@ -44,7 +45,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
     from fastapi.responses import JSONResponse, RedirectResponse, Response
     from fastapi.staticfiles import StaticFiles
 
-    from contextlib import asynccontextmanager
+    from contextlib import asynccontextmanager, suppress
 
     batches = EmbeddingBatcher(embedder, embed_batch_ms) if embedder else None
 
@@ -57,10 +58,18 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
                 except AccountingUnavailable:
                     pass  # The retained batch still blocks new admissions.
 
+    async def tidy():
+        """Expired files leave the disk while the server runs, not only when it starts again."""
+        while True:
+            await asyncio.sleep(TIDY_SECONDS)
+            if shared.FILES:
+                with suppress(OSError):
+                    await asyncio.to_thread(shared.FILES.purge)
+
     @asynccontextmanager
     async def lifespan(_app):
         poller = asyncio.create_task(monitor.poll()) if use_gpu else None
-        writer = asyncio.create_task(recover_usage())
+        writer, tidier = asyncio.create_task(recover_usage()), asyncio.create_task(tidy())
         worker = shared.OFFICE_WORKER
         try:
             if worker:
@@ -71,7 +80,8 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
             workers.shutdown()
             await _app.state.runs.close()
             writer.cancel()
-            await asyncio.gather(writer, return_exceptions=True)
+            tidier.cancel()
+            await asyncio.gather(writer, tidier, return_exceptions=True)
             if usage_db.degraded:
                 await asyncio.gather(asyncio.to_thread(usage_db.flush), return_exceptions=True)
             if poller:
@@ -104,6 +114,11 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
         except ValueError:
             errors = [{k: v for k, v in e.items() if k not in ("input", "ctx")} for e in exc.errors()]
             return JSONResponse({"detail": errors}, status_code=422)
+
+    @app.exception_handler(UnicodeEncodeError)
+    async def invalid_text(request, exc):
+        """Half an emoji in a name or an id: the database can't look it up or store it."""
+        return JSONResponse({"detail": BAD_UNICODE}, status_code=400)
 
     app.state.draining = False
     app.mount("/static", StaticFiles(directory=os.path.join(HERE, "static")), name="static")
@@ -146,7 +161,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
-        path = request.url.path
+        path = request.scope["path"]  # as routing sees it: request.url also holds what the visitor sent as Host
         # Both spellings go through the same admin, API-key and password checks.
         if path.startswith(("/app/v1/monitor", "/app/v1/settings", "/app/v1/users", "/app/v1/kb")):
             path = "/api/" + path.removeprefix("/app/v1/")
@@ -418,8 +433,8 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
             texts = [texts]
         if not isinstance(texts, list) or not texts or not all(isinstance(t, str) for t in texts):
             raise HTTPException(400, "'input' must be a string or a nonempty list of strings")
-        if not utf8_safe(texts):
-            raise HTTPException(400, BAD_UNICODE)
+        if problem := json_problem(texts):
+            raise HTTPException(400, problem)
         if not embedder:
             raise HTTPException(status_code=501, detail="Embeddings are not enabled")
         await while_loading(embedder)

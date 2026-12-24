@@ -269,23 +269,34 @@ class Accounts:
         return name
 
     @staticmethod
-    def clean_limits(lim: dict) -> dict:
+    def check_new_password(password: str):
+        if not isinstance(password, str) or len(password) < MIN_PASSWORD:
+            raise ValueError(f"Passwords need at least {MIN_PASSWORD} characters")
+
+    @staticmethod
+    def clean_limits(lim: Optional[dict]) -> dict:
+        lim = lim or {}
+        if not isinstance(lim, dict):
+            raise ValueError("Limits must be an object")
         out = {}
         for k in ("messages_per_day", "tokens_per_day", "chats_mb"):
             v = lim.get(k, DEFAULT_LIMITS[k])
-            out[k] = None if v in (None, "", 0) else max(1, int(v))
+            try:
+                out[k] = None if v in (None, "", 0) else max(1, int(v))
+            except (TypeError, ValueError, OverflowError):
+                raise ValueError(f"{k} must be a number") from None
         for k in ("web", "docs", "uploads", "thinking"):
             out[k] = bool(lim.get(k, DEFAULT_LIMITS[k]))
         c = lim.get("collections")
         out["collections"] = [str(x) for x in c] if isinstance(c, list) else None
         t = lim.get("tools")  # server tools this person may use: None = all the admin has switched on
         out["tools"] = [str(x) for x in t] if isinstance(t, list) else None
+        json.dumps(out, ensure_ascii=False).encode()  # half an emoji in a name: the user list could never be shown
         return out
 
     def create(self, username: str, password: str, role: str = "member", limits: Optional[dict] = None) -> dict:
         username = self.check_username(username)
-        if len(password or "") < MIN_PASSWORD:
-            raise ValueError(f"Passwords need at least {MIN_PASSWORD} characters")
+        self.check_new_password(password)
         if role not in ("admin", "member"):
             raise ValueError("Role must be admin or member")
         uid, pw_hash = uuid.uuid4().hex[:10], hash_password(password)
@@ -294,7 +305,7 @@ class Accounts:
                 raise ValueError("That username is taken")
             self.db.execute("INSERT INTO users (id, username, role, pw_hash, created, limits) VALUES (?, ?, ?, ?, ?, ?)",
                             (uid, username, role, pw_hash, time.time(),
-                             json.dumps(self.clean_limits(limits or {}))))
+                             json.dumps(self.clean_limits(limits))))
             self.db.commit()
         return self.get(uid)
 
@@ -311,7 +322,7 @@ class Accounts:
                 raise ValueError("That username is taken")
             sets.append("username = ?"); args.append(name)
         if "limits" in f:
-            sets.append("limits = ?"); args.append(json.dumps(self.clean_limits(f["limits"] or {})))
+            sets.append("limits = ?"); args.append(json.dumps(self.clean_limits(f["limits"])))
         if "role" in f or "disabled" in f:
             role = f.get("role", u["role"])
             disabled = bool(f.get("disabled", u["disabled"]))
@@ -331,8 +342,8 @@ class Accounts:
         return self.get(uid)
 
     def set_password(self, uid: str, password: Optional[str]):
-        if password is not None and len(password) < MIN_PASSWORD:
-            raise ValueError(f"Passwords need at least {MIN_PASSWORD} characters")
+        if password is not None:
+            self.check_new_password(password)
         h = hash_password(password) if password else None
         with self.lock:
             self.db.execute("UPDATE users SET pw_hash = ?, must_change = 0, token_version = token_version + 1 "
@@ -742,7 +753,7 @@ class Auth:
             if key.startswith("sk-local-"):
                 return False
         # SDKs on a trusted PC sometimes send a placeholder API key.
-        explicit_mcp_key = request.url.path == "/mcp" and ("authorization" in request.headers or "x-api-key" in request.headers)
+        explicit_mcp_key = request.scope["path"] == "/mcp" and ("authorization" in request.headers or "x-api-key" in request.headers)
         if self.is_local(request) and not explicit_mcp_key:
             st.user, st.client, st.via = self.accounts.admin(), "this PC", "local"
             return True

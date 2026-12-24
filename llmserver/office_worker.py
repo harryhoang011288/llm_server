@@ -53,6 +53,7 @@ def _serve(listener, control, token, root, days):
     from starlette.requests import Request
     from starlette.responses import Response
     from starlette.routing import Route, Router
+    from uvicorn.protocols.http.auto import AutoHTTPProtocol
     from .tool_files import FileStore
 
     files = FileStore(root, days, purge_on_start=False)
@@ -78,6 +79,12 @@ def _serve(listener, control, token, root, days):
         return Response(await asyncio.to_thread(execute_job, body), media_type="application/octet-stream",
                         headers={"X-Worker-Pid": str(os.getpid())})
 
+    class Protocol(AutoHTTPProtocol):
+        def connection_made(self, transport):
+            # Send the end of a reply at once. Without this, every step on an open connection waits 40 ms.
+            transport.get_extra_info("socket").setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            super().connection_made(transport)
+
     class Server(uvicorn.Server):
         async def startup(self, sockets=None):
             await super().startup(sockets)
@@ -98,7 +105,7 @@ def _serve(listener, control, token, root, days):
             return await super().on_tick(counter)
 
     app = Router([Route("/execute", run, methods=["POST"])], redirect_slashes=False)
-    config = uvicorn.Config(app, proxy_headers=False, access_log=False, log_config=None,
+    config = uvicorn.Config(app, http=Protocol, proxy_headers=False, access_log=False, log_config=None,
                             timeout_keep_alive=60, lifespan="off", ws="none", timeout_graceful_shutdown=2)
     Server(config).run(sockets=[listener])
 

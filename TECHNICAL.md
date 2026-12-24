@@ -166,7 +166,7 @@ working for tests and scripts.
 | `tools.py`, `tool_files.py`, `builtin_tools.py`, `tool_registry.py` | `Tool`, `ToolContext`, `AttachedFile`, `FileStore`, `ToolRegistry` | Tool limits and context, files tools read and write, calculator / get_datetime / read_url, plugin loading (data folder + `office_tools/`). |
 | `tool_loop.py` | `stream_with_tools()` | Dispatches permitted server tools across rounds and returns app calls as `tool_calls`. |
 | `scheduler.py` | `Scheduler`, `QueueFull` | Weighted admission, shared context, adaptive limit, thread bridge, cancellation. |
-| `extract.py` | `extract_text()`, `table_preview()`, `check_zip_size()`, `FileError` | PDF (pypdf), DOCX (python-docx), XLSX (openpyxl), text/code; first rows of big sheets; zip-bomb guard. |
+| `extract.py` | `extract_text()`, `table_preview()`, `check_zip_size()`, `FileError` | PDF (pypdf), DOCX (python-docx), XLSX (openpyxl), text/code; first rows of big sheets; zip-bomb guard. Never trust the size a sheet gives (`<dimension>`): it is optional, and some programs always write `A1`. |
 | `models.py` | `ModelManager`, `gpu_memory()`, `fit_label()`, presets, engine release picking | Hardware, VRAM/CPU presets, local models, Hugging Face search/files, resumable downloads. |
 | `accounts.py` | `Accounts`, `Auth`, `DEFAULT_LIMITS`, `write_json()`, `update_json()` | Users, roles, limits, passwords, chats; identity (local/key/session), sessions, lockout; atomic settings writes. |
 | `stats.py`, `embeddings.py`, `backups.py`, `ollama.py` | `Stats`, `EmbedHolder`, backups, `ollama_messages()`, `ThinkSplitter` | Usage log and daily usage; embeddings engine; daily backups; Ollama format conversion. |
@@ -577,7 +577,7 @@ One gateway owns each data directory. Each SSE reader subscribes before querying
 the journal and clears its wake flag before the next read. Commits wake every reader
 for that run. The persisted cursor supports reconnects and 128-row pages. A 15-second
 heartbeat also checks the journal. First text and control events commit immediately.
-Later text flushes at 32 events or on a 100 ms timer, plus SQLite commit time.
+Later text flushes at 32 pieces or on a 100 ms timer, plus SQLite commit time.
 
 Admin endpoints `/api/monitor` and `/metrics` expose active run followers and
 `follower_read_seconds` from notification to completed journal read. Database
@@ -775,8 +775,8 @@ rounds included.
 | GET | `/api/tags` | The loaded model with quantization parsed from the file name. |
 | GET | `/api/ps` | Running model. |
 | POST | `/api/show` | Details, context length, capabilities (`completion`, `tools`, and `vision` if a projector is loaded). |
-| POST | `/api/chat` | `messages` (with optional `images` base64), `stream` (default **true**, NDJSON), `options.{temperature, top_p, num_predict}`, `think`, `tools` (OpenAI-style definitions). Reasoning returned in `message.thinking`; tool calls in `message.tool_calls` as `[{"function":{"name","arguments":{…object…}}}]` (a chunk of their own when streaming, the final message otherwise). Results come back as `{"role":"tool","content":…,"tool_name"?:…}` without ids: `ollama_messages()` gives the assistant's calls ids and pairs each result with the next unanswered call (by `tool_name` when given). |
-| POST | `/api/generate` | `prompt`, `system`, `images`; `response` (+ `thinking`). Empty prompt = load request. |
+| POST | `/api/chat` | `messages` (with optional `images` base64), `stream` (default **true**, NDJSON), `options.{temperature, top_p, num_predict}`, `format` (`"json"` or a JSON schema, sent on as `response_format`; `400` for anything else), `think`, `tools` (OpenAI-style definitions). Reasoning returned in `message.thinking`; tool calls in `message.tool_calls` as `[{"function":{"name","arguments":{…object…}}}]` (a chunk of their own when streaming, the final message otherwise). Results come back as `{"role":"tool","content":…,"tool_name"?:…}` without ids: `ollama_messages()` gives the assistant's calls ids and pairs each result with the next unanswered call (by `tool_name` when given). |
+| POST | `/api/generate` | `prompt`, `system`, `images`, `format`; `response` (+ `thinking`). Empty prompt = load request. |
 | POST | `/api/embed` | `input` str/list → `embeddings`. |
 | POST | `/api/embeddings` | Legacy: `prompt` → `embedding`. |
 
@@ -798,7 +798,7 @@ Bodies are parsed as JSON regardless of `Content-Type` (Ollama clients often omi
 | PATCH | `/api/chats` | user | 1–500 distinct ids plus folder (≤64 printable characters, empty to unfile) and/or boolean favorite. Atomic, 404 if any chat is unavailable. |
 | GET/PUT/DELETE | `/api/chats/{id}` | user | Full chat JSON. |
 | GET/POST | `/api/users` | admin | List (with usage, chat counts, collections, default limits) / create `{username, password, role, limits}`. |
-| PATCH/DELETE | `/api/users/{id}` | admin | `{username?, limits?, role?, disabled?, password?}` / delete with chats. Last admin protected. |
+| PATCH/DELETE | `/api/users/{id}` | admin | `{username?, limits?, role?, disabled?, password?}` / delete with chats, files, running replies and saved plans. Last admin protected. |
 | GET/POST | `/api/keys` | admin | List (owner, prefix, last used) / create `{name, user?}` → `{name, key, user, username}`, key shown once. Only omission defaults to admin. Unknown and disabled owners return 400. |
 | DELETE | `/api/keys/{id}` | admin | Revoke. |
 | GET | `/api/connect` | admin | Public (server mode), local, LAN and Tailscale URLs, model, embeddings status. |
@@ -817,7 +817,7 @@ Bodies are parsed as JSON regardless of `Content-Type` (Ollama clients often omi
 |---|---|---|---|
 | GET | `/api/kb?collection=` | user | Collections and documents (filtered to allowed), `can_edit`, embeddings status. |
 | POST | `/api/kb/collections` | admin | `{name}` (letters, digits, space, `.`, `-`, max 40). |
-| DELETE | `/api/kb/collections/{name}` | admin | Deletes files and index. |
+| DELETE | `/api/kb/collections/{name}` | admin | Deletes files and index. A name that isn't a collection deletes nothing. |
 | POST | `/api/kb/upload` | admin | Multipart `collection`, `files[]`; same name replaces; returns `{added, errors}`. |
 | DELETE | `/api/kb/docs/{id}` | admin | |
 | POST | `/api/kb/docs/{id}/reindex` | admin | |
@@ -892,10 +892,11 @@ They also accept stop (a string or up to 16 strings) and seed (integer), and the
 accepts response_format (text, json_object or json_schema); the gateway sends a single stop string as a one-element list and omits the default
 `{"type":"text"}` format. JSON modes and the seed pass through to the engine.
 max_tokens and max_completion_tokens must be at least 1, temperature 0–2, top_p 0–1 (NaN refused).
-Refused with 400: text with an unpaired surrogate, empty messages, an unknown role, no user message, n other than 1, logprobs true, and any
+Refused with 400: text with an unpaired surrogate, a number too large for JSON (`1e400`), empty messages, an unknown role, no user message, n other than 1, logprobs true, and any
 request the engine itself refuses with a 4xx (bad image, prompt longer than the context).
 Invalid OpenAI parameter values such as a negative temperature or 17 stop sequences
-return 422. An unsupported response format returns 400. See `tests/test_api_params.py`
+return 422. An unsupported response format returns 400, and so do tool calls or a schema the engine can't read
+(it says 500 itself, `REQUEST_FAULTS`). See `tests/test_api_params.py`
 for streaming, non-streaming and Ollama examples.
 
 For document tools use kb_min_similarity, or min_similarity on /v1/kb/search
@@ -1079,6 +1080,9 @@ the table tools, `make_file`, the Office steps and the checks of their results. 
   request with `25.000` or `1.200.000` is asked back as well (`office_excel.ambiguous_number()`). The tools with a
   `decimal_comma` option refuse `25.000` until the call sets it. New cell values ask for plain digits, because no file
   shows what the dot means.
+- `separator()` finds the sign between the cells of a CSV file for the Office steps: `,`, `;`, a tab or `|`, whichever
+  splits the first rows into the same number of columns, and into the most.
+- `review_document (numbers)` reads a report's figures as `1,234.50` and as `1.234,50` and takes the way that fits the table better.
 - Phone numbers, IDs and IP addresses written with dots (`090.123.456`, `192.168.100.200`) stay text. A version like
   `1.100.200` is read as a number.
 
@@ -1140,8 +1144,9 @@ Updates take text or dot-decimal number strings. SUM, AVERAGE, MIN, MAX and COUN
 - Per-user folder name = first 16 hex of SHA-256 of the user id (no names in paths); ids are
   `secrets.token_urlsafe(16)`; names cleaned (no path parts or reserved characters, ≤120 chars).
 - `files_keep_days` (default 7) and `files_quota_mb` (default 200) in `config.json`; expired files are
-  removed at start and ignored after expiry; when a save would pass the quota, that user's oldest files
-  are deleted first. Max 30 MB per file. Files aren't in backups.
+  ignored and removed at start and every hour (`tidy()` in `api.py`); when a save would pass the quota, that
+  user's oldest files are deleted first. Deleting an account deletes its files. Max 30 MB per file. Files
+  aren't in backups.
 - The API key owner owns files made through that key.
 
 **Office steps or normal chat.** `chat_service.py` asks `OfficeChat.for_request()` for the steps of a
@@ -1449,10 +1454,14 @@ that supplies raw messages keeps control over the complete prompt. Chat history
 and turn records are included in account backups.
 
 The separate temporary journal stores recovery options, standalone prompts and
-ordered events, including tool results. Text writes are batched. Input and event
-logs each have a 2 MiB ceiling per run, with at most 16,384 stored events.
+ordered events, including tool results. Text that arrives within 100 ms becomes one
+`text.delta` event, whose `pieces` says how many it joins. The input has a 2 MiB
+ceiling per run. The events have 8 MiB and 65,536 events, enough for a reply of 50,000
+tokens. A longer reply ends as `run.incomplete` with `finish_reason` `length`. Its text
+stays, and the page offers to continue.
 Entries expire after a day and a new submission keeps up to 31 previous finished
 runs per account. Deleting a chat does not immediately purge the separate journal.
+Deleting an account does.
 
 `POST /api/keys` accepts optional `expires_at` (future Unix seconds) and a `limits`
 object. Allowed positive integer fields are `tokens_per_day`, `concurrent` and
@@ -1841,9 +1850,10 @@ notes and the recent unsummarized turns are unchanged.
    (about 200 on Windows) until the new server takes the socket at start. The helper keeps its copy until the installer
    ends, so going back keeps the port too. If the installer disappears, the helper ends and the old server accepts
    again. An older server, or one whose model doesn't work, doesn't hand over: then as before. The server accepts in a
-   thread of its own (`Door`): asyncio on Windows ties a listening socket to one process for good. Six clients sending
-   constantly (small CPU model): no failed request in four updates, longest wait 6.9 s; the update from a version
-   without this refused 9. Not covered: requests a new version answers with "Model failed to load" before the
+   thread of its own (`Door`): asyncio on Windows ties a listening socket to one process for good. It sets
+   `TCP_NODELAY`, or short replies wait 40 ms (asyncio does that only on sockets it made; the Office worker, which
+   gets its listening socket from the server, sets it too). Six clients sending constantly (small CPU model): no
+   failed request in four updates, longest wait 6.9 s; the update from a version without this refused 9. Not covered: requests a new version answers with "Model failed to load" before the
    installer goes back, crashes and restarts outside an update.
    **The model stays loaded** on a Windows PC (`llmserver/takeover.py`). With its sockets the old server gives the
    helper a handle to its engines' job object and says what each engine was started for. It then ends

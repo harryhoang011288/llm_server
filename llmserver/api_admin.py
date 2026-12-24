@@ -301,8 +301,8 @@ def register(app, deps):
         return manager
 
     def body_path(body: dict) -> str:
-        p = body.get("path") if isinstance(body, dict) else None
-        if not p:
+        p = body.get("path")
+        if not p or not isinstance(p, str):
             raise HTTPException(status_code=400, detail="Missing 'path'")
         return p
 

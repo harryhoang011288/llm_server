@@ -28,8 +28,7 @@ MIME = {
 # ------------------------------------------------------------------ Markdown blocks
 
 _HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
-_BULLET = re.compile(r"^(\s*)[-*+•]\s+(.*)$")
-_NUMBER = re.compile(r"^(\s*)\d{1,3}[.)]\s+(.*)$")
+_ITEM = re.compile(r"^(\s*)(?:[-*+•]|(\d{1,3})[.)])\s+(.*)$")  # a bullet, or a number
 _RULE = re.compile(r"^\s*([-*_])(\s*\1){2,}\s*$")
 _TABLE_SEP = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$")
 
@@ -57,10 +56,11 @@ def _split_row(line: str):
 
 
 def parse_markdown(text: str):
-    """Blocks: ('heading', level, text) ('para', text) ('bullet', depth, text) ('number', depth, text)
-    ('table', [rows]) ('code', text) ('rule',)."""
+    """Blocks: ('heading', level, text) ('para', text) ('bullet', depth, text) ('number', depth, text, number)
+    ('table', [rows]) ('code', text) ('rule',). As in Markdown, a list counts on from its first number."""
     lines = str(text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
     blocks, para, i = [], [], 0
+    counts = {}  # depth -> last number of the list that is open there
 
     def flush():
         if para:
@@ -69,6 +69,9 @@ def parse_markdown(text: str):
 
     while i < len(lines):
         line = lines[i]
+        item = None if _RULE.match(line) else _ITEM.match(line)
+        if line[:1].strip() and not item:
+            counts = {}  # text that isn't indented ends the lists
         if line.strip().startswith("```"):
             flush()
             code, i = [], i + 1
@@ -102,12 +105,16 @@ def parse_markdown(text: str):
             blocks.append(("rule",))
             i += 1
             continue
-        m = _BULLET.match(line) or _NUMBER.match(line)
-        if m:
+        if item:
             flush()
-            kind = "bullet" if _BULLET.match(line) else "number"
-            depth = min((len(m.group(1).replace("\t", "    ")) + 1) // 3, 4)
-            blocks.append((kind, depth, m.group(2).strip()))
+            indent, number, text = item.groups()
+            depth = min((len(indent.replace("\t", "    ")) + 1) // 3, 4)
+            counts = {d: n for d, n in counts.items() if d < depth or d == depth and number}
+            if number:
+                counts[depth] = counts.get(depth, int(number) - 1) + 1
+                blocks.append(("number", depth, text.strip(), counts[depth]))
+            else:
+                blocks.append(("bullet", depth, text.strip()))
             i += 1
             continue
         if line.lstrip().startswith(">"):
@@ -172,6 +179,20 @@ def build_docx(title: str, blocks) -> bytes:
         except KeyError:
             return fallback
 
+    counted = {}  # style -> (its list in Word, the last number there)
+
+    def count(p, number):
+        """Word counts on within one list, so any other number starts a new one."""
+        num, last = counted.get(p.style.name, (None, 0))
+        if number != last + 1:
+            lists = d.part.numbering_part.element
+            num = lists.add_num(lists.num_having_numId(p.style.element.pPr.numPr.numId.val).abstractNumId.val)
+            num.add_lvlOverride(ilvl=0).add_startOverride(number)
+        if num is not None:
+            own = p._p.get_or_add_pPr().get_or_add_numPr()
+            own.get_or_add_ilvl().val, own.get_or_add_numId().val = 0, num.numId
+        counted[p.style.name] = num, number
+
     for b in blocks:
         kind = b[0]
         if kind == "heading":
@@ -186,7 +207,10 @@ def build_docx(title: str, blocks) -> bytes:
         elif kind in ("bullet", "number"):
             base = "List Bullet" if kind == "bullet" else "List Number"
             name = base if b[1] == 0 else f"{base} {min(b[1] + 1, 3)}"
-            add_runs(d.add_paragraph(style=style(name, base)), b[2])
+            p = d.add_paragraph(style=style(name, base))
+            add_runs(p, b[2])
+            if kind == "number":
+                count(p, b[3])
         elif kind == "table":
             rows = b[1]
             ncol = max(len(r) for r in rows)
@@ -272,12 +296,13 @@ def _tables_from_text(content: str):
     if out:
         return out
     import csv
-    lines = [ln for ln in str(content).splitlines() if ln.strip()]
-    if not lines:
+    lines = io.StringIO(str(content), newline=None)  # not splitlines(), as in analyze_table
+    first = next((ln for ln in lines if ln.strip()), None)
+    if first is None:
         return []
-    sep = "\t" if "\t" in lines[0] else (";" if lines[0].count(";") > lines[0].count(",") else ",")
-    rows = [r for r in csv.reader(lines, delimiter=sep)]
-    return [(None, rows)]
+    sep = "\t" if "\t" in first else (";" if first.count(";") > first.count(",") else ",")
+    lines.seek(0)
+    return [(None, [r for r in csv.reader(lines, delimiter=sep) if len(r) > 1 or "".join(r).strip()])]
 
 
 def _sheet_name(name, used):
@@ -361,7 +386,7 @@ def build_xlsx(title: str, content: str, totals: bool = False):
 # ------------------------------------------------------------------ PowerPoint
 
 def _slides(title: str, blocks):
-    """[(slide title, [items])], items: ('text', depth, text, numbered) ('table', rows) ('notes', text)."""
+    """[(slide title, [items])], items: ('text', depth, text, number or None) ('table', rows) ('notes', text)."""
     slides, cur = [], None
     for b in blocks:
         kind = b[0]
@@ -376,20 +401,20 @@ def _slides(title: str, blocks):
             cur = ("", [])
             slides.append(cur)
         if kind == "heading":
-            cur[1].append(("text", 0, "**" + plain(b[2]) + "**", False))
+            cur[1].append(("text", 0, "**" + plain(b[2]) + "**", None))
         elif kind == "para":
             m = re.match(r"^\s*(speaker notes|notes)\s*:\s*(.*)$", plain(b[1]), re.I)
             if m:
                 cur[1].append(("notes", m.group(2)))
             else:
-                cur[1].append(("text", 0, b[1], False))
+                cur[1].append(("text", 0, b[1], None))
         elif kind in ("bullet", "number"):
-            cur[1].append(("text", b[1], b[2], kind == "number"))
+            cur[1].append(("text", b[1], b[2], b[3] if kind == "number" else None))
         elif kind == "table":
             cur[1].append(("table", b[1]))
         elif kind == "code":
             for line in b[1].split("\n"):
-                cur[1].append(("text", 0, "`" + line + "`" if line.strip() else "", False))
+                cur[1].append(("text", 0, "`" + line + "`" if line.strip() else "", None))
     return [s for s in slides if s[0] or s[1]]
 
 
@@ -451,8 +476,7 @@ def build_pptx(title: str, blocks) -> bytes:
         for k, it in enumerate(items):
             par = tf.paragraphs[0] if k == 0 else tf.add_paragraph()
             par.level = min(it[1], 4)
-            text = (f"{sum(1 for x in items[:k + 1] if x[3] and x[1] == it[1])}. " if it[3] else "") + it[2]
-            runs(par, text, size - 2 * min(it[1], 2))
+            runs(par, ("" if it[3] is None else f"{it[3]}. ") + it[2], size - 2 * min(it[1], 2))
         if notes:
             s.notes_slide.notes_text_frame.text = "\n".join(notes)
         return s
@@ -534,7 +558,7 @@ def make_file(args, ctx):
            "powerpoint": "pptx", "ppt": "pptx", "slides": "pptx"}.get(fmt, fmt)
     if fmt not in MIME:
         raise ValueError("format must be docx (Word), xlsx (Excel) or pptx (PowerPoint)")
-    content = str(args.get("content") or "")
+    content = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", " ", str(args.get("content") or ""))  # not allowed in Office files
     if not content.strip():
         raise ValueError("content is empty: write the whole document in the content argument")
     if len(content) > MAX_CONTENT:

@@ -7,6 +7,7 @@ from pydantic import Field
 
 from llmserver.extract import TEXT_EXTS, _decode_text
 from llmserver.office_mcp import tool
+from . import _numbers
 from ._mcp_archive import FileIds
 from ._mcp_files import FileId
 from ._mcp_ppt import load, slide_data
@@ -100,12 +101,15 @@ def office_check_numbers(store, file_id: FileId, data_file_id: FileId, sheet: st
     """Check figures against spreadsheet rows. First column is a unique label. Compare numbers on the same line."""
     headers, rows = table(store, data_file_id, sheet)
     require(2 <= len(headers) and 1 <= len(rows) <= 5000, "Supply labels and numeric columns for up to 5000 rows.")
+    dots = _numbers.Dots(headers, rows)
+    thousands = [dots.column(i)[0] for i in range(1, len(headers))]
     expected = {}
     for row in rows:
         label = str(row[0]).strip().casefold()
         require(row[0] is not None and label and label not in expected, "First column must contain unique labels.")
-        expected[label] = [v for v in row[1:] if number(v) is not None]
-    checks = []
+        values = [(v, number(v, t)) for v, t in zip(row[1:], thousands)]
+        expected[label] = [(v, n) for v, n in values if n is not None]
+    found = []
 
     def report_rows():
         if not store.get(file_id)["name"].lower().endswith(".docx"):
@@ -121,16 +125,23 @@ def office_check_numbers(store, file_id: FileId, data_file_id: FileId, sheet: st
         for line in text.splitlines():
             # The line must start with a known label. Never match a number from a different row.
             items = re.split(r"\s*[:|=]\s*|\s+(?=[$€£]?-?\d)", line.strip(), maxsplit=1)
-            if len(items) < 2 or items[0].casefold() not in expected:
-                continue
-            values = expected[items[0].casefold()]
-            numbers = re.findall(r"-?\d+(?:,\d{3})*(?:\.\d+)?", items[1])
-            if not numbers:
-                continue
-            ok = [Decimal(n.replace(",", "")) for n in numbers] == list(map(number, values))
-            checks.append({"location": where, "label": items[0], "reported": numbers, "expected": values, "match": ok})
-            require(len(checks) <= 50, "Check up to 50 labelled rows at a time.")
-    return {"checked": len(checks), "mismatches": sum(not c["match"] for c in checks), "checks": checks}
+            if len(items) == 2 and items[0].casefold() in expected and re.search(r"\d", items[1]):
+                found.append((where, *items))
+                require(len(found) <= 50, "Check up to 50 labelled rows at a time.")
+
+    def compare(pattern, signs):
+        checks = []
+        for where, label, text in found:
+            numbers, values = re.findall(pattern, text), expected[label.casefold()]
+            ok = [Decimal(n.translate(signs)) for n in numbers] == [n for _, n in values]
+            checks.append({"location": where, "label": label, "reported": numbers, "expected": [v for v, _ in values],
+                           "match": ok})
+        return checks, sum(not c["match"] for c in checks)
+
+    # A report writes its numbers in one way, 1,234.50 or 1.234,50. Take the way that fits the table better.
+    checks, mismatches = min(compare(r"-?\d+(?:,\d{3})*(?:\.\d+)?", str.maketrans("", "", ",")),
+                             compare(r"-?\d+(?:\.\d{3})*(?:,\d+)?", str.maketrans(",", ".", ".")), key=lambda c: c[1])
+    return {"checked": len(checks), "mismatches": mismatches, "checks": checks}
 
 
 @tool
