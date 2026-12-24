@@ -222,7 +222,7 @@ def test_second_sign_in_step_and_activity(browser, make_server):
         pg.click(f"#account button:has-text('{button}')")
     sign_in()
     account("Second sign-in step")
-    assert pg.is_visible("#stepBody .qr svg")
+    pg.wait_for_selector("#stepBody .qr svg")       # drawn once the server has sent a new key
     secret = pg.inner_text("#stepBody .key").replace(" ", "")
     pg.fill("#stepBody [name=code]", "000000")
     pg.fill("#stepBody [name=current]", "admin-pass-1")
