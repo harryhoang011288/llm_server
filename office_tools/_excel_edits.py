@@ -10,7 +10,7 @@ import math
 import re
 
 from llmserver.office_mcp import OfficeError
-from . import _excel_layout as layout, _xlsx, preserve, workbook as w
+from . import _excel_layout as layout, _excel_rows as rows_, _xlsx, preserve, workbook as w
 from ._excel_formulas import formula
 from ._mcp_tables import put, require, save_book, worksheet
 
@@ -23,6 +23,7 @@ _FIELDS = {
     "style": (set(), layout.TARGETS | layout.FIELDS),
     "chart": ({"range"}, {"type", "title", "anchor", "headers"}),
     "dashboard": ({"range"}, {"type", "title", "headers"}),
+    **rows_.KINDS,
 }
 
 
@@ -57,6 +58,10 @@ def validate_changes(changes):
         kind = item["kind"]
         needed, optional = _FIELDS[kind]
         require(needed <= item.keys() <= needed | optional | {"kind"}, f"Check {kind} fields.")
+        if kind in rows_.KINDS:
+            require(len(changes) == 1, "Make a change to whole rows, columns or sheets on its own.")
+            rows_.validate(item)
+            continue
         for key in ("cell", "anchor"):
             if key in item:
                 _address(item[key], True)
@@ -201,6 +206,12 @@ def _apply(book, sheet, changes, previewing):
     seen = set()
     records = []
     samples = []
+    if changes[0]["kind"] in rows_.KINDS:
+        info = rows_.apply(ws, changes[0])
+        result = {"note": info.pop("note")}
+        records, changes = [{"kind": changes[0]["kind"], **info}], []
+    else:
+        result = {}
     # Apply data first. A formula or chart referencing a later edit must use the final values.
     for item in changes:
         kind = item["kind"]
@@ -246,7 +257,7 @@ def _apply(book, sheet, changes, previewing):
             layout.chart(ws, item)
     book.calculation = book.calculation or CalcProperties()
     book.calculation.fullCalcOnLoad = True
-    result = {"sheet": ws.title, "changes": records, "changed_cells": len(seen)}
+    result.update(sheet=ws.title, changes=records, changed_cells=len(seen))
     calculated = _calculations(ws, changes)
     if previewing:
         result.update(preview=samples, truncated=len(seen) > len(samples),
@@ -293,7 +304,7 @@ def _fingerprint(book, calculated):
                     color(dxf.fill.fgColor) if dxf and dxf.fill else None,
                     color(dxf.font.color) if dxf and dxf.font else None)
         for key, col in sorted(ws.column_dimensions.items()):
-            add(key, col.width)
+            add(key, col.width, bool(col.hidden))
         for key, row in sorted(ws.row_dimensions.items()):
             if row.height is not None:
                 add(key, row.height)
@@ -349,7 +360,8 @@ def verify_edit(raw, args, result):
     from llmserver.office_verify import check
 
     with closing(load_workbook(BytesIO(raw), keep_links=False)) as book:
-        ws = worksheet(book, args.get("sheet", ""))
+        # A renamed sheet has its new name in the saved file.
+        ws = worksheet(book, result["sheet"])
         calculated = _calculations(ws, args["changes"])
         check(_fingerprint(book, calculated) == result.pop("_expected"), "saved values and layout")
     return "Saved workbook values, layout, chart references and local formulas"

@@ -162,6 +162,7 @@ tests/test_ui.py         Playwright smoke tests (marker: browser)
 tests/test_server_mode.py  Proxy port, password rules, lockout persistence, VRAM presets, backups/restore, service supervisor
 tests/test_tools.py      App tools pass-through (OpenAI, Ollama, OpenAI SDK), server tools, plugins, permissions, calculator, read_url
 tests/test_spreadsheets.py  Retained file transforms, reconciliation, safety and API tests
+tools/benchmark_requests.py  Everyday Office requests (tests/office_requests.py) from start to finish with a real model
 tools/benchmark_office.py  Deterministic exports and optional bilingual tool selection
 tests/test_workbook.py      XLSX tool regression checks. Generated cases live in tools/workbook_cases.py
 tests/test_office_tools.py  Office tools (files read back), FileStore, downloads owner-only end to end

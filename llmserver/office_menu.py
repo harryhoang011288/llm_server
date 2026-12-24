@@ -1,0 +1,245 @@
+"""When no rule recognises a change to an attached file, the model picks one action from a short menu.
+
+The rules in office_chat.route are fast and exact, but people word things in many ways. The menu holds only
+actions that fit the attached files and that the account may use. The model names one of them, or none, and
+then fills in its fields. Every action saves a new copy, as with the rules."""
+import re
+import unicodedata
+from typing import Callable, NamedTuple, Optional
+
+from . import office_scope
+from .office_intent import LINK, action_text, mask_literals, request_parts
+from .tool_contract import arguments
+
+XLSX = frozenset({"xlsx"})
+COMPARE = {"greater": "gt", "at least": "gte", "less": "lt", "at most": "lte", "equal": "eq", "not equal": "ne",
+           "contains": "contains"}
+COLORS = ("red", "orange", "yellow", "green", "blue", "purple", "pink", "gray")
+FORMATS = {"plain number": "integer", "two decimals": "decimal", "percent": "percent",
+           "date like 2026-12-31": "date", "date like 31/12/2026": "dmy", "Vietnamese dong": "vnd", "US dollar": "usd",
+           "euro": "eur"}
+
+
+class Action(NamedTuple):
+    label: str                              # what the model reads
+    files: frozenset
+    op: str                                 # the Office operation that does it
+    fields: Optional[dict] = None           # None: office_chat.spec describes the fields
+    build: Optional[Callable] = None        # turns the model's fields into the operation's arguments
+
+
+def _text(description, **more):
+    return {"type": "string", "description": description, "minLength": 1, **more}
+
+
+def _change(**item):
+    return {"changes": [item]}
+
+
+def _format(args):
+    name = args["column"]
+    where = {"columns": name.upper()} if re.fullmatch(r"[A-Za-z]{1,2}", name) else {"column": name}
+    return _change(kind="style", format=FORMATS[args["format"]], **where)
+
+
+HEADER, FLAG = "header", {"type": "boolean"}    # HEADER becomes the list of the file's real headers
+ACTIONS = {
+    "remove_empty_rows": Action("remove or delete the empty rows", XLSX, "excel_batch", {},
+                                lambda a: _change(kind="remove_rows", rows="empty")),
+    "remove_duplicate_rows": Action("remove repeated (duplicate) rows", XLSX, "excel_batch", {},
+                                    lambda a: _change(kind="remove_rows", rows="duplicate")),
+    "sort_rows": Action("sort the rows by a column", XLSX, "excel_batch",
+                        {"column": HEADER, "descending": {**FLAG, "description": "true for newest, largest or Z first"}},
+                        lambda a: _change(kind="sort_rows", **a)),
+    "keep_rows": Action("filter: save only the rows where a column matches a value", XLSX | {"csv", "tsv"}, "data_filter",
+                        {"column": HEADER, "comparison": {"type": "string", "enum": list(COMPARE)}, "value": _text("The value to compare with")},
+                        lambda a: {"column": a["column"], "operation": COMPARE[a["comparison"]], "value": a["value"]}),
+    "color_cells": Action("color or highlight the cells that match a value", XLSX, "excel_batch",
+                          {"column": {"optional": HEADER}, "comparison": {"type": "string", "enum": list(COMPARE)},
+                           "value": _text("The value to compare with"), "color": {"type": "string", "enum": list(COLORS)}},
+                          lambda a: _change(kind="mark_cells", column=a.get("column", ""), operator=COMPARE[a["comparison"]],
+                                            value=a["value"], color=a["color"])),
+    "add_calculated_column": Action("add a new column calculated from two columns", XLSX, "excel_batch",
+                                    {"name": _text("Header of the new column"), "left": HEADER,
+                                     "operator": {"type": "string", "enum": ["+", "-", "*", "/"]}, "right": HEADER},
+                                    lambda a: _change(kind="add_column", **a)),
+    "add_row": Action("add a new row at the end", XLSX, "excel_batch",
+                      {"values": {"type": "array", "items": {"type": ["string", "number", "null"]}, "minItems": 1, "maxItems": 100,
+                                  "description": "One value for each column, in order"}},
+                      lambda a: _change(kind="append", rows=[a["values"]])),
+    "replace_value": Action("replace one cell text with another, everywhere in the sheet", XLSX, "excel_batch",
+                            {"old": _text("The text now"), "new": {"type": "string", "description": "The new text"}},
+                            lambda a: _change(kind="replace", range=a["used"], old=a["old"], new=a["new"])),
+    "number_format": Action("change how a column's numbers or dates are shown", XLSX, "excel_batch",
+                            {"column": _text("Column letter or header"), "format": {"type": "string", "enum": list(FORMATS)}},
+                            _format),
+    "freeze_header": Action("keep the header row in view while scrolling (freeze)", XLSX, "excel_batch", {},
+                            lambda a: _change(kind="style", used=True, freeze=True)),
+    "hide_columns": Action("hide columns", XLSX, "excel_batch",
+                           {"columns": {"type": "array", "items": _text("Column letter or header"), "minItems": 1, "maxItems": 20}},
+                           lambda a: _change(kind="hide_columns", **a)),
+    "show_columns": Action("show hidden columns again", XLSX, "excel_batch",
+                           {"columns": {"type": "array", "items": _text("Column letter or header"), "minItems": 1, "maxItems": 20}},
+                           lambda a: _change(kind="hide_columns", show=True, **a)),
+    "rename_sheet": Action("rename a sheet or tab", XLSX, "excel_batch", {"name": _text("The new sheet name", maxLength=31)},
+                           lambda a: _change(kind="rename_sheet", **a)),
+    "make_chart": Action("draw a chart from the table", XLSX | {"csv", "tsv"}, "chart_create"),
+    "replace_words": Action("replace a word or phrase everywhere in the document", frozenset({"docx"}), "word_find_replace"),
+    "add_comment": Action("add a comment to a paragraph", frozenset({"docx"}), "word_add_comments"),
+    "compare_documents": Action("show what changed between two documents", frozenset({"docx"}), "word_compare"),
+    "convert_to_pdf": Action("save the document as a PDF", frozenset({"docx"}), "file_convert"),
+    "translate_document": Action("translate the whole document into a new file", frozenset({"docx"}), "document_translate"),
+    "join_pdfs": Action("join several PDFs into one", frozenset({"pdf"}), "pdf_merge"),
+    "take_out_pages": Action("save some pages of the PDF as a new file", frozenset({"pdf"}), "pdf_split"),
+    "black_out_text": Action("black out (hide) names, numbers or words in the PDF", frozenset({"pdf"}), "pdf_redact"),
+    "read_scanned_page": Action("read the text in a scanned page or picture", frozenset({"pdf"}), "pdf_ocr"),
+    "table_to_excel": Action("copy a table from the PDF into Excel", frozenset({"pdf"}), "pdf_extract_tables"),
+    "fill_form": Action("fill in the fields of the PDF form", frozenset({"pdf"}), "pdf_fill_form"),
+    "edit_slide": Action("change the title or text of a slide", frozenset({"pptx"}), "ppt_edit_slide"),
+    "slide_notes": Action("write speaker notes for a slide", frozenset({"pptx"}), "ppt_speaker_notes"),
+    "zip_files": Action("pack the attached files into one ZIP", frozenset({"xlsx", "csv", "tsv", "docx", "pdf", "pptx"}),
+                        "office_package_files"),
+}
+
+# Words for a change. Accents tell Vietnamese words apart (nối is join, nói is say; to is also an English word),
+# so words typed without them count only in phrases that leave no doubt.
+_EDIT = (
+    r"get rid of|remove|delete|drop|take (?:out|away)|cut|clean(?: up)?|sort|in order of|arrange|re-?order|"
+    r"rename|retitle|call (?:the|this|it|sheet)|hide|unhide|colou?r|highlight|shade|mark|paint|flag|add(?! up)|insert|append|"
+    r"change|replace|swap|convert|format|merge|join|combine|stick|glue|staple|split|separate|"
+    r"(?:should|must) (?:be|stay|look|say|read|have|start|end|not)|black out|blank out|redact|censor|anonymi[sz]e|annotate|translate|zip|compress|bundle|freeze|scan(?:ned)?|"
+    r"xoá|xóa|bỏ|loại|sắp xếp|xếp|đổi|sửa|ẩn|hiện lại|tô|bôi|đánh dấu|thêm|chèn|thay|chuyển|gộp|ghép|nối|dán|tách|cắt|"
+    r"che|giấu|dịch|nén|gói|điền|định dạng|cố định|đóng băng|đặt tên|quét|"
+    r"xoa|loai bo|bo (?:het|may|cac|nhung|dong|hang|cot|di|trang)|sap xep|xep (?:lai|theo)|doi (?!tac|thu|song)|sua|"
+    r"an (?:cot|dong|hang|sheet|di)|hien lai|to (?:mau|do|vang|xanh|cam|hong|tim|dam|nhung|cac)|boi|danh dau|"
+    r"them (?:cot|dong|hang|ghi|nhan|binh|chu|mot|1|slide|trang)|chen|thay (?!vi)|chuyen|gop|ghep|noi (?:cac|hai|2|file|may|lai|nhung)|"
+    r"dan (?:cac|hai|2|file|may|lai)|tach|giau|dich|nen (?:cac|hai|2|file|may|lai|thanh|nhung)|"
+    r"dien (?:vao|form|mau|thong)|dinh dang|co dinh|dong bang|dat ten|quet")
+# These fit a question or a reading step just as well, so they count only when no rule knows a step.
+_MAYBE = (
+    r"pull|order|put|show|switch|turn|make|display|extract|copy|get|grab|cover|comment|note|pack|save|export|fill|complete|"
+    r"write|update|fix|correct|edit|move|set|keep|filter|draw|plot|pin|compare|differences?|"
+    r"what(?:['’]s| is| has)? (?:changed|different)|(?:they|he|she|it|anyone|anything) change|"
+    r"(?:nobody|no one) should|as (?:(?:a|an|one|its|own|new|separate) ){0,3}(?:pdf|file|zip|word|"
+    r"excel|docx|xlsx|document)|new (?:document|file|version|copy)|(?:one|single) (?:pdf|file|document)|"
+    r"trích|gom|lưu|xuất|viết|ghi|nhận xét|bình luận|cập nhật|hiển thị|giữ|lọc|vẽ|lấy|làm|đặt|so sánh|khác nhau|khác gì|"
+    r"đừng để|(?:thành|ra) (?:một |1 )?(?:file|pdf|word|excel|bản)|"
+    r"trich|gom|luu|xuat|nhan xet|binh luan|cap nhat|hien thi|chi giu|loc|ve (?:bieu do|do thi|chart|so do)|lay|lam|dat lai|"
+    r"so sanh|khac (?:nhau|gi)|dung de|(?:thanh|ra) (?:mot |1 )?(?:file|pdf|word|excel|ban)")
+_CHANGE = {True: re.compile(rf"\b(?:{_EDIT})\b"), False: re.compile(rf"\b(?:{_EDIT}|{_MAYBE})\b")}
+_QUESTION = re.compile(
+    r"^(?:(?:ok|okay|so|and|then|also|vay|the|con)[, ]+)*(?:how|why|when|where|who|explain|tell me|should|would it|do you|does|"
+    r"did(?! (?:they|he|she|it|anyone|anything) change)|is there|"
+    r"are there|what(?!(?:['’]s| is)? (?:changed|different)|['’]?s? the difference between th(?:e|ese|ose) (?:two|files|versions))|"
+    r"which|can (?:i|we)|could (?:i|we)|thanks?|thank you|summari[sz]e|"
+    r"tai sao|vi sao|lam sao|lam the nao|cach|khi nao|ai|o dau|co nen|giai thich|cam on|tom tat)\b")
+# What normal chat and the reading steps answer: questions, summaries, totals and texts to write.
+_ASKS = re.compile(
+    r"\?$|^(?:hi|hello|hey|yes|no|ok|okay|great|nice|good|sure|continue|go on|chao|vang|da|u|duoc|tiep)\b|"
+    r"\b(?:what|which|who|whose|why|how|when|where|total|sum|average|mean|median|top|counts?|most|least|highest|lowest|best|worst|"
+    r"find|search|look (?:for|at|up)|check|review|analy[sz]e|analysis|list|describe|explain|tell|summar\w+|outline|key points|main points|"
+    r"write|draft|poem|story|think|opinion|thanks?|thank you|translate|"
+    r"gi|nao|ai|sao|co may|bao nhieu|the nao|o dau|tong|trung binh|cao nhat|thap nhat|nhieu nhat|it nhat|dem|tim|kiem tra|xem|doc|phan tich|"
+    r"liet ke|giai thich|mo ta|cho (?:biet|minh biet|toi biet|em biet)|noi ve|tom tat|y chinh|viet|soan|cam on)\b")
+_LEAVE = re.compile(r"\b(?:don['’]?t|do not|without|never|dung|khong(?: can| duoc)?) (?:change|chang|edit|modify|touch|sav|save|overwrite|"
+                    r"sua|doi|thay|dung vao|luu)")
+_DISCUSSED = re.compile(r"\b(?:if (?:i|we)|should (?:i|we)|neu (?:minh|toi|em)|co nen|would it be|what happens|dieu gi xay ra)\b")
+
+
+def plain(text):
+    """Lower case, without Vietnamese accents."""
+    flat = unicodedata.normalize("NFD", text.casefold().replace("đ", "d"))
+    return "".join(c for c in flat if unicodedata.category(c) != "Mn")
+
+
+def wants_change(text, reads=False, attached=False):
+    """A request to do something with a file, as far as words can tell. The model decides which action, if any.
+
+    reads: a rule already found a step that only reads the file, so the words must be clear.
+    attached: the file came with this message, so anything that is not plainly a question may be about changing it."""
+    if not action_text(text):
+        return False
+    _, current = request_parts(text)
+    current = " ".join(mask_literals(LINK.sub(" ", unicodedata.normalize("NFC", current))).casefold().split())
+    flat = plain(current)
+    if _QUESTION.match(flat) or _LEAVE.search(flat) or _DISCUSSED.search(flat) or office_scope.PREVIEW.search(flat):
+        return False
+    return bool(_CHANGE[reads].search(current)) or (attached and not reads and " " in flat and not _ASKS.search(flat))
+
+
+def offered(files, tools):
+    """The actions that fit these files and that this account may use."""
+    from .office_chat import ext
+    types = {ext(f) for f in files}
+    counts = {t: sum(ext(f) == t for f in files) for t in types}
+    menu = {}
+    for name, action in ACTIONS.items():
+        if action.op not in tools or not action.files & types:
+            continue
+        if name == "compare_documents" and counts.get("docx", 0) < 2 or name == "join_pdfs" and counts.get("pdf", 0) < 2:
+            continue
+        menu[name] = action
+    return menu
+
+
+def pick(backend, messages, question, files, menu, cancel, charge):
+    """The name of one action, or None if normal chat should answer."""
+    lines = [f"- {name}: {action.label}" for name, action in menu.items()]
+    schema = {"type": "object", "additionalProperties": False, "required": ["action"],
+              "properties": {"action": {"type": "string", "enum": [*menu, "none"]}}}
+    spec = {"type": "function", "function": {"name": "choose_action", "parameters": schema,
+                                             "description": "Choose what to do with the attached file."}}
+    system = ("The user attached files and wrote a request, in English or in Vietnamese with or without accents. "
+              "Choose the one action that does what they ask. Choose none if no action does exactly that, or if they ask a "
+              "question, want text in the chat, or only talk about the file.\nActions:\n" + "\n".join(lines) + "\n- none: anything else")
+    ask = [{"role": "system", "content": system},
+           {"role": "user", "content": "Files: " + ", ".join(f["name"] for f in files[:10]) + "\nRequest: " + question[-2000:]}]
+    calls = []
+    for piece in backend.stream(ask, cancel, tools=[spec], tool_choice="required", parallel_tool_calls=False, temperature=0,
+                                max_tokens=64, template_kwargs={"enable_thinking": False}):
+        if isinstance(piece, dict):
+            calls.extend(piece.get("tool_calls") or [])
+            charge(piece)
+    try:
+        name = arguments(calls[0]["function"].get("arguments", "{}"), schema)["action"]
+    except (IndexError, KeyError, TypeError, ValueError):
+        return None
+    return name if name in menu else None
+
+
+def spec(action, sheets):
+    """The fields the model fills in, with the file's real headers, and what is already known."""
+    headers = list(dict.fromkeys(h for s in sheets for h in s.get("first_30_headers", []) if h.strip()))
+    props, required = {}, []
+    for key, field in action.fields.items():
+        optional = isinstance(field, dict) and "optional" in field
+        field = field["optional"] if optional else field
+        if field == HEADER:
+            field = {"type": "string", "enum": headers} if headers else _text("Exact column header")
+        props[key] = field
+        if not optional:
+            required.append(key)
+    bound = {"sheet": sheets[0]["sheet"]} if len(sheets) == 1 else {}
+    if len(sheets) > 1:
+        props["sheet"] = {"type": "string", "enum": [s["sheet"] for s in sheets]}
+        required.append("sheet")
+    return {"type": "object", "properties": props, "additionalProperties": False, "required": required}, bound
+
+
+def build(action, args, sheets):
+    """The operation's own arguments from the model's fields."""
+    from openpyxl.utils import get_column_letter
+    args = dict(args)
+    name = args.pop("sheet", "")
+    sheet = next((s for s in sheets if s["sheet"] == name), sheets[0] if sheets else {})
+    if action is ACTIONS["replace_value"]:
+        args["used"] = f"A1:{get_column_letter(max(1, sheet.get('columns') or 1))}{max(1, sheet.get('rows') or 1)}"
+    return {"sheet": sheet.get("sheet", "") if action.files == XLSX or len(sheets) > 1 else "", **action.build(args)}
+
+
+def summary(args):
+    """The fields the model filled in, for the message under the new file."""
+    shown = [f"{key.replace('_', ' ')}: {', '.join(map(str, value)) if isinstance(value, list) else value}"
+             for key, value in args.items() if isinstance(value, (str, int, float, list)) and str(value)
+             and key not in ("file_id", "file_ids", "filename")]
+    return f" ({'; '.join(shown)[:300]})" if shown else ""

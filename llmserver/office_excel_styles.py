@@ -141,6 +141,7 @@ _NEGATIVE = re.compile(
 _FORMATS = [
     ("usd", r"usd|us dollars?|dollars?|us currency"),
     ("vnd", r"vnd|vietnamese dong|dong viet nam"),
+    ("eur", r"eur|euros?"),
     ("currency", r"currency|tien te|tien"),
     ("accounting", r"accounting|ke toan"),
     ("percent", r"percent(?:age)?s?|phan tram"),
@@ -361,7 +362,7 @@ def _attributes(words):
     for key, pattern in _FORMATS:
         rx = re.compile(r"\b(?:"+pattern+r")\b")
         if rx.search(words):
-            if key == "currency" and attrs.get("format") in ("usd", "vnd"):
+            if key == "currency" and attrs.get("format") in ("usd", "vnd", "eur"):
                 pass
             elif key == "date" and re.search(r"\b(?:dd/mm/yyyy|mm/dd/yyyy|dd-mmm-yyyy)\b", words):
                 pass

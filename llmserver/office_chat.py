@@ -12,7 +12,7 @@ from pathlib import Path
 from time import perf_counter
 
 from . import (office_actions, office_cells, office_drafts, office_excel, office_excel_filters, office_excel_router,
-               office_plan, office_queries,
+               office_menu, office_plan, office_queries,
                office_scope, office_semantics, office_workflows, state as shared)
 from .admission import estimate_tokens
 from .backends import text_only
@@ -585,6 +585,9 @@ class OfficeChat:
     blocked = False
     clarify = False
     advanced = None
+    chosen = ""
+    menu = rule = action = sheets = None  # No rule fits: the model picks from the menu, or the rule's reading step runs.
+    spent = None  # Tokens another choice already used
     stages = ()  # A direct single-tool selection can run without a compiled plan.
 
     @classmethod
@@ -592,6 +595,36 @@ class OfficeChat:
         """The Office steps for a chat request, or None when normal chat should answer it."""
         tools = shared.TOOLS.office_operations(user)
         files = [m for fid in dict.fromkeys(ids) if (m := shared.FILES.get(user["id"], fid))]
+        instance = cls.by_rule(user, messages, files, tools, web, helpers, uploads)
+        return cls.by_menu(user, messages, files, tools, instance) or instance
+
+    @classmethod
+    def by_menu(cls, user, messages, files, tools, rule):
+        """Let the model choose when the user asks for a change and the rules found none."""
+        if rule and (rule.blocked or rule.clarify or rule.advanced or any(tools[n].writes for n in rule.requested)):
+            return None
+        text = _latest(messages)
+        attached = "</file>" in str(messages[-1].get("content", ""))
+        if not files or not text or not office_menu.wants_change(text, bool(rule), attached):
+            return None
+        scope = office_cells.source_text(request_parts(text)[1])
+        files = [f for f in files if mentions_file(scope, f["name"])] or files
+        menu = office_menu.offered(files, tools)
+        if not menu:
+            return None
+        instance = cls()
+        instance.menu, instance.rule, instance.files, instance.tools = menu, rule, files, tools
+        instance.use(user, messages, attached)
+        return instance
+
+    def use(self, user, messages, attached):
+        from office_tools._mcp_files import Store
+        self.store, self.user = Store(shared.FILES, user["id"]), user
+        self.background, self.question = request_parts(request_text(messages))
+        self.attached, self.body, self.results = attached, messages[-1].get("content", ""), {}
+
+    @classmethod
+    def by_rule(cls, user, messages, files, tools, web, helpers, uploads):
         from office_tools._mcp_files import Store
         instance = cls.from_inputs(messages, tools, files, web)
         if instance:
@@ -748,7 +781,8 @@ class OfficeChat:
         # An explicitly named source must not fall back to some other attachment.
         if any(re.search(r"\w\." + re.escape(suffix) + r"\b", question) for suffix in formats or {ext(f) for f in files}):
             return []
-        if len(files) > 1 and re.search(r"\b(last|latest|most recent|vừa tạo|mới nhất)\b", question):
+        if len(files) > 1 and name not in ("pdf_merge", "word_compare", "office_package_files") and re.search(
+                r"\b(last|latest|most recent|vừa tạo|mới nhất)\b", question):
             return files[-1:]
         return files
 
@@ -771,7 +805,40 @@ class OfficeChat:
             if groups:
                 fields["group_by"] = {"type": "string", "enum": groups}
 
+    def choose(self, backend, messages, cancel, charge):
+        """The model's pick from the menu becomes the only step. False if none fits."""
+        name = office_menu.pick(backend, messages, self.question, self.files, self.menu, cancel, charge)
+        if not name:
+            return False
+        self.action = self.menu[name]
+        self.stages, self.requested = [(self.action.op,)], frozenset({self.action.op})
+        self.files = [f for f in self.files if ext(f) in self.action.files]
+        return True
+
+    def action_spec(self):
+        """The fields of the chosen action, with the headers of the attached file."""
+        if len(self.files) != 1:
+            raise ValueError("Which file should I use? Please specify one filename.")
+        file, op = self.files[0], self.action.op
+        if self.sheets is None:
+            self.sheets = []
+            if ext(file) == "xlsx":
+                found = self.dispatch("excel_inspect", {"file_id": file["id"]})
+                if not found["success"]:
+                    raise ValueError(found["error"]["message"])
+                self.sheets = found["data"]["sheets"]
+            elif headers := preview_headers(file, self.body):
+                self.sheets = [{"sheet": "", "first_30_headers": headers}]
+        schema, bound = office_menu.spec(self.action, self.sheets)
+        bound["file_id"] = file["id"]
+        if not schema["properties"]:
+            bound.update(office_menu.build(self.action, {}, self.sheets))
+        return {"type": "function", "function": {"name": PUBLIC[op], "description": self.action.label.capitalize() + ".",
+                                                  "parameters": schema}}, bound
+
     def spec(self, name):
+        if self.action and self.action.fields is not None:
+            return self.action_spec()
         tool = self.tools[name]
         writing = name in ("excel_write", "excel_batch") or bool(
             self.advanced and self.advanced[1].get("analysis", {}).get("kind") == "preview")
@@ -1155,7 +1222,7 @@ class OfficeChat:
         # arguments (especially rows of a table) when a small model sees an empty schema.
         bound_step = len(group) == 1 and not (
             offers[group[0]][0]["function"]["parameters"]["properties"])
-        if (planned or self.advanced) and bound_step:
+        if (planned or self.advanced or self.action) and bound_step:
             op = group[0]
             bound = offers[op][1]
             validate_operation(op, bound)
@@ -1197,6 +1264,10 @@ class OfficeChat:
                 name = names[name]
                 spec, bound = offers[name]
                 args = arguments(fn.get("arguments", "{}"), spec["function"]["parameters"])
+                if self.action:
+                    self.chosen = office_menu.summary({**bound, **args})
+                if self.action and self.action.build:
+                    args = office_menu.build(self.action, {**args, **{k: v for k, v in bound.items() if k == "sheet"}}, self.sheets)
                 if name == "word_create" and "content" in args:
                     office_drafts.check_body(self.question, args["content"])
                 if name == "ppt_create" and "slides" in args:
@@ -1229,6 +1300,8 @@ class OfficeChat:
         name = next(reversed(self.results))
         data = self.results[name]
         notes = [office_workflows.text(n) for n in dict.fromkeys(d.get("note") for d in self.results.values()) if n]
+        if self.action and not notes:  # The model chose, so say what: the person can check it at a glance.
+            notes = ["Chosen action: " + office_workflows.text(self.action.label + self.chosen) + "."]
         if any(n in office_workflows.LABELS for n in self.results):
             lines = [office_actions.readout(n, data) for n, data in self.results.items()
                      if n in office_actions.LABELS and not self.tools[n].writes]
@@ -1322,6 +1395,21 @@ class OfficeChat:
             yield "An Office action is unavailable. Check tool permissions and web access."
             yield {"finish_reason": "stop"}
             return
+        total = self.spent or {}
+
+        def charge(piece):
+            add_usage(total, piece)
+
+        if self.menu:
+            chosen = self.choose(backend, messages, cancel, charge)
+            if cancel.is_set():
+                return
+            if not chosen:
+                if not self.rule:
+                    return total
+                self.rule.spent = total
+                handed_over = yield from self.rule.stream(backend, messages, cancel, policy, opts, add_usage)
+                return handed_over
         with measure("plan_prepare"):
             graph, frame = self.prepare(plan)
         if policy:
@@ -1329,11 +1417,7 @@ class OfficeChat:
         if plan and plan.preview:
             yield {"finish_reason": "stop"}
             return
-        total = {}
         finish = "stop"
-
-        def charge(piece):
-            add_usage(total, piece)
 
         def hand_over():
             # An approved or resumed plan cannot gain other tools, and a saved file must not be made twice.
