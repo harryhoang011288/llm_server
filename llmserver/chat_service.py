@@ -224,7 +224,8 @@ class GenerationService:
             from .tool_routing import _latest
             prompt = _latest(msgs)
             ids = req.office_file_ids if req.office_file_ids is not None else (req.file_ids or [])[-20:]
-            if action_text(prompt) and (office := await asyncio.to_thread(
+            from .office_excel_followup import metric
+            if (action_text(prompt) or len(msgs) > 1 and metric(prompt)) and (office := await asyncio.to_thread(
                     OfficeChat.for_request, user, msgs, ids, req.web_search, srv_tools or (), files)):
                 opts["office"] = office
             if not allow_writers(prompt):

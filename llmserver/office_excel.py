@@ -289,7 +289,7 @@ def _export_selection(text):
         return "data_filter", dict(sheet=unquote(match[1]), query=dict(kind="filter", **conditions)), ()
 
 
-def parse(question):
+def _strict(question):
     """Return (operation, arguments, explicit source names) only for a complete instruction."""
     text = _POLITE.sub("", question.strip()).strip().rstrip(".!?").rstrip()
     sheet = ""
@@ -378,6 +378,29 @@ def parse(question):
         if m[5]:
             query["column"] = unquote(m[5])
         return "data_filter", dict(query=query), (m[2], m[3])
+
+
+def parse(question, *, xlsx=True):
+    """Keep explicit MCP forms first, then recognize complete conversational requests."""
+    from . import office_excel_language as language
+    if plan := _strict(question):
+        return plan
+    if not xlsx or len(question) > 1800:
+        return
+    if plan := language.conversational(question):
+        return plan
+    preview = re.match(r"(?:preview(?: only)?|xem truoc)(?: *: *| +)", language.fold(question))
+    text = question[preview.end():] if preview else question
+    from . import office_excel_filters, office_excel_styles
+    plan = language.formula_edit(text) or office_excel_styles.parse(text)
+    if not plan and not preview:
+        export = office_excel_filters.parse(question)
+        if export:
+            export[1]["query"]["arithmetic"] = True
+        return export
+    if plan and preview:
+        return language.Request(plan[0], plan[1]["sheet"], {"changes": plan[1]["changes"]}, preview=True).plan()
+    return plan
 
 
 def bind(plan, files):

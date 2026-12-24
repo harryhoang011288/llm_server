@@ -193,19 +193,44 @@ def test_table_exports_read_amounts():
                                           ["Mismatch", 9500, 9000, 500]]
 
 
-def test_cell_ranges_read_amounts():
+def xlsx(*rows):
     book, raw = Workbook(), BytesIO()
-    for row in (["45.000", 1.5, "12.5"], ["50.000", 2.5, "7.25"]):
+    for row in rows:
         book.active.append(row)
     book.save(raw)
-    files = Files({"range.xlsx": raw.getvalue()})
+    return raw.getvalue()
+
+
+def test_projections_read_amounts():
+    """"If Price rose 10%, what would the total be?" and saving that answer to a file."""
+    files = Files({"items.tsv": tsv(["Item", "Price", "Cost"], ["A", "45.000", "30.000 ₫"], ["B", "50.000", "9.500 ₫"]),
+                   "range.xlsx": xlsx(["45.000", "12.5"], ["50.000", "7.25"])})
+
+    def ask(name, **options):
+        return operations()["data_analyze"].func(dict(file_id=name, analysis=dict(kind="scenario", percent=10, **options)),
+                                                 Pending(files))
+
+    result = ask("items.tsv", column="Price", cost_column="Cost")
+    assert (result["current_total"], result["projected_total"]) == (55500, 65000) and BIG in result["note"]
+    result = ask("range.xlsx", range="A1:B2")
+    assert result["current_total"] == 95019.75 and result["projected_total"] == 104521.725 and BIG in result["note"]
+    assert result["rows"][:2] == [["A1", 45000, 49500], ["B1", 12.5, 13.75]]
+    for analysis, value in ((dict(kind="scenario", percent=10, range="A1:A2"), 104500),
+                            (dict(kind="range", range="A1:A2", statistics=["sum"]), 95000)):
+        result, saved = step(files, "data_filter", file_id="range.xlsx", query=dict(kind="result", analysis=analysis))
+        assert value in saved[1] and BIG in result["note"] and ".." not in result["note"]
+
+
+def test_cell_ranges_read_amounts():
+    files = Files({"range.xlsx": xlsx(["45.000", 1.5, "12.5"], ["50.000", 2.5, "7.25"])})
 
     def ask(area, *statistics):
         return operations()["data_analyze"].func(dict(file_id="range.xlsx", analysis=dict(
             kind="range", range=area, statistics=list(statistics))), Pending(files))
 
-    result = ask("A1:A2", "sum", "max", "distinct")
-    assert result["statistics"] == dict(sum=95000, max=50000, distinct=2) and BIG in result["note"]
+    result = ask("A1:A2", "sum", "max", "distinct", "unique")
+    assert result["statistics"] == dict(sum=95000, max=50000, distinct=2, unique=[["45.000"], ["50.000"]])
+    assert BIG in result["note"]
     assert ask("A1:C2", "sum")["statistics"]["sum"] == 95023.75  # each column has its own style
     assert "note" not in ask("B1:C2", "sum")
 

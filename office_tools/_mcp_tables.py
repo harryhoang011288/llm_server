@@ -76,8 +76,8 @@ def excel_inspect(store, file_id: FileId, detail: dict | None = None):
 
 
 @tool
-def excel_read(store, file_id: FileId, cell_range: str, sheet: str = ""):
-    """Read an XLSX A1 range like A1:D20, up to 100 rows and 30 columns. Formulas are shown as text."""
+def excel_read(store, file_id: FileId, cell_range: str, sheet: str = "", arithmetic: bool = False):
+    """Read an XLSX A1 range like A1:D20, up to 100 rows and 30 columns. Formulas are text unless arithmetic is enabled."""
     from openpyxl.utils import range_boundaries
 
     require(re.fullmatch(r"[A-Za-z]{1,3}[1-9]\d{0,6}(:[A-Za-z]{1,3}[1-9]\d{0,6})?", cell_range),
@@ -86,6 +86,10 @@ def excel_read(store, file_id: FileId, cell_range: str, sheet: str = ""):
     require(0 <= c-a < 30 and 0 <= d-b < 100 and c <= 16384 and d <= 1048576, "Use a smaller valid range.")
     with workbook(store, file_id) as book:
         ws = worksheet(book, sheet)
+        if arithmetic:
+            from ._excel_arithmetic import read_rows
+            rows = read_rows(ws, min_col=a, min_row=b, max_col=c, max_row=d)
+            return {"sheet": ws.title, "rows": list(rows)}
         return {"sheet": ws.title, "rows": [values(row) for row in ws.iter_rows(
             min_col=a, min_row=b, max_col=c, max_row=d, values_only=True)]}
 
@@ -172,11 +176,12 @@ _tables = OrderedDict()
 _table_lock = Lock()
 
 
-def table(store, file_id, sheet="", *, header_row=1, cell_range=""):
+def table(store, file_id, sheet="", *, header_row=1, cell_range="", arithmetic=False):
+    require(type(arithmetic) is bool, "Specify arithmetic as true or false.")
     meta = store.get(file_id)
     if not getattr(store, "cache_tables", False):
-        return _read_table(store, file_id, sheet, header_row, cell_range)
-    key = (store.user, file_id, meta["created"], sheet, header_row, cell_range)
+        return _read_table(store, file_id, sheet, header_row, cell_range, arithmetic)
+    key = (store.user, file_id, meta["created"], sheet, header_row, cell_range, arithmetic)
     with _table_lock:
         now = monotonic()
         while _tables and next(iter(_tables.values()))[0] <= now:
@@ -185,7 +190,7 @@ def table(store, file_id, sheet="", *, header_row=1, cell_range=""):
     if cached:
         _, headers, rows = cached
         return list(headers), [list(row) for row in rows]
-    headers, rows = _read_table(store, file_id, sheet, header_row, cell_range)
+    headers, rows = _read_table(store, file_id, sheet, header_row, cell_range, arithmetic)
     if (len(headers)*(len(rows)+1) <= 10000 and
             sum(len(str(v)) for row in [headers, *rows] for v in row) <= 100000):
         with _table_lock:
@@ -196,7 +201,7 @@ def table(store, file_id, sheet="", *, header_row=1, cell_range=""):
     return headers, rows
 
 
-def _read_table(store, file_id, sheet, header_row=1, cell_range=""):
+def _read_table(store, file_id, sheet, header_row=1, cell_range="", arithmetic=False):
     from ._excel_navigation import table_bounds
     require(type(header_row) is int and 1 <= header_row <= 1048576, "Use a positive header row.")
     ext = store.get(file_id)["name"].lower().rsplit(".", 1)[-1]
@@ -216,11 +221,15 @@ def _read_table(store, file_id, sheet, header_row=1, cell_range=""):
         with workbook(store, file_id) as book:
             ws = worksheet(book, sheet)
             bounds = table_bounds(ws, header_row, cell_range)
-            rows = []
-            for row in ws.iter_rows(**bounds):
-                require(all(c.data_type not in ("f", "e") for c in row),
-                        "Formula or error cells found. Export values before analysis.")
-                rows.append(values(c.value for c in row))
+            if arithmetic:
+                from ._excel_arithmetic import read_rows
+                rows = list(read_rows(ws, **bounds, header=True))
+            else:
+                rows = []
+                for row in ws.iter_rows(**bounds):
+                    require(all(c.data_type not in ("f", "e") for c in row),
+                            "Formula or error cells found. Export values before analysis.")
+                    rows.append(values(c.value for c in row))
     require(rows, "Empty table.")
     headers = [str(v).strip() if v is not None else "" for v in rows[0]]
     require(all(headers) and len(set(headers)) == len(headers), "First row must contain unique, nonblank headers.")
