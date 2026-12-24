@@ -26,9 +26,9 @@ def register(app, deps):
     @app.post("/v1/embeddings")
     async def embeddings(body: dict, request: Request):
         vecs, toks = await do_embed(body.get("input"), request, "embeddings")
-        return {"object": "list", "model": embedder.name,
-                "data": [{"object": "embedding", "index": i, "embedding": v} for i, v in enumerate(vecs)],
-                "usage": {"prompt_tokens": toks, "total_tokens": toks}}
+        return JSONResponse({"object": "list", "model": embedder.name,
+                             "data": [{"object": "embedding", "index": i, "embedding": v} for i, v in enumerate(vecs)],
+                             "usage": {"prompt_tokens": toks, "total_tokens": toks}})
 
     @app.get("/v1/models")
     def models():

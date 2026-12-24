@@ -46,7 +46,7 @@ def generation_error_status(exc):
     return 504 if isinstance(exc, TimeoutError) else 500
 
 
-async def _until_disconnect(receive, generate):
+async def until_disconnect(receive, generate):
     """Watch for disconnects even while waiting for a slot or the first token."""
     async def disconnected():
         # Both routes have already consumed the entire request body.
@@ -70,7 +70,7 @@ async def _until_disconnect(receive, generate):
 
 async def prepare_input(request, fn, *args):
     """Drop an unfinished document job when the client leaves before admission."""
-    value = await _until_disconnect(request.receive, lambda: cancellable(fn, *args))
+    value = await until_disconnect(request.receive, lambda: cancellable(fn, *args))
     if value is None:
         raise HTTPException(499, "Client disconnected")
     return value
@@ -117,7 +117,7 @@ class GenerationResponse(StreamingResponse):
                 await self.stream_response(forward)
 
         try:
-            await _until_disconnect(receive, run)
+            await until_disconnect(receive, run)
         except QueueFull:
             if started:  # the shutdown deadline expired while queued
                 error = {"error": {"message": "Server shutting down"}}
@@ -138,7 +138,7 @@ async def collect(request, generation: Generation, checker=None):
         return await generation.collect(checker)
 
     try:
-        result = await _until_disconnect(request.receive, run)
+        result = await until_disconnect(request.receive, run)
     except QueueFull:
         raise HTTPException(status_code=503, detail="Server busy, try again shortly")
     if result is None:
