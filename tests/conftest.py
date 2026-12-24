@@ -55,23 +55,39 @@ class Server:
     def __init__(self, folder: Path, args=(), env=None, config=None, wait_status=("ok",), port=None):
         self.dir = folder
         self.dir.mkdir(parents=True, exist_ok=True)
-        self.port = port or free_port()
         self.config = self.dir / "config.json"
-        self.config.write_text(json.dumps({"port": self.port, **(config or {})}))
         self.log_path = self.dir / "server.log"
+        # A test that runs at the same time can take the port first. This server then ends, and the other one answers.
+        for _ in range(1 if port else 3):
+            self.port = port or free_port()
+            if self._start(args, env, config):
+                break
+            self.stop()
+        else:
+            raise RuntimeError("server didn't start:\n" + self.log()[-3000:])
+        self.url = f"http://127.0.0.1:{self.port}"
+        try:
+            self.health = wait_http(self.url + "/health", ok_status=wait_status)
+        except TimeoutError:
+            self.stop()
+            raise RuntimeError("server didn't start:\n" + self.log()[-3000:])
+        self.client = httpx.Client(base_url=self.url, timeout=60)
+
+    def _start(self, args, env, config) -> bool:
+        """False when the server ended before it had its port."""
+        self.config.write_text(json.dumps({"port": self.port, **(config or {})}))
         cmd = [sys.executable, str(SERVER), "serve", "--port", str(self.port), "--config", str(self.config),
                "--log-dir", str(self.dir / "logs"), "--kb-dir", str(self.dir / "knowledge"), *map(str, args)]
         e = {**os.environ, "FAKE_LOAD_SECONDS": "0.3", "LLM_MCP_WORKER_PORT": "0", **(env or {})}
         flags = subprocess.CREATE_NEW_PROCESS_GROUP if IS_WIN else 0
         self._log = open(self.log_path, "w")
         self.proc = subprocess.Popen(cmd, stdout=self._log, stderr=subprocess.STDOUT, env=e, creationflags=flags)
-        self.url = f"http://127.0.0.1:{self.port}"
-        try:
-            self.health = wait_http(self.url + "/health", ok_status=wait_status)
-        except TimeoutError:
-            self.stop()
-            raise RuntimeError("server didn't start:\n" + self.log_path.read_text()[-3000:])
-        self.client = httpx.Client(base_url=self.url, timeout=60)
+        end = time.time() + 30
+        while "Started server process" not in self.log() and time.time() < end:
+            if self.proc.poll() is not None:
+                return False
+            time.sleep(0.05)
+        return True
 
     # ---- HTTP helpers
     def get(self, path, **kw):

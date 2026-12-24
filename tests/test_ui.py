@@ -3,6 +3,7 @@
 Setup once:  pip install playwright && python -m playwright install chromium
 Use another Chromium/Chrome with:  set PLAYWRIGHT_CHROMIUM=C:\\path\\to\\chrome.exe
 """
+import functools
 import os
 import subprocess
 import sys
@@ -24,6 +25,9 @@ def browser():
                                   args=["--no-sandbox"])
         except Exception as e:  # browser not installed
             pytest.skip(f"Chromium not available: {e}")
+        # Answers replaced with route() are missed when the service worker takes over the page at that moment.
+        # test_installable_as_an_app covers the worker, in a browser of its own.
+        b.new_context = functools.partial(b.new_context, service_workers="block")
         yield b
         b.close()
 
@@ -419,9 +423,7 @@ def test_stop_while_queued(browser, make_server):
 
 
 def test_manual_release_check(browser, make_server, request):
-    # Keep the mocked POST under Playwright's control from the first navigation.
-    # The separate installability test exercises the real service worker.
-    ctx = browser.new_context(viewport={"width": 1100, "height": 800}, service_workers="block")
+    ctx = browser.new_context(viewport={"width": 1100, "height": 800})
     request.addfinalizer(ctx.close)
     endpoint = "**/app/v1/settings/check-update"
     ctx.route(endpoint, lambda route: route.fulfill(json={"latest": "2.0.0", "available": True}))
