@@ -725,7 +725,7 @@ and `errors` arrays even after HTTP 200. A batch can succeed for some files only
 | POST | `/v1/files/extract` | Multipart `file` (+ optional `keep=true`) → `{name, text, chars, tokens_estimate, truncated}` (+ `id` when kept, for `file_ids`; `keep_error` if it couldn't be kept; for a kept spreadsheet longer than 50 rows a sheet also `preview` + `preview_tokens`: the first rows of each sheet with a note that `analyze_table` reads the whole file). Max 30 MiB, text capped at 1,000,000 chars; Word/Excel files that unpack to more than 200 MB (or hold a non-sheet part over 50 MB) are refused with `400`. |
 | POST | `/v1/kb/search` | `{query, collections?, k?=5 (max 20), min_similarity?}` → `{query, results:[{doc_id, name, collection, page, text, score}]}`. |
 
-Both `/v1/embeddings` and `/api/embed` accept a string or a nonempty array of strings.
+Both `/v1/embeddings` and `/api/embed` accept a string or a nonempty array of up to 2,048 strings.
 Invalid inputs and engine input rejections return 400. If the engine rejects a combined
 batch, the server retries smaller groups split at request boundaries. Temporary engine
 failures return 503.
@@ -2064,6 +2064,7 @@ each with its own temporary folder, and replace external systems with fakes:
 
 | `test_tools.py` | Calculator (and what it refuses), date/time zones, which links `read_url` may open, plugin loading (problems, name clashes, no `__pycache__`), time limit and output cap, on/off and member permissions; app tools streaming and not, round trip with matching ids, parallel calls, `tool_choice` (named → `required`, `none`), app + server tools together (only app calls returned, same name → app's wins), tool events and usage over rounds, `read_url` against a local page, admin endpoints vs members and keys, tool results not counted as messages, Ollama `tools`, the OpenAI Python SDK (round trip + streaming), tools folder in backups |
 
+| `test_throughput.py` | Embedding queue: combining, splitting, two calls at once, an engine that hangs, apps that hang up; prompt cache budget; database work off the event loop |
 | `test_units.py` | Helpers imported directly, no servers (~1 s): think splitting, message shapes, file extraction, chunking, DuckDuckGo parsing, host/origin/proxy checks, session tokens, password hashing, engine required |
 
 Commands: `python tools/check.py` is the one check (ruff, PowerShell rules, both installer builds, `bash -n` + shellcheck,
@@ -2218,13 +2219,25 @@ connection. Each inference has its own cancellable connection and reuses the eng
 HTTP client TLS context to avoid reloading the trust store on every request.
 Responses wait for their usage commit. Synchronous FastAPI routes already run in workers.
 
-**Embedding batches.** The OpenAI and Ollama embedding endpoints share one FIFO queue. The
-oldest request starts a 4 ms window. A batch combines up to 16 inputs and 1536 UTF-8 bytes.
-Larger individual requests run alone. A full queue (128 pending requests) returns HTTP 503.
+**Embedding queue.** The OpenAI and Ollama embedding endpoints share one FIFO queue
+(`EmbeddingBatcher`). Small requests are combined: the oldest one starts a 4 ms window, and a batch
+holds up to 16 inputs and 1536 UTF-8 bytes. A request over 16 inputs or 8192 bytes is worked through
+in pieces of that size, one after another. Each piece waits at the end of the queue again, so other
+requests get their turn in between. Knowledge searches ask the engine directly and wait only for the
+calls that are running. A longer text goes alone. A request over 2,048 inputs returns HTTP 400.
+
+At most two engine calls run at once, so one that hangs doesn't hold up the others. A full queue
+(128 waiting) refuses new requests with HTTP 503. A queue that moves has no time limit, because a slow
+machine needs longer. When no call ends for 30 seconds (120 without a GPU, where chat replies slow the
+engine down), waiting requests get HTTP 503. The call that hangs keeps its place until the engine
+answers or its own limit of 120 seconds ends it. When an app hangs up, its waiting texts leave the
+queue and the rest of its request isn't sent to the engine.
+
 Results are validated by index and split by original input counts. Input rejections (400, 413,
 422) split the failed group in half at request boundaries and retry each half. Successful
 groups stay together. A cancelled request cannot shift another caller's vectors.
-The knowledge base keeps its own indexing batches. Set `embed_batch_ms` to 0 to bypass the queue.
+The knowledge base keeps its own indexing batches. Set `embed_batch_ms` to 0 to stop combining small
+requests. The other limits still apply.
 
 **Prompt cache.** Set `prompt_cache_mb` to override the automatic budget. Zero also sends
 `cache_prompt: false` on chat requests. Omit the setting for the automatic budget below.

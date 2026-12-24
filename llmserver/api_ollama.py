@@ -179,7 +179,7 @@ def register(app, deps):
     async def ollama_embed(request: Request):
         body = await json_body(request)
         vecs, toks = await do_embed(body.get("input"), request, "ollama embed")
-        return {"model": embedder.name, "embeddings": vecs, "prompt_eval_count": toks}
+        return JSONResponse({"model": embedder.name, "embeddings": vecs, "prompt_eval_count": toks})
 
     @app.post("/api/embeddings")
     async def ollama_embeddings_legacy(request: Request):

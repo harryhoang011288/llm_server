@@ -666,6 +666,9 @@ For direct launches, use the flags above or `LLM_PROMPT_CACHE_MB` and `LLM_EMBED
 - Concurrent OpenAI and Ollama embedding requests share a short batching window. Set it to 0
   for latency-sensitive single requests. The window accepts 0–1000 ms. Waiting behind other
   work can add time beyond this window.
+- An app can send up to 2,048 texts in one embedding request. The server works through a big
+  request in pieces of up to 16 texts or 8 KB, so other apps and knowledge searches get their
+  turn in between.
 
 To compare settings, use a **local test instance** with the same model and input sizes for each
 run. These calls count toward usage. Repeat the runs after the model has warmed up.

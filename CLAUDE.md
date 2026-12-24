@@ -173,6 +173,7 @@ tests/test_draft_selfcheck.py  Draft model (when/why not, flags, Settings, fallb
 tests/test_takeover.py   Engines passed on to the next server, loaded again when something changed, never left behind
 tests/test_handover.py   Port kept open while servers are replaced, closed installer, apps wait for a loading model
 tests/test_robustness.py Hostile or slow web pages, page policy, indexing, embedding engine, backup and service recovery
+tests/test_throughput.py Embedding queue (combining, splitting, limits, hang-ups), prompt cache budget, database work off the loop
 tests/test_units.py      Fast unit tests for helpers (no servers): think splitting, file extraction, chunking,
                          DuckDuckGo parsing, host/origin checks, sessions, passwords
 tests/test_linux_cpu.py  CPU engine flags, CPU presets/fit labels, engine-pick (release names), tray CPU build,

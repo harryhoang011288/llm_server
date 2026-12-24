@@ -57,6 +57,8 @@
 - Delete a member's files, saved plans and background replies with the account, and stop replies that are still running. Delete expired files while the server runs. Both waited for a restart.
 - Delete a knowledge base folder only when the collection exists. An admin request with a name like `..` deleted all collections' files.
 - Answer malformed API requests with HTTP 400 and the reason instead of HTTP 500.
+- Work through a big embedding request in pieces of up to 16 texts or 8 KB, so other apps and knowledge searches get their turn in between. They waited until it was finished, 32 seconds in a test with 300 texts. One request may hold up to 2,048 texts.
+- Stop a big embedding request when its app hangs up. Make at most two calls to the embedding engine at once. Answer HTTP 503 when that engine finishes nothing for 30 seconds (two minutes without a GPU).
 - Require FastAPI 0.133 and Starlette 1.0.1. With older versions a forged address could skip the sign-in. The access check no longer depends on it.
 - Publish MCP tool schemas without top-level conditions, which several clients and model APIs refuse.
 - Accept drafts that word opening hours differently ("9:00" for "9 am", "Saturday and Sunday" for "weekends") and refuse wrong hours. Requests for one slide or for more than 21 slides work again. The model chooses the size.

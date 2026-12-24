@@ -46,6 +46,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
     from fastapi.staticfiles import StaticFiles
 
     from contextlib import asynccontextmanager, suppress
+    from .api_generation import until_disconnect
 
     batches = EmbeddingBatcher(embedder, embed_batch_ms) if embedder else None
 
@@ -433,6 +434,8 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
             texts = [texts]
         if not isinstance(texts, list) or not texts or not all(isinstance(t, str) for t in texts):
             raise HTTPException(400, "'input' must be a string or a nonempty list of strings")
+        if len(texts) > EmbeddingBatcher.MAX_TEXTS:
+            raise HTTPException(400, f"At most {EmbeddingBatcher.MAX_TEXTS:,} texts per request")
         if problem := json_problem(texts):
             raise HTTPException(400, problem)
         if not embedder:
@@ -443,7 +446,9 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
         await reserve(request, cost=toks, endpoint=endpoint)
         t0 = time.time()
         try:
-            vecs = await batches.embed(texts)
+            vecs = await until_disconnect(request.receive, lambda: batches.embed(texts))
+            if vecs is None:
+                raise HTTPException(499, "Client disconnected")  # the rest of its texts isn't sent to the engine
         except BaseException as e:
             await rec(request, embedder.name, endpoint, ok=False)
             if not isinstance(e, RuntimeError):

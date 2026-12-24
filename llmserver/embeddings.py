@@ -22,6 +22,8 @@ class EmbedHolder:
         self._closing = threading.Event()
         self.restarts = 0
         self.gave_up = False
+        # Seconds in which it finishes nothing before it counts as hanging. A CPU that also writes chat replies is slow.
+        self.idle_timeout = 120 if getattr(args, "gpu_layers", -1) == 0 else 30
         if self.model == "echo":           # fake vectors, for testing without a GPU
             self.backend = "echo"
         elif self.model and args.llama_server:
@@ -117,44 +119,75 @@ class EmbedHolder:
 
 
 class EmbeddingBatcher:
-    """Coalesce small API requests on the event loop, preserving request boundaries."""
+    """The queue in front of the embedding engine. Small API requests are combined. A big one is worked through
+    in pieces, one after another, so the others get their turn in between."""
 
-    MAX_INPUTS = 16
-    MAX_BYTES = 1536  # conservative headroom for the 2048-token embedding engine
+    MAX_TEXTS = 2048    # per request, as at OpenAI
+    MAX_INPUTS = 16     # texts per engine call
+    MAX_BYTES = 1536    # of combined requests: conservative headroom for the 2048-token embedding engine
+    PIECE_BYTES = 8192  # of a big request: about what the engine reads at once
     MAX_PENDING = 128
+    AT_ONCE = 2         # engine calls, so one that hangs doesn't hold up the others
 
     def __init__(self, embedder, window_ms):
         self.embedder = embedder
         self.window = window_ms / 1000
+        self.timeout = getattr(embedder, "idle_timeout", 30)
         self.pending = deque()
+        self.running = set()
+        self.moved = 0  # when the last engine call ended
         self.worker = None
         self.closed = False
 
+    @classmethod
+    def pieces(cls, texts):
+        """The texts in groups for one engine call each, with their size. A longer text goes alone."""
+        piece, size = [], 0
+        for text in texts:
+            n = len(text.encode("utf-8"))
+            if piece and (len(piece) == cls.MAX_INPUTS or size + n > cls.PIECE_BYTES):
+                yield piece, size
+                piece, size = [], 0
+            piece.append(text)
+            size += n
+        if piece:
+            yield piece, size
+
     async def embed(self, texts):
+        if len(self.pending) >= self.MAX_PENDING:
+            raise RuntimeError("Embedding queue full, try again shortly")
+        vectors = []
+        for piece, size in self.pieces(texts):
+            vectors += await self._queue(piece, size)  # each piece waits at the end of the queue again
+        return vectors
+
+    async def _queue(self, texts, size):
         if self.closed:
             raise RuntimeError("Embedding service is stopping")
         loop = asyncio.get_running_loop()
-        reply = loop.create_future()
-        if not self.window or not texts:
-            await self._dispatch([(texts, reply)])
-            return await reply
-        if len(self.pending) >= self.MAX_PENDING:
-            raise RuntimeError("Embedding queue full, try again shortly")
-        size = 0
-        for text in texts:
-            if len(text) > self.MAX_BYTES:
-                size = self.MAX_BYTES + 1
-                break
-            size += len(text.encode("utf-8"))
-            if size > self.MAX_BYTES:
-                break
-        self.pending.append((texts, size, reply, loop.time() + self.window))
+        start, reply = loop.time(), loop.create_future()
+        entry = (texts, size, reply, start + self.window)
+        self.pending.append(entry)
         if self.worker is None or self.worker.done():
             self.worker = asyncio.create_task(self._drain())
-        return await reply
+        try:
+            while not reply.done():
+                # A long queue on a slow machine is fine while it moves. Only an engine that hangs ends the wait.
+                left = max(start, self.moved) + self.timeout - loop.time()
+                if left <= 0:
+                    raise RuntimeError(f"The embedding engine has not finished anything for {self.timeout} seconds")
+                await asyncio.wait([reply], timeout=left)
+            return reply.result()
+        finally:
+            reply.cancel()
+            if entry in self.pending:
+                self.pending.remove(entry)
 
     async def _drain(self):
         while self.pending:
+            if len(self.running) >= self.AT_ONCE:
+                await asyncio.wait(self.running, return_when=asyncio.FIRST_COMPLETED)
+                continue
             texts, size, _, deadline = self.pending[0]
             if len(texts) < self.MAX_INPUTS and size < self.MAX_BYTES:
                 delay = deadline - asyncio.get_running_loop().time()
@@ -163,18 +196,21 @@ class EmbeddingBatcher:
             group, count, total = [], 0, 0
             while self.pending:
                 texts, size, reply, _ = self.pending[0]
-                if reply.cancelled():
-                    self.pending.popleft()
-                    continue
-                # An oversized individual request runs alone, as it did before batching.
-                if group and (count + len(texts) > self.MAX_INPUTS or total + size > self.MAX_BYTES):
+                if group and (not self.window or count + len(texts) > self.MAX_INPUTS or total + size > self.MAX_BYTES):
                     break
                 self.pending.popleft()
                 group.append((texts, reply))
                 count += len(texts)
                 total += size
             if group:
-                await self._dispatch(group)
+                # A caller that gives up doesn't free the place: the engine still works on its texts.
+                task = asyncio.create_task(self._dispatch(group))
+                self.running.add(task)
+                task.add_done_callback(self._ended)
+
+    def _ended(self, task):
+        self.running.discard(task)
+        self.moved = asyncio.get_running_loop().time()
 
     async def _dispatch(self, group):
         inputs = [text for texts, _ in group for text in texts]
@@ -213,3 +249,5 @@ class EmbeddingBatcher:
                 reply.set_exception(RuntimeError("Embedding service is stopping"))
         if self.worker:
             await self.worker
+        if self.running:
+            await asyncio.wait(self.running)
