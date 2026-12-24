@@ -136,31 +136,22 @@ class Checkpoint:
         graph.serial = max(int(s.id) for s in graph.steps)
         if any(s.tool not in LOCAL and s.tool not in offered for s in graph.steps):
             raise ToolProtocolError("A planned tool is no longer available. Check permissions.")
-        target = self.resume.get("step")
-        action = self.resume.get("action", "resume")
-        selected = next((s for s in graph.steps if s.id == target), None)
-        if action != "resume" and not selected:
-            raise ToolProtocolError("That step is no longer available.")
-        if selected and selected.id in self.locked and action != "cancel":
-            raise ToolProtocolError("Cannot replay a dispatched write or plugin.")
-        if selected and selected.tool in LOCAL and action == "cancel":
-            raise ToolProtocolError("Cancel the reply to stop the final answer or verification.")
-        if action == "edit":
-            selected.label = self.resume["label"]
-        if action == "cancel":
-            self.cancelled.add(target)
-        elif action in ("retry", "edit"):
-            self.cancelled.discard(target)
         invalid = set()
+        if self.resume.get("action") == "cancel":
+            selected = next((s for s in graph.steps if s.id == self.resume.get("step")), None)
+            if not selected:
+                raise ToolProtocolError("That step is no longer available.")
+            if selected.tool in LOCAL:
+                raise ToolProtocolError("Cancel the reply to stop the final answer or verification.")
+            self.cancelled.add(selected.id)
+            invalid.add(selected.id)
         for s in graph.steps:
             if s.id in self.records and not self.fresh(s):
                 invalid.add(s.id)
-            if s.id == target and action != "resume":
-                invalid.add(s.id)
             if s.tool in ("answer", "verify"):
                 invalid.add(s.id)
-        # A two-query web lookup shares one evidence record. Expiration, retry
-        # or editing either half invalidates both before checking dependents.
+        # A two-query web lookup shares one evidence record. Expiration or
+        # cancelling either half invalidates both before checking dependents.
         for key, record in self.records.items():
             sibling = record["event"].get("also_completed")
             if sibling and (key in invalid or sibling in invalid):

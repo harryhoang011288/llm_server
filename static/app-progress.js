@@ -320,9 +320,14 @@ const taskProgress = (() => {
       if (!m.assessment.notes.length) lines.push("No issues flagged by these checks.");
     } else if (row.tool === "answer" && m.finish && m.answer) lines.push(shorten(m.answer, 320));
     else if (row.tool === "prepare" && row.state === "done") lines.push("Request reviewed. Work started.");
-    const controls = m.planId && row.id && m === current?.messages.at(-1) && (m._pause || !controller)
-      && m.progress.findLast(r => r.id === row.id) === row;
-    if (!lines.length && !controls) return null;
+    const controls = [];
+    if (m.planId && row.id && m === current?.messages.at(-1) && (m._pause || !controller)
+        && m.progress.findLast(r => r.id === row.id) === row) {
+      const add = (text, action) => controls.push(btn(text, () => changePlan(m, action, row)));
+      if (running(row) && m._pause) add("Pause here", "pause");
+      if (!local(row.tool) && available(row)) add("Cancel step", "cancel");
+    }
+    if (!lines.length && !controls.length) return null;
     title.textContent = row.label;
     box.append(title);
     for (const line of lines) {
@@ -330,17 +335,11 @@ const taskProgress = (() => {
       p.append(line);
       box.append(p);
     }
-    if (controls) {
+    if (controls.length) {
       const bar = document.createElement("div");
       bar.className = "planTools";
-      const add = (text, action) => bar.append(btn(text, () => changePlan(m, action, row)));
-      const safe = ["web_search","search_documents","calculator","convert_units","get_datetime","analyze_table",
-        "inspect_workbook","audit_formulas","table_insights","answer","verify"].includes(row.tool);
-      if (running(row) && m._pause) add("Pause here", "pause");
-      if (row.tool !== "prepare" && (safe || (!event && row.state === "pending"))) add("Edit step", "edit");
-      if (safe && !available(row)) add("Retry step", "retry");
-      if (!local(row.tool) && available(row)) add("Cancel step", "cancel");
-      if (bar.childNodes.length) box.append(bar);
+      bar.append(...controls);
+      box.append(bar);
     }
     return box;
   }

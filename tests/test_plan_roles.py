@@ -182,15 +182,12 @@ def test_two_queries_share_one_fresh_record_and_invalidate_together(tmp_path, mo
     assert len(requests) == 1 and len(requests[0]) == 2
     assert len(cp.records) == 1 and cp.records["1"]["event"]["also_completed"] == "2"
     assert events[-2]["assessment"]["state"] == "done"
-    for action in ("resume", "retry", "edit"):
-        cmd = dict(id=cp.token, action=action)
-        if action != "resume":
-            cmd.update(step="2", label="Check wholesale prices")
-        restored = Checkpoint(store, "a", q, [], [], cmd)
+    for cmd, states in (({}, ["done", "done"]), (dict(action="cancel", step="2"), ["pending", "skipped"])):
+        restored = Checkpoint(store, "a", q, [], [], {"id": cp.token, **cmd})
         graph = ExecutionPlan()
         restored.restore(graph, {"web_search"})
-        assert len(graph.missing()) == (0 if action == "resume" else 2)
-        assert len(restored.records) == (1 if action == "resume" else 0)
+        assert [s.state for s in graph.steps if s.tool == "web_search"] == states
+        assert len(restored.records) == (0 if cmd else 1)
     cp.records["1"]["ts"] -= 301
     cp.save()
     graph = ExecutionPlan()
