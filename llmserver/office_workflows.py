@@ -2,7 +2,7 @@
 import re
 
 from .office_actions import DOCUMENTS, TABLES, export_requested, extension, package_requested
-from .office_intent import LINK, LITERAL, mask_literals
+from .office_intent import LINK, LITERAL, mask_literals, named_files
 
 LABELS = {
     "web_research": "Research the topic and collect evidence",
@@ -81,13 +81,13 @@ def actions(text, extensions, *, urls, local=False):
             r"presentation|powerpoint|slide deck|trình chiếu|bài thuyết trình"):
         steps.append("ppt_create")
     if extensions:
-        if has(r"meeting minutes|minutes (?:of|for|from)|into minutes|biên bản") and has(
+        if has(r"meeting minutes|minutes (?:of|for|from)|(?:into|official|formal|the) minutes|biên bản") and has(
                 r"create|prepare|draft|make|turn|generate|write|produce|compile|record|tạo|soạn|lập"):
             steps.append("meeting_minutes")
         # A task list can be the input to a schedule. Require a separate
         # extraction request before producing an intermediate workbook.
         timeline = has(r"gantt|project timeline|project schedule|tiến độ dự án")
-        if (has(r"action items?|action list|task list|đầu việc|việc cần làm")
+        if (has(r"action items?|action list|task list|list of assigned tasks|đầu việc|việc cần làm")
                 and (not timeline or has(r"extract|identify|trích|liệt kê")) and has(
                 r"identify|list|extract|export|create|find|pull|make|trích(?! nguyên văn)|lọc ra|liệt kê|xuất|"
                 r"lập bảng tính|danh sách|turn .{1,90} into|chuyển .{1,90} thành")):
@@ -206,9 +206,9 @@ def bindings(chat, name):
 
     def files(types):
         available = [f for f in chat.files if extension(f) in types]
-        named = [f for f in available if f["name"].casefold() in request.casefold()]
+        named = named_files(request, available)
         if named:
-            return sorted(named, key=lambda f: request.casefold().index(f["name"].casefold()))
+            return named
         if any(re.search(r"\w\." + re.escape(ext) + r"\b", request, re.I) for ext in types):
             raise ValueError("Please attach the named file.")
         return available

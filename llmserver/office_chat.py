@@ -11,12 +11,13 @@ import re
 from pathlib import Path
 from time import perf_counter
 
-from . import office_actions, office_drafts, office_plan, office_semantics, office_workflows, state as shared
+from . import office_actions, office_drafts, office_plan, office_scope, office_semantics, office_workflows, state as shared
 from .tool_files import FileStore
 from .extract import TEXT_EXTS
 from .plan_execution import ExecutionPlan, LOCAL
 from .office_metrics import measure
-from .office_intent import LITERAL, action_text, cell_edit, mask_literals, selection_text
+from .office_intent import (LITERAL, action_text, cell_edit, mask_literals, mentions_file, named_files,
+                            quoted_correction, request_parts, selection_text)
 from .office_mcp import invoke, operations, ranking_text, validate_operation
 from .office_pool import DESCRIPTIONS, MODE, PUBLIC, encode
 from .planning import PlanOptions, request_text
@@ -102,19 +103,44 @@ def preview_headers(file, body):
 
 def route(text, extensions, workflow_extensions=None):
     """Ordered stages, with alternatives within a stage. Only explicit writes may create files."""
+    active = selection_text(action_text(text))
+    if not active:
+        return []
+    history, original = request_parts(text)
+    if history:
+        # A follow-up may refer implicitly to the previous subject. Keep the
+        # type for lookup without restoring past operations or quoted values.
+        history = mask_literals(history)
+        if ("docx" in extensions and extensions & TABLE and re.search(r"\b(?:figures|numbers|số liệu)\b", history)
+                and re.search(r"\b(?:check|verify|đối chiếu|kiểm tra)\b", active)):
+            active += " figures"
+        if re.search(r"\b(?:e-?mail|thư điện tử)\b", history):
+            if re.search(r"\b(?:catch me up|summari[sz]e|tóm tắt)\b", active):
+                active += " email"
+        if "pptx" in extensions and re.search(r"\b(?:slide|trang chiếu)\b", history) and re.search(
+                r"\b(?:what (?:it says|they say)|tiêu đề|notes|ghi chú)\b", active):
+            active += " slide"
+    stages = _select(original, active, extensions, workflow_extensions)
+    if stages:
+        catalog = operations()
+        writes = {name for group in stages for name in group if catalog[name].writes}
+        if not office_scope.permits_edits(active, writes):
+            return []
+    return stages
+
+
+def _select(original, text, extensions, workflow_extensions):
     def has(pattern):
         return bool(re.search(r"\b(?:" + pattern + r")\b", text))
 
     # Resolve scope before masking so quoted filenames still prevent web fallback.
-    local = local_scope(text)
-    quoted_types = {Path(s[1:-1]).suffix.lstrip(".") for s in LITERAL.findall(text)} if local else set()
-    urls = office_workflows.LINK.findall(text)
-    original = text
-    text = selection_text(action_text(text))
-    if not text:
-        return []
+    local = local_scope(original)
+    quoted_types = {Path(s[1:-1]).suffix.lstrip(".") for s in LITERAL.findall(original)} if local else set()
+    urls = office_workflows.LINK.findall(original)
     # Normalize aliases only for selection, leaving the full request available
     # for binding values and any subsequent export or packaging stages.
+    if "xlsx" in extensions and has(r"(?:apply|make) (?:that|this) correction"):
+        return [("excel_write",)]
     if "xlsx" in extensions and cell_edit(original):
         return [("excel_write",)] + ([("office_package_files",)] if office_actions.package_requested(text) else [])
     if "docx" in extensions and has(r"swap (?:each|every|all) (?:for|with)") and len(LITERAL.findall(original)) == 2:
@@ -141,7 +167,8 @@ def route(text, extensions, workflow_extensions=None):
             if "docx" in extensions:
                 return [("word_read",)]
         if "pptx" in extensions and has(r"slides?|trang chiếu") and has(
-                r"what (?:is|are)|what['’]s|là gì") and has(r"notes?|title|tiêu đề|ghi chú"):
+                r"what (?:is|are)|what['’]s|là gì|nói gì|what it says") and has(
+                    r"notes?|title|tiêu đề|ghi chú|what it says"):
             return [("ppt_read",)]
     if (has(r"find|show|list|locate|search|which|look through|tìm|liệt kê|xem|tệp nào|tên tệp nào")
             and has(r"files?|filenames?|uploads?|documents|tệp|tập tin")
@@ -150,11 +177,15 @@ def route(text, extensions, workflow_extensions=None):
         return [("file_search",)]
     if not has(r"replace|thay thế|find (?:the )?(?:top|bottom|highest|lowest)|rà soát hợp đồng|có thể tìm kiếm") and has(
             r"find|search|locate|tìm") and (
+            extensions and has(r"that exact phrase|đúng cụm đó") or
             local and has(r"in|inside|within|across|contents?|trong") or
             extensions and has(r"inside|within|across|trong") and not has(r"web|online|domain|site")):
         return [("office_search_content",)]
     if "pptx" in extensions and has(r"slides?|trang chiếu") and has(r"how many|number of|slide count|bao nhiêu"):
         return [("file_info",)]
+    if "docx" in extensions and "{{" in text and "}}" in text and has(r"create|make|tạo") and has(
+            r"template|mẫu|ở chỗ"):
+        return [("word_apply_template",)]
     # In a standalone archive request, the listed documents are inputs.
     if office_actions.package_only(text):
         return [("office_package_files",)]
@@ -221,20 +252,21 @@ def basic_actions(extensions, has, quoted_types, *, inserting=False):
     # before treating it as a request to create a document.
     create = has(r"create|generate|prepare|build|make|write|draft|export|save|produce|give me|put together|"
                  r"turn .{1,80} into (?:a |an )?(?:\w+ )?chart|"
-                 r"tạo|lập|xuất|soạn|viết(?! gì)|(?<!đã )(?<!đang )lưu|"
+                 r"tạo|lập|xuất(?! hiện)|soạn|viết(?! gì)|(?<!đã )(?<!đang )lưu|"
                  r"làm (?:(?:giúp|cho) (?:tôi|mình) )?(?:một )?(?:bảng tính|báo cáo|tài liệu|bản trình chiếu|"
                  r"biểu đồ|tệp|file|slide|(?:(?:bản|bài) )?powerpoint|bài thuyết trình)")
     word = has(r"docx|word (?:document|file|report|template|doc|memo|(?:welcome )?letter|proposal)|"
                r"(?<!\d )(?<!\d-)word (?:notice|announcement)|"
                r"(?:in|to|as|microsoft|báo cáo|thông báo|tài liệu|văn bản|tệp|bằng) word")
     pdf = has(r"pdfs?")
-    convert = has(r"convert|export|save (?:.{1,55} )?as|turn .{0,55}into|chuyển|đổi|xuất|lưu .{1,55} thành|"
+    convert = has(r"convert|export|save (?:.{1,55} )?as|turn .{0,55}into|chuyển|đổi|xuất(?! hiện)|lưu .{1,55} thành|"
                   r"(?:get|give me|make|create|need|want) a pdf (?:copy|version) of|(?:cần|muốn) (?:một )?bản pdf của|"
                   r"(?:would like|['’]d like|want|need) .{1,60} converted (?:to|into)")
     table = bool(TABLE & extensions)
     chart = has(r"chart|graph|plot|visuali[sz]e|biểu đồ|đồ thị")
     rank = has(r"rank|ranking|top|bottom|group(?:ed)? by|aggregate|highest|lowest|xếp hạng|nhóm theo|cao nhất|thấp nhất")
     read = has(r"read|show|inspect|summari[sz]e|extract|display|list|check|what|which|how many|tell me|let me see|page count|"
+               r"cho (?:mình|tôi) biết|mấy trang|"
                r"quote|đọc|xem|viết gì|nội dung gì|tóm tắt|trích xuất|trích nguyên văn|liệt kê|kiểm tra|bao nhiêu")
     reference = has(r"files?|uploads?|attachments?|attached|uploaded|this|it|document|tệp|tập tin|đính kèm|tài liệu")
     if extensions and not create and has(r"file size|file info|metadata|how big|kích thước|dung lượng|thông tin tệp|size of"):
@@ -258,10 +290,10 @@ def basic_actions(extensions, has, quoted_types, *, inserting=False):
         return [("file_convert",)]
     if create and not inserting and has(r"powerpoint|pptx?|slide deck|presentation|slides|trình chiếu|bài thuyết trình"):
         return [("ppt_create",)]
-    grouping = has(r"by|per|theo|groups?|grouped")
+    grouping = has(r"by|per|for each|theo|groups?|grouped")
     if table and has(r"sort|sắp xếp") and not has(r"group by|by total|per|aggregate|nhóm theo"):
         return [("data_filter",)] + ([("chart_create",)] if chart else [])
-    aggregate = has(r"sum|total|average|count|tổng|trung bình|đếm")
+    aggregate = has(r"sum|total|add up|average|count|tổng|cộng (?:các |số )?|trung bình|đếm")
     if chart and not rank and has(r"(?:chart|graph|plot|biểu đồ(?: cột| thanh)?) "
                                   r"(?:(?:of|showing|thể hiện) )?(?:total|count|average|sum|tổng) (?:by|theo)"):
         # In "chart Total by Region", Total is a column and there is no aggregation instruction.
@@ -278,14 +310,16 @@ def basic_actions(extensions, has, quoted_types, *, inserting=False):
             if pdf:
                 stages.append(("file_convert",))
         return stages
-    if table and has(r"filter|lọc|keep (?:just |only )?(?:the )?rows (?:where|with)|chỉ giữ (?:lại|(?:những |các )?dòng)") and (
+    if table and has(r"filter|lọc|keep (?:just |only )?(?:the )?rows (?:where|with)|"
+                     r"(?:just|only) (?:the )?rows .{0,50}where|lưu riêng (?:những |các )?dòng|chỉ giữ (?:lại|(?:những |các )?dòng)") and (
             create or not has(r"show|view|display|what|why|explain|hiển thị|xem")):
         return [("data_filter",)] + ([("chart_create",)] if chart else [])
     if chart and table and (create or has(r"plot|visuali[sz]e|draw|vẽ|show|(?:would like|['’]d like|want) an?")):
         return [("chart_create",)]
     if create and (word or pdf and has(r"report|document|báo cáo|tài liệu")):
         return [("word_create",)] + ([("file_convert",)] if pdf else [])
-    if "xlsx" in extensions and has(r"write|set|update|edit|change|correct (?:the )?cell [a-z]{1,3}\d+ .{0,60}\bto|"
+    if "xlsx" in extensions and has(r"write|set|update|edit|change|đặt (?:giá trị )?ô|nhập|gõ|dán|"
+                                    r"correct (?:the )?cell [a-z]{1,3}\d+ .{0,60}\bto|"
                                     r"ghi|sửa|cập nhật|đổi (?:giá trị )?ô") and has(
             r"cells?|[a-z]{1,3}\d+|ô"):
         return [("excel_write",)]
@@ -311,7 +345,7 @@ def basic_actions(extensions, has, quoted_types, *, inserting=False):
     if "pdf" in extensions and (pdf or len(extensions) == 1 and (reference or has(r"pages?|trang"))) and read:
         if has(r"(?:page|trang) (?:số )?\d+"):
             return [("pdf_read",)]
-        if has(r"how many|number of pages|page count|inspect|bao nhiêu|số trang"):
+        if has(r"how many|number of pages|page count|inspect|bao nhiêu|số trang|mấy trang"):
             return [("pdf_inspect",)]
         if has(r"read|extract|summari[sz]e|đọc|trích xuất|tóm tắt"):
             return [("pdf_read",)]
@@ -436,6 +470,7 @@ def requested_rows(rows, question):
 
 class OfficeChat:
     body = ""
+    correction = None
 
     @classmethod
     def for_request(cls, user, messages, ids, web=False):
@@ -452,9 +487,20 @@ class OfficeChat:
     def from_inputs(cls, messages, tools, files, web):
         """Compile the same stages for in-process chat and a remote MCP session."""
         text = _latest(messages)
-        edit = cell_edit(text)
-        scope = edit.source_text if edit else text
-        named = [f for f in files if f["name"].casefold() in scope]
+        history, current = request_parts(text)
+        edit = cell_edit(current)
+        scope = edit.source_text if edit else current
+        # A previous description may be the only mention of the source. Never
+        # silently substitute a different attachment when it is unavailable.
+        if history and not re.search(r"\b[\w-]+\.[a-z0-9]{2,5}\b", scope):
+            prior = cell_edit(history)
+            source = prior.source_text if prior else history
+            mentioned = [f for f in files if mentions_file(source, f["name"])]
+            if mentioned:
+                files = mentioned
+            elif any(re.search(r"\w\." + re.escape(ext(f)) + r"\b", source) for f in files):
+                files = []
+        named = [f for f in files if mentions_file(scope, f["name"])]
         # Workflows can refer to one file by name and several others by format.
         stages = route(text, {ext(f) for f in named or files}, {ext(f) for f in files})
         if not stages:
@@ -471,7 +517,22 @@ class OfficeChat:
         instance.files = files
         instance.tools = tools
         instance.stages = [tuple(n for n in group if n in tools) for group in stages]
-        instance.question = request_text(messages)
+        question = request_text(messages)
+        _, instance.question = request_parts(question)
+        instance.correction = quoted_correction(history, current) if history and stages == [("excel_write",)] else None
+        if history and stages == [("office_search_content",)] and re.search(
+                r"\b(?:that exact phrase|đúng cụm đó)\b", current) and len(LITERAL.findall(question)) == 1:
+            instance.question = question
+        if (history and len(stages) == 1 and stages[0][0] in ("ppt_read", "excel_read") and
+                re.search(r"\b(?:it|they|that (?:cell|slide)|its|(?:ô|slide|trang chiếu|ghi chú) (?:này|đó)|tiêu đề mới)\b",
+                          mask_literals(current))):
+            # Resolve "that slide/cell" only for a read with one unique prior
+            # target. Never infer a write destination from an earlier edit.
+            pattern = (r"\b(?:slide|trang chiếu)\s+(?:số )?\d+\b" if stages[0][0] == "ppt_read"
+                       else r"\b[a-z]{1,3}[1-9]\d*(?::[a-z]{1,3}[1-9]\d*)?\b")
+            targets = set(re.findall(pattern, mask_literals(history)))
+            if len(targets) == 1 and not re.search(pattern, mask_literals(current)):
+                instance.question += " " + targets.pop()
         instance.attached = "</file>" in str(messages[-1].get("content", ""))
         instance.body = messages[-1].get("content", "")
         instance.results = {}
@@ -495,11 +556,9 @@ class OfficeChat:
         files = [f for f in self.files if not formats or ext(f) in formats]
         edit = cell_edit(self.question) if name == "excel_write" else None
         question = (edit.source_text if edit else self.question).casefold()
-        named = [f for f in files if f["name"].casefold() in question]
-        if name == "pdf_merge":
-            if named:
-                return sorted(named, key=lambda f: question.index(f["name"].casefold()))
-            return files
+        named = named_files(question, files)
+        if name == "pdf_merge" and len(re.findall(r"\.pdf\b", question)) != len(named):
+            raise ValueError("Please attach each named PDF and specify each filename once.")
         if named:
             return named
         # An explicitly named source must not fall back to some other attachment.
@@ -710,12 +769,14 @@ class OfficeChat:
         if name == "excel_write":
             # A single contiguous write cannot represent independent edit targets.
             targets = re.findall(r"\b(?:cell|ô)\s+([a-z]{1,3}[1-9]\d*)\b", instruction, re.I)
-            if (len({target.upper() for target in targets}) > 1 or
+            if not self.correction and re.search(r"\b(?:that|this) correction\b", instruction, re.I):
+                raise ValueError("Please specify one destination cell and its value.")
+            if not self.correction and (len({target.upper() for target in targets}) > 1 or
                     re.search(r"\b(?:cell|ô)\b", instruction, re.I) and not re.search(
                         r"\b[a-z]{1,3}[1-9]\d*\b", instruction, re.I)):
                 raise ValueError("Please specify one destination cell, for example B3.")
             cell = re.search(r"\b(?:cell|ô)\s+([a-z]{1,3}[1-9]\d*)\b(?!\s*:)", instruction, re.I)
-            if assignment := cell_edit(self.question):
+            if assignment := self.correction or cell_edit(self.question):
                 bound.update(start_cell=assignment.address, rows=[[assignment.value]])
             elif cell and not re.search(r"\b(?:starting|start|from|beginning|range)\b", instruction, re.I):
                 start = cell.end()
@@ -957,10 +1018,14 @@ class OfficeChat:
         elif name == "excel_inspect" and (answer := office_plan.inspection_answer(self.question, data["sheets"])):
             yield answer
         elif name == "excel_read" and re.search(
-                r"\b(show|read|display|what values|xem|đọc|giá trị gì|ghi gì)\b", self.question, re.I):
+                r"\b(show|read|display|what values|xem|đọc|giá trị (?:gì|nào)|ghi gì)\b", self.question, re.I):
             # Return exact rows. Never ask a small model to transcribe cell positions.
             yield json.dumps(data["rows"], ensure_ascii=False, indent=2)
-        elif name == "pdf_inspect" and re.search(r"how many|page count|bao nhiêu", self.question, re.I):
+        elif name == "pdf_read" and re.search(
+                r"\b(?:word for word|verbatim|nguyên văn)\b", mask_literals(self.question), re.I) and not re.search(
+                    r"\b(?:line|paragraph|sentence|dòng|đoạn|câu)\b", mask_literals(self.question), re.I):
+            yield data["text"]
+        elif name == "pdf_inspect" and re.search(r"how many|page count|bao nhiêu|mấy trang", self.question, re.I):
             yield f'{data["pages"]} page' + ("s" if data["pages"] != 1 else "")
         elif name == "file_info" and "slide_count" in data:
             yield f'{data["slide_count"]} slides'

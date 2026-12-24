@@ -2,6 +2,8 @@
 import re
 from typing import NamedTuple
 
+from . import office_scope
+
 
 LINK = re.compile(r'https?://[^\s<>"“”]+', re.I)
 # Keep format hints without treating the stem of e.g. Draft.docx or Split.pdf
@@ -14,6 +16,32 @@ LITERAL = re.compile(r'''"[^"]*"|“[^”]*”|(?<!\w)'[^']*'(?!\w)|‘[^’]*�
 
 def mask_literals(text):
     return LITERAL.sub(lambda match: " " * len(match[0]), text)
+
+
+def request_parts(question):
+    """Return history and the same current instruction for selection and binding."""
+    def placeholder(match):
+        # Preserve a sentence boundary just inside the closing quotation mark.
+        value = match[0]
+        return "·" * (len(value) - 1) + ("." if value[-2] in ".!?" else "·")
+
+    masked = LINK.sub(lambda m: "·" * len(m[0]), LITERAL.sub(placeholder, question))
+    offset = office_scope.start(masked)
+    end = offset + office_scope.lookup_end(masked[offset:])
+    if end < len(question) and _DECLINED.search(masked[end:].lower()):
+        return question[:offset], ""
+    return question[:offset], question[offset:end]
+
+
+def mentions_file(text, name):
+    """Match the full filename so report.xlsx cannot stand in for old-report.xlsx."""
+    return re.search(r"(?<![\w.-])" + re.escape(name.casefold()) + r"(?![\w-]|\.\w)", text.casefold())
+
+
+def named_files(text, files):
+    """Order sources by their first full match, ignoring substrings of other names."""
+    matches = [(m.start(), f) for f in files if (m := mentions_file(text, f["name"]))]
+    return [f for _, f in sorted(matches, key=lambda pair: pair[0])]
 
 
 class CellEdit(NamedTuple):
@@ -33,9 +61,29 @@ _NUMBER_BEFORE = re.compile(
     r"\b(?:enter|put|type|write|điền|nhập|ghi|gõ) (?:the )?(?:number|số) " + _INTEGER +
     r" (?:in|into|vào|tại) (?:the )?$", re.I)
 _NUMBER_AFTER = re.compile(
-    r"(?: (?:in|of|trong|của) [\w.-]+\.xlsx)? (?:to|with|thành|bằng) (?:the )?(?:number|số) "
-    + _INTEGER + r"(?: giúp (?:mình|tôi)(?: nhé)?)?[.!]?\s*$", re.I)
-_SET_CELL = re.compile(r"\b(?:set|change|update|edit|fill|đổi|sửa|cập nhật|điền|nhập|ghi)\s+(?:(?:the|in|vào) )?$", re.I)
+    r"(?: (?:in|of|trong|của) [\w.-]+\.xlsx)? (?:to|with|thành|bằng|là) (?:(?:the )?(?:number|số) )?"
+    + _INTEGER + r"(?: now| ngay)?(?: giúp (?:mình|tôi))?(?: nhé)?[.!]?\s*"
+    r"(?:(?:(?:we|i)(?: will|['’]ll) review|(?:ngày mai )?(?:nhóm )?(?:mình|tôi) sẽ xem lại) [^.!?]{1,100}[.!]?)?$",
+    re.I)
+_SET_CELL = re.compile(r"\b(?:set|change|update|edit|fill|đổi|sửa|cập nhật|điền|nhập|ghi|đặt(?: giá trị)?)"
+                       r"\s+(?:(?:the|in|vào) )?$", re.I)
+
+
+def quoted_correction(history, current):
+    """Accept only a single declarative cell value explicitly adopted by the user."""
+    if not re.fullmatch(
+            r"(?:(?:please|can you|could you) )?(?:apply|make) (?:that|this) correction"
+            r"(?: (?:in|to) (?:the|this) (?:workbook|spreadsheet|sheet))?[.!?]?|"
+            r"(?:(?:bạn|hãy|vui lòng) )*(?:sửa|đổi) (?:lại )?ô đó(?: trong bảng tính)?"
+            r" (?:theo lời (?:bạn|anh|chị) ấy|như trên|theo yêu cầu trên)(?: nhé)?[.!?]?", current, re.I):
+        return None
+    quotes = LITERAL.findall(history)
+    if len(quotes) != 1 or re.search(r"\b[a-z]{1,3}\d+\b", mask_literals(history), re.I):
+        return None
+    value = re.fullmatch(r"(?:cell |ô )?([a-z]{1,3}[1-9]\d{0,6}) (?:should be|phải là|=) " +
+                         _INTEGER + r"[.]?", quotes[0][1:-1], re.I)
+    if value:
+        return CellEdit(value[1].upper(), int(value[2]), current)
 
 
 def cell_edit(question):
@@ -71,6 +119,9 @@ def cell_edit(question):
 # A final "không?" often makes a request polite. Require a negative construction
 # or an action verb after không, rather than rejecting every occurrence.
 _DECLINED = re.compile(
+    r"\b(?:take back (?:the|my|that) request|scratch that|forget (?:it|that|my request)|changed (?:my|our) mind|never mind|nevermind|not now|"
+    r"ignore (?:that|the|my|our|this|previous)|please wait|để sau|thôi[, ]+để nguyên|"
+    r"à thôi|bỏ qua yêu cầu|để nguyên (?:đi|thôi|nhé)|bỏ (?:đi|qua) nhé|không làm nữa|no need for you to)\b|"
     r"\b(?:(?:do|did|would|should|must)(?: not|n['’]t)|never|no need to|(?:please|better|rather|you) not|avoid|refrain from|"
     r"cancel|call off|withdraw (?:my |the )?request|not ready to|hold off|put off|postpone|"
     r"wait (?:before|until|for)|skip (?:\w+ing|the)|not yet|"
@@ -153,6 +204,15 @@ _ADVICE = re.compile(
 
 def action_text(text):
     """Return only the instruction in a normalized request, or '' to abstain."""
+    history, current = request_parts(text)
+    # Never discard a refusal when separating a reported edit from a request.
+    if history:
+        background = mask_literals(LINK.sub(" ", history))
+        # A previous intention to wait can be superseded by a new instruction.
+        background = re.sub(r"\b(?:was going to wait until|định chờ đến)\b", " ", background)
+        if _DECLINED.search(background):
+            return ""
+    text = current
     text = " ".join(mask_literals(LINK.sub(" ", text)).split())
     text = _FILENAME.sub(r".\1", text)
     if not re.search(r"\w", text):
@@ -167,7 +227,7 @@ def action_text(text):
     text = re.sub(r"\b(?:trường(?: giữ chỗ)?|chỗ trống|mục)(?: nào)?(?: trong (?:biểu )?mẫu)? chưa (?:được )?điền\b",
                   "chỗ trống", text)
     # "hướng dẫn" can modify a manual or a document being reviewed.
-    text = re.sub(r"\b(tài liệu word|tệp word|sổ tay|bản pdf|pdf công khai) hướng dẫn\b", r"\1", text)
+    text = re.sub(r"\b(tài liệu word|tệp word|sổ tay|bản pdf|pdf công khai|tờ|bản) hướng dẫn\b", r"\1", text)
     # Questions about a previous value must not repeat the assignment.
     text = re.sub(r"\bwhat did (?:i|we|you) (?:put|write|enter|insert|type|add)\b", "what is", text)
     text = re.sub(r"\b(?:đã )?(?:ghi|nhập|viết) gì\b", "có nội dung gì", text)
@@ -179,17 +239,13 @@ def action_text(text):
     # Check the entire request for cancellation before discarding context.
     if _DECLINED.search(text):
         return ""
-    # A temporal preamble can describe a change the user plans to do themselves.
-    text = re.sub(r"^(?:before i|trước khi (?:tôi|mình)) [^,]{1,100},\s*(?=what|which|how many|các ô|cho|xem)",
-                  "", text)
-    # A prior action can describe the source rather than a new operation.
-    review = re.search(r"\b(?:quote|read|trích nguyên văn|nguyên văn|đọc|nói gì|bao nhiêu|mấy trang)\b", text)
-    if review:
-        text = re.sub(r"\b(?:(?:mình|tôi) )?đã (?:gộp|lọc|tạo|lưu|dịch)\b", " ", text)
-    if _INACTIVE.search(text):
+    if re.search(r"\b(?:translate (?:the |this )?(?:phrase|sentence|quote)|dịch (?:câu|cụm từ))\b", text):
         return ""
-    if review:
-        text = re.split(r"\b(?:that was used to|which was used to|đã dùng để|về việc)\b", text, 1)[0]
+    text = office_scope.directive(text)
+    if not text or _INACTIVE.search(text):
+        return ""
+    if read_request(text) or re.search(r"\btrích nguyên văn\b", text):
+        text = re.sub(r"\b(?:that was used to|which was used to|đã dùng để)\b[^.,;!?]*", " ", text)
     if (_GUIDANCE.search(text) or _QUESTION.match(text) or _ADVICE.search(text)
             or re.match(r"^would (?:a|an|the)\b", text)
             or _EXPLANATION.search(text) or re.match(
@@ -224,9 +280,7 @@ def read_request(text):
 
 def protect_fallback(instruction, has_files):
     """Limit an unplanned local information request to read-only tools."""
-    return read_request(instruction) or (has_files and not re.search(
-        r"\b(?:create|make|generate|export|convert|write|save|edit|apply|update|replace|change|filter|sort|"
-        r"tạo|làm|lập|soạn|xuất|chuyển|ghi|viết|lưu|sửa|đổi|thay|thêm|lọc|sắp xếp)\b", instruction))
+    return has_files or read_request(instruction) or not office_scope.change_request(instruction)
 
 
 def selection_text(text):

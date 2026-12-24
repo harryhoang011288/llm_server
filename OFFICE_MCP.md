@@ -80,12 +80,23 @@ Weak or closely competing scores leave the original selection unchanged.
 The ranker cannot add a write or web operation. Normal permissions and file
 checks still apply to its choice.
 
-When the automatic reference client recognizes an information request but
-cannot plan it, the fallback only offers tools marked read-only. If none are
-available, the client asks for clarification. In web chat, the same situation
-withholds the general Office file tools. Specify a cell address or slide number
-when editing. The language rules can still mistake a description of a past
-edit for an instruction. Review the proposed steps before approving a write.
+When you describe a previous change, put the current instruction in a separate
+sentence. For example, “Yesterday I changed cell B2. Now show me cell C3.”
+and “Hôm qua mình đã sửa ô B2. Giờ cho mình xem ô C3.” both request a read
+of C3. Selection and argument binding use the current request. Specify the
+destination cell or slide number again for an edit. An earlier target can
+help resolve a read such as “What is in that cell now?” A quoted numeric
+correction such as “D8 should be 125” can supply the address and value when
+you explicitly ask to apply that correction. Multiple or ambiguous quoted
+values require clarification.
+
+If the automatic reference client cannot plan a request involving an upload,
+it offers only tools marked read-only. The same limit applies to unresolved
+information requests and requests without a recognized change instruction.
+With no eligible reader the client asks for clarification. Web chat withholds
+the general Office file tools on these paths. The language rules can still
+mistake a description for an instruction. Review the proposed steps before
+approving a write.
 
 The browser uses the normal authenticated chat API. Chat and `/mcp` send authorized
 operations to the same private Office worker. No MCP key is sent to the page.

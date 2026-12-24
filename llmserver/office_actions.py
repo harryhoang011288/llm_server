@@ -3,7 +3,7 @@ import re
 from pathlib import Path
 
 from .extract import TEXT_EXTS
-from .office_intent import LITERAL, mask_literals
+from .office_intent import LITERAL, mask_literals, mentions_file, named_files
 
 LABELS = {
     "word_edit": "Edit the Word copy", "word_compare": "Compare the Word documents",
@@ -51,17 +51,18 @@ def actions(text, extensions, *, literal=False):
         return [("office_check_document",)]
     if "docx" in extensions:
         if has(r"compare|diff|so sánh|differences between|what .{0,30}changed between|điểm khác nhau") and has(
-                r"word|documents?|versions?|docx|tài liệu"):
+                r"word|documents?|versions?|docx|tài liệu|differences between them|điểm khác nhau giữa"):
             stages = [("word_compare",)]
             if has(r"add|insert|leave|attach|thêm|để lại") and has(r"comments?|nhận xét|bình luận"):
                 stages.append(("word_add_comments",))
             return stages
-        if has(r"mail merge|personalized letters|trộn thư"):
+        if has(r"mail merge|personalized letters|trộn thư") or (
+                extensions & TABLES and has(r"personalized invitations?|thư mời riêng")):
             steps.append("word_mail_merge")
         else:
             if has(r"replace|thay thế") and not has(r"template|biểu mẫu|replace (?:the )?(?:paragraph|section)"):
                 steps.append("word_find_replace")
-            if not steps and has(r"edit|update|rewrite|change|set|replace|sửa|viết lại|đổi đoạn") and has(
+            if not steps and has(r"edit|update|rewrite|change|set|replace|sửa|viết lại|đổi đoạn|cập nhật đoạn") and has(
                     r"paragraph|section|đoạn|mục"):
                 steps.append("word_edit")
             if has(r"add|insert|leave|attach|thêm|để lại") and has(r"comments?|nhận xét|bình luận"):
@@ -88,8 +89,8 @@ def actions(text, extensions, *, literal=False):
                r"trích(?! nguyên văn)|xuất|lấy") and has(
                 r"tables?|bảng(?! tính)"):
             steps.append("pdf_extract_tables")
-    if has(r"extract|pull(?: out)?|identify|get (?:the )?values?|trích (?:xuất|ra|giá trị)|lấy ra|(?:lấy|xin) giá trị") and has(
-            r"fields?|labels?|labelled|labeled|trường"):
+    if has(r"extract|pull(?: out)?|identify|get (?:me )?(?:the )?(?:current )?values?|trích (?:xuất|ra|giá trị)|"
+           r"lấy ra|(?:lấy|xin) (?:giá trị|thông tin)") and has(r"fields?|labels?|labelled|labeled|trường|nhãn|giá trị sau"):
         steps.append("office_extract_fields")
     if "pptx" in extensions:
         if has(r"apply|use|áp dụng|dùng") and (has(r"template|theme|master|mẫu") or text.count(".pptx") == 2):
@@ -102,7 +103,7 @@ def actions(text, extensions, *, literal=False):
             if extensions & TABLES and ("png" not in extensions or has(r"create|make|generate|tạo")):
                 steps.append("chart_create")
             steps.append("ppt_insert_chart")
-        if has(r"add|set|write|update|replace|insert|put|(?:change|đổi) (?:the )?(?:speaker notes?|ghi chú)|"
+        if has(r"add|set|write|update|replace|insert|put|(?:change|đổi|thay) (?:the )?(?:speaker notes?|ghi chú)|"
                r"thêm|chèn|viết(?! gì)|đặt|cập nhật|ghi vào") and has(
                 r"speaker notes?|presenter notes?|slide notes?|ghi chú"):
             steps.append("ppt_speaker_notes")
@@ -173,9 +174,9 @@ def bindings(chat, name):
 
     def selected(formats=None):
         files = [f for f in chat.files if formats is None or extension(f) in formats]
-        named = [f for f in files if f["name"].casefold() in folded]
+        named = named_files(folded, files)
         if named:
-            return sorted(named, key=lambda f: folded.index(f["name"].casefold()))
+            return named
         if formats and any(re.search(r"\w\." + re.escape(ext) + r"\b", folded) for ext in formats):
             return []
         if re.search(r"\b(latest|last|mới nhất)\b", folded):
@@ -219,7 +220,7 @@ def bindings(chat, name):
             if letter_pair and (len(files) != 2 or {extension(f) for f in files} != {"docx", "pdf"}):
                 raise ValueError("Name one Word document and its PDF copy.")
             if not chat.attached and not re.search(r"\b(?:attached|đính kèm)\b", folded) and not any(
-                    f["name"].casefold() in folded for f in files):
+                    mentions_file(folded, f["name"]) for f in files):
                 raise ValueError("Attach or name the files to include in the ZIP.")
             ids = [f["id"] for f in files]
         if not ids:
@@ -252,7 +253,7 @@ def bindings(chat, name):
     if name.startswith("word_"):
         if name == "word_add_comments" and "word_compare" in chat.results:
             clause = re.split(r"\b(?:add|insert|leave|attach|thêm|để lại)\b", folded)[-1]
-            targets = [f for f in selected({"docx"}) if f["name"].casefold() in clause]
+            targets = [f for f in selected({"docx"}) if mentions_file(clause, f["name"])]
             if len(targets) != 1:
                 raise ValueError("Name the Word document to comment on after the comparison.")
             bound["file_id"] = targets[0]["id"]

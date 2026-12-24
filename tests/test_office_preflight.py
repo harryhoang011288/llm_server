@@ -53,7 +53,9 @@ def test_invalid_write_can_only_be_corrected_once(make_server, monkeypatch):
     sent = scripted_calls(monkeypatch, "write_excel", [bad, bad])
     calls = []
     with pytest.raises(Exception) as caught:
-        asyncio.run(office_agent.run(server.url, "Continue please.", names=["write_excel"],
+        # Exercise fallback correction with an explicit write request. A vague
+        # continuation no longer authorizes exposing a writer.
+        asyncio.run(office_agent.run(server.url, "Write 1 into a new table.", names=["write_excel"],
                                      trace=lambda name, result: calls.append(result)))
     exc = caught.value
     while getattr(exc, "exceptions", None):
@@ -61,6 +63,15 @@ def test_invalid_write_can_only_be_corrected_once(make_server, monkeypatch):
     assert isinstance(exc, ValueError) and "valid Office call" in str(exc)
     assert len(sent) == 2 and not calls
     assert not server.get("/api/files").json()["files"]
+
+
+def test_continuation_cannot_authorize_a_write(make_server, monkeypatch):
+    server = make_server("--model", "echo")
+    sent = scripted_calls(monkeypatch, "write_excel", [])
+    for prompt in ("Continue please.", "Tiếp tục nhé."):
+        result = asyncio.run(office_agent.run(server.url, prompt, names=["write_excel"]))
+        assert not result["artifacts"] and "clarify" in result["answer"]
+    assert not sent and not server.get("/api/files").json()["files"]
 
 
 def test_guided_report_does_not_replay_a_submitted_write():
