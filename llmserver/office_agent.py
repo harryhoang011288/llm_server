@@ -13,6 +13,7 @@ from mcp.client.streamable_http import streamable_http_client
 
 from .office_intent import action_text
 from .office_mcp import artifact_reply, model_schema, ranking_text, validate_call
+from .office_plan import valid_output
 from .tool_contract import arguments
 from .tool_routing import _latest
 
@@ -83,10 +84,15 @@ async def ranked_report(client, session, offered, prompt, source, trace):
             trace(name, result)
         if reply.isError or not result or not result.get("success"):
             raise RuntimeError(f"{name} failed: " + reply.content[0].text)
-        data = result["data"]
-        if data.get("file_id"):
+        if name != "inspect_file":
+            op = {"query_data": "data_aggregate", "create_chart": "chart_create",
+                  "create_report": "word_create", "convert_file": "file_convert"}[name]
+            used = {source} | {f["file_id"] for f in artifacts}
+            if not valid_output(op, result, used, bound.get("target")):
+                raise RuntimeError(f"{name} returned an unverified output. Check your files before retrying.")
+            data = result["data"]
             artifacts.append({k: data[k] for k in ("file_id", "name", "url")})
-        return data
+        return result["data"]
 
     details = await step("inspect_file", {"file_id": source, "mode": "excel"})
     summary = await step("query_data", {"file_id": source, "mode": "aggregate"},

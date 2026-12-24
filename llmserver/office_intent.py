@@ -26,7 +26,7 @@ _DECLINED = re.compile(
     r"(?:chờ|đợi) (?:tôi|mình|đến|cho|xác nhận|phê duyệt)|"
     r"(?:không|chưa) (?:cần|được|muốn|nên|bao giờ|phải|vội|tạo|lập|soạn|viết|ghi|lưu|xuất|"
     r"sửa|đổi|chỉnh sửa|thay|cập nhật|đặt|thêm|chèn|xóa|chuyển|dịch|tách|gộp|ghép|nén|"
-    r"lọc|sắp xếp|vẽ|đọc|tìm|trích xuất|điền|tóm tắt|kiểm tra))\b"
+    r"lọc|sắp xếp|vẽ|đọc|tìm|trích xuất|điền|tóm tắt|kiểm tra|che|bôi đen|nén|xếp hạng|liệt kê))\b"
 )
 _GUIDANCE = re.compile(
     r"\b(?:how (?:do|can|to|would|should|could)|how-to|show me how|walk me through|teach me|tutorial|"
@@ -35,12 +35,14 @@ _GUIDANCE = re.compile(
     r"where (?:is|can i find) (?:the )?(?:menu|button|option)|what(?: is|['’]s) the difference between|"
     r"what (?:does|do) .{0,100}\bmean|why (?:do|does|is|are|should|would)|"
     r"(?<!khoảng )cách|(?<!tài liệu )(?<!sách )(?<!bản )(?<!buổi )hướng dẫn|làm sao|làm thế nào|"
-    r"giải thích|tại sao|vì sao|khác gì|bước nào|các bước để|(?:bấm|nhấn|chọn) (?:vào )?đâu|"
+    r"giải thích|tại sao|vì sao|khác gì|khác nhau (?:ra sao|thế nào|như thế nào)|như thế nào|"
+    r"bước nào|các bước để|(?:bấm|nhấn|chọn) (?:vào )?đâu|(?:phải |cần )?vào đâu để|"
     r"(?:menu|nút|lệnh|tùy chọn) nào|tùy chọn .{0,100}ở đâu|nghĩa là gì)\b"
 )
 _QUESTION = re.compile(
     r"^(?:(?:can|could|would) you )?(?:please )?(?:explain|describe how|what (?:is an?|happens if|if)|is it possible to|"
-    r"what['’]s an?|(?:can|should|could) i(?! (?:get|have|see))|if i|nếu (?:tôi|mình)|(?:tôi|mình) nên)\b"
+    r"what['’]s an?|(?:can|should|could) i(?! (?:get|have|see))|if i|nếu (?:tôi|mình)|(?:tôi|mình) nên|"
+    r"có phải|is (?:the |this |my )?zip)\b"
 )
 
 
@@ -52,6 +54,8 @@ def action_text(text):
         return ""
     # Drafting and summarizing never send mail.
     text = re.sub(r"\bwithout sending(?: (?:it|anything|an? e-?mail))?\b", "", text)
+    # In a review request this describes missing information, not a postponed form edit.
+    text = re.sub(r"\b(?:chỗ trống|mục|trường) chưa điền\b", "chỗ trống", text)
     if _DECLINED.search(text) or _GUIDANCE.search(text) or _QUESTION.match(text):
         return ""
     # A definition is different from asking what a specific file contains.

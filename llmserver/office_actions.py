@@ -24,6 +24,14 @@ WRITERS = {"docx": {"word_edit", "word_find_replace", "word_add_comments", "word
            "pdf": {"file_convert", "pdf_fill_form", "pdf_redact", "pdf_merge"}}
 
 
+def export_requested(text):
+    """An explicit export of a Word result, including a translation or a filled template."""
+    return bool(re.search(
+        r"\b(?:(?:export|convert|save|turn|xuất|chuyển|lưu)\b.{0,50}\bpdf|"
+        r"(?:make|create|give me|include|tạo) (?:a |một )?(?:bản )?pdf|"
+        r"(?:as|to|sang|thành) (?:a |an )?(?:pdf|plain text|txt|văn bản thuần)|pdf copy)\b", text))
+
+
 def actions(text, extensions):
     """Select operations from the unquoted instruction supplied by route()."""
 
@@ -43,7 +51,7 @@ def actions(text, extensions):
     if "docx" in extensions:
         if has(r"compare|diff|so sánh") and has(r"word|documents?|versions?|docx|tài liệu"):
             stages = [("word_compare",)]
-            if has(r"add|insert|leave|attach|thêm") and has(r"comments?|nhận xét|bình luận"):
+            if has(r"add|insert|leave|attach|thêm|để lại") and has(r"comments?|nhận xét|bình luận"):
                 stages.append(("word_add_comments",))
             return stages
         if has(r"mail merge|personalized letters|trộn thư"):
@@ -51,44 +59,52 @@ def actions(text, extensions):
         else:
             if has(r"replace|thay thế") and not has(r"template|biểu mẫu|replace (?:the )?(?:paragraph|section)"):
                 steps.append("word_find_replace")
-            if not steps and has(r"edit|update|rewrite|change|set|replace|sửa|viết lại") and has(r"paragraph|section|đoạn|mục"):
+            if not steps and has(r"edit|update|rewrite|change|set|replace|sửa|viết lại|đổi đoạn") and has(
+                    r"paragraph|section|đoạn|mục"):
                 steps.append("word_edit")
-            if has(r"add|insert|leave|attach|thêm") and has(r"comments?|nhận xét|bình luận"):
+            if has(r"add|insert|leave|attach|thêm|để lại") and has(r"comments?|nhận xét|bình luận"):
                 steps.append("word_add_comments")
-            if steps and has(r"pdf") and has(r"convert|export|save|xuất|chuyển"):
+            if steps and export_requested(text):
                 steps.append("file_convert")
     if "pdf" in extensions:
-        if has(r"ocr|recognize|nhận dạng") or has(r"scanned|bản quét") and has(r"read|extract|đọc"):
+        if has(r"ocr|recognize|text recognition|nhận dạng|nhận diện chữ") or has(
+                r"scanned|bản quét|đã quét") and has(r"read|extract|đọc"):
             steps.append("pdf_ocr")
-        if has(r"fill|complete|populate|điền") and has(r"forms?|fields?|biểu mẫu"):
+        if (has(r"fill|complete|populate|điền") and has(r"forms?|fields?|biểu mẫu|vào trường")
+                or has(r"set (?:the )?field\b.{0,60}\bto")):
             steps.append("pdf_fill_form")
         if has(r"redact|black out|che thông tin"):
             steps.append("pdf_redact")
         if has(r"split|separate|tách|extract pages?") and has(r"pages?|pdf|trang"):
             steps.append("pdf_split")
-        if has(r"extract|export|convert|trích xuất|xuất") and has(r"tables?|bảng"):
+        if has(r"extract|export|convert|pull|take (?:the )?table|trích xuất|xuất|lấy") and has(r"tables?|bảng(?! tính)"):
             steps.append("pdf_extract_tables")
-    if has(r"extract|pull out|identify|trích xuất") and has(r"fields?|labels?|trường"):
+    if has(r"extract|pull out|identify|trích xuất|lấy ra|lấy giá trị") and has(r"fields?|labels?|trường"):
         steps.append("office_extract_fields")
     if "pptx" in extensions:
         if has(r"apply|use|áp dụng") and (has(r"template|theme|master|mẫu") or text.count(".pptx") == 2):
             steps.append("ppt_apply_template")
-        if has(r"edit|rename|retitle|set|change|update|sửa|đổi") and has(r"title|body|heading|tiêu đề"):
+        if has(r"edit|rename|retitle|set|change|update|sửa|đổi|use as (?:the )?new title") and has(
+                r"title|body|heading|tiêu đề|phần nội dung"):
             steps.append("ppt_edit_slide")
-        if has(r"insert|add|place|put|chèn|thêm") and has(r"chart|graph|biểu đồ"):
+        if has(r"insert|add|place|put|chèn|thêm|đặt") and has(r"chart|graph|biểu đồ"):
             if extensions & TABLES and ("png" not in extensions or has(r"create|make|generate|tạo")):
                 steps.append("chart_create")
             steps.append("ppt_insert_chart")
-        if has(r"add|set|write|update|replace|insert|thêm|viết|đặt|cập nhật") and has(r"speaker notes?|slide notes?|ghi chú"):
+        if has(r"add|set|write|update|replace|insert|put|thêm|viết(?! gì)|đặt|cập nhật|ghi vào") and has(
+                r"speaker notes?|presenter notes?|slide notes?|ghi chú"):
             steps.append("ppt_speaker_notes")
-        if not steps and has(r"read|list|show|what|summari[sz]e|đọc|xem") and has(
+        if not steps and has(r"read|list|show|what|summari[sz]e|đọc|xem|viết gì") and has(
                 r"slides?|presentation|deck|pptx|powerpoint|trang chiếu"):
             steps.append("ppt_read")
     return [(step,) for step in steps]
 
 
 def package_requested(text):
-    return bool(re.search(r"\b(?:zip (?:the |these |all |my )?(?:files|documents|results|outputs|them)|"
+    return bool(re.search(r"\b(?:zip (?:all )?(?:the |these |my )?(?:attached )?(?:files|documents|results|outputs|them|"
+                          r"letter and (?:its |the )?(?:existing )?pdf copy|"
+                          r"(?:two |both |[0-9]+ )?(?:output |finished )?(?:workbooks|copies|spreadsheets|files)|"
+                          r"[\w-]+ word and pdf copies)|"
                           r"(?:save|create|make|put)\b.{0,80}\b(?:zip|archive)|"
                           r"(?:package|bundle|archive|compress|nén)\b.{0,80}\b"
                           r"(?:zip|archive|files|outputs|documents|results|tệp))\b", text))
@@ -152,7 +168,14 @@ def bindings(chat, name):
                          for n, d in outputs if "file_id" in d}
             ids = list(generated.values())
         else:
-            files = selected()
+            formats = None
+            if re.search(r"\b(?:workbooks|spreadsheets)\b", instruction):
+                formats = {"xlsx"} if "workbooks" in instruction else TABLES
+            elif re.search(r"\bletter and (?:its |the )?(?:existing )?pdf copy\b", instruction):
+                formats = {"docx", "pdf"}
+            files = selected(formats)
+            if formats == {"docx", "pdf"} and (len(files) != 2 or {extension(f) for f in files} != formats):
+                raise ValueError("Name one Word document and its PDF copy.")
             if not chat.attached and "attached" not in folded and not any(
                     f["name"].casefold() in folded for f in files):
                 raise ValueError("Attach or name the files to include in the ZIP.")
@@ -185,7 +208,7 @@ def bindings(chat, name):
         return bound
     if name.startswith("word_"):
         if name == "word_add_comments" and "word_compare" in chat.results:
-            clause = re.split(r"\b(?:add|insert|leave|attach|thêm)\b", folded)[-1]
+            clause = re.split(r"\b(?:add|insert|leave|attach|thêm|để lại)\b", folded)[-1]
             targets = [f for f in selected({"docx"}) if f["name"].casefold() in clause]
             if len(targets) != 1:
                 raise ValueError("Name the Word document to comment on after the comparison.")
@@ -219,12 +242,18 @@ def bindings(chat, name):
             pairs = re.findall(r'["“]([^"”]+)["”]\s*(?:=|:|to|with|as)\s*["“]([^"”]+)["”]', request, re.I)
             if pairs:
                 bound["fields"] = dict(pairs)
+            elif len(quoted) == 2 and re.search(r"\bset\b.*\bfield\b.*\bto\b", instruction):
+                bound["fields"] = {quoted[0]: quoted[1]}
+            elif len(quoted) == 2 and re.search(r"\bđiền\s+vào trường(?: có tên)?\b", instruction):
+                bound["fields"] = {quoted[1]: quoted[0]}
     elif name.startswith("ppt_"):
         bound["file_id"] = one({"pptx"})
         indices = re.findall(r"(?:slide|trang chiếu)\s*(?:#|số)?\s*(\d{1,5})\b", instruction)
         index = int(indices[-1 if name == "ppt_speaker_notes" else 0]) if indices else None
         if index is not None:
             bound["slide"] = index
+        elif re.search(r"\b(?:first slide|(?:slide|trang chiếu) đầu tiên)\b", instruction):
+            bound["slide"] = 1
         if name == "ppt_read" and index is None and re.search(r"\bslides\b", folded):
             bound.update(slide=1, count=10)
         if name == "ppt_insert_chart":
@@ -233,7 +262,7 @@ def bindings(chat, name):
         if name == "ppt_edit_slide" and quoted:
             if re.search(r"\b(title|heading|rename|tiêu đề)\b", instruction):
                 bound.update(title=quoted[0], body="")
-            elif "body" in instruction:
+            elif "body" in instruction or "phần nội dung" in instruction:
                 bound.update(title="", body=quoted[0])
         if name == "ppt_speaker_notes" and quoted:
             bound["notes"] = quoted[-1]

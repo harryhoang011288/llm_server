@@ -5,6 +5,7 @@ Keep artifact IDs, authorization and dependency bindings out of the model's hand
 """
 
 from concurrent.futures import ThreadPoolExecutor
+import csv
 import json
 import re
 from pathlib import Path
@@ -23,7 +24,7 @@ from .tool_contract import ToolProtocolError, arguments
 from .tool_routing import _latest
 
 TABLE = {"xlsx", "csv", "tsv"}
-VALUE_FIRST = re.compile(r"\b(?:put|điền)\s+(" + LITERAL.pattern + r")\s+(?:in(?:to)? cell|vào ô)\s+"
+VALUE_FIRST = re.compile(r"\b(?:put|điền|nhập(?: nguyên văn)?)\s+(" + LITERAL.pattern + r")\s+(?:in(?:to)? cell|vào ô)\s+"
                          r"([a-z]{1,3}[1-9]\d*)\b(?!:)", re.I)
 # A simple sheet name delimited by a workbook reference. Keep the sheet and
 # workbook distinct even when they share a name, e.g. Sales in Sales.xlsx.
@@ -31,6 +32,11 @@ SHEET_LOCATION = re.compile(
     r"\b(?:on|in|trên|tại)\s+(?:(?:the\s+)?([\w-]+)\s+(?:work)?sheet|"
     r"(?:(?:work)?sheet|tab|trang tính)\s+([\w-]+))\s+(?:in|of|trong|của)\s+"
     r"(?:(?:file|tệp|tập tin)\s+)?([\w-]+\.xlsx)\b", re.I)
+# A complete declaration can go directly to the worker. Other XLSX requests
+# still need inspection to resolve the sheet and constrain header choices.
+COLUMN_PAIR = re.compile(
+    r"\b(?:columns?(?: are)?|(?:hai )?cột(?: là)?)\s*:?\s+([\w-]+)\s+(?:and|và)\s+([\w-]+)"
+    r"(?=\s*(?:$|[.?!;]|(?:in|trong|của)\b))", re.I)
 INPUTS = {
     "excel_inspect": {"xlsx"}, "excel_read": {"xlsx"}, "excel_write": {"xlsx"},
     "data_filter": TABLE, "data_profile": TABLE, "data_aggregate": TABLE, "chart_create": TABLE,
@@ -61,7 +67,39 @@ def local_scope(text):
                           r"\.(?:docx?|xlsx?|pptx?|csv|tsv|pdf|txt|md|rtf|json|log)\b|"
                           r"\b(?:attached|uploaded|uploads?|attachments?|my files?|these files|"
                           r"(?:this|the|my) (?:word |excel )?(?:file|document|workbook|spreadsheet|pdf)|"
-                          r"đính kèm|tài liệu này)\b", intent, re.I))
+                          r"đính kèm|tài liệu này|tập tin (?:mới nhất|của tôi|đã lưu))\b", intent, re.I))
+
+
+def declared_columns(question):
+    text = mask_literals(question)
+    if re.search(r"\b(?:sheets?|worksheets?|tabs?|trang tính|inspect|filter|lọc|kiểm tra)\b", text, re.I):
+        return ()
+    pairs = COLUMN_PAIR.findall(text)
+    if len(pairs) == 1 and pairs[0][0].casefold() != pairs[0][1].casefold():
+        return pairs[0]
+    return ()
+
+
+def preview_headers(file, body):
+    """Use a bounded first record from a matched CSV/TSV attachment as header choices only."""
+    suffix = ext(file)
+    if suffix not in {"csv", "tsv"}:
+        return ()
+    preview = file.get("preview")
+    if not preview and isinstance(body, str):
+        tag = f'<file name="{file["name"]}">\n'
+        if body.count(tag) == 1:
+            preview = body.partition(tag)[2].partition("</file>")[0]
+    if not preview or "\n" not in preview[:2000]:
+        return ()
+    try:
+        header = next(csv.reader([preview.partition("\n")[0]], delimiter="," if suffix == "csv" else "\t", strict=True))
+    except csv.Error:
+        return ()
+    names = [s.strip() for s in header]
+    if not 2 <= len(names) <= 30 or any(not h or len(h) >= 100 for h in names) or len(set(names)) != len(names):
+        return ()
+    return names
 
 
 def route(text, extensions, workflow_extensions=None):
@@ -79,18 +117,27 @@ def route(text, extensions, workflow_extensions=None):
         return []
     # Normalize aliases only for selection, leaving the full request available
     # for binding values and any subsequent export or packaging stages.
-    if "xlsx" in extensions and has(r"put in(?:to)? cell|điền vào ô") and VALUE_FIRST.search(original):
-        text = re.sub(r"\b(?:put|điền)\b", "set", text, count=1)
-    if ("docx" in extensions and has(r"thay (?!(?:đổi|vì|thế)\b)(?:[\w ]{1,40} )?bằng")
+    if "xlsx" in extensions and has(r"put in(?:to)? cell|(?:điền|nhập(?: nguyên văn)?) vào ô") and (
+            VALUE_FIRST.search(original) or has(r"điền vào ô [a-z]{1,3}\d+ (?:nội dung|giá trị)")):
+        text = re.sub(r"\b(?:put|điền|nhập)\b", "set", text, count=1)
+    if ("docx" in extensions and has(r"thay (?!(?:đổi|vì|thế)\b)(?:[\w ]{1,100} )?bằng")
             and len(LITERAL.findall(original)) == 2):
         text = re.sub(r"\bthay\b", "thay thế", text, count=1)
+    if "docx" in extensions and len(LITERAL.findall(original)) == 2 and (
+            has(r"change (?:each|every|all) (?:instances?|occurrences?) of") or
+            has(r"throughout") and has(r"change to")):
+        text = re.sub(r"\bchange\b", "replace", text, count=1)
     if (extensions and not urls and not has(r"web|online|internet|trên mạng") and LITERAL.search(original)
             and has(r"where|ở đâu|chỗ nào|vị trí nào") and has(r"appear|occurs?|xuất hiện")):
         return [("office_search_content",)]
-    if (has(r"find|show|list|locate|search|which|tìm|liệt kê|xem") and has(r"files?|uploads?|documents|tệp|tập tin")
+    if "pdf" in extensions and LITERAL.search(original) and not has(r"đã|chưa|còn|xem|kiểm tra") and has(
+            r"bôi đen (?:để )?(?:che|xóa)|che (?:kín |đi |hết )?(?:mọi |tất cả )?(?:cụm (?:từ|chữ)|nội dung|dòng chữ)"):
+        text = re.sub(r"\b(?:bôi đen|che)\b", "redact", text, count=1)
+    if (has(r"find|show|list|locate|search|which|tìm|liệt kê|xem|tệp nào") and has(r"files?|uploads?|documents|tệp|tập tin")
             and has(r"(?:file)?names? (?:contain|include|match)s?|in (?:the |their )?(?:file)?names?|trong tên|tên (?:có|chứa)")):
         return [("file_search",)]
-    if not has(r"replace|thay thế") and has(r"find|search|locate|tìm") and (
+    if not has(r"replace|thay thế|find (?:the )?(?:top|bottom|highest|lowest)|rà soát hợp đồng") and has(
+            r"find|search|locate|tìm") and (
             local and has(r"in|inside|within|across|contents?|trong") or
             extensions and has(r"inside|within|across|trong") and not has(r"web|online|domain|site")):
         return [("office_search_content",)]
@@ -101,17 +148,38 @@ def route(text, extensions, workflow_extensions=None):
         return workflow
     if has(r"search the web|web search|tìm trên web"):
         return []
-    stages = office_actions.actions(text, extensions) or basic_actions(extensions, has, quoted_types)
+    # A chart may need a named table and a deck referenced only by format.
+    if (workflow_extensions and "pptx" in workflow_extensions and has(r"slides?|trang chiếu") and
+            has(r"chart|graph|biểu đồ") and has(r"insert|add|place|put|chèn|thêm|đặt")):
+        extensions = extensions | {"pptx"}
+        if not extensions & (TABLE | {"png"}) and has(r"csv|xlsx|tsv|table|bảng tính"):
+            extensions |= workflow_extensions & TABLE
+    stages = office_actions.actions(text, extensions)
+    if ("chart_create",) in stages and ("ppt_insert_chart",) in stages and ("pdf_extract_tables",) not in stages:
+        # Preserve an explicitly requested filter or ranking before chart insertion.
+        table_steps = basic_actions(extensions & TABLE, has, quoted_types, inserting=True)
+        if ("chart_create",) in table_steps:
+            at = stages.index(("chart_create",))
+            stages[at:at+1] = table_steps[:table_steps.index(("chart_create",))+1]
+    if not stages:
+        stages = basic_actions(extensions, has, quoted_types)
+    if stages == [("word_apply_template",)] and office_actions.export_requested(text):
+        stages.append(("file_convert",))
+    if stages[:2] == [("excel_inspect",), ("data_aggregate",)] and declared_columns(original):
+        stages.pop(0)
     if not stages and not urls and extensions in ({"txt"}, {"md"}) and has(r"which|where|when|what|khi nào|ở đâu"):
         if not has(r"web|online|internet|search|create|write|tạo|tìm"):
             return [("file_read_text",)]
-    if stages and stages[0] == ("data_filter",) and has(r"create|prepare|make|generate|tạo"):
-        if has(r"word report|báo cáo word"):
+    if stages and stages[0] == ("data_filter",) and has(
+            r"create|prepare|make|generate|write|draft|include|tạo|lập|viết|soạn|đưa"):
+        if has(r"word report|report in word|báo cáo (?:bằng )?word"):
             stages.append(("word_create",))
             if has(r"pdf"):
                 stages.append(("file_convert",))
-    if ("pdf_extract_tables",) in stages and has(r"chart|graph|plot|biểu đồ") and has(r"create|make|draw|plot|tạo|vẽ"):
-        stages.append(("chart_create",))
+    if (("pdf_extract_tables",) in stages and ("chart_create",) not in stages
+            and has(r"chart|graph|plot|biểu đồ") and has(r"create|make|draw|plot|use (?:it|that) for|turn it into|tạo|vẽ")):
+        at = stages.index(("ppt_insert_chart",)) if ("ppt_insert_chart",) in stages else len(stages)
+        stages.insert(at, ("chart_create",))
     if office_actions.package_requested(text) and (not stages or stages[-1][0] in {
         "file_convert", "word_edit", "word_find_replace", "word_add_comments", "word_create",
         "ppt_create", "ppt_apply_template", "ppt_insert_chart", "ppt_speaker_notes", "ppt_edit_slide",
@@ -122,16 +190,16 @@ def route(text, extensions, workflow_extensions=None):
     return stages
 
 
-def basic_actions(extensions, has, quoted_types):
+def basic_actions(extensions, has, quoted_types, *, inserting=False):
     # Vietnamese "làm" can describe someone's job. Require a concrete output
     # before treating it as a request to create a document.
     create = has(r"create|generate|prepare|build|make|write|draft|export|save|produce|give me|"
                  r"tạo|lập|xuất|soạn|viết(?! gì)|(?<!đã )lưu|"
                  r"làm (?:(?:giúp|cho) (?:tôi|mình) )?(?:một )?(?:bảng tính|báo cáo|tài liệu|bản trình chiếu|"
                  r"biểu đồ|tệp|file|slide|powerpoint)")
-    word = has(r"docx|word (?:document|file|report|template|doc|memo|letter|proposal)|"
+    word = has(r"docx|word (?:document|file|report|template|doc|memo|(?:welcome )?letter|proposal)|"
                r"(?<!\d )(?<!\d-)word (?:notice|announcement)|"
-               r"(?:in|to|as|microsoft|báo cáo|thông báo|tài liệu|văn bản|tệp) word")
+               r"(?:in|to|as|microsoft|báo cáo|thông báo|tài liệu|văn bản|tệp|bằng) word")
     pdf = has(r"pdfs?")
     convert = has(r"convert|export|save (?:.{1,55} )?as|turn .{0,55}into|chuyển|đổi|xuất|lưu .{1,55} thành|"
                   r"(?:get|give me|make|create) a pdf copy of")
@@ -139,7 +207,7 @@ def basic_actions(extensions, has, quoted_types):
     chart = has(r"chart|graph|plot|visuali[sz]e|biểu đồ|đồ thị")
     rank = has(r"rank|ranking|top|bottom|group(?:ed)? by|aggregate|highest|lowest|xếp hạng|nhóm theo|cao nhất|thấp nhất")
     read = has(r"read|show|inspect|summari[sz]e|extract|display|list|check|what|which|how many|tell me|let me see|page count|"
-               r"quote|đọc|xem|viết gì|tóm tắt|trích xuất|trích nguyên văn|liệt kê|kiểm tra|bao nhiêu")
+               r"quote|đọc|xem|viết gì|nội dung gì|tóm tắt|trích xuất|trích nguyên văn|liệt kê|kiểm tra|bao nhiêu")
     reference = has(r"files?|uploads?|attachments?|attached|uploaded|this|it|document|tệp|tập tin|đính kèm|tài liệu")
     if extensions and not create and has(r"file size|file info|metadata|how big|kích thước|dung lượng|thông tin tệp|size of"):
         return [("file_info",)]
@@ -153,27 +221,36 @@ def basic_actions(extensions, has, quoted_types):
         return [("pdf_merge",)]
     if "docx" in extensions and has(r"fill|populate|template|điền|biểu mẫu") and has(r"fill|populate|apply|điền|áp dụng"):
         return [("word_apply_template",)]
-    if convert and (("docx" in extensions and pdf) or
-                    (extensions & {"docx", "pdf"} and has(r"txt|plain text|văn bản thuần"))):
+    # When the requested output is a new report, conversion consumes that report,
+    # even if there is an unrelated Word attachment.
+    report = table and (rank or has(r"filter|lọc")) and has(r"report|báo cáo")
+    if convert and not report and (("docx" in extensions and pdf) or
+                                   (extensions & {"docx", "pdf"} and has(r"txt|plain text|văn bản thuần"))):
         return [("file_convert",)]
-    if create and has(r"powerpoint|pptx?|slide deck|presentation|slides|trình chiếu"):
+    if create and not inserting and has(r"powerpoint|pptx?|slide deck|presentation|slides|trình chiếu"):
         return [("ppt_create",)]
     grouping = has(r"by|per|theo|groups?|grouped")
     if table and has(r"sort|sắp xếp") and not has(r"group by|by total|per|aggregate|nhóm theo"):
         return [("data_filter",)] + ([("chart_create",)] if chart else [])
     aggregate = has(r"sum|total|average|count|tổng|trung bình|đếm")
+    if chart and not rank and has(r"(?:chart|graph|plot|biểu đồ(?: cột| thanh)?) "
+                                  r"(?:(?:of|showing|thể hiện) )?(?:total|count|average|sum|tổng) (?:by|theo)"):
+        # In "chart Total by Region", Total is a column and there is no aggregation instruction.
+        aggregate = False
     if table and (rank and (grouping or chart or has(r"aggregate|xếp hạng|group by|table|workbook|spreadsheet")) or
                   aggregate and (grouping or rank and has(r"which|nào"))):
         stages = [("excel_inspect",)] if "xlsx" in extensions else []
         stages.append(("data_aggregate",))
         if chart:
             stages.append(("chart_create",))
-        if create and (word or pdf or has(r"report|báo cáo")):
+        if (create or has(r"put|include|insert|đưa|chèn") and has(r"report|báo cáo")) and (
+                word or pdf or has(r"report|báo cáo")):
             stages.append(("word_create",))
             if pdf:
                 stages.append(("file_convert",))
         return stages
-    if table and has(r"filter|lọc") and (create or not has(r"show|view|display|what|why|explain|hiển thị|xem")):
+    if table and has(r"filter|lọc|keep (?:just |only )?(?:the )?rows (?:where|with)|chỉ giữ lại") and (
+            create or not has(r"show|view|display|what|why|explain|hiển thị|xem")):
         return [("data_filter",)] + ([("chart_create",)] if chart else [])
     if chart and table and (create or has(r"plot|visuali[sz]e|draw|vẽ|show")):
         return [("chart_create",)]
@@ -182,9 +259,9 @@ def basic_actions(extensions, has, quoted_types):
     if "xlsx" in extensions and has(r"write|set|update|edit|change|ghi|sửa|cập nhật|đổi (?:giá trị )?ô") and has(
             r"cells?|[a-z]{1,3}\d+|ô"):
         return [("excel_write",)]
-    if table and has(r"profile|missing values|values (?:are )?missing|data types|missing data|kiểu dữ liệu|"
+    if table and has(r"profile|missing values?|values (?:are )?missing|data types|missing data|kiểu dữ liệu|"
                      r"(?:blank|empty) cells|cells (?:are )?(?:blank|empty)|"
-                     r"(?:dữ liệu|giá trị) thiếu|thiếu (?:dữ liệu|giá trị)|ô (?:bị )?(?:bỏ )?trống"):
+                     r"(?:dữ liệu|giá trị) (?:bị )?thiếu|thiếu (?:dữ liệu|giá trị)|ô (?:bị )?(?:bỏ )?trống"):
         return [("data_profile",)] + ([("excel_create",)] if create and has(r"export|save|xuất|lưu") else [])
     if create and has(r"excel|xlsx|workbook|spreadsheet|bảng tính"):
         return [("excel_create",)]
@@ -219,13 +296,14 @@ def basic_actions(extensions, has, quoted_types):
 def row_comparison(question):
     """Bind a single literal predicate before ranking. Reject ambiguous compound filters."""
     pattern = (r'(?:"([^"]+)"|\b(\w+))\s+(?:is\s+)?(greater than|over|above|more than|less than|below|under|'
-               r'at least|at most|trên|dưới|>=|<=|>|<)\s*[$€£]?\s*([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)(?!\w|[.,]\d)')
+               r'at least|at most|trên|dưới|lớn hơn|nhỏ hơn|>=|<=|>|<)\s*[$€£]?\s*'
+               r'([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)(?!\w|[.,]\d)')
     matches = list(re.finditer(pattern, question, re.I))
     if len(matches) > 1:
         raise ValueError("Use one comparison per query.")
     if matches:
         match = matches[0]
-        operators = {"lt": ("less than", "below", "under", "dưới", "<"),
+        operators = {"lt": ("less than", "below", "under", "dưới", "nhỏ hơn", "<"),
                      "gte": ("at least", ">="), "lte": ("at most", "<=")}
         op = next((k for k, v in operators.items() if match[3].casefold() in v), "gt")
         return {"column": match[1] or match[2], "operator": op, "value": match[4].replace(",", "")}
@@ -233,7 +311,7 @@ def row_comparison(question):
 
 def cell_literal(text):
     """Only accept a quoted value, plain word or unambiguous number at the end of an edit."""
-    match = re.fullmatch(r'\s+(?:to|as|thành|=)\s+(' + LITERAL.pattern + r'|[\w-]+(?:\.\d+)?)'
+    match = re.fullmatch(r'\s+(?:to|as|thành|nội dung|giá trị|=)\s+(' + LITERAL.pattern + r'|[\w-]+(?:\.\d+)?)'
                          r'(?:\s+(?:in|trong)\s+[^/\\\n]+\.xlsx)?[.!]?\s*', text, re.I)
     if match:
         value = match[1]
@@ -257,14 +335,17 @@ def ranking_constraints(question):
         bound["operation"] = explicit[0]
     if re.search(r"\b(bottom|lowest|ascending|thấp nhất|tăng dần)\b", text):
         bound["order"] = "asc"
-    elif re.search(r"\b(top|highest|descending|cao nhất|giảm dần)\b", text):
+    elif re.search(r"\b(top|highest|descending|cao nhất|giảm dần|đứng đầu)\b", text):
         bound["order"] = "desc"
     counts = "one two three four five six seven eight nine ten".split()
-    count = re.search(r"\b(?:top|bottom|which) (\d+|" + "|".join(counts) + r")\b", text)
-    if not count and re.search(r"\b(?:cao|thấp) nhất\b", text):
+    count = re.search(r"\b(?:top|bottom|which|highest|lowest) ((?!(?:19|20)\d\d\b)\d+|" + "|".join(counts) + r")\b", text)
+    if not count and re.search(r"\b(?:(?:cao|thấp) nhất|đứng đầu)\b", text):
         # Require a category before nào so a year (năm 2025) isn't a limit.
         counts = "một hai ba bốn năm sáu bảy tám chín mười".split()
-        count = re.search(r"\b(\d{1,3}|" + "|".join(counts) + r")(?: [^\W\d_]+){1,4} nào\b", text)
+        count = re.search(r"\b(\d{1,3}|" + "|".join(counts) + r")(?: [^\W\d_]+){1,4} (?:nào|có|theo|đứng đầu)\b", text)
+        if not count:
+            count = re.search(r"\b(?:top|xếp hạng|lấy|chọn)(?: giúp (?:mình|tôi))? (\d{1,3}|"
+                              + "|".join(counts) + r")\b(?! \d)", text)
     if count:
         token = count[1]
         bound["limit"] = counts.index(token)+1 if token in counts else int(token[:4])
@@ -323,6 +404,8 @@ def requested_rows(rows, question):
 
 
 class OfficeChat:
+    body = ""
+
     @classmethod
     def for_request(cls, user, messages, ids, web=False):
         tools = shared.TOOLS.office_operations(user)
@@ -357,6 +440,7 @@ class OfficeChat:
         instance.stages = [tuple(n for n in group if n in tools) for group in stages]
         instance.question = request_text(messages)
         instance.attached = "</file>" in str(messages[-1].get("content", ""))
+        instance.body = messages[-1].get("content", "")
         instance.results = {}
         return instance
 
@@ -452,7 +536,7 @@ class OfficeChat:
         summary = self.results.get("data_aggregate")
         if name == "file_search":
             literal = re.search(r'\b(?:contain(?:ing|s)?|include[sd]?|named|matching|chứa|có chữ)\s+'
-                                r'["“]?([\w.-]+?)["”]?(?: trong tên)?[.!?]?\s*$',
+                                r'["“]?([\w.-]+?)["”]?(?: trong tên(?: tệp)?)?[.!?]?\s*$',
                                 self.question, re.I)
             if not literal:
                 literal = re.search(r'\b(?:have|with)\s+["“]?([\w.-]+)["”]?\s+in (?:the |their )?(?:file)?names?\b',
@@ -498,9 +582,12 @@ class OfficeChat:
             bound["title"] = "Extracted table"
         if name == "chart_create" and summary:
             bound.update(sheet="Data", label_column=summary["columns"][0], value_column=summary["columns"][1])
-        if name == "chart_create" and "data_filter" in self.results:
-            bound["sheet"] = "Data"
-            headers = self.results["data_filter"].get("columns", [])
+        if name == "chart_create" and "label_column" not in bound:
+            if "data_filter" in self.results:
+                bound["sheet"] = "Data"
+                headers = self.results["data_filter"].get("columns", [])
+            else:
+                headers = preview_headers(files[0], self.body)
             # Bind an explicit "metric by category" to the actual filtered headers.
             for split in re.finditer(r" (?:by|theo) ", self.question, re.I):
                 before, after = self.question[:split.start()], self.question[split.end():]
@@ -557,6 +644,15 @@ class OfficeChat:
                     raise ValueError("Specify one sheet from " + str([s["sheet"] for s in sheets[:20]]) + ".")
                 else:
                     required.append("sheet")
+            elif headers := preview_headers(files[0], self.body) or declared_columns(self.question):
+                # Do not infer roles from the order in which columns were listed.
+                for key in ("column", "group_by"):
+                    fields[key] = {"type": "string", "enum": list(headers)}
+                self.constrain_columns({"columns": len(headers), "first_30_headers": headers}, fields, bound)
+                if "column" in bound and len(headers) == 2:
+                    other = next(h for h in headers if h != bound["column"])
+                    if re.search(r"(?<!\w)" + re.escape(other) + r"(?:s|es)?(?!\w)", instruction, re.I):
+                        bound["group_by"] = other
             if ("chart_create",) in self.stages:
                 if bound.get("limit", 0) > 20:
                     raise ValueError("Choose at most 20 groups for a chart.")
@@ -775,6 +871,8 @@ class OfficeChat:
                     office_plan.align_columns(args, sheet)
                     office_plan.align_columns(bound, sheet)
                 params = {**args, **bound}
+                if name == "data_aggregate" and declared_columns(self.question) and params["group_by"] == params["column"]:
+                    raise ValueError("Choose separate group and metric columns.")
                 validate_operation(name, params)
                 return name, params, {**call, "id": call.get("id") or "office_call"}
             except ValueError as exc:
@@ -939,6 +1037,14 @@ class OfficeChat:
                         return
                     result = self.dispatch(name, args)
                     step.attempts += 1
+            if writing and result["success"]:
+                used = {f["id"] for f in self.files} | {d.get("file_id") for d in self.results.values()}
+                target = args.get("target")
+                if name == "document_translate":
+                    target = next(ext(f) for f in self.files if f["id"] == args["file_id"])
+                if not office_plan.valid_output(name, result, used, target):
+                    result = {"success": False, "error": {"message":
+                              "The saved file could not be verified. Check your files before retrying."}}
             if name == "pdf_read" and result["success"] and result["data"].get("characters") == 0:
                 result = {"success": False, "error": {"message": "No selectable text. Request OCR for this page."}}
             event["elapsed_ms"] = round((perf_counter()-start)*1000)

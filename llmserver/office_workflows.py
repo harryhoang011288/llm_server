@@ -1,7 +1,7 @@
 """Select research and professional workflows. Models never choose file IDs or arbitrary links."""
 import re
 
-from .office_actions import DOCUMENTS, TABLES, extension, package_requested
+from .office_actions import DOCUMENTS, TABLES, export_requested, extension, package_requested
 from .office_intent import LINK
 
 LABELS = {
@@ -29,6 +29,8 @@ LABELS = {
 QUOTED = re.compile(r'["“]([^"”]+)["”]')
 LOOKUPS = {"web_search_advanced", "web_search_documents", "web_search_news", "web_research"}
 SINGLE = {"web_monitor_changes", "web_extract_table"}
+TRANSLATION = re.compile(r"\b(?:(?:need|want|prepare|make|provide) (?:a |an )?([\w-]+) translation|"
+                         r"(?:cần|muốn|tạo|làm) (?:một )?bản dịch (tiếng [\w-]+))\b", re.I)
 
 
 def actions(text, extensions, *, urls, local=False):
@@ -40,11 +42,12 @@ def actions(text, extensions, *, urls, local=False):
         return []
     find = has(r"find|search|look up|get|gather|collect|tìm|tra cứu")
     public = has(r"web|online|internet|public|published|trên mạng|trên web")
-    if has(r"research|investigate online|nghiên cứu") and not has(r"research papers?|research documents?"):
-        if has(r"web research|online|on the web|public sources|research on|nghiên cứu") or re.match(
+    if has(r"research|investigate online|nghiên cứu|tìm hiểu trên web|look up on the public web") and not has(
+            r"research papers?|research documents?"):
+        if has(r"web research|online|on the (?:public )?web|public sources|research on|nghiên cứu|tìm hiểu trên web") or re.match(
                 r"^(?:please |can you |could you )?(?:research|investigate online)\b", text):
             steps.append("web_research")
-    elif find and has(r"news|headlines|tin tức"):
+    elif find and has(r"news|headlines|(?<!tập )tin mới(?: nhất)?|tin tức"):
         steps.append("web_search_news")
     elif find and has(r"pdfs?|research papers?|public documents?|manuals?|regulations?") and has(
             r"web|online|public|published|research papers?|site|trên mạng"):
@@ -68,42 +71,50 @@ def actions(text, extensions, *, urls, local=False):
             steps.append("web_compare_sources")
         if has(r"verify|fact.check|check (?:the )?claims?|xác minh"):
             steps.append("web_verify_claims")
-        if has(r"save|archive|export|lưu") and has(r"sources?|references?|citations?|nguồn"):
+        # Exporting a report based on sources does not request a separate source workbook.
+        if has(r"(?:save|archive|export|spreadsheet of) (?:the |all |a |these |list of )*"
+               r"(?:sources?|references?|citations?)|(?:lưu|xuất|ghi lại) (?:danh sách |các |tất cả )*nguồn"):
             steps.append("web_save_sources")
-    if steps and has(r"create|generate|make|build|prepare|tạo") and has(r"presentation|powerpoint|slide deck|trình chiếu"):
+    if steps and has(r"create|generate|make|build|prepare|turn .{1,55} into|tạo|"
+                     r"(?<!việc )làm (?:một )?(?:bài thuyết trình|bản trình chiếu|powerpoint)") and has(
+            r"presentation|powerpoint|slide deck|trình chiếu|bài thuyết trình"):
         steps.append("ppt_create")
     if extensions:
-        if has(r"meeting minutes|minutes (?:of|for|from)|biên bản") and has(
+        if has(r"meeting minutes|minutes (?:of|for|from)|into minutes|biên bản") and has(
                 r"create|prepare|draft|make|turn|generate|write|produce|compile|record|tạo|soạn|lập"):
             steps.append("meeting_minutes")
-        if has(r"action items?|task list|đầu việc") and has(r"identify|list|extract|export|create|find|pull|trích xuất|liệt kê"):
+        if has(r"action items?|action list|task list|đầu việc|việc cần làm") and has(
+                r"identify|list|extract|export|create|find|pull|make|trích xuất|liệt kê|xuất|lập bảng tính|danh sách"):
             steps.append("extract_action_items")
         if has(r"e-?mails?|mail thread|thư điện tử") and has(r"summarize|summarise|recap|summary|tóm tắt"):
             steps.append("email_summarize_thread")
-        if has(r"contract|agreement|hợp đồng") and has(r"review|flag|check|analy[sz]e|audit|rà soát|kiểm tra"):
+        if has(r"contract|agreement|lease|hợp đồng") and has(r"review|flag|check|analy[sz]e|audit|rà soát|kiểm tra"):
             if has(r"sections?|headings?|placeholders?|đề mục"):
                 steps.append("office_check_document")
             steps.append("contract_review")
-        if has(r"invoices?|hóa đơn") and has(r"extract|capture|trích xuất") and "pdf" in extensions:
+        if has(r"invoices?|hóa đơn") and "pdf" in extensions and (
+                has(r"extract|capture|pull (?:the )?invoice details|trích xuất|lấy thông tin hóa đơn")
+                or has(r"read") and has(r"into (?:a |an )?(?:spreadsheet|excel)")):
             steps.append("invoice_extract")
-        if has(r"reconcile|match|đối chiếu") and has(r"expenses?|receipts?|invoices?|payments?|chi phí|thanh toán"):
+        if has(r"reconcile|match|đối chiếu") and has(r"expenses?|receipts?|invoices?|payments?|chi phí|thanh toán|hóa đơn"):
             steps.append("expense_reconcile")
-        if has(r"translate|dịch") and extensions & {"docx", "pptx"}:
+        if extensions & {"docx", "pptx"} and (has(r"translate|(?<!bản )dịch") or TRANSLATION.search(text)):
             steps.append("document_translate")
-            if "pptx" in extensions and has(r"speaker notes?|slide notes?|ghi chú") and has(r"add|write|set|thêm|viết"):
+            if "pptx" in extensions and has(r"speaker notes?|presenter notes?|slide notes?|ghi chú") and has(
+                    r"add|write|set|put|insert|thêm|viết|ghi vào"):
                 steps.append("ppt_speaker_notes")
         if has(r"gantt|project timeline|project schedule|tiến độ dự án") and has(
                 r"create|make|build|draw|generate|prepare|turn|produce|export|tạo|vẽ|lập"):
             steps.append("project_timeline")
     if has(r"draft|compose|write|prepare|soạn") and has(r"e-?mail|reply|thư điện tử"):
         steps.append("email_draft")
-    if (extensions or steps) and has(r"executive (?:summary|brief|report)|management (?:briefing|report)|báo cáo điều hành"):
+    if (extensions or steps) and has(r"executive (?:summary|brief(?:ing)?|report)|management (?:briefing|report)|"
+                                    r"báo cáo (?:tóm tắt )?(?:cho ban )?(?:điều hành|lãnh đạo)"):
         steps.append("executive_report")
     if not steps:
         return []
     if (set(steps) & {"executive_report", "meeting_minutes"} or
-            "document_translate" in steps and "docx" in extensions) and has(r"pdf") and has(
-                r"(?:export|convert|save|as|to|xuất|sang) (?:a |an |to |as )?pdf|pdf copy"):
+            "document_translate" in steps and "docx" in extensions) and export_requested(text):
         steps.append("file_convert")
     if package_requested(text):
         steps.append("office_package_files")
@@ -226,8 +237,13 @@ def bindings(chat, name):
         raise ValueError("Please attach or name one source document for this step.")
     bound = {"file_id": selected[0]["id"]}
     if name == "document_translate":
-        language = re.search(r"\b(?:into|to|sang)\s+((?:tiếng )?[\w-]+)", request, re.I)
-        if language:
+        explicit = TRANSLATION.search(request)
+        language = re.search(r"\b(?:into|to|sang)\s+(?!a |an |the |pdf\b|plain text|txt\b)"
+                             r"((?:tiếng )?(?:tây ban nha|bồ đào nha|hàn quốc|trung quốc|nhật bản|[\w-]+))",
+                             request, re.I)
+        if explicit:
+            bound["language"] = explicit[1] or explicit[2]
+        elif language:
             bound["language"] = language[1]
     return bound
 

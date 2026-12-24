@@ -4,6 +4,7 @@ import re
 import unicodedata
 
 from .office_intent import action_text
+from .office_mcp import artifact_path
 from .office_pool import MODE, PUBLIC
 
 OUTPUTS = {
@@ -35,6 +36,30 @@ CHECKS = {
     "document_translate": "Check translated content against the supplied segments.",
 }
 SHEET = re.compile(r'\b(?:worksheet|sheet|tab|trang tính)\b\s*(?:named\s+)?["“]?([^"”.,;!?\n]+)', re.I)
+
+
+def valid_output(op, result, used, target=None):
+    """Require a new, verified file before passing an MCP result to another operation."""
+    data = result.get("data")
+    checks = result.get("verification")
+    if (result.get("success") is not True or not isinstance(data, dict) or not artifact_path(data) or data["file_id"] in used
+            or not isinstance(checks, list) or not checks or not all(isinstance(c, str) and c for c in checks)
+            or type(data.get("size")) is not int or data["size"] <= 0 or not isinstance(data.get("name"), str)):
+        return False
+    stem, _, suffix = data["name"].rpartition(".")
+    if not stem or suffix.casefold() != (target if op in {"file_convert", "document_translate"} else FORMAT[op]):
+        return False
+    if op == "data_aggregate":
+        cols, rows = data.get("columns"), data.get("rows")
+        saved, groups = data.get("saved_rows"), data.get("groups")
+        return (data.get("sheet") == "Data" and isinstance(cols, list) and len(cols) == 2
+                and all(isinstance(h, str) and h for h in cols)
+                and type(saved) is int and type(groups) is int and 0 < saved <= groups
+                and data.get("preview_truncated") is (saved > 10)
+                and isinstance(rows, list) and len(rows) == min(saved, 10)
+                and all(isinstance(row, list) and len(row) == 2 and isinstance(row[0], str)
+                        and type(row[1]) in (int, float) for row in rows))
+    return True
 
 
 def describe(step, operation, tools):

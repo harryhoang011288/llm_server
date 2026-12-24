@@ -362,13 +362,18 @@ def ranking_text(summary):
     return f"{label} ranks first in this selection with {value:,} ({metric})."
 
 
-def artifact_reply(name, data):
-    """Render a completed Office write without asking the model to copy paths or infer units."""
+def artifact_path(data):
     fid = data.get("file_id")
     if not isinstance(fid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", fid):
         return None
     path = "/api/files/" + fid
-    if data.get("kind") != "made" or data.get("url") != path:
+    return path if data.get("kind") == "made" and data.get("url") == path else None
+
+
+def artifact_reply(name, data):
+    """Render a completed Office write without asking the model to copy paths or infer units."""
+    path = artifact_path(data)
+    if not path:
         return None
     lines = []
     if name in ("data_aggregate", "query_data"):

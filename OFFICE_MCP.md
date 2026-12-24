@@ -116,9 +116,26 @@ These repairs require permission, allow one retry and never replay a write. A re
 or resumed plan cannot add these extra operations. Specify the sheet or request OCR
 in a new prompt if necessary. Check OCR against the original image.
 
+For a single-sheet ranking, you can supply a pair of headers directly, for example
+“Rank the top three branches by total Revenue. The columns are Branch and Revenue.”
+The planner can skip inspection for this form. Name the worksheet for a multi-sheet
+workbook. For CSV and TSV, a complete header line in the preview can constrain the
+group and metric choices. Check the resulting columns when using informal names.
+
+For a ranking followed by a chart and a report, the host passes the ranked workbook
+to both steps, embeds the chart and exports the resulting Word document. It can also
+place a chart of filtered or ranked data on a slide in an attached presentation.
+For example, “Xếp hạng hai nhóm có tổng Cost cao nhất từ Costs.csv, vẽ biểu đồ và
+chèn vào trang chiếu 3.” When editing slides or reviewing a Word document, a later
+step uses the edited copy. A ZIP of generated results excludes the source attachments.
+
 Generated files are checked in memory before they are published. Depending on the
 operation, checks include recalculated rankings, literal cells, chart values, report
 tables, embedded images, slide counts, translated segments, form fields and ZIP contents.
+The worker compares the ranking preview and headers with the saved workbook and
+checks that later comments or speaker notes preserve earlier edits. The planner
+checks each new file ID, format, download reference and verification record before
+continuing. If the response is inconsistent, check saved files before trying again.
 Successful responses list the checks in `verification`. A `VERIFICATION_FAILED` error
 withholds that output. Earlier successful files stay available. These checks cannot
 judge translation quality, factual truth, every visual detail or image-only redactions.
