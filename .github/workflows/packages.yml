@@ -1,0 +1,52 @@
+# Every Monday: the newest Python packages that requirements.txt allows, as one pull request.
+# A pull request opened by a workflow doesn't start the other workflows, so this one starts them.
+name: package updates
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "41 1 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: package-updates
+
+jobs:
+  update:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write        # push the branch
+      pull-requests: write
+      actions: write         # start the checks on it
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BRANCH: package-updates
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "uv>=0.9,<1" && python tools/lock.py --upgrade
+      - name: Open or renew the pull request
+        run: |
+          if git diff --quiet -- constraints.txt; then
+            echo "Every package is at its newest allowed version."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$BRANCH"
+          git commit -qm "Raise the Python packages" -- constraints.txt
+          git push --force origin "$BRANCH"
+          gh workflow run check.yml --ref "$BRANCH"
+          gh workflow run install-tests.yml --ref "$BRANCH"
+          if [ -z "$(gh pr list --head "$BRANCH" --state open --json number --jq '.[].number')" ]; then
+            gh pr create --base main --head "$BRANCH" --title "Raise the Python packages" \
+              --body "The newest versions that requirements.txt allows, from \`python tools/lock.py --upgrade\`. Merge it when the checks and the install tests pass." ||
+              { echo "::error::Open it yourself from the branch $BRANCH, or allow this once under Settings > Actions > General > Allow GitHub Actions to create and approve pull requests."; exit 1; }
+          fi

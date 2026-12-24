@@ -11,6 +11,7 @@ FILES = {  # path inside install folder -> source
     "app/DATA_FORMAT": os.path.join(ROOT, "DATA_FORMAT"),
     "rollback.py": os.path.join(ROOT, "tools", "rollback.py"),
     "app/requirements.txt": os.path.join(ROOT, "requirements.txt"),
+    "app/constraints.txt": os.path.join(ROOT, "constraints.txt"),
     "app/packages.py": os.path.join(ROOT, "tools", "packages.py"),
     "app/llm_server.py": os.path.join(ROOT, "llm_server.py"),
     **{f"app/static/{n}": os.path.join(ROOT, "static", n)   # index.html, login.html, app.css, app-*.js
@@ -38,7 +39,9 @@ with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         data = open(src, "rb").read()
         if arc.endswith(".ps1"):  # Windows line endings for PowerShell scripts
             data = data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
-        z.writestr(arc, data)
+        info = zipfile.ZipInfo(arc)     # without the time, so the same files always give the same installer
+        info.create_system, info.compress_type = 0, zipfile.ZIP_DEFLATED
+        z.writestr(info, data)
 
 b64 = "\n".join(textwrap.wrap(base64.b64encode(buf.getvalue()).decode(), 100))
 template = open(os.path.join(HERE, "install.template.ps1"), encoding="ascii").read()

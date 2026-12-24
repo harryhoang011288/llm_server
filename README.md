@@ -244,7 +244,7 @@ Models panel shows RAM instead of GPU memory, and "fits" means "fits in RAM".
 
 ## Linux (Ubuntu 22.04 / 24.04)
 
-The release file is `llm-server-v1.0.0.sh` (source build output `dist/install.sh`). It uses the system's
+The release file is `llm-server-v1.0.0.sh`; the [newest build](https://github.com/harryhoang011288/llm_server/releases/tag/newest) of main is `install.sh`. It uses the system's
 Python (3.10+; it installs `python3-venv` itself in server mode), the official llama.cpp build
 for Linux (the CUDA 12 or 13 build with an NVIDIA driver, chosen by the driver version, else the
 CPU build), and the same model presets. There's no tray icon on Linux.
@@ -302,7 +302,7 @@ In a container without systemd, server mode writes the units but starts the same
 
 ## Windows one-file installer (NVIDIA GPU)
 
-This is PC mode. The release file is `llm-server-v1.0.0.ps1` (source build output `dist/install.ps1`). It installs Python if needed, the server, the llama.cpp CUDA or CPU engine and a model picked for your hardware. It also adds shortcuts, starts the server at login, and includes an uninstaller. It doesn't need admin rights.
+This is PC mode. The release file is `llm-server-v1.0.0.ps1`; the [newest build](https://github.com/harryhoang011288/llm_server/releases/tag/newest) of main is `install.ps1`. It installs Python if needed, the server, the llama.cpp CUDA or CPU engine and a model picked for your hardware. It also adds shortcuts, starts the server at login, and includes an uninstaller. It doesn't need admin rights.
 
 1. Right-click `llm-server-v1.0.0.ps1` and choose **Run with PowerShell**. From a terminal, you can instead run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\llm-server-v1.0.0.ps1`.
 2. Wait for the downloads: about 0.4 GB for the engine and 5–6 GB for the model.
@@ -330,7 +330,7 @@ Installer options:
 
 Running the installer again updates the server and the engine and keeps your model. Downloads happen first, so the server is only away while files are swapped and the model loads. On a Windows PC the model even stays loaded, unless the update changes the model, the engine or their settings. Requests that arrive meanwhile, also from apps, wait and are answered by the new version, so set an app's timeout to a minute or more. Running replies get up to 60 seconds to finish, the chat page shows "Restarting…" and sends a waiting message by itself, and the new version is first tried out next to the running one. If it still doesn't work after the switch, the previous one is started again with your settings and data. Settings are stored in `%LOCALAPPDATA%\LLMServer\config.json`, and logs in the `logs` folder next to it. The Start menu has **LLM Chat**, **Stop LLM Server** and **Uninstall LLM Server**.
 
-To rebuild the installer after changing the code, run `python windows/build.py`.
+To build the installer from changed code, run `python windows/build.py`. It writes `dist/install.ps1`.
 
 ## Versions and updates
 
@@ -338,9 +338,9 @@ See **Settings**, run `python llm_server.py --version`, or read `app_version` fr
 `/health`. Ollama's `/api/version` continues to report its compatibility version.
 
 **Check for updates** makes one server-side GitHub request when an administrator clicks
-it. It never downloads or installs software. For this private repository, the server
-needs `LLM_RELEASE_TOKEN` with read-only repository contents access to compare versions.
-Keep it out of chat, source control and browser settings. Without a token, use the **Releases** link while signed in to GitHub.
+it. It compares numbered releases and never downloads or installs software. A copy of this
+repository that you keep private needs `LLM_RELEASE_TOKEN` with read-only repository contents
+access. Keep it out of chat, source control and browser settings.
 The server does no background polling.
 
 ### Restoring the previous application
@@ -367,8 +367,7 @@ or dependencies are incompatible, use a separate install with a matching backup.
 
 Use stable `major.minor.patch` numbers in `VERSION`. Increment `DATA_FORMAT` whenever
 a storage change would prevent older versions reading the data safely. Update
-[the changelog](CHANGELOG.md) and rebuild both installers with `python tools/check.py --all`.
-Once merged, tag the tested commit on main and push the tag.
+[the changelog](CHANGELOG.md) and run `python tools/check.py --all`. Once merged, tag the tested commit on main and push the tag.
 
 ```bash
 tag="v$(cat VERSION)"
@@ -379,6 +378,16 @@ git push origin "$tag"
 The release workflow verifies the tag and main history, runs both test jobs and
 publishes versioned installers, SHA256SUMS and generated release notes. Verify
 downloads with `sha256sum -c SHA256SUMS` in the folder containing both installers.
+
+Between releases, each merge to main whose checks pass replaces the [newest build](https://github.com/harryhoang011288/llm_server/releases/tag/newest).
+Building the same commit yourself gives the same files.
+
+### Python package versions
+
+`requirements.txt` says which packages the server needs, and `constraints.txt` holds the exact
+version of each one. GitHub tests those versions, and both installers install them. After a change to
+`requirements.txt` or `requirements-dev.txt`, run `python tools/lock.py` (it needs `pip install uv`).
+Every Monday a workflow raises the versions and opens a pull request with its tests started.
 
 A repository administrator can run `bash tools/protect-main.sh` once with the
 GitHub CLI signed in and ruleset support enabled. It adds a main ruleset requiring
@@ -391,13 +400,13 @@ No GPU or model is needed for development or tests: the `echo` model fakes answe
 `tests/fakes/` stands in for the llama.cpp engine, Hugging Face, Brave and DuckDuckGo, and Tailscale.
 
 ```bash
-pip install -r requirements.txt -r requirements-dev.txt
+pip install -r requirements.txt -r requirements-dev.txt -c constraints.txt
 python -m playwright install chromium        # once, for the browser tests
 python llm_server.py serve --model echo --config ./dev/config.json    # open http://127.0.0.1:8000
 python -m pytest                              # all tests (~2.5 min)
 python -m pytest -m "not browser and not slow"   # quicker
-python windows/build.py                       # rebuild dist/install.ps1 after any change
-python linux/build.py                         # rebuild dist/install.sh after any change
+python windows/build.py                       # build dist/install.ps1 (not in Git)
+python linux/build.py                         # build dist/install.sh (not in Git)
 python tools/check_ps.py                      # PowerShell 5.1 checks (ASCII, brackets)
 shellcheck linux/*.sh                         # Linux script checks (if installed)
 ```

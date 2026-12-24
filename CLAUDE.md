@@ -4,7 +4,7 @@ A self-hosted LLM server around the official llama.cpp `llama-server`, for a mac
 GPU or CPU only. **Main target: a cloud GPU VM running Windows Server at a public HTTPS address**
 (server mode). Also: a Windows 10/11 PC (RTX 3070, 8 GB) shared over the home network or Tailscale,
 and Linux (Ubuntu 22.04/24.04, server or desktop mode). Ships as single-file installers
-(`dist/install.ps1`, `dist/install.sh`).
+(`dist/install.ps1`, `dist/install.sh`; built, not in Git).
 
 > Current source uses data format 2. The v1.0.0 tag uses format 1.
 > Review [upgrade and recovery](INSTALL.md#updates-and-recovery) before testing with old data.
@@ -18,7 +18,7 @@ Start with [README](README.md), [installation](INSTALL.md), [answer plans](ANSWE
 ## Commands
 
 ```bash
-pip install -r requirements.txt -r requirements-dev.txt
+pip install -r requirements.txt -r requirements-dev.txt -c constraints.txt
 python tools/check.py                            # THE check before calling work done
 python tools/check.py --fast                     # no slow/browser tests
 python -m pytest tests/test_units.py             # helper unit tests only
@@ -147,12 +147,11 @@ windows/enable-phone.ps1 Tailscale setup + `tailscale serve --bg <port>`; -Off
 windows/enable-lan.ps1   host 0.0.0.0 + firewall rule (Private); -Off
 windows/set-password.ps1 Admin password via CLI
 windows/uninstall.ps1    Removes services/task/firewall/serve/shortcuts; asks before deleting data (both folders)
-dist/install.ps1         Generated — never edit by hand
 linux/install.template.sh  Linux installer source (payload placeholder): desktop + server mode (systemd, Caddy, users)
 linux/build.py           Embeds app files (tar.gz, base64 here-doc) -> dist/install.sh (LF, 0755)
 linux/run.sh, stop.sh    Start/stop for every Linux mode (systemctl / setpriv fallback / user unit / background)
 linux/set-password.sh, uninstall.sh   As on Windows; server: runs as llmserver / removes units, keeps data unless asked
-dist/install.sh          Generated — never edit by hand
+dist/                    Built installers; ignored by Git. GitHub offers them as downloads (newest.yml, release.yml)
 tests/conftest.py        Server fixture (real processes, temp folders), fakes, sample docs (incl. a tiny PDF writer)
 tests/fakes/             fake_llama_server.py, fake_hf.py, fake_search.py, fake_tailscale.py
 tests/test_chat.py       Chat, files, queue/parallel, Ollama, embeddings, engine flags, settings
@@ -179,7 +178,9 @@ tests/test_units.py      Fast unit tests for helpers (no servers): think splitti
 tests/test_linux_cpu.py  CPU engine flags, CPU presets/fit labels, engine-pick (release names), tray CPU build,
                          install.sh payload + shellcheck, full desktop install/update/uninstall with a fake engine (slow),
                          supervisor kills a crashed server's engines
-tools/packages.py        Installs requirements.txt for both installers (get before the stop, then install; restore)
+tools/packages.py        Installs requirements.txt in the versions of constraints.txt for both installers (get before the stop,
+                         then install; restore)
+tools/lock.py            Writes constraints.txt (exact versions, uv); --upgrade raises them
 tools/rollback.py        Trial start, backup before an update, app swap, undo, waiting for idle/healthy (both installers)
 tools/check.py           One command for "done": ruff, PowerShell rules, both builds, page script load order
                          (node), bash/shellcheck, tests
@@ -189,7 +190,9 @@ ruff.toml                Style check config (pyflakes + syntax errors only)
 .github/workflows/check.yml  GitHub check on every pull request and push to main: tools/check.py + browser tests
 .github/workflows/install-tests.yml  Real installs on GitHub: Linux server mode under systemd and Windows Server
                          mode (services + Caddy), CPU engine + tiny model, then tools/smoke_test.py. Manual,
-                         weekly, and on pull requests that touch windows/, linux/ or the smoke test
+                         weekly, and on pull requests that touch windows/, linux/, the packages or the smoke test
+.github/workflows/newest.yml  After the checks pass on main: both installers as the prerelease "newest"
+.github/workflows/packages.yml  Mondays: tools/lock.py --upgrade as a pull request, with its checks started
 tools/smoke_test.py      Checks an installed server from outside (health, chat, stream, Ollama, sign-in over HTTPS)
 .claude/                 settings.json (allowed commands) + commands/ (check, test, build-installer, verify-*)
 README.md                User-facing docs for every feature
@@ -300,11 +303,10 @@ README.md                User-facing docs for every feature
   ANSI), CRLF (build.py enforces), no `?:`/`??`, native commands under
   `$ErrorActionPreference = "Continue"` (stderr otherwise becomes terminating errors),
   `ConvertTo-Json -Depth 10`, edit nested config.json via `python -c` rather than PowerShell.
-- **The code lives in the private GitHub repo `harryhoang011288/llm_server`.** Work on a branch and
+- **The code lives in the public GitHub repo `harryhoang011288/llm_server`.** Nothing private goes into it. Work on a branch and
   open a pull request; the `check` workflow runs on it. Never push straight to `main` unless asked.
-- **Done means `python tools/check.py` ends with ALL CHECKS PASSED** (it also rebuilds both
-  installers, which is required after any change in `windows/`, `linux/`, `static/`, `llmserver/`, `office_tools/`, `VERSION`, `DATA_FORMAT`, `tools/rollback.py` or
-  `llm_server.py`). A new module in `llmserver/` is picked up by both builds automatically.
+- **Done means `python tools/check.py` ends with ALL CHECKS PASSED** (it also builds both
+  installers into `dist/`, which stays out of Git). A new module in `llmserver/` is picked up by both builds automatically.
 - Ollama endpoints parse JSON without requiring a Content-Type (clients omit it).
 - CSS needs `[hidden] { display:none !important }` (flex rules override `hidden`).
 - Phone header is two rows below 800 px; Models moves into Settings on mobile.

@@ -24,7 +24,16 @@ FAKES = Path(__file__).resolve().parent / "fakes"
 SERVER = ROOT / "llm_server.py"
 FAKE_ENGINE = FAKES / "fake_llama_server.py"
 IS_WIN = os.name == "nt"
+INSTALLERS = {ROOT / "dist" / "install.ps1": "windows", ROOT / "dist" / "install.sh": "linux"}
 REMOTE = {"X-Forwarded-For": "192.168.1.50"}  # looks like another device (e.g. via Tailscale)
+
+
+def pytest_configure(config):
+    """A fresh clone has no installers yet, and some tests read them."""
+    if not hasattr(config, "workerinput"):
+        for built, folder in INSTALLERS.items():
+            if not built.exists():
+                subprocess.run([sys.executable, str(ROOT / folder / "build.py")], check=True, capture_output=True)
 
 
 def free_port() -> int:

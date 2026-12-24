@@ -220,7 +220,7 @@ def test_linux_installer_payload():
                  "run.sh", "stop.sh", "set-password.sh", "uninstall.sh", "README.md"):
         assert need in members, need
     assert members["app/llm_server.py"][1] == SERVER.read_bytes().replace(b"\r\n", b"\n")
-    for name in ("app/VERSION", "app/DATA_FORMAT", "rollback.py", "app/requirements.txt", "app/packages.py"):
+    for name in ("app/VERSION", "app/DATA_FORMAT", "rollback.py", "app/requirements.txt", "app/constraints.txt", "app/packages.py"):
         assert name in members
     for f in sorted((ROOT / "llmserver").glob("*.py")):              # the whole application package
         assert members[f"app/llmserver/{f.name}"][1] == f.read_bytes().replace(b"\r\n", b"\n"), f.name

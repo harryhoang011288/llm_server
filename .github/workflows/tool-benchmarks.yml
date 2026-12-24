@@ -31,9 +31,7 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - if: matrix.suite == 'performance'
-        run: python tools/check_tool_installers.py
-      - run: pip install -r requirements.txt -r requirements-dev.txt
+      - run: pip install -r requirements.txt -r requirements-dev.txt -c constraints.txt
       - if: matrix.suite == 'memory'
         run: python -m playwright install --with-deps chromium
       - name: Run isolated CPU benchmark

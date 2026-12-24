@@ -1902,10 +1902,13 @@ notes and the recent unsummarized turns are unchanged.
 10. Start the tray, open the browser.
 
 **Python packages** (`tools/packages.py`, shipped as `app/packages.py`; both installers):
-`requirements.txt` is the only list. `get` asks pip what it would install and downloads just that into
-`venv/llmserver-wheels`; `install` installs it offline, or online if `get` didn't run (first install, or a
-pip older than 22.2). Both do nothing if `venv/llmserver-packages.txt` holds the same list, is under 30
-days old and every package is there. pip itself isn't upgraded.
+`requirements.txt` says what is needed and `constraints.txt` holds the exact version of every package,
+also of those they bring along. One file covers Windows and Linux and Python 3.10 and newer; `tools/lock.py`
+writes it with uv, and GitHub's checks install the same versions. `get` asks pip what it would install and
+downloads just that into `venv/llmserver-wheels`; `install` installs it offline, or online if `get` didn't
+run (first install, or a pip older than 22.2). Both do nothing if `venv/llmserver-packages.txt` holds the
+same two lists and every package is there. pip itself isn't upgraded. Newer versions, security fixes
+included, arrive with a newer installer: `packages.yml` opens a pull request every Monday.
 
 PC mode needs no administrator rights except for the boot task and the firewall rule
 (self-elevating scripts). Installer options: `-InstallDir -DataDir -Port -Ctx -Parallel -ModelUrl
@@ -2108,24 +2111,27 @@ Browser tests need `python -m playwright install chromium` (or `PLAYWRIGHT_CHROM
 
 ## 18. Build and release
 
-Every step below is part of `python tools/check.py`; run it before calling work done and commit the rebuilt `dist/` files.
+Every step below is part of `python tools/check.py`; run it before calling work done. Git ignores `dist/`.
 
 1. Change code in `llmserver/`, `office_tools/`, `static/`, `windows/` or `linux/` (on a branch; pull requests to `main`).
 2. `python tools/check_ps.py` — ASCII-only and balanced-bracket checks for all `.ps1`.
 3. `python windows/build.py` — zips the app files (server, static incl. vendor, tray, supervisor,
    scripts; `.ps1` converted to CRLF), base64-encodes them into the template, writes
-   `dist/install.ps1` (ASCII, CRLF, ≈300 KB).
+   `dist/install.ps1` (ASCII, CRLF, ≈1.1 MB).
 4. `python -m pytest` — includes a check that the payload matches the sources and, on Windows,
    the PowerShell parser test.
 5. `python linux/build.py` — tars the app files (server, static, `supervise.py`, README, Linux scripts;
    LF, scripts 0755), gzip + base64 into a here-document in the template, writes `dist/install.sh`
-   (LF, 0755, ≈290 KB). `shellcheck -S warning linux/*.sh` and `bash -n dist/install.sh` (the tests run both).
-6. Distribute `dist/install.ps1` (Windows) and `dist/install.sh` (Linux). Re-running either updates in place.
+   (LF, 0755, ≈1 MB). `shellcheck -S warning linux/*.sh` and `bash -n dist/install.sh` (the tests run both).
+6. Downloads come from GitHub, not from a local build. After the checks pass on main, `newest.yml` builds both
+   files and replaces those of the prerelease `newest`; a version tag publishes `llm-server-v<version>.*`
+   (`release.yml`). Re-running either installer updates in place. Both builds leave out times, so the same
+   commit always gives the same bytes.
 
 PowerShell constraints (Windows PowerShell 5.1): ASCII only (BOM-less files are read as ANSI), no
 ternary/null-coalescing operators, native commands under `$ErrorActionPreference = "Continue"`
 with `$LASTEXITCODE` checks, `ConvertTo-Json -Depth 10`, nested JSON edited via Python.
-`.gitattributes` keeps `*.ps1` as CRLF and stores `dist/install.ps1` byte-exact.
+`.gitattributes` keeps `*.ps1` as CRLF.
 
 ---
 

@@ -487,8 +487,11 @@ def test_build_installer_embeds_current_files(tmp_path):
                  "enable-phone.ps1", "enable-lan.ps1", "set-password.ps1", "app/static/vendor/marked.min.js"):
         assert need in names, need
     assert z.read("app/llm_server.py") == SERVER.read_bytes()
-    for name in ("app/VERSION", "app/DATA_FORMAT", "rollback.py"):
+    for name in ("app/VERSION", "app/DATA_FORMAT", "rollback.py", "app/requirements.txt", "app/constraints.txt"):
         assert name in z.namelist()
+    subprocess.run([sys.executable, str(ROOT / "windows" / "build.py")], check=True, capture_output=True,
+                   env={**os.environ, "TZ": "Asia/Tokyo"})
+    assert (ROOT / "dist" / "install.ps1").read_bytes() == raw           # the same files give the same installer
     for f in sorted((ROOT / "llmserver").glob("*.py")):              # the whole application package
         assert z.read(f"app/llmserver/{f.name}") == f.read_bytes(), f.name
 
@@ -735,7 +738,8 @@ def load_packages(tmp_path, monkeypatch):
     spec = importlib.util.spec_from_file_location("packages_tool", ROOT / "tools" / "packages.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    for name, file in (("REQUIREMENTS", "requirements.txt"), ("STAMP", "stamp.txt"), ("WHEELS", "wheels")):
+    for name, file in (("REQUIREMENTS", "requirements.txt"), ("CONSTRAINTS", "constraints.txt"),
+                       ("STAMP", "stamp.txt"), ("WHEELS", "wheels")):
         monkeypatch.setattr(mod, name, tmp_path / file)
     return mod
 
@@ -747,17 +751,20 @@ def test_packages_are_skipped_only_when_nothing_changed(tmp_path, monkeypatch, c
     if IS_WIN:
         have = have.replace("no-such-tray", "pillow")
     mod.REQUIREMENTS.write_text(have)
+    mod.CONSTRAINTS.write_text("fastapi==1\n")
     mod.install()
     assert calls == ["install"] and mod.current()
     mod.install()
     mod.get()
     assert calls == ["install"] and "up to date" in capsys.readouterr().out
-    os.utime(mod.STAMP, (time.time() - 31 * 86400,) * 2)
-    assert not mod.current()                                             # old: look for security fixes
+    mod.CONSTRAINTS.write_text("fastapi==2\n")
+    assert not mod.current()                                             # the same list with a newer version
+    mod.install()
+    assert mod.current()
     mod.REQUIREMENTS.write_text(have + "httpx>=0.27\n")
     assert not mod.current()                                             # another list
     mod.REQUIREMENTS.write_text("no-such-package-here>=1\n")
-    mod.STAMP.write_text("no-such-package-here>=1\n")
+    mod.STAMP.write_text("no-such-package-here>=1\nfastapi==2\n")
     assert not mod.current()                                             # a package is gone
 
 
@@ -777,20 +784,23 @@ def test_packages_download_first_and_install_offline(tmp_path):
     index.mkdir()
     shutil.copy(ROOT / "tools" / "packages.py", app)
     (app / "requirements.txt").write_text("tinypkg>=1\n")
+    pin = lambda version: (app / "constraints.txt").write_text(f"tinypkg=={version}\n")
+    pin("1.0")
     subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True)
     py = venv / ("Scripts/python.exe" if IS_WIN else "bin/python")
     env = {**os.environ, "PIP_NO_INDEX": "1", "PIP_FIND_LINKS": index.as_uri()}
     run = lambda what: subprocess.run([str(py), "-I", str(app / "packages.py"), what], env=env, capture_output=True, text=True)
     version = lambda: subprocess.run([str(py), "-c", "import tinypkg; print(tinypkg.v)"], capture_output=True, text=True).stdout.strip()
     stamp = venv / "llmserver-packages.txt"
-    expire = lambda: os.utime(stamp, (time.time() - 31 * 86400,) * 2)
 
     assert run("get").returncode != 0 and not stamp.exists()             # nothing to download from
     wheel("1.0")
     r = run("install")                                                   # a first install, without "get"
     assert r.returncode == 0 and version() == "1.0", r.stdout + r.stderr
     wheel("2.0")
-    expire()
+    wheel("3.0")                                                         # newer than what was tested: never installed
+    assert run("get").returncode == 0 and "up to date" in run("install").stdout and version() == "1.0"
+    pin("2.0")
     r = run("get")
     assert r.returncode == 0 and version() == "1.0", r.stdout + r.stderr
     for file in index.iterdir():
@@ -802,8 +812,6 @@ def test_packages_download_first_and_install_offline(tmp_path):
     assert r.returncode == 0 and version() == "1.0" and not stamp.exists(), r.stdout + r.stderr
     wheel("2.0")
     assert run("get").returncode == 0 and run("install").returncode == 0 and version() == "2.0"
-    expire()                                                             # old, but nothing newer exists
-    assert run("get").returncode == 0 and run("install").returncode == 0 and version() == "2.0"
     assert "up to date" in run("install").stdout
 
 
@@ -811,6 +819,27 @@ def test_both_installers_use_the_one_package_list():
     for template in (ROOT / "windows" / "install.template.ps1", ROOT / "linux" / "install.template.sh"):
         text = template.read_text(encoding="utf-8")
         assert "fastapi" not in text and "packages.py" in text, template.name
+
+
+@pytest.mark.parametrize("system", ["win32", "linux"])
+@pytest.mark.parametrize("python", ["3.10", "3.11", "3.12", "3.13", "3.14"])
+def test_every_package_has_one_exact_version(system, python):
+    """If this fails after a change to requirements.txt: python tools/lock.py"""
+    from packaging.requirements import Requirement
+    where = {"sys_platform": system, "python_version": python, "python_full_version": python + ".9",
+             "implementation_name": "cpython", "platform_python_implementation": "CPython"}
+
+    def read(name):
+        lines = (line.split("#")[0].strip() for line in (ROOT / name).read_text(encoding="utf-8").splitlines())
+        found = [Requirement(line) for line in lines if line]
+        return [r for r in found if not r.marker or r.marker.evaluate(where)]
+
+    exact = {}
+    for r in read("constraints.txt"):
+        assert r.name not in exact and [s.operator for s in r.specifier] == ["=="], r
+        exact[r.name] = next(iter(r.specifier)).version
+    for r in read("requirements.txt") + read("requirements-dev.txt"):
+        assert r.specifier.contains(exact[r.name.lower()]), r
 
 
 @pytest.mark.skipif(not shutil.which("powershell"), reason="Windows PowerShell not installed")

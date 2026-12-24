@@ -9,19 +9,19 @@ Install **v1.0.0** from the [GitHub release](https://github.com/harryhoang011288
 | [Windows Server 2019, 2022 or 2025](#windows-server) | Administrator | Your HTTPS domain |
 | [Ubuntu server](#ubuntu-server) | Root via sudo | Your HTTPS domain |
 
-For current source, use the matching checkout’s `dist/install.ps1` or `dist/install.sh` in place of the release filename below. Release checksums apply only to the published files. See [changes since v1.0.0](CHANGELOG.md#unreleased).
+For everything merged since, download [install.ps1](https://github.com/harryhoang011288/llm_server/releases/download/newest/install.ps1) (Windows) or [install.sh](https://github.com/harryhoang011288/llm_server/releases/download/newest/install.sh) (Linux) from the [newest build](https://github.com/harryhoang011288/llm_server/releases/tag/newest), and use that name in place of the release filename below. GitHub replaces it after each merge whose checks pass, with its own [SHA256SUMS](https://github.com/harryhoang011288/llm_server/releases/download/newest/SHA256SUMS). See [changes since v1.0.0](CHANGELOG.md#unreleased).
 
 Already installed? Read [Updates and recovery](#updates-and-recovery) before running an installer.
 
 ## Download and verify
 
-Sign in to GitHub with access to this private repository. Download **one** installer and open a terminal in the folder where you saved it. No repository checkout is needed. A 404 usually means the signed-in account lacks access.
+Download **one** installer and open a terminal in the folder where you saved it. No GitHub account or repository checkout is needed.
 
 - [Windows x64 installer](https://github.com/harryhoang011288/llm_server/releases/download/v1.0.0/llm-server-v1.0.0.ps1)
 - [Linux installer](https://github.com/harryhoang011288/llm_server/releases/download/v1.0.0/llm-server-v1.0.0.sh)
 - [SHA256SUMS for both files](https://github.com/harryhoang011288/llm_server/releases/download/v1.0.0/SHA256SUMS)
 
-Verify the downloaded file on the machine where you will run it. **Stop if verification fails.** These hashes apply only to the published v1.0.0 assets. A local rebuild can produce different bytes.
+Verify the downloaded file on the machine where you will run it. **Stop if verification fails.** These hashes apply only to the published v1.0.0 assets.
 
 **Windows PowerShell 5.1**
 
@@ -118,8 +118,8 @@ See the [Windows options](README.md#windows-one-file-installer-nvidia-gpu), [Lin
 
 **Moving from v1.0.0 to current source** changes the data format from 1 to 2 even though both report `app_version` 1.0.0. Check `app/DATA_FORMAT` in the installation folder. The first write converts each legacy chat. To go back, restore the verified pre-upgrade backup into a separate format 1 installation. Application rollback cannot reverse this conversion. Keep the format 2 data separately to preserve later changes.
 
-1. The installer makes a [backup](README.md#backups) before updating; keep a copy off the machine. The server also backs up every day at 03:00 and keeps 14 (7 on a PC) by default. Model files are excluded. Daily desktop backups require configuration.
+1. The installer makes a [backup](README.md#backups) before updating; keep a copy off the machine. The server also backs up every day at 03:00 and keeps 14 (7 on a PC) by default. Model files are excluded.
 2. Download the desired release and verify it against that release's checksums. Rerun the installer in the original mode with the same program and data paths. Preserve explicit options such as forced CPU mode. The installer can update the engine as well as the app.
 3. Repeat the health and chat checks. If necessary, follow [application rollback](README.md#restoring-the-previous-application). Rollback needs a compatible previous version and does not restore data; `llm_server.py restore` does ([Backups](README.md#backups)). A first installation has no previous version to restore.
 
-**Settings → Check for updates** only checks availability. For this private repository, the optional server-side `LLM_RELEASE_TOKEN` needs read access to repository contents. You can also visit [Releases](https://github.com/harryhoang011288/llm_server/releases) while signed in.
+**Settings → Check for updates** only compares numbered releases, not the newest build. You can also visit [Releases](https://github.com/harryhoang011288/llm_server/releases).
