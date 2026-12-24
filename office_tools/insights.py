@@ -35,7 +35,7 @@ PARAMETERS = ss.schema(
             "enum": ["profile", "correlation", "trend", "pareto", "customers", "margin", "budget", "aging"],
         },
         "period": {"type": "string", "enum": ["day", "week", "month", "quarter", "year"]},
-        "decimal_comma": ss.BOOL,
+        "decimal_comma": ss.COMMA,
         "export": ss.BOOL,
     },
     ["operation", "file", "column"],
@@ -125,7 +125,7 @@ def calculate(args, ctx, deadline):
     if file.name.lower().endswith(".xlsx"):
         x.package(file.read())
     h, allrows, start, first = joined(file, args, deadline)
-    comma = args.get("decimal_comma", False)
+    comma = args.get("decimal_comma")
     rows = ss.filter_rows(h, allrows, args["where"], comma) if "where" in args else allrows
     op = args["operation"]
     if any(
@@ -176,6 +176,8 @@ def calculate(args, ctx, deadline):
         try:
             a = ss.number(r[col], comma)
             b = ss.number(r[compare], comma) if compare is not None else Decimal(0)
+        except ss.Unclear:
+            raise
         except ValueError:
             if op != "profile":
                 raise ValueError(f"Invalid numeric input at row {r[0]}") from None
@@ -227,7 +229,7 @@ def calculate(args, ctx, deadline):
         "blank": blanks,
         "non_numeric": invalid,
         "where": args.get("where", "(none)"),
-        "decimal_comma": comma,
+        "decimal_comma": bool(comma),
     }
     if allrows:
         meta["data_rows"] = f"{first}–{len(allrows) + first - 1}"

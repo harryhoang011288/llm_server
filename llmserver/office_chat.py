@@ -11,6 +11,7 @@ import re
 from pathlib import Path
 from time import perf_counter
 
+from office_tools import _numbers
 from . import office_actions, office_drafts, office_plan, office_scope, office_semantics, office_workflows, state as shared
 from .admission import estimate_tokens
 from .backends import text_only
@@ -405,8 +406,9 @@ def basic_actions(extensions, has, quoted_types, *, inserting=False):
 def row_comparison(question):
     """Bind a single literal predicate before ranking. Reject ambiguous compound filters."""
     pattern = (r'(?:"([^"]+)"|\b(\w+))\s+(?:is\s+)?(greater than|over|above|more than|less than|below|under|'
-               r'at least|at most|trên|dưới|lớn hơn|nhỏ hơn|>=|<=|>|<)\s*[$€£]?\s*'
-               r'([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)(?!\w|[.,]\d)')
+               r'at least|at most|trên|dưới|lớn hơn|nhỏ hơn|>=|<=|>|<)\s*([$€£₫]?)\s*([+-]?\d+(?:[.,]\d+)*)'
+               r'((?:k|m|bn|tr|\s*(?:nghìn|ngàn|triệu|tỷ|tỉ|thousand|million|billion))\b)?'
+               r'(\s*(?:₫|(?:đ|vn[dđ]|đồng)\b))?(?!\w|[.,]\d)')
     matches = list(re.finditer(pattern, question, re.I))
     if len(matches) > 1:
         raise ValueError("Use one comparison per query.")
@@ -415,17 +417,27 @@ def row_comparison(question):
         operators = {"lt": ("less than", "below", "under", "dưới", "nhỏ hơn", "<"),
                      "gte": ("at least", ">="), "lte": ("at most", "<=")}
         op = next((k for k, v in operators.items() if match[3].casefold() in v), "gt")
-        return {"column": match[1] or match[2], "operator": op, "value": match[4].replace(",", "")}
+        value = match[5] + ("₫" if match[4] == "₫" or match[7] else "")
+        if not _numbers.UNCLEAR.fullmatch(value):  # 100.000 is read like the numbers in the file
+            value = _numbers.plain(value, _numbers.typed(value, False))
+        if match[6] or value is None:
+            raise ValueError("Write the amount with all its digits, for example 5000000.")
+        return {"column": match[1] or match[2], "operator": op, "value": value}
 
 
 def cell_literal(text):
     """Only accept a quoted value, plain word or unambiguous number at the end of an edit."""
-    match = re.fullmatch(r'\s+(?:to|as|thành|nội dung|giá trị|=)\s+(' + LITERAL.pattern + r'|[\w-]+(?:\.\d+)?)'
+    match = re.fullmatch(r'\s+(?:to|as|(thành|nội dung|giá trị)|=)\s+(' + LITERAL.pattern +
+                         r'|-?\d{1,3}(?:\.\d{3})+|[\w-]+(?:\.\d+)?)'
                          r'(?:\s+(?:in|trong)\s+[^/\\\n]+\.xlsx)?[.!]?\s*', text, re.I)
     if match:
-        value = match[1]
+        value = match[2]
         if LITERAL.fullmatch(value):
             return value[1:-1]
+        if _numbers.typed(value, bool(match[1])) and (whole := _numbers.plain(value, True)):
+            return int(whole)  # 1.200.000 in any request, 25.000 in a Vietnamese one
+        if _numbers.UNCLEAR.fullmatch(value) and value.endswith("00"):
+            raise ValueError(f"{value} is unclear. Write {value.replace('.', '')} or {float(value):g}.")
         if re.fullmatch(r"-?(?:0|[1-9]\d{0,14})", value):
             return int(value)
         if re.fullmatch(r"-?(?:0|[1-9]\d*)\.\d+", value) and len(value) <= 15:
@@ -1096,6 +1108,7 @@ class OfficeChat:
     def answer(self, backend, messages, cancel, opts, charge, call):
         name = next(reversed(self.results))
         data = self.results[name]
+        notes = [office_workflows.text(n) for n in dict.fromkeys(d.get("note") for d in self.results.values()) if n]
         if any(n in office_workflows.LABELS for n in self.results):
             lines = [office_actions.readout(n, data) for n, data in self.results.items()
                      if n in office_actions.LABELS and not self.tools[n].writes]
@@ -1103,7 +1116,7 @@ class OfficeChat:
             files = [d["name"] for d in self.results.values() if "file_id" in d]
             if files:
                 lines.append("Created " + ", ".join(files) + ".")
-            yield "\n\n".join(lines)
+            yield "\n\n".join(lines + notes)
         elif self.tools[name].writes:
             if "word_compare" in self.results:
                 yield office_actions.readout("word_compare", self.results["word_compare"]) + "\n\n"
@@ -1116,6 +1129,7 @@ class OfficeChat:
             if "pdf_redact" in self.results:
                 yield f' Redacted {self.results["pdf_redact"]["matches"]} text matches.'
                 yield " Inspect the copy before sharing. Text matching does not detect text inside images."
+            yield "".join("\n\n" + n for n in notes)
         elif name in office_actions.LABELS:
             yield office_actions.readout(name, data)
         elif name in ("file_list", "file_search"):

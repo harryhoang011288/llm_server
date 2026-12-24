@@ -46,7 +46,7 @@ def _metadata(file, current="", prior=""):
     if len(set(v.casefold() for v in columns)) != len(columns):
         return sheets, [], []
     numeric = [name for i, name in enumerate(columns)
-               if any(i < len(row) and table._num(row[i]) is not None for row in rows[1:11])]
+               if any(table._num(row[i], eu) is not None for row in rows[1:11] if i < len(row) for eu in (False, True))]
     return sheets, columns, numeric
 
 
@@ -128,9 +128,12 @@ def _calculator_spec(spec, text):
         "Do not send a computed answer or an equation."
     )
     # A short, literal arithmetic request can be copied without interpreting prose.
-    literal = re.fullmatch(r"(?:calculate|tính)\s+([0-9(). +*/×÷-]{3,120})[?]?", text)
-    if literal and re.search(r"\d\s*[+*/×÷-]\s*\d", literal[1]):
-        field["description"] += " Expression from the request: " + literal[1].replace("×", "*").replace("÷", "/")
+    literal = re.fullmatch(r"(calculate|tính)\s+([0-9(). +*/×÷-]{3,120})[?]?", text)
+    if literal and re.search(r"\d\s*[+*/×÷-]\s*\d", literal[2]):
+        expression = literal[2].replace("×", "*").replace("÷", "/")
+        if literal[1] == "tính":  # 25.000 is 25 thousand in Vietnamese
+            expression = re.sub(r"(?<![\d.])[1-9]\d{0,2}(?:\.\d{3})+(?![\d.])", lambda m: m[0].replace(".", ""), expression)
+        field["description"] += " Expression from the request: " + expression
     return spec
 
 

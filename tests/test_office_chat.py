@@ -9,7 +9,7 @@ from openpyxl import load_workbook
 from pypdf import PdfReader
 
 from conftest import FAKE_ENGINE, set_password
-from llmserver.office_chat import LABELS, route, row_comparison
+from llmserver.office_chat import LABELS, cell_literal, route, row_comparison
 from llmserver.office_workflows import links
 from llmserver.office_pool import PUBLIC
 from test_office_mcp import operation, BASE_NAMES, NAMES, sales, upload, verify_report
@@ -278,11 +278,39 @@ def test_presentation_topics(server):
         "Welcome", "Orientation", "Training"]
 
 
-@pytest.mark.parametrize("amount,value", [("1000", "1000"), ("1,000", "1000"), ("$1,250,000.50", "1250000.50"), ("$ 500", "500")])
+@pytest.mark.parametrize("amount,value", [
+    ("1000", "1000"), ("1,000", "1000"), ("$1,250,000.50", "1250000.50"), ("$ 500", "500"), ("1.200.000", "1200000"),
+    ("100.000đ", "100000"), ("₫100.000", "100000"), ("1.234,5", "1234.5"), ("100.000", "100.000")])  # the last: like the file
 def test_amounts_in_a_request_are_never_ignored(amount, value):
     """An amount that isn't understood means a ranking over all rows, without a word about it."""
     assert row_comparison(f"Rank departments with Revenue over {amount} by total Revenue") == {
         "column": "Revenue", "operator": "gt", "value": value}
+
+
+@pytest.mark.parametrize("amount", ["5 triệu", "1,5 tỷ đồng", "100k", "5 million"])
+def test_scaled_amounts_are_asked_back(amount):
+    """5 million isn't 5. The file's own unit can be millions, so it isn't multiplied either."""
+    with pytest.raises(ValueError, match="all its digits"):
+        row_comparison(f"Rank departments with Revenue over {amount} by total Revenue")
+
+
+def test_amounts_for_one_cell():
+    assert [cell_literal(t) for t in (" thành 25.000", " to 1.200.000", " to 12.5", " to 192.168.100.200")] == [
+        25000, 1200000, 12.5, "192.168.100.200"]
+    with pytest.raises(ValueError, match="Write 25000 or 25"):
+        cell_literal(" to 25.000")
+
+
+def test_answer_says_how_unclear_amounts_were_read(server):
+    """25.000 is 25 thousand in Vietnam. The header is untrusted text, so its Markdown must not work."""
+    data = "Region,*Amount*\nN,25.000\nS,18.500\n".encode()
+    prompt = ('Create a chart ranking *Amount* by Region from Prices.csv. '
+              'tool:query_data {"group_by":"Region","column":"*Amount*","operation":"sum"} '
+              'tool:create_chart {"title":"Prices"}')
+    text, events = server.stream(prompt, office_file_ids=[upload(server, "Prices.csv", data)], **CHAT)
+    assert done(events)[-1]["tool"] == "create_chart", text
+    assert "N ranks first in this selection with 25,000" in text
+    assert text.count('"25.000" in \\*Amount\\* was read as 25,000.') == 1 and "1,000 times too big." in text
 
 
 def test_links_keep_their_own_brackets():

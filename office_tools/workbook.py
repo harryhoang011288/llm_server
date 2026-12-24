@@ -7,7 +7,7 @@ import zipfile
 from copy import copy
 from xml.etree import ElementTree
 
-from office_tools import spreadsheets as ss
+from office_tools import _numbers, spreadsheets as ss
 
 FORMATS = {
     "integer": "#,##0",
@@ -126,6 +126,8 @@ def address(value, single=False):
 def numeric(raw):
     if not re.fullmatch(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?", raw):
         raise ValueError("Expected a plain dot-decimal number")
+    if _numbers.UNCLEAR.fullmatch(raw) and raw.endswith("00"):
+        raise ValueError(f"{raw} is unclear. Write {raw.replace('.', '')} or {float(raw):g}")
     n = ss.number(raw)
     if len(n.as_tuple().digits) > 15 or (n and abs(n) < ss.Decimal("1e-100")):
         raise ValueError("Keep high precision values as text")

@@ -90,7 +90,7 @@ def aggregate(header, rows, args):
     if kind == "combo" and len(indices) < 2:
         raise ValueError("Combination charts need at least two measures")
     groups = {}
-    comma = args.get("decimal_comma", False)
+    comma = args.get("decimal_comma")
     for row in rows:
         key = ss.text(row[label])
         if not key.strip() or len(key) > 120:
@@ -335,7 +335,7 @@ DASH = ss.schema(
             {k: ss.STRING for k in ("revenue", "cost", "budget", "cash_in", "cash_out")}, ["revenue", "cost"]
         ),
         "chart": {"type": "string", "enum": ["bar", "line", "pie", "scatter", "combo"]},
-        "decimal_comma": ss.BOOL,
+        "decimal_comma": ss.COMMA,
         "format": FORMAT,
     },
     ["category"],

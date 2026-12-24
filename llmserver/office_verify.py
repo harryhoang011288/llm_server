@@ -41,17 +41,18 @@ def equal(a, b):
 
 def ranking(store, args):
     """Recompute independently from source rows, including optional filtering and tie order."""
-    from office_tools._mcp_tables import table, matching_rows
+    from office_tools._mcp_tables import table, matching_rows, reader
     headers, rows = table(store, args["file_id"], args["sheet"])
+    read, _ = reader(headers, rows, args["column"])
     if args.get("filter"):
         f = args["filter"]
-        rows = matching_rows(headers, rows, f["column"], f["operator"], f["value"])
+        rows, _ = matching_rows(headers, rows, f["column"], f["operator"], f["value"])
     key, value = headers.index(args["group_by"]), headers.index(args["column"])
     groups = defaultdict(list)
     op = args["operation"]
     for row in rows:
         if row[value] not in (None, ""):
-            groups[str(row[key])].append(1 if op == "count" else Decimal(str(row[value])))
+            groups[str(row[key])].append(1 if op == "count" else read(row[value]))
     reduce = {"mean": lambda vs: sum(vs)/len(vs), "sum": sum, "max": max, "min": min, "count": len}[op]
     pairs = [(k, reduce(v)) for k, v in groups.items()]
     pairs.sort(key=lambda x: x[1], reverse=args["order"] == "desc")
@@ -96,15 +97,17 @@ def spreadsheet(buf, op, args, result, store):
             check(matches_ranking(result["rows"], expected[:10]), "ranking preview")
             return "Groups, values, ranking and preview"
         if op == "data_filter":
-            from office_tools._mcp_tables import table, matching_rows, number
-            headers, rows = table(store, args["file_id"], args["sheet"])
+            from office_tools._mcp_tables import table, matching_rows, reader
+            headers, source = table(store, args["file_id"], args["sheet"])
+            rows = source
             if args["column"]:
-                rows = matching_rows(headers, rows, args["column"], args["operation"], args["value"])
+                rows, _ = matching_rows(headers, source, args["column"], args["operation"], args["value"])
             check(len(rows) == result["matched_rows"], "matched row count")
             if args["sort_by"]:
                 pos = headers.index(args["sort_by"])
+                read, _ = reader(headers, source, args["sort_by"])
                 filled = [r for r in rows if r[pos] not in (None, "")]
-                key = number if all(number(r[pos]) is not None for r in filled) else lambda v: str(v).casefold()
+                key = read if all(read(r[pos]) is not None for r in filled) else lambda v: str(v).casefold()
                 rows = sorted(filled, key=lambda r: key(r[pos]), reverse=args["sort"] in ("desc", "descending")) + [
                     r for r in rows if r[pos] in (None, "")]
             actual = iter(sheet.values)

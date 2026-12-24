@@ -14,6 +14,8 @@ import datetime as _dt
 import io
 import re
 
+from office_tools import _numbers
+
 MAX_CONTENT = 300_000        # characters of Markdown
 MAX_ROWS = 100_000           # Excel rows over all sheets
 MAX_SLIDES = 60
@@ -220,13 +222,14 @@ def build_docx(title: str, blocks) -> bytes:
 _NUM = re.compile(r"^[-+]?(\d{1,3}(,\d{3})+|\d{1,3}( \d{3})+|\d+)(\.\d+)?$")
 # Codes, not amounts: a leading zero, an international phone number, or more digits than Excel keeps (15).
 _CODE = re.compile(r"^[-+]?0\d+$|^\+\d{8,}$|^[-+]?\d{16,}")
-_CUR = "$€£¥₫₩₹"
+_MONEY = "[$€£¥₩₹]"
 _DATE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?)?$")
 
 
-def cell_value(text):
+def cell_value(text, thousands=False):
     """(value, number_format) for one cell's text: numbers, percents, money and ISO dates become
-    real values; everything else stays text (also text that starts with '=')."""
+    real values; everything else stays text (also text that starts with '='). `thousands`: dots
+    mark thousands in this column, as in 1.234,56."""
     s = plain(str(text)).strip()
     if not s:
         return None, None
@@ -234,20 +237,16 @@ def cell_value(text):
     neg = t.startswith("(") and t.endswith(")")
     if neg:
         t = t[1:-1].strip()
-    fmt = None
-    lead = re.match(r"([-+]?)\s*[" + _CUR + r"]\s*", t)   # $40, -$40, $ -40
-    if lead:
-        t, fmt = lead[1] + t[lead.end():], "#,##0.00"
-    elif t and t[-1] in _CUR:
-        t, fmt = t[:-1].strip(), "#,##0"
+    money = re.search(_MONEY, t) or _numbers.dong(t)
+    cents = re.match(r"[-+]?\s*" + _MONEY, t)   # $40, -$40, $ -40
+    t = _numbers.english(t, thousands)
     if t.endswith("%") and _NUM.match(t[:-1].strip()):
         v = float(re.sub("[, ]", "", t[:-1])) / 100
         return (-v if neg else v), ("0.0%" if "." in t else "0%")
     if _NUM.match(t) and not _CODE.match(re.sub("[, ]", "", t)):
         num = re.sub("[, ]", "", t)
         v = float(num) if "." in num else int(num)
-        if fmt is None and "," in t:
-            fmt = "#,##0" if isinstance(v, int) else "#,##0.00"
+        fmt = ("#,##0.00" if cents or isinstance(v, float) else "#,##0") if money or "," in t else None
         return (-v if neg else v), fmt
     m = _DATE.match(s)
     if m:
@@ -291,7 +290,8 @@ def _sheet_name(name, used):
     return n
 
 
-def build_xlsx(title: str, content: str, totals: bool = False) -> bytes:
+def build_xlsx(title: str, content: str, totals: bool = False):
+    """(the file, notes about amounts like 25.000 that were not clear)"""
     import openpyxl
     from openpyxl.styles import Font, PatternFill, Alignment
     from openpyxl.utils import get_column_letter
@@ -303,12 +303,16 @@ def build_xlsx(title: str, content: str, totals: bool = False) -> bytes:
         raise ValueError(f"too many rows (more than {MAX_ROWS:,})")
     wb = openpyxl.Workbook()
     wb.remove(wb.active)
-    used = set()
+    used, notes = set(), []
     head_fill = PatternFill("solid", fgColor="DDEBF7")
     for idx, (heading, rows) in enumerate(tables):
         name = heading or (title if len(tables) == 1 else None) or f"Sheet{idx + 1}"
         ws = wb.create_sheet(_sheet_name(name, used))
         ncol = max(len(r) for r in rows)
+        texts = [[plain(str(row[ci])) if ci < len(row) else "" for ci in range(ncol)] for row in rows]
+        dots = _numbers.Dots(texts[0], texts[1:])
+        styles = [dots.column(ci) for ci in range(ncol)]
+        notes += [note for thousands, note in styles if thousands and note]
         widths = [0] * ncol
         nums, filled = [0] * ncol, [0] * ncol
         for ri, row in enumerate(rows, start=1):
@@ -317,7 +321,7 @@ def build_xlsx(title: str, content: str, totals: bool = False) -> bytes:
                 if ri == 1:
                     v, fmt = (plain(raw).strip() or None), "@text"
                 else:
-                    v, fmt = cell_value(raw)
+                    v, fmt = cell_value(raw, styles[ci][0])
                 c = ws.cell(row=ri, column=ci + 1)
                 c.value = v
                 if isinstance(v, str):
@@ -351,7 +355,7 @@ def build_xlsx(title: str, content: str, totals: bool = False) -> bytes:
         wb.properties.title = title[:200]
     buf = io.BytesIO()
     wb.save(buf)
-    return buf.getvalue()
+    return buf.getvalue(), notes
 
 
 # ------------------------------------------------------------------ PowerPoint
@@ -539,11 +543,11 @@ def make_file(args, ctx):
     save = getattr(ctx, "save_file", None)
     if not callable(save):
         raise RuntimeError("this server can't hand files to the user yet (no file downloads for tools)")
-    blocks = parse_markdown(content)
+    blocks, notes = parse_markdown(content), []
     if fmt == "docx":
         data = build_docx(title, blocks)
     elif fmt == "xlsx":
-        data = build_xlsx(title, content, bool(args.get("totals")))
+        data, notes = build_xlsx(title, content, bool(args.get("totals")))
     else:
         data = build_pptx(title, blocks)
     name = file_name(args.get("file_name"), title, fmt)
@@ -551,7 +555,7 @@ def make_file(args, ctx):
     shown = info.get("name", name) if isinstance(info, dict) else name
     return (f"Saved {shown} ({len(data) / 1024:,.0f} KB, {summary(fmt, blocks, content)}). The user now sees a "
             "download button for it under your reply. Tell them it's ready in a sentence; don't write a link "
-            "or repeat the whole content.")
+            "or repeat the whole content." + "".join(f" Also tell them that {n}." for n in notes[:3]))
 
 
 NAME = "make_file"

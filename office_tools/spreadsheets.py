@@ -8,7 +8,7 @@ import time
 from contextlib import closing
 from decimal import Decimal, Inexact, localcontext
 
-from office_tools import analyze_table as analysis
+from office_tools import analyze_table as analysis, _numbers
 
 MAX_ROWS = 100_000
 MAX_CELLS = 500_000
@@ -107,7 +107,12 @@ def read(file, sheet, delimiter, deadline):
     return header, rows
 
 
+class Unclear(ValueError):
+    """An amount like 25.000 in a call that doesn't say what its dot marks."""
+
+
 def number(value, comma=False):
+    """`comma`: 1.234,5 instead of 1,234.5. None if the call didn't say."""
     if isinstance(value, Decimal):
         return value
     raw = str(value).strip()
@@ -116,11 +121,15 @@ def number(value, comma=False):
         if not result.is_finite():
             raise ValueError("Expected a finite number")
         return result
-    pattern = analysis._NUMRE_EU if comma else analysis._NUMRE
-    if len(raw) > 100 or not pattern.fullmatch(raw):
+    if comma is None and _numbers.UNCLEAR.fullmatch(raw):
+        raise Unclear(
+            f"{raw} is unclear. Set decimal_comma to true if it means {raw.replace('.', ',')} (usual for ₫), "
+            f"or to false if it means {raw.split('.')[0]} with decimals"
+        )
+    english = raw.translate(_numbers.SWAP) if comma else raw
+    if len(raw) > 100 or not _numbers.ENGLISH.fullmatch(english):
         raise ValueError("Expected a plain number. Check the decimal separator.")
-    raw = re.sub(r"\s", "", raw)
-    return Decimal(raw.replace(".", "").replace(",", ".") if comma else raw.replace(",", ""))
+    return Decimal(re.sub(r"[\s,]", "", english))
 
 
 def columns(header, names):
@@ -241,7 +250,7 @@ def _transform(args, ctx):
     validate_args(args, TRANSFORM)
     header, rows = read(source(ctx, args.get("file")), args.get("sheet"), args.get("delimiter"), deadline)
     original = len(rows)
-    comma = args.get("decimal_comma", False)
+    comma = args.get("decimal_comma")
     if args.get("drop_empty"):
         rows = [r for r in rows if not all(map(blank, r))]
         keep = [i for i in range(len(header)) if any(not blank(r[i]) for r in rows)]
@@ -371,7 +380,7 @@ def _compare(args, ctx):
     tolerance = number(args.get("tolerance", "0"))
     if tolerance < 0:
         raise ValueError("Tolerance must be nonnegative")
-    comma = args.get("decimal_comma", False)
+    comma = args.get("decimal_comma")
     balances, differences = [], []
     for col in amounts:
         totals = []
@@ -459,6 +468,7 @@ def _compare(args, ctx):
 
 STRING = {"type": "string"}
 BOOL = {"type": "boolean"}
+COMMA = {**BOOL, "description": "true if 25.000 means 25 thousand (1.234,5), false if the dot marks decimals"}
 NAMES = {"type": "array", "items": STRING}
 
 
@@ -482,7 +492,7 @@ TRANSFORM = schema(
         "split": spec(column=STRING, separator=STRING, names=NAMES),
         "combine": spec(columns=NAMES, separator=STRING, name=STRING),
         "numbers": NAMES,
-        "decimal_comma": BOOL,
+        "decimal_comma": COMMA,
         "dates": NAMES,
         "date_format": {"type": "string", "enum": ["%Y-%m-%d", "%d/%m/%Y", "%m/%d/%Y"]},
         "unique_by": NAMES,
@@ -508,7 +518,7 @@ COMPARE = schema(
             "type": "string",
             "description": "Absolute per-cell tolerance for amounts only, e.g. 0.01 (dot decimal)",
         },
-        "decimal_comma": BOOL,
+        "decimal_comma": COMMA,
         "delimiter": STRING,
     },
     ("before", "after", "keys"),

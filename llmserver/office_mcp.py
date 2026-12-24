@@ -385,6 +385,8 @@ def artifact_reply(name, data):
             for row in [cols, *rows[:10]]:
                 lines.append("    " + json.dumps(row, ensure_ascii=False))
             lines.append("")
+    if isinstance(data.get("note"), str):  # an amount like 25.000 was unclear
+        lines += ["    " + " ".join(data["note"].split()), ""]
     count = data.get("slide_count")
     if name in ("ppt_create", "create_slides") and type(count) is int and count > 0:
         lines.append(f"Created a presentation with {count} slide" + ("s." if count != 1 else "."))

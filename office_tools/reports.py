@@ -122,7 +122,7 @@ def _pivot(args, ctx):
         categories.setdefault(category, None)
         if len(categories) + len(labels) + 2 > ss.MAX_COLUMNS:
             raise ValueError("Too many pivot columns")
-        amount = 1 if value is None else ss.number(row[value], args.get("decimal_comma", False))
+        amount = 1 if value is None else ss.number(row[value], args.get("decimal_comma"))
         bucket = groups.setdefault(key, {})
         bucket[category] = bucket.get(category, 0) + amount
     names = list(categories)
@@ -180,7 +180,7 @@ def _validate(args, ctx):
     if set(numbers) & set(dates):
         raise ValueError("Columns cannot be both dates and numbers")
     required = set(ss.columns(header, args.get("required", header))) | set(keys)
-    comma = args.get("decimal_comma", False)
+    comma = args.get("decimal_comma")
     total = args.get("total")
     if total:
         target = header.index(total["column"])
@@ -226,6 +226,8 @@ def _validate(args, ctx):
             if j not in empty:
                 try:
                     parsed_numbers[j] = ss.number(row[j], comma)
+                except ss.Unclear:
+                    raise
                 except ValueError:
                     report(line, header[j], "Invalid number", None, row[j])
         if total and all(j in parsed_numbers for j in [target, *parts]):
@@ -257,7 +259,7 @@ PIVOT = ss.schema(
         "across": ss.STRING,
         "function": {"type": "string", "enum": ["sum", "count"]},
         "value": ss.STRING,
-        "decimal_comma": ss.BOOL,
+        "decimal_comma": ss.COMMA,
         "subtotals": ss.BOOL,
     },
     ["rows", "across", "function"],
@@ -269,7 +271,7 @@ VALIDATE = ss.schema(
         "required": ss.NAMES,
         "dates": ss.NAMES,
         "numbers": ss.NAMES,
-        "decimal_comma": ss.BOOL,
+        "decimal_comma": ss.COMMA,
         "date_format": ss.TRANSFORM["properties"]["date_format"],
         "total": ss.spec(column=ss.STRING, parts=ss.NAMES),
     }
