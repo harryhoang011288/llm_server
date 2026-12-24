@@ -63,6 +63,18 @@ class Visitors:
             t.join(70)
 
 
+def test_short_replies_do_not_wait(make_server):
+    """The end of every reply on an open connection waited 40 ms: the system held it back until the visitor's
+    computer had confirmed the start (TCP_NODELAY was missing on the connections the Door accepts)."""
+    s = make_server("--model", "echo")
+    times = []
+    for _ in range(21):
+        start = time.perf_counter()
+        s.get("/health").raise_for_status()
+        times.append(time.perf_counter() - start)
+    assert sorted(times)[10] < 0.03, times
+
+
 def test_no_request_fails_while_servers_are_replaced(make_server):
     s = make_server("--model", "echo", name="live")
     with Visitors(s) as visitors:

@@ -95,6 +95,8 @@ class Door:
                         continue
                     conn.setblocking(False)
                     try:
+                        # asyncio sets this only on sockets it made. Without it the end of a short reply waits 40 ms.
+                        conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                         asyncio.run_coroutine_threadsafe(
                             self.loop.connect_accepted_socket(self.protocol, conn), self.loop).result()
                     except Exception:
