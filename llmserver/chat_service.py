@@ -155,14 +155,9 @@ class GenerationService:
         resume = req.resume_plan
         if resume is not None:
             if (req.approved_plan or req.plan_preview or not req.stream or not req.plan_checkpoint
-                    or req.planning_mode not in ("standard", "deep") or set(resume) - {"id", "action", "step", "label"}
-                    or len(resume.get("id", "")) != 32 or resume.get("action", "resume") not in ("resume", "retry", "edit", "cancel")):
+                    or req.planning_mode not in ("standard", "deep") or set(resume) - {"id", "action", "step"}
+                    or len(resume.get("id", "")) != 32 or resume.get("action", "resume") not in ("resume", "cancel")):
                 raise GenerationError(400, "Invalid plan recovery request")
-            if resume.get("action") == "edit":
-                label = resume.get("label", "").strip()
-                if not label or len(label) > 120 or not label.isprintable() or "<" in label:
-                    raise GenerationError(400, "Use a short, plain action label")
-                resume["label"] = label
         review = req.plan_preview or req.approved_plan is not None or resume is not None
         if review and (not req.task_plan or req.planning_mode in (None, "fast") or req.tools or summary
                        or not req.messages or req.messages[-1].role != "user" or req.plan_preview == req.stream

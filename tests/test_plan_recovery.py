@@ -27,7 +27,7 @@ def run(cp, backend, **options):
                                   task_plan=PlanOptions("standard", checkpoint=cp), **options))
 
 
-def test_checkpoint_resume_after_restart_and_partial_retry(tmp_path, monkeypatch):
+def test_checkpoint_resume_after_restart_repeats_only_expired_work(tmp_path, monkeypatch):
     seen = []
 
     def search(plan):
@@ -39,12 +39,14 @@ def test_checkpoint_resume_after_restart_and_partial_retry(tmp_path, monkeypatch
                      call("web_search", query="apples"), call("web_search", query="pears"), "Prices [1] [2].")
     events = run(cp, backend, web=True)
     assert events[0]["steps"][0]["criterion"] and events[0]["plan_id"] == cp.token
-    resumed = session(tmp_path, cp.token, "edit", step="2", label="Find the price of plums")
-    follow = Script(call("web_search", query="plums"), "Prices [1] [2].")
+    cp.records["2"]["ts"] -= 301
+    cp.save()
+    resumed = session(tmp_path, cp.token)
+    follow = Script(call("web_search", query="pear prices"), "Prices [1] [2].")
     events = run(resumed, follow, web=True)
     assert events[0]["resumed"] and events[1]["search"]["reused"]
-    assert "plums" in str(follow.calls[0][0]) and "apples" in str(follow.calls[0][0])
-    assert seen == ["apples", "pears", "plums"]
+    assert "Find pears" in str(follow.calls[0][0]) and "apples" in str(follow.calls[0][0])
+    assert seen == ["apples", "pears", "pear prices"]
     assert "tools" not in follow.calls[1][1]
     again = session(tmp_path, cp.token)
     reply = Script("Prices [1] [2].")
@@ -63,14 +65,18 @@ def test_cancelled_action_and_revoked_access(tmp_path):
             other.restore(ExecutionPlan(), {"web_search", "calculator"})
     with pytest.raises(ToolProtocolError):
         session(tmp_path, cp.token).restore(ExecutionPlan(), {"calculator"})
+    for step in ("3", "9"):         # the answer, and a step that doesn't exist
+        with pytest.raises(ToolProtocolError):
+            session(tmp_path, cp.token, "cancel", step=step).restore(ExecutionPlan(), {"web_search", "calculator"})
     restored = session(tmp_path, cp.token, "cancel", step="1")
     graph = ExecutionPlan()
     restored.restore(graph, {"web_search", "calculator"})
     assert graph.steps[0].state == "skipped" and not graph.ready("calculator")
     restored.save()
-    retry = session(tmp_path, cp.token, "retry", step="1")
-    retry.restore(graph, {"web_search", "calculator"})
-    assert retry.available(graph.steps[0]) and not graph.ready("calculator")
+    later = session(tmp_path, cp.token)
+    later.restore(graph, {"web_search", "calculator"})
+    assert graph.steps[0].state == "skipped" and not later.available(graph.steps[0])
+    assert not graph.ready("calculator")
 
 
 def test_interrupted_writer_can_never_be_replayed(tmp_path):
@@ -84,8 +90,6 @@ def test_interrupted_writer_can_never_be_replayed(tmp_path):
     events = run(restored, script, server_tools=[tool])
     assert "tools" not in script.calls[0][1]
     assert next(e["assessment"] for e in events if "assessment" in e)["state"] == "insufficient"
-    with pytest.raises(ToolProtocolError):
-        run(session(tmp_path, cp.token, "retry", step="1"), Script(), server_tools=[tool])
 
 
 def test_checkpoint_limits_expiry_and_lock(tmp_path, monkeypatch):
@@ -169,11 +173,13 @@ def test_recover_http(make_server):
     prompt = "Compare two colors"
     _, events = server.stream(prompt, **opts)
     token = next(p["plan_id"] for p in events if p.get("plan_id"))
-    _, events = server.stream(prompt, **opts, resume_plan=dict(id=token, step="1", action="edit", label="Describe blue"))
-    assert any(p.get("resumed") and "Describe blue" in p.get("plan", []) for p in events)
+    _, events = server.stream(prompt, **opts, resume_plan={"id": token})
+    assert any(p.get("resumed") for p in events)
     assert len(server.engine_requests()) == 3
     assert server.chat(prompt, stream=True, **opts, plan_seconds=0).status_code == 422
-    assert server.chat(prompt, stream=True, **opts, resume_plan={"id":token, "action":"bad"}).status_code == 400
+    for refused in ({"action": "bad"}, {"action": "edit", "step": "1"}, {"action": "retry", "step": "1"}, {"label": "Blue"}):
+        assert server.chat(prompt, stream=True, **opts, resume_plan={"id": token, **refused}).status_code == 400
+    assert len(server.engine_requests()) == 3
 
 
 def test_expanded_cases():

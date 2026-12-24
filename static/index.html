@@ -391,17 +391,6 @@
 
 <!-- The page's script, one file per area. They share one global scope: code that runs while a file
      loads may only use names from files above it (tools/check_page.js checks this). -->
-<dialog id="editAction" aria-labelledby="editActionTitle">
-  <form method="dialog">
-    <h2 id="editActionTitle">Edit step</h2>
-    <label>Action<input id="actionText" type="text" maxlength="120" required pattern="[^&lt;]+"></label>
-    <p class="hint">Changing this step also updates work that depends on it. Other results are kept when still valid.</p>
-    <div class="planActions">
-      <button type="button" id="cancelEdit">Cancel</button>
-      <button class="primary" value="apply">Apply and resume</button>
-    </div>
-  </form>
-</dialog>
 <dialog id="planEditor" aria-labelledby="planTitle" aria-describedby="planHelp">
   <form method="dialog" id="planForm">
     <h2 id="planTitle">Review your plan</h2>

@@ -1388,9 +1388,11 @@ def test_format_check_visible_on_collapsed_plan(browser, make_server):
     assert not pg.errors
 
 
-def test_pause_reload_and_edit_plan(browser, make_server):
+def test_pause_cancel_step_and_resume_after_reload(browser, make_server, fake_search):
     from conftest import FAKE_ENGINE
-    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf",
+                    env={"BRAVE_ENDPOINT": fake_search.url + "/brave", "DDG_ENDPOINT": fake_search.url + "/ddg",
+                         "LLM_FETCH_ALLOW_PRIVATE": f"127.0.0.1:{fake_search.port}"})
     pg = page(browser, s, width=375)
     ready(pg)
     pg.click("#toggleSettings")
@@ -1413,10 +1415,19 @@ def test_pause_reload_and_edit_plan(browser, make_server):
         };
     }""")
     with pg.expect_request("**/app/v1/chat/completions") as req:
-        pg.fill("#input", "Compare red and blue")
+        pg.fill("#input", "Any news on llama.cpp?")
         pg.keyboard.press("Enter")
     body = req.value.post_data_json
     assert body["plan_checkpoint"] and body["plan_seconds"] == 60 and body["plan_tokens"] == 400
+    panel = pg.locator(".taskPlan").last
+    search = panel.locator('li:has-text("Find release news")')
+    search.locator("summary").click()
+    assert search.locator(".planTools button").all_inner_texts() == ["Pause here", "Cancel step"]
+    with pg.expect_request("**/app/v1/chat/completions") as req:
+        search.get_by_role("button", name="Cancel step").click()
+    command = req.value.post_data_json["resume_plan"]
+    assert command["action"] == "cancel" and command["step"] == "1"
+    pg.wait_for_selector('.taskPlan li[data-state=skipped]:has-text("Find release news")')
     pg.get_by_role("button", name="Pause plan", exact=True).click()
     pg.get_by_role("button", name="Resume plan", exact=True).wait_for()
     pg.wait_for_function("!current._dirty")
@@ -1426,17 +1437,14 @@ def test_pause_reload_and_edit_plan(browser, make_server):
         pg.get_by_role("button", name="Resume plan", exact=True).click()
     assert req.value.post_data_json["resume_plan"]["action"] == "resume"
     pg.wait_for_function("!controller && !!current.messages.at(-1).answer")
-    panel = pg.locator(".taskPlan").last
+    assert search.get_attribute("data-state") == "skipped"      # a cancelled step stays cancelled
     if not panel.evaluate("p=>p.open"):
         panel.locator(":scope > summary").click()
-    panel.locator("li details summary").first.click()
-    panel.get_by_role("button", name="Edit step").first.click()
-    pg.fill("#actionText", "Describe the colors")
-    with pg.expect_request("**/app/v1/chat/completions") as req:
-        pg.get_by_role("button", name="Apply and resume").click()
-    assert req.value.post_data_json["resume_plan"]["label"] == "Describe the colors"
-    pg.wait_for_function("!controller && !!current.messages.at(-1).answer")
-    assert "Describe the colors" in panel.text_content()
+    for summary in panel.locator("li details summary").all():
+        summary.click()
+    # Finished steps show their results and have no buttons.
+    assert all(panel.locator("li details").evaluate_all("steps => steps.map(d => d.open && d.children.length > 1)"))
+    assert panel.locator("button").count() == 0
     assert panel.evaluate("p => p.scrollWidth <= p.clientWidth")
     assert not pg.errors
 

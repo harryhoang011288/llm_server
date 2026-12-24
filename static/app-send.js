@@ -13,17 +13,6 @@ async function changePlan(m, action, row = null) {
   // Abort frees the slot. The server commits evidence before announcing it.
   if (m._pause) await m._pause();
   if (action === "pause" || controller || m !== current?.messages.at(-1)) return;
-  if (action === "edit") {
-    const dialog = $("editAction"), field = $("actionText");
-    field.value = row.label;
-    dialog.returnValue = "";
-    $("cancelEdit").onclick = () => dialog.close("cancel");
-    const result = new Promise(resolve => { dialog.onclose = () => resolve(dialog.returnValue); });
-    dialog.showModal();
-    field.select();
-    if (await result !== "apply" || controller || m !== current?.messages.at(-1) || !field.value.trim()) return;
-    command.label = field.value.trim();
-  }
   await generate(null, null, {previous:m, command});
 }
 
