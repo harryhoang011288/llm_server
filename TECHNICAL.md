@@ -1848,9 +1848,9 @@ notes and the recent unsummarized turns are unchanged.
    ends, so going back keeps the port too. If the installer disappears, the helper ends and the old server accepts
    again. An older server, or one whose model doesn't work, doesn't hand over: then as before. The server accepts in a
    thread of its own (`Door`): asyncio on Windows ties a listening socket to one process for good. It sets
-   `TCP_NODELAY`, or short replies wait 40 ms (asyncio does that only on sockets it made). Six clients sending
-   constantly (small CPU model): no failed request in four updates, longest wait 6.9 s; the update from a version
-   without this refused 9. Not covered: requests a new version answers with "Model failed to load" before the
+   `TCP_NODELAY`, or short replies wait 40 ms (asyncio does that only on sockets it made; the Office worker, which
+   gets its listening socket from the server, sets it too). Six clients sending constantly (small CPU model): no
+   failed request in four updates, longest wait 6.9 s; the update from a version without this refused 9. Not covered: requests a new version answers with "Model failed to load" before the
    installer goes back, crashes and restarts outside an update.
    **The model stays loaded** on a Windows PC (`llmserver/takeover.py`). With its sockets the old server gives the
    helper a handle to its engines' job object and says what each engine was started for. It then ends
