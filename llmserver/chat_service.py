@@ -224,8 +224,9 @@ class GenerationService:
         if (req.office_tools and req.server_tools is True and shared.TOOLS and shared.FILES
                 and not client_tools and not summary and req.tool_choice in (None, "auto")
                 and msgs and msgs[-1]["role"] == "user" and (not lim or lim.get("uploads"))):
-            from .office_chat import OfficeChat, local_scope
+            from .office_chat import OfficeChat
             from .office_intent import action_text, allow_writers
+            from .office_route import local_scope
             from .tool_routing import _latest
             prompt = _latest(msgs)
             ids = req.office_file_ids if req.office_file_ids is not None else (req.file_ids or [])[-20:]

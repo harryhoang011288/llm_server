@@ -9,7 +9,9 @@ from openpyxl import load_workbook
 from pypdf import PdfReader
 
 from conftest import FAKE_ENGINE, set_password
-from llmserver.office_chat import LABELS, route, row_comparison
+from llmserver.office_chat import LABELS
+from llmserver.office_queries import row_comparison
+from llmserver.office_route import route
 from llmserver.office_workflows import links
 from llmserver.office_pool import PUBLIC
 from test_office_mcp import operation, BASE_NAMES, NAMES, sales, upload, verify_report
@@ -243,7 +245,7 @@ def test_worksheet_selection(server):
 
 
 def test_small_model_workbook_repairs():
-    from llmserver.office_chat import requested_rows
+    from llmserver.office_inputs import requested_rows
 
     question = "Create an Excel workbook with headers Item and Qty and a row Pens, 12."
     rows = [["Item", "Qty"], ["Pens", 12]]

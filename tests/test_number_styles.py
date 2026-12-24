@@ -7,7 +7,7 @@ import pytest
 from openpyxl import Workbook, load_workbook
 
 from llmserver.builtin_tools import calculate
-from llmserver.office_chat import preview_headers
+from llmserver.office_inputs import preview_headers
 from llmserver.office_mcp import artifact_reply, execute, operations
 from llmserver.office_verify import Pending
 from llmserver.tool_files import FileStore

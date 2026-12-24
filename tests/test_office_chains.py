@@ -3,7 +3,9 @@ from threading import Event
 
 import pytest
 
-from llmserver.office_chat import OfficeChat, preview_headers, ranking_constraints, route
+from llmserver.office_chat import OfficeChat
+from llmserver.office_inputs import preview_headers, ranking_constraints
+from llmserver.office_route import route
 from llmserver.office_mcp import operations
 from llmserver.planning import PlanOptions
 

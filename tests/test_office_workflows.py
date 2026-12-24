@@ -143,7 +143,7 @@ def test_invoice_scan(make_server):
 
 
 def test_local_requests_and_partial_filenames():
-    from llmserver.office_chat import route
+    from llmserver.office_route import route
     assert not route("how do i extract invoices from pdfs against payments.csv?", {"csv"}, {"csv", "pdf"})
     assert not route("do not search the web for news about my files", {"docx"})
     assert not route("research these attached documents", {"txt"})

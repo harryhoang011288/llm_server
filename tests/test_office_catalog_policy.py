@@ -2,7 +2,7 @@
 
 import pytest
 
-from llmserver.office_chat import route
+from llmserver.office_route import route
 from llmserver.office_mcp import operations
 from llmserver.office_pool import FAMILIES
 
