@@ -27,6 +27,7 @@ from .stats import AccountingUnavailable, Stats
 from .tools import Tool
 
 MAX_BODY = 64 * 1024 * 1024  # one request: fits a 40 MB chat or a 30 MB file
+TIDY_SECONDS = 3600  # how often expired files are deleted
 
 
 if TYPE_CHECKING:  # only named in a quoted type hint
@@ -44,7 +45,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
     from fastapi.responses import JSONResponse, RedirectResponse, Response
     from fastapi.staticfiles import StaticFiles
 
-    from contextlib import asynccontextmanager
+    from contextlib import asynccontextmanager, suppress
 
     batches = EmbeddingBatcher(embedder, embed_batch_ms) if embedder else None
 
@@ -57,10 +58,18 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
                 except AccountingUnavailable:
                     pass  # The retained batch still blocks new admissions.
 
+    async def tidy():
+        """Expired files leave the disk while the server runs, not only when it starts again."""
+        while True:
+            await asyncio.sleep(TIDY_SECONDS)
+            if shared.FILES:
+                with suppress(OSError):
+                    await asyncio.to_thread(shared.FILES.purge)
+
     @asynccontextmanager
     async def lifespan(_app):
         poller = asyncio.create_task(monitor.poll()) if use_gpu else None
-        writer = asyncio.create_task(recover_usage())
+        writer, tidier = asyncio.create_task(recover_usage()), asyncio.create_task(tidy())
         worker = shared.OFFICE_WORKER
         try:
             if worker:
@@ -71,7 +80,8 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
             workers.shutdown()
             await _app.state.runs.close()
             writer.cancel()
-            await asyncio.gather(writer, return_exceptions=True)
+            tidier.cancel()
+            await asyncio.gather(writer, tidier, return_exceptions=True)
             if usage_db.degraded:
                 await asyncio.gather(asyncio.to_thread(usage_db.flush), return_exceptions=True)
             if poller:

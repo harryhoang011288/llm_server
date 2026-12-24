@@ -76,6 +76,11 @@ class PlanStore:
             db.execute("DELETE FROM plans WHERE id IN (SELECT id FROM plans WHERE owner=? "
                        "ORDER BY ts DESC LIMIT -1 OFFSET 32)", (owner,))
 
+    def forget(self, owner):
+        """Deletes every plan of an account that was deleted."""
+        with self.connection() as db:
+            db.execute("DELETE FROM plans WHERE owner=?", (owner,))
+
     def read(self, token, owner):
         with self.connection() as db:
             row = db.execute("SELECT data FROM plans WHERE id=? AND owner=? AND ts>=?",

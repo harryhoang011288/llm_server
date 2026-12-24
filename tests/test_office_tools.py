@@ -1,6 +1,7 @@
 """Office tools: make_file (Word/Excel/PowerPoint), analyze_table (attached Excel/CSV),
 convert_units / convert_currency, and the file store behind them (attachments kept for tools,
 files tools make, downloads only for their owner)."""
+import asyncio
 import datetime as dt
 import importlib.util
 import io
@@ -437,6 +438,33 @@ def test_file_store(tmp_path):
     assert st.get(1, old["id"]) is None
     st.purge()
     assert not Path(old["path"]).exists()
+
+
+def test_expired_files_go_while_the_server_runs(tmp_path, monkeypatch):
+    """Only a start deleted them, and a server can run for months."""
+    from llmserver import state as shared
+    from llmserver.accounts import Accounts, Auth
+    from llmserver.api import build_app
+    from llmserver.backends import EchoBackend
+    from llmserver.stats import Stats
+    from llmserver.tool_files import FileStore
+    monkeypatch.setattr("llmserver.api.TIDY_SECONDS", .02)
+    files = FileStore(str(tmp_path / "files"), keep_days=1)
+    monkeypatch.setattr(shared, "FILES", files)
+    old, new = (files.save("maria", name, b"x") for name in ("old.txt", "new.txt"))
+    meta = Path(old["path"]).with_suffix(".json")
+    meta.write_text(json.dumps({**json.loads(meta.read_text()), "created": time.time() - 2 * 86400}))
+    app = build_app(EchoBackend(), None, 1, 4, auth=Auth(None, None, None, Accounts(str(tmp_path / "accounts.db"))),
+                    stats=Stats(str(tmp_path / "stats.db")))
+
+    async def run():
+        async with app.router.lifespan_context(app):
+            end = time.monotonic() + 5
+            while meta.exists() and time.monotonic() < end:
+                await asyncio.sleep(.01)
+
+    asyncio.run(run())
+    assert not meta.exists() and not Path(old["path"]).exists() and files.get("maria", new["id"])
 
 
 # ---------------------------------------------------------------- server end to end

@@ -798,7 +798,7 @@ Bodies are parsed as JSON regardless of `Content-Type` (Ollama clients often omi
 | PATCH | `/api/chats` | user | 1–500 distinct ids plus folder (≤64 printable characters, empty to unfile) and/or boolean favorite. Atomic, 404 if any chat is unavailable. |
 | GET/PUT/DELETE | `/api/chats/{id}` | user | Full chat JSON. |
 | GET/POST | `/api/users` | admin | List (with usage, chat counts, collections, default limits) / create `{username, password, role, limits}`. |
-| PATCH/DELETE | `/api/users/{id}` | admin | `{username?, limits?, role?, disabled?, password?}` / delete with chats. Last admin protected. |
+| PATCH/DELETE | `/api/users/{id}` | admin | `{username?, limits?, role?, disabled?, password?}` / delete with chats, files, running replies and saved plans. Last admin protected. |
 | GET/POST | `/api/keys` | admin | List (owner, prefix, last used) / create `{name, user?}` → `{name, key, user, username}`, key shown once. Only omission defaults to admin. Unknown and disabled owners return 400. |
 | DELETE | `/api/keys/{id}` | admin | Revoke. |
 | GET | `/api/connect` | admin | Public (server mode), local, LAN and Tailscale URLs, model, embeddings status. |
@@ -1140,8 +1140,9 @@ Updates take text or dot-decimal number strings. SUM, AVERAGE, MIN, MAX and COUN
 - Per-user folder name = first 16 hex of SHA-256 of the user id (no names in paths); ids are
   `secrets.token_urlsafe(16)`; names cleaned (no path parts or reserved characters, ≤120 chars).
 - `files_keep_days` (default 7) and `files_quota_mb` (default 200) in `config.json`; expired files are
-  removed at start and ignored after expiry; when a save would pass the quota, that user's oldest files
-  are deleted first. Max 30 MB per file. Files aren't in backups.
+  ignored and removed at start and every hour (`tidy()` in `api.py`); when a save would pass the quota, that
+  user's oldest files are deleted first. Deleting an account deletes its files. Max 30 MB per file. Files
+  aren't in backups.
 - The API key owner owns files made through that key.
 
 **Office steps or normal chat.** `chat_service.py` asks `OfficeChat.for_request()` for the steps of a
@@ -1456,6 +1457,7 @@ tokens. A longer reply ends as `run.incomplete` with `finish_reason` `length`. I
 stays, and the page offers to continue.
 Entries expire after a day and a new submission keeps up to 31 previous finished
 runs per account. Deleting a chat does not immediately purge the separate journal.
+Deleting an account does.
 
 `POST /api/keys` accepts optional `expires_at` (future Unix seconds) and a `limits`
 object. Allowed positive integer fields are `tokens_per_day`, `concurrent` and

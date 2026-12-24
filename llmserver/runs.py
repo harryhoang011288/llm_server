@@ -153,6 +153,10 @@ class Journal:
                                    (owner, cid, cid, int(active), time.time() - 86400)).fetchall()
             return {"runs": [self.read(owner, rid) for rid, in rows]}
 
+    def forget(self, owner):
+        with self.lock, self.db as db:
+            db.execute("DELETE FROM runs WHERE owner=?", (owner,))
+
     def decline(self, owner, rid):
         with self.lock, self.db as db:
             changed = db.execute("""UPDATE runs SET status='cancelled',ended=? WHERE owner=? AND id=?
@@ -466,6 +470,12 @@ class Runs:
                 # observe the terminal status immediately on a healthy DB.
                 status, rows, _ = self.finalizers[rid]
                 await self._finalize(rid, status, rows)
+
+    async def forget(self, owner):
+        """Stops and deletes every run of an account that was deleted."""
+        for run in (await asyncio.to_thread(self.journal.listing, owner, active=True))["runs"]:
+            await self.stop(run["run_id"])
+        await asyncio.to_thread(self.journal.forget, owner)
 
     def stream(self, owner, rid, after=0, background=None):
         async def follow(cursor):
