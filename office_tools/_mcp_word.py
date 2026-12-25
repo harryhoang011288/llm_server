@@ -9,7 +9,7 @@ from pydantic import Field
 from llmserver.office_base import require, tool
 from ._fields import Body, FileId
 from ._mcp_archive import archive
-from ._tables import table
+from ._tables import data_rows
 from ._word import paragraphs, rewrite, save_word, word
 
 Short = Annotated[str, Field(min_length=1, max_length=500)]
@@ -118,7 +118,7 @@ def word_add_comments(store, file_id: FileId, paragraph: int, comment: Body, fil
 def word_mail_merge(store, file_id: FileId, data_file_id: FileId, sheet: str = "", filename: str = "Letters.zip"):
     """Fill DOCX {{column}} placeholders from 1–100 XLSX or CSV rows. Return one ZIP of numbered letters."""
     from docx import Document
-    headers, rows = table(store, data_file_id, sheet)
+    headers, rows, _ = data_rows(store, data_file_id, sheet)
     require(1 <= len(rows) <= 100, "Use 1–100 nonempty records.")
     template = word(store, file_id)
     pattern = re.compile(r"\{\{([^{}]+)\}\}")

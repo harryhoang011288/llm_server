@@ -5,6 +5,7 @@ from decimal import Decimal
 
 from llmserver.office_base import require
 from . import _excel_style as look, _xlsx
+from ._excel_rows import find
 
 OPTIONS = {"header", "light_blue_header", "borders", "conditional", "autofit", "filter", "freeze", "bands"}
 FORMATS = {name: name for name in look.FORMATS} | {"currency": "usd", "percentage": "percent"}
@@ -87,7 +88,7 @@ def target(ws, item):
     if "range" in item:
         return item["range"]
     if "column" in item or "columns" in item:
-        from openpyxl.utils import column_index_from_string
+        from openpyxl.utils import column_index_from_string, get_column_letter
 
         name = item.get("column")
         if "columns" in item:
@@ -99,20 +100,26 @@ def target(ws, item):
             # Short labels such as ID can also be valid column letters.
             # Resolve an out-of-range pair as a header only if unique.
             name = cols[0]
-        hits = [c.column_letter for c in ws[1] if c.data_type == "s" and isinstance(c.value, str)
-                and c.value.strip().casefold() == name.strip().casefold()]
+        found, _ = find(ws)
+        hits = [get_column_letter(c+1) for c, header in zip(found.columns, found.names)
+                if header.casefold() == name.strip().casefold()] if found else []
         if "columns" in item and available:
             require(not hits, "Ambiguous column. Quote the header name or give an explicit A1 range.")
             return f"{cols[0]}1:{cols[0]}{ws.max_row}"
         require(len(hits) == 1 and ws.max_row > 1, "Choose a unique header with rows below it.")
-        return f"{hits[0]}2:{hits[0]}{ws.max_row}"
+        return f"{hits[0]}{(found.rows or [found.top+1])[0]+1}:{hits[0]}{ws.max_row}"
     if "row" in item:
         row = item["row"]
         require(row <= ws.max_row, "Choose a row within the used range.")
         cells = [c.column_letter for c in ws[row] if c.value is not None]
         require(cells, "Choose a nonempty row.")
         return f"{cells[0]}{row}:{cells[-1]}{row}"
-    return ws.calculate_dimension()
+    area = ws.calculate_dimension()
+    if any(item.get(k) for k in ("header", "light_blue_header", "freeze", "filter", "bands")):
+        found, _ = find(ws)     # the header can stand below titles
+        if found and found.top:
+            return re.sub(r"\d+", str(found.top+1), area, count=1)
+    return area
 
 
 def _direct(ws, item, bounds):

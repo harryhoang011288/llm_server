@@ -10,7 +10,7 @@ from llmserver.office_excel_language import fold
 from ._fields import FileId
 from ._mcp_ppt import load, save
 from ._mcp_review import content, sources
-from ._tables import create, reader, table
+from ._tables import create, data_rows, reader
 from ._word import paragraphs, rewrite, save_word, word
 
 Title = Annotated[str, Field(min_length=1, max_length=150)]
@@ -209,9 +209,9 @@ def document_translate(store, file_id: FileId, language: Title, translations: li
 
 
 def table_report(doc, store, fid):
-    headers, rows = table(store, fid)
+    headers, rows, left_out = data_rows(store, fid)
     require(0 < len(rows) <= 5000 and len(headers) <= 30, "Choose a nonempty summary table up to 5000 × 30.")
-    doc.add_paragraph(f"{len(rows)} records")
+    doc.add_paragraph(f"{len(rows)} records" + (f". {left_out}." if left_out else ""))
     for i, header in enumerate(headers):
         if not re.search(r"\b(total|revenue|cost|amount|sales|quantity|qty|expense|budget|profit)\b", header, re.I):
             continue

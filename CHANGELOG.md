@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Edit workbooks as Excel saves them. The Office steps refused almost every file from today's Excel or LibreOffice, because of parts that these programs add to each file. What an edited copy would really lose, such as links or sparklines, is now named.
+- Count nothing twice in a table with a total row. “Tổng doanh thu” over a sheet that ends with “Tổng cộng” came out twice as large in the Office steps, and **analyze_table** refused such a sheet. The answer says which row was left out.
+- Read reports with a title above the table, a total and a signature below it, and columns with formulas. These steps stopped with “First row must contain unique, nonblank headers” or “Formula or error cells found”. They use the results that Excel saved in the file.
+- Keep real dates, amounts like `25.000 ₫` and percentages as such in filtered and grouped files. Dates became text like “2026-02-03 00:00:00”.
+- Put a new row above the total and read its values like their columns. “Thêm dòng Thước, 10, 25.000” wrote 25 below the total. Sums include the new row.
+- Give the total row of a new Excel file real sums. The model adds up in its head and was often wrong, and a second total could count the first one too.
+- Sort names in Vietnamese order (An, Ánh, Âu, Bình, Dũng, Đức). Đức and Ánh came after Vinh.
+- Find “hà nội” when a filter says “Hà Nội”, 25000 when it says “25.000”, and compare a column that has some empty cells or “N/A” in it.
+- Change only the formulas of the sheet itself when a sheet is renamed. Renaming Sales also broke formulas that use a sheet called NetSales.
+- Keep the results of formulas in the file after a change of its looks, so that a phone or a mail preview still shows them.
 - Recognize more conversational Office requests in English and Vietnamese. Keep named files, row conditions, cell ranges, slide destinations and ordered PDF pages with the requested action. Ask for clarification when a calculation would drop a condition.
 - Preview filtered spreadsheet rows, calculate grouped projections and match unambiguous English and Vietnamese headers in read-only answers. Conflicting tool arguments are rejected before saving.
 - Add Excel dropdowns and live row highlights, check or clean selected fields, stack up to 20 tables and preserve supported charts and tables on compatible edits.

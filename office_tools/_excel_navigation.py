@@ -8,6 +8,7 @@ import re
 
 from llmserver.office_base import require
 from . import _xlsx
+from ._area import area
 from ._tables import MAX_CELLS, workbook, worksheet
 
 _summaries = OrderedDict()
@@ -26,6 +27,18 @@ def headers(ws, n, offset, limit):
     row = next(ws.iter_rows(min_row=n, max_row=n, min_col=offset+1,
                             max_col=min(ws.max_column or limit, offset+limit), values_only=True), ())
     return [str(v if v is not None else "") for v in row]
+
+
+def first_headers(book, ws):
+    """The first 30 headers from column A on, "" for a column without one, and their row: below titles if there are any."""
+    first = headers(ws, 1, 0, 30)
+    if ws.max_row and ws.max_column and not all(h.strip() for h in first):
+        rows = [list(row) for row in ws.iter_rows(max_row=min(100, ws.max_row), max_col=min(100, ws.max_column), values_only=True)]
+        found = area(rows, _xlsx.merged(book._archive.read(ws._worksheet_path)))
+        if found and found.top and found.rows:
+            names = dict(zip(found.columns, found.names))
+            return [names.get(c, "") for c in range(min(30, ws.max_column))], found.top + 1
+    return first, 1
 
 
 def detailed(book, detail):
@@ -75,10 +88,11 @@ def inspect_sheets(store, file_id, detail=None):
         if detail is not None:
             result = detailed(book, detail)
         else:
-            result = {"sheets": [
-                {"sheet": ws.title, "rows": ws.max_row, "columns": ws.max_column,
-                 "first_30_headers": [h[:100] for h in headers(ws, 1, 0, 30)]}
-                for ws in book.worksheets]}
+            result = {"sheets": []}
+            for ws in book.worksheets:
+                names, row = first_headers(book, ws)
+                result["sheets"].append({"sheet": ws.title, "rows": ws.max_row, "columns": ws.max_column,
+                                         "first_30_headers": [h[:100] for h in names], **({"header_row": row} if row > 1 else {})})
     if key and len(json.dumps(result)) <= 32000:
         with _lock:
             _summaries[key] = (monotonic() + 60, deepcopy(result))

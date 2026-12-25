@@ -5,6 +5,7 @@ from io import BytesIO
 import openpyxl
 from openpyxl.styles import Font
 
+from llmserver.office_mcp import operations
 from test_excel_edits import Store
 
 HEAD = ["Date", "City", "Revenue", "Cost"]
@@ -139,3 +140,81 @@ def test_such_a_change_stands_alone_and_names_a_real_column():
     both = store.run([dict(kind="remove_rows", rows="empty"), dict(kind="set", cell="A1", value="x")])
     assert not both["success"] and "on its own" in both["error"]["message"]
     assert "Date" in refused(book(), kind="sort_rows", column="Price")
+
+
+def report(**options):
+    """A report: titles, a blank row, the table, its total, a signature in merged cells."""
+    data = openpyxl.Workbook()
+    ws = data.active
+    ws.title = "Sales"
+    for row in (["Bảng kê tháng 3", None, None, "=SUM(C5:C7)"], [], [], ["Ngày", "Hàng", "Tiền"],
+                [datetime(2026, 2, 3), "Vở", 47000], [], [datetime(2026, 1, 15), "Bút", 25000],
+                ["Tổng cộng", None, "=SUM(C5:C7)"], [], [None, "Người lập bảng"]):
+        ws.append(row)
+    ws.merge_cells("A1:C1")
+    ws.merge_cells("B10:C10")
+    ws["A5"].number_format = ws["A7"].number_format = "dd/mm/yyyy"
+    return data
+
+
+def test_a_table_below_titles_is_sorted_and_cleaned():
+    ws = change(report(), kind="sort_rows", column="Ngày")[0]["Sales"]
+    assert [ws[f"B{r}"].value for r in range(4, 9)] == ["Hàng", "Bút", "Vở", None, None] and ws["C8"].value == "=SUM(C5:C7)"
+    saved, result = change(report(), kind="remove_rows", rows="empty")
+    ws = saved["Sales"]
+    assert result["note"] == "Removed 1 empty row"      # not the ones below the titles
+    assert [ws[f"A{r}"].value for r in (1, 4, 7)] == ["Bảng kê tháng 3", "Ngày", "Tổng cộng"]
+    assert ws["C7"].value == ws["D1"].value == "=SUM(C5:C6)" and ws["B9"].value == "Người lập bảng"
+    assert sorted(map(str, ws.merged_cells.ranges)) == ["A1:C1", "B9:C9"]
+    ws = change(report(), kind="mark_cells", column="Ngày", operator="gte", value="01/02/2026", color="red")[0]["Sales"]
+    assert [c.coordinate for row in ws for c in row if c.fill.patternType] == ["A5"]
+
+
+def test_a_new_row_goes_above_the_total_and_is_read_like_its_columns():
+    saved, result = change(report(), kind="add_row", values=["05/03/2026", "Thước", "12.000"])
+    ws = saved["Sales"]
+    assert [c.value for c in ws[8]][:3] == [datetime(2026, 3, 5), "Thước", 12000] and ws["A8"].number_format == "dd/mm/yyyy"
+    assert ws["A9"].value == "Tổng cộng" and ws["C9"].value == ws["D1"].value == "=SUM(C5:C8)"
+    assert "B11:C11" in map(str, ws.merged_cells.ranges) and "Added row 8" in result["note"]
+    typed = book([["01/02/2026", "Hue", 5, 1], ["02/02/2026", "Vinh", 7, 1]], total=["Total", None, 12, 2])
+    saved, result = change(typed, kind="add_row", values=["03/02/2026", "0047", "8", None])
+    assert rows(saved)[2:] == [["03/02/2026", "0047", 8, None], ["Total", None, 12, 2]]
+    assert "typed, not calculated, so it doesn't count the new Revenue" in result["note"]
+    assert "Give 4 values" in refused(book(), kind="add_row", values=["x"])
+    assert "like 2026-01-31" in refused(report(), kind="add_row", values=["soon", "Thước", 1])
+
+
+def test_a_rule_reaches_the_new_row():
+    from openpyxl.worksheet.datavalidation import DataValidation
+    data = book([r for r in ROWS if r[2]])
+    rule = DataValidation(type="list", formula1='"Hanoi,Hue"')
+    rule.add("B2:B5")
+    data["Sales"].add_data_validation(rule)
+    ws = change(data, kind="add_row", values=["01/03/2026", "Hue", 1, 1])[0]["Sales"]
+    assert str(ws.data_validations.dataValidation[0].sqref) == "B2:B6"
+
+
+def test_similar_names_stay_apart():
+    data = book([["1/1/2026", "Vinh", 3, 1], ["2/1/2026", "An", 1, 1], ["3/1/2026", "Đà Nẵng", 2, 1], ["Tổng công ty", "Hue", 2, 1]])
+    data.create_sheet("NetSales")["A1"] = 5
+    data["NetSales"]["A2"] = "=NetSales!A1+Sales!C2+'Sales'!C3"
+    saved, _ = change(data, kind="rename_sheet", name="Q1")
+    assert saved["NetSales"]["A2"].value == "=NetSales!A1+'Q1'!C2+'Q1'!C3"
+    del data["NetSales"]
+    saved, _ = change(data, kind="sort_rows", column="City")
+    assert [r[1] for r in rows(saved)] == ["An", "Đà Nẵng", "Hue", "Vinh"]      # a name that starts like a total
+
+
+def test_other_changes_find_the_header_too():
+    data = report()
+    data["Sales"]["D1"] = None
+    ws = change(data, kind="add_column", name="Gấp đôi", left="Tiền", operator="+", right="Tiền")[0]["Sales"]
+    assert [ws[f"D{r}"].value for r in range(4, 9)] == ["Gấp đôi", "=C5+C5", None, "=C7+C7", None]
+    ws = change(report(), kind="update_by_key", key="Hàng", value="Bút", values={"Tiền": 9})[0]["Sales"]
+    assert ws["C7"].value == 9
+    ws = change(report(), kind="style", used=True, freeze=True)[0]["Sales"]
+    assert ws.freeze_panes == "A5"
+    ws = change(report(), kind="style", column="Tiền", format="vnd")[0]["Sales"]
+    assert "₫" in ws["C5"].number_format and "₫" not in ws["C4"].number_format
+    inspected = operations()["excel_inspect"].func(dict(file_id="uploaded"), Store(report()))["sheets"][0]
+    assert inspected["first_30_headers"] == ["Ngày", "Hàng", "Tiền", ""] and inspected["header_row"] == 4

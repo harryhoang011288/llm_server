@@ -17,8 +17,9 @@ from office_tools._mcp_ppt import body_placeholder, load, shape_text, slide_data
 from office_tools._mcp_reports import pdf as read_pdf
 from office_tools._mcp_tables import matching_rows
 from office_tools._mcp_word import structural_target
-from office_tools._tables import in_order, index, reader, table
+from office_tools._tables import data_rows, in_order, index, reader, table, total_row
 from office_tools._word import paragraphs, word
+from office_tools._xlsx import values
 
 
 class Pending:
@@ -39,7 +40,7 @@ class Pending:
 
 def ranking(store, args):
     """Recompute independently from source rows, including optional filtering and tie order."""
-    headers, rows = table(store, args["file_id"], args["sheet"])
+    headers, rows, _ = data_rows(store, args["file_id"], args["sheet"], (args.get("filter") or {}).get("value"))
     read, _ = reader(headers, rows, args["column"])
     if args.get("filter"):
         f = args["filter"]
@@ -58,7 +59,7 @@ def ranking(store, args):
 
 def matches_ranking(rows, expected):
     return len(rows) == len(expected) and all(
-        label == key and type(value) in (float, int) and equal(value, total)
+        values([label]) == [key] and type(value) in (float, int) and equal(value, total)
         for (label, value), (key, total) in zip(rows, expected))
 
 
@@ -68,10 +69,16 @@ def _cells(sheet, store, args, result):
     rows = args["rows"]
     width = max(map(len, rows))
     saved = list(sheet.iter_rows(min_row=y, min_col=x, max_row=y+len(rows)-1, max_col=x+width-1))
+    summed = total_row(rows) if args.get("totals") else None
+    # The cells with a sum: whether there is one, or an empty cell where the model wrote a 0.
+    sums = {(summed[0] + 1, i): bool(parts) for i, parts in summed[2].items()} if summed else {}
+    for (r, c), real in sums.items():
+        value = sheet.cell(y+r, x+c)
+        check(value.data_type == "f" and value.value.startswith("=SUM(") if real else value.value is None, "sums in the total row")
     check(len(saved) == len(rows) and all(
-        c.data_type != "f" and equal(c.value, v) for row, target in zip(saved, rows)
-        for c, v in zip(row, target)), "literal cell values")
-    return "Literal cell values"
+        (n, i) in sums or c.data_type != "f" and equal(c.value, v)
+        for n, (row, target) in enumerate(zip(saved, rows)) for i, (c, v) in enumerate(zip(row, target))), "literal cell values")
+    return "Literal cell values" + (" and the sums of the total row" if summed else "")
 
 
 def _ranked(sheet, store, args, result):
@@ -88,7 +95,7 @@ def _ranked(sheet, store, args, result):
 
 
 def _filtered(sheet, store, args, result):
-    headers, source = table(store, args["file_id"], args["sheet"])
+    headers, source, _ = data_rows(store, args["file_id"], args["sheet"], args["value"])
     rows = source
     if args["column"]:
         rows, _ = matching_rows(headers, source, args["column"], args["operation"], args["value"])
@@ -317,7 +324,7 @@ def _pdf(raw, store, op, args, result):
 
 def _chart(raw, store, op, args, result):
     from PIL import Image
-    headers, rows = table(store, args["file_id"], args["sheet"])
+    headers, rows, _ = data_rows(store, args["file_id"], args["sheet"])
     with Image.open(BytesIO(raw)) as image:
         check(image.format == "PNG" and image.size == (1280, 140+70*len(rows)), "chart dimensions")
         image.verify()
