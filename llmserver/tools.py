@@ -20,7 +20,7 @@ TOOL_TIMEOUT = 15        # seconds per call (a plugin may set TIMEOUT, up to TOO
 TOOL_TIMEOUT_MAX = 120
 TOOL_OUTPUT = 6000       # characters of one result the model sees (plugin MAX_OUTPUT, up to TOOL_OUTPUT_MAX)
 TOOL_OUTPUT_MAX = 20000
-RESERVED_TOOLS = ("web_search", "search_documents")
+RESERVED_TOOLS = ("web_search", "search_documents", "read_document")
 TOOL_NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
 
 

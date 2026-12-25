@@ -91,6 +91,9 @@ def local_query(query, messages):
     return query
 
 
+MUCH_CONTEXT = 32_768  # tokens from which a document search gives ten passages instead of five
+
+
 def evidence_budget(ctx, messages, max_tokens):
     if not isinstance(ctx, int) or ctx <= 0:
         return 4500
@@ -104,7 +107,7 @@ def evidence_budget(ctx, messages, max_tokens):
                         for p in content if isinstance(p, dict))
     # Approximate chars, leaving space for generation, templates and tools.
     available = (ctx - min(max_tokens or 512, ctx // 2) - 384) * 3 - used
-    return min(4500, max(320, min(ctx // 2, available)))
+    return min(9000 if ctx >= MUCH_CONTEXT else 4500, max(320, min(ctx // 2, available)))
 
 
 def excerpt(text, limit, terms):

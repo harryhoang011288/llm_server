@@ -164,6 +164,7 @@ working for tests and scripts.
 | `grounding.py` | `rerank()`, `local_query()`, `select_evidence()` | Bounded evidence handling for document tools. |
 | `knowledge.py` | `KnowledgeBase`, `docs_tool()` | Collections, upload, background indexing, hybrid search. |
 | `scans.py` | `ScanReader` | Has the chat model read scanned pages for the knowledge base, in the background. |
+| `library.py` | `Library` | Whole documents and exact figures from the knowledge base for a chat: `read_document`, `analyze_table`. |
 | `passages.py` | `blocks()`, `split()`, `passages()` | What a document is made of (headings, text, tables) and the passages the knowledge base searches. |
 | `knowledge_mcp.py` | `search()`, `schema()` | Document search as a tool on `/mcp`. |
 | `tools.py`, `tool_files.py`, `builtin_tools.py`, `tool_registry.py` | `Tool`, `ToolContext`, `AttachedFile`, `FileStore`, `ToolRegistry` | Tool limits and context, files tools read and write, calculator / get_datetime / read_url, plugin loading (data folder + `office_tools/`). |
@@ -1459,6 +1460,8 @@ request with `office_tools`. `None` means that `stream_with_tools()` answers it 
 |---|---|---|
 | `web_search` | `queries` (1–2 short keyword queries; `query` still accepted) | `[n] Title\nURL: …\nsnippet\npage text (≤1500 chars)`; both queries run in parallel, results interleaved, at most 6, month and year added to news queries |
 | `search_documents` | `query`, optional `collection` (enum of allowed) | `[n] file (collection, page p)\nheadings\npassage` |
+| `read_document` | `document` (enum of names, up to 25), optional `from_part` | The whole text, or the model's notes on each part of a long one |
+| `analyze_table` | As for attached files, with `file` = a spreadsheet in the knowledge base | `[n]` and the exact figures |
 
 **Web search details**: Brave API (`count=5`, header `X-Subscription-Token`) when a key is set;
 otherwise or on Brave failure, DuckDuckGo HTML (`POST html.duckduckgo.com/html/`, redirect links
@@ -1588,12 +1591,25 @@ deleting the current version cancels its pending replacement.
   code. Common English/Vietnamese question words are dropped when other terms remain.
   The final score boosts term coverage, matches in the title, headings and opening text,
   whole query phrases and exact identifiers. It is not a calibrated probability.
+- **Whole documents** (`library.py`): with `knowledge_base` on, a chat also gets `read_document` and, if there are
+  spreadsheets and none is attached to the chat, `analyze_table` for them, whether or not it has other server tools. Both see
+  only documents of the collections that the account may search. Up to 25 names, and the columns of up to 8
+  spreadsheets, stand in the definitions. A name also fits without accents, without its ending or in part.
+  - The text is put together from the passages (`flowing()`), so it includes scanned pages and needs no document worker.
+  - If it fits into what is left of the context, the model gets all of it. If not, `Reply.document` has the model make
+    notes on parts of up to `PART` = 12,000 characters, for the user's request, and those take its place. Each part is a
+    round of its own in the scheduler and counts as usage. After `READ_SECONDS` = 180 seconds it stops and
+    names the part to go on with.
+  - Measured on 2026-12-25 with Qwen3.5 4B on 10 questions about office files, English and Vietnamese: it chose a tool that can answer each time,
+    and the totals were exact. A made-up set of rules with 25,000 characters in a context of 8,192 tokens took 3 parts of up to
+    2.5 minutes each on 4 vCPUs. It read two, and the figures checked in its answer were right. Not measured on a GPU.
+- With 32K tokens of context or more, `search_documents` gives ten passages instead of five.
 - **Document tool**: a short ambiguous query may reuse a single technical name from
   the preceding user turn or a labeled note. Web query planning does not use this
   expansion. A single detected identifier requires a literal match in the passage,
   its headings or the file name. Direct KB search still returns ranked alternatives. An estimated
   character budget accounts for context, prior messages and requested response
-  length. The target ranges from 320 to 4,500 characters. Long passages are clipped
+  length. The target ranges from 320 to 4,500 characters, or 9,000 with 32K tokens of context or more. Long passages are clipped
   near a query term, with space reserved for another source. This heuristic cannot
   guarantee a tokenizer-specific fit. Assign source numbers after selection.
 - **Small models**: for short single-identifier lookups, prefer sources containing

@@ -5,7 +5,7 @@ from time import perf_counter
 
 from .planning import plan_frame
 
-LOOKUPS = {"web_search", "search_documents"}
+LOOKUPS = {"web_search", "search_documents", "read_document"}
 INPUTS = LOOKUPS | {"inspect_workbook", "analyze_table", "audit_formulas", "table_insights", "get_datetime"}
 COMPUTE = {"calculator", "convert_units"}
 LOCAL = {"prepare", "answer", "verify"}
@@ -28,6 +28,7 @@ def criterion(tool):
         "prepare": "Identify the inputs and requested outputs.",
         "web_search": "Return at least one usable source with a link.",
         "search_documents": "Find a relevant passage in an accessible document.",
+        "read_document": "Read the document to its end.",
         "calculator": "Produce a numeric result for the requested expression.",
         "convert_units": "Match the requested quantity and target unit.",
         "make_file": "Verify a downloadable file in the requested format.",

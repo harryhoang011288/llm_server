@@ -179,7 +179,7 @@ class Checkpoint:
             return False
         if step.tool == "web_search" and age > 300:
             return False
-        if step.tool == "search_documents":
+        if step.tool in ("search_documents", "read_document"):
             if not shared.KB or age > 300:
                 return False
             for source in record["event"].get("results", []):

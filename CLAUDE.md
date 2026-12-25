@@ -83,6 +83,7 @@ llmserver/               The application, one module per area:
   selfcheck.py             The self-check's checks (engine, model, draft, embeddings, disk, backups, HTTPS)
   websearch.py             Brave/DuckDuckGo, safe_get + public_ip (SSRF guard), WEB_TOOL
   knowledge.py             KnowledgeBase, docs_tool
+  library.py               Library: read_document and analyze_table over the knowledge base in a chat (whole files, exact totals)
   scans.py                 ScanReader: the chat model reads scanned pages of the knowledge base, as background work
   passages.py              splits a document for the knowledge base: headings and column names stay with each passage (raise LAYOUT
                            when that changes)
@@ -184,6 +185,7 @@ tests/test_long_waits.py  Signs of life for waiting apps, apps that stop reading
 tests/test_overflow.py    Second GPU or second server takes the overflow
 tests/test_auth.py       PC-only default, sessions, lockout (slow), keys, members, limits, private chats
 tests/test_search_models_kb.py  Web search loop, model manager, knowledge base
+tests/test_library.py    Whole documents in a chat: what is offered, long ones in parts, figures from spreadsheets, names
 tests/test_scans.py      Scanned pages: read by the chat model or Windows OCR, giving way to chats, old databases
 tests/test_passages.py   How documents are split: headings, tables, PDF pages, index upgrade
 tests/test_knowledge_mcp.py  Document search on /mcp: what a real MCP client finds, and who may search what
