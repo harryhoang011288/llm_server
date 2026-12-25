@@ -354,9 +354,9 @@ README.md                User-facing docs for every feature
 - **A new address is open to every member until the guard knows it.** For admins, start it with a prefix in `ADMIN_PATHS`
   (`api_guard.py`). For everybody, add it to the list in `tests/test_access.py`, which fails for an address in neither.
 - **A new chat tool** has a row in `TOOLS` (`chat_tools.py`): when a plan runs it, what is expected of it, how long its result
-  holds, whether it saves a file. The tool itself is a `Tool` in `builtin_tools.py` or a file in `office_tools/`. One that finds sources for the
-  answer to cite is a class in `lookups.py` instead, with its words for the page in `lookupWords` (`static/app-tools.js`).
-  No other file needs its name. `tests/test_chat_tools.py` fails when a place is missing.
+  holds, whether it saves a file. The tool itself is a `Tool` in `builtin_tools.py` or a file in `office_tools/`. One that
+  finds sources for the answer to cite is a class in `lookups.py` instead, with its words for the page in `lookupWords`
+  (`static/app-tools.js`). No other file needs its name. `tests/test_chat_tools.py` fails when a place is missing.
 - Ollama endpoints parse JSON without requiring a Content-Type (clients omit it).
 - CSS needs `[hidden] { display:none !important }` (flex rules override `hidden`).
 - The chat page follows Apple's guidelines: read TECHNICAL.md §14.1 before you add a control. Colors come from the variables at

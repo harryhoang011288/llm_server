@@ -6,6 +6,7 @@
     python tools/check.py --all      # also the browser tests (needs Playwright + Chromium)
     python tools/check.py --serial   # tests one at a time (default: side by side with pytest-xdist)
     python tools/check.py -- -k ollama   # extra arguments after -- go to pytest
+    python tools/check.py -- --part 1/2  # half of the test files: GitHub runs both halves at once
 
 Run it from anywhere; it works in the folder above tools/. Exit code 0 only if every step passed.
 The builds write dist/install.ps1 and dist/install.sh. Git ignores that folder: GitHub builds the

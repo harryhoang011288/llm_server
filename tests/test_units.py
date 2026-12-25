@@ -7,10 +7,11 @@ import importlib.util
 import io
 import sys
 import time
+from types import SimpleNamespace
 
 import pytest
 
-from conftest import SERVER, make_pdf
+from conftest import SERVER, make_pdf, pytest_collection_modifyitems
 
 
 @pytest.fixture(scope="module")
@@ -582,3 +583,16 @@ def test_usage_days_when_the_clocks_change(tmp_path, monkeypatch):
         stats.db.close()
         monkeypatch.undo()
         time.tzset()
+
+
+def test_the_two_halves_on_github_have_every_test_once():
+    tests = [SimpleNamespace(path=f"test_{name}.py", n=n) for name in "kbxam" for n in range(3)]
+    found = []
+    for part in ("1/2", "2/2"):
+        half, left = list(tests), []
+        config = SimpleNamespace(getoption=lambda _, part=part: part, hook=SimpleNamespace(pytest_deselected=lambda items: left.extend(items)))
+        pytest_collection_modifyitems(config, half)
+        assert half and len(half) + len(left) == len(tests)
+        assert not {t.path for t in half} & {t.path for t in left}          # a file stays whole
+        found += half
+    assert sorted(found, key=tests.index) == tests

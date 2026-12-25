@@ -2631,8 +2631,8 @@ each with its own temporary folder, and replace external systems with fakes:
 Commands: `python tools/check.py` is the one check (ruff, PowerShell rules, both installer builds, `bash -n` + shellcheck,
 page script order, and the tests side by side with pytest-xdist, about 6 min on GitHub, ending with the 30 slowest); `--fast` skips slow tests, `--all` adds the
 browser tests, `--serial` runs tests one at a time; `tests/test_units.py` alone takes about a second.
-On GitHub, `.github/workflows/check.yml` runs the check (with shellcheck and the PowerShell parser) and the browser tests
-on every push and pull request; `install-tests.yml` installs server mode for real on Ubuntu 24.04 (systemd) and
+On GitHub, `.github/workflows/check.yml` runs the check (with shellcheck and the PowerShell parser), with half of the test files
+on each of two machines (`-- --part 1/2`), and the browser tests on every push and pull request; `install-tests.yml` installs server mode for real on Ubuntu 24.04 (systemd) and
 Windows Server 2025 and runs `tools/smoke_test.py` against it (on demand, Mondays, and on pull requests that
 touch the installers).
 With `pwsh` installed (Microsoft's package repository on Linux), the real PowerShell parser test runs too.
