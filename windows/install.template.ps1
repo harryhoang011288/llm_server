@@ -32,7 +32,7 @@
                          install folder (PC) or C:\LLMData (server). Use a separate data disk on a VM.
     -Port <n>            default: 8000 (on a server only reachable from the VM itself)
     -Ctx <n>             context length. Default: from GPU memory (kept from an earlier install)
-    -Parallel <1|2|3|4>    replies at once. Default: from GPU memory (kept from an earlier install)
+    -Parallel <1..4|6|8>   replies at once. Default: from GPU memory (kept from an earlier install)
     -ModelUrl <url>      a different .gguf to download (default: picked from GPU memory)
     -ApiKey <key>        require this key for the API from other devices
     -Password <pw>       admin sign-in password (12+ characters). Server mode asks if none is set.
@@ -66,7 +66,7 @@ param(
     [string]$DataDir = "",
     [int]$Port = 8000,
     [int]$Ctx = 16384,
-    [ValidateSet(1, 2, 3, 4)][int]$Parallel = 2,
+    [ValidateSet(1, 2, 3, 4, 6, 8)][int]$Parallel = 2,
     [string]$ModelUrl = "",
     [string]$ApiKey = "",
     [string]$Password = "",

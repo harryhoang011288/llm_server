@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep other replies going while a long document is read. The engine read it in big steps and the others stood still: in a test on a CPU for up to 7 seconds, now for less than 1.
+- Write up to 8 replies at once (Settings > Replies at once: 1, 2, 3, 4, 6 or 8). `measure.ps1` (Linux: `measure.sh`) tries your GPU and model with 1 to 8 replies and shows the best settings, or uses them with `-Save` (`--save`).
 - Keep headings and column names with every passage of the knowledge base. A passage from the middle of a section or a price list no longer loses what it is about: in a test with 177 questions about office files, the right passage reached the model for all of them instead of 122. Tables in Word files stay in their place and are cut between rows. Your documents are indexed again by themselves after the update and can be searched meanwhile.
 - Accept PowerPoint files in the knowledge base. The page offered them, and the upload refused them. Web pages (.html) are indexed without their code and menus.
 - Give apps on `/mcp` 22 simple tools instead of 35. Each does one job with a few plain fields, such as `where="Units > 20 and City = Hue"`, and has no modes. Calls with the older names still work, and `/mcp?tools=classic` lists them.

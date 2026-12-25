@@ -14,7 +14,7 @@ from .accounts import Auth, read_json, remote_info, update_json, settings_io
 from .releases import VERSION, build_id
 from . import selfcheck as sc
 from . import tuning
-from .settings import KV_CACHE_TYPES, PAGE
+from .settings import KV_CACHE_TYPES, PAGE, REPLIES
 from .ollama import lan_ip
 
 
@@ -184,8 +184,8 @@ def register(app, deps):
             value = body[key]
             if type(value) is not int:
                 raise HTTPException(400, f"{key} must be an integer")
-            if key == "parallel" and value not in (1, 2, 3, 4):
-                raise HTTPException(400, "Replies at once must be 1, 2, 3 or 4")
+            if key == "parallel" and value not in REPLIES:
+                raise HTTPException(400, "Replies at once must be 1, 2, 3, 4, 6 or 8")
             if key == "ctx" and not 2048 <= value <= 131072:
                 raise HTTPException(400, "Context must be between 2K and 128K tokens")
             changes[key] = value

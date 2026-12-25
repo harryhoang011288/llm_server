@@ -217,14 +217,14 @@ def test_linux_installer_payload():
     members = payload_members()
     for need in ("app/llm_server.py", "app/supervise.py", "app/static/index.html", "app/static/vendor/marked.min.js",
                  "app/static/app.css", "app/static/app-core.js", "app/static/app-main.js",
-                 "run.sh", "stop.sh", "set-password.sh", "uninstall.sh", "README.md"):
+                 "run.sh", "stop.sh", "set-password.sh", "measure.sh", "uninstall.sh", "README.md"):
         assert need in members, need
     assert members["app/llm_server.py"][1] == SERVER.read_bytes().replace(b"\r\n", b"\n")
     for name in ("app/VERSION", "app/DATA_FORMAT", "rollback.py", "app/requirements.txt", "app/constraints.txt", "app/packages.py"):
         assert name in members
     for f in sorted((ROOT / "llmserver").glob("*.py")):              # the whole application package
         assert members[f"app/llmserver/{f.name}"][1] == f.read_bytes().replace(b"\r\n", b"\n"), f.name
-    for sh in ("run.sh", "stop.sh", "set-password.sh", "uninstall.sh"):
+    for sh in ("run.sh", "stop.sh", "set-password.sh", "measure.sh", "uninstall.sh"):
         assert members[sh][0].mode & stat.S_IXUSR and b"\r\n" not in members[sh][1]
     text = INSTALL_SH.read_text()
     assert "\r\n" not in text and text.startswith("#!/usr/bin/env bash")

@@ -18,6 +18,7 @@ FILES = {  # path inside install folder -> source
        for n in sorted(os.listdir(os.path.join(ROOT, "static"))) if os.path.isfile(os.path.join(ROOT, "static", n))},
     "enable-phone.ps1": os.path.join(HERE, "enable-phone.ps1"),
     "set-password.ps1": os.path.join(HERE, "set-password.ps1"),
+    "measure.ps1": os.path.join(HERE, "measure.ps1"),
     "enable-lan.ps1": os.path.join(HERE, "enable-lan.ps1"),
     **{f"app/static/vendor/{n}": os.path.join(ROOT, "static", "vendor", n)
        for n in sorted(os.listdir(os.path.join(ROOT, "static", "vendor")))},

@@ -484,7 +484,7 @@ def test_build_installer_embeds_current_files(tmp_path):
     for need in ("app/llm_server.py", "app/static/index.html", "app/static/login.html", "app/tray.py",
                  "app/static/app.css", "app/static/app-core.js", "app/static/app-main.js",
                  "app/supervise.py", "run.ps1", "stop.ps1", "uninstall.ps1", "enable-boot.ps1",
-                 "enable-phone.ps1", "enable-lan.ps1", "set-password.ps1", "app/static/vendor/marked.min.js"):
+                 "enable-phone.ps1", "enable-lan.ps1", "set-password.ps1", "measure.ps1", "app/static/vendor/marked.min.js"):
         assert need in names, need
     assert z.read("app/llm_server.py") == SERVER.read_bytes()
     for name in ("app/VERSION", "app/DATA_FORMAT", "rollback.py", "app/requirements.txt", "app/constraints.txt"):
