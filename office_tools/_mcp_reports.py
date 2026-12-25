@@ -9,14 +9,16 @@ from xml.sax.saxutils import escape
 
 from pydantic import Field
 
-from llmserver.office_base import tool, OfficeError
-from office_tools._mcp_files import FileId, Chars, Offset, page
-from office_tools._mcp_tables import table, require
-from office_tools._xlsx import package
+from llmserver.extract import extract_text
+from llmserver.office_base import OfficeError, require, tool
+from office_tools._fields import Body, Chars, FileId, Offset
+from office_tools._mcp_files import page
+from office_tools._office_print import print_pdf
+from office_tools._tables import table
+from office_tools._word import blocks, paragraphs, rewrite, save_word, word
 from office_tools.make_file import build_pptx, parse_markdown
 
 Title = Annotated[str, Field(min_length=1, max_length=160)]
-Body = Annotated[str, Field(min_length=1, max_length=16000)]
 
 
 def font_path():
@@ -25,29 +27,6 @@ def font_path():
                   Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts" / "arial.ttf",
                   Path(reportlab.__file__).parent / "fonts" / "Vera.ttf"]
     return str(next(p for p in candidates if p.is_file()))
-
-
-def word(store, file_id):
-    from docx import Document
-    raw = store.read(file_id, {"docx"})
-    package(raw)  # Check archive and XML bounds before parsing.
-    return Document(io.BytesIO(raw))
-
-
-def save_word(store, doc, filename):
-    out = io.BytesIO()
-    doc.save(out)
-    return store.save(filename, "docx", out.getvalue())
-
-
-def blocks(doc):
-    from docx.table import Table
-    for item in doc.iter_inner_content():
-        if isinstance(item, Table):
-            for row in item.rows:
-                yield list(row.cells)
-        else:
-            yield item
 
 
 @tool
@@ -97,7 +76,6 @@ def word_create(store, title: Title, content: Body, data_file_id: str = "", char
 @tool(writes=True)
 def word_apply_template(store, file_id: FileId, replacements: dict[str, str], filename: str = "Filled.docx"):
     """Fill {{name}} fields in DOCX body paragraphs and tables. Pass replacements like {"name":"Ana"}. Saves a copy."""
-    from ._mcp_word import paragraphs, rewrite
     doc = word(store, file_id)
     used = set()
     budget = [10000, 500000]
@@ -221,12 +199,10 @@ def file_convert(store, file_id: FileId, target: Literal["pdf", "txt"] = "pdf", 
     require(not layout or target == "pdf", "Choose PDF for layout-preserving export.")
     if target == "pdf":
         if layout or source.suffix.lower() in (".xlsx", ".pptx"):
-            from ._office_print import print_pdf
             raw = store.read(file_id, {"xlsx", "docx", "pptx"})
             output = print_pdf(raw, source.suffix.lower()[1:])
             return {**store.save(name, target, output), "renderer": "LibreOffice"}
         return store.save(name, target, render(word(store, file_id)))
-    from llmserver.extract import extract_text
     raw = store.read(file_id, {"docx", "pdf"})
     return store.save(name, target, extract_text(store.get(file_id)["name"], raw).encode("utf-8"))
 

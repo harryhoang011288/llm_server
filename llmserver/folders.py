@@ -6,7 +6,7 @@ import asyncio
 import os
 import time
 
-from .extract import MAX_FILE_BYTES
+from .raw_files import MAX_FILE_BYTES
 
 CHECK_SECONDS = 60
 SETTLED = 5        # seconds since the last change before a file is read: it may still be written

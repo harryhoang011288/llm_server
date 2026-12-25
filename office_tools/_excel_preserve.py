@@ -6,8 +6,8 @@ import posixpath
 import re
 import zipfile
 
+from llmserver.office_base import require
 from . import _xlsx
-from ._mcp_tables import require
 from .analyze_table import MAX_BYTES
 
 RID = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"

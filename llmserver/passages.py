@@ -6,7 +6,8 @@ import re
 from collections import Counter
 from itertools import groupby
 
-from .extract import FileError, MAX_ROWS, PICTURE_EXTS, TEXT_EXTS, _decode_text, extract_text, open_word, pdf_pages, sheet_rows
+from .extract import FileError, MAX_ROWS, PICTURE_EXTS, extract_text, open_word, pdf_pages, sheet_rows
+from .raw_files import TEXT_EXTS, decode_text
 
 LAYOUT = 1       # raise it when passages change: documents split by an older version are indexed again at start
 SIZE = 900       # characters in a passage
@@ -351,8 +352,8 @@ def blocks(filename, data, read=None):
             return _html(data)
         except RecursionError:   # thousands of tags inside each other
             from .websearch import html_to_text
-            return [("text", html_to_text(_decode_text(data)))]
-    text = extract_text(filename, data) if ext not in TEXT_EXTS else _decode_text(data)
+            return [("text", html_to_text(decode_text(data)))]
+    text = extract_text(filename, data) if ext not in TEXT_EXTS else decode_text(data)
     if ext in ("csv", "tsv"):
         try:
             return [_csv(text)]

@@ -2,7 +2,8 @@
 
 import unicodedata
 
-from ._mcp_tables import index, require
+from llmserver.office_base import require
+from ._tables import index
 
 
 def _fold(text):

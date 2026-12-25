@@ -4,8 +4,10 @@ from copy import copy
 from datetime import date, datetime
 import re
 
+from llmserver.office_base import require
 from . import _numbers
-from ._mcp_tables import number, reader, require
+from ._numbers import number
+from ._tables import reader
 
 KINDS = {  # kind -> (required fields, optional fields), like _excel_edits._FIELDS
     "remove_rows": ({"rows"}, set()),

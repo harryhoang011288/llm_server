@@ -9,6 +9,16 @@ from zipfile import ZipFile
 
 from .office_base import OfficeError, check, equal
 from .office_steps import STEPS
+from .raw_files import MAX_FILE_BYTES
+from office_tools._excel_analysis import verify_transform
+from office_tools._excel_edits import verify_edit
+from office_tools._mcp_business import slide_paragraphs
+from office_tools._mcp_ppt import body_placeholder, load, shape_text, slide_data, verify_native_chart
+from office_tools._mcp_reports import pdf as read_pdf
+from office_tools._mcp_tables import matching_rows
+from office_tools._mcp_word import structural_target
+from office_tools._tables import index, reader, table
+from office_tools._word import paragraphs, word
 
 
 class Pending:
@@ -29,7 +39,6 @@ class Pending:
 
 def ranking(store, args):
     """Recompute independently from source rows, including optional filtering and tie order."""
-    from office_tools._mcp_tables import index, table, matching_rows, reader
     headers, rows = table(store, args["file_id"], args["sheet"])
     read, _ = reader(headers, rows, args["column"])
     if args.get("filter"):
@@ -53,89 +62,332 @@ def matches_ranking(rows, expected):
         for (label, value), (key, total) in zip(rows, expected))
 
 
-def spreadsheet(buf, op, args, result, store):
-    from openpyxl import load_workbook
+def _cells(sheet, store, args, result):
     from openpyxl.utils.cell import coordinate_to_tuple
+    y, x = coordinate_to_tuple(args.get("start_cell", "A1"))
+    rows = args["rows"]
+    width = max(map(len, rows))
+    saved = list(sheet.iter_rows(min_row=y, min_col=x, max_row=y+len(rows)-1, max_col=x+width-1))
+    check(len(saved) == len(rows) and all(
+        c.data_type != "f" and equal(c.value, v) for row, target in zip(saved, rows)
+        for c, v in zip(row, target)), "literal cell values")
+    return "Literal cell values"
+
+
+def _ranked(sheet, store, args, result):
+    saved = list(sheet.values)
+    expected, groups = ranking(store, args)
+    columns = [args["group_by"], args["operation"].title() + " of " + args["column"]]
+    check(list(saved[0]) == columns and matches_ranking(saved[1:], expected), "group totals or order")
+    # The chart, report and answer use the preview independently of the workbook.
+    check(result["columns"] == columns and result["sheet"] == sheet.title == "Data" and
+          result["groups"] == groups and result["saved_rows"] == len(expected) and
+          result["preview_truncated"] is (len(expected) > 10), "ranking metadata")
+    check(matches_ranking(result["rows"], expected[:10]), "ranking preview")
+    return "Groups, values, ranking and preview"
+
+
+def _filtered(sheet, store, args, result):
+    headers, source = table(store, args["file_id"], args["sheet"])
+    rows = source
+    if args["column"]:
+        rows, _ = matching_rows(headers, source, args["column"], args["operation"], args["value"])
+    check(len(rows) == result["matched_rows"], "matched row count")
+    if args["sort_by"]:
+        pos = index(headers, args["sort_by"])
+        read, _ = reader(headers, source, args["sort_by"])
+        filled = [r for r in rows if r[pos] not in (None, "")]
+        key = read if all(read(r[pos]) is not None for r in filled) else lambda v: str(v).casefold()
+        rows = sorted(filled, key=lambda r: key(r[pos]), reverse=args["sort"] in ("desc", "descending")) + [
+            r for r in rows if r[pos] in (None, "")]
+    actual = iter(sheet.values)
+    check(list(next(actual)) == headers and result.get("columns", headers) == headers, "filtered headers")
+    rows = rows[:args["limit"]]
+    check(len(rows) == result["saved_rows"] and sheet.max_column == len(headers) and all(
+        all(equal(a, b) for a, b in zip(row, expected)) for row, expected in zip(actual, rows, strict=True)),
+        "filtered rows and order")
+    return "Matching rows and sort order"
+
+
+def _reconciled(sheet, store, args, result):
+    rows = iter(sheet.values)
+    next(rows)
+    for row in rows:
+        if row[5] in ("Matched", "Amount mismatch"):
+            delta = Decimal(str(row[2]).replace(",", "")) - Decimal(str(row[1]).replace(",", ""))
+            check(row[3] == row[4] and Decimal(str(row[6])) == delta and
+                  (row[5] == "Matched") == (delta == 0), "currency or payment difference")
+    return "Matched amounts and differences"
+
+
+SHEETS = {"excel_create": _cells, "excel_write": _cells, "data_aggregate": _ranked, "data_filter": _filtered,
+          "expense_reconcile": _reconciled}
+
+
+def _workbook(raw, store, op, args, result):
+    from openpyxl import load_workbook
     if op == "excel_batch":
-        from office_tools._excel_edits import verify_edit
-        return verify_edit(buf.getvalue(), args, result)
+        return verify_edit(raw, args, result)
     if op == "data_filter" and args.get("query"):
-        from office_tools._excel_analysis import verify_transform
-        return verify_transform(buf.getvalue(), store, args, result)
-    book = load_workbook(buf, read_only=True, keep_links=False)
+        return verify_transform(raw, store, args, result)
+    book = load_workbook(BytesIO(raw), read_only=True, keep_links=False)
     try:
         sheet = book[args["sheet"]] if op == "excel_write" and args["sheet"] else book.worksheets[0]
         check(sheet.max_row and sheet.max_column, "worksheet dimensions")
-        if op in ("excel_create", "excel_write"):
-            y, x = coordinate_to_tuple(args.get("start_cell", "A1"))
-            rows = args["rows"]
-            width = max(map(len, rows))
-            saved = list(sheet.iter_rows(min_row=y, min_col=x, max_row=y+len(rows)-1, max_col=x+width-1))
-            check(len(saved) == len(rows) and all(
-                c.data_type != "f" and equal(c.value, v) for row, target in zip(saved, rows)
-                for c, v in zip(row, target)), "literal cell values")
-            return "Literal cell values"
         if "saved_rows" in result:
             check(sheet.max_row == result["saved_rows"] + 1, "saved row count")
         if "row_count" in result:
             check(sheet.max_row == result["row_count"], "table row count")
-        if op == "data_aggregate":
-            saved = list(sheet.values)
-            expected, groups = ranking(store, args)
-            columns = [args["group_by"], args["operation"].title() + " of " + args["column"]]
-            check(list(saved[0]) == columns and matches_ranking(saved[1:], expected), "group totals or order")
-            # The chart, report and answer use the preview independently of the workbook.
-            check(result["columns"] == columns and result["sheet"] == sheet.title == "Data" and
-                  result["groups"] == groups and result["saved_rows"] == len(expected) and
-                  result["preview_truncated"] is (len(expected) > 10), "ranking metadata")
-            check(matches_ranking(result["rows"], expected[:10]), "ranking preview")
-            return "Groups, values, ranking and preview"
-        if op == "data_filter":
-            from office_tools._mcp_tables import index, table, matching_rows, reader
-            headers, source = table(store, args["file_id"], args["sheet"])
-            rows = source
-            if args["column"]:
-                rows, _ = matching_rows(headers, source, args["column"], args["operation"], args["value"])
-            check(len(rows) == result["matched_rows"], "matched row count")
-            if args["sort_by"]:
-                pos = index(headers, args["sort_by"])
-                read, _ = reader(headers, source, args["sort_by"])
-                filled = [r for r in rows if r[pos] not in (None, "")]
-                key = read if all(read(r[pos]) is not None for r in filled) else lambda v: str(v).casefold()
-                rows = sorted(filled, key=lambda r: key(r[pos]), reverse=args["sort"] in ("desc", "descending")) + [
-                    r for r in rows if r[pos] in (None, "")]
-            actual = iter(sheet.values)
-            check(list(next(actual)) == headers and result.get("columns", headers) == headers, "filtered headers")
-            rows = rows[:args["limit"]]
-            check(len(rows) == result["saved_rows"] and sheet.max_column == len(headers) and all(
-                all(equal(a, b) for a, b in zip(row, expected)) for row, expected in zip(actual, rows, strict=True)),
-                "filtered rows and order")
-            return "Matching rows and sort order"
-        if op == "expense_reconcile":
-            rows = iter(sheet.values)
-            next(rows)
-            for row in rows:
-                if row[5] in ("Matched", "Amount mismatch"):
-                    delta = Decimal(str(row[2]).replace(",", "")) - Decimal(str(row[1]).replace(",", ""))
-                    check(row[3] == row[4] and Decimal(str(row[6])) == delta and
-                          (row[5] == "Matched") == (delta == 0), "currency or payment difference")
-            return "Matched amounts and differences"
-        return "Workbook structure and dimensions"
+        return SHEETS[op](sheet, store, args, result) if op in SHEETS else "Workbook structure and dimensions"
     finally:
         book.close()
 
 
+def _new_report(doc, store, args):
+    check(doc.core_properties.title == args["title"], "document title")
+    expected = [line[3:] if line.startswith("## ") else line for line in args["content"].splitlines()
+                if line.strip()]
+    if args.get("include_heading", True):
+        expected.insert(0, args["title"])
+    if args["chart_file_id"]:
+        expected.append("")  # python-docx puts the drawing in its own paragraph.
+    check([p.text for p in doc.paragraphs] == expected, "report content")
+    if args["chart_file_id"]:
+        chart = store.read(args["chart_file_id"], {"png"})
+        check(doc.inline_shapes and any(rel.reltype.endswith("/image") and rel.target_part.blob == chart
+                                        for rel in doc.part.rels.values()), "embedded chart")
+    if args["data_file_id"]:
+        cols, rows = table(store, args["data_file_id"])
+        actual = [[cell.text for cell in row.cells] for row in doc.tables[0].rows]
+        check(actual == [["" if v is None else str(v) for v in row] for row in [cols, *rows]], "report values")
+
+
+def _edited_text(doc, store, args):
+    if args["paragraph"]:
+        check(doc.paragraphs[args["paragraph"]-1].text == args["text"], "edited paragraph")
+    if args.get("target"):
+        check(structural_target(doc, args["target"]).text == args["text"], "edited Word target")
+        source = word(store, args["file_id"])
+        target = structural_target(source, args["target"])
+        expected = [args["text"] if p._p is target._p else p.text for p in paragraphs(source)]
+        check([p.text for p in paragraphs(doc)] == expected, "preserved document and table text")
+
+
+def _translated_text(doc, store, args):
+    check([p.text for p in paragraphs(doc) if p.text.strip()] == args["translations"], "translated paragraphs")
+
+
+def _replaced_text(doc, store, args):
+    source = word(store, args["file_id"])
+    check([p.text for p in paragraphs(doc)] == [p.text.replace(args["find"], args["replacement"]) for p in paragraphs(source)],
+          "replaced text")
+
+
+def _new_comment(doc, store, args):
+    source = word(store, args["file_id"])
+    check([p.text for p in paragraphs(doc)] == [p.text for p in paragraphs(source)], "reviewed document text")
+    original = {c.comment_id: c.text for c in source.comments}
+    reviewed = {c.comment_id: c.text for c in doc.comments}
+    check(original.items() <= reviewed.items(), "preserved comments")
+    new = reviewed.keys() - original.keys()
+    target = doc.paragraphs[args["paragraph"]-1]
+    check(len(new) == 1, "one new comment")
+    comment_id = new.pop()
+    check(reviewed[comment_id] == args["comment"] and
+          str(comment_id) in target._p.xpath(".//w:commentReference/@w:id"), "new comment and paragraph")
+
+
+WORD = {"word_create": _new_report, "word_edit": _edited_text, "document_translate": _translated_text,
+        "word_find_replace": _replaced_text, "word_add_comments": _new_comment}
+
+
+def _document(raw, store, op, args, result):
+    from docx import Document
+    doc = Document(BytesIO(raw))
+    check(doc.paragraphs or doc.tables, "document body")
+    if op in WORD:
+        WORD[op](doc, store, args)
+    return "Word structure and requested elements"
+
+
+def _new_deck(slides, store, args):
+    check(slides[0].shapes.title.text == args["title"], "slide title")
+    if args.get("expected_slide_count"):
+        check(len(slides) == args["expected_slide_count"], "requested slide count including cover")
+
+
+def _translated_slides(slides, store, args):
+    saved = [p.text for s in slides for p in slide_paragraphs(s.shapes) if p.text.strip()]
+    check(saved == args["translations"], "translated slide text")
+
+
+def _other_slides(slides, store, args, changed=None):
+    """All slides are still there with their content and notes. The changed one is given to changed(before, after) instead."""
+    position = args.get("move_to") or args["slide"]
+    source = list(load(store, args["file_id"]).slides)
+    check(len(source) == len(slides), "preserved slide count")
+    if args.get("move_to"):
+        source.insert(position-1, source.pop(args["slide"]-1))
+    for number, (before, after) in enumerate(zip(source, slides), 1):
+        check(before.slide_id == after.slide_id, "slide order")
+        if changed and number == position:
+            changed(before, after)
+        else:
+            check(slide_data(after) == slide_data(before), "slide content and speaker notes")
+
+
+def _edited_slide(slides, store, args):
+    def changed(before, after):
+        check(slide_data(after)["notes"] == (args.get("notes") or slide_data(before)["notes"]), "slide notes")
+        changes = {}
+        if args.get("title"):
+            changes[before.shapes.title.shape_id] = args["title"]
+        if args.get("body"):
+            changes[body_placeholder(before).shape_id] = args["body"]
+        check(len(before.shapes) == len(after.shapes), "preserved slide shapes")
+        for old, new in zip(before.shapes, after.shapes):
+            check(old.shape_id == new.shape_id, "slide shape order")
+            if old.shape_id in changes:
+                check(new.text.rstrip("\n") == changes[old.shape_id].rstrip("\n"), "edited placeholder")
+            else:
+                check(list(shape_text([old])) == list(shape_text([new])), "other slide content")
+
+    _other_slides(slides, store, args, changed)
+
+
+def _slide_notes(slides, store, args):
+    _other_slides(slides, store, args, lambda before, after: check(
+        slide_data(after) == {**slide_data(before), "notes": args["notes"]}, "slide content and speaker notes"))
+
+
+def _slide_chart(slides, store, args):
+    _other_slides(slides, store, args)
+    chart = slides[args["slide"]-1].shapes[-1]
+    if Path(store.get(args["chart_file_id"])["name"]).suffix.lower() == ".png":
+        check(chart.image.blob == store.read(args["chart_file_id"], {"png"}), "chart bytes")
+    else:
+        verify_native_chart(chart, store, args["chart_file_id"])
+
+
+SLIDES = {"ppt_create": _new_deck, "document_translate": _translated_slides, "ppt_edit_slide": _edited_slide,
+          "ppt_speaker_notes": _slide_notes, "ppt_insert_chart": _slide_chart}
+
+
+def _deck(raw, store, op, args, result):
+    from pptx import Presentation
+    slides = Presentation(BytesIO(raw)).slides
+    check(len(slides) and len(slides) == result.get("slide_count", len(slides)), "slide count")
+    if op in SLIDES:
+        SLIDES[op](slides, store, args)
+    return f"{len(slides)} slides and requested elements"
+
+
 def _selected_pages(store, args, pages):
-    from office_tools._mcp_reports import pdf as original
-    source = original(store, args["file_id"])
+    source = read_pdf(store, args["file_id"])
     for page, n in zip(pages, args["pages"], strict=True):
         before = source.pages[n-1]
         check(page.rotation % 360 == (before.rotation + args.get("rotate", 0)) % 360 and
               page.extract_text() == before.extract_text(), "selected page content and rotation")
 
 
+def _split(pdf, store, args):
+    check(len(pdf.pages) == len(args["pages"]), "selected page count")
+    _selected_pages(store, args, pdf.pages)
+
+
+def _merged(pdf, store, args):
+    check(len(pdf.pages) == sum(len(read_pdf(store, fid).pages) for fid in args["file_ids"]), "merged pages")
+
+
+def _filled_form(pdf, store, args):
+    fields = pdf.get_fields()
+    check(all(str(fields[k].get("/V", "")) == v for k, v in args["fields"].items()), "form fields")
+
+
+def _redacted(pdf, store, args):
+    check(not pdf.get_fields() and all(not p.extract_text().strip() for p in pdf.pages), "selectable text")
+
+
+PDFS = {"pdf_split": _split, "pdf_merge": _merged, "pdf_fill_form": _filled_form, "pdf_redact": _redacted}
+
+
+def _pdf(raw, store, op, args, result):
+    from pypdf import PdfReader
+    pdf = PdfReader(BytesIO(raw))
+    check(not pdf.is_encrypted and len(pdf.pages), "readable pages")
+    if op in PDFS:
+        PDFS[op](pdf, store, args)
+    return f"{len(pdf.pages)} readable pages"
+
+
+def _chart(raw, store, op, args, result):
+    from PIL import Image
+    headers, rows = table(store, args["file_id"], args["sheet"])
+    with Image.open(BytesIO(raw)) as image:
+        check(image.format == "PNG" and image.size == (1280, 140+70*len(rows)), "chart dimensions")
+        image.verify()
+    column = args["value_column"] or headers[1]
+    read, _ = reader(headers, rows, column)
+    values = [read(row[index(headers, column)]) for row in rows]
+    lo, hi = min(0, min(values)), max(0, max(values))
+    scale = (hi-lo) or 1
+    zero = int(400 + 620*(-lo)/scale)
+    with Image.open(BytesIO(raw)) as image:
+        for i, value in enumerate(values):
+            end = int(400 + 620*(value-lo)/scale)
+            color = (0, 125, 121) if value > 0 else (174, 69, 41)
+            line = image.crop((400, 130+70*i, 1021, 131+70*i))
+            actual = [x for x in range(400, 1021) if line.getpixel((x-400, 0)) == color]
+            expected = list(range(min(zero, end), max(zero, end)+1)) if end != zero else []
+            check(actual == expected, "chart bar lengths")
+    return f"PNG structure and {len(rows)} chart values"
+
+
+def _split_files(package, store, args):
+    from pypdf import PdfReader
+    names = package.namelist()
+    check(names == [f"Page-{n:03}.pdf" for n in args["pages"]], "split PDF pages")
+
+    def selected():
+        for name in names:
+            pages = PdfReader(BytesIO(package.read(name))).pages
+            check(len(pages) == 1, "individual PDF page count")
+            yield pages[0]
+
+    _selected_pages(store, args, selected())
+
+
+def _packed_files(package, store, args):
+    names = package.namelist()
+    check(len(names) == len(args["file_ids"]), "archive members")
+    for name, fid in zip(names, args["file_ids"]):
+        check(package.read(name) == Path(store.get(fid)["path"]).read_bytes(), "archive content")
+
+
+ARCHIVES = {"pdf_split": _split_files, "office_package_files": _packed_files}
+
+
+def _archive(raw, store, op, args, result):
+    with ZipFile(BytesIO(raw)) as package:
+        names = package.namelist()
+        check(names and len(set(names)) == len(names) == result["count"] and package.testzip() is None,
+              "archive integrity")
+        if op in ARCHIVES:
+            ARCHIVES[op](package, store, args)
+    return f"{len(names)} archive members"
+
+
+def _text(raw, store, op, args, result):
+    check(raw.decode("utf-8").strip(), "readable text")
+    return "UTF-8 text"
+
+
+FORMATS = {"xlsx": _workbook, "docx": _document, "pptx": _deck, "pdf": _pdf, "png": _chart, "zip": _archive, "txt": _text}
+
+
 def artifact(store, op, args, result, ext, raw):
-    from .extract import MAX_FILE_BYTES
+    """What was checked in the file that a step made. FORMATS names the function for its format. SHEETS, WORD, SLIDES, PDFS and
+    ARCHIVES name those for what one step promises."""
     check(0 < len(raw) <= MAX_FILE_BYTES, "file size")
     expected = STEPS[op].saves
     if op == "file_convert":
@@ -144,178 +396,8 @@ def artifact(store, op, args, result, ext, raw):
         expected = "pdf"
     if op == "document_translate":
         expected = Path(store.get(args["file_id"])["name"]).suffix.lower()[1:]
-    check(ext == expected, "requested format")
-    buf = BytesIO(raw)
-    if ext == "xlsx":
-        return spreadsheet(buf, op, args, result, store)
-    if ext == "docx":
-        from docx import Document
-        doc = Document(buf)
-        check(doc.paragraphs or doc.tables, "document body")
-        if op == "word_create":
-            check(doc.core_properties.title == args["title"], "document title")
-            expected = [line[3:] if line.startswith("## ") else line for line in args["content"].splitlines()
-                        if line.strip()]
-            if args.get("include_heading", True):
-                expected.insert(0, args["title"])
-            if args["chart_file_id"]:
-                expected.append("")  # python-docx puts the drawing in its own paragraph.
-            check([p.text for p in doc.paragraphs] == expected, "report content")
-            if args["chart_file_id"]:
-                chart = store.read(args["chart_file_id"], {"png"})
-                check(doc.inline_shapes and any(rel.reltype.endswith("/image") and rel.target_part.blob == chart
-                                                for rel in doc.part.rels.values()), "embedded chart")
-            if args["data_file_id"]:
-                from office_tools._mcp_tables import table
-                cols, rows = table(store, args["data_file_id"])
-                actual = [[cell.text for cell in row.cells] for row in doc.tables[0].rows]
-                check(actual == [["" if v is None else str(v) for v in row] for row in [cols, *rows]], "report values")
-        if op == "word_edit" and args["paragraph"]:
-            check(doc.paragraphs[args["paragraph"]-1].text == args["text"], "edited paragraph")
-        if op == "word_edit" and args.get("target"):
-            from office_tools._mcp_reports import word
-            from office_tools._mcp_word import paragraphs, structural_target
-            check(structural_target(doc, args["target"]).text == args["text"], "edited Word target")
-            source = word(store, args["file_id"])
-            target = structural_target(source, args["target"])
-            expected = [args["text"] if p._p is target._p else p.text for p in paragraphs(source)]
-            check([p.text for p in paragraphs(doc)] == expected, "preserved document and table text")
-        if op in ("word_find_replace", "document_translate"):
-            from office_tools._mcp_word import paragraphs
-            saved = [p.text for p in paragraphs(doc)]
-            if op == "document_translate":
-                check([t for t in saved if t.strip()] == args["translations"], "translated paragraphs")
-            else:
-                from office_tools._mcp_reports import word
-                original_doc = word(store, args["file_id"])
-                check(saved == [p.text.replace(args["find"], args["replacement"]) for p in paragraphs(original_doc)],
-                      "replaced text")
-        if op == "word_add_comments":
-            from office_tools._mcp_reports import word
-            from office_tools._mcp_word import paragraphs
-            source = word(store, args["file_id"])
-            check([p.text for p in paragraphs(doc)] == [p.text for p in paragraphs(source)], "reviewed document text")
-            original = {c.comment_id: c.text for c in source.comments}
-            reviewed = {c.comment_id: c.text for c in doc.comments}
-            check(original.items() <= reviewed.items(), "preserved comments")
-            new = reviewed.keys() - original.keys()
-            target = doc.paragraphs[args["paragraph"]-1]
-            check(len(new) == 1, "one new comment")
-            comment_id = new.pop()
-            check(reviewed[comment_id] == args["comment"] and
-                  str(comment_id) in target._p.xpath(".//w:commentReference/@w:id"), "new comment and paragraph")
-        return "Word structure and requested elements"
-    if ext == "pptx":
-        from pptx import Presentation
-        slides = Presentation(buf).slides
-        check(len(slides) and len(slides) == result.get("slide_count", len(slides)), "slide count")
-        if op == "ppt_create":
-            check(slides[0].shapes.title.text == args["title"], "slide title")
-            if args.get("expected_slide_count"):
-                check(len(slides) == args["expected_slide_count"], "requested slide count including cover")
-        if op == "document_translate":
-            from office_tools._mcp_business import slide_paragraphs
-            saved = [p.text for s in slides for p in slide_paragraphs(s.shapes) if p.text.strip()]
-            check(saved == args["translations"], "translated slide text")
-        if "slide" in args:
-            position = args.get("move_to") or args["slide"]
-            slide = slides[position-1]
-            if op in ("ppt_speaker_notes", "ppt_insert_chart", "ppt_edit_slide"):
-                from office_tools._mcp_ppt import body_placeholder, load, shape_text, slide_data
-                source = list(load(store, args["file_id"]).slides)
-                check(len(source) == len(slides), "preserved slide count")
-                if args.get("move_to"):
-                    source.insert(position-1, source.pop(args["slide"]-1))
-                for number, (before, after) in enumerate(zip(source, slides), 1):
-                    check(before.slide_id == after.slide_id, "slide order")
-                    expected = slide_data(before)
-                    if args.get("notes") and number == position:
-                        expected["notes"] = args["notes"]
-                    actual = slide_data(after)
-                    if op == "ppt_edit_slide" and number == position:
-                        check(actual["notes"] == expected["notes"], "slide notes")
-                        changes = {}
-                        if args.get("title"):
-                            changes[before.shapes.title.shape_id] = args["title"]
-                        if args.get("body"):
-                            changes[body_placeholder(before).shape_id] = args["body"]
-                        check(len(before.shapes) == len(after.shapes), "preserved slide shapes")
-                        for old, new in zip(before.shapes, after.shapes):
-                            check(old.shape_id == new.shape_id, "slide shape order")
-                            if old.shape_id in changes:
-                                check(new.text.rstrip("\n") == changes[old.shape_id].rstrip("\n"), "edited placeholder")
-                            else:
-                                check(list(shape_text([old])) == list(shape_text([new])), "other slide content")
-                        continue
-                    check(actual == expected, "slide content and speaker notes")
-            if op == "ppt_insert_chart":
-                if Path(store.get(args["chart_file_id"])["name"]).suffix.lower() == ".png":
-                    check(slide.shapes[-1].image.blob == store.read(args["chart_file_id"], {"png"}), "chart bytes")
-                else:
-                    from office_tools._mcp_ppt import verify_native_chart
-                    verify_native_chart(slide.shapes[-1], store, args["chart_file_id"])
-        return f"{len(slides)} slides and requested elements"
-    if ext == "pdf":
-        from pypdf import PdfReader
-        pdf = PdfReader(buf)
-        check(not pdf.is_encrypted and len(pdf.pages), "readable pages")
-        if op == "pdf_split":
-            check(len(pdf.pages) == len(args["pages"]), "selected page count")
-            _selected_pages(store, args, pdf.pages)
-        if op == "pdf_merge":
-            from office_tools._mcp_reports import pdf as original
-            check(len(pdf.pages) == sum(len(original(store, fid).pages) for fid in args["file_ids"]), "merged pages")
-        if op == "pdf_fill_form":
-            fields = pdf.get_fields()
-            check(all(str(fields[k].get("/V", "")) == v for k, v in args["fields"].items()), "form fields")
-        if op == "pdf_redact":
-            check(not pdf.get_fields() and all(not p.extract_text().strip() for p in pdf.pages), "selectable text")
-        return f"{len(pdf.pages)} readable pages"
-    if ext == "png":
-        from PIL import Image
-        from office_tools._mcp_tables import index, reader, table
-        headers, rows = table(store, args["file_id"], args["sheet"])
-        with Image.open(buf) as image:
-            check(image.format == "PNG" and image.size == (1280, 140+70*len(rows)), "chart dimensions")
-            image.verify()
-        column = args["value_column"] or headers[1]
-        read, _ = reader(headers, rows, column)
-        values = [read(row[index(headers, column)]) for row in rows]
-        lo, hi = min(0, min(values)), max(0, max(values))
-        scale = (hi-lo) or 1
-        zero = int(400 + 620*(-lo)/scale)
-        with Image.open(BytesIO(raw)) as image:
-            for i, value in enumerate(values):
-                end = int(400 + 620*(value-lo)/scale)
-                color = (0, 125, 121) if value > 0 else (174, 69, 41)
-                line = image.crop((400, 130+70*i, 1021, 131+70*i))
-                actual = [x for x in range(400, 1021) if line.getpixel((x-400, 0)) == color]
-                expected = list(range(min(zero, end), max(zero, end)+1)) if end != zero else []
-                check(actual == expected, "chart bar lengths")
-        return f"PNG structure and {len(rows)} chart values"
-    if ext == "zip":
-        with ZipFile(buf) as package:
-            names = package.namelist()
-            check(names and len(set(names)) == len(names) == result["count"] and package.testzip() is None,
-                  "archive integrity")
-            if op == "pdf_split":
-                from pypdf import PdfReader
-                check(names == [f"Page-{n:03}.pdf" for n in args["pages"]], "split PDF pages")
-
-                def selected():
-                    for name in names:
-                        pages = PdfReader(BytesIO(package.read(name))).pages
-                        check(len(pages) == 1, "individual PDF page count")
-                        yield pages[0]
-
-                _selected_pages(store, args, selected())
-            if op == "office_package_files":
-                check(len(names) == len(args["file_ids"]), "archive members")
-                for name, fid in zip(names, args["file_ids"]):
-                    check(package.read(name) == Path(store.get(fid)["path"]).read_bytes(), "archive content")
-        return f"{len(names)} archive members"
-    check(ext == "txt" and raw.decode("utf-8").strip(), "readable text")
-    return "UTF-8 text"
+    check(ext == expected and ext in FORMATS, "requested format")
+    return FORMATS[ext](raw, store, op, args, result)
 
 
 class CheckedResult(dict):

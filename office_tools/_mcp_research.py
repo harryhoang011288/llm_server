@@ -12,8 +12,8 @@ from urllib.parse import urldefrag, urlsplit
 from pydantic import Field
 
 from llmserver import websearch
-from llmserver.office_base import OfficeError, tool
-from ._mcp_tables import create, require
+from llmserver.office_base import OfficeError, require, tool
+from ._tables import create
 
 Url = Annotated[str, Field(min_length=8, max_length=800)]
 Urls = Annotated[list[Url], Field(min_length=1, max_length=5)]

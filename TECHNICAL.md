@@ -183,7 +183,7 @@ It also holds the names that the tests take from it. A script imports from the m
 | `lookups.py` | `WebSearch`, `SearchDocuments`, `ReadDocument` | The server's tools that find sources: definition, call, what the model reads, numbered sources, errors. |
 | `tool_loop.py` | `stream_with_tools()` | Dispatches permitted server tools across rounds and returns app calls as `tool_calls`. |
 | `scheduler.py` | `Scheduler`, `QueueFull` | Weighted admission, shared context, adaptive limit, thread bridge, cancellation. |
-| `extract.py` | `extract_text()`, `table_preview()`, `check_zip_size()`, `FileError` | PDF (pypdf), DOCX (python-docx), XLSX (openpyxl), text/code; first rows of big sheets; zip-bomb guard. Never trust the size a sheet gives (`<dimension>`): it is optional, and some programs always write `A1`. |
+| `extract.py`, `raw_files.py` | `extract_text()`, `table_preview()`, `check_zip()`, `FileError` | PDF (pypdf), DOCX (python-docx), XLSX (openpyxl), text/code; first rows of big sheets; zip-bomb guard. Never trust the size a sheet gives (`<dimension>`): it is optional, and some programs always write `A1`. |
 | `models.py` | `ModelManager`, `gpu_memory()`, `fit_label()`, presets, engine release picking | Hardware, VRAM/CPU presets, local models, Hugging Face search/files, resumable downloads. |
 | `accounts.py` | `Accounts`, `Auth`, `DEFAULT_LIMITS`, `write_json()`, `update_json()` | Users, roles, limits, passwords, chats; identity (local/key/session), sessions, lockout; atomic settings writes. |
 | `second_step.py`, `api_second_step.py` | `matching_step()`, `start()`, `check()` | The second sign-in step (§5.4). |

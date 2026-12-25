@@ -9,7 +9,7 @@ from fastapi.responses import FileResponse
 
 from .chat_service import json_problem
 from . import state as shared
-from .extract import MAX_FILE_BYTES, TEXT_EXTS
+from .raw_files import MAX_FILE_BYTES, TEXT_EXTS
 
 
 async def find_passages(deps, request, query, collections, k, floor=None):

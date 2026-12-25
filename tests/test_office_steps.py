@@ -3,7 +3,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from llmserver.office_actions import bindings
+from llmserver import office_verify as verify
+from llmserver.office_actions import INPUTS, bindings
 from llmserver.office_mcp import operations
 from llmserver.office_plan import CHECKS
 from llmserver.office_pool import AREAS, DESCRIPTIONS, FAMILIES
@@ -23,6 +24,9 @@ def test_every_step_has_a_complete_row():
         assert step.saves in {"", "txt", "converted copy", "translated copy", *CHECKS}, name
         assert step.rules in ("office_inputs", "office_actions", "office_workflows"), name
         assert step.in_chat in ("", "answer", "make_file", "analyze_table"), name
+    assert INPUTS.keys() == {name for name, step in STEPS.items() if step.rules == "office_actions"}
+    checked = [verify.SHEETS, verify.WORD, verify.SLIDES, verify.PDFS, verify.ARCHIVES]
+    assert all(STEPS[name].saves for table in checked for name in table)
     assert sum(map(len, FAMILIES.values())) == len(STEPS), "two steps have the same tool and mode"
     areas = [tool for tools in AREAS.values() for tool in tools]
     assert sorted(areas) == sorted(DESCRIPTIONS) == sorted(FAMILIES), "every tool has a description and an area"

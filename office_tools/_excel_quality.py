@@ -3,7 +3,9 @@
 from decimal import localcontext
 import re
 
-from ._mcp_tables import MAX_CELLS, require
+from llmserver.office_base import require
+from ._excel_columns import MAX_TEXT, Columns, load_source, numeric, plain, typed
+from ._tables import MAX_CELLS
 
 _COMMON = {"kind", "header_row", "cell_range"}
 _CHECK = {"required", "keys", "total", "numbers", "dates"}
@@ -69,8 +71,6 @@ def _positions(headers, names):
 
 
 def issues(headers, rows, columns, q):
-    from ._excel_analysis import _numeric, _typed
-
     keys = _positions(headers, q.get("keys", []))
     dates = _positions(headers, q.get("dates", []))
     required = set(_positions(headers, q.get("required", []))) | set(keys)
@@ -97,13 +97,13 @@ def issues(headers, rows, columns, q):
         for i in dates:
             if i not in empty:
                 try:
-                    _typed(values[i], "date", q.get("locale"))
+                    typed(values[i], "date", q.get("locale"))
                 except ValueError:
                     output.append([line, headers[i], "Invalid date", None, values[i]])
         amounts = {}
         for i, style in styles.items():
             if i not in empty:
-                amount = _numeric(values[i], style)
+                amount = numeric(values[i], style)
                 if amount is None:
                     output.append([line, headers[i], "Invalid number", None, values[i]])
                 else:
@@ -121,8 +121,6 @@ def issues(headers, rows, columns, q):
 
 
 def clean(headers, rows, columns, q):
-    from ._excel_analysis import _Columns, _numeric, _plain, _typed
-
     names = list(headers)
     rows = [list(row) for row in rows]
     trim = _positions(names, q.get("trim", []))
@@ -144,7 +142,7 @@ def clean(headers, rows, columns, q):
     dates = _positions(names, q.get("dates", []))
     numbers = _positions(names, q.get("numbers", []))
     # The split may have created new columns. Determine numeric conventions on the resulting values.
-    parsed = _Columns(names, rows, q.get("locale")) if "split" in q else columns
+    parsed = Columns(names, rows, q.get("locale")) if "split" in q else columns
     styles = {i: parsed.style(names[i]) for i in numbers}
     if parsed is not columns:
         columns.notes.extend(parsed.notes)
@@ -152,13 +150,13 @@ def clean(headers, rows, columns, q):
     for row in rows:
         for i, style in styles.items():
             if not _blank(row[i]):
-                amount = _numeric(row[i], style)
+                amount = numeric(row[i], style)
                 require(amount is not None and len(amount.as_tuple().digits) <= 15,
                         "Check number format and precision. Run a validation report first.")
-                row[i] = _plain(amount)
+                row[i] = plain(amount)
         for i in dates:
             if not _blank(row[i]):
-                row[i] = _typed(row[i], "date", q.get("locale")).isoformat()
+                row[i] = typed(row[i], "date", q.get("locale")).isoformat()
         if keys:
             require(all(_text(row[i]).strip() for i in keys), "Every deduplication key needs a value.")
             key = tuple(_text(row[i]) for i in keys)
@@ -172,8 +170,6 @@ def clean(headers, rows, columns, q):
 
 
 def consolidate(store, file_id, sheet, q):
-    from ._excel_analysis import _MAX_TEXT, _source
-
     require(file_id not in q["file_ids"], "Use each source file only once.")
     label = q.get("source_column")
     names, result, chars = None, [], 0
@@ -184,7 +180,7 @@ def consolidate(store, file_id, sheet, q):
         if label:
             require(name not in seen_names, "Choose distinct filenames when recording the source.")
             seen_names.add(name)
-        headers, rows, _ = _source(store, fid, sheet, q)
+        headers, rows, *_ = load_source(store, fid, sheet, q)
         if names is None:
             names = list(headers)
             require(label not in names and len(names) + bool(label) <= 100, "Choose a free source column.")
@@ -192,6 +188,6 @@ def consolidate(store, file_id, sheet, q):
         order = _columns(headers, names)
         require((len(result)+len(rows)+1) * (len(names) + bool(label)) <= MAX_CELLS, "Too many cells to consolidate.")
         chars += sum(len(v) for r in rows for v in r if isinstance(v, str)) + (len(name)*len(rows) if label else 0)
-        require(chars <= _MAX_TEXT, "Combined data exceeds the text limit.")
+        require(chars <= MAX_TEXT, "Combined data exceeds the text limit.")
         result.extend([r[i] for i in order] + ([name] if label else []) for r in rows)
     return names + ([label] if label else []), result

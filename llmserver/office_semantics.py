@@ -7,7 +7,7 @@ network operation, or the text of an attachment.
 import math
 import re
 
-from .extract import TEXT_EXTS
+from .raw_files import TEXT_EXTS
 from .office_intent import read_request
 from .office_steps import TABLES
 

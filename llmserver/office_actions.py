@@ -2,7 +2,7 @@
 import re
 from pathlib import Path
 
-from .extract import TEXT_EXTS
+from .raw_files import TEXT_EXTS
 from .office_intent import LITERAL, mask_literals, mentions_file, named_files
 from .office_steps import TABLES, saves
 
@@ -338,286 +338,377 @@ def template_pair(request, files):
     return files[::-1] if candidates and candidates[0] == files[0] else files
 
 
-def bindings(chat, name):
-    """Only current-account files and successful outputs may be used as arguments."""
-    request = chat.question
-    folded = request.casefold()
-    # A filename in a source clause is not an edit value. Keep filenames in
-    # value positions, e.g. replace "Draft.docx" with "Final.docx".
-    names = {file["name"].casefold() for file in chat.files}
-    quoted = []
-    for match in LITERAL.finditer(request):
-        value = match[0][1:-1]
-        if value.casefold() in names and re.search(
-                r"\b(?:in|on|from|of|file|document|trong|trên|từ|của|tệp|tài liệu)\s*$",
-                request[:match.start()], re.I):
-            continue
-        quoted.append(value)
-    instruction = mask_literals(folded)
-    if name in ("word_edit", "word_find_replace", "ppt_edit_slide", "ppt_speaker_notes",
-                "pdf_split", "pdf_ocr", "pdf_extract_tables"):
-        # Filenames can contain numbers or even slide and page references.
-        for filename in sorted(names, key=len, reverse=True):
-            instruction = re.sub(r"(?<![\w.-])" + re.escape(filename) + r"(?![\w-]|\.\w)",
-                                 Path(filename).suffix, instruction)
-        instruction = " ".join(instruction.split())
-    outputs = list(chat.results.items())
+class _Step:
+    """One step of a request about files, and what its inputs are known to be so far (`bound`).
+    Only current-account files and successful outputs may be used."""
 
-    def selected(formats=None):
-        files = [f for f in chat.files if formats is None or extension(f) in formats]
-        named = named_files(folded, files)
+    def __init__(self, chat, name):
+        self.chat, self.name, self.bound = chat, name, {}
+        self.request, self.folded = chat.question, chat.question.casefold()
+        # A filename in a source clause is not an edit value. Keep filenames in
+        # value positions, e.g. replace "Draft.docx" with "Final.docx".
+        self.names = {file["name"].casefold() for file in chat.files}
+        self.quoted = [m[0][1:-1] for m in LITERAL.finditer(self.request) if m[0][1:-1].casefold() not in self.names or not re.search(
+            r"\b(?:in|on|from|of|file|document|trong|trên|từ|của|tệp|tài liệu)\s*$", self.request[:m.start()], re.I)]
+        self.instruction = mask_literals(self.folded)
+
+    def without_names(self):
+        """The instruction without the filenames, which can contain numbers or even slide and page references."""
+        text = self.instruction
+        for filename in sorted(self.names, key=len, reverse=True):
+            text = re.sub(r"(?<![\w.-])" + re.escape(filename) + r"(?![\w-]|\.\w)", Path(filename).suffix, text)
+        return " ".join(text.split())
+
+    def selected(self, formats=None):
+        files = [f for f in self.chat.files if formats is None or extension(f) in formats]
+        named = named_files(self.folded, files)
         if named:
             return named
-        if formats and any(re.search(r"\w\." + re.escape(ext) + r"\b", folded) for ext in formats):
+        if formats and any(re.search(r"\w\." + re.escape(ext) + r"\b", self.folded) for ext in formats):
             return []
-        if re.search(r"\b(latest|last|mới nhất)\b", folded):
+        if re.search(r"\b(latest|last|mới nhất)\b", self.folded):
             return files[-1:]
         return files
 
-    def one(formats):
+    def one(self, formats):
         if len(formats) == 1:
-            for tool, result in reversed(outputs):
+            for tool, result in reversed(self.chat.results.items()):
                 if saves(tool, result, next(iter(formats))):
                     return result["file_id"]
-        files = selected(formats)
+        files = self.selected(formats)
         if len(files) != 1:
             raise ValueError("Attach or name one file of type " + ", ".join(sorted(formats)) + ".")
         return files[0]["id"]
 
-    def number(pattern, default=None):
-        found = re.search(pattern + r"\s*(?:#|số)?\s*(\d{1,5})\b", instruction)
-        return int(found[1]) if found else default
 
-    bound = {}
-    if name == "office_package_files":
-        if outputs:
-            # Package final copies only. Never include a pre-redaction PDF or the source by default.
-            generated = {(n if n in ("invoice_extract", "expense_reconcile", "web_extract_table",
-                                      "web_save_sources", "extract_action_items", "project_timeline",
-                                      "meeting_minutes", "document_translate") else extension(d)): d["file_id"]
-                         for n, d in outputs if "file_id" in d}
-            ids = list(generated.values())
-            if _REPORT_PAIR.search(instruction):
-                if not {"docx", "pdf"} <= generated.keys():
-                    raise ValueError("Please specify the generated Word and PDF copies to include.")
-                ids = [generated["docx"], generated["pdf"]]
-        else:
-            letter_pair = re.search(r"\bletter and (?:its |the )?(?:existing )?pdf copy\b", instruction)
-            formats = set()
-            for pattern, types in [(r"workbooks?|excel", {"xlsx"}), (r"spreadsheets?|bảng tính", TABLES),
-                                   (r"word|docx|letters?|bức thư", {"docx"}), (r"pdfs?", {"pdf"}),
-                                   (r"pptx|powerpoint|presentations?", {"pptx"})]:
-                if re.search(r"\b(?:" + pattern + r")\b", instruction):
-                    formats.update(types)
-            # Explicit filenames take precedence over general format hints.
-            files = selected() if any(n in folded for n in names) else selected(formats or None)
-            if (letter_pair or _REPORT_PAIR.search(instruction)) and (
-                    len(files) != 2 or {extension(f) for f in files} != {"docx", "pdf"}):
-                raise ValueError("Name one Word document and its PDF copy.")
-            if not chat.attached and not re.search(r"\b(?:attached|đính kèm)\b", folded) and not any(
-                    mentions_file(folded, f["name"]) for f in files):
-                raise ValueError("Attach or name the files to include in the ZIP.")
-            ids = [f["id"] for f in files]
-        if not ids:
-            raise ValueError("Choose files to package.")
-        return {"file_ids": ids}
-    if name in ("word_compare", "ppt_apply_template"):
-        files = selected({"docx" if name == "word_compare" else "pptx"})
-        if len(files) != 2:
-            raise ValueError("Attach two files, original first, or name both files in order.")
-        key = "other_file_id" if name == "word_compare" else "template_file_id"
-        if name == "ppt_apply_template":
-            files = template_pair(folded, files)
-        elif re.search(r"\b(?:original|bản gốc)\s+[“\"‘']?" + re.escape(files[1]["name"].casefold()), folded):
-            files = files[::-1]
-        return {"file_id": files[0]["id"], key: files[1]["id"]}
-    if name in ("office_search_content", "office_extract_fields"):
-        ids = [f["id"] for f in selected(DOCUMENTS | TABLES)]
-        if not ids:
-            raise ValueError("Attach the documents to read.")
-        bound["file_ids"] = ids
-        if name == "office_search_content" and len(quoted) == 1:
-            bound["query"] = quoted[0]
-        elif name == "office_search_content" and getattr(chat, "prior_query", None):
-            bound["query"] = chat.prior_query
-        if name == "office_extract_fields":
-            bound["recognized_text"] = chat.results.get("pdf_ocr", {}).get("text", "")
-            if quoted:
-                bound["fields"] = quoted
-            elif labels := re.search(
-                    r"\b(?:values? of (?:the )?([\w-]+) and ([\w-]+) fields|"
-                    r"(?:các |hai )?trường ([\w-]+) và ([\w-]+))\b", request, re.I):
-                bound["fields"] = [value for value in labels.groups() if value is not None]
-        return bound
-    if name.startswith("word_"):
-        if name == "word_add_comments" and "word_compare" in chat.results:
-            clause = re.split(r"\b(?:add|insert|leave|attach|thêm|để lại)\b", folded)[-1]
-            targets = [f for f in selected({"docx"}) if mentions_file(clause, f["name"])]
-            if len(targets) != 1:
-                raise ValueError("Name the Word document to comment on after the comparison.")
-            bound["file_id"] = targets[0]["id"]
-        else:
-            bound["file_id"] = one({"docx"})
-        if name == "word_mail_merge":
-            bound["data_file_id"] = one(TABLES)
-        if name == "word_find_replace":
-            if len(quoted) not in (0, 2) or EXCLUSION.search(instruction) or re.search(
-                    r"\b(?:headers?|footers?|đầu trang|chân trang|only|except|excluding|chỉ|ngoại trừ|"
-                    r"(?:first|last) (?:match|occurrence)|lần đầu|paragraphs?|sections?|pages?|tables?|"
-                    r"đoạn|mục|bảng|trang|case[- ]insensitive)\b", instruction):
-                raise ValueError("Replacement applies to all matching body text and table cells only.")
-            if len(quoted) == 2:
-                bound.update(find=quoted[0], replacement=quoted[1])
-        if name in ("word_edit", "word_add_comments"):
-            if name == "word_edit" and (struct := _STRUCTURE.fullmatch(_edit_clause(instruction, "docx"))):
-                if len(quoted) != 1:
-                    raise ValueError("Specify one Word target and one quoted text.")
-                target = {"đầu trang": "header", "chân trang": "footer"}.get(struct[1], struct[1])
-                return {**bound, "target": target or "table:" + ",".join(struct.groups()[1:]),
-                        "paragraph": 0, "section": "", "text": quoted[0]}
-            if name == "word_edit" and re.search(r"\b(?:header|footer|đầu trang|chân trang|table|bảng)\b", instruction):
-                raise ValueError("Specify one Word target and one quoted text.")
-            instruction = re.sub(r"\b(\d{1,5})(?:st|nd|rd|th) paragraph\b", r"paragraph \1", instruction)
-            indices = re.findall(r"(?:paragraph|đoạn(?: văn)?)\s*(?:#|số|thứ)?\s*(\d{1,5})\b", instruction)
-            if name == "word_edit":
-                ordinals = re.findall(r"\b(?:(" + "|".join(_ORDINAL) + r") paragraph|đoạn(?: văn)? thứ ("
-                                      + "|".join(_VI_NUMBER) + r"|bốn))\b", instruction)
-                paired = ("word_add_comments",) in chat.stages
-                # A second literal can be the comment, never a second paragraph edit.
-                if (EXCLUSION.search(instruction) or len(quoted) > (2 if paired else 1)
-                        or len(indices) + len(ordinals) > (2 if paired else 1)
-                        or re.search(r"\b(?:paragraphs|các đoạn)\b|\d+\s*(?:[-–,]|and|or|và|hoặc)\s*\d+", instruction)):
-                    raise ValueError("Edit one paragraph at a time.")
-                if ordinals:
-                    if indices:
-                        raise ValueError("Specify each paragraph by number.")
-                    indices = [_NUMBERS[en or vi] for en, vi in ordinals]
-            index = int(indices[-1 if name == "word_add_comments" else 0]) if indices else None
-            if index is not None:
-                bound["paragraph"] = index
-                if name == "word_edit":
-                    bound["section"] = ""
-            if name == "word_add_comments" and quoted:
-                bound["comment"] = quoted[-1]
-            if name == "word_edit" and quoted and index is not None:
-                bound["text"] = quoted[0]
-    elif name.startswith("pdf_"):
-        bound["file_id"] = one({"pdf", "png", "jpg", "jpeg"} if name == "pdf_ocr" else {"pdf"})
-        if name == "pdf_split":
-            bound["single_pdf"] = bool(re.search(
-                r"\b(?:(?:one|a) (?:(?:single|new|separate) ){1,2}pdf|one pdf|(?:as|to|into) a pdf|one (?:pdf )?file|"
-                r"its own (?:file|pdf)|"
-                r"một (?:bản |tệp |file )?pdf|(?:bản |tệp |file )?pdf (?:mới|riêng)|chung một tệp)\b",
-                instruction))
-            if re.search(r"\b(?:each (?:page )?(?:in|as|to|into)|each page|per page|one page per|"
-                         r"separate (?:files|pdfs)|mỗi trang|từng trang|mỗi (?:file|tệp))\b", instruction):
-                if re.search(r"\b(?:single pdf|chung một|duy nhất)\b", instruction):
-                    raise ValueError("Choose either one combined PDF or one file per page.")
-                bound["single_pdf"] = False
-            rotation = re.search(r"\b(?:rotate|xoay)(?: them| các trang)?(?: by)? (90|180|270)\b(?:°| degrees| độ)?", instruction)
-            if re.search(r"\b(?:rotate|xoay)\b", instruction):
-                if (not rotation or len(re.findall(r"\b(?:rotate|xoay)\b", instruction)) != 1
-                        or re.search(r"\b(?:counter|anti|left|ngược|trái)", instruction)):
-                    raise ValueError("Specify a clockwise rotation of 90, 180 or 270 degrees.")
-                bound["rotate"] = int(rotation[1])
-            page_text = instruction[:rotation.start()] + instruction[rotation.end():] if rotation else instruction
-            bound["pages"] = ordered_pages(page_text)
-        if name == "pdf_ocr":
-            if re.search(r"\b(?:pages|all (?:the )?pages|whole (?:pdf|document)|each page|every page|last page|"
-                         r"các trang|từng trang|mọi trang|trang cuối|toàn bộ (?:tệp|file|pdf))\b", instruction):
-                raise ValueError("OCR reads one page at a time. Specify one page number.")
-            bound["page_number"] = page_number(instruction, 1)
-            languages = [code for code, pattern in (("en", "english|tiếng anh"), ("vi", "vietnamese|tiếng việt"))
-                         if re.search(r"\b(?:" + pattern + r")\b", instruction)]
-            bound["language"] = "+".join(languages) or "auto"
-        if name == "pdf_extract_tables":
-            pages = re.search(r"\b(?:pages?|trang) (\d{1,5})\s*(?:to|through|đến|[-–])\s*(\d{1,5})\b", instruction)
-            if pages:
-                if (re.search(r"\b(?:pages?|trang)\b", instruction[:pages.start()])
-                        or re.search(r"\d|\b(?:pages?|trang)\b", instruction[pages.end():])):
-                    raise ValueError("Specify a single page range.")
-                bound.update(page_number=int(pages[1]), end_page=int(pages[2]))
-            else:
-                bound["page_number"] = page_number(instruction, 1)
-            bound["table_number"] = number(r"(?:table|bảng)", 1)
-            ordinals = [("first", "nhất"), ("second", "hai"), ("third", "ba"), ("fourth", "tư"), ("fifth", "năm")]
-            for index, (en, vi) in enumerate(ordinals, 1):
-                if re.search(r"\b(?:" + en + r" table|bảng thứ " + vi + r")\b", instruction):
-                    bound["table_number"] = index
-        if name == "pdf_redact" and quoted:
-            bound["terms"] = quoted
-        if name == "pdf_fill_form":
-            pairs = re.findall(r'["“]([^"”]+)["”]\s*(?:=|:|to|with|as)\s*["“]([^"”]+)["”]', request, re.I)
-            if pairs:
-                bound["fields"] = dict(pairs)
-            elif len(quoted) == 2 and re.search(r"\bset\b.*\bfield\b.*\bto\b", instruction):
-                bound["fields"] = {quoted[0]: quoted[1]}
-            elif len(quoted) == 2 and re.search(r"\bđiền\s+vào trường(?: có tên)?\b", instruction):
-                bound["fields"] = {quoted[1]: quoted[0]}
-    elif name.startswith("ppt_"):
-        bound["file_id"] = one({"pptx"})
-        if name == "ppt_edit_slide" and (move := _slide_move(instruction)):
-            if quoted:
-                raise ValueError("Move one slide without a separate text change.")
-            return {**bound, "slide": move[0], "move_to": move[1], "title": "", "body": ""}
-        if (name == "ppt_speaker_notes" and re.search(r"\b(?:use as|dùng .{0,20}làm)\b", instruction)
-                and (not quoted or EXCLUSION.search(instruction))):
-            raise ValueError("Provide one quoted note.")
-        if name in ("ppt_edit_slide", "ppt_speaker_notes") and re.search(
-                r"\b(?:move|reposition|di chuyển|dời|chuyển slide|chuyen slide)\b", instruction):
-            raise ValueError("Specify a single slide move separately from text edits.")
-        indices = positions(instruction, "slide")
-        paired = ("ppt_edit_slide",) in chat.stages and ("ppt_speaker_notes",) in chat.stages
-        if not paired and name in ("ppt_edit_slide", "ppt_speaker_notes") and len(quoted) > 1:
-            raise ValueError("Specify one quoted value for this slide.")
-        if paired and name in ("ppt_edit_slide", "ppt_speaker_notes"):
-            # The host runs the title edit first even when the user mentioned
-            # the notes first. Keep the slide number and literal together.
-            notes = re.search(r"\b(?:notes?|ghi chú)\b", instruction)
-            title = re.search(r"\b(?:title|heading|rename|body|tiêu đề|phần nội dung)\b", instruction)
-            if not notes or not title or len(indices) > 2 or len(quoted) == 1 or len(quoted) > 2:
-                raise ValueError("Specify each slide and its new text separately.")
-            if notes.start() < title.start():
-                indices.reverse()
-                quoted.reverse()
-        index = indices[-1 if name == "ppt_speaker_notes" else 0] if indices else None
-        if index is not None:
-            bound["slide"] = index
-        if name in ("ppt_edit_slide", "ppt_speaker_notes"):
-            # A title and its following note can target different slides.
-            if (not index or len(set(indices)) > (2 if paired else 1) or
-                    re.search(r"\b(?:or|hoặc|hay)\b|\d+\s*(?:[-–]|to|through|and|đến|và|,)\s*\d+", instruction)):
-                raise ValueError("Please specify one slide number for the edit.")
-        if name == "ppt_read":
-            if index is None and re.search(r"\bslides\b", instruction):
-                bound.update(slide=1, count=10)
-            elif len(set(indices)) == 1 and not re.search(
-                    r"\b(?:starting|following|through|onward|từ|đến|tiếp theo|bắt đầu)\b|"
-                    r"\d+\s*(?:[-–]|to|and|và|,)\s*\d+", instruction):
-                # A request about one slide must not return the adjacent slides' notes.
-                bound["count"] = 1
-        if name == "ppt_insert_chart":
-            if NATIVE_CHART.search(instruction):
-                if not index or len(indices) != 1 or re.search(r"\b(?:filter|sort|top|lọc|xếp hạng|tổng)\b", instruction):
-                    raise ValueError("Provide one precomputed two-column table and one slide number.")
-                bound["chart_file_id"] = one(TABLES)
-            else:
-                chart = chat.results.get("chart_create")
-                bound["chart_file_id"] = chart["file_id"] if chart else one({"png"})
-        if name == "ppt_edit_slide" and quoted:
-            if re.search(r"\b(title|heading|rename|tiêu đề)\b", instruction):
-                bound.update(title=quoted[0], body="")
-            elif re.search(r"\b(?:body|text of slide|nội dung)\b", instruction):
-                bound.update(title="", body=quoted[0])
-        if name == "ppt_speaker_notes" and quoted:
-            bound["notes"] = quoted[-1]
-    elif name == "office_check_numbers":
-        bound.update(file_id=one(DOCUMENTS - TABLES), data_file_id=one(TABLES))
-    elif name == "office_check_document":
-        bound["file_id"] = one(DOCUMENTS)
+def _package(step):
+    text = step.instruction
+    if step.chat.results:
+        # Package final copies only. Never include a pre-redaction PDF or the source by default.
+        generated = {(n if n in ("invoice_extract", "expense_reconcile", "web_extract_table",
+                                 "web_save_sources", "extract_action_items", "project_timeline",
+                                 "meeting_minutes", "document_translate") else extension(d)): d["file_id"]
+                     for n, d in step.chat.results.items() if "file_id" in d}
+        ids = list(generated.values())
+        if _REPORT_PAIR.search(text):
+            if not {"docx", "pdf"} <= generated.keys():
+                raise ValueError("Please specify the generated Word and PDF copies to include.")
+            ids = [generated["docx"], generated["pdf"]]
+    else:
+        ids = [f["id"] for f in _files_to_package(step, text)]
+    if not ids:
+        raise ValueError("Choose files to package.")
+    step.bound["file_ids"] = ids
+
+
+def _files_to_package(step, text):
+    letter_pair = re.search(r"\bletter and (?:its |the )?(?:existing )?pdf copy\b", text)
+    formats = set()
+    for pattern, types in [(r"workbooks?|excel", {"xlsx"}), (r"spreadsheets?|bảng tính", TABLES),
+                           (r"word|docx|letters?|bức thư", {"docx"}), (r"pdfs?", {"pdf"}),
+                           (r"pptx|powerpoint|presentations?", {"pptx"})]:
+        if re.search(r"\b(?:" + pattern + r")\b", text):
+            formats.update(types)
+    # Explicit filenames take precedence over general format hints.
+    files = step.selected() if any(n in step.folded for n in step.names) else step.selected(formats or None)
+    if (letter_pair or _REPORT_PAIR.search(text)) and (
+            len(files) != 2 or {extension(f) for f in files} != {"docx", "pdf"}):
+        raise ValueError("Name one Word document and its PDF copy.")
+    if not step.chat.attached and not re.search(r"\b(?:attached|đính kèm)\b", step.folded) and not any(
+            mentions_file(step.folded, f["name"]) for f in files):
+        raise ValueError("Attach or name the files to include in the ZIP.")
+    return files
+
+
+def _two_files(step, ext):
+    files = step.selected({ext})
+    if len(files) != 2:
+        raise ValueError("Attach two files, original first, or name both files in order.")
+    return files
+
+
+def _compare(step):
+    first, second = _two_files(step, "docx")
+    if re.search(r"\b(?:original|bản gốc)\s+[“\"‘']?" + re.escape(second["name"].casefold()), step.folded):
+        first, second = second, first
+    step.bound.update(file_id=first["id"], other_file_id=second["id"])
+
+
+def _apply_template(step):
+    deck, template = template_pair(step.folded, _two_files(step, "pptx"))
+    step.bound.update(file_id=deck["id"], template_file_id=template["id"])
+
+
+def _documents(step):
+    ids = [f["id"] for f in step.selected(DOCUMENTS | TABLES)]
+    if not ids:
+        raise ValueError("Attach the documents to read.")
+    step.bound["file_ids"] = ids
+
+
+def _search_content(step):
+    _documents(step)
+    if len(step.quoted) == 1:
+        step.bound["query"] = step.quoted[0]
+    elif getattr(step.chat, "prior_query", None):
+        step.bound["query"] = step.chat.prior_query
+
+
+def _extract_fields(step):
+    _documents(step)
+    step.bound["recognized_text"] = step.chat.results.get("pdf_ocr", {}).get("text", "")
+    if step.quoted:
+        step.bound["fields"] = step.quoted
+    elif labels := re.search(
+            r"\b(?:values? of (?:the )?([\w-]+) and ([\w-]+) fields|"
+            r"(?:các |hai )?trường ([\w-]+) và ([\w-]+))\b", step.request, re.I):
+        step.bound["fields"] = [value for value in labels.groups() if value is not None]
+
+
+def _mail_merge(step):
+    step.bound.update(file_id=step.one({"docx"}), data_file_id=step.one(TABLES))
+
+
+def _find_replace(step):
+    step.bound["file_id"] = step.one({"docx"})
+    text, quoted = step.without_names(), step.quoted
+    if len(quoted) not in (0, 2) or EXCLUSION.search(text) or re.search(
+            r"\b(?:headers?|footers?|đầu trang|chân trang|only|except|excluding|chỉ|ngoại trừ|"
+            r"(?:first|last) (?:match|occurrence)|lần đầu|paragraphs?|sections?|pages?|tables?|"
+            r"đoạn|mục|bảng|trang|case[- ]insensitive)\b", text):
+        raise ValueError("Replacement applies to all matching body text and table cells only.")
+    if len(quoted) == 2:
+        step.bound.update(find=quoted[0], replacement=quoted[1])
+
+
+def _paragraphs(text):
+    """(the instruction with "2nd paragraph" as "paragraph 2", the paragraphs that it numbers)"""
+    text = re.sub(r"\b(\d{1,5})(?:st|nd|rd|th) paragraph\b", r"paragraph \1", text)
+    return text, re.findall(r"(?:paragraph|đoạn(?: văn)?)\s*(?:#|số|thứ)?\s*(\d{1,5})\b", text)
+
+
+def _edit_word(step):
+    step.bound["file_id"] = step.one({"docx"})
+    text, quoted = step.without_names(), step.quoted
+    if struct := _STRUCTURE.fullmatch(_edit_clause(text, "docx")):
+        if len(quoted) != 1:
+            raise ValueError("Specify one Word target and one quoted text.")
+        target = {"đầu trang": "header", "chân trang": "footer"}.get(struct[1], struct[1])
+        step.bound.update(target=target or "table:" + ",".join(struct.groups()[1:]), paragraph=0, section="", text=quoted[0])
+        return
+    if re.search(r"\b(?:header|footer|đầu trang|chân trang|table|bảng)\b", text):
+        raise ValueError("Specify one Word target and one quoted text.")
+    text, indices = _paragraphs(text)
+    ordinals = re.findall(r"\b(?:(" + "|".join(_ORDINAL) + r") paragraph|đoạn(?: văn)? thứ ("
+                          + "|".join(_VI_NUMBER) + r"|bốn))\b", text)
+    # A second literal can be the comment, never a second paragraph edit.
+    most = 2 if ("word_add_comments",) in step.chat.stages else 1
+    if (EXCLUSION.search(text) or len(quoted) > most or len(indices) + len(ordinals) > most
+            or re.search(r"\b(?:paragraphs|các đoạn)\b|\d+\s*(?:[-–,]|and|or|và|hoặc)\s*\d+", text)):
+        raise ValueError("Edit one paragraph at a time.")
+    if ordinals:
+        if indices:
+            raise ValueError("Specify each paragraph by number.")
+        indices = [_NUMBERS[en or vi] for en, vi in ordinals]
+    if indices:
+        step.bound.update(paragraph=int(indices[0]), section="")
         if quoted:
-            bound["required_sections"] = quoted
-    return bound
+            step.bound["text"] = quoted[0]
+
+
+def _comment(step):
+    if "word_compare" in step.chat.results:
+        clause = re.split(r"\b(?:add|insert|leave|attach|thêm|để lại)\b", step.folded)[-1]
+        targets = [f for f in step.selected({"docx"}) if mentions_file(clause, f["name"])]
+        if len(targets) != 1:
+            raise ValueError("Name the Word document to comment on after the comparison.")
+        step.bound["file_id"] = targets[0]["id"]
+    else:
+        step.bound["file_id"] = step.one({"docx"})
+    _, indices = _paragraphs(step.instruction)
+    if indices:
+        step.bound["paragraph"] = int(indices[-1])
+    if step.quoted:
+        step.bound["comment"] = step.quoted[-1]
+
+
+def _split_pdf(step):
+    step.bound["file_id"] = step.one({"pdf"})
+    text = step.without_names()
+    step.bound["single_pdf"] = bool(re.search(
+        r"\b(?:(?:one|a) (?:(?:single|new|separate) ){1,2}pdf|one pdf|(?:as|to|into) a pdf|one (?:pdf )?file|"
+        r"its own (?:file|pdf)|"
+        r"một (?:bản |tệp |file )?pdf|(?:bản |tệp |file )?pdf (?:mới|riêng)|chung một tệp)\b",
+        text))
+    if re.search(r"\b(?:each (?:page )?(?:in|as|to|into)|each page|per page|one page per|"
+                 r"separate (?:files|pdfs)|mỗi trang|từng trang|mỗi (?:file|tệp))\b", text):
+        if re.search(r"\b(?:single pdf|chung một|duy nhất)\b", text):
+            raise ValueError("Choose either one combined PDF or one file per page.")
+        step.bound["single_pdf"] = False
+    rotation = re.search(r"\b(?:rotate|xoay)(?: them| các trang)?(?: by)? (90|180|270)\b(?:°| degrees| độ)?", text)
+    if re.search(r"\b(?:rotate|xoay)\b", text):
+        if (not rotation or len(re.findall(r"\b(?:rotate|xoay)\b", text)) != 1
+                or re.search(r"\b(?:counter|anti|left|ngược|trái)", text)):
+            raise ValueError("Specify a clockwise rotation of 90, 180 or 270 degrees.")
+        step.bound["rotate"] = int(rotation[1])
+        text = text[:rotation.start()] + text[rotation.end():]
+    step.bound["pages"] = ordered_pages(text)
+
+
+def _ocr(step):
+    step.bound["file_id"] = step.one({"pdf", "png", "jpg", "jpeg"})
+    text = step.without_names()
+    if re.search(r"\b(?:pages|all (?:the )?pages|whole (?:pdf|document)|each page|every page|last page|"
+                 r"các trang|từng trang|mọi trang|trang cuối|toàn bộ (?:tệp|file|pdf))\b", text):
+        raise ValueError("OCR reads one page at a time. Specify one page number.")
+    step.bound["page_number"] = page_number(text, 1)
+    languages = [code for code, pattern in (("en", "english|tiếng anh"), ("vi", "vietnamese|tiếng việt"))
+                 if re.search(r"\b(?:" + pattern + r")\b", text)]
+    step.bound["language"] = "+".join(languages) or "auto"
+
+
+def _pdf_table(step):
+    step.bound["file_id"] = step.one({"pdf"})
+    text = step.without_names()
+    pages = re.search(r"\b(?:pages?|trang) (\d{1,5})\s*(?:to|through|đến|[-–])\s*(\d{1,5})\b", text)
+    if pages:
+        if (re.search(r"\b(?:pages?|trang)\b", text[:pages.start()])
+                or re.search(r"\d|\b(?:pages?|trang)\b", text[pages.end():])):
+            raise ValueError("Specify a single page range.")
+        step.bound.update(page_number=int(pages[1]), end_page=int(pages[2]))
+    else:
+        step.bound["page_number"] = page_number(text, 1)
+    found = re.search(r"(?:table|bảng)\s*(?:#|số)?\s*(\d{1,5})\b", text)
+    step.bound["table_number"] = int(found[1]) if found else 1
+    ordinals = [("first", "nhất"), ("second", "hai"), ("third", "ba"), ("fourth", "tư"), ("fifth", "năm")]
+    for index, (en, vi) in enumerate(ordinals, 1):
+        if re.search(r"\b(?:" + en + r" table|bảng thứ " + vi + r")\b", text):
+            step.bound["table_number"] = index
+
+
+def _redact(step):
+    step.bound["file_id"] = step.one({"pdf"})
+    if step.quoted:
+        step.bound["terms"] = step.quoted
+
+
+def _fill_form(step):
+    step.bound["file_id"] = step.one({"pdf"})
+    quoted = step.quoted
+    pairs = re.findall(r'["“]([^"”]+)["”]\s*(?:=|:|to|with|as)\s*["“]([^"”]+)["”]', step.request, re.I)
+    if pairs:
+        step.bound["fields"] = dict(pairs)
+    elif len(quoted) == 2 and re.search(r"\bset\b.*\bfield\b.*\bto\b", step.instruction):
+        step.bound["fields"] = {quoted[0]: quoted[1]}
+    elif len(quoted) == 2 and re.search(r"\bđiền\s+vào trường(?: có tên)?\b", step.instruction):
+        step.bound["fields"] = {quoted[1]: quoted[0]}
+
+
+def _slide_text(step, text):
+    """(the slide to change, its quoted values). A title and its following note can target different slides."""
+    if re.search(r"\b(?:move|reposition|di chuyển|dời|chuyển slide|chuyen slide)\b", text):
+        raise ValueError("Specify a single slide move separately from text edits.")
+    indices, quoted = positions(text, "slide"), list(step.quoted)
+    paired = ("ppt_edit_slide",) in step.chat.stages and ("ppt_speaker_notes",) in step.chat.stages
+    if not paired and len(quoted) > 1:
+        raise ValueError("Specify one quoted value for this slide.")
+    if paired:
+        # The host runs the title edit first even when the user mentioned
+        # the notes first. Keep the slide number and literal together.
+        notes = re.search(r"\b(?:notes?|ghi chú)\b", text)
+        title = re.search(r"\b(?:title|heading|rename|body|tiêu đề|phần nội dung)\b", text)
+        if not notes or not title or len(indices) > 2 or len(quoted) == 1 or len(quoted) > 2:
+            raise ValueError("Specify each slide and its new text separately.")
+        if notes.start() < title.start():
+            indices.reverse()
+            quoted.reverse()
+    index = indices[-1 if step.name == "ppt_speaker_notes" else 0] if indices else None
+    if (not index or len(set(indices)) > (2 if paired else 1) or
+            re.search(r"\b(?:or|hoặc|hay)\b|\d+\s*(?:[-–]|to|through|and|đến|và|,)\s*\d+", text)):
+        raise ValueError("Please specify one slide number for the edit.")
+    return index, quoted
+
+
+def _edit_slide(step):
+    step.bound["file_id"] = step.one({"pptx"})
+    text = step.without_names()
+    if move := _slide_move(text):
+        if step.quoted:
+            raise ValueError("Move one slide without a separate text change.")
+        step.bound.update(slide=move[0], move_to=move[1], title="", body="")
+        return
+    step.bound["slide"], quoted = _slide_text(step, text)
+    if quoted and re.search(r"\b(title|heading|rename|tiêu đề)\b", text):
+        step.bound.update(title=quoted[0], body="")
+    elif quoted and re.search(r"\b(?:body|text of slide|nội dung)\b", text):
+        step.bound.update(title="", body=quoted[0])
+
+
+def _notes(step):
+    step.bound["file_id"] = step.one({"pptx"})
+    text = step.without_names()
+    if re.search(r"\b(?:use as|dùng .{0,20}làm)\b", text) and (not step.quoted or EXCLUSION.search(text)):
+        raise ValueError("Provide one quoted note.")
+    step.bound["slide"], quoted = _slide_text(step, text)
+    if quoted:
+        step.bound["notes"] = quoted[-1]
+
+
+def _read_slides(step):
+    step.bound["file_id"] = step.one({"pptx"})
+    indices = positions(step.instruction, "slide")
+    if indices:
+        step.bound["slide"] = indices[0]
+    if not indices and re.search(r"\bslides\b", step.instruction):
+        step.bound.update(slide=1, count=10)
+    elif len(set(indices)) == 1 and not re.search(
+            r"\b(?:starting|following|through|onward|từ|đến|tiếp theo|bắt đầu)\b|"
+            r"\d+\s*(?:[-–]|to|and|và|,)\s*\d+", step.instruction):
+        # A request about one slide must not return the adjacent slides' notes.
+        step.bound["count"] = 1
+
+
+def _slide_chart(step):
+    step.bound["file_id"] = step.one({"pptx"})
+    indices = positions(step.instruction, "slide")
+    if indices:
+        step.bound["slide"] = indices[0]
+    if NATIVE_CHART.search(step.instruction):
+        if len(indices) != 1 or not indices[0] or re.search(
+                r"\b(?:filter|sort|top|lọc|xếp hạng|tổng)\b", step.instruction):
+            raise ValueError("Provide one precomputed two-column table and one slide number.")
+        step.bound["chart_file_id"] = step.one(TABLES)
+    else:
+        chart = step.chat.results.get("chart_create")
+        step.bound["chart_file_id"] = chart["file_id"] if chart else step.one({"png"})
+
+
+def _check_numbers(step):
+    step.bound.update(file_id=step.one(DOCUMENTS - TABLES), data_file_id=step.one(TABLES))
+
+
+def _check_document(step):
+    step.bound["file_id"] = step.one(DOCUMENTS)
+    if step.quoted:
+        step.bound["required_sections"] = step.quoted
+
+
+INPUTS = {
+    "office_package_files": _package, "office_search_content": _search_content, "office_extract_fields": _extract_fields,
+    "office_check_numbers": _check_numbers, "office_check_document": _check_document,
+    "word_compare": _compare, "word_mail_merge": _mail_merge, "word_find_replace": _find_replace,
+    "word_edit": _edit_word, "word_add_comments": _comment,
+    "pdf_split": _split_pdf, "pdf_ocr": _ocr, "pdf_extract_tables": _pdf_table, "pdf_redact": _redact, "pdf_fill_form": _fill_form,
+    "ppt_read": _read_slides, "ppt_edit_slide": _edit_slide, "ppt_speaker_notes": _notes, "ppt_insert_chart": _slide_chart,
+    "ppt_apply_template": _apply_template,
+}
+
+
+def bindings(chat, name):
+    """The inputs that the request itself gives to a step: its files, places and quoted texts. INPUTS names the function for each."""
+    step = _Step(chat, name)
+    INPUTS[name](step)
+    return step.bound
 
 
 def readout(name, data):

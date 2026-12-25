@@ -78,7 +78,7 @@ a change there (names in `llmserver/` stand without the folder):
 | The line for the model | `scheduler.py`, `admission.py`, `overflow.py`, `routing.py`, `workers.py`, `worker_job.py` | `test_load_policy.py`, `test_fair_line.py`, `test_shared_context.py`, `test_overflow.py`, `test_long_waits.py` |
 | Chat tools | `chat_tools.py`, `lookups.py`, `tool_*.py`, `tools.py`, `builtin_tools.py`, `table_scope.py`, `office_tools/*.py` | `test_chat_tools.py`, `test_tool*.py`, `test_office_tools.py`, `test_number_styles.py` |
 | Answer plans | `planning.py`, `plan_*.py` | `test_plan_*.py`, `test_adaptive_plans.py`, `test_task_plan.py`, `test_verification.py` |
-| Web search, knowledge base | `websearch.py`, `knowledge.py`, `knowledge_mcp.py`, `library.py`, `passages.py`, `grounding.py`, `folders.py`, `scans.py`, `windows_ocr.py`, `extract.py`, `embeddings.py` | `test_search_models_kb.py`, `test_library.py`, `test_passages.py`, `test_folders.py`, `test_scans.py`, `test_knowledge_mcp.py`, `test_throughput.py`, `test_robustness.py` |
+| Web search, knowledge base | `websearch.py`, `knowledge.py`, `knowledge_mcp.py`, `library.py`, `passages.py`, `grounding.py`, `folders.py`, `scans.py`, `windows_ocr.py`, `extract.py`, `raw_files.py`, `embeddings.py` | `test_search_models_kb.py`, `test_library.py`, `test_passages.py`, `test_folders.py`, `test_scans.py`, `test_knowledge_mcp.py`, `test_throughput.py`, `test_robustness.py` |
 | Office steps and `/mcp` | `office_*.py`, `office_tools/_*.py` | `test_office_*.py`, `test_excel_*.py`, `test_workbook.py` |
 | Engine and models | `backends.py`, `draft.py`, `tuning.py`, `models.py`, `takeover.py` | `test_ops.py`, `test_linux_cpu.py`, `test_draft_selfcheck.py`, `test_vision_file.py`, `test_takeover.py`, `test_tuning.py` |
 | Keeping it running | `selfcheck.py`, `monitoring.py`, `db_metrics.py`, `backups.py`, `releases.py`, `handover.py`, `windows/supervise.py` (the outer watchdog, on Linux too), `windows/tray.py` | `test_ops.py`, `test_backups.py`, `test_releases.py`, `test_handover.py`, `test_monitoring.py` |
@@ -207,8 +207,10 @@ and Windows Server: weekly, and when installer files change), `newest.yml` and `
   and, with `page=True`, the Settings page read that line. Describe it in TECHNICAL.md §16.
 - **A new Office step** is a function with `@tool` in `office_tools/_mcp_*.py`, whose signature and docstring apps see, and a row in
   `STEPS` (`office_steps.py`): its tool, label, files and what it saves. The tool that offers it to apps is in `TOOLS`
-  (`office_catalog.py`), the words that ask for it in `office_route.py`. One that saves a file also needs its words in `_EDIT_CUES`
-  (`office_scope.py`) and a check of the file in `office_verify.py`. `tests/test_office_*.py` fail when a row or a tool is missing.
+  (`office_catalog.py`), the words that ask for it in `office_route.py`. What a request itself tells it, such as a slide number, is
+  read by its own function in `INPUTS` (`office_actions.py`, `office_inputs.py`). One that saves a file also needs its words in
+  `_EDIT_CUES` (`office_scope.py`) and its own check in the table for that format in `office_verify.py`. `tests/test_office_*.py`
+  fail when a row or a tool is missing.
 - **A new way to say a comparison**, such as "at least" or "không quá", goes into `office_comparisons.py` and into the list in
   its test. Everything that reads a condition uses it.
 - **Files must not import each other in a circle**, also not inside functions. What two of them need goes into a file below both,

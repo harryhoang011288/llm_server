@@ -5,7 +5,7 @@ masked request and the extension, never instructions from the uploaded file.
 """
 import re
 
-from .extract import TEXT_EXTS
+from .raw_files import TEXT_EXTS
 from .office_intent import read_request
 from .office_mcp import model_schema, public_schema
 from .office_pool import FAMILIES, MODE

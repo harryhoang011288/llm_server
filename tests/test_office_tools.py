@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from conftest import FAKE_ENGINE, SERVER, set_password
-from office_tools import _xlsx
+from llmserver import extract, raw_files
 
 OFFICE = Path(SERVER).parent / "office_tools"
 
@@ -34,14 +34,6 @@ def mf():
 @pytest.fixture(scope="module")
 def at():
     return load("analyze_table")
-
-
-@pytest.fixture(scope="module")
-def mod_extract():
-    spec = importlib.util.spec_from_file_location("llmserver_extract", SERVER.parent / "llmserver" / "extract.py")
-    m = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(m)
-    return m
 
 
 @pytest.fixture(scope="module")
@@ -283,24 +275,24 @@ def test_analyze_refuses_zip_bombs(at, sales):
     data, _ = sales
     buf = io.BytesIO(data)
     with zipfile.ZipFile(buf, "a", zipfile.ZIP_DEFLATED) as z, z.open("xl/pad.bin", "w", force_zip64=True) as f:
-        for _ in range((_xlsx.MAX_UNZIPPED >> 20) + 1):
+        for _ in range((raw_files.MAX_UNZIPPED_BYTES >> 20) + 1):
             f.write(b"\0" * (1 << 20))
     with pytest.raises(ValueError, match="unpacks to more than 200 MB"):
         at.run({"operation": "describe"}, Files(("bomb.xlsx", buf.getvalue())))
 
 
-def test_analyze_preview_text_fallback(at, mod_extract):
+def test_analyze_preview_text_fallback(at):
     # the original expired: only the server's first-rows preview is in the chat; results say so
     csv_text = "Region,Units\n" + "\n".join(f"{'North' if i % 2 else 'South'},{i}" for i in range(1, 121))
-    preview = mod_extract.table_preview("u.csv", csv_text)
+    preview = extract.table_preview("u.csv", csv_text)
     assert preview.endswith("attached: use the analyze_table tool for totals, averages, counts, filters and other exact answers.)")
     out = at.run({"operation": "total", "column": "Units"}, Files(text=f'<file name="u.csv">\n{preview}\n</file>'))
     assert f"{sum(range(1, 51)):,}" in out and "no longer kept" in out
     xl = "## Sheet: S\nRegion\tUnits\n" + "\n".join(f"North\t{i}" for i in range(1, 121))
     out = at.run({"operation": "total", "column": "Units"},
-                 Files(text=f'<file name="u.xlsx">\n{mod_extract.table_preview("u.xlsx", xl)}\n</file>'))
+                 Files(text=f'<file name="u.xlsx">\n{extract.table_preview("u.xlsx", xl)}\n</file>'))
     assert f"{sum(range(1, 51)):,}" in out and "no longer kept" in out
-    assert mod_extract.table_preview("short.csv", "a,b\n1,2") == "" and mod_extract.table_preview("a.txt", xl) == ""
+    assert extract.table_preview("short.csv", "a,b\n1,2") == "" and extract.table_preview("a.txt", xl) == ""
 
 
 def test_analyze_number_styles(at):

@@ -8,11 +8,11 @@ from typing import Annotated, Literal
 
 from pydantic import Field
 
-from llmserver.office_base import tool, OfficeError
+from llmserver.office_base import OfficeError, require, tool
+from ._fields import FileId
 from ._mcp_archive import archive
-from ._mcp_files import FileId
 from ._mcp_reports import pdf
-from ._mcp_tables import create, require
+from ._tables import create
 
 # PDFium must never be called simultaneously on different worker threads.
 _pdfium = threading.Lock()

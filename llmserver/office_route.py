@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 
 from . import office_actions, office_cells, office_excel, office_excel_router, office_queries, office_scope, office_semantics, office_workflows
-from .extract import TEXT_EXTS
+from .raw_files import TEXT_EXTS
 from .office_intent import ANALYZE_ONLY, LITERAL, action_text, cell_edit, mask_literals, request_parts, selection_text
 from .office_mcp import operations
 from .office_steps import TABLES

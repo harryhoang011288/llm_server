@@ -9,11 +9,10 @@ import json
 import math
 import re
 
-from llmserver.office_base import OfficeError, check
-from . import _excel_layout as layout, _excel_rows as rows_, _xlsx
-from . import _excel_preserve as keep, _excel_rules as rules
+from llmserver.office_base import OfficeError, check, require
+from . import _excel_layout as layout, _excel_preserve as keep, _excel_rows as rows_, _excel_rules as rules, _xlsx
 from ._excel_formulas import formula
-from ._mcp_tables import put, require, save_book, worksheet
+from ._tables import put, save_book, worksheet
 
 _FIELDS = {
     "set": ({"cell"}, {"value", "rows"}),

@@ -6,28 +6,12 @@ from time import monotonic
 import json
 import re
 
+from llmserver.office_base import require
 from . import _xlsx
-from ._mcp_tables import MAX_CELLS, require, workbook, worksheet
+from ._tables import MAX_CELLS, workbook, worksheet
 
 _summaries = OrderedDict()
 _lock = Lock()
-
-
-def table_bounds(ws, header_row, cell_range):
-    """Use an explicit rectangle for sheets containing titles, notes or several tables."""
-    from openpyxl.utils import range_boundaries
-
-    left, top, right, bottom = 1, header_row, ws.max_column, ws.max_row
-    if cell_range:
-        require(header_row == 1 and re.fullmatch(r"[A-Za-z]{1,3}[1-9]\d{0,6}:[A-Za-z]{1,3}[1-9]\d{0,6}", cell_range),
-                "Use one rectangular range including the header, or header_row.")
-        left, top, right, bottom = range_boundaries(cell_range.upper())
-    require(right and bottom and ws.max_column and ws.max_row and
-            left <= right <= min(16384, ws.max_column) and top <= bottom <= min(1048576, ws.max_row),
-            "Choose a range within the worksheet.")
-    require(right-left < 100 and (right-left+1)*(bottom-top+1) <= MAX_CELLS,
-            "Use a table up to 100 columns and 250,000 cells.")
-    return dict(min_row=top, min_col=left, max_row=bottom, max_col=right)
 
 
 def validate_detail(detail):

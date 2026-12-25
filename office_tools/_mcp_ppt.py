@@ -3,10 +3,9 @@ import io
 import re
 from pathlib import PurePosixPath
 
-from llmserver.office_base import check, equal, tool
-from ._mcp_files import FileId
-from ._mcp_reports import Body
-from ._mcp_tables import require
+from llmserver.office_base import check, equal, require, tool
+from ._fields import Body, FileId
+from ._tables import reader, table
 from ._xlsx import package
 
 
@@ -125,7 +124,6 @@ def ppt_speaker_notes(store, file_id: FileId, slide: int, notes: Body, filename:
 
 def chart_values(store, file_id):
     """Keep only the two displayed fields. Never embed the original file or active content."""
-    from ._mcp_tables import reader, table
     headers, rows = table(store, file_id)
     require(len(headers) == 2 and 1 <= len(rows) <= 20, "Use one label and one value column with 1–20 data rows.")
     labels = [str(row[0]) if row[0] is not None else "" for row in rows]

@@ -5,18 +5,19 @@ import zipfile
 from copy import deepcopy
 
 from .tool_routing import _EXPORT, _FILTER, _VIEW, _latest
+from .raw_files import check_zip, decode_text
 from .table_scope import sheet_mentions, resolve
 
 
 def _metadata(file, current="", prior=""):
     """Only inspect small originals. Never expand a whole workbook for a hint."""
-    from office_tools import _xlsx, analyze_table as table
+    from office_tools import analyze_table as table
 
     data = file.read()
     if file.name.lower().endswith((".xlsx", ".xlsm")):
         import openpyxl
 
-        _xlsx.check_zip(file.name, data)
+        check_zip(file.name, data)
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             if sum(i.file_size for i in archive.infolist()) > 4_000_000:
                 return [], [], []
@@ -33,7 +34,7 @@ def _metadata(file, current="", prior=""):
             book.close()
     else:
         sheets = []
-        rows, _ = table._rows_from_csv(table._decode(data))
+        rows, _ = table._rows_from_csv(decode_text(data))
     if not rows or table._header(rows) != 0:
         return sheets, [], []
     header = list(rows[0])

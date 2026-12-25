@@ -1,122 +1,23 @@
 """Bounded read-only table answers and verified workbook exports for Office MCP."""
 
 from collections import Counter, defaultdict
-from datetime import datetime
-from decimal import Decimal
 from io import BytesIO
 import json
-import operator
 import re
 from statistics import median
 
-from llmserver.office_base import check, equal
-from . import _excel_headers, _excel_quality, _numbers
-from ._mcp_tables import MAX_CELLS, create, index, noted, number, require, table, workbook, worksheet
-from ._mcp_tables import values as cell_values
+from llmserver.office_base import check, equal, require
+from . import _excel_quality
+from ._excel_arithmetic import read_rectangle
+from ._excel_columns import BLANK, MAX_TEXT, Columns, check_cells, condition, load_source, numeric, plain, typed
+from ._numbers import number
+from ._tables import MAX_CELLS, create, index, noted, table_bounds, workbook, worksheet
+from ._xlsx import values as cell_values
 
 _STATS = ("sum", "mean", "min", "max", "median", "count", "distinct")
 _RANGE_UNITS = {"unique": "unique nonblank values", "count": "nonblank cells", "distinct": "distinct nonblank values",
                 "duplicates": "nonblank value and occurrence count"}
 _BINARY = ("join", "consolidate", "compare", "reconcile")
-_COMPARISONS = {"eq": operator.eq, "ne": operator.ne, "lt": operator.lt, "lte": operator.le,
-                "gt": operator.gt, "gte": operator.ge}
-_BLANK = (None, "")
-_AMOUNTS = {"en": re.compile(r"[+-]?(?:[0-9]+|[1-9][0-9]{0,2}(?:,[0-9]{3})+)(?:\.[0-9]+)?"),
-            "vi": re.compile(r"[+-]?(?:[0-9]+|[1-9][0-9]{0,2}(?:\.[0-9]{3})+)(?:,[0-9]+)?")}
-_CURRENCY = re.compile(r"^(?:USD|VND|[$₫])\s*|\s*(?:USD|VND|[$₫đ])$", re.I)
-_DOTS = "dots"  # no locale in the request, but this column's dots mark thousands
-_MAX_TEXT = 10_000_000
-
-
-class _Columns:
-    """How each column of a table writes its numbers. A locale in the request wins. Without one, the column shows
-    whether 25.000 is 25 thousand, and the result says so if that is a guess."""
-
-    def __init__(self, headers, rows, locale):
-        self.headers, self.locale, self.notes = headers, locale, []
-        self.dots = _numbers.Dots(headers, rows)
-
-    def style(self, column, *more):
-        if self.locale:
-            return self.locale
-        thousands, note = self.dots.column(index(self.headers, column), *more)
-        self.notes.append(note)
-        return _DOTS if thousands else ""
-
-
-def _numeric(value, locale):
-    # Spreadsheet numbers already have a numeric type. Apply the locale only to text.
-    if isinstance(value, Decimal):
-        return value
-    if type(value) not in (str, int, float) or type(value) is int and value.bit_length() > 336:
-        return None
-    if isinstance(value, str):
-        if len(value) > 128:
-            return None
-        value = value.strip()
-        if locale == _DOTS or not locale and _numbers.dong(value):
-            value = _numbers.plain(value, bool(locale))
-        elif locale:
-            # A second currency marker must not disappear during normalization.
-            value = _CURRENCY.sub("", value, count=1)
-            if not _AMOUNTS[locale].fullmatch(value):
-                return None
-            value = value.replace(".", "").replace(",", ".") if locale == "vi" else value.replace(",", "")
-        elif not re.fullmatch(r"[+-]?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?", value):
-            return None
-    return number(value)
-
-
-def _typed(value, kind, locale):
-    if kind == "number":
-        n = _numeric(value, locale)
-        require(n is not None, "Expected a number. Check the selected locale and column.")
-        return n
-    if kind == "date":
-        text = str(value).strip()
-        # The workbook reader serializes Excel timestamps as YYYY-MM-DD HH:MM:SS.
-        if locale and (m := re.fullmatch(r"(\d{1,2})/(\d{1,2})/(\d{4})", text)):
-            month, day = (m[2], m[1]) if locale == "vi" else (m[1], m[2])
-            text = f"{m[3]}-{month.zfill(2)}-{day.zfill(2)}"
-        require(re.fullmatch(r"\d{4}-\d\d-\d\d(?:[ T]\d\d:\d\d:\d\d(?:\.\d{1,6})?)?", text),
-                "Use an ISO date or a date matching the selected locale.")
-        try:
-            return datetime.fromisoformat(text).date()
-        except ValueError:
-            require(False, "Invalid calendar date.")
-    return str(value)
-
-
-def _condition(clause, locale, columns=None):
-    require(isinstance(clause, dict) and {"column", "operator"} <= clause.keys()
-            and clause.keys() <= {"column", "operator", "value", "type"}
-            and isinstance(clause["column"], str) and clause["column"].strip(),
-            "Supply a filter column and operator.")
-    op = clause["operator"]
-    if op in ("blank", "nonblank"):
-        require(len(clause) == 2, "Blank checks take only column and operator.")
-        return lambda v: (v in _BLANK) == (op == "blank")
-    literal = clause.get("value")
-    require(type(literal) in (str, int, float) and literal != "" and isinstance(op, str)
-            and (op in _COMPARISONS or op == "contains"), "Supply a supported operator and filter value.")
-    if not isinstance(literal, str):
-        require(_numeric(literal, None) is not None, "Filter value exceeds the numeric limits.")
-    kind = clause.get("type", "text" if op in ("eq", "ne", "contains") else "number")
-    require(kind in ("number", "date", "text") and (kind != "text" or op in ("eq", "ne", "contains")),
-            "Use number or date for ordered comparisons.")
-    if op == "contains":
-        require(kind == "text", "Use contains with text.")
-        needle = str(literal).casefold()
-        return lambda v: v not in _BLANK and needle in str(v).casefold()
-    wanted = locale
-    if kind == "number" and not locale:
-        text = [literal] if isinstance(literal, str) else []
-        locale = columns.style(clause["column"], *text) if columns else ""
-        # 1.200.000 and 12.5 mean the same with any file. 25.000 is read like this column.
-        if text and _numbers.typed(literal, locale == _DOTS) and _numbers.plain(literal, True):
-            wanted = _DOTS
-    expected = _typed(literal, kind, wanted)
-    return lambda v: v not in _BLANK and _COMPARISONS[op](_typed(v, kind, locale), expected)
 
 
 def _validate(q, kinds):
@@ -133,7 +34,7 @@ def _validate(q, kinds):
         if "filters" in q:
             require(isinstance(q["filters"], list) and 1 <= len(q["filters"]) <= 8, "Use one to eight filters.")
             for clause in q["filters"]:
-                _condition(clause, q.get("locale"))
+                condition(clause, q.get("locale"))
     if kind in (*_STATS, "growth", "percentage", "aggregate", "pivot"):
         fields.add("group_by")
         if "group_by" in q:
@@ -275,44 +176,6 @@ def validate_query(query, other_file_id=""):
     _check_fields(q, fields, required)
 
 
-def _check_cells(rows, headers=()):
-    # A shared string in an XLSX can expand to many references to a single large value.
-    # Bound the expanded text before case folding, grouping or sorting can copy it.
-    budget = _MAX_TEXT - sum(map(len, headers))
-    for row in rows:
-        for value in row:
-            if isinstance(value, str):
-                budget -= len(value)
-            elif type(value) in (int, float):
-                require(_numeric(value, None) is not None, "Table contains an unsupported numeric value.")
-    require(budget >= 0, "Table text too large. Reduce the selected range.")
-
-
-def _source(store, file_id, sheet, q, prefix=""):
-    return _load_source(store, file_id, sheet, q, prefix)[:3]
-
-
-def _load_source(store, file_id, sheet, q, prefix="", *, resolve_headers=False):
-    options = {key: q[prefix + key] for key in ("header_row", "cell_range") if prefix + key in q}
-    if q.get("arithmetic"):
-        options["arithmetic"] = True
-    headers, rows = table(store, file_id, sheet, **options)
-    _check_cells(rows, headers)
-    columns = _Columns(headers, rows, q.get("locale", ""))
-    if resolve_headers:
-        q = _excel_headers.resolve(headers, q, columns.notes)
-    if "filters" in q:
-        rules = [(index(headers, c["column"]), _condition(c, q.get("locale"), columns)) for c in q["filters"]]
-        match = any if q.get("match") == "any" else all
-        rows = [r for r in rows if match(test(r[pos]) for pos, test in rules)]
-    return headers, rows, columns, q
-
-
-def _plain(n):
-    require(n.is_finite() and (not n or -300 <= n.adjusted() <= 300), "Result exceeds spreadsheet numeric limits.")
-    return int(n) if n == int(n) else float(n)
-
-
 def _identity(value):
     # Python treats True and 1 as equal. Excel distinguishes logical and numeric cells.
     return type(value) is bool, value
@@ -326,26 +189,26 @@ def _styles(q, op, columns):
 
 
 def _stat(values, op, styles, totals=None, change=None):
-    present = [v for v in values if v not in _BLANK]
+    present = [v for v in values if v not in BLANK]
     if op == "count":
         return len(present)
     if op == "distinct":
         return len(set(map(_identity, present)))
     require(present, "No nonblank values to analyze.")
-    numbers = [_typed(v, "number", styles[0]) for v in present]
+    numbers = [typed(v, "number", styles[0]) for v in present]
     if change is not None:
-        return _plain(sum(numbers) * (1 + number(change) / 100))
+        return plain(sum(numbers) * (1 + number(change) / 100))
     if op in ("growth", "percentage"):
         if op == "growth":
             require(len(numbers) >= 2, "Growth requires at least two values.")
             numerator, denominator = numbers[-1] - numbers[0], numbers[0]
         else:
             numerator = sum(numbers)
-            denominator = sum(_typed(v, "number", styles[1]) for v in totals if v not in _BLANK)
+            denominator = sum(typed(v, "number", styles[1]) for v in totals if v not in BLANK)
         require(denominator, "Cannot divide by zero.")
-        return _plain(100 * numerator / denominator)
+        return plain(100 * numerator / denominator)
     reduce = {"sum": sum, "mean": lambda ns: sum(ns) / len(ns), "min": min, "max": max, "median": median}
-    return _plain(reduce[op](numbers))
+    return plain(reduce[op](numbers))
 
 
 def _group(headers, rows, q, op, columns):
@@ -363,7 +226,7 @@ def _group(headers, rows, q, op, columns):
     for row in rows:
         key = tuple(_identity(row[i]) for i in positions)
         label = row[pivot] if pivot is not None else default_label
-        require(not any(v in _BLANK for _, v in key) and label not in _BLANK, "Filter out missing group labels first.")
+        require(not any(v in BLANK for _, v in key) and label not in BLANK, "Filter out missing group labels first.")
         require(labels.setdefault(str(label), _identity(label)) == _identity(label),
                 "Pivot headers must be unique after conversion to text.")
         groups[key][str(label)].append(row)
@@ -400,11 +263,11 @@ def _preview(columns, rows):
 
 
 def _unique(values):
-    return [[v] for v in {_identity(v): v for v in values if v not in _BLANK}.values()]
+    return [[v] for v in {_identity(v): v for v in values if v not in BLANK}.values()]
 
 
 def _duplicates(values):
-    counts = Counter(_identity(v) for v in values if v not in _BLANK)
+    counts = Counter(_identity(v) for v in values if v not in BLANK)
     return [[v, n] for (_, v), n in counts.items() if n > 1]
 
 
@@ -415,14 +278,13 @@ def _rectangle(store, file_id, sheet, bounds, arithmetic=False):
     with workbook(store, file_id) as book:
         ws = worksheet(book, sheet)
         if arithmetic:
-            from ._excel_arithmetic import read_rectangle
             cells = read_rectangle(ws, bounds)
         else:
             for row in ws.iter_rows(min_col=a, min_row=b, max_col=c, max_row=d):
                 require(all(cell.data_type not in ("f", "e") for cell in row), "Choose a range without formulas or errors.")
                 cells.extend(cell_values(cell.value for cell in row))
         title = ws.title
-    _check_cells([cells])
+    check_cells([cells])
     return title, cells, (c-a+1)*(d-b+1)
 
 
@@ -433,9 +295,9 @@ def _rectangle_numbers(cells, bounds, locale):
     a, b, c, d = bounds
     width = c-a+1
     names = [f"{get_column_letter(i)}{b}:{get_column_letter(i)}{d}" for i in range(a, c+1)]
-    columns = _Columns(names, [cells[i:i+width] for i in range(0, len(cells), width)], locale)
+    columns = Columns(names, [cells[i:i+width] for i in range(0, len(cells), width)], locale)
     styles = [columns.style(name) for name in names]
-    return [_typed(v, "number", styles[i % width]) for i, v in enumerate(cells)], columns.notes
+    return [typed(v, "number", styles[i % width]) for i, v in enumerate(cells)], columns.notes
 
 
 def _range_analysis(store, file_id, sheet, q):
@@ -444,7 +306,7 @@ def _range_analysis(store, file_id, sheet, q):
     numbers, notes = [], []
     # Read-only iterators may omit trailing empty rows, including an entirely empty selection.
     if any(name not in _RANGE_UNITS for name in q["statistics"]):
-        require(len(cells) == expected and all(v not in _BLANK for v in cells),
+        require(len(cells) == expected and all(v not in BLANK for v in cells),
                 "Choose a range without blanks for numeric statistics.")
         numbers, notes = _rectangle_numbers(cells, bounds, q.get("locale"))
     statistics = {}
@@ -473,11 +335,11 @@ def _scenario(store, file_id, sheet, q, resolve_headers):
         costs = None
         source = {"sheet": title, "range": q["range"]}
     else:
-        headers, rows, columns, q = _load_source(store, file_id, sheet, q, resolve_headers=resolve_headers)
+        headers, rows, columns, q = load_source(store, file_id, sheet, q, resolve_headers=resolve_headers)
 
         def read(name):
             pos, style = index(headers, name), columns.style(name)
-            return [_typed(row[pos], "number", style) for row in rows]
+            return [typed(row[pos], "number", style) for row in rows]
 
         amounts = read(q["column"])
         costs = read(q["cost_column"]) if "cost_column" in q else None
@@ -497,12 +359,12 @@ def _scenario(store, file_id, sheet, q, resolve_headers):
         current += before
         projected += after
         if i < 100:
-            examples.append([labels[i], _plain(before), _plain(after)])
+            examples.append([labels[i], plain(before), plain(after)])
     preview = _preview(["Cell" if bounds else "Record", "Current", "Projected"], examples)
     return {**source, **preview, "kind": "scenario", "percent": q["percent"], "count": len(amounts),
-            "projected_mean": _plain(projected/len(amounts)), "projected_min": _plain(minimum),
-            "projected_max": _plain(maximum), "current_mean": _plain(current/len(amounts)),
-            "current_total": _plain(current), "projected_total": _plain(projected), "change": _plain(projected-current),
+            "projected_mean": plain(projected/len(amounts)), "projected_min": plain(minimum),
+            "projected_max": plain(maximum), "current_mean": plain(current/len(amounts)),
+            "current_total": plain(current), "projected_total": plain(projected), "change": plain(projected-current),
             "preview_truncated": len(preview["rows"]) < len(amounts), **noted(*notes)}
 
 
@@ -519,7 +381,7 @@ def analyze(store, file_id, sheet, analysis, *, resolve_headers=True):
     if isinstance(q, dict) and q.get("kind") == "range":
         return _range_analysis(store, file_id, sheet, q)
     validate_analysis(q)
-    headers, rows, columns, q = _load_source(store, file_id, sheet, q, resolve_headers=resolve_headers)
+    headers, rows, columns, q = load_source(store, file_id, sheet, q, resolve_headers=resolve_headers)
     result = _analysis(headers, rows, columns, q)
     return {**result, **noted(*columns.notes)}
 
@@ -531,10 +393,10 @@ def _analysis(headers, rows, columns, q):
     if kind == "profile":
         report = []
         for i in [col] if col is not None else range(len(headers)):
-            values = [r[i] for r in rows if r[i] not in _BLANK]
+            values = [r[i] for r in rows if r[i] not in BLANK]
             style = columns.style(headers[i])
-            nums = [x for v in values if (x := _numeric(v, style)) is not None]
-            stats = [_plain(n) for n in (min(nums), max(nums), sum(nums)/len(nums), median(nums))] if nums else [None]*4
+            nums = [x for v in values if (x := numeric(v, style)) is not None]
+            stats = [plain(n) for n in (min(nums), max(nums), sum(nums)/len(nums), median(nums))] if nums else [None]*4
             report.append([headers[i], len(rows)-len(values), len(nums), len(set(map(_identity, values))), *stats])
         return {**result, **_preview(["Column", "Missing", "Numeric", "Distinct", "Min", "Max", "Mean", "Median"], report)}
     result["column"] = q["column"]
@@ -562,7 +424,7 @@ def _keyed(rows, pos):
     keyed = {}
     for row in rows:
         key = str(row[pos])
-        require(row[pos] not in _BLANK and key.strip() and key not in keyed, "Choose a unique, nonblank key.")
+        require(row[pos] not in BLANK and key.strip() and key not in keyed, "Choose a unique, nonblank key.")
         keyed[key] = row
     return keyed
 
@@ -584,7 +446,7 @@ def _combine(left, right, q):
         columns = headers + [("Right." if other[i] in headers else "") + other[i] for i in positions]
         require(len(columns) <= 100, "Join exceeds 100 columns.")
         for row in rows:
-            require(row[key] not in _BLANK and str(row[key]).strip(), "Join requires a nonblank key.")
+            require(row[key] not in BLANK and str(row[key]).strip(), "Join requires a nonblank key.")
             partner = right_rows.get(str(row[key]))
             if partner or q.get("how") == "left":
                 require((len(out) + 2) * len(columns) <= MAX_CELLS, "Join has too many cells.")
@@ -610,20 +472,19 @@ def _combine(left, right, q):
                 out.append([label, status, None, None, None])
             else:
                 for name, i, j in pairs:
-                    if _identity(before[i]) != _identity(after[j]) and not (before[i] in _BLANK and after[j] in _BLANK):
+                    if _identity(before[i]) != _identity(after[j]) and not (before[i] in BLANK and after[j] in BLANK):
                         out.append([label, "Changed", name, before[i], after[j]])
         else:
-            x = _typed(before[a], "number", styles[0]) if before else None
-            y = _typed(after[b], "number", styles[1]) if after else None
-            out.append([label, status or ("Matched" if x == y else "Mismatch"), _plain(x) if before else None,
-                        _plain(y) if after else None, None if status else _plain(x-y)])
+            x = typed(before[a], "number", styles[0]) if before else None
+            y = typed(after[b], "number", styles[1]) if after else None
+            out.append([label, status or ("Matched" if x == y else "Mismatch"), plain(x) if before else None,
+                        plain(y) if after else None, None if status else plain(x-y)])
         require((len(out) + 1) * len(columns) <= MAX_CELLS, "Too many differences to export.")
     return columns, out
 
 
 def _distinct_sources(store, file_id, sheet, q):
     """An omitted sheet or range can still name the same table as the explicit second source."""
-    from ._excel_navigation import table_bounds
 
     require(store.get(file_id)["name"].lower().endswith(".xlsx"), "Use two different files for text tables.")
     other_sheet = q.get("other_sheet", "")
@@ -661,40 +522,40 @@ def _export_rows(store, file_id, sheet, query, other_file_id, *, resolve_headers
     elif q["kind"] == "result":
         headers, rows, notes = _export_result(store, file_id, sheet, q["analysis"])
     else:
-        headers, rows, columns, q = _load_source(store, file_id, sheet, q, resolve_headers=resolve_headers)
+        headers, rows, columns, q = load_source(store, file_id, sheet, q, resolve_headers=resolve_headers)
         notes = columns.notes
     if q["kind"] in ("clean", "validate"):
         export = _excel_quality.clean if q["kind"] == "clean" else _excel_quality.issues
         headers, rows = export(headers, rows, columns, q)
     elif q["kind"] in _BINARY and not multiple:
-        other = _source(store, other_file_id or file_id, q.get("other_sheet", ""), q, "other_")
+        other = load_source(store, other_file_id or file_id, q.get("other_sheet", ""), q, "other_")[:3]
         headers, rows = _combine((headers, rows, columns), other, q)
         notes = notes + other[2].notes
     elif q["kind"] in ("aggregate", "pivot"):
         headers, rows = _group(headers, rows, q, q.get("operation", "sum"), columns)
-        columns = _Columns(headers, rows, q.get("locale", ""))  # the results have columns of their own
+        columns = Columns(headers, rows, q.get("locale", ""))  # the results have columns of their own
     require(len(headers) == len(set(headers)), "Output labels conflict. Rename the source columns.")
     if "sort_by" in q:
         pos = index(headers, q["sort_by"])
-        nonblank = [r for r in rows if r[pos] not in _BLANK]
+        nonblank = [r for r in rows if r[pos] not in BLANK]
         kind, locale = q.get("sort_type"), q.get("locale")
         if kind in (None, "number"):
             locale = columns.style(q["sort_by"])
         if kind is None:
-            numbers = [_numeric(r[pos], locale) for r in nonblank]
+            numbers = [numeric(r[pos], locale) for r in nonblank]
             require(None not in numbers or all(v is None for v in numbers),
                     "Choose an explicit sort_type for a mixed column.")
             kind = "text" if None in numbers else "number"
         keys = ([str(r[pos]).casefold() for r in nonblank] if kind == "text" else
-                [_typed(r[pos], kind, locale) for r in nonblank])
+                [typed(r[pos], kind, locale) for r in nonblank])
         order = sorted(range(len(keys)), key=keys.__getitem__, reverse=q.get("sort") == "desc")
-        rows = [nonblank[i] for i in order] + [r for r in rows if r[pos] in _BLANK]
+        rows = [nonblank[i] for i in order] + [r for r in rows if r[pos] in BLANK]
     matched = len(rows)
     rows = rows[:q.get("limit")]
     require(len(headers) <= 100 and (len(rows) + 1) * len(headers) <= MAX_CELLS,
             "Export must fit 100 columns and 250,000 cells.")
     # A many-to-one join may repeat a large string across many rows.
-    require(sum(len(v) for r in rows for v in r if isinstance(v, str)) <= _MAX_TEXT,
+    require(sum(len(v) for r in rows for v in r if isinstance(v, str)) <= MAX_TEXT,
             "Table text too large. Reduce the selected range.")
     result = {"sheet": "Data", "matched_rows": matched, "saved_rows": len(rows), **noted(*notes)}
     if len(json.dumps(headers, ensure_ascii=False)) <= 4000:

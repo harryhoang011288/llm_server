@@ -5,30 +5,19 @@ import re
 import zipfile
 from xml.etree import ElementTree as ET
 
+from llmserver.raw_files import check_zip
+
 MAIN = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 UNKNOWN = "[formula result unavailable]"
 CACHED = "[saved formula result]"
 ERROR = "[Excel error]"
 MAX_CELLS = 100_000
-MAX_UNZIPPED = 200 * 1024 * 1024  # an .xlsx is a zip: refuse ones that unpack to more (zip bombs)
-MAX_XML_PART = 50 * 1024 * 1024   # parts openpyxl reads whole (shared strings, styles); sheets are streamed
 
 
 def xml(data):
     if b"<!DOCTYPE" in data or b"<!ENTITY" in data or b"\x00" in data:
         raise ValueError("Unsupported workbook XML")
     return ET.fromstring(data)
-
-
-def check_zip(name, data):
-    """Refuses a workbook that would unpack to more than MAX_UNZIPPED (checked before unpacking)."""
-    try:
-        infos = zipfile.ZipFile(io.BytesIO(data)).infolist()
-    except (zipfile.BadZipFile, ValueError) as e:
-        raise ValueError(f"Could not read {name}: {e}")
-    if (len(infos) > 10_000 or sum(i.file_size for i in infos) > MAX_UNZIPPED
-            or any(i.file_size > MAX_XML_PART and not i.filename.startswith("xl/worksheets/") for i in infos)):
-        raise ValueError(f"{name} unpacks to more than {MAX_UNZIPPED // 1048576} MB; it can't be analyzed here")
 
 
 def package(data):
@@ -139,3 +128,8 @@ def layout(raw, max_cells):
     areas = blocks(points)
     merges = [n.get("ref") for n in root.iter(MAIN + "mergeCell")]
     return dict(regions=areas[:20], region_count=len(areas), merges=merges[:20], merge_count=len(merges))
+
+
+def values(row):
+    """A row as an answer can hold it: dates and other types as text."""
+    return [v if isinstance(v, (int, float, str, type(None))) else str(v) for v in row]
