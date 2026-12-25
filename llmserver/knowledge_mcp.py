@@ -9,8 +9,9 @@ from .grounding import select_evidence, source_excerpt
 from .office_mcp import failure, validation_message
 
 TOOL = "search_knowledge_base"
-DESCRIPTION = ("Search the user's knowledge base: the policies, manuals, notes and other documents saved on this server. "
-               "Returns passages with document name and page. Needs no file_id. Does not search the web.")
+DESCRIPTION = ("Look up facts in the user's own documents (knowledge base): policies, how-tos, manuals, prices, contacts, "
+               "contracts. Use it first when a question is about their work, company, products or equipment, even if it "
+               "doesn't mention documents. Needs no file_id.")
 MAX_TEXT = 10_000  # characters of passages in one result
 
 
