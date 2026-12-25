@@ -5,12 +5,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 # A file in a circle can't be read, tried or moved without the others. These are left from before. Make them smaller, never larger.
 CIRCLES = [
-    # The table reader, and the Excel work that it calls and that reads tables with it.
-    {"llmserver.extract", "llmserver.tool_files", "office_tools._excel_analysis", "office_tools._excel_arithmetic",
-     "office_tools._excel_edits", "office_tools._excel_formulas", "office_tools._excel_headers", "office_tools._excel_layout",
-     "office_tools._excel_navigation", "office_tools._excel_preserve", "office_tools._excel_quality", "office_tools._excel_rows",
-     "office_tools._excel_rules", "office_tools._mcp_archive", "office_tools._mcp_files", "office_tools._mcp_ppt",
-     "office_tools._mcp_reports", "office_tools._mcp_tables", "office_tools._mcp_word", "office_tools._office_print"},
     {"llmserver.backends", "llmserver.embeddings", "llmserver.monitoring", "llmserver.takeover", "llmserver.workers"},
     # What a request about a workbook means.
     {"llmserver.office_excel", "llmserver.office_excel_filters", "llmserver.office_excel_language",

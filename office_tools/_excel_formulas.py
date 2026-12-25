@@ -4,17 +4,15 @@ import operator
 import re
 from decimal import Decimal
 
+from llmserver.office_base import require
 from . import _numbers, _xlsx
-from ._mcp_tables import require
+from ._excel_arithmetic import ARITHMETIC, BINARY, CELL, read_rectangle
 
 _COMPARE = {"=": operator.eq, "<>": operator.ne, "<": operator.lt, "<=": operator.le,
             ">": operator.gt, ">=": operator.ge}
 _AGGREGATE = {"SUM": sum, "AVERAGE": lambda xs: sum(xs)/len(xs), "MIN": min, "MAX": max, "COUNT": len}
 _NUMBER = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?")
 _COMPARISON = r"(>=|<=|<>|>|<|=)"
-_CELL = r"[A-Za-z]{1,3}[1-9][0-9]{0,5}"
-_BINARY = re.compile(rf"=({_CELL})\s*([+\-*/])\s*({_CELL})")
-_ARITHMETIC = {"+": operator.add, "-": operator.sub, "*": operator.mul, "/": operator.truediv}
 
 
 def _numeric(raw):
@@ -63,7 +61,7 @@ def formula(source, cell, sheet=None, *, arithmetic=False, input_counts=None):
     """Return a canonical formula and, when a sheet is given, its independently calculated value."""
     require(isinstance(source, str) and len(source) <= 512 and not re.search(r"[\x00-\x1f]", source),
             "Use a short Excel formula.")
-    if binary := _BINARY.fullmatch(source):
+    if binary := BINARY.fullmatch(source):
         function = binary[2]
         args = [binary[1], binary[3]]
     else:
@@ -92,7 +90,6 @@ def formula(source, cell, sheet=None, *, arithmetic=False, input_counts=None):
         if sheet is None:
             return []
         if arithmetic:
-            from ._excel_arithmetic import read_rectangle
             return read_rectangle(sheet, (x, y, u, v), exclude=(cx, cy))
         vals = []
         for row in sheet.iter_rows(min_row=y, max_row=v, min_col=x, max_col=u):
@@ -109,7 +106,7 @@ def formula(source, cell, sheet=None, *, arithmetic=False, input_counts=None):
             a, b = _typed(left[0]), _typed(right[0])
             require(isinstance(a, Decimal) and isinstance(b, Decimal), "Use two numeric cells.")
             require(function != "/" or b != 0, "Cannot divide by zero.")
-            computed = _ARITHMETIC[function](a, b)
+            computed = ARITHMETIC[function](a, b)
     elif function in _AGGREGATE:
         require(len(args) == 1, "Supply one range.")
         values = [_typed(v) for v in read(0)]
@@ -118,7 +115,7 @@ def formula(source, cell, sheet=None, *, arithmetic=False, input_counts=None):
             computed = _AGGREGATE[function](values)
     elif function == "IF":
         require(len(args) == 3, "IF needs a comparison and two outcomes.")
-        test = re.fullmatch(rf"({_CELL})\s*{_COMPARISON}\s*(.+)", args[0])
+        test = re.fullmatch(rf"({CELL})\s*{_COMPARISON}\s*(.+)", args[0])
         require(test and _NUMBER.fullmatch(test[3]), "Compare a single cell with a number.")
         args[0] = test[1]
         value = read(0, True)

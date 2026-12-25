@@ -5,14 +5,13 @@ from typing import Annotated
 
 from pydantic import Field
 
+from llmserver.office_base import require, tool
 from llmserver.office_excel_language import fold
-from llmserver.office_base import tool
-from ._mcp_files import FileId
+from ._fields import FileId
 from ._mcp_ppt import load, save
-from ._mcp_reports import save_word, word
 from ._mcp_review import content, sources
-from ._mcp_tables import create, reader, require, table
-from ._mcp_word import paragraphs, rewrite
+from ._tables import create, reader, table
+from ._word import paragraphs, rewrite, save_word, word
 
 Title = Annotated[str, Field(min_length=1, max_length=150)]
 _LABEL = r"action(?: item)?|task(?=\s*[:\-])|todo|follow[- ]up|(?:viec )?can lam|nhiem vu|dau viec|phan cong"

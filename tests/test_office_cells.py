@@ -141,7 +141,7 @@ def test_specific_read_or_invoice_workflow_wins(prompt, expected, names):
 
 
 def test_concrete_edit_checks_sheet_before_copy_and_preserves_original():
-    from office_tools._mcp_tables import put, worksheet
+    from office_tools._tables import put, worksheet
     from llmserver.office_mcp import OfficeError
     book = Workbook()
     book.active.title = "Public"

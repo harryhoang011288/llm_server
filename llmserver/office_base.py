@@ -40,3 +40,8 @@ def artifact_path(data):
         return None
     path = "/api/files/" + fid
     return path if data.get("kind") == "made" and data.get("url") == path else None
+
+
+def require(condition, message):
+    if not condition:
+        raise OfficeError("INVALID_ARGUMENT", message)

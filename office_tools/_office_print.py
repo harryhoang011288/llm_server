@@ -10,9 +10,8 @@ import tempfile
 from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile
 
-from llmserver.extract import MAX_FILE_BYTES
-from llmserver.office_base import OfficeError
-from ._mcp_tables import require
+from llmserver.office_base import OfficeError, require
+from llmserver.raw_files import MAX_FILE_BYTES
 from ._xlsx import package, xml
 
 MAIN = {"docx": "word/document.xml", "pptx": "ppt/presentation.xml", "xlsx": "xl/workbook.xml"}

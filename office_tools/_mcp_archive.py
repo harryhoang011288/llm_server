@@ -6,10 +6,9 @@ from typing import Annotated
 
 from pydantic import Field
 
-from llmserver.office_base import tool
+from llmserver.office_base import require, tool
 from llmserver.tool_files import FileStore
-from ._mcp_files import FileId
-from ._mcp_tables import require
+from ._fields import FileId
 
 FileIds = Annotated[list[FileId], Field(min_length=1, max_length=20)]
 

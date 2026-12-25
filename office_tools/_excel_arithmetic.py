@@ -1,9 +1,16 @@
 """Opt-in workbook reads for binary arithmetic on earlier cells in the same row."""
 
 from decimal import localcontext
+import operator
+import re
 
-from ._excel_formulas import _ARITHMETIC, _BINARY
-from ._mcp_tables import number, require, values
+from llmserver.office_base import require
+from ._numbers import number
+from ._xlsx import values
+
+CELL = r"[A-Za-z]{1,3}[1-9][0-9]{0,5}"
+BINARY = re.compile(rf"=({CELL})\s*([+\-*/])\s*({CELL})")
+ARITHMETIC = {"+": operator.add, "-": operator.sub, "*": operator.mul, "/": operator.truediv}
 
 
 def _compute(row, row_index, column, computed, exclude):
@@ -17,7 +24,7 @@ def _compute(row, row_index, column, computed, exclude):
     if cell.data_type == "f":
         expr = cell.value
         match = (isinstance(expr, str) and len(expr) <= 64 and expr.isprintable()
-                 and _BINARY.fullmatch(expr))
+                 and BINARY.fullmatch(expr))
         require(match, "Use one arithmetic operator on two local cells, or export values.")
         args = []
         for address in (match[1], match[3]):
@@ -25,7 +32,7 @@ def _compute(row, row_index, column, computed, exclude):
             require(r == row_index and 1 <= c < column, "Use earlier cells in the same row.")
             args.append(_compute(row, row_index, c, computed, exclude))
         require(match[2] != "/" or args[1], "Cannot divide by zero.")
-        result = _ARITHMETIC[match[2]](*args)
+        result = ARITHMETIC[match[2]](*args)
         require(not result or -100 <= result.adjusted() <= 100, "Unsupported arithmetic result.")
     else:
         result = number(cell.value) if cell.data_type == "n" and type(cell.value) in (int, float) else None

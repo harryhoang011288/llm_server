@@ -13,7 +13,8 @@ from tempfile import TemporaryDirectory
 import threading
 import time
 
-from .extract import FileError, MAX_FILE_BYTES, NoImageText, NoPdfText
+from .extract import FileError, NoImageText, NoPdfText
+from .raw_files import MAX_FILE_BYTES
 from .paths import HERE
 
 MEMORY = 1536 * 1024 * 1024

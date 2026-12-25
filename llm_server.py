@@ -48,7 +48,8 @@ from llmserver.tools import ToolContext
 from llmserver.tool_files import FileStore
 from llmserver.builtin_tools import _same_site, _tool_datetime, _tool_read_url, calculate, hosts_in
 from llmserver.tool_registry import ToolRegistry
-from llmserver.extract import FileError, MAX_FILE_BYTES, MAX_UNZIPPED_BYTES, MAX_XML_PART_BYTES, extract_text
+from llmserver.extract import FileError, extract_text
+from llmserver.raw_files import MAX_FILE_BYTES, MAX_UNZIPPED_BYTES, MAX_XML_PART_BYTES
 from llmserver.models import (
     ENGINE_TAG, detect_hardware, engine_for_tag, fit_label, recommend_cpu_settings, recommend_settings,
 )

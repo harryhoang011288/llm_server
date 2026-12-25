@@ -29,7 +29,8 @@ class Pending:
 
 def ranking(store, args):
     """Recompute independently from source rows, including optional filtering and tie order."""
-    from office_tools._mcp_tables import index, table, matching_rows, reader
+    from office_tools._tables import index, reader, table
+    from office_tools._mcp_tables import matching_rows
     headers, rows = table(store, args["file_id"], args["sheet"])
     read, _ = reader(headers, rows, args["column"])
     if args.get("filter"):
@@ -91,7 +92,8 @@ def spreadsheet(buf, op, args, result, store):
             check(matches_ranking(result["rows"], expected[:10]), "ranking preview")
             return "Groups, values, ranking and preview"
         if op == "data_filter":
-            from office_tools._mcp_tables import index, table, matching_rows, reader
+            from office_tools._tables import index, reader, table
+            from office_tools._mcp_tables import matching_rows
             headers, source = table(store, args["file_id"], args["sheet"])
             rows = source
             if args["column"]:
@@ -135,7 +137,7 @@ def _selected_pages(store, args, pages):
 
 
 def artifact(store, op, args, result, ext, raw):
-    from .extract import MAX_FILE_BYTES
+    from .raw_files import MAX_FILE_BYTES
     check(0 < len(raw) <= MAX_FILE_BYTES, "file size")
     expected = STEPS[op].saves
     if op == "file_convert":
@@ -166,33 +168,32 @@ def artifact(store, op, args, result, ext, raw):
                 check(doc.inline_shapes and any(rel.reltype.endswith("/image") and rel.target_part.blob == chart
                                                 for rel in doc.part.rels.values()), "embedded chart")
             if args["data_file_id"]:
-                from office_tools._mcp_tables import table
+                from office_tools._tables import table
                 cols, rows = table(store, args["data_file_id"])
                 actual = [[cell.text for cell in row.cells] for row in doc.tables[0].rows]
                 check(actual == [["" if v is None else str(v) for v in row] for row in [cols, *rows]], "report values")
         if op == "word_edit" and args["paragraph"]:
             check(doc.paragraphs[args["paragraph"]-1].text == args["text"], "edited paragraph")
         if op == "word_edit" and args.get("target"):
-            from office_tools._mcp_reports import word
-            from office_tools._mcp_word import paragraphs, structural_target
+            from office_tools._word import paragraphs, word
+            from office_tools._mcp_word import structural_target
             check(structural_target(doc, args["target"]).text == args["text"], "edited Word target")
             source = word(store, args["file_id"])
             target = structural_target(source, args["target"])
             expected = [args["text"] if p._p is target._p else p.text for p in paragraphs(source)]
             check([p.text for p in paragraphs(doc)] == expected, "preserved document and table text")
         if op in ("word_find_replace", "document_translate"):
-            from office_tools._mcp_word import paragraphs
+            from office_tools._word import paragraphs
             saved = [p.text for p in paragraphs(doc)]
             if op == "document_translate":
                 check([t for t in saved if t.strip()] == args["translations"], "translated paragraphs")
             else:
-                from office_tools._mcp_reports import word
+                from office_tools._word import word
                 original_doc = word(store, args["file_id"])
                 check(saved == [p.text.replace(args["find"], args["replacement"]) for p in paragraphs(original_doc)],
                       "replaced text")
         if op == "word_add_comments":
-            from office_tools._mcp_reports import word
-            from office_tools._mcp_word import paragraphs
+            from office_tools._word import paragraphs, word
             source = word(store, args["file_id"])
             check([p.text for p in paragraphs(doc)] == [p.text for p in paragraphs(source)], "reviewed document text")
             original = {c.comment_id: c.text for c in source.comments}
@@ -273,7 +274,7 @@ def artifact(store, op, args, result, ext, raw):
         return f"{len(pdf.pages)} readable pages"
     if ext == "png":
         from PIL import Image
-        from office_tools._mcp_tables import index, reader, table
+        from office_tools._tables import index, reader, table
         headers, rows = table(store, args["file_id"], args["sheet"])
         with Image.open(buf) as image:
             check(image.format == "PNG" and image.size == (1280, 140+70*len(rows)), "chart dimensions")

@@ -2,6 +2,7 @@
 import csv
 import io
 import re
+from decimal import Decimal, InvalidOperation
 from functools import cached_property
 from itertools import islice
 
@@ -128,3 +129,15 @@ class Dots:
         return False, "" if english_style and not signs else (
             f'"{first}" in {name} was read as {first.split(".")[0]} with decimals. '
             "If the dot marks thousands, these numbers are 1,000 times too small")
+
+
+def number(value, thousands=False):
+    """The value of a cell as a Decimal, None if it isn't a number. `thousands`: dots mark thousands in this column, as in 1.234,56."""
+    if isinstance(value, str) and (thousands or dong(value)):
+        value = plain(value, thousands)
+    try:
+        n = Decimal(str(value))
+    except InvalidOperation:
+        return None
+    if n.is_finite() and -100 <= n.adjusted() <= 100:
+        return n

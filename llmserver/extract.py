@@ -4,19 +4,9 @@ import math
 import re
 from typing import Optional
 
-TEXT_EXTS = {
-    "txt", "md", "markdown", "csv", "tsv", "json", "jsonl", "xml", "html", "htm", "yaml",
-    "yml", "log", "ini", "toml", "cfg", "conf", "py", "js", "ts", "jsx", "tsx", "java",
-    "c", "cpp", "cc", "h", "hpp", "cs", "go", "rs", "rb", "php", "sh", "ps1", "bat",
-    "sql", "css", "scss", "kt", "swift", "r", "m", "lua", "pl", "tex", "rst", "srt",
-}
-MAX_FILE_BYTES = 30 * 1024 * 1024
+from .raw_files import MAX_FILE_BYTES, TEXT_EXTS, check_zip, decode_text
+
 MAX_FILE_CHARS = 1_000_000
-# Word and Excel files are zip archives: a small upload can unpack to gigabytes (a "zip bomb").
-# Checked from the archive's directory before anything is unpacked.
-MAX_UNZIPPED_BYTES = 200 * 1024 * 1024
-MAX_XML_PART_BYTES = 50 * 1024 * 1024  # parts parsed whole into memory (sheets are streamed, so exempt)
-MAX_ZIP_ENTRIES = 10_000
 
 
 MAX_ROWS = 5000    # rows read of each sheet
@@ -38,29 +28,11 @@ class NoImageText(FileError):
     """A decoded single image that can be kept for explicit Office OCR."""
 
 
-def _decode_text(data: bytes) -> str:
-    for enc in ("utf-8-sig", "utf-16") if data[:2] in (b"\xff\xfe", b"\xfe\xff") else ("utf-8-sig",):
-        try:
-            return data.decode(enc)
-        except UnicodeDecodeError:
-            pass
-    return data.decode("cp1252", errors="replace")
-
-
-def check_zip_size(data: bytes, what: str = "file"):
-    """Refuses an Office file (a zip) that would unpack to more than the limits above."""
-    import io
-    import zipfile
+def _check_zip(name: str, data: bytes):
     try:
-        infos = zipfile.ZipFile(io.BytesIO(data)).infolist()
-    except (zipfile.BadZipFile, ValueError) as e:
-        raise FileError(f"Could not read {what}: {e}")
-    total = sum(i.file_size for i in infos)
-    big_part = any(i.file_size > MAX_XML_PART_BYTES and not i.filename.startswith("xl/worksheets/")
-                   for i in infos)
-    if len(infos) > MAX_ZIP_ENTRIES or total > MAX_UNZIPPED_BYTES or big_part:
-        raise FileError(f"This {what} unpacks to more than {MAX_UNZIPPED_BYTES // 1048576} MB "
-                        "(or has a part too big to read); it can't be read here")
+        check_zip(name, data)
+    except ValueError as e:
+        raise FileError(str(e))
 
 
 def _mostly_picture(page, text: str) -> bool:
@@ -146,7 +118,7 @@ def open_word(data: bytes):
         import docx
     except ImportError:
         raise FileError("Word support needs: pip install python-docx")
-    check_zip_size(data, "Word file")
+    _check_zip("Word file", data)
     try:
         return docx.Document(io.BytesIO(data))
     except Exception as e:
@@ -160,7 +132,7 @@ def sheet_rows(data: bytes) -> list:
         import openpyxl
     except ImportError:
         raise FileError("Excel support needs: pip install openpyxl")
-    check_zip_size(data, "Excel file")
+    _check_zip("Excel file", data)
     try:
         wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
     except Exception as e:
@@ -249,7 +221,7 @@ def extract_text(filename: str, data: bytes) -> str:
     if ext in ("doc", "xls", "ppt", "zip", "exe", "dll", "png", "jpg", "jpeg", "gif"):
         raise FileError(f".{ext} files aren't supported; try PDF, Word (.docx), Excel (.xlsx) or text")
     if ext in TEXT_EXTS or b"\x00" not in data[:4096]:
-        return _decode_text(data)
+        return decode_text(data)
     raise FileError("This doesn't look like a text file")
 
 

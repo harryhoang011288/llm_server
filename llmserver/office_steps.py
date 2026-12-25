@@ -3,7 +3,7 @@
 The step itself is the function of the same name in office_tools/_mcp_*.py. Imports no other Office file and no Office library."""
 from typing import NamedTuple
 
-from .extract import TEXT_EXTS
+from .raw_files import TEXT_EXTS
 
 TABLES = frozenset({"xlsx", "csv", "tsv"})
 

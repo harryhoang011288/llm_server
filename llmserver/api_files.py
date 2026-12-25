@@ -8,7 +8,8 @@ from fastapi.responses import FileResponse
 from . import state as shared
 from .api_generation import prepare_input
 from .workers import document
-from .extract import MAX_FILE_BYTES, FileError, NoImageText, NoPdfText, MAX_FILE_CHARS, table_preview
+from .extract import FileError, NoImageText, NoPdfText, MAX_FILE_CHARS, table_preview
+from .raw_files import MAX_FILE_BYTES
 from .tool_files import FileStore
 
 

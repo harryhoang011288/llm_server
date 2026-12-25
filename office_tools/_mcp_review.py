@@ -5,15 +5,16 @@ from typing import Annotated
 
 from pydantic import Field
 
-from llmserver.extract import TEXT_EXTS, _decode_text
-from llmserver.office_base import tool
+from llmserver.office_base import require, tool
+from llmserver.raw_files import TEXT_EXTS, decode_text
 from . import _numbers
+from ._fields import FileId
 from ._mcp_archive import FileIds
-from ._mcp_files import FileId
 from ._mcp_ppt import load, slide_data
-from ._mcp_reports import blocks, pdf, word
-from ._mcp_tables import number, require, table
-from ._mcp_word import paragraphs
+from ._mcp_reports import pdf
+from ._numbers import number
+from ._tables import table, workbook
+from ._word import blocks, paragraphs, word
 
 Labels = Annotated[list[Annotated[str, Field(min_length=1, max_length=100)]], Field(min_length=1, max_length=25)]
 
@@ -31,14 +32,13 @@ def sections(store, fid):
             info = slide_data(slide)
             yield f"slide {n}", info["text"] + "\n" + info["notes"]
     elif ext == "xlsx":
-        from ._mcp_tables import workbook
         with workbook(store, fid) as book:
             for sheet in book.worksheets:
                 require((sheet.max_column or 0) <= 100, "Use sheets up to 100 columns wide.")
                 for n, row in enumerate(sheet.iter_rows(values_only=True), 1):
                     yield f"{sheet.title}!{n}", " | ".join(str(v) for v in row if v is not None)
     else:
-        for n, line in enumerate(_decode_text(store.read(fid, TEXT_EXTS)).splitlines(), 1):
+        for n, line in enumerate(decode_text(store.read(fid, TEXT_EXTS)).splitlines(), 1):
             yield f"line {n}", line
 
 

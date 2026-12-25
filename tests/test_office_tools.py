@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from conftest import FAKE_ENGINE, SERVER, set_password
-from office_tools import _xlsx
+from llmserver import raw_files
 
 OFFICE = Path(SERVER).parent / "office_tools"
 
@@ -283,7 +283,7 @@ def test_analyze_refuses_zip_bombs(at, sales):
     data, _ = sales
     buf = io.BytesIO(data)
     with zipfile.ZipFile(buf, "a", zipfile.ZIP_DEFLATED) as z, z.open("xl/pad.bin", "w", force_zip64=True) as f:
-        for _ in range((_xlsx.MAX_UNZIPPED >> 20) + 1):
+        for _ in range((raw_files.MAX_UNZIPPED_BYTES >> 20) + 1):
             f.write(b"\0" * (1 << 20))
     with pytest.raises(ValueError, match="unpacks to more than 200 MB"):
         at.run({"operation": "describe"}, Files(("bomb.xlsx", buf.getvalue())))

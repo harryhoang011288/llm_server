@@ -3,9 +3,9 @@
 from datetime import date
 import re
 
+from llmserver.office_base import require
 from . import _excel_rows, _xlsx
-from ._excel_analysis import _condition, _typed
-from ._mcp_tables import require
+from ._excel_columns import condition, typed
 
 KINDS = {
     "validation": ({"range"}, {"type", "values", "min", "max"}),
@@ -18,11 +18,11 @@ def _bound(value, kind):
     if kind == "date":
         require(isinstance(value, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value),
                 "Supply dates as YYYY-MM-DD.")
-        result = _typed(value, "date", None)
+        result = typed(value, "date", None)
         require(result.year >= 1900, "Use dates from 1900 onwards.")
         return result
     require(type(value) in (int, float, str), "Supply a numeric limit.")
-    result = _typed(value, "number", None)
+    result = typed(value, "number", None)
     require(len(result.as_tuple().digits) <= 15, "Use up to 15 significant digits.")
     return result
 
@@ -82,7 +82,7 @@ def validate(item):
             isinstance(conditions, list) and 1 <= len(conditions) <= 8 and item.get("match", "all") in ("all", "any"),
             "Choose a color and one to eight row filters with match all or any.")
     for clause in conditions:
-        _condition(clause, None)
+        condition(clause, None)
         _predicate(clause, "$A2")
 
 

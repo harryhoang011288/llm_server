@@ -11,7 +11,8 @@ from typing import TYPE_CHECKING, List, Optional
 
 from .embeddings import prefixes
 from .grounding import normalize, rerank, unaccented
-from .extract import FileError, MAX_FILE_BYTES, TEXT_EXTS
+from .extract import FileError
+from .raw_files import MAX_FILE_BYTES, TEXT_EXTS
 from .passages import LAYOUT
 from .workers import WorkerBusy, document
 

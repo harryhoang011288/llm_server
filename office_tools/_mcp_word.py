@@ -6,60 +6,13 @@ from typing import Annotated
 
 from pydantic import Field
 
-from llmserver.office_base import tool
+from llmserver.office_base import require, tool
+from ._fields import Body, FileId
 from ._mcp_archive import archive
-from ._mcp_files import FileId
-from ._mcp_reports import Body, blocks, save_word, word
-from ._mcp_tables import require, table
+from ._tables import table
+from ._word import paragraphs, rewrite, save_word, word
 
 Short = Annotated[str, Field(min_length=1, max_length=500)]
-
-
-def paragraphs(doc):
-    seen = set()
-    for block in blocks(doc):
-        if isinstance(block, list):
-            for cell in block:
-                # A merged cell appears repeatedly in row.cells.
-                if cell._tc not in seen:
-                    seen.add(cell._tc)
-                    yield from paragraphs(cell)
-        else:
-            yield block
-
-
-def rewrite(paragraph, pattern, replacement, budget):
-    """Edit matches back to front so text outside the matched runs retains its style."""
-    runs = paragraph.runs
-    original = "".join(run.text for run in runs)
-    changes = list(pattern.finditer(original))
-    if not changes:
-        return 0
-    require(original == paragraph.text and not paragraph._p.xpath(
-            ".//w:drawing|.//w:fldChar|.//w:fldSimple|.//w:ins|.//w:del|.//w:object|.//w:pict"),
-            "Use plain text paragraphs without embedded objects, links or fields.")
-    budget[0] -= len(changes)
-    require(budget[0] >= 0, "Too many replacements.")
-    offsets = []
-    start = 0
-    for run in runs:
-        offsets.append(start)
-        start += len(run.text)
-    from bisect import bisect_right
-    for m in reversed(changes):
-        a, b = m.span()
-        text = replacement(m)
-        budget[1] -= len(text)
-        require(budget[1] >= 0, "Replacement output too large.")
-        i, j = bisect_right(offsets, a)-1, bisect_right(offsets, b-1)-1
-        left = runs[i].text[:a-offsets[i]]
-        right = runs[j].text[b-offsets[j]:]
-        runs[i].text = left + text + (right if i == j else "")
-        if i != j:
-            for run in runs[i+1:j]:
-                run.text = ""
-            runs[j].text = right
-    return len(changes)
 
 
 def body_paragraph(doc, index):

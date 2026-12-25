@@ -3,8 +3,8 @@
 import re
 from decimal import Decimal
 
+from llmserver.office_base import require
 from . import _excel_style as look, _xlsx
-from ._mcp_tables import require
 
 OPTIONS = {"header", "light_blue_header", "borders", "conditional", "autofit", "filter", "freeze", "bands"}
 FORMATS = {name: name for name in look.FORMATS} | {"currency": "usd", "percentage": "percent"}

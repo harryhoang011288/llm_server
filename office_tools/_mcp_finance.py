@@ -8,14 +8,14 @@ from typing import Annotated
 
 from pydantic import Field
 
+from llmserver.office_base import require, tool
 from llmserver.office_excel_language import fold
-from llmserver.office_base import tool
 from . import _numbers
-from ._mcp_files import FileId
+from ._fields import FileId
 from ._mcp_pdf import recognize_page
 from ._mcp_reports import pdf
 from ._mcp_review import sources
-from ._mcp_tables import create, noted, put, require, save_book, table
+from ._tables import create, noted, put, save_book, table
 
 
 def amount(value, currency="", thousands=None):

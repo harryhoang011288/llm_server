@@ -19,6 +19,7 @@ import math
 import re
 import statistics
 
+from llmserver.raw_files import check_zip, decode_text
 from office_tools import _numbers, _xlsx
 
 MAX_BYTES = 30_000_000
@@ -76,16 +77,6 @@ def _rows_from_csv(text):
     return list(csv.reader(lines, delimiter=delim)), delim == ";"
 
 
-def _decode(data):
-    # UTF-16 only with its marker: any even number of bytes "decodes" as UTF-16, into nonsense
-    for enc in ("utf-8-sig", "utf-16") if data[:2] in (b"\xff\xfe", b"\xfe\xff") else ("utf-8-sig",):
-        try:
-            return data.decode(enc)
-        except UnicodeDecodeError:
-            continue
-    return data.decode("cp1252", errors="replace")
-
-
 # The note the server puts under the first rows of a big spreadsheet it kept for this tool.
 _PREVIEW_NOTE = re.compile(r"^\.\.\. \((at least )?[\d,]+ more rows not shown here")
 PREVIEW_ONLY = ("the original file is no longer kept and the chat holds only the first rows of this sheet, "
@@ -100,7 +91,7 @@ def _sheets(name, data, text, area=None, selected=None):
             raise ValueError(f"{name} is larger than 30 MB")
         if ext in ("xlsx", "xlsm"):
             import openpyxl
-            _xlsx.check_zip(name, data)
+            check_zip(name, data)
             from openpyxl.utils import range_boundaries
             bounds = {}
             if area:
@@ -153,7 +144,7 @@ def _sheets(name, data, text, area=None, selected=None):
             finally:
                 wb.close()
             return out
-        rows, eu = _rows_from_csv(_decode(data))
+        rows, eu = _rows_from_csv(decode_text(data))
         return [("", rows, "eu" if eu else "")]
     # extracted text, as the web client attaches it
     if ext in ("xlsx", "xlsm") or text.startswith("## Sheet: "):
