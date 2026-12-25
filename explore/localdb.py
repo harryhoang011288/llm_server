@@ -26,7 +26,8 @@ def relay():
         def connection_made(self, t):
             super().connection_made(t); loop.create_task(self.open())
         async def open(self):
-            tr, back = await loop.create_pipe_connection(Side, pipe)
+            try: tr, back = await loop.create_pipe_connection(Side, pipe)
+            except BaseException as e: print('relay', repr(e)); self.t.close(); return
             back.other = self.t; self.other = tr
             for d in self.wait: tr.write(d)
     async def main():
@@ -45,11 +46,23 @@ def show(title, f):
     try: print("==", title, "->", repr(f())[:1500])
     except BaseException as e: print("==", title, "-> ERR", type(e).__name__, repr(e)[:700])
 
-a = con(autocommit=True)
+sqlcmd = next(iter(glob.glob(r"C:\Program Files\Microsoft SQL Server\Client SDK\ODBC\*\Tools\Binn\SQLCMD.EXE")), "sqlcmd")
+LDB = r"(localdb)\llmtest"
+sh(sqlcmd, "-S", LDB, "-Q", "CREATE LOGIN boss WITH PASSWORD='Bs!12345678x', CHECK_POLICY=OFF; ALTER SERVER ROLE sysadmin ADD MEMBER boss; SELECT SERVERPROPERTY('IsIntegratedSecurityOnly')")
+for enc in ("off", "request", "require"):
+    os.environ["TDSDUMP"] = f"dump-{enc}.txt"
+    show("sspi " + enc, lambda: q(con(encryption=enc), "SELECT SUSER_SNAME()"))
+    show("boss " + enc, lambda: q(con("boss", "Bs!12345678x", encryption=enc), "SELECT SUSER_SNAME()"))
+    try: print(open(f"dump-{enc}.txt", errors="replace").read()[-6000:] if enc != "off" else "")
+    except OSError as e: print(e)
+del os.environ["TDSDUMP"]
+import functools
+con = functools.partial(con)
+a = con("boss", "Bs!12345678x", autocommit=True)
 show("windows sign-in", lambda: q(a, "SELECT SUSER_SNAME(), @@VERSION, SERVERPROPERTY('IsIntegratedSecurityOnly'), (SELECT encrypt_option FROM sys.dm_exec_connections WHERE session_id=@@SPID), DB_NAME()"))
 for s in ["CREATE DATABASE Shop COLLATE Vietnamese_CI_AS", "CREATE LOGIN reader WITH PASSWORD='Rd!12345678x', CHECK_POLICY=OFF", "CREATE LOGIN writer WITH PASSWORD='Wr!12345678x', CHECK_POLICY=OFF"]:
     show(s[:30], lambda: q(a, s))
-b = con(db="Shop", autocommit=True)
+b = con("boss", "Bs!12345678x", db="Shop", autocommit=True)
 setup = """
 CREATE TABLE dbo.Customers(CustomerId int IDENTITY PRIMARY KEY, Name nvarchar(80) NOT NULL, City varchar(40) NULL, Utf varchar(80) COLLATE Latin1_General_100_CI_AS_SC_UTF8 NULL, Latin varchar(40) COLLATE SQL_Latin1_General_CP1_CI_AS NULL, Salary money NULL)
 CREATE TABLE dbo.Orders(OrderId int IDENTITY(10248,1) PRIMARY KEY, CustomerId int NOT NULL REFERENCES dbo.Customers(CustomerId), OrderDate datetime NOT NULL, Shipped date NULL, At2 datetime2 NULL, Off datetimeoffset NULL, T time NULL, Total decimal(18,2) NULL, M money NULL, F float NULL, Paid bit NULL, G uniqueidentifier NULL, X xml NULL, B varbinary(10) NULL, H hierarchyid NULL, [Ngày đặt] date NULL, [Weird]]Name] int NULL, Long nvarchar(max) NULL, Old ntext NULL)
@@ -105,7 +118,7 @@ show("timeout", slow)
 time.sleep(1)
 show("still running?", lambda: q(a, "SELECT COUNT(*) FROM sys.dm_exec_requests r JOIN sys.dm_exec_sessions s ON s.session_id=r.session_id WHERE s.login_name='reader'"))
 def locked():
-    w = con(db="Shop"); q(w, "UPDATE dbo.Orders SET Total=1")
+    w = con("boss", "Bs!12345678x", db="Shop"); q(w, "UPDATE dbo.Orders SET Total=1")
     c = con("reader", "Rd!12345678x", "Shop"); q(c, "SET LOCK_TIMEOUT 2000")
     t = time.time()
     try: return q(c, "SELECT * FROM dbo.Orders")
@@ -114,7 +127,7 @@ show("locked", locked)
 show("iso", lambda: q(r, "SELECT CONVERT(char(7),OrderDate,126),CONVERT(char(10),OrderDate,126),CONCAT(YEAR(DATEADD(day,26-DATEPART(iso_week,OrderDate),OrderDate)),'-W',RIGHT(CONCAT('0',DATEPART(iso_week,OrderDate)),2)) FROM dbo.Orders"))
 show("compat", lambda: q(r, "SELECT compatibility_level, collation_name FROM sys.databases WHERE name=DB_NAME()"))
 for enc in ("off", "request", "require"):
-    show("encryption " + enc, lambda: q(con(db="master", encryption=enc), "SELECT encrypt_option FROM sys.dm_exec_connections WHERE session_id=@@SPID"))
+    show("encryption " + enc, lambda: q(con("boss", "Bs!12345678x", db="master", encryption=enc), "SELECT encrypt_option FROM sys.dm_exec_connections WHERE session_id=@@SPID"))
 open("ftds.conf", "w").write("[global]\n\tca file = system\n\tcheck certificate hostname = yes\n")
 os.environ["FREETDSCONF"] = os.path.abspath("ftds.conf")
 show("checked certificate", lambda: q(con("reader", "Rd!12345678x", "Shop"), "SELECT 1"))
