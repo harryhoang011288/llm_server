@@ -674,7 +674,8 @@ CREATE TABLE chunks (
 CREATE INDEX idx_chunks_doc ON chunks(doc_id);
 CREATE VIRTUAL TABLE chunks_fts USING fts5(text, content='chunks', content_rowid='id',
                                            tokenize='unicode61 remove_diacritics 2');
--- triggers chunks_ai / chunks_ad keep chunks_fts in sync; they index heading and text together
+-- triggers chunks_ai / chunks_ad keep chunks_fts in sync; they index heading and text together, with đ as d
+-- (the tokenizer removes all other accents). PRAGMA user_version = knowledge.WORDS; when lower, the words are indexed again at start.
 ```
 
 ### 6.4 `stats.db`
@@ -1486,7 +1487,7 @@ flowchart LR
   W --> T[passages.blocks<br/>headings, text, tables, pages]
   T --> C[passages.split<br/>up to 900 chars, headings and column names kept]
   C --> EM{embedding model ready?}
-  EM -- yes --> E[embed in batches of 16<br/>prefix 'search_document: ' for nomic]
+  EM -- yes --> E[embed in batches of 16<br/>with the model's document prefix]
   EM -- no --> K[keyword only]
   E --> S[(chunks + FTS5)]
   K --> S
@@ -1519,10 +1520,28 @@ deleting the current version cancels its pending replacement.
   - Measured on 2026-12-25 with 13 office files made for it (handbooks, price lists, contracts; English and
     Vietnamese) and 177 questions, nomic-embed v1.5: the right passage was among the five for 122 questions with
     the older splitting and for all 177 now. As PDFs: 161 and 172. 1,200 questions on Wikipedia articles: 78% and 81%.
+- **Embedding model**: `bekko-embedding-v1-a25m` (Q8, 137 MB, 384 numbers, MIT), chosen on 2026-12-25 for Vietnamese.
+  Share of 1,200 Wikipedia questions (XQuAD) with the right passage first / among the five, same passages and code:
+
+  | Question → document | nomic-embed v1.5, search before | bekko a25m, search now |
+  |---|---|---|
+  | Vietnamese → Vietnamese | 55 / 88 % | 77 / 93 % |
+  | without accents → Vietnamese | 51 / 83 % | 68 / 92 % |
+  | English → English | 81 / 92 % | 83 / 94 % |
+  | Vietnamese → English | 31 / 53 % | 74 / 91 % |
+  | English → Vietnamese | 45 / 67 % | 77 / 95 % |
+
+  It indexes about 2.5 times as fast on 4 vCPUs and needs about 250 MB of RAM. Also tried: multilingual-e5-small,
+  EmbeddingGemma 300M, nomic v2, bge-m3 and Qwen3-Embedding 0.6B: weaker, or much larger or slower for little more. A
+  reranking model (1.1 GB) added nothing. `embeddings.prefixes()` knows what other models want before a question
+  and a document. Vectors of another model than the current one are left out until their document is indexed again.
 - **Search** (`KnowledgeBase.search`): vector top-20 per collection (cosine on L2-normalized
-  float32 matrices, cached per collection) merged to a global top-20; FTS5 `MATCH` on up to 12
-  query words (OR), `ORDER BY bm25` top-20; fused with **reciprocal rank fusion** (k = 60);
-  return up to k (default 5) distinct passages from at most 40 candidates. Whitespace
+  float32 matrices, cached per collection) merged to a global top-20; FTS5 `MATCH` on up to 32
+  query words (OR), `ORDER BY bm25` top-20; fused with **reciprocal rank fusion** (k = 20). Hits by words count
+  0.3 to 1.5 times as much as those by meaning, depending on how many of the words the best ones hold, and 3 times
+  for Vietnamese typed without accents, which an embedding model reads as other words (`_word_weight`).
+  Words match with or without their accents (`grounding.unaccented`), and typed accents that match count a little more.
+  It returns up to k (default 5) distinct passages from at most 40 candidates. Whitespace
   duplicates and long passages already contained in a higher-ranked hit are skipped.
   The cosine threshold is applied before rank fusion. By default only positive vector
   scores qualify. A keyword match can independently qualify, including an exact error
@@ -1904,7 +1923,7 @@ Vision files come from the same repo (`mmproj-BF16.gguf`, then `mmproj-F16.gguf`
 the model, else where its own repository has one (known from the URL, the folder `<owner>__<repo>` or a preset with that file name).
 A model without one stays text-only. All preset file
 names (9B Q4_K_M/Q8_0, 27B Q4_K_M 16.7 GB, 35B-A3B Q4_K_M 22.0 GB, their mmproj files, the 2B/4B CPU
-presets and nomic-embed Q8_0) were checked on Hugging Face on 2026-12-20: all exist.
+presets) were checked on Hugging Face on 2026-12-20: all exist. The embedding model's link names one revision, checked on 2026-12-25.
 
 ---
 
@@ -2607,7 +2626,8 @@ tarball's top folder is stripped; cudart's libraries go next to `llama-server`, 
 its `$ORIGIN` rpath (verified with `ldd`). `engine/VERSION.txt` holds `b13528 cpu` / `b13528 cuda-12.8`.
 
 **Updates** keep: the model (unless `--model-url`/`--model-file`), its own vision file, the embedding model
-(unless `--embed-url`/`--embed-file`), ctx/parallel (unless given, or the device changed), password,
+(unless `--embed-url`/`--embed-file`; the default until December 2026, nomic-embed v1.5, is replaced by the new one
+unless config.json has `embed_chosen`, which these options set), ctx/parallel (unless given, or the device changed), password,
 keys, all other keys in config.json. The Windows installer got the same embedding-model rule.
 
 ### 23.2 Server mode: users, permissions, units
@@ -2872,7 +2892,7 @@ and the [changelog](CHANGELOG.md).
   `llama-<tag>-bin-ubuntu-cuda-<12.8|13.5>-x64.tar.gz` + `cudart-...` next to it via `$ORIGIN`, or
   `...-bin-ubuntu-x64.tar.gz`; names in `engine_asset_names`, verified against b13528), child
   process on a free localhost port, spoken to via its OpenAI API. A second instance with
-  `--embeddings` runs nomic-embed-text-v1.5 (Q8). `.py` engine paths are run with Python
+  `--embeddings` runs bekko-embedding-v1-a25m (Q8). `.py` engine paths are run with Python
   (used by the test fake).
 - **Default model**: `unsloth/Qwen3.5-9B-GGUF` → `Qwen3.5-9B-Q4_K_M.gguf` + `mmproj-BF16.gguf`
   (fallback `mmproj-F16.gguf`). Qwen3.5 small models default to thinking **off**.
@@ -2971,7 +2991,7 @@ install, all-users Python, 27B/35B-A3B GGUF file names and VRAM fit, WinSW SHA-2
 **1. Real-world verification on the target PC — run `/verify-windows`**
 - Installer end-to-end on Windows 10/11 + RTX 3070; PowerShell has only been statically checked
   (the real-parser test runs automatically on Windows).
-- File names/URLs from memory or inference: `mmproj-BF16.gguf`, `nomic-embed-text-v1.5.Q8_0.gguf`,
+- File names/URLs from memory or inference: `mmproj-BF16.gguf`, `bekko-embedding-v1-a25m-Q8_0.gguf`,
   llama.cpp release asset patterns, `--kv-unified`.
 - Qwen3.5 9B behaviour: per-request `enable_thinking`, tool-calling quality (Web/Docs), VRAM fit
   with vision + 16K + 2 slots, real embeddings search quality (tests use hash vectors).

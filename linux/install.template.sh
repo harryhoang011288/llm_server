@@ -72,7 +72,8 @@ umask 022
 SERVER_MODE=0; DOMAIN=""; ACME_EMAIL=""; TLS_INTERNAL=0; PROXY_PORT=8001
 INSTALL_DIR=""; DATA_DIR=""; PORT=8000; CTX=""; PARALLEL=""; FORCE_CPU=0; THREADS=""
 MODEL_URL=""; MODEL_FILE=""; VISION_URLS=(); EMBED_FILE=""
-EMBED_URL="https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/main/nomic-embed-text-v1.5.Q8_0.gguf"
+EMBED_URL="https://huggingface.co/hotchpotch/bekko-embedding-v1-a25m-GGUF/resolve/e66a79ccc629ecce20a9c54c55bf3d5a8d7a4b13/bekko-embedding-v1-a25m-Q8_0.gguf"
+EMBED_BEFORE="nomic-embed-text-v1.5.Q8_0.gguf"   # the default until December 2026: mainly for English, so an update replaces it
 EMBED_URL_SET=0; NO_MODEL=0; NO_VISION=0; NO_DRAFT=0; NO_EMBEDDINGS=0; API_KEY=""; API_KEY_SET=0; PASSWORD="${LLM_PASSWORD:-}"
 LISTEN_ALL=0; NO_SERVICE=0; BACKUP_DIR=""; BACKUP_KEEP=""; NO_BACKUP=0; PORT_SET=0
 ENGINE_TAG=""; ENGINE_FILE=""; CADDY_VERSION=""; CADDY_FILE=""; NO_SYSTEMD=0
@@ -480,7 +481,12 @@ main() {
         step "Getting the embedding model (for the knowledge base and apps)"
         mkdir -p "$models_dir/embeddings"
         if [ -z "$EMBED_FILE" ] && [ "$EMBED_URL_SET" = 0 ] && [ -n "$old_embed" ] && [ -f "$old_embed" ]; then
-            EMBED_PATH="$old_embed"; info "Keeping your current embedding model."
+            EMBED_PATH="$old_embed"
+            local new_embed; new_embed="$models_dir/embeddings/$(url_file "$EMBED_URL")"
+            if [ "$(basename "$old_embed")" != "$EMBED_BEFORE" ] || [ "$(json_get "$cfg_path" embed_chosen)" = true ]; then info "Keeping your current embedding model."
+            elif [ -f "$new_embed" ] || get_file "$EMBED_URL" "$new_embed"; then
+                EMBED_PATH="$new_embed"; info "Changed to one that knows Vietnamese and other languages. Your documents are indexed again by themselves."
+            else warn "Could not download the new embedding model; keeping the current one."; fi
         elif [ -n "$EMBED_FILE" ]; then
             [ -f "$EMBED_FILE" ] && gguf_ok "$EMBED_FILE" || die "--embed-file $EMBED_FILE is not a GGUF file."
             EMBED_PATH="$models_dir/embeddings/$(basename "$EMBED_FILE")"
@@ -563,7 +569,7 @@ main() {
     PARALLEL="$PARALLEL" THREADS="$THREADS" API_KEY="$API_KEY" API_KEY_SET="$API_KEY_SET" \
     TLS_INTERNAL="$TLS_INTERNAL" ACME_EMAIL="$ACME_EMAIL" \
     LISTEN_ALL="$LISTEN_ALL" SERVER_MODE="$SERVER_MODE" PROXY_PORT="$PROXY_PORT" DOMAIN="$DOMAIN" \
-    BACKUP_DIR="$BACKUP_DIR" BACKUP_KEEP="$BACKUP_KEEP" \
+    BACKUP_DIR="$BACKUP_DIR" BACKUP_KEEP="$BACKUP_KEEP" EMBED_CHOSEN="$EMBED_FILE$([ "$EMBED_URL_SET" = 0 ] || echo url)" \
     "$VENV_PY" - <<'PY'
 import json, os
 e = os.environ
@@ -594,6 +600,8 @@ if e["THREADS"]:
     cfg["threads"] = int(e["THREADS"])
 cfg["llama_server"] = e["LLAMA_SERVER"]
 cfg["model"], cfg["mmproj"], cfg["embed_model"] = e["MODEL_PATH"], e["MMPROJ_PATH"], e["EMBED_PATH"]
+if e["EMBED_CHOSEN"]:
+    cfg["embed_chosen"] = True  # updates never replace it
 if e["DRAFT_PATH"]:
     cfg["draft_model"] = e["DRAFT_PATH"]
 if e["API_KEY_SET"] == "1" or "api_key" not in cfg:
