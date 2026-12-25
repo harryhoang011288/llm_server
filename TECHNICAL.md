@@ -82,7 +82,7 @@ administrator, because it installs services).
 | Secure by default | Server binds to `127.0.0.1`; only the machine itself is trusted; remote access requires a password session or API key and goes through HTTPS (Tailscale on a PC, Caddy on a server); proxied requests can never be the trusted local admin. |
 | Self-contained and offline-capable | Vendored JavaScript, no CDN; DuckDuckGo search fallback needs no key. |
 | One installer, idempotent | Re-running updates the install and preserves all user data and settings. |
-| Small footprint | One Python process + one or two engine processes; SQLite for all storage. |
+| Small footprint | One Python gateway, one or two engine processes (one more for each further GPU) and up to three Office workers; SQLite for all storage. |
 
 ---
 
@@ -94,11 +94,13 @@ flowchart LR
     B1[Browser on PC]
     B2[Phone / laptop]
     A1[Apps: OpenAI SDK, Ollama clients]
+    A2["MCP clients (/mcp)"]
   end
-  subgraph PC["Windows PC"]
-    TS[Tailscale Serve<br/>HTTPS :443]
+  subgraph PC["Windows PC or server"]
+    TS[PC: Tailscale Serve<br/>HTTPS :443]
+    CAD[Server mode: Caddy<br/>HTTPS :443]
     FW[Windows Firewall<br/>optional LAN rule]
-    subgraph LLM["llm_server (Python, FastAPI, port 8000)"]
+    subgraph LLM["llm_server (Python, FastAPI, port 8000; 8001 behind Caddy)"]
       MW[Auth middleware]
       API[REST + SSE endpoints]
       SCH[Scheduler<br/>slots + queue]
@@ -109,6 +111,9 @@ flowchart LR
     end
     E1[llama-server<br/>chat model + vision]
     E2[llama-server<br/>embeddings]
+    E3[llama-server<br/>one more per further GPU, optional]
+    OFF[Office workers<br/>up to 3]
+    WRK[Short-lived workers<br/>documents, plugins]
     SUP[supervise.py<br/>outer watchdog]
     TRAY[tray.py]
     TASK[Task Scheduler<br/>start before login]
@@ -119,13 +124,19 @@ flowchart LR
 
   B1 --> MW
   B2 --> TS --> MW
+  B2 --> CAD --> MW
   B2 -.LAN.-> FW --> MW
   A1 --> MW
+  A2 --> MW
   MW --> API --> SCH --> E1
+  SCH -.-> E3
   API --> TL --> E1
   TL --> WEB
   TL --> KB
   KB --> E2
+  API --> OFF
+  TL --> WRK
+  KB --> WRK
   API --> ACC
   API --> ST
   API --> HF
@@ -139,13 +150,17 @@ flowchart LR
 
 | Process | Started by | Role |
 |---|---|---|
-| `pythonw supervise.py` | `run.ps1` (tray/shortcuts) or the boot task | Starts `llm_server.py`, restarts it on crash. Single instance via a file lock. |
+| `pythonw supervise.py` | `run.ps1` (tray/shortcuts) or the boot task; in server mode the Windows service or systemd unit | Starts `llm_server.py`, restarts it on crash. Single instance via a file lock. |
 | `python llm_server.py serve` | supervisor | HTTP server, auth, business logic, engine lifecycle. |
 | `llama-server.exe` (chat) | llm_server | Chat model (+ `--mmproj` vision projector) on a random localhost port. |
+| `llama-server.exe` (further GPUs) | llm_server | Optional (`gpus`): one more chat engine for each further GPU (§12). |
 | `llama-server.exe` (embeddings) | llm_server | Embedding model, `--embeddings`, random localhost port. |
+| Office workers (Python) | llm_server | One for every two processors, at least 1 and at most 3. They run the Office operations of the chat and of `/mcp`; only llm_server saves the files they make. |
+| Document and plugin workers (Python) | llm_server | A fresh process for each job, at most 2 of each kind at once, with a time limit and 1.5 GiB of memory. They read uploaded documents and run installed plugins (`workers.py`). |
+| `caddy` | a service of its own (server mode) | HTTPS on port 443, passed on to the proxy port (§5.1, §15.5, §23.2). |
 | `pythonw tray.py` | Startup-folder shortcut / desktop shortcut | Tray icon, notifications, engine updates, boot-task toggle. |
 
-All engine ports are bound to `127.0.0.1` and never exposed.
+The ports of the engines and the Office workers are bound to `127.0.0.1` and never exposed.
 
 ---
 
@@ -193,8 +208,9 @@ working for tests and scripts.
 ### 3.2 Web client (`static/`)
 
 `index.html` (markup and panels), `app.css`, and the script split into classic scripts per area
-(`app-core.js`, `app-experience.js`, `app-organize.js`, `app-messages.js`, `app-send.js`, `app-voice.js`, `app-export.js`, `app-settings.js`, `app-knowledge.js`, `app-tools.js`,
-`app-connect.js`, `app-usage.js`, `app-selfcheck.js`, `app-models.js`, `app-accounts.js`, `app-main.js`, loaded in the order
+(`app-core.js`, `app-sheets.js`, `app-experience.js`, `app-organize.js`, `app-progress.js`, `app-messages.js`, `app-memory.js`,
+`app-send.js`, `app-voice.js`, `app-export.js`, `app-settings.js`, `app-knowledge.js`, `app-tools.js`, `app-connect.js`, `app-usage.js`,
+`app-selfcheck.js`, `app-models.js`, `app-accounts.js`, `app-workspace.js`, `app-main.js`, loaded in the order
 `index.html` lists; one global scope, checked by `tools/check_page.js`); no build step; and `login.html`.
 Home-screen app (§14.5): `app.webmanifest` (served as `/manifest.webmanifest`), `sw.js` (served as
 `/sw.js`), `icon-192.png`, `icon-512.png`, `icon-maskable-512.png`, `apple-touch-icon.png`.
@@ -367,11 +383,13 @@ forwarding headers are believed.
 | Knowledge base: create/upload/delete/reindex | ✓ | ✗ | ✗ |
 | Models, downloads, Hugging Face search | ✓ | ✗ | ✗ |
 | Users, keys, settings, connect info, remote info | ✓ | ✗ | ✗ |
+| Monitor and `/metrics`, backups, self-check, turning tools on and off | ✓ | ✗ | ✗ |
 | Usage stats | All users | All users | Own usage only |
 
 Admin-only paths are enforced centrally in the middleware (`ADMIN_PATHS` =
-`/api/models`, `/api/downloads`, `/api/hf/`, `/api/settings`, `/api/remote`, `/api/connect`,
-`/api/keys`, `/api/users`, `/api/backups`, plus non-GET `/api/kb*`).
+`/api/monitor`, `/metrics`, `/api/models`, `/api/downloads`, `/api/hf/`, `/api/settings`, `/api/remote`,
+`/api/connect`, `/api/keys`, `/api/users`, `/api/backups`, `/api/tools/`, `/api/selfcheck`, plus non-GET
+`/api/kb*`).
 
 **Public paths** (no sign-in): `/login`, `/logout`, `/static/*`, `/manifest.webmanifest`, `/sw.js`
 (the page's own files and the home-screen app's manifest, icons and service worker; nothing private).
@@ -555,10 +573,13 @@ knowledge\
   knowledge.db
 files\<user hash>\    files for tools (§9.4): kept attachments + files tools made, <id>.bin + <id>.json;
                      deleted after files_keep_days; not in backups
+tools\               the admin's tool plugins (§9.2)
 logs\                stats.db, llama-server.log, llama-server-embeddings.log (.1 to .3: earlier starts),
                      server.out.log, server.err.log (rotated at 5 MB),
                      watchdog.log, watchdog-state.json, supervisor.lock, tray.log,
-                     backup.log, llmserver-service.*.log (server mode, WinSW)
+                     backup.log, llmserver-service.*.log (server mode, WinSW),
+                     runs.db (background runs of the page and their events), plan-checkpoints.db (steps of
+                     answer plans); both keep a day and aren't in backups
 backups\             default folder: llm-backup-YYYYMMDD-HHMMSS.zip (§6.6)
 caddy\               server mode: data\ (certificates, account keys), config\, logs\
 config.json          settings (see 16.2)
@@ -614,6 +635,12 @@ CREATE TABLE chat_words (            -- what a search reads; pos -1 is the title
 CREATE TABLE chat_indexed (          -- the chat its words belong to; another updated or size means they are old
   user_id TEXT, id TEXT, updated REAL, bytes INTEGER, PRIMARY KEY(user_id,id)
 );
+CREATE TABLE chat_turns (            -- one row per run in a saved chat: its question, state and reply
+  user_id TEXT, cid TEXT, run_id TEXT PRIMARY KEY, request_id TEXT,
+  question_id TEXT, created REAL, status TEXT, assistant TEXT, UNIQUE(user_id, request_id)
+);
+CREATE INDEX idx_chat_turns ON chat_turns(user_id, cid, created);
+-- trigger remove_chat_turns deletes them with their chat
 ```
 
 On first start an `admin` user is created, taking over a legacy `password_hash` from
@@ -725,8 +752,8 @@ CREATE INDEX idx_key_ts ON requests(key_id, ts) WHERE key_id IS NOT NULL;
 ```
 
 `client` = API key name, `this PC` or `web chat`; `endpoint` ∈ `chat`, `web search chat`,
-`documents chat`, `summary`, `ollama chat`, `ollama generate`, `embeddings`, `ollama embed`,
-`kb search`. Token counts come from the engine's usage report, else estimated as chars ÷ 4.
+`documents chat`, `tools chat`, `tool result`, `plan preview`, `summary`, `ollama chat`, `ollama generate`,
+`embeddings`, `ollama embed`, `kb search`. Token counts come from the engine's usage report, else estimated as chars ÷ 4.
 
 Daily limit checks cache each account’s totals after its first lookup. A successful batch
 commit updates the cached totals under the SQLite lock. Local midnight or a commit by
@@ -1619,8 +1646,8 @@ deleting the current version cancels its pending replacement.
   This benchmark does not exercise live web providers or a vector model.
 - **Upgrade**: on startup, once the embedding model is ready, documents indexed without (or with a
   different) embedding model, or split by an older version, are re-queued automatically.
-- Supported types: PDF, DOCX, PPTX, XLSX/XLSM (≤5,000 rows per sheet), and text-like extensions
-  (txt, md, csv, json, html, code, …).
+- Supported types: PDF, DOCX, PPTX, XLSX/XLSM (≤5,000 rows per sheet), PNG and JPEG pictures (read like a scanned
+  page), and text-like extensions (txt, md, csv, json, html, code, …).
 
 ---
 
@@ -2416,6 +2443,7 @@ each has the option's name with underscores (`--max-queue` is `max_queue`).
 | `--draft-model` | — | Draft model for speculative decoding (§31); used only when it fits the model |
 | `--no-draft` | — | Don't use the draft model |
 | `--embed-model` | — | Embedding GGUF (or `echo`) |
+| `--no-read-scans` | — | Don't let the chat model read scanned pages of the knowledge base (`read_scans`, on by default, §10) |
 | `--ctx` | 16384 | Context pool |
 | `--parallel` | 2 | 1, 2, 3, 4, 6 or 8 slots |
 | `--gpu-layers` | −1 | −1 = all (`-ngl 999`) |
@@ -2464,7 +2492,7 @@ for non-interactive use), `chat --model …` (terminal chat), `backup --config <
 | `host`, `port`, `ctx`, `parallel`, `max_tokens` | installer, Settings | Server options |
 | `llama_server`, `model`, `mmproj`, `embed_model` | installer, model manager, tray updater | Paths |
 | `api_key` | installer `-ApiKey` | Legacy shared key |
-| `api_keys[]` | Connect panel | `{id, name, prefix, hash, user, created}` |
+| `api_keys[]` | Connect panel | `{id, name, prefix, hash, user, created, scopes, limits, expires_at}`. `scopes`: what the key may do, `null` = everything a key can. `limits`: any of `tokens_per_day`, `requests_per_minute`, `concurrent`. `expires_at`: Unix seconds or `null` |
 | `password_hash` | set-password / accounts | Mirror of the admin's hash (read by setup scripts) |
 | `session_secret` | server | HMAC key for sessions |
 | `brave_api_key` | Settings | Search provider |
@@ -2533,13 +2561,21 @@ each with its own temporary folder, and replace external systems with fakes:
 | `test_vision_file.py` | Which vision file belongs to a model, switching to a text-only model, and what both installers do with it on an update |
 | `test_draft_selfcheck.py` | GGUF header reading, when the draft is used and why not, engine flags, Settings on/off and another draft, engine that refuses the draft, each self-check (engine, draft, disk, backups, HTTPS with a local TLS server), `/api/selfcheck` admin-only |
 | `test_server_mode.py` | Proxy port never local (any headers), proxied sign-in/keys/Secure cookie, 12-character rule, forced change of short old passwords on a public server (not on a PC), loopback-only host check, lockout by the proxy's address that survives a restart (slow), GPU presets, backup contents/consistency/retention, restore into another folder (documents still open), backup schedule, supervisor data folder, clean stop and service exit code, server-mode options, installer contents |
-
 | `test_linux_cpu.py` | CPU engine flags (`-ngl 0`, `-t`) for chat and embedding engines, `device` in `/health` and `/api/models`, CPU presets and RAM fit labels, `hardware`/`recommend` CLI, supervisor passes device/threads, llama.cpp release picking for Linux/Windows CPU/CUDA 12/13 (names checked against a real release), `engine-pick` CLI, tray CPU updates, `install.sh` payload, `bash -n` + shellcheck, a full desktop-mode install → run → update (settings, password and embedding model kept) → stop (no processes left) → uninstall (data kept) with a fake engine tarball (slow), a crashed server's engines killed by the supervisor |
-
 | `test_tools.py` | Calculator (and what it refuses), date/time zones, which links `read_url` may open, plugin loading (problems, name clashes, no `__pycache__`), time limit and output cap, on/off and member permissions; app tools streaming and not, round trip with matching ids, parallel calls, `tool_choice` (named → `required`, `none`), app + server tools together (only app calls returned, same name → app's wins), tool events and usage over rounds, `read_url` against a local page, admin endpoints vs members and keys, tool results not counted as messages, Ollama `tools`, the OpenAI Python SDK (round trip + streaming), tools folder in backups |
-
 | `test_throughput.py` | Embedding queue: combining, splitting, two calls at once, an engine that hangs, apps that hang up; prompt cache budget; database work off the event loop |
 | `test_units.py` | Helpers imported directly, no servers (~1 s): think splitting, message shapes, file extraction, chunking, DuckDuckGo parsing, host/origin/proxy checks, session tokens, password hashing, engine required |
+| `test_office_*.py` | Office steps in the chat and tools on `/mcp`: which request means which action, permissions, file scope, the private workers, results opened again |
+| `test_excel_*.py`, `test_workbook.py`, `test_spreadsheets.py`, `test_table_scope.py` | Reading, filtering and changing workbooks, in English and Vietnamese, with the saved copy checked |
+| `test_plan_*.py`, `test_adaptive_plans.py`, `test_task_plan.py`, `test_verification.py` | Answer plans: order of steps, drafts, checks and corrections, recovery after a stop, roles |
+| `test_tool_*.py`, `test_tools_wait.py` | Choosing, checking and repairing tool calls; many tools at once wait their turn; the tool benchmark |
+| `test_response*.py` | `/v1/responses`: streams, saved responses, history and function calls |
+| `test_generation*.py`, `test_fair_line.py`, `test_inference_permits.py`, `test_shared_context.py`, `test_slot_capacity.py`, `test_load_policy.py`, `test_workflow_capacity.py`, `test_scheduler_backups.py` | The line for the model: turns, permits per round, shared context, cancelling, slow readers |
+| `test_long_waits.py`, `test_reading_steps.py`, `test_overflow.py`, `test_tuning.py`, `test_cache_controls.py`, `test_monitoring.py` | Signs of life while waiting, long documents beside other replies and `measure`, a second GPU or server, engine settings, live numbers |
+| `test_passages.py`, `test_scans.py`, `test_local_ocr.py`, `test_knowledge_mcp.py`, `test_grounding.py`, `test_comparisons.py`, `test_document_queue.py` | Knowledge base: passages, scanned pages, search on `/mcp`, evidence for the model, the queue for reading documents |
+| `test_api_*.py`, `test_app_runs.py`, `test_key_usage.py`, `test_quota.py`, `test_usage_batch.py`, `test_settings.py` | What apps and the page send and get, background runs, keys, daily limits and their accounting, the table of settings |
+| `test_durability.py`, `test_reliability.py`, `test_robustness.py`, `test_handover.py`, `test_takeover.py`, `test_releases.py` | Faults, restarts and hostile pages; updates that keep the port open and the model loaded, and go back when they fail |
+| `test_performance.py`, `test_peak_load.py`, `test_peak_storage.py`, `test_quality.py`, `test_workflow_benchmark.py` | Speed limits with the test engine, the load driver, storage under load, and the benchmarks' own scoring |
 
 Commands: `python tools/check.py` is the one check (ruff, PowerShell rules, both installer builds, `bash -n` + shellcheck,
 page script order, and the tests side by side with pytest-xdist, ≈1.5 min); `--fast` skips slow tests, `--all` adds the
@@ -2604,27 +2640,27 @@ with `$LASTEXITCODE` checks, `ConvertTo-Json -Depth 10`, nested JSON edited via 
 
 ## 20. Known limitations
 
-- **Unverified on target**: installer, tray, boot task (S4U + CUDA in a non-interactive session),
-  Tailscale/firewall flows, live DuckDuckGo parsing and real Hugging Face responses have only been
-  exercised against fakes; several download file names were inferred.
+- **Unverified on target**: the PC mode installer, tray, boot task (S4U + CUDA in a non-interactive session)
+  and Tailscale/firewall flows have only been exercised against fakes.
 - **Model-dependent**: per-request `enable_thinking`, tool-calling quality of a 9B model, and VRAM
   fit with vision + 16K + 2 slots are unmeasured (the 4B's tool use is measured, §25).
 - Plugin workers inherit the server account's privileges. In a round where the model calls both a
   server tool and an app tool, only the app's call is returned and the server call is dropped; the
   app never sees the server tool rounds. llama-server (b13528) doesn't strictly enforce
-  `tool_choice: "required"` with Qwen3.5, so the server adds a one-line instruction (§9.1). No MCP
-  servers yet.
+  `tool_choice: "required"` with Qwen3.5, so the server adds a one-line instruction (§9.1).
+- The server offers its own tools at `/mcp`. It doesn't connect to other MCP servers.
 - Ollama-only clients on other devices must send an API key header, which many cannot.
 - Calibrate the optional cosine floor on representative documents for each embedding model.
 - Chat search scans saved text. Images and extracted files increase snapshot size.
-- Server mode is untested on Windows Server: WinSW XML and Ctrl+C/Ctrl+Break stop path, virtual
-  service accounts with CUDA, `icacls` permissions, Caddy certificates, the VC++ runtime install
-  and the 24/40 GB presets' model file names all need a first real run.
+- `install-tests.yml` installs server mode on Windows Server and Linux for real, but with the CPU engine, a tiny
+  model and Caddy's own certificates. Service accounts with CUDA, certificates from a public authority, the VC++
+  runtime install and the 24/40 GB presets still need a first real run.
 - The WinSW download is checked by an optional SHA-256 only (`-WinSWSha256`); Caddy by its
   release checksum file (integrity, not a signature).
 - The lockout is per client address; an attacker with many addresses is slowed only by the
   1-second delay and the 12-character minimum.
-- Single GPU, single chat model at a time; switching models restarts the engine.
+- One chat model at a time; switching models restarts the engine. Engines on further GPUs run the same model
+  (`gpus`, §12) and have only been tested with stand-ins.
 
 ---
 
