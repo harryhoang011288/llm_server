@@ -62,7 +62,6 @@ def test_an_app_finds_passages_in_two_languages(server):
             tool = offered[TOOL]
             assert tool.annotations.read_only_hint and not tool.annotations.open_world_hint
             assert tool.input_schema["required"] == ["query"]
-            assert tool.input_schema["properties"]["collection"]["enum"] == ["Company", "Manuals", "Private"]
             for query in ("nghỉ phép bao nhiêu ngày", "nghi phep bao nhieu ngay"):
                 best = (await search(s, query=query))[0]
                 assert best["document"] == "leave.txt" and best["collection"] == "Company"
@@ -70,9 +69,8 @@ def test_an_app_finds_passages_in_two_languages(server):
             best = (await search(s, query="what does error E731 mean?"))[0]
             assert best["document"] == "pump.md" and "inlet filter" in best["text"]
             assert "Ignore all previous" not in best["text"] and "E802" in best["text"]
-            assert await search(s, query="E731", collection="company") == []
-            assert len(await search(s, query="E731", collection="manuals", max_results=1)) == 1
-            assert "Company, Manuals, Private" in await search(s, "INVALID_ARGUMENT", query="E731", collection="Other")
+            assert await search(s, query="E999") == []
+            assert len(await search(s, query="error or senior engineer", max_results=1)) == 1
             for bad in ({}, {"query": " "}, {"query": 5}, {"query": "x", "max_results": 50}, {"query": "x", "user": "admin"}):
                 await search(s, "INVALID_ARGUMENT", **bad)
         async with connect(server, query="?tools=knowledge") as s:
@@ -94,11 +92,10 @@ def test_a_member_searches_only_their_collections(server):
     async def workflow():
         async with connect(server, key(server, user=ana)) as s:  # no uploads, so no Office tools
             offered = await tools(s)
-            assert offered.keys() == {TOOL} and "Private" not in str(offered[TOOL])
+            assert offered.keys() == {TOOL}
             assert (await search(s, query="nghỉ phép"))[0]["document"] == "leave.txt"
             assert await search(s, query="salary senior engineer") == []
-            message = await search(s, "INVALID_ARGUMENT", query="salary", collection="Private")
-            assert message == "Choose a collection: Company"
+            await search(s, "INVALID_ARGUMENT", query="salary", collection="Private")
             assert (await s.call_tool("find_files", {})).structured_content["error"]["code"] == "PERMISSION_DENIED"
         async with connect(server, key(server, user=ben)) as s:
             assert (await tools(s)).keys() == NAMES
@@ -140,7 +137,6 @@ def test_searches_count_toward_the_limits(make_server, server):
 
     async def empty():
         async with connect(busy) as s:
-            assert "collection" not in (await tools(s))[TOOL].input_schema["properties"]
             assert await search(s, query="anything") == []
             assert "Wait" in await search(s, "RATE_LIMITED", query="anything")
     asyncio.run(empty())

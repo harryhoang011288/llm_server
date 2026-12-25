@@ -1,5 +1,5 @@
 """Document search on /mcp: one read-only tool with the same access, limits and usage record as /v1/kb/search."""
-from typing import Annotated, Optional
+from typing import Annotated
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
@@ -17,31 +17,23 @@ MAX_TEXT = 10_000  # characters of passages in one result
 class Arguments(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
     query: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
-    collection: Optional[str] = None
     max_results: int = Field(5, ge=1, le=10)
 
 
-def schema(collections):
-    fields = {"query": {"type": "string", "description": "What to look for, in a few words"},
-              "max_results": {"type": "integer", "minimum": 1, "maximum": 10}}
-    if len(collections) > 1:
-        fields["collection"] = {"type": "string", "enum": collections, "description": "Optional: search only this one"}
-    return {"type": "object", "properties": fields, "required": ["query"], "additionalProperties": False}
+# No field for a collection: a 4B model sometimes filled it in unasked with the wrong one, and then found nothing.
+SCHEMA = {"type": "object", "required": ["query"], "additionalProperties": False, "properties": {
+    "query": {"type": "string", "description": "What to look for, in a few words"},
+    "max_results": {"type": "integer", "minimum": 1, "maximum": 10}}}
 
 
 async def search(deps, request, collections, arguments):
-    """The tool's result. `collections` are the ones this account may search, never the caller's word for it."""
+    """The tool's result. `collections` are all the ones this account may search."""
     try:
         args = Arguments.model_validate(arguments)
     except ValidationError as exc:
         return failure("INVALID_ARGUMENT", validation_message(exc))
-    chosen = collections
-    if args.collection:
-        chosen = [c for c in collections if c.casefold() == args.collection.strip().casefold()]
-        if not chosen:
-            return failure("INVALID_ARGUMENT", "Choose a collection: " + ", ".join(collections)[:400])
     try:
-        found = await find_passages(deps, request, args.query, chosen, args.max_results)
+        found = await find_passages(deps, request, args.query, collections, args.max_results)
     except HTTPException as exc:  # today's tokens are used up, or the key's own limits
         code = "QUOTA_EXCEEDED" if getattr(exc, "code", None) == "insufficient_quota" else "RATE_LIMITED"
         return failure(code, str(exc.detail))

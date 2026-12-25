@@ -29,24 +29,23 @@ collections of documents an admin adds under **Settings > Knowledge base…**. U
 for an app that needs nothing else.
 
 ```json
-{"name":"search_knowledge_base","arguments":{"query":"nghỉ phép bao nhiêu ngày","collection":"Company","max_results":3}}
+{"name":"search_knowledge_base","arguments":{"query":"nghỉ phép bao nhiêu ngày","max_results":3}}
 ```
 
 | Field | Meaning |
 |---|---|
 | `query` | What to look for, up to 1,000 characters. English or Vietnamese. Words also match without their accents, except those with `đ`. |
-| `collection` | Optional. Search only this one. Offered when the account can search more than one. |
 | `max_results` | Optional, 1 to 10 passages (default 5). |
 
-Each passage has its `document`, `collection`, `text` and, for a PDF, `page`. An exact code in the
-query, such as `E731`, must appear in the passage or the document's name, as in web chat. With no match
-the list is empty and a note says so. For scores and document IDs use
-[`POST /v1/kb/search`](TECHNICAL.md#7-http-api-reference).
+It searches every collection the account may use. Each passage has its `document`, `collection`, `text`
+and, for a PDF, `page`. An exact code in the query, such as `E731`, must appear in the passage or the
+document's name, as in web chat. With no match the list is empty and a note says so. To search one
+collection, or for scores and document IDs, use [`POST /v1/kb/search`](TECHNICAL.md#7-http-api-reference).
 
 An account finds only what it can search in web chat:
 
 - The tool is listed only when the account has a collection to search. Members need **Docs** in their
-  limits and see only their own collections, by name too.
+  limits and find only what is in their own collections.
 - It needs neither uploads nor the Office tools, so a member without those can still search.
 - A key with chosen permissions needs `mcp:invoke` and `knowledge:search`. These two alone give an app
   document search and no Office tools. Older keys without chosen permissions can search too.

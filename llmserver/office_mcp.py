@@ -572,7 +572,7 @@ class OfficeEndpoint:
             tools = [advertise(t.name, t.description, model_schema(t.parameters), t.writes, t.requires == "web")
                      for t in (shared.TOOLS.for_user(user, mcp=True) if office else ())]
             if collections:
-                tools.append(advertise(knowledge_mcp.TOOL, knowledge_mcp.DESCRIPTION, knowledge_mcp.schema(collections)))
+                tools.append(advertise(knowledge_mcp.TOOL, knowledge_mcp.DESCRIPTION, knowledge_mcp.SCHEMA))
             return types.ListToolsResult(tools=[t for t in tools if wanted is None or t.name in wanted])
 
         async def call(ctx, params):
