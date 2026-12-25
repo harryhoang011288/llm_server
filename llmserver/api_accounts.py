@@ -132,7 +132,7 @@ def register(app, deps):
             x["chats"] = auth.accounts.chat_count(u["id"])
             out.append(x)
         collections = shared.KB.collections() if shared.KB else []
-        return {"users": out, "default_limits": DEFAULT_LIMITS,
+        return {"users": out, "roles": auth.accounts.all_roles(), "default_limits": DEFAULT_LIMITS,
                 "collections": [c["name"] for c in collections], "shared_collections": [c["name"] for c in collections if c["shared"]],
                 "tools": [t["name"] for t in shared.TOOLS.listing()] if shared.TOOLS else [],
                 "office_modes": FAMILIES if shared.TOOLS and shared.TOOLS.mcp_tools else {}}
@@ -141,10 +141,10 @@ def register(app, deps):
     def create_user(body: dict, request: Request):
         try:
             u = auth.accounts.create(body.get("username", ""), body.get("password", ""),
-                                     body.get("role", "member"), body.get("limits"))
+                                     body.get("role", "member"), body.get("limits"), body.get("role_id"))
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
-        request.state.about = f"{u['username']} ({u['role']})"
+        request.state.about = f"{u['username']} ({u['role_name'] or u['role']})"
         return Accounts.public(u)
 
     @app.patch("/api/users/{uid}")
@@ -153,7 +153,7 @@ def register(app, deps):
         if body.get("second_step") is False and uid == user_of(request)["id"]:
             raise HTTPException(status_code=400, detail="Turn off your own second step in Settings, with your password")
         try:
-            fields = {k: body[k] for k in ("username", "limits", "role", "disabled") if k in body}
+            fields = {k: body[k] for k in ("username", "limits", "role", "role_id", "disabled") if k in body}
             auth.accounts.update(uid, **fields)
             if body.get("password"):
                 auth.accounts.set_password(uid, body["password"])
@@ -163,6 +163,7 @@ def register(app, deps):
             raise HTTPException(status_code=400, detail=str(e))
         new = auth.accounts.get(uid)
         changed = [label for k, label in (("username", f"now called {new['username']}"), ("role", f"now {new['role']}"),
+                                          ("role_id", f"role {new['role_name']}" if new["role_id"] else "no role"),
                                           ("disabled", "disabled" if new["disabled"] else "enabled"), ("limits", "limits"),
                                           ("second_step", "second sign-in step off")) if new[k] != old[k]]
         changed += ["new password"] if body.get("password") else []

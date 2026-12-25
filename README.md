@@ -28,7 +28,7 @@ and installs from a single script. The examples below use the v1.0.0 release fil
   - **Long-chat memory**: when the prompt exceeds its budget, the browser keeps notes for the model while you can still read the full chat
   - **Read aloud**: a Read button on answers (device voices, choosable voice and speed, optional auto-read)
   - **Models**, **Users**, **Connect an app** and **Usage** panels for the admin
-- **Accounts**: an admin plus members with their own logins, private history and daily limits
+- **Accounts**: an admin plus members with their own logins, private history and daily limits, set for each member or by role
 - **Parallel replies** (default 2 at once, 16K shared context) with a request queue
 - **Watchdog**, optional **start before login**, a **tray icon**, and engine updates (PC)
 - **Server mode**: Windows services or Linux systemd services, HTTPS through Caddy with automatic
@@ -890,8 +890,13 @@ runs first and repeat in pairs to reduce bias from cached prompts and variable r
 - **Admin:** the PC itself is always the admin, with no sign-in. Elsewhere, sign in as `admin`. An existing password becomes the admin's password. **Set password** in the Start menu changes it.
 - **Members:** the admin adds them in the chat page under **Settings > Users**. Each member gets a username and password, and can change their password under Settings, at their name. Deleting a member also deletes their chats and files.
 - **Limits** are set per member: messages per day, tokens per day, space for saved chats (500 MB unless you change it), and which features they can use (Web search, Docs and which collections, Tools and which ones, uploading files and images, Thinking). Daily message and token allowances reset at midnight. Saved chats continue to count toward storage until deleted. Memory summaries don't count as messages, and neither does an app sending back its tools' results (the tokens still count); a member gets at most 8 of these per message sent that day, so they can't be used to get past the message limit. The admin has no limits.
+- **Roles** set these limits once for several members. Under **Settings > Users > Roles**, make a role such as "Sales", choose what it allows, then pick it for people in **Users**.
+  - A change to a role counts for everyone who has it, from their next message. They don't sign in again. A reply that is being written ends as it began.
+  - A member has one role, or limits of their own. App keys of a member follow the role too.
+  - Nobody gains access when they leave a role or when you delete it: they can still do the same, with limits of their own that you can then change.
+  - A role never lets anyone manage the server. Only admins can do that, and an admin has no role.
 - **Private chats:** each person's chats are stored on the server under their account (`accounts.db` next to `config.json`). They follow that person to every device and nobody else can see them. Chats that were saved in a browser before accounts existed move into the first account that signs in there.
-- **Admin only:** models, downloads, the knowledge base (members can search the collections that are shared, or the ones you pick for them), app keys, users, search settings, and phone and home-network setup. Disabling a member, or changing their password, signs them out everywhere.
+- **Admin only:** models, downloads, the knowledge base (members can search the collections that are shared, or the ones you pick for them or their role), app keys, users, roles, search settings, and phone and home-network setup. Disabling a member, or changing their password, signs them out everywhere.
 - **App keys** belong to a user. When an app uses a key, it gets that user's limits and is counted in their usage stats. The Usage panel shows a **By user** table to the admin. Members see only their own usage.
 - A workflow releases its model slot during a tool call and competes for another turn when the result is ready. See [Replies at once](#replies-at-once) for scheduling and queue limits.
 - If long prompts need more time, set `first_token_timeout` in `config.json` and restart the server.
@@ -902,14 +907,14 @@ runs first and repeat in pairs to reduce bias from cached prompts and variable r
   - `GET /api/me`, `POST /api/me/password`
   - `GET/PUT/DELETE /api/chats/{id}`, `GET /api/chats?q=`
   - `POST /api/me/second-step/new`, `POST/DELETE /api/me/second-step`
-  - admin only: `GET/POST /api/users`, `PATCH/DELETE /api/users/{id}`, `GET /api/users/log`
+  - admin only: `GET/POST /api/users`, `PATCH/DELETE /api/users/{id}`, `GET /api/users/log`, `GET/POST /api/roles`, `PATCH/DELETE /api/roles/{id}`
 
 ## Knowledge base
 
 The server owner keeps a knowledge base in the chat page under **Settings > Knowledge base**. The owner is anyone on the PC itself, or signed in with the password.
 
 - Create **collections** (for example "Work" or "Manuals") and drop files into them: PDF, Word (.docx), PowerPoint (.pptx), Excel (.xlsx), text, Markdown, CSV or code, up to 30 MiB each. Files and their index are stored on the server in `knowledge/`.
-- **Who can search it:** only admins at first. Turn on **Members may search it** to share a collection with all members who may use documents, or pick it for one member under **Settings > Users**. Collections from before this setting stay as they were.
+- **Who can search it:** only admins at first. Turn on **Members may search it** to share a collection with all members who may use documents, or pick it for one member or a role under **Settings > Users**. Collections from before this setting stay as they were.
 - **Follow a folder:** a collection can keep itself in step with a folder on the server's machine, with the folders below it. The server looks once a minute, adds new and changed files and takes out documents whose file is gone. It only reads the folder. If the folder can't be reached or is suddenly empty, such as a drive that is off, all documents stay. Choose the folder in the page on the machine itself, at `http://127.0.0.1:8000`. From elsewhere, use an SSH tunnel: `ssh -L 8000:127.0.0.1:8000 <server>`. The server needs the right to read the folder. As a Linux service it can't see `/home`, so use a place like `/srv`.
 - **Try a search** in the box above the files. It shows the passages the model would get, without asking the model.
 - The list starts with files that need a look: ones that failed, pages that could not be read, and sheets with more than 5,000 rows. Only the first 5,000 rows can be found by a search, but totals use all of them.
@@ -980,7 +985,7 @@ The model can call tools: the server's own (they run on the server), and an app'
 
 Attachments and made files are kept on the server for 7 days, then deleted (`files_keep_days`), at most 200 MB per person (`files_quota_mb`; the oldest go first). Each person can download only their own files. In the API, send `"keep": "true"` with `/v1/files/extract` to get an `id`, put it in `"file_ids"` in the chat request, and read made files from the `files` list (`GET /api/files/{id}`).
 
-**Manage tools** (admin, Settings > Tools): switch each tool on or off for everyone, see tools that failed to load, and reload the tools folder. In **Users**, choose which tools each member may use. Only switched-on tools that someone may use are offered to the model. Small models (4B, 9B) choose better from a short list.
+**Manage tools** (admin, Settings > Tools): switch each tool on or off for everyone, see tools that failed to load, and reload the tools folder. In **Users**, choose which tools a member or a role may use. Only switched-on tools that someone may use are offered to the model. Small models (4B, 9B) choose better from a short list.
 
 **Your own tools**: put a Python file in the `tools` folder in the data folder (next to `config.json`: `%LOCALAPPDATA%\LLMServer\tools`, `C:\LLMData\tools` on a server, `/var/lib/llm-server/tools` or `~/.local/share/llm-server/tools` on Linux), then press **Reload** in Manage tools. `README.txt` in that folder shows the format:
 

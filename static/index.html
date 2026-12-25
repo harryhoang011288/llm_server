@@ -378,7 +378,7 @@
     <div class="head"><button id="toolsClose" class="round close" type="button" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button><h2 id="toolsTitle">Tools</h2>
       <div class="end"><button id="toolsReload" class="round" type="button" title="Read the tools folder again" aria-label="Reload"><svg class="icon" aria-hidden="true"><use href="#i-retry"/></svg></button></div></div>
     <div class="body">
-      <p class="note">Chat automatically offers the model every enabled tool the user may access. Choose what each member may use in Users.</p>
+      <p class="note">Chat automatically offers the model every enabled tool the user may access. Choose what a member or a role may use in Users.</p>
       <div id="toolsList" class="cells"></div>
       <p class="note">Apps can request these tools with <code>server_tools</code>. Add your own: put a Python file in the tools folder
         (see README.txt there), then press Reload. Plugins run in separate workers with the server’s privileges. Only add files you trust.</p>
@@ -395,6 +395,7 @@
         <div id="usersList" class="cells"></div>
         <section class="cells">
           <button id="userAdd" class="row action" type="button">Add member</button>
+          <button id="rolesOpen" class="row nav" type="button">Roles</button>
           <button id="logOpen" class="row nav" type="button">Activity</button>
         </section>
         <p class="note">Each person signs in with their own username and password and sees only their own chats.
@@ -402,6 +403,23 @@
       </div>
       <div data-view="form" id="userForm" hidden></div>
       <div data-view="log" data-title="Activity" id="adminLog" hidden></div>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="rolesPanel" class="sheet" aria-labelledby="rolesTitle">
+  <div class="panel">
+    <div class="head"><button id="rolesClose" class="round close" type="button" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button><h2 id="rolesTitle">Roles</h2></div>
+    <div class="body">
+      <div data-view="list" data-title="Roles">
+        <div id="rolesList" class="cells"></div>
+        <section class="cells">
+          <button id="roleAdd" class="row action" type="button">Add role</button>
+        </section>
+        <p class="note">A role says what its members may do. Set it once, then choose it for people under Users. A change counts for
+          everyone who has the role, from their next message. Only admins can manage the server.</p>
+      </div>
+      <div data-view="form" id="roleForm" hidden></div>
     </div>
   </div>
 </dialog>
@@ -618,6 +636,7 @@
 <script src="/static/app-usage.js"></script>
 <script src="/static/app-selfcheck.js"></script>
 <script src="/static/app-models.js"></script>
+<script src="/static/app-roles.js"></script>
 <script src="/static/app-accounts.js"></script>
 <script src="/static/app-workspace.js"></script>
 <script src="/static/app-main.js"></script>

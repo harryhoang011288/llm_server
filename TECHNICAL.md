@@ -185,7 +185,8 @@ It also holds the names that the tests take from it. A script imports from the m
 | `scheduler.py` | `Scheduler`, `QueueFull` | Weighted admission, shared context, adaptive limit, thread bridge, cancellation. |
 | `extract.py`, `raw_files.py` | `extract_text()`, `table_preview()`, `check_zip()`, `FileError` | PDF (pypdf), DOCX (python-docx), XLSX (openpyxl), text/code; first rows of big sheets; zip-bomb guard. Never trust the size a sheet gives (`<dimension>`): it is optional, and some programs always write `A1`. |
 | `models.py` | `ModelManager`, `gpu_memory()`, `fit_label()`, presets, engine release picking | Hardware, VRAM/CPU presets, local models, Hugging Face search/files, resumable downloads. |
-| `accounts.py` | `Accounts`, `Auth`, `DEFAULT_LIMITS`, `write_json()`, `update_json()` | Users, roles, limits, passwords, chats; identity (local/key/session), sessions, lockout; atomic settings writes. |
+| `accounts.py` | `Accounts`, `Auth`, `write_json()`, `update_json()` | Users, passwords, chats; identity (local/key/session), sessions, lockout; atomic settings writes. |
+| `roles.py`, `api_roles.py` | `DEFAULT_LIMITS`, `clean_limits()`, `save()`, `limits_for()` | What a member may do, and named roles that set it for several members (§5.3). |
 | `second_step.py`, `api_second_step.py` | `matching_step()`, `start()`, `check()` | The second sign-in step (§5.4). |
 | `audit.py` | `ACTIONS`, `record()` | The admin log (§5.8). |
 | `chat_store.py`, `chat_search.py` | `load()`, `write()`, `store()`, `MATCH` | Saved chats, one row per message, and the words a search reads. |
@@ -209,7 +210,7 @@ It also holds the names that the tests take from it. A script imports from the m
 `index.html` (markup and panels), `app.css`, and the script split into classic scripts per area
 (`app-core.js`, `app-sheets.js`, `app-experience.js`, `app-organize.js`, `app-progress.js`, `app-messages.js`, `app-memory.js`,
 `app-send.js`, `app-voice.js`, `app-export.js`, `app-settings.js`, `app-knowledge.js`, `app-tools.js`, `app-connect.js`, `app-usage.js`,
-`app-selfcheck.js`, `app-models.js`, `app-accounts.js`, `app-workspace.js`, `app-main.js`, loaded in the order
+`app-selfcheck.js`, `app-models.js`, `app-roles.js`, `app-accounts.js`, `app-workspace.js`, `app-main.js`, loaded in the order
 `index.html` lists; one global scope, checked by `tools/check_page.js`); no build step; and `login.html`.
 Home-screen app (§14.5): `app.webmanifest` (served as `/manifest.webmanifest`), `sw.js` (served as
 `/sw.js`), `icon-192.png`, `icon-512.png`, `icon-maskable-512.png`, `apple-touch-icon.png`.
@@ -401,13 +402,13 @@ forwarding headers are believed.
 | Knowledge base: create/share/upload/delete/reindex | ✓ | ✗ | ✗ |
 | Knowledge base: follow a folder | ✓ on the machine itself | ✗ | ✗ |
 | Models, downloads, Hugging Face search | ✓ | ✗ | ✗ |
-| Users, keys, settings, connect info, remote info | ✓ | ✗ | ✗ |
+| Users, roles, keys, settings, connect info, remote info | ✓ | ✗ | ✗ |
 | Monitor and `/metrics`, backups, self-check, turning tools on and off | ✓ | ✗ | ✗ |
 | Usage stats | All users | All users | Own usage only |
 
 Admin-only paths are enforced centrally in the middleware (`ADMIN_PATHS` =
 `/api/monitor`, `/metrics`, `/api/models`, `/api/downloads`, `/api/hf/`, `/api/settings`, `/api/remote`,
-`/api/connect`, `/api/keys`, `/api/users`, `/api/backups`, `/api/tools/`, `/api/selfcheck`, plus non-GET
+`/api/connect`, `/api/keys`, `/api/users`, `/api/roles`, `/api/backups`, `/api/tools/`, `/api/selfcheck`, plus non-GET
 `/api/kb*`).
 
 **Public paths** (no sign-in): `/login`, `/logout`, `/static/*`, `/manifest.webmanifest`, `/sw.js`
@@ -430,6 +431,19 @@ Admin-only paths are enforced centrally in the middleware (`ADMIN_PATHS` =
 | `uploads` | on | If off, image parts → `403`; `/v1/files/extract` → `403`. |
 | `thinking` | on | If off, `enable_thinking` forced to `false`. |
 | `tools` | all (`null`) | Server tools this member may use: `null` = every tool the admin has switched on, or a list of names. Tools with `REQUIRES = "web"` (e.g. `read_url`) also need `web`. The app's own tools (`tools` in the request) are never limited: they run in the app. |
+
+**Named roles** (`roles.py`, table `roles`) hold the same limits for several members. `users.role` is the kind of account,
+`admin` or `member`. `users.role_id` is the named role of a member, or `NULL` for limits of their own.
+
+- Everyone in a role has a copy of its limits in `users.limits`, written in the same transaction as the role. The checks above
+  read that one column and don't know about roles. A version without roles goes by the same copy after a rollback, so
+  `DATA_FORMAT` stays 2. If an admin changed those limits with it, the account keeps them and leaves the role at the next start.
+- A request goes by the limits at the moment it arrives. After a change nobody signs in again, and a reply that is already
+  being written ends with the access it began with.
+- Leaving a role, deleting it and an admin becoming a member again never add access: the copy stays as the account's own limits.
+- A role can't be combined with own limits (`400`), and an admin has none. A role holds no admin rights: `ADMIN_PATHS` asks for
+  the kind of account alone.
+- `/api/roles` refuses a limit it doesn't know and a value of the wrong kind. `/api/users` still reads both as before.
 
 The gateway reserves messages, extras and token allowances before queueing. It
 serializes admission and settlement per account. Each round of inference, including
@@ -631,8 +645,10 @@ CREATE TABLE users (
   limits TEXT,                       -- JSON, merged over DEFAULT_LIMITS (members only)
   token_version INTEGER DEFAULT 0,
   must_change INTEGER DEFAULT 0,     -- must choose a new password first (added by ALTER TABLE)
-  second_step TEXT                   -- JSON: secret, last step used, recovery code hashes (added by ALTER TABLE)
+  second_step TEXT,                  -- JSON: secret, last step used, recovery code hashes (added by ALTER TABLE)
+  role_id TEXT                       -- the member's named role; limits is then a copy of the role's (added by ALTER TABLE)
 );
+CREATE TABLE roles (id TEXT PRIMARY KEY, name TEXT NOT NULL, limits TEXT NOT NULL, created REAL);   -- named roles (§5.3)
 CREATE TABLE admin_log (n INTEGER PRIMARY KEY AUTOINCREMENT, t REAL, username TEXT, ip TEXT, action TEXT, about TEXT);
 CREATE TABLE login_failures (                    -- wrong passwords, for the lockout
   ip TEXT,                           -- the address, or password:<user id>, code:<user id>
@@ -1129,15 +1145,17 @@ An omitted, null or empty-string `format` leaves output unconstrained.
 | GET | `/api/monitor` | admin | Process counters, rolling timing percentiles, current queue depth and GPU sample. |
 | GET | `/metrics` | admin | Same measurements as Prometheus text. Metric names start with `llm_server_`. |
 | GET | `/health` | signed in | Status, model, vision, ctx, parallel, effective_parallel, queue, `engine_pid`, `watchdog`, embeddings status. |
-| GET | `/api/me` | any user | Profile, limits, `usage_today` (`messages`, `tokens`, `extras`), `local`, `via`. |
+| GET | `/api/me` | any user | Profile, limits, `role_name` (a named role), `usage_today` (`messages`, `tokens`, `extras`), `local`, `via`. |
 | POST | `/api/me/password` | user (not key) | `{current, new}`; current not required on the PC, `429` after 10 wrong ones in 15 min. Re-issues the cookie for this device. |
 | POST | `/api/me/second-step/new` | user (not key) | A new `{secret, link}` for an authenticator app. Saves nothing. |
 | POST/DELETE | `/api/me/second-step` | user (not key) | Turn it on with `{secret, code, current}` → `{recovery: [8 codes]}`, shown once / turn it off with `{current}`. |
 | GET | `/api/chats?q=` | user | Own chat metadata and folder names. Optional q, folder (empty for unfiled) and favorites=true apply before the newest 500 limit. |
 | PATCH | `/api/chats` | user | 1–500 distinct ids plus folder (≤64 printable characters, empty to unfile) and/or boolean favorite. Atomic, 404 if any chat is unavailable. |
 | GET/PUT/DELETE | `/api/chats/{id}` | user | Full chat JSON. |
-| GET/POST | `/api/users` | admin | List (with usage, chat counts, collections, default limits) / create `{username, password, role, limits}`. |
-| PATCH/DELETE | `/api/users/{id}` | admin | `{username?, limits?, role?, disabled?, password?, second_step?: false}` / delete with chats, files, running replies and saved plans. Last admin protected. |
+| GET/POST | `/api/users` | admin | List (with usage, chat counts, roles, collections, default limits) / create `{username, password, role, limits}`, or `role_id` in place of `limits`. |
+| PATCH/DELETE | `/api/users/{id}` | admin | `{username?, limits?, role?, role_id?, disabled?, password?, second_step?: false}` / delete with chats, files, running replies and saved plans. Last admin protected. `role_id: null` takes a member out of their role (§5.3). |
+| GET/POST | `/api/roles` | admin | Named roles `{id, name, limits, created, members}` (`members` is a count) / add one `{name, limits?}`. Limits left out are those of a new member. |
+| PATCH/DELETE | `/api/roles/{id}` | admin | `{name?, limits?}`: limits left out stay as they are, and everyone in the role gets the result / delete it: its members keep its limits as their own. |
 | GET | `/api/users/log?before=` | admin | The admin log (§5.8), newest first, 100 at a time: `{entries: [{n, t, username, ip, action, about}]}`. |
 | GET/POST | `/api/keys` | admin | List owner, prefix, permissions, limits, expiry and usage. Create `{name, user?, scopes?, limits?, expires_at?}` → `{name, key, user, username}`, key shown once. Only omission defaults to admin. Unknown and disabled owners return 400. |
 | DELETE | `/api/keys/{id}` | admin | Revoke. |
@@ -2293,7 +2311,7 @@ notes and the recent unsummarized turns are unchanged.
   Ordinary replies leave reasoning to the model when permitted. Continue and accounts
   without thinking permission explicitly disable it. Display settings control visibility.
   The admin's Settings > Tools switches tools on/off, shows load problems
-  and the folder, and reloads it. The Users form has "Tools this person may use".
+  and the folder, and reloads it. The forms of a user and a role have the tools they may use.
 - **Big spreadsheets**: when the server kept an attached xlsx/csv and returned a `preview`, the model
   gets only the first rows of each sheet while `analyze_table` is on (it reads the whole file); with
   the tool off it gets the whole text. A sheet too big for the context is attached with its preview
@@ -2609,6 +2627,7 @@ each with its own temporary folder, and replace external systems with fakes:
 |---|---|
 | `test_chat.py` | Streaming, usage, continue (`length`), queue 503, parallel overlap, file extraction, CORS, embeddings, engine flags, vision routing, Ollama API, settings apply |
 | `test_auth.py` | PC-only default, password migration, sessions/sign-out, lockout (slow), keys, cross-site/DNS-rebinding refusal and key apps under CORS, member permissions and limits, collection filtering, private chats, disable/password change |
+| `test_roles.py` | Named roles: their rules, an update and a rollback, only admins manage them, and each limit of a role at every way in (the page, `/v1`, Ollama, `/mcp`), also while a reply is running |
 | `test_access.py` | Which addresses are for everybody; every other one must refuse members and apps' keys |
 | `test_second_step.py` | Authenticator codes against RFC 6238, codes and recovery codes that work once, sign-in with them, lockout, ways back in; the admin log: every admin endpoint has a name in it, what it says and what it must never hold |
 | `test_chat_search.py` | Words kept with every change, chats from older versions, pictures not searched, a slow search that holds nobody up |
@@ -3093,6 +3112,7 @@ CLAUDE.md has the short version.
 - **Defaults: 2 parallel replies, 16K context, unified KV** (`-np 2 --kv-unified`) so one
   conversation can still use the whole context. The queue rotates by workload and account.
 - **Limits enforced server-side**; hiding buttons in the UI is cosmetic.
+- **Named roles are for members** (§5.3): one role per member, no mix with own limits, and no admin rights in a role.
 - **Knowledge base edits admin-only**; keys can search but never modify, nor manage keys/users.
 - **Chat history on the server per account** (privacy on shared browsers, PC↔phone sync).
 - **Offline-capable** (vendored JS; DuckDuckGo fallback needs no key).
