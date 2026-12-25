@@ -155,7 +155,7 @@ body.compact #sidebar { display: none; }
   .chat-item:hover:not(.active) { background: var(--hover); }
   .chat-item button.t:hover { background: none; }
   .chat-more { position: absolute; right: 3px; opacity: 0; }
-  .chat-item:is(:hover, :focus-within, .active):has(.chat-more) { padding-right: 31px; }
+  .chat-item:is(:hover, :focus-within, .active):has(.chat-more), .chat-item:has(.star) { padding-right: 31px; }
   .chat-item:hover .chat-more, .chat-item:focus-within .chat-more, .chat-item.active .chat-more { opacity: 1; }
 }
 @media (pointer: coarse) {
@@ -188,6 +188,8 @@ header .title { flex: 1; min-width: 0; padding: 0 4px; }
 #chatTitle { display: flex; justify-content: flex-start; gap: 3px; max-width: 100%; min-height: 0; padding: 0; background: none; color: var(--text);
   font-size: 1.0625rem; font-weight: 600; letter-spacing: -.01em; line-height: 1.4; }
 #chatTitle:disabled { opacity: 1; }
+#chatTitle { position: relative; }
+#chatTitle::after { content: ""; position: absolute; inset: -10px -6px -20px; }      /* easy to hit with a finger */
 #chatTitle .icon { width: 14px; height: 14px; color: var(--muted); stroke-width: 2.2; }
 #chatTitle:disabled .icon { display: none; }
 #titleText { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -253,6 +255,7 @@ body:not(.compact) #menuBtn, body:not(.compact) #headerNew { display: none; }
 .live .act, .live .foot time { display: none; }      /* a reply still being written */
 .foot time + .stats:not(:empty)::before { content: " · "; }
 .assistant .foot { flex: 1 1 180px; }
+@media (hover: none) { .user { margin-bottom: -10px; } }
 @media (hover: hover) {
   .actions .act:hover:not(:disabled) { background: var(--fill); color: var(--text); }
   .msg.user { margin-bottom: -18px; }

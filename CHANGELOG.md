@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Redesign the chat page and the sign-in page after Apple's design guidelines, in light and dark, for phones and computers. Buttons are easier to hit with a finger, text has more contrast, and the page follows the device's settings for less motion, less transparency and more contrast.
+- Show whole chat names in the list, grouped by date. Favorite, rename, move, save and delete are in one menu: ⋯ beside the chat, a right click or long press, or the chat's name at the top of the page.
+- Split Settings into pages with a list, as on a phone's own settings. The keyboard shortcuts are listed there too, and Ctrl+, opens it.
+- Ask in the page's own windows before deleting something and for new names. A changed password is typed twice, hidden, on a page of its own.
+- Start a new chat from the top of the page on a phone, and attach photos from its library or camera there.
 - Give apps on `/mcp` 22 simple tools instead of 35. Each does one job with a few plain fields, such as `where="Units > 20 and City = Hue"`, and has no modes. Calls with the older names still work, and `/mcp?tools=classic` lists them.
 - Restart an engine that hangs without ending. It still answered health checks, so chats timed out one after another until someone restarted the server. The server itself is now restarted too when it stops answering for about three minutes.
 - Keep the engine's last three logs as `llama-server.log.1` to `.3`. A restart after a crash used to overwrite what the engine said.

@@ -180,7 +180,7 @@ function openMenu(anchor, items, at = null) {
     if (item.title) row.title = item.title;
     row.append(Object.assign(document.createElement("span"), { textContent: item.label }));
     row.append(icon(item.checked ? "check" : item.checked === false ? "none" : item.icon));
-    row.onclick = () => { closeMenu(); report(async () => item.run()); };
+    row.onclick = () => { pop._picked = true; closeMenu(); report(async () => item.run()); };
     pop.append(row);
   }
   pop.addEventListener("keydown", e => {
@@ -192,7 +192,7 @@ function openMenu(anchor, items, at = null) {
   });
   pop.addEventListener("toggle", e => {
     if (e.newState !== "closed") return;
-    menuClosed = { anchor, at: performance.now() };
+    if (!pop._picked) menuClosed = { anchor, at: performance.now() };
     if (menu === pop) menu = null;
     if (pop.contains(document.activeElement) || document.activeElement === document.body) anchor.focus({ preventScroll: true });
     pop.remove();

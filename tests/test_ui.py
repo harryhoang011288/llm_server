@@ -244,7 +244,7 @@ def test_member_sees_limited_page(browser, make_server):
     assert request.value.post_data_json["web_search"] is False
     assert request.value.post_data_json["chat_template_kwargs"] == {"enable_thinking": False}
     send(pg, "second")
-    assert "limit of 1 messages" in pg.locator(".error").last.inner_text()
+    assert "limit of 1 messages" in pg.locator("#messages .error").last.inner_text()
     assert pg.errors == []
 
 
@@ -822,7 +822,7 @@ def test_every_sheet_fits_a_small_phone(browser, make_server):
             .filter(e => e.scrollWidth > e.clientWidth).map(e => e.id || e.className)""")
         assert not wide, (where, wide)
         small = pg.evaluate("""() => [...document.querySelectorAll('dialog[open] :is(button, select), header button, #form .tools button')]
-            .map(e => [e.id || e.textContent.trim(), e.getBoundingClientRect()]).filter(([, r]) => r.width && (r.height < 32 || r.width < 32)).map(([n]) => n)""")
+            .map(e => [e.id || e.textContent.trim(), e.getBoundingClientRect()]).filter(([n, r]) => r.width && n !== 'chatTitle' && (r.height < 32 || r.width < 32)).map(([n]) => n)""")
         assert not small, (where, small)
     fits("chat")
     foot = pg.evaluate("""() => { const last = document.querySelector('#messages').lastElementChild.getBoundingClientRect();

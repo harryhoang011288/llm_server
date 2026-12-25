@@ -67,19 +67,20 @@ Use its values to reapply earlier settings. Do not replace the whole configurati
 
 Web chat lets the model manage reasoning for ordinary replies, subject to member permissions.
 Some models always reason or never reason, depending on their template. Reply footers show timing and warn about interrupted streams and repeated
-endings. **Compare** on the latest answer shows its text alongside an earlier answer in the same chat without
+endings. **Compare with an earlier answer** in the latest answer's **⋯** menu shows its text alongside an earlier answer in the same chat without
 generating another reply. Use the filter in Models to find installed files by name.
 
 ## Chat controls
 
 While waiting, you can see your queue position. Scroll up during a reply to pause
-automatic scrolling. Select **Latest** to follow the reply again. **Stop** or
+automatic scrolling. Press the arrow above the message box to follow the reply again. **Stop** or
 **Esc** cancels a waiting request or stops a reply. Use **Continue** to resume
 from a partial answer.
 
 - Press **/** outside a text field to focus the composer, **Ctrl+K** to search
-  chats or **Ctrl+Shift+O** to start a chat. On Mac, use **Cmd** for **Ctrl**.
-- Settings includes system, light and dark themes and reasoning visibility.
+  chats, **Ctrl+Shift+O** to start a chat or **Ctrl+,** for Settings. On Mac, use **Cmd** for
+  **Ctrl**. **Settings → General** lists them all, and you can change some.
+- **Settings → General** includes automatic, light and dark themes and reasoning visibility.
   Expand or collapse reasoning on individual messages. New messages show local times.
 - After a reply finishes, copy a code block, download it as plain text or expand
   long blocks. Highlighting waits until the reply finishes.
@@ -102,7 +103,7 @@ belong to one chat and are saved and backed up with it.
 
 ### Answer planning
 
-Choose **Settings → Answer planning**. The browser remembers these choices on this device.
+Choose **Settings → Answers → Answer planning**. The browser remembers these choices on this device.
 
 | Mode | What happens |
 | --- | --- |
@@ -123,7 +124,7 @@ keep their scope. Checks can miss errors and source passages may be incomplete.
 
 ### Answer quality
 
-In **Settings → Answer profile**, choose **Balanced** for general use, **Precise** for
+In **Settings → Instructions and style → Answer profile**, choose **Balanced** for general use, **Precise** for
 short factual answers, **Coding**, **Research** or **Creative**. **Manual** keeps the
 previous behavior and is the default. Profiles add no verification pass. The model may
 still make mistakes. Check important claims against the cited passages.
@@ -147,14 +148,17 @@ still make mistakes. Check important claims against the cited passages.
 
 ### Organize and find chats
 
-- Click the star beside a saved chat, then use **Favorites** in the sidebar to find it again.
+- Saved chats are listed by date, newest first. The **⋯** button beside a chat has everything you can do
+  with it: favorite, rename, move to a folder, save as a file and delete. A right click on the chat, a long
+  press on a phone, or the chat's name at the top of the page opens the same menu.
+- Choose **All chats → Favorites** above the list to see only your favorites.
 - Choose **Select**, check one or more chats, then **Move to… → New folder** or choose an
-  existing folder. **Unfiled** removes the folder assignment. Empty folders disappear.
+  existing folder. **No folder** removes the folder assignment. Empty folders disappear.
   You can also favorite or unstar the selection. These changes follow your account across devices.
 - **Search chats** works within the selected filter. Results show the newest 500 matches.
 - **Find in this chat** searches displayed questions and answers locally. Use Enter or
   Shift+Enter for the next or previous match and Escape to close. It skips reasoning and
-  attachment contents. Use the sidebar menu to access these controls on a phone.
+  attachment contents. On a phone, the button at the top left opens the list of chats.
 
 ## Cloud server (Windows Server VM)
 
@@ -207,7 +211,7 @@ nobody needs it; the services start again with it.
 
 The context is stored at 8 bits, so these hold twice the context the same memory held before. An
 existing install keeps the context it has and simply uses less memory for it; raise it in **Settings >
-Replies at once > Context size** if you like.
+Performance > Context size** if you like.
 
 `-ModelUrl`, `-Ctx` and `-Parallel` always win, and an update keeps the model and settings you
 already have. If the preset's model can't be downloaded, the installer falls back to the 8 GB
@@ -334,7 +338,7 @@ To build the installer from changed code, run `python windows/build.py`. It writ
 
 ## Versions and updates
 
-See **Settings**, run `python llm_server.py --version`, or read `app_version` from
+See **Settings > About**, run `python llm_server.py --version`, or read `app_version` from
 `/health`. Ollama's `/api/version` continues to report its compatibility version.
 
 **Check for updates** makes one server-side GitHub request when an administrator clicks
@@ -547,8 +551,8 @@ The server still counts tokens toward usage and limits.
 - Other devices need a password session or an API key. Until one exists, only the PC can use the server.
 - For access away from home, use **Enable phone access**, which goes through Tailscale with HTTPS. Never forward a router port to the server.
 - Passwords need at least 12 characters and are stored as PBKDF2 hashes; API keys are stored as SHA-256 hashes.
-- Anyone can add a second step to their sign-in under **Settings > Second sign-in step**: a code from an authenticator app after the password. Lost the phone? Use one of the recovery codes, ask an admin to turn it off in **Users…**, or set the password again on the PC.
-- **Settings > Users… > Activity** lists what admins changed, when and from which address, for a year. It holds no passwords or keys.
+- Anyone can add a second step to their sign-in under **Settings**, your name, **Second sign-in step**: a code from an authenticator app after the password. Lost the phone? Use one of the recovery codes, ask an admin to turn it off in **Users**, or set the password again on the PC.
+- **Settings > Users > Activity** lists what admins changed, when and from which address, for a year. It holds no passwords or keys.
 - After 10 wrong passwords, sign-in from that address is locked for 15 minutes. The count is kept in `accounts.db`, so restarting doesn't reset it.
 - On a public server, an account whose older password is shorter than 12 characters can still sign in, but has to choose a new password before anything else. On a PC those passwords keep working.
 - On a server, the server listens only on 127.0.0.1 and Caddy is the only way in. Requests through Caddy arrive on their own port and never get the machine's no-login admin access, whatever headers they carry.
@@ -638,7 +642,7 @@ the saved conversation unchanged. The browser can still request and save a
 model-written summary. An oversized latest turn returns HTTP 413 so you can
 shorten the message or remove attachments.
 
-For a long report, enable **Keep working when I leave this chat** in Settings.
+For a long report, enable **Keep working when I leave this chat** in **Settings > Answers**.
 Once the server accepts the run, you can close the tab. The server saves the
 reply directly into the chat, even if no browser reconnects. Reopen it on any
 signed-in device to see progress or the saved answer. Stop cancels the run.
@@ -723,7 +727,7 @@ and requested reply would exceed the shared context. The scheduler may let one s
 context while a larger one waits. The larger request then keeps priority. Estimates
 can differ from the engine’s actual token count.
 
-By default, **2 replies are generated at once** with a **16K** shared context. That's the recommended setting for an 8 GB GPU like the RTX 3070. Further requests wait in a queue (up to 16, then "Server busy"). In the chat page, the admin can set **Settings > Replies at once** to 1, 2, 3 or 4, and change the **Context size**. The command-line equivalents are `--parallel` and `--ctx`, stored in `config.json` as `parallel` and `ctx`.
+By default, **2 replies are generated at once** with a **16K** shared context. That's the recommended setting for an 8 GB GPU like the RTX 3070. Further requests wait in a queue (up to 16, then "Server busy"). In the chat page, the admin can set **Settings > Performance > Replies at once** to 1, 2, 3 or 4, and change the **Context size**. The command-line equivalents are `--parallel` and `--ctx`, stored in `config.json` as `parallel` and `ctx`.
 
 - With more than one, llama-server runs that many slots with a **unified KV cache** (`-np N --kv-unified`). The context becomes one shared pool: a single conversation can still use all of it, but several long conversations at the same time can run out.
 - Concurrent replies can stream more slowly. A free slot still needs enough context for the next request.
@@ -799,7 +803,7 @@ parallelism. Three missing readings restore the configured limit. Active replies
 This limits new work but does not shrink the engine's allocated memory. On multi-GPU systems
 leave this off if GPU 0 does not represent the workload.
 
-Two optional controls in **Settings** apply to the llama.cpp chat engine. Both default to off.
+Two optional controls in **Settings > Performance** apply to the llama.cpp chat engine. Both default to off.
 The installed server also reads `auto_ctx` and `adaptive_draft` as booleans from `config.json`.
 Direct launches can use `LLM_AUTO_CTX` and `LLM_ADAPTIVE_DRAFT`.
 
@@ -850,7 +854,7 @@ runs first and repeat in pairs to reduce bias from cached prompts and variable r
 ## Users and limits
 
 - **Admin:** the PC itself is always the admin, with no sign-in. Elsewhere, sign in as `admin`. An existing password becomes the admin's password. **Set password** in the Start menu changes it.
-- **Members:** the admin adds them in the chat page under **Settings > Users…**. Each member gets a username and password, and can change their password under Settings. Deleting a member also deletes their chats and files.
+- **Members:** the admin adds them in the chat page under **Settings > Users**. Each member gets a username and password, and can change their password under Settings, at their name. Deleting a member also deletes their chats and files.
 - **Limits** are set per member: messages per day, tokens per day, space for saved chats (500 MB unless you change it), and which features they can use (Web search, Docs and which collections, Tools and which ones, uploading files and images, Thinking). Daily message and token allowances reset at midnight. Saved chats continue to count toward storage until deleted. Memory summaries don't count as messages, and neither does an app sending back its tools' results (the tokens still count); a member gets at most 8 of these per message sent that day, so they can't be used to get past the message limit. The admin has no limits.
 - **Private chats:** each person's chats are stored on the server under their account (`accounts.db` next to `config.json`). They follow that person to every device and nobody else can see them. Chats that were saved in a browser before accounts existed move into the first account that signs in there.
 - **Admin only:** models, downloads, the knowledge base (members can search the collections they're allowed), app keys, users, search settings, and phone and home-network setup. Disabling a member, or changing their password, signs them out everywhere.
@@ -868,7 +872,7 @@ runs first and repeat in pairs to reduce bias from cached prompts and variable r
 
 ## Knowledge base
 
-The server owner keeps a knowledge base in the chat page under **Settings > Knowledge base…**. The owner is anyone on the PC itself, or signed in with the password.
+The server owner keeps a knowledge base in the chat page under **Settings > Knowledge base**. The owner is anyone on the PC itself, or signed in with the password.
 
 - Create **collections** (for example "Work" or "Manuals") and drop files into them: PDF, Word (.docx), Excel (.xlsx), text, Markdown, CSV or code, up to 30 MiB each. Files and their index are stored on the server in `knowledge/`.
 - Each file is split into passages of about 900 characters, keeping PDF page numbers. Passages are indexed by meaning, using the embedding model, and by keywords, using SQLite's full-text search. Search combines both. Without an embedding model it uses keywords only, and documents are upgraded automatically once one is available.
@@ -976,7 +980,7 @@ Use a single header row with unique names and a values-only .xlsx, UTF-8 .csv or
 
 Attachments and made files are kept on the server for 7 days, then deleted (`files_keep_days`), at most 200 MB per person (`files_quota_mb`; the oldest go first). Each person can download only their own files. In the API, send `"keep": "true"` with `/v1/files/extract` to get an `id`, put it in `"file_ids"` in the chat request, and read made files from the `files` list (`GET /api/files/{id}`).
 
-**Manage tools** (admin, Settings > Tools…): switch each tool on or off for everyone, see tools that failed to load, and reload the tools folder. In **Users**, choose which tools each member may use. Only switched-on tools that someone may use are offered to the model. Small models (4B, 9B) choose better from a short list.
+**Manage tools** (admin, Settings > Tools): switch each tool on or off for everyone, see tools that failed to load, and reload the tools folder. In **Users**, choose which tools each member may use. Only switched-on tools that someone may use are offered to the model. Small models (4B, 9B) choose better from a short list.
 
 **Your own tools**: put a Python file in the `tools` folder in the data folder (next to `config.json`: `%LOCALAPPDATA%\LLMServer\tools`, `C:\LLMData\tools` on a server, `/var/lib/llm-server/tools` or `~/.local/share/llm-server/tools` on Linux), then press **Reload** in Manage tools. `README.txt` in that folder shows the format:
 
@@ -1033,9 +1037,9 @@ A small model of the same family (Qwen3.5 0.8B for the Qwen3.5 models) guesses t
 and the main model checks all of them in one step. The words it accepts come out together, so
 replies stream faster; the text is the same as without a draft. The installer sets one up on GPUs
 with 12 GB or more. Elsewhere: in **Models**, download `unsloth/Qwen3.5-0.8B-GGUF` →
-`Qwen3.5-0.8B-Q8_0.gguf` and press **Use as draft** on it.
+`Qwen3.5-0.8B-Q8_0.gguf` and choose **Use as draft** in its **⋯** menu.
 
-**Settings > Draft model** turns it on or off and says whether it's in use and how many of its
+**Settings > Performance > Draft model** turns it on or off and says whether it's in use and how many of its
 guesses the model kept. It is not used (and Settings says why) when the draft isn't from the main
 model's family, when it's more than a quarter of the main model's size, or with a mixture-of-experts
 model like Qwen3.5 35B-A3B. If the engine can't start with it, the server starts it without the draft.
@@ -1046,7 +1050,7 @@ the 4B model about as fast as without. Measurements: TECHNICAL.md §31.
 
 ## Self-check
 
-**Settings > Self-check…** (admin) checks the engine, the model, the draft model, the embedding
+**Settings > Self-check** (admin) checks the engine, the model, the draft model, the embedding
 engine, free disk space, backups and, on a public server, the HTTPS certificate, and says what to do
 about anything that needs a look (for example "The newest backup is 3 days old: press Back up now").
 Self-check reads the newest backup and verifies ZIP integrity. It reuses a successful check
@@ -1059,14 +1063,13 @@ tries the previous settings and shows a warning in Settings and Self-check.
 
 ## Voice input and saving a chat
 
-- **🎤** next to Send types what you say into the message box; press it again to stop, then Send as
+- The **microphone** next to Send types what you say into the message box; press it again to stop, then Send as
   usual. It appears in browsers that support speech recognition (Chrome, Edge, Safari; not Firefox) and
   only over HTTPS or on this PC. The browser turns speech into text: Chrome and Edge use Google's and
-  Microsoft's online speech services for that. Pick the language in Settings > Voice input language.
-- **⤓** next to a chat in the list saves it as **Markdown** (a .md file) or as **PDF** (the print
-  dialog opens: choose "Save as PDF"). Exports omit reasoning by default. Select **Include
-  reasoning** for a single export if you want it. This option is unavailable when reasoning
-  is hidden. Switching chats cancels dictation and keeps each chat’s draft separate.
+  Microsoft's online speech services for that. Pick the language in Settings > Voice.
+- A chat's **⋯** menu saves it as **Markdown** (a .md file) or as **PDF** (the print
+  dialog opens: choose "Save as PDF"). If the chat holds reasoning, the page asks whether to include it.
+  With reasoning hidden in Settings, it is left out without asking. Switching chats cancels dictation and keeps each chat’s draft separate.
 
 ## Backups
 
@@ -1116,7 +1119,7 @@ The search provider is set with `POST /api/settings {"brave_api_key": "..."}` (a
 
 1. Start menu > LLM Server > **Enable phone access**. This sets a password, installs Tailscale if needed, signs you in, and runs `tailscale serve --bg <port>`.
 2. Install the Tailscale app on your phone and sign in with the same account.
-3. Open the `https://<pc-name>.<tailnet>.ts.net` link, or scan the QR code shown in Settings on the PC, then sign in with your password. Sessions last 30 days.
+3. Open the `https://<pc-name>.<tailnet>.ts.net` link, or scan the QR code shown in Settings > Phone access on the PC, then sign in with your password. Sessions last 30 days.
 
 The server still listens only on 127.0.0.1. Tailscale forwards traffic to it over HTTPS, inside your private Tailscale network, so nothing is opened to the internet and you don't need to change your router.
 
