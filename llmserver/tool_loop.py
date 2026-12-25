@@ -29,7 +29,7 @@ from .tool_contract import ToolProtocolError, arguments, check_choice
 from .tool_recovery import Recovery
 from .verification import AnswerCheck, arithmetic, check_answer, clarification, _generate
 from .tool_registry import ToolRegistry
-from .workers import lookup
+from .workers import apart
 from .tool_routing import shortlist
 from .tool_schema import analysis_scope, server_spec, tool_hint
 from .table_scope import clarification_context
@@ -180,11 +180,11 @@ def _dispatch(calls, schemas, plugins, ctx, messages, cancel, recovery, rnd, gra
                 kind = "docs" if name == "search_documents" else "web" if name == "web_search" else "tool"
                 if kind == "docs":
                     query = local_query(query, messages)
-                    job = (lookup, _read_docs, args, query, collections, similarity)
+                    job = (apart, "passages", cancel, _read_docs, args, query, collections, similarity)
                 elif kind == "web":
                     queries = plan_queries(args, ctx.now(), ctx.user_text)
                     query = " · ".join(p["q"] for p in queries)
-                    job = (lookup, web_search, queries) if queries else (list,)
+                    job = (apart, "lookup", cancel, web_search, queries) if queries else (list,)
                 else:
                     query = _arg_summary(name, args)
                     job = (ToolRegistry.run, plugins[name], args, ctx, cancel)

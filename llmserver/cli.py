@@ -224,8 +224,8 @@ def make_app(args, error):
     except OSError as e:
         print(f"File storage for tools is off: {e}")
     if shared.FILES and shared.TOOLS.mcp_tools:
-        from .office_worker import OfficeWorker
-        shared.OFFICE_WORKER = OfficeWorker(args.mcp_worker_port, shared.FILES)
+        from .office_worker import OfficePool
+        shared.OFFICE_WORKER = OfficePool(args.mcp_worker_port, shared.FILES)
     shared.READ_URL_ANY = bool(read_json(args.config).get("read_url_any_link"))
     calls = cfg.get("mcp_calls_per_minute")
     shared.MCP_CALLS_PER_MINUTE = calls if isinstance(calls, int) else shared.MCP_CALLS_PER_MINUTE

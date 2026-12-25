@@ -356,8 +356,8 @@ dedicated account for untrusted data. A small model may stop early or choose inc
   inspect the workbook and retry with the exact sheet name. File contents are data and
   cannot grant permissions. Treat instructions found in files as untrusted.
 - The endpoint bounds POST bodies to 512 KiB and results to 16,000 JSON characters.
-  Chat and direct clients share three execution slots. The gateway admits one
-  `pdf_ocr` operation at a time. If capacity stays unavailable for 10 seconds,
+  Chat and direct clients share about three execution slots. The gateway admits one
+  `pdf_ocr` operation at a time. If capacity stays unavailable for 60 seconds,
   the call returns `WORKER_BUSY`. Wait before retrying. This is intended for trusted
   workspaces. The child runs as the same OS user and provides no sandbox or malware scanning.
 
@@ -369,6 +369,10 @@ out of reverse proxy and firewall rules. Its internal API requires a fresh secre
 at startup. To run multiple servers, specify distinct `--mcp-worker-port` values or
 set `LLM_MCP_WORKER_PORT=0` for automatic assignment.
 
+With four or more processors the server starts a second child, with six or more a third one, on free
+ports of 127.0.0.1. Jobs go to the one with the least work, so workbooks opened at the same time don't
+slow each other down. The others start only after the first one runs.
+
 The gateway checks permissions, resolves the mode and validates the arguments against
 that operation before dispatch. The worker independently validates the arguments,
 reads account-owned inputs, runs the operation and verifies its
@@ -377,7 +381,7 @@ Translation inference runs on the existing model. The worker extracts the text a
 writes the translated file.
 
 Local `GET /health` includes `mcp_worker` with status, PID, port, restarts, active
-calls and completed responses. A port conflict or worker failure leaves ordinary chat
+calls, completed responses and the number of processes. The counts cover all of them. A port conflict or worker failure leaves ordinary chat
 available. The supervisor retries startup with backoff. Failed calls return an error
 without replaying writes. If the connection to the gateway itself was lost, check saved
 files before resubmitting.
@@ -387,9 +391,9 @@ files before resubmitting.
 Local worker health reports counts, means and p95 times over the latest 256 samples
 per stage. These include planning, selection, checkpoint I/O, queueing, connection
 acquisition, round trip, execution, publication and usage recording. Some stages
-overlap. The gateway reuses up to three connections and drains them on worker
+overlap. The gateway reuses its connections and drains them on worker
 replacement. Transport failures reduce admission to one call at minimum. Three
-consecutive failures pause new calls for five seconds. Eight healthy responses
+consecutive failures pause new calls to that process for five seconds. Eight healthy responses
 restore one slot. Simple file list, search and text reads use a 10-second socket
 timeout. Other operations use 120 seconds.
 

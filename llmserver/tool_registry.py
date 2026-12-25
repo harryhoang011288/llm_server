@@ -8,7 +8,7 @@ import threading
 from typing import List, Optional
 
 from .paths import HERE
-from .workers import capacity, run_job
+from .workers import apart, run_job
 from .office_pool import FAMILIES, PUBLIC
 from .accounts import read_json, update_json
 from .builtin_tools import builtin_tools
@@ -244,22 +244,6 @@ class ToolRegistry:
     def run(tool: Tool, args: dict, ctx: ToolContext, cancel=None) -> str:
         if getattr(tool, "plugin", None):
             return run_plugin(tool, args, ctx, cancel)
-        # Lightweight built-ins share gateway state. Hold capacity in the
-        # executing thread until it exits, even after a caller timeout.
-        box = {}
-
-        def target():
-            try:
-                with capacity("builtin"):
-                    box["out"] = tool.func(args, ctx)
-            except BaseException as e:
-                box["err"] = e
-
-        th = threading.Thread(target=target, daemon=True, name=f"tool-{tool.name}")
-        th.start()
-        th.join(tool.timeout)
-        if th.is_alive():
-            raise TimeoutError(f"no answer within {tool.timeout:g} s")
-        if "err" in box:
-            raise box["err"]
-        return format_result(tool, box.get("out"))
+        # Lightweight built-ins share gateway state.
+        out = apart("builtin", cancel, tool.func, args, ctx, timeout=tool.timeout)
+        return format_result(tool, out)

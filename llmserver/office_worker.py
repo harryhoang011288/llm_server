@@ -4,6 +4,7 @@ import asyncio
 import http.client
 import json
 import logging
+import math
 import multiprocessing
 import os
 import secrets
@@ -21,6 +22,8 @@ log = logging.getLogger(__name__)
 HOST = "127.0.0.1"
 MAX_REQUEST = 2 * 1024 * 1024  # includes cached research evidence and expanded chat arguments
 MAX_RESPONSE = MAX_FILE_BYTES + 128 * 1024
+AT_ONCE = 3  # Office jobs in all worker processes together, about
+WAIT = 60    # seconds a job waits for a free place
 
 
 def _execute(files, body):
@@ -48,7 +51,7 @@ def _execute(files, body):
     return json.dumps(result, ensure_ascii=False, allow_nan=False).encode() + b"\n" + raw
 
 
-def _serve(listener, control, token, root, days):
+def _serve(listener, control, token, root, days, most):
     import uvicorn
     from starlette.requests import Request
     from starlette.responses import Response
@@ -60,7 +63,7 @@ def _serve(listener, control, token, root, days):
     operations()  # load the registry before signaling readiness
     authorization = ("Bearer " + token).encode()
 
-    slots = threading.BoundedSemaphore(3)
+    slots = threading.BoundedSemaphore(most)
 
     def execute_job(body):
         with slots:
@@ -111,14 +114,17 @@ def _serve(listener, control, token, root, days):
 
 
 class OfficeWorker:
-    def __init__(self, port, files):
+    """One private process, its port and its jobs."""
+
+    def __init__(self, port, files, most=AT_ONCE):
         self.port, self.files = port, files
         self._stop = threading.Event()
         self._first = threading.Event()
         self._thread = threading.Thread(target=self._supervise, name="office-supervisor", daemon=True)
         self._lock = threading.Lock()
         self._capacity = threading.Condition(self._lock)
-        self._limit = 3
+        self._limit = self._most = most
+        self._waiting = 0
         self._ocr_active = 0
         self._idle = []
         self._reused = self._failures = self._healthy = 0
@@ -171,7 +177,7 @@ class OfficeWorker:
             listener.bind((HOST, self.port))
             self.port = listener.getsockname()[1]
             proc = ctx.Process(target=_serve, name="office-worker", daemon=True,
-                               args=(listener, child, token, self.files.root, self.files.keep / 86400))
+                               args=(listener, child, token, self.files.root, self.files.keep / 86400, self._most))
             proc.start()
             child.close()
             try:
@@ -222,9 +228,18 @@ class OfficeWorker:
         def available():
             return not self._target or (self._active < self._limit and not (ocr and self._ocr_active))
 
+        cancel = getattr(store, "cancel", None)
+        end = time.monotonic() + WAIT
         with measure("worker_queue"), self._capacity:
-            if not self._capacity.wait_for(available, 10):
-                raise OfficeError("WORKER_BUSY", "The Office worker is busy. Try again shortly.")
+            self._waiting += 1
+            try:
+                while not self._capacity.wait_for(available, .1 if cancel else WAIT):
+                    if cancel and cancel.is_set():
+                        raise OfficeError("CANCELLED", "Stopped before it started.")
+                    if time.monotonic() >= end:
+                        raise OfficeError("WORKER_BUSY", "The Office worker is busy. Try again shortly.")
+            finally:
+                self._waiting -= 1
             target = self._target
             if not target or time.monotonic() < self._retry_at:
                 raise OfficeError("WORKER_UNAVAILABLE", "Office worker unavailable.")
@@ -239,7 +254,7 @@ class OfficeWorker:
                     self._healthy += 1
                     self._failures = 0
                     if self._healthy >= 8:
-                        self._limit = min(3, self._limit + 1)
+                        self._limit = min(self._most, self._limit + 1)
                         self._healthy = 0
             if "attachment" in result:
                 name, ext = result.pop("attachment")
@@ -307,3 +322,48 @@ class OfficeWorker:
         finally:
             if conn:
                 conn.close()
+
+
+class OfficePool:
+    """The Office workers of a server. Their work is plain Python, and one process has only one processor for that: jobs
+    at the same time slowed each other down. The others start once the first one runs, and never without it."""
+
+    def __init__(self, port, files, count=None):
+        count = count or max(1, min(AT_ONCE, (os.cpu_count() or 1) // 2))
+        most = math.ceil(AT_ONCE / count)
+        self.workers = [OfficeWorker(0 if i else port, files, most) for i in range(count)]
+        self._helper = threading.Thread(target=self._start_others, name="office-start", daemon=True)
+
+    def _start_others(self):
+        first = self.workers[0]
+        first._first.wait()
+        if first._target:
+            for worker in self.workers[1:]:
+                if not worker._stop.is_set():
+                    worker.start()
+
+    def start(self):
+        self.workers[0].start()
+        self._helper.start()
+
+    def close(self):
+        for worker in self.workers:
+            worker._stop.set()
+        self._helper.join(1)
+        for worker in self.workers:
+            if worker._thread.is_alive():
+                worker.close()
+
+    def call(self, op, arguments, store):
+        ready = [w for w in self.workers if w._target and time.monotonic() >= w._retry_at]
+        if op == "pdf_ocr" or not ready:  # reading scans needs much memory: one at a time
+            return self.workers[0].call(op, arguments, store)
+        return min(ready, key=lambda w: w._active + w._waiting).call(op, arguments, store)
+
+    def snapshot(self):
+        first, *others = (w.snapshot() for w in self.workers)
+        for other in others:
+            for key in ("ocr_active", "reused", "restarts", "active", "completed"):
+                first[key] += other[key]
+        first["limit"] += sum(o["limit"] for o in others if o["pid"])
+        return {**first, "processes": sum(bool(w["pid"]) for w in (first, *others))}
