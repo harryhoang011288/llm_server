@@ -153,7 +153,7 @@ All engine ports are bound to `127.0.0.1` and never exposed.
 
 ### 3.1 `llm_server.py` and the `llmserver/` package
 
-`llm_server.py` is the entry point the installers and scripts run (`serve`, `chat`, `set-password`, …).
+`llm_server.py` is the entry point the installers and scripts run (`serve`, `chat`, `set-password`, `measure`, …).
 It explicitly imports legacy names from `llmserver/`, so `llm_server.<name>` keeps
 working for tests and scripts.
 
@@ -186,6 +186,7 @@ working for tests and scripts.
 | `api_generation.py` | `GenerationResponse`, `collect` | Queue admission and disconnect handling for both APIs. |
 | `api_accounts.py`, `api_kb.py`, `api_files.py`, `api_chat.py`, `api_ollama.py`, `api_admin.py` | `register(app, deps)` each | Endpoints per area: sign-in, chats, users, keys, stats, the page; knowledge base; files; OpenAI API; Ollama API; admin areas. |
 | `cli.py` | `main()`, `serve()`, `set_password()` | `serve`, `chat`, `set-password` and the other CLI modes. |
+| `measure.py` | `run()`, `long_document()`, `at_once()` | `measure`: tries reading steps and replies at once with the real model, to choose settings by (§12). |
 | `state.py`, `paths.py` | `KB`, `TOOLS`, `FILES`, `SETTINGS`; `HERE` | Objects set at start (always `from . import state as shared`); the app folder. |
 
 ### 3.2 Web client (`static/`)
@@ -212,6 +213,7 @@ themes), qrcode-generator. See [section 14](#14-web-client).
 | `enable-phone.ps1` | Tailscale setup and `tailscale serve`. |
 | `enable-lan.ps1` | LAN binding and firewall rule. |
 | `set-password.ps1` | Admin password via CLI. |
+| `measure.ps1` | Stops the server, runs `llm_server.py measure`, starts it again. |
 | `uninstall.ps1` | Removal with optional data retention. |
 
 ---
@@ -501,7 +503,7 @@ downloads and the knowledge base. It also records admins signing in, addresses l
 password and second-step changes by every account. The middleware writes one line after a request that worked, with the
 time, the account, the address, the action from `ACTIONS` and what it was about, such as a name. It never records request
 bodies, passwords, keys or other secrets. Lines are kept for a year, 20,000 at most. Admins read them under
-Settings > Users… > Activity. An admin of the PC itself can still edit the database file.
+Settings > Users > Activity. An admin of the PC itself can still edit the database file.
 
 ---
 
@@ -525,7 +527,7 @@ engine\              llama.cpp CUDA build (+ cudart DLLs), VERSION.txt
 caddy\               server mode: caddy.exe, Caddyfile, VERSION.txt, caddy-service.exe/.xml (WinSW)
 llmserver-service.exe/.xml   server mode: WinSW wrapper for the LLMServer service
 data-dir.txt         only when the data folder is elsewhere
-*.ps1                run, stop, uninstall, enable-*, set-password
+*.ps1                run, stop, uninstall, enable-*, set-password, measure
 ```
 
 Data folder (on a PC usually the same folder, so it also holds the program folder's entries):
@@ -1055,7 +1057,7 @@ An omitted, null or empty-string `format` leaves output unconstrained.
 | GET | `/api/connect` | admin | Public (server mode), local, LAN and Tailscale URLs, model, embeddings status. |
 | GET/POST | `/api/backups` | admin | List backups and the last result / make one now (`400` when backups are off). |
 | GET | `/api/remote` | admin | Tailscale installed/serving status and URL. |
-| GET/POST | `/api/settings` | admin | `brave_api_key`, `parallel` (1/2/3/4), `ctx` (2K–128K), `draft` (on/off), `draft_model` (path in the models folder, `""` = none); applying parallel/ctx/draft restarts the engine (`409` while busy). GET also returns `draft`: `{use, model, reason, enabled, drafted, accepted}` (§31). |
+| GET/POST | `/api/settings` | admin | `brave_api_key`, `parallel` (1/2/3/4/6/8), `ctx` (2K–128K), `draft` (on/off), `draft_model` (path in the models folder, `""` = none); applying parallel/ctx/draft restarts the engine (`409` while busy). GET also returns `draft`: `{use, model, reason, enabled, drafted, accepted}` (§31). |
 | GET | `/api/selfcheck` | admin (not key) | Runs the self-check (§31) → `{checks: [{id, name, status: ok/warn/fail/off, detail, fix, action?}], summary, time}`. |
 | GET | `/api/stats?days=30` | user | Totals, by day/model/client/endpoint/user; members get only their own (`mine: true`). |
 | GET | `/api/tools` | user | The server tools this account may use (`name`, `description`, `source`). The admin (not with a key) gets every tool with `enabled`, `available`, `requires`, `parameters`, `timeout`, plus `problems` (files that failed to load) and `folder`; `can_edit` says which. |
@@ -1681,6 +1683,30 @@ The driver stops on a wrong answer, an undrained queue, a database error or an u
 restart. Use the separate `--expect-overload` run with a small queue to exercise refusal.
 Synthetic short answers do not predict throughput for long generations.
 
+### Reading steps and `measure`
+
+The engine works in steps. Each step holds one token for every reply being written and up to `--batch-size` tokens of
+prompts, so the other replies stop while a long document is read. With more than one reply at once the server therefore
+reads in steps of 512 on a GPU (the engine's own default is 2,048) and 128 on a CPU without a vision file
+(`tuning.reading_steps`). A batch pair in the settings, `--auto-batch` or a batch option in `llama_args` win, and with
+one reply at once the engine's default stays. Measured on a 4-core CPU with a small model and a document of 2,616 tokens
+next to a running reply:
+
+| Steps (logical/physical) | Document read in | Words of the other reply meanwhile | Its longest silence |
+|---|---|---|---|
+| 2048/512 (before) | 10.4 s | 4 | 7.1 s |
+| 512/512 | 10.6 s | 7 | 3.0 s |
+| 256/256 | 11.0 s | 12 | 1.5 s |
+| 128/128 | 10.8 s | 22 | 0.8 s |
+
+The best numbers depend on the GPU and the model, so `llm_server.py measure --config <file> [--save]` tries them there.
+`measure.ps1` and `measure.sh` stop the server for it and start it again. It loads the configured model with three step
+sizes and lets a long document arrive next to a running reply. It takes the size with the shortest silence that reads at
+least 90% as fast as the fastest. Then it writes 1, 2, 4, 6 and 8 replies at once, with and without the draft model. It
+takes the highest number that adds at least 10% to the total speed and leaves each reply 10 tokens/s. `--save` writes
+`batch_size`, `ubatch_size`, `parallel` and, with a draft model, `draft` to `config.json`. It refuses to run next to the
+server, since both would share the GPU.
+
 ### GPU prompt batches and prefix reuse
 
 Opt in with `--auto-batch` or `LLM_AUTO_BATCH=1`. GPU starts with four slots or less than 8 GiB free use
@@ -1817,13 +1843,13 @@ can revoke an individual key independently of its owner's sessions.
 
 | Mechanism | Detail |
 |---|---|
-| Slots | Weighted rotation with an event per waiter and a separate admission limit. The default is **2** and the options are 1/2/3/4. `LlamaServerBackend` and `EchoBackend` both run in parallel. |
+| Slots | Weighted rotation with an event per waiter and a separate admission limit. The default is **2** and the options are 1/2/3/4/6/8. `LlamaServerBackend` and `EchoBackend` both run in parallel. |
 | Queue | Up to `--max-queue` (64) waiting requests, 256 MB together; beyond that `503 Server busy`. |
 | Who asks | An account in the page, each of its app keys, and its apps without a key take turns separately (`api_generation.way_in`). |
 | Share of the queue | Nobody may have more waiting requests than places are still free. One asker gets 33 of 64, a second one about half of the rest, and so on, so there is room for the next one. |
 | Refusal | `Retry-After` is the time in which half of the queue will have moved on, from the last 32 model rounds (1 to 60 s; the OpenAI library waits no longer). The chat page sends again every few seconds for ten minutes. |
 | Background work | Never holds the last place at the model when there are two or more, and has at most half of the seats (requests at work, below). |
-| Context | `-c ctx` is one pool; with parallel > 1 `--kv-unified` lets a single conversation use the full context, but simultaneous long conversations share it. Default 16K. Stored at 8 bits (`q8_0`, §11.1). |
+| Context | `-c ctx` is one pool; with parallel > 1 `--kv-unified` lets a single conversation use the full context, but simultaneous long conversations share it. A reply reserves its usual length, not `max_tokens` (below). Default 16K. Stored at 8 bits (`q8_0`, §11.1). |
 | Long chats | Server selects notes and recent complete turns from saved chats. Browser summaries remain available (§14.3). |
 | Resizing | Applying new parallel/ctx requires an idle server (`409` otherwise) and restarts the engine. |
 
@@ -1843,8 +1869,16 @@ An asker who had no turn for 30 seconds goes first, the longest wait before the 
 last turn doesn't count. It used to: an app with 15 waiting requests then went before everybody else, since
 all of them were old. When the workflow limit is reached,
 only returning rounds are eligible. Positions are estimates that can change as requests arrive.
-The engine context counter charges estimated text, tool schemas, 2,048 tokens per
-image and requested output. A large winner waits for capacity to drain and may
+The engine context counter charges estimated text (four bytes a token, but one token for each digit), tool
+schemas, 2,048 tokens per image and the reply. For the reply it counts the usual length: 1,024 tokens at first, then
+what three of the last four replies needed, at least 256 and at most `max_tokens`. A reply that gets longer reserves
+256 more at a time, and nobody else starts until there is room again. If the context runs out after all, llama.cpp
+b13528 and later pause the newest reply, read it again once another one has ended and go on where it was.
+`LlamaServerBackend.paused` sees that in `/slots`, and the silence then doesn't count for the timeouts (for 15 minutes
+at most). Older engines end all replies with an error instead, and a round with a picture can't be paused. Both
+reserve the whole `max_tokens`, as before. `pauses` is set from the version in the engine's `/props`.
+`tools/check_pause.py` checks it with a real engine, and the install tests on GitHub run it.
+A large winner waits for capacity to drain and may
 occupy the entire pool. Later rounds refresh the estimate after tools return.
 Quota reservation uses separate conservative accounting.
 
@@ -1863,7 +1897,7 @@ context, queue and workload at each of `--parallel 2`, `--parallel 3` and
 `--parallel 4`. Keep batch defaults for the initial comparison. Repeat with
 `--batch-size 512 --ubatch-size 128` to test smaller prompt batches. Both
 options are also available on the server. A reduced context on reload caps
-both sizes. Health reports the explicit batch settings, or null when left
+both sizes. Health reports the batch settings, or null when left
 to the engine. Record peak memory, correct completions, first text, throughput
 and tail latency before choosing settings. Keep enough room for other GPU jobs.
 
@@ -2039,9 +2073,34 @@ give-up.
 
 ### 14.1 Structure
 
-`index.html` (markup), `app.css` and the `app-*.js` scripts (§3.2). Panels: sidebar (chats, search), chat controls (assistant, Docs, answer planning), Settings (instructions, temperature, max tokens,
-reasoning display, read-aloud, performance, account, phone access), modals (Models, Knowledge
-base, Tools, Users, Connect an app, Usage, Assistants).
+`index.html` (markup), `app.css` and the `app-*.js` scripts (§3.2). Beside or over the chat: the
+sidebar (chats, search). Under it: the message box with its controls (attach, Docs, assistant, voice).
+Everything else opens in a *sheet*: Settings, Models, Knowledge base, Tools, Users, Connect an app,
+Usage, Self-check, Assistants, the second sign-in step, the password, the plan editor and Canvas.
+
+**Look and behaviour** follow Apple's Human Interface Guidelines, with this project's own name, logo and
+icons. Nothing of Apple's is included: no San Francisco font (`system-ui` picks each device's own), no
+SF Symbols. The rules that keep new parts in line:
+
+- **Colors and sizes** are variables at the top of `app.css`. `light-dark()` picks by `color-scheme`, which
+  the Theme setting sets, so a rule is written once. Text keeps a contrast of 4.5:1.
+- **Pressable things** are at least `--hit` high: 32 px with a mouse, 44 px with a finger
+  (`pointer: coarse`). Text sizes are in `rem` and follow the browser's setting.
+- **Translucent glass** (`.glass`) is only for what floats over the chat: the header's buttons, the message
+  box, menus and questions. The messages scroll under these bars; `app-experience.js` measures them into
+  `--head` and `--foot`.
+- **Icons** are `<symbol>`s at the top of `index.html`, used with `icon("name")` in scripts. An icon alone on
+  a button needs a label (`iconBtn`).
+- **Sheets** (`app-sheets.js`) are `<dialog class="sheet">`: a window on a computer, from the bottom edge on
+  a phone, where a pull down on the title closes them. One shows at a time: a row in Settings closes
+  Settings and opens the other sheet with a Back button (`fromSettings`). Pages inside a sheet are its
+  `[data-view]` parts (`showView`). Esc, or Back on Android, goes one step back.
+- **Lists** in sheets are `.cells` with `.row`s, or `listRow()` for a name with details and buttons. What isn't
+  needed often is in the row's `⋯` menu (`moreBtn`).
+- **Questions** use `ask()` and `say()`, never the browser's `alert`, `confirm` or `prompt`. The button names
+  the action, and something that deletes never has the focus.
+- Motion, transparency, contrast and Windows' contrast themes follow the device's settings (the end of
+  `app.css`).
 
 ### 14.2 State and persistence
 
@@ -2102,28 +2161,31 @@ notes and the recent unsummarized turns are unchanged.
 - Images resized to ≤1280 px JPEG (q 0.85) before upload; max 4 per message.
 - Reasoning shown collapsed/expanded/hidden; history sent back to the model contains answers only.
 - Read aloud: Markdown stripped, split into ≤220-character chunks for `speechSynthesis`.
-- **Voice input** (`app-voice.js`): a 🎤 button beside Send when the browser has `SpeechRecognition`
+- **Voice input** (`app-voice.js`): a microphone button beside Send when the browser has `SpeechRecognition`
   (Chrome, Edge, Safari; not Firefox) and the page is a secure context (HTTPS or this PC; plain http on
   a LAN address hides it). Interim results fill the message box (appended to what was typed); press
-  again to stop; Send stops it and ignores late results. Language: Settings > Voice input language
+  again to stop; Send stops it and ignores late results. Language: Settings > Voice > Voice input language
   (`llm_voiceLang`, default the device's). Chrome and Edge send the audio to Google's / Microsoft's
   speech service; nothing goes through this server.
-- **Save a chat** (`app-export.js`, ⤓ next to a chat in the list): **Markdown** builds a `.md` file in the
+- **Chat menu** (`chatMenu()` in `app-messages.js`): favorite, rename, move, save and delete, from `⋯` beside a
+  chat in the list, a right click or long press on it, or the chat's name in the header.
+- **Save a chat** (`app-export.js`, in that menu): **Markdown** builds a `.md` file in the
   browser (You/Assistant headings, attachments named, images noted not embedded, reasoning in a
-  collapsed `<details>` unless Reasoning is set to Hidden, sources as a numbered list). **PDF** lays the
+  collapsed `<details>` if you choose to include it, sources as a numbered list). **PDF** lays the
   chat out in `#printView` (print CSS shows only it) and opens the print dialog: "Save as PDF" on
   desktop, Android and iOS. No PDF library; the suggested file name is the chat title.
-- **Self-check** (Settings > Self-check…, admin): runs `GET /api/selfcheck` and lists each check with
+- **Self-check** (Settings > Self-check, admin): runs `GET /api/selfcheck` and lists each check with
   what to do; the Backups row has **Back up now**.
 - Permissions: admin-only controls and disallowed features are hidden for members (cosmetic;
   the server enforces).
-- Mobile (< 800 px): two-row header, sidebar as overlay, Models button moves into Settings.
+- Phone and narrow windows (800 px or less): the sidebar lies over the chat, sheets come from the bottom
+  edge, and Settings shows its list or one page. Below 480 px the theme button gives way to Settings > General.
 - **Automatic tools**. For ordinary replies, `app-send.js` requests server tools and
   supplies the browser’s time zone. Web search depends on account access. **Docs**
   controls collection search. Continue skips automatic server tools and web search.
   Ordinary replies leave reasoning to the model when permitted. Continue and accounts
   without thinking permission explicitly disable it. Display settings control visibility.
-  The admin's **Manage tools…** (also Settings > Tools…) switches tools on/off, shows load problems
+  The admin's Settings > Tools switches tools on/off, shows load problems
   and the folder, and reloads it. The Users form has "Tools this person may use".
 - **Big spreadsheets**: when the server kept an attached xlsx/csv and returned a `preview`, the model
   gets only the first rows of each sheet while `analyze_table` is on (it reads the whole file); with
@@ -2320,7 +2382,7 @@ each has the option's name with underscores (`--max-queue` is `max_queue`).
 | `--no-draft` | — | Don't use the draft model |
 | `--embed-model` | — | Embedding GGUF (or `echo`) |
 | `--ctx` | 16384 | Context pool |
-| `--parallel` | 2 | 1, 2, 3 or 4 slots |
+| `--parallel` | 2 | 1, 2, 3, 4, 6 or 8 slots |
 | `--gpu-layers` | −1 | −1 = all (`-ngl 999`) |
 | `--kv-cache` | `q8_0` | Chat engine KV cache type: `f16`, `q8_0`, `q4_0` (§11.1) |
 | `--host` / `--port` | 127.0.0.1 / 8000 | |
@@ -2486,7 +2548,7 @@ with `$LASTEXITCODE` checks, `ConvertTo-Json -Depth 10`, nested JSON edited via 
 | Engine restarted by itself | `logs\llama-server.log.1` | What the engine said before it crashed or hung; Self-check names the reason. |
 | "Model failed to load" | `logs\llama-server.log` | Out of VRAM (lower context, 1 slot, `-NoVision`), unsupported architecture (update engine), wrong file. |
 | Stuck on "loading model" | `logs\llama-server.log` | Large model still loading; engine may have stalled — watchdog restarts after ~2 min. |
-| Phone can't connect | Settings > phone section | Tailscale not signed in on phone/PC, HTTPS not enabled for the tailnet, PC asleep. |
+| Phone can't connect | Settings > Phone access | Tailscale not signed in on phone/PC, HTTPS not enabled for the tailnet, PC asleep. |
 | LAN device can't connect | Windows network profile | Network set to Public; firewall rule missing; IP changed (reserve it in the router). |
 | "Only this PC can use the server" | — | No password or key yet: Start menu > Set password, or create a key. |
 | `403` "Requests from other websites don't get this PC's admin access" | — | A browser/Electron app on the PC sent a foreign `Origin`, or the page was opened by a name other than `127.0.0.1`/`localhost` (§5.6) → open it at `http://127.0.0.1:<port>`, or give the app an API key. |
@@ -2693,6 +2755,7 @@ helper.
 | `run.sh` | Server: `systemctl start` both units, or the setpriv fallback. Desktop: the user unit, else `setsid -f` supervisor. Waits for `/health`. |
 | `stop.sh [--all]` | `systemctl stop` (server) / user unit stop, then stops by exact argument match: python processes running `app/supervise.py`, then `app/llm_server.py`, then any process whose executable is under `engine/`; `--all` also Caddy. Never matches a shell that merely mentions the path. |
 | `set-password.sh` | `llm_server.py set-password` (server: as `llmserver` via `runuser`, needs sudo). 12+ characters. |
+| `measure.sh [--save]` | Stops the server, runs `llm_server.py measure` (server: as `llmserver`, needs sudo), starts it again. |
 | `uninstall.sh [--yes-delete-data]` | Stops and removes units (and ufw rules), removes the program; asks before deleting data and backups (non-interactive: keeps them); keeps the service users unless data is deleted. |
 
 ### 23.5 Process handling on POSIX
@@ -3198,7 +3261,7 @@ checking 16 tokens costs about as much as one, so the gain should be larger than
 the prose penalty smaller; **not measured on a GPU yet.** Also checked with the real engine: 9B + vision
 file + draft + 2 slots + q8_0 cache read an image correctly, two replies at once worked, 79 % of guesses kept.
 
-### 31.2 Self-check (`selfcheck.py`, `GET /api/selfcheck`, Settings > Self-check…)
+### 31.2 Self-check (`selfcheck.py`, `GET /api/selfcheck`, Settings > Self-check)
 
 One row per check, `ok` / `warn` / `fail` / `off` (not set up), with `detail` and `fix` in plain words:
 engine (status, process alive, `/health` answer time, a watchdog restart in the last 24 h), model (file,

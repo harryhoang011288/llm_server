@@ -65,7 +65,7 @@ class Generation:
     ticket: Ticket = field(init=False)
 
     def __post_init__(self):
-        self.ticket = Ticket.for_request(self.messages, self.options, self.owner, self.workload)
+        self.ticket = Ticket.for_request(self.messages, self.options, self.owner, self.workload, self.scheduler.cost)
 
     def slot(self, notify=None):
         return self.scheduler.slot(notify, self.ticket)

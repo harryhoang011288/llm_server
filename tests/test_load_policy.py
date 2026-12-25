@@ -37,7 +37,7 @@ def test_batch_profiles_and_fallback(monkeypatch):
     args.batch_size, args.ubatch_size = 1024, 256
     assert backends.load_backend(args).batch_size == 1024
     args.gpu_layers, args.batch_size = 0, None
-    assert backends.load_backend(args).batch_size is None
+    assert backends.load_backend(args).batch_size == 128  # its own profile is for GPUs
 
 
 def test_cache_accounting():

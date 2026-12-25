@@ -75,7 +75,7 @@ llama.cpp engine (and `echo` for tests) is supported.
 ## File structure
 
 ```
-llm_server.py            Entry point the installers run (serve, chat, set-password, ...). Imports llmserver/ and
+llm_server.py            Entry point the installers run (serve, chat, set-password, measure, ...). Imports llmserver/ and
                          re-exports every name, so `llm_server.<name>` (tests, scripts) keeps working.
 llmserver/               The application, one module per area:
   backends.py              Backend, Echo, LlamaServer + _ENGINES, ModelHolder (bg load + engine watchdog)
@@ -149,7 +149,7 @@ office_tools/*.py        Bundled server tools in plugin format, loaded as built-
 static/index.html        Chat page markup with all panels (Settings, Models, Knowledge, Users, Connect, Usage, Assistants)
 static/app.css           The chat page's styles; it and the scripts are served with Cache-Control: no-cache
 static/app-*.js          The chat page's script, one classic script per area, loaded in the order index.html lists:
-                         core (storage, state, helpers, api()), experience, organize, messages, memory, send, voice (speech input), export
+                         core (storage, state, helpers, api()), sheets (sheets, menus, questions, icons), experience, organize, messages, memory, send, voice (speech input), export
                          (Markdown/PDF), settings, knowledge, tools, connect, usage, selfcheck, models, accounts,
                          main (start-up). One global scope: code that runs
                          while a file loads may only use names from files above it (tools/check_page.js checks)
@@ -168,15 +168,17 @@ windows/enable-boot.ps1  Registers/removes the S4U boot task (self-elevates); se
 windows/enable-phone.ps1 Tailscale setup + `tailscale serve --bg <port>`; -Off
 windows/enable-lan.ps1   host 0.0.0.0 + firewall rule (Private); -Off
 windows/set-password.ps1 Admin password via CLI
+windows/measure.ps1      Stops the server, runs `llm_server.py measure`, starts it again; -Save
 windows/uninstall.ps1    Removes services/task/firewall/serve/shortcuts; asks before deleting data (both folders)
 linux/install.template.sh  Linux installer source (payload placeholder): desktop + server mode (systemd, Caddy, users)
 linux/build.py           Embeds app files (tar.gz, base64 here-doc) -> dist/install.sh (LF, 0755)
 linux/run.sh, stop.sh    Start/stop for every Linux mode (systemctl / setpriv fallback / user unit / background)
-linux/set-password.sh, uninstall.sh   As on Windows; server: runs as llmserver / removes units, keeps data unless asked
+linux/set-password.sh, measure.sh, uninstall.sh   As on Windows; server: runs as llmserver / removes units, keeps data unless asked
 dist/                    Built installers; ignored by Git. GitHub offers them as downloads (newest.yml, release.yml)
 tests/conftest.py        Server fixture (real processes, temp folders), fakes, sample docs (incl. a tiny PDF writer)
 tests/fakes/             fake_llama_server.py, fake_hf.py, fake_search.py, fake_tailscale.py
 tests/test_chat.py       Chat, files, queue/parallel, Ollama, embeddings, engine flags, settings
+tests/test_shared_context.py  Booking context by the usual reply length, paused replies
 tests/test_auth.py       PC-only default, sessions, lockout (slow), keys, members, limits, private chats
 tests/test_search_models_kb.py  Web search loop, model manager, knowledge base
 tests/test_scans.py      Scanned pages: read by the chat model or Windows OCR, giving way to chats, old databases
@@ -337,7 +339,8 @@ README.md                User-facing docs for every feature
   installers into `dist/`, which stays out of Git). A new module in `llmserver/` is picked up by both builds automatically.
 - Ollama endpoints parse JSON without requiring a Content-Type (clients omit it).
 - CSS needs `[hidden] { display:none !important }` (flex rules override `hidden`).
-- Phone header is two rows below 800 px; Models moves into Settings on mobile.
+- The chat page follows Apple's guidelines: read TECHNICAL.md §14.1 before you add a control. Colors come from the variables at
+  the top of `app.css`, icons from the sprite in `index.html`; ask with `ask()`/`say()`, never `confirm()`/`prompt()`/`alert()`.
 - httpx won't send `Secure` cookies over http; tests copy the session cookie explicitly.
 - Never log or return plaintext keys/passwords (keys: SHA-256; passwords: PBKDF2).
 

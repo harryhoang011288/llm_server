@@ -8,7 +8,7 @@ let kbCollections = [], kbCanEdit = false, kbTimer = null, kbRender = 0;
 
 function showDocs() {
   const label = !docsOn ? "Off" : (docsCols && docsCols.length ? docsCols.join(", ") : "All");
-  $("docs").innerHTML = 'Docs<span class="st">: ' + label.replace(/[<>&]/g, "") + "</span>";
+  $("docs").replaceChildren(icon("book"), "Docs", Object.assign(document.createElement("span"), { className: "st", textContent: ": " + label }));
   $("docs").setAttribute("aria-pressed", String(docsOn));
   $("docs").title = docsOn ? "Searching your documents: " + label : "Docs: the model may search your knowledge base";
 }
@@ -33,8 +33,8 @@ async function openDocsPop() {
   await refreshCollections();
   pop.innerHTML = "";
   const main = document.createElement("label");
-  const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = docsOn;
-  main.append(cb, document.createTextNode("Search my documents"));
+  const cb = document.createElement("input"); cb.type = "checkbox"; cb.className = "switch"; cb.checked = docsOn;
+  main.append(Object.assign(document.createElement("span"), { textContent: "Search my documents" }), cb);
   pop.appendChild(main);
   const cols = document.createElement("div"); cols.className = "cols";
   if (!kbCollections.length) {
@@ -51,7 +51,7 @@ async function openDocsPop() {
         else if (!docsOn) { docsOn = true; cb.checked = true; }
         saveDocs();
       };
-      l.append(x, document.createTextNode(`${c.name} (${c.docs})`));
+      l.append(x, Object.assign(document.createElement("span"), { textContent: c.name }), Object.assign(document.createElement("small"), { textContent: c.docs }));
       cols.appendChild(l);
     }
   }
@@ -66,7 +66,8 @@ document.addEventListener("click", e => {
 });
 
 async function openKb(select) {
-  $("kbPanel").classList.add("open");
+  openSheet("kbPanel");
+  kbDropText();
   await renderKb(select);
 }
 async function renderKb(select) {
@@ -93,6 +94,7 @@ async function renderKb(select) {
   catch (e) { if (turn === kbRender) box.textContent = "Could not load the files: " + e.message; return; }
   if (turn !== kbRender) return;
   box.innerHTML = "";
+  const files = Object.assign(document.createElement("div"), { className: "cells" });
   if (j0.embeddings !== "ok") box.appendChild(Object.assign(document.createElement("div"), { className: "hint",
     textContent: j0.embeddings === "loading" ? "The embedding model is loading; new files are indexed when it's ready."
                : "No embedding model is running, so documents are searched by keywords only." }));
@@ -100,35 +102,36 @@ async function renderKb(select) {
   if (!j.docs.length) box.appendChild(Object.assign(document.createElement("div"), { className: "hint",
     textContent: kbCanEdit ? "No files in this collection yet. Drop some above." : "No files in this collection." }));
   for (const d of j.docs) {
-    const row = document.createElement("div"); row.className = "mrow";
-    const n = document.createElement("span"); n.className = "n"; n.textContent = d.name;
-    const st = document.createElement("span"); st.className = "sz";
+    let detail, kind = "";
     const unread = d.scans ? d.scans.pages - d.scans.read : 0, scanning = d.scans && unread > d.scans.failed;
-    if (d.status === "ready") {
-      st.classList.add("st-ready"); st.textContent = `${gb(d.size)} · ${d.chunks} passages · ${d.search}`;
-      if (unread) st.textContent += ` · ${unread} scanned page${unread > 1 ? "s" : ""} not read${scanning ? " yet" : ""}`;
-    }
-    else if (d.status === "error") { st.classList.add("st-error"); st.textContent = "failed: " + (d.error || "unknown error"); }
+    if (d.status === "ready") detail = `${gb(d.size)} · ${d.chunks} passages · ${d.search}` +
+      (unread ? ` · ${unread} scanned page${unread > 1 ? "s" : ""} not read${scanning ? " yet" : ""}` : "");
+    else if (d.status === "error") { kind = "st-error"; detail = "failed: " + (d.error || "unknown error"); }
     else {
-      busy = true; st.classList.add("st-busy");
-      st.textContent = d.status === "indexing" && d.progress ? `indexing ${Math.floor(d.progress[0] / d.progress[1] * 100)}%`
+      busy = true; kind = "st-busy";
+      detail = d.status === "indexing" && d.progress ? `indexing ${Math.floor(d.progress[0] / d.progress[1] * 100)}%`
         : d.status === "indexing" && scanning ? `reading scanned pages, ${d.scans.read} of ${d.scans.pages} done…` : d.status + "…";
     }
-    row.append(n, st);
-    const open = document.createElement("a"); open.href = "/app/v1/kb/file/" + d.id; open.target = "_blank";
-    open.textContent = "Open"; open.style.fontSize = "12px"; open.style.color = "var(--accent)";
-    row.appendChild(open);
-    if (kbCanEdit) {
-      row.appendChild(btn("Re-index", async () => { await api(`/app/v1/kb/docs/${d.id}/reindex`, { method: "POST" }); renderKb(); }));
-      row.appendChild(btn("Delete", async () => {
-        if (!confirm(`Delete ${d.name} from the knowledge base?`)) return;
-        await api("/app/v1/kb/docs/" + d.id, { method: "DELETE" }); renderKb(); }));
-    }
-    box.appendChild(row);
+    const row = listRow({ picture: "file", name: d.name, detail, kind });
+    const open = document.createElement("a");
+    open.href = "/app/v1/kb/file/" + d.id; open.target = "_blank"; open.className = "button"; open.textContent = "Open";
+    row.append(open);
+    if (kbCanEdit) row.append(moreBtn("More about " + d.name, [
+      { label: "Re-index", icon: "retry", title: "Read the file again",
+        run: async () => { await api(`/app/v1/kb/docs/${d.id}/reindex`, { method: "POST" }); renderKb(); } },
+      { label: "Delete…", icon: "trash", danger: true, run: async () => {
+        if (!await ask({ title: `Delete “${d.name}”?`, message: "The knowledge base no longer finds it.", action: "Delete", danger: true })) return;
+        await api("/app/v1/kb/docs/" + d.id, { method: "DELETE" }); renderKb(); } }]));
+    files.appendChild(row);
   }
-  if (busy && $("kbPanel").classList.contains("open")) kbTimer = setTimeout(renderKb, 1500);
+  if (j.docs.length) box.appendChild(files);
+  if (busy && $("kbPanel").open) kbTimer = setTimeout(renderKb, 1500);
 }
 
+function kbDropText(busy = "") {
+  $("kbDrop").replaceChildren(icon("file"), Object.assign(document.createElement("strong"), { textContent: busy || "Add files" }),
+    Object.assign(document.createElement("small"), { textContent: "Choose them or drop them here. PDF, PNG, JPEG, Word, PowerPoint, Excel and text · the chat model reads scanned pages when it has time" }));
+}
 async function kbUpload(files) {
   const coll = $("kbColl").value;
   if (!coll || !files.length) return;
@@ -136,28 +139,28 @@ async function kbUpload(files) {
   fd.append("collection", coll);
   for (const f of files) fd.append("files", f);
   const h = headers(); delete h["Content-Type"];
-  $("kbDrop").textContent = `Uploading ${files.length} file${files.length > 1 ? "s" : ""}…`;
+  kbDropText(`Uploading ${files.length} file${files.length > 1 ? "s" : ""}…`);
   try {
     const r = await fetch("/app/v1/kb/upload", { method: "POST", headers: h, body: fd });
     if (needSignIn(r)) return;
     const j = await r.json();
     if (!r.ok) throw new Error(j.detail || r.statusText);
-    if (j.errors.length) alert("Some files were not added:\n" + j.errors.join("\n"));
-  } catch (e) { alert("Upload failed: " + e.message); }
-  $("kbDrop").innerHTML = 'Drop files here or click to choose<br><small>PDF, PNG, JPEG, Word, PowerPoint, Excel and text · the chat model reads scanned pages when it has time</small>';
+    if (j.errors.length) say(j.errors.join("\n"), "Some files were not added");
+  } catch (e) { say("Upload failed: " + e.message); }
+  kbDropText();
   renderKb();
 }
 
 $("kbColl").onchange = () => renderKb();
 $("kbNewColl").onclick = async () => {
-  const name = prompt("Name for the new collection (e.g. Work, Manuals, Recipes):");
+  const name = await ask({ title: "New collection", action: "Create", field: { placeholder: "Work, Manuals, Recipes" } });
   if (!name) return;
   try { const j = await api("/app/v1/kb/collections", { method: "POST", body: JSON.stringify({ name }) }); renderKb(j.name); }
-  catch (e) { alert(e.message); }
+  catch (e) { say(e.message); }
 };
 $("kbDelColl").onclick = () => report(async () => {
   const c = $("kbColl").value;
-  if (!c || !confirm(`Delete the collection "${c}" and all its files?`)) return;
+  if (!c || !await ask({ title: `Delete “${c}” and all its files?`, message: "This can't be undone.", action: "Delete", danger: true })) return;
   await api("/app/v1/kb/collections/" + encodeURIComponent(c), { method: "DELETE" });
   renderKb();
 });
@@ -166,6 +169,5 @@ $("kbFiles").onchange = () => { kbUpload([...$("kbFiles").files]); $("kbFiles").
 $("kbDrop").addEventListener("dragover", e => { e.preventDefault(); $("kbDrop").classList.add("over"); });
 $("kbDrop").addEventListener("dragleave", () => $("kbDrop").classList.remove("over"));
 $("kbDrop").addEventListener("drop", e => { e.preventDefault(); $("kbDrop").classList.remove("over"); kbUpload([...e.dataTransfer.files]); });
-$("kbBtn").onclick = () => { $("settings").classList.remove("open"); openKb(); };
-$("kbClose").onclick = () => { $("kbPanel").classList.remove("open"); clearTimeout(kbTimer); };
-$("kbPanel").onclick = e => { if (e.target.id === "kbPanel") { $("kbPanel").classList.remove("open"); clearTimeout(kbTimer); } };
+$("kbBtn").onclick = () => fromSettings(openKb);
+$("kbPanel").addEventListener("close", () => clearTimeout(kbTimer));

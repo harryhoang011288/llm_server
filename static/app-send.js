@@ -459,12 +459,14 @@ async function addDocument(f) {
 
 function fileChip(f, onRemove) {
   const c = document.createElement("span");
-  c.className = "chip";
-  const n = document.createElement("span"); n.className = "n"; n.textContent = "📄 " + f.name; n.title = f.name;
+  c.className = "chip" + (f.loading ? " loading" : "");
+  const n = document.createElement("span"); n.className = "n"; n.textContent = f.name; n.title = f.name;
   const k = document.createElement("span"); k.className = "k";
   k.textContent = f.loading ? "reading…" : "~" + fmtK(fileTokens(f)) + " tokens" + (usesPreview(f) ? ", first rows" : "");
-  c.append(n, k);
-  if (onRemove) c.appendChild(btn("×", onRemove, "Remove"));
+  const text = Object.assign(document.createElement("span"), { className: "txt" });
+  text.append(n, k);
+  c.append(icon("file"), text);
+  if (onRemove) c.appendChild(iconBtn("close", "Remove " + f.name, onRemove, "Remove"));
   return c;
 }
 
@@ -486,7 +488,7 @@ function renderAttachments() {
     d.className = "att";
     const im = document.createElement("img");
     im.src = src; im.alt = "image to send";
-    d.append(im, btn("×", () => { pendingImages.splice(i, 1); renderAttachments(); }, "Remove"));
+    d.append(im, iconBtn("close", "Remove image", () => { pendingImages.splice(i, 1); renderAttachments(); }, "Remove"));
     box.appendChild(d);
   });
   pendingFiles.forEach(f => box.appendChild(fileChip(f, () => {
@@ -505,8 +507,8 @@ function view(src) { $("viewer").querySelector("img").src = src; $("viewer").cla
 
 function autoGrow() {
   const t = $("input");
-  t.style.height = "46px";
-  t.style.height = Math.min(t.scrollHeight + 2, 220) + "px";
+  t.style.height = "auto";
+  t.style.height = Math.min(t.scrollHeight, 220) + "px";
 }
 
 $("form").addEventListener("submit", e => {
@@ -522,8 +524,16 @@ $("input").addEventListener("paste", e => {
   const files = [...(e.clipboardData?.files || [])];
   if (files.length) { e.preventDefault(); addFiles(files); }
 });
-$("attachBtn").onclick = () => $("fileInput").click();
-$("fileInput").onchange = () => { addFiles([...$("fileInput").files]); $("fileInput").value = ""; };
+// A phone's file picker shows folders first, so offer its photos and camera as well.
+$("attachBtn").onclick = () => {
+  if (!matchMedia("(pointer: coarse)").matches || !(info.vision || $("ocrInput").checked)) return $("fileInput").click();
+  openMenu($("attachBtn"), [
+    { label: "Photos", icon: "image", run: () => $("photoInput").click() },
+    { label: "Camera", icon: "camera", run: () => $("cameraInput").click() },
+    { label: "Files", icon: "folder", run: () => $("fileInput").click() }]);
+};
+for (const id of ["fileInput", "photoInput", "cameraInput"])
+  $(id).onchange = () => { addFiles([...$(id).files]); $(id).value = ""; };
 const chatEl = $("col");
 chatEl.addEventListener("dragover", e => { e.preventDefault(); chatEl.classList.add("drag"); });
 chatEl.addEventListener("dragleave", () => chatEl.classList.remove("drag"));
@@ -532,20 +542,8 @@ chatEl.addEventListener("drop", e => {
   e.preventDefault(); addFiles([...e.dataTransfer.files]);
 });
 $("viewer").onclick = () => $("viewer").classList.remove("open");
-$("newChat").onclick = newChat;
+$("newChat").onclick = $("headerNew").onclick = newChat;
 $("search").oninput = onSearch;
-$("menuBtn").onclick = () => {
-  document.body.classList.remove("compact");
-  if (matchMedia("(max-width: 800px)").matches) {
-    $("sidebar").classList.add("open");
-    $("scrim").classList.add("open");
-  }
-};
-$("collapse").onclick = () => {
-  closeSidebar();
-  if (matchMedia("(min-width: 801px)").matches) document.body.classList.add("compact");
-  $("menuBtn").focus();
-};
 for (const starter of document.querySelectorAll(".starters button")) {
   starter.onclick = () => {
     const input = $("input");
@@ -555,13 +553,6 @@ for (const starter of document.querySelectorAll(".starters button")) {
     input.setSelectionRange(input.value.length, input.value.length);
   };
 }
-$("scrim").onclick = closeSidebar;
-$("toggleSettings").onclick = () => {
-  $("toggleSettings").setAttribute("aria-expanded", String($("settings").classList.toggle("open")));
-  if (!$("settings").classList.contains("open")) return;
-  loadMe().then(() => { renderAccount(); loadPhone(); if (isAdmin()) loadSearchSettings(); });
-};
-
 function showAssistant() {
   const sel = $("assistant");
   sel.innerHTML = "";
