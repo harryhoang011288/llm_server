@@ -48,16 +48,16 @@ def test_cosine_floor_keywords_and_duplicates(tmp_path):
     kb = KnowledgeBase(tmp_path, None)
     kb.create_collection("A")
     kb.create_collection("B")
-    for i, (coll, text, emb) in enumerate([
-        ("A", "The manual defines fault ERR404 as missing.", [0, 1]),
-        ("A", "The manual defines fault ERR404  as missing.", [0, 1]),
-        ("A", "Maintenance windows last 30 minutes.", [0.6, 0.8]),
-        ("B", "Restricted policy and identifier ERR404", [1, 0]),
-    ]):
-        kb.db.execute("INSERT INTO docs(id,collection,name,status,embed_model) VALUES (?, ?, ?, 'ready', 'test')", (str(i), coll, str(i)))
-        kb.db.execute("INSERT INTO chunks(doc_id,collection,text,emb) VALUES (?, ?, ?, ?)",
-                      (str(i), coll, text, np.asarray(emb, dtype=np.float32).tobytes()))
-    kb.db.commit()
+    with kb.lock, kb.db as db:
+        for i, (coll, text, emb) in enumerate([
+            ("A", "The manual defines fault ERR404 as missing.", [0, 1]),
+            ("A", "The manual defines fault ERR404  as missing.", [0, 1]),
+            ("A", "Maintenance windows last 30 minutes.", [0.6, 0.8]),
+            ("B", "Restricted policy and identifier ERR404", [1, 0]),
+        ]):
+            db.execute("INSERT INTO docs(id,collection,name,status,embed_model) VALUES (?, ?, ?, 'ready', 'test')", (str(i), coll, str(i)))
+            db.execute("INSERT INTO chunks(doc_id,collection,text,emb) VALUES (?, ?, ?, ?)",
+                       (str(i), coll, text, np.asarray(emb, dtype=np.float32).tobytes()))
     kb.embedder = SimpleNamespace(status="ok", name="test", embed=lambda q: [[1, 0]])
     assert not kb.search("What is the capital?", ["A"], min_similarity=0.8)
     hits = kb.search("ERR404", ["A"], min_similarity=0.8)

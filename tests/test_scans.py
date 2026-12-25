@@ -200,7 +200,8 @@ def test_a_waiting_chat_goes_first(base):
             assert PAGE in await chat
         # A page that waits for a running chat is not given up for it.
         base.reindex(base.docs()[0]["id"])
-        base.db.execute("UPDATE scans SET done = 0")
+        with base.lock, base.db as db:   # the index may be writing
+            db.execute("UPDATE scans SET done = 0")
         chat = asyncio.create_task(say(scheduler))
         while not scheduler.active:
             await asyncio.sleep(.02)

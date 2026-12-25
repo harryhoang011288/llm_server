@@ -17,7 +17,7 @@ from pypdf import PdfReader
 from conftest import FAKE_ENGINE, set_password
 from llmserver.office_agent import run
 from llmserver.office_catalog import TOOLS
-from llmserver.office_mcp import CallLimit
+from llmserver.office_endpoint import CallLimit
 from llmserver.office_pool import FAMILIES, PUBLIC, encode
 
 BASE_NAMES = set("""file_list file_search file_info file_read_text file_convert excel_inspect excel_read

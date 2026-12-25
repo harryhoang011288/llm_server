@@ -152,8 +152,8 @@ def test_rows_that_are_left_out_are_named(kb, monkeypatch):
 def test_members_see_what_is_shared(kb, monkeypatch):
     monkeypatch.setattr(state, "KB", kb)
     member = {"role": "member", "limits": {"docs": True, "collections": None}}
-    kb.db.execute("INSERT INTO collections VALUES ('Before', 0)")   # made by an older version: everybody could see it
-    kb.db.commit()
+    with kb.lock, kb.db as db:
+        db.execute("INSERT INTO collections VALUES ('Before', 0)")   # made by an older version: everybody could see it
     assert allowed_collections(member) == ["Before"] and allowed_collections({"role": "admin"}) == ["Before", "Work"]
     kb.change_collection("Work", shared=True)
     assert allowed_collections(member) == ["Before", "Work"]

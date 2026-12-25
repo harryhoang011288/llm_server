@@ -9,6 +9,7 @@ import re
 
 from .extract import TEXT_EXTS
 from .office_intent import read_request
+from .office_steps import TABLES
 
 
 # Shared features let the two languages use the same operation profiles.
@@ -50,17 +51,16 @@ _PATTERNS = {key: re.compile(r"\b(?:" + pattern + r")\b") for key, pattern in _C
 
 # Each group is an alternative prototype. Broad concepts (e.g. "file") cannot
 # win on their own. Document content depends on the actual uploaded format.
-_TABLES = {"csv", "tsv", "xlsx"}
 _TEXT = TEXT_EXTS | {"docx", "pdf", "pptx"}
 _PROFILES = {
     "file_info": (None, ("file size", "size", "metadata", "slide amount")),
     "file_list": (None, ("inventory file",)),
     "file_search": (None, ("name literal",)),
-    "office_search_content": (_TEXT | _TABLES, ("location literal",)),
-    "office_extract_fields": (_TEXT | _TABLES, ("fields literal value",)),
+    "office_search_content": (_TEXT | TABLES, ("location literal",)),
+    "office_extract_fields": (_TEXT | TABLES, ("fields literal value",)),
     "excel_inspect": ({"xlsx"}, ("sheet headers", "sheet", "headers")),
     "excel_read": ({"xlsx"}, ("address cell", "address", "content cell")),
-    "data_profile": (_TABLES, ("missing column", "missing cell", "missing amount", "types column")),
+    "data_profile": (TABLES, ("missing column", "missing cell", "missing amount", "types column")),
     "pdf_inspect": ({"pdf"}, ("amount page",)),
     "pdf_read": ({"pdf"}, ("page content", "page position", "content", "excerpt", "summary")),
     "pdf_ocr": ({"pdf"}, ("scan content", "scan page")),

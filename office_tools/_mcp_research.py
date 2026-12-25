@@ -12,7 +12,7 @@ from urllib.parse import urldefrag, urlsplit
 from pydantic import Field
 
 from llmserver import websearch
-from llmserver.office_mcp import OfficeError, tool
+from llmserver.office_base import OfficeError, tool
 from ._mcp_tables import create, require
 
 Url = Annotated[str, Field(min_length=8, max_length=800)]

@@ -213,7 +213,12 @@ and Windows Server: weekly, and when installer files change), `newest.yml` and `
 - **A new change that admins can make** needs a name in `ACTIONS` (`audit.py`) for the admin log.
 - **A new setting** is one line in `SETTINGS` (`settings.py`); use `args.<name>`. The command line, `config.json`, the supervisor
   and, with `page=True`, the Settings page read that line. Describe it in TECHNICAL.md §16.
-- **A new Office step** is named in eight places on average. Take one of the same kind and follow `git grep <its name>`.
+- **A new Office step** is a function with `@tool` in `office_tools/_mcp_*.py`, whose signature and docstring apps see, and a row in
+  `STEPS` (`office_steps.py`): its tool, label, files and what it saves. The tool that offers it to apps is in `TOOLS`
+  (`office_catalog.py`), the words that ask for it in `office_route.py`. One that saves a file also needs its words in `_EDIT_CUES`
+  (`office_scope.py`) and a check of the file in `office_verify.py`. `tests/test_office_*.py` fail when a row or a tool is missing.
+- **Files must not import each other in a circle**, also not inside functions. What two of them need goes into a file below both,
+  as in `office_base.py`. `tests/test_imports.py` fails for a new circle and lists the old ones.
 - **A new chat tool** has a row in `TOOLS` (`chat_tools.py`): when a plan runs it, what is expected of it, how long its result
   holds, whether it saves a file. The tool itself is a `Tool` in `builtin_tools.py` or a file in `office_tools/`. One that
   finds sources for the answer to cite is a class in `lookups.py` instead, with its words for the page in `lookupWords`

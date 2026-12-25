@@ -17,7 +17,7 @@ from typing import Annotated, Literal
 from pydantic import Field
 
 from llmserver.extract import _decode_text
-from llmserver.office_mcp import OfficeError, tool
+from llmserver.office_base import OfficeError, tool
 from office_tools import _numbers, _xlsx
 from office_tools._mcp_files import FileId
 

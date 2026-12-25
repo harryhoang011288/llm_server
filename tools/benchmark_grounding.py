@@ -113,13 +113,13 @@ def evaluate(kb, client, model=None):
     rows = []
     for group, i, query, history, docs, expected in cases():
         collection = f"Lab{len(rows)}"
-        kb.db.execute("INSERT INTO collections(name) VALUES (?)", (collection,))
-        for n, doc in enumerate(docs):
-            uid = f"{collection}-{n}"
-            kb.db.execute("INSERT INTO docs(id,collection,name,status) VALUES (?,?,?,'ready')",
-                          (uid, collection, f"manual{n}.txt"))
-            kb.db.execute("INSERT INTO chunks(doc_id,collection,text) VALUES (?,?,?)", (uid, collection, doc))
-        kb.db.commit()
+        with kb.lock, kb.db as db:  # the knowledge base's own threads write too
+            db.execute("INSERT INTO collections(name) VALUES (?)", (collection,))
+            for n, doc in enumerate(docs):
+                uid = f"{collection}-{n}"
+                db.execute("INSERT INTO docs(id,collection,name,status) VALUES (?,?,?,'ready')",
+                           (uid, collection, f"manual{n}.txt"))
+                db.execute("INSERT INTO chunks(doc_id,collection,text) VALUES (?,?,?)", (uid, collection, doc))
         backend = Replay(query)
         backend.name = model or ""
         question = query + "? Use the documents. Return only port numbers with [source numbers], or UNKNOWN if absent."

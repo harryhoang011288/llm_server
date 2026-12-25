@@ -9,7 +9,7 @@ from typing import Annotated
 from pydantic import Field
 
 from llmserver.office_excel_language import fold
-from llmserver.office_mcp import tool
+from llmserver.office_base import tool
 from . import _numbers
 from ._mcp_files import FileId
 from ._mcp_pdf import recognize_page

@@ -16,7 +16,8 @@ import time
 from . import state as shared
 from .office_metrics import measure, observe, snapshot
 from .extract import MAX_FILE_BYTES
-from .office_mcp import OfficeError, execute, operations
+from .office_base import OfficeError
+from .office_mcp import execute, operations
 
 log = logging.getLogger(__name__)
 HOST = "127.0.0.1"

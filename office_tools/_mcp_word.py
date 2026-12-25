@@ -6,7 +6,7 @@ from typing import Annotated
 
 from pydantic import Field
 
-from llmserver.office_mcp import tool
+from llmserver.office_base import tool
 from ._mcp_archive import archive
 from ._mcp_files import FileId
 from ._mcp_reports import Body, blocks, save_word, word

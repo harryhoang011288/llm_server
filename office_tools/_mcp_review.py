@@ -6,7 +6,7 @@ from typing import Annotated
 from pydantic import Field
 
 from llmserver.extract import TEXT_EXTS, _decode_text
-from llmserver.office_mcp import tool
+from llmserver.office_base import tool
 from . import _numbers
 from ._mcp_archive import FileIds
 from ._mcp_files import FileId

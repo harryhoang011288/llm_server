@@ -3,7 +3,7 @@ import io
 import re
 from pathlib import PurePosixPath
 
-from llmserver.office_mcp import tool
+from llmserver.office_base import check, equal, tool
 from ._mcp_files import FileId
 from ._mcp_reports import Body
 from ._mcp_tables import require
@@ -143,7 +143,6 @@ def chart_values(store, file_id):
 def verify_native_chart(shape, store, file_id):
     """Check the chart cache and its independently editable workbook after serialization."""
     from openpyxl import load_workbook
-    from llmserver.office_verify import check, equal
     name, labels, values = chart_values(store, file_id)
     chart = shape.chart
     check(len(chart.series) == 1 and chart.series[0].name == name and

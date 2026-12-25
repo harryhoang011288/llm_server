@@ -540,7 +540,7 @@ excerpts and links to slides, or translated slides to the speaker notes editor.
 | Professional work | `process_meeting`, `draft_email`, `summarize_email`, `extract_invoices`, `reconcile_expenses`, `create_project_timeline` |
 
 **Migration.** Existing native clients can call legacy names while migrating to the public
-names in [the mode mapping](llmserver/office_pool.py). Old allowlists still authorize only
+names in [the table of steps](llmserver/office_steps.py). Old allowlists still authorize only
 their original operations. Existing disabled operations stay disabled. Turning a family off
 also blocks its aliases. The member editor preserves partial grants until the admin changes
 the checkbox. For API-managed allowlists, grant the public name for all modes. The exception

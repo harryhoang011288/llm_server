@@ -8,6 +8,7 @@ from difflib import get_close_matches
 from functools import lru_cache
 from typing import Callable, NamedTuple
 
+from .office_base import OfficeError
 from .office_pool import AREAS, FAMILIES
 from .tool_contract import validate
 from .tools import Tool
@@ -33,7 +34,6 @@ _COMPARE = ((" is not blank", "nonblank"), (" is not empty", "nonblank"), (" is 
 
 
 def fail(message):
-    from .office_mcp import OfficeError
     raise OfficeError("INVALID_ARGUMENT", message)
 
 
@@ -764,7 +764,6 @@ def resolve(name, args, store, ops):
             for k, v in args.items()}
     op, params = TOOLS[name].build(args, See(store, ops))
     if op not in ops:
-        from .office_mcp import OfficeError
         raise OfficeError("PERMISSION_DENIED", "Operation unavailable. Refresh tools/list.")
     return op, params
 

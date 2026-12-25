@@ -1,32 +1,11 @@
 """Select research and professional workflows. Models never choose file IDs or arbitrary links."""
 import re
 
-from .office_actions import DOCUMENTS, TABLES, export_requested, extension, package_requested
+from .office_actions import DOCUMENTS, export_requested, extension, package_requested
 from .office_intent import LINK, LITERAL, mask_literals, named_files
 from .office_scope import request_for
+from .office_steps import STEPS, TABLES
 
-LABELS = {
-    "web_research": "Research the topic and collect evidence",
-    "web_search_advanced": "Search with the requested filters",
-    "web_extract_table": "Export the public HTML table",
-    "web_compare_sources": "Compare the published values",
-    "web_verify_claims": "Check statements against the sources",
-    "web_extract_data": "Read the requested fields from the pages",
-    "web_search_news": "Find recent dated news",
-    "web_search_documents": "Find public PDF documents",
-    "web_monitor_changes": "Check for page changes and save a snapshot",
-    "web_save_sources": "Save the source register",
-    "meeting_minutes": "Prepare meeting minutes",
-    "extract_action_items": "Export action items",
-    "email_draft": "Prepare an unsent email",
-    "email_summarize_thread": "Summarize the email thread",
-    "contract_review": "Locate contract terms for review",
-    "invoice_extract": "Extract invoice details",
-    "expense_reconcile": "Reconcile expenses and payments",
-    "document_translate": "Translate a document copy",
-    "project_timeline": "Create a weekly Gantt chart",
-    "executive_report": "Prepare a management briefing",
-}
 LOOKUPS = {"web_search_advanced", "web_search_documents", "web_search_news", "web_research"}
 SINGLE = {"web_monitor_changes", "web_extract_table"}
 TRANSLATION = re.compile(r"\b(?:(?:need|want|prepare|make|provide|get) (?:a |an )?([\w-]+) translation|"
@@ -289,7 +268,7 @@ def readout(results):
     refs = references(results)
     ids = {url: i for i, url in enumerate(refs, 1)}
     for name, data in results.items():
-        if name not in LABELS:
+        if STEPS[name].rules != "office_workflows":
             continue
         if data.get("summary"):
             yield text(data["summary"])
