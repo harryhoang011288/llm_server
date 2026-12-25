@@ -5,6 +5,8 @@ import socket
 import time
 from typing import List, Optional
 
+from .tool_contract import arguments
+
 
 def ollama_time() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()) + ".000000Z"
@@ -12,7 +14,7 @@ def ollama_time() -> str:
 
 def _items(value, kind, name) -> list:
     """A list from a request (null is an empty one)."""
-    value = value or []
+    value = [] if value is None else value
     if not isinstance(value, list) or not all(isinstance(x, kind) for x in value):
         raise ValueError(f"{name} must be a list of {'strings' if kind is str else 'objects'}")
     return value
@@ -21,37 +23,55 @@ def _items(value, kind, name) -> list:
 def ollama_messages(messages: List[dict]) -> List[dict]:
     """Ollama sends images as a list of base64 strings next to the text, tool call arguments as
     objects and tool results without call ids (only the tool's name, if anything)."""
+    if not isinstance(messages, list):
+        raise ValueError("messages must be an array")
     out, pending = [], []  # (id, name) of the last assistant message's tool calls, not yet answered
     for m in _items(messages, dict, "messages"):
-        imgs = _items(m.get("images"), str, "images")
         role = m.get("role", "user")
-        if role == "assistant" and m.get("tool_calls"):
+        content = m.get("content")
+        imgs = _items(m.get("images"), str, "images")
+        tools = _items(m.get("tool_calls"), dict, "tool_calls")
+        if content is not None and not isinstance(content, str):
+            raise ValueError("Message content must be text")
+        if any(not s for s in imgs):
+            raise ValueError("images must be an array of base64 strings")
+        if tools and role != "assistant":
+            raise ValueError("tool_calls must be an array on an assistant message")
+        if tools:
             calls = []
-            for i, c in enumerate(_items(m["tool_calls"], dict, "tool_calls")):
-                fn = c.get("function") or {}
-                if not isinstance(fn, dict):
-                    raise ValueError("the function of a tool call must be an object")
+            for i, c in enumerate(tools):
+                fn = c.get("function")
+                if not isinstance(fn, dict) or not isinstance(fn.get("name"), str) or not fn["name"].strip():
+                    raise ValueError("Each tool call needs a function with a name")
+                if c.get("id") is not None and not isinstance(c["id"], str):
+                    raise ValueError("Tool call id must be a string")
                 a = fn.get("arguments")
+                if isinstance(a, str):  # also accept OpenAI-style JSON strings
+                    arguments(a, {})
+                elif a is not None and not isinstance(a, dict):
+                    raise ValueError("Tool call arguments must be a JSON object")
                 calls.append({"id": c.get("id") or f"call_{len(out)}_{i}", "type": "function",
-                              "function": {"name": str(fn.get("name", "")),
-                                           "arguments": a if isinstance(a, str) else json.dumps(a or {})}})
+                              "function": {"name": fn["name"],
+                                           "arguments": a if isinstance(a, str) else json.dumps(a or {}, allow_nan=False)}})
             pending = [(c["id"], c["function"]["name"]) for c in calls]
-            out.append({"role": "assistant", "content": m.get("content") or "", "tool_calls": calls})
+            out.append({"role": "assistant", "content": content or "", "tool_calls": calls})
             continue
         if role == "tool":
+            if any(m.get(k) is not None and not isinstance(m[k], str) for k in ("tool_name", "name", "tool_call_id")):
+                raise ValueError("Tool result name and id must be strings")
             name = m.get("tool_name") or m.get("name")
             i = next((k for k, (_, n) in enumerate(pending) if not name or n == name), None)
-            cid = pending.pop(i)[0] if i is not None else str(m.get("tool_call_id") or "")
-            out.append({"role": "tool", "tool_call_id": cid, "content": str(m.get("content") or "")})
+            cid = pending.pop(i)[0] if i is not None else m.get("tool_call_id") or ""
+            out.append({"role": "tool", "tool_call_id": cid, "content": content or ""})
             continue
         if imgs:
-            parts = [{"type": "text", "text": m.get("content") or ""}]
+            parts = [{"type": "text", "text": content or ""}]
             for b64 in imgs:
                 url = b64 if b64.startswith("data:") else f"data:image/jpeg;base64,{b64}"
                 parts.append({"type": "image_url", "image_url": {"url": url}})
-            out.append({"role": m.get("role", "user"), "content": parts})
+            out.append({"role": role, "content": parts})
         else:
-            out.append({"role": role, "content": m.get("content") or ""})
+            out.append({"role": role, "content": content or ""})
     return out
 
 

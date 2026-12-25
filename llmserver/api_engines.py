@@ -4,6 +4,7 @@ import time
 
 from fastapi import HTTPException
 
+from .api_errors import AdmissionError
 from .api_generation import until_disconnect
 from .backends import LOADING_WAIT, EmbeddingInputError
 from .chat_service import json_problem
@@ -32,10 +33,10 @@ class Engines:
         if wait:
             await self.while_loading(self.backend)
         status = getattr(self.backend, "status", "ok")
+        if status == "loading":
+            raise AdmissionError(503, "Model is still loading, try again shortly", "model_loading", retry_after=1)
         if status != "ok":
-            raise HTTPException(status_code=503, detail=(
-                "Model is still loading, try again shortly" if status == "loading"
-                else f"Model failed to load: {self.backend.error}"))
+            raise AdmissionError(503, f"Model failed to load: {self.backend.error}", "model_load_failed")
 
     async def do_embed(self, texts, request, endpoint: str):
         if isinstance(texts, str):

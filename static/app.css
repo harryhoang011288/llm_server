@@ -160,6 +160,22 @@ header button { white-space: nowrap; }
 .tabs button { font-size: 12px; padding: 3px 10px; }
 .tabs button.on { background: var(--user); border-color: var(--accent); color: var(--accent); }
 .newkey { border: 1px solid var(--accent); border-radius: 8px; padding: 10px; margin: 8px 0; font-size: 13px; }
+#connect summary { cursor: pointer; margin-top: 6px; }
+#connect .newkey, #cScopes { overflow-wrap: anywhere; }
+#cScopes { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); font-size: 13px; }
+#cKeys .mrow { align-items: flex-start; }
+#cKeys .sz { display: block; white-space: normal; }
+#cKeyForm { display: block; }
+#cKeyForm .msearch { flex-wrap: wrap; margin-top: 10px; }
+#cKeyForm input, #cKeyUser { min-width: 0; max-width: 100%; }
+#cKeyName { flex-basis: 175px; }
+@media (max-width: 560px) {
+  #cLimits .aform { grid-template-columns: minmax(0, 1fr); }
+  #connect .kv { grid-template-columns: minmax(0, 1fr) auto; }
+  #connect .kv .k { grid-column: 1 / -1; }
+  #cKeyName { flex-basis: 100%; }
+  #cKeyUser { flex: 1; }
+}
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; }
 .card { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
 .card .v { font-size: 19px; font-weight: 600; }

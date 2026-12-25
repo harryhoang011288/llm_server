@@ -9,12 +9,38 @@ import time
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from pydantic import ValidationError
+from pydantic import StrictFloat, StrictInt, ValidationError
 from .quality import Sampling
 from .generation import Kind
 from .chat_service import ChatRequest
-from .api_generation import GenerationResponse, collect, generation_error_status, prepare
+from .api_generation import GenerationResponse, collect, generation_error_response, prepare
 from .ollama import ollama_format, ollama_messages, ollama_time, ollama_tool_calls, ThinkSplitter
+
+
+class OllamaOptions(Sampling):
+    num_predict: StrictInt | None = None
+    temperature: StrictFloat | None = None
+    top_p: StrictFloat | None = None
+
+
+def generation_request(body, messages):
+    stream = body.get("stream")
+    if stream is not None and not isinstance(stream, bool):
+        raise HTTPException(400, "stream must be a boolean")
+    try:
+        options = body.get("options")
+        sampling = OllamaOptions.model_validate({} if options is None else options).model_dump(exclude_none=True)
+        max_t = sampling.pop("num_predict", 0)
+        return ChatRequest(
+            messages=ollama_messages(messages), model=body.get("model"), stream=True if stream is None else stream,
+            max_tokens=max_t if max_t > 0 else None, **sampling,
+            response_format=ollama_format(body.get("format")),
+            chat_template_kwargs={"enable_thinking": bool(body["think"])} if body.get("think") is not None else None,
+            tools=body.get("tools"))
+    except ValidationError as exc:
+        raise HTTPException(400, "Invalid sampling options or messages") from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 def register(app, deps):
@@ -51,7 +77,7 @@ def register(app, deps):
         raw = await request.body()
         try:
             data = json.loads(raw or b"{}")
-        except ValueError:
+        except (ValueError, RecursionError):
             raise HTTPException(status_code=400, detail="Body must be JSON")
         if not isinstance(data, dict):
             raise HTTPException(status_code=400, detail="Body must be a JSON object")
@@ -65,23 +91,7 @@ def register(app, deps):
                 "model_info": {"general.architecture": "llama", "llama.context_length": backend.ctx or 0},
                 "capabilities": caps, "modified_at": e["modified_at"]}
 
-    async def ollama_run(messages, body, request, endpoint, make_chunk, make_final):
-        o = body.get("options") or {}
-        try:
-            msgs, fmt = ollama_messages(messages), ollama_format(body.get("format"))
-        except ValueError as exc:
-            raise HTTPException(400, str(exc)) from exc
-        try:
-            sampling = Sampling.model_validate(o).model_dump(exclude_none=True)
-            max_t = o.get("num_predict")
-            req = ChatRequest(
-                messages=msgs, model=body.get("model"), stream=body.get("stream", True),
-                max_tokens=max_t if type(max_t) is int and max_t > 0 else None,
-                **sampling, temperature=o.get("temperature", 0.7), top_p=o.get("top_p", 0.9),
-                chat_template_kwargs={"enable_thinking": bool(body["think"])} if "think" in body else None,
-                tools=body.get("tools"), response_format=fmt)
-        except ValidationError as exc:
-            raise HTTPException(400, "Invalid sampling options or messages") from exc
+    async def ollama_run(req, request, endpoint, make_chunk, make_final):
         generation = (await prepare(deps, req, request, endpoint)).generation
         t0, split = time.time(), ThinkSplitter()
 
@@ -123,7 +133,7 @@ def register(app, deps):
         except HTTPException:
             raise
         except Exception as exc:
-            return JSONResponse({"error": str(exc)}, status_code=generation_error_status(exc))
+            return generation_error_response(exc, str(exc))
         thinking, answer = split.feed(result.text)
         reason_tail, tail = split.flush()
         return finish(result.stats, think=thinking + reason_tail, text=answer + tail,
@@ -132,6 +142,7 @@ def register(app, deps):
     @app.post("/api/chat")
     async def ollama_chat(request: Request):
         body = await json_body(request)
+        req = generation_request(body, body.get("messages"))
         base = {"model": backend.name}
 
         def chunk(th, an):
@@ -141,24 +152,28 @@ def register(app, deps):
             return dict(base, created_at=ollama_time(), message=msg, done=False)
 
         def final(f, h):
-            msg = {"role": "assistant", "content": "" if body.get("stream", True) else h["text"]}
-            if not body.get("stream", True) and h["think"]:
+            msg = {"role": "assistant", "content": h.get("text", "")}
+            if h.get("think"):
                 msg["thinking"] = h["think"]
-            if not body.get("stream", True) and h.get("tool_calls"):
+            if h.get("tool_calls"):
                 msg["tool_calls"] = h["tool_calls"]
             return dict(base, created_at=ollama_time(), message=msg, **f)
-        return await ollama_run(body.get("messages"), body, request, "ollama chat", chunk, final)
+        return await ollama_run(req, request, "ollama chat", chunk, final)
 
     @app.post("/api/generate")
     async def ollama_generate(request: Request):
         body = await json_body(request)
+        for key in ("prompt", "system"):
+            if body.get(key) is not None and not isinstance(body[key], str):
+                raise HTTPException(400, f"{key} must be a string")
+        msgs = [{"role": "system", "content": body["system"]}] if body.get("system") else []
+        msgs.append({"role": "user", "content": body.get("prompt"), "images": body.get("images")})
+        req = generation_request(body, msgs)
         if not body.get("prompt") and not body.get("images"):
-            if str(body.get("model", "")).startswith("remote/"):
+            if (req.model or "").startswith("remote/"):
                 raise HTTPException(404, "Remote model unavailable")
             return {"model": backend.name, "created_at": ollama_time(), "response": "", "done": True,
                     "done_reason": "load"}
-        msgs = ([{"role": "system", "content": body["system"]}] if body.get("system") else []) + \
-            [{"role": "user", "content": body.get("prompt", ""), "images": body.get("images")}]
         base = {"model": backend.name}
 
         def chunk(th, an):
@@ -168,12 +183,11 @@ def register(app, deps):
             return c
 
         def final(f, h):
-            r = dict(base, created_at=ollama_time(),
-                     response="" if body.get("stream", True) else h["text"], **f)
-            if not body.get("stream", True) and h["think"]:
+            r = dict(base, created_at=ollama_time(), response=h.get("text", ""), **f)
+            if h.get("think"):
                 r["thinking"] = h["think"]
             return r
-        return await ollama_run(msgs, body, request, "ollama generate", chunk, final)
+        return await ollama_run(req, request, "ollama generate", chunk, final)
 
     @app.post("/api/embed")
     async def ollama_embed(request: Request):

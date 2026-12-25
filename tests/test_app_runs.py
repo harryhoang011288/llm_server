@@ -43,6 +43,7 @@ def test_background_replay_owner_cancel_and_idempotency(make_server):
     assert s.post(url, headers=headers, json={**data, "temperature": .3}).status_code == 409
     path = url + "/" + rid
     assert member.get(path).status_code == member.get(path + "/events").status_code == 404
+    assert member.get(path + "/events", headers={"Last-Event-ID": "1"}).status_code == 404
     assert member.post(path + "/cancel").status_code == 404
     output = frames(s.get(path + "/events"))
     assert output[-1]["status"] == "completed"
@@ -57,6 +58,28 @@ def test_background_replay_owner_cancel_and_idempotency(make_server):
         time.sleep(.05)
     assert member.post(path + "/cancel").json()["status"] == "cancelled"
     assert s.get("/health").json()["active"] == 0
+
+
+def test_eventsource_reconnect_and_cursor_validation(make_server):
+    s = make_server("--model", "echo")
+    request = {"messages": [{"role": "user", "content": "hello"}]}
+    rid = s.post("/app/v1/runs", json=request).raise_for_status().json()["run_id"]
+    path = f"/app/v1/runs/{rid}/events"
+    response = s.get(path)
+    events = frames(response)
+    assert events[-1]["type"] == "run.completed"
+    ids = [line[4:] for line in response.text.splitlines() if line.startswith("id: ")]
+    assert ids == [str(e["sequence"]) for e in events]
+    assert frames(s.get(path, headers={"Last-Event-ID": ids[0]})) == events[1:]
+    # Automatic reconnect retains the original query. Neither cursor can rewind the other.
+    assert frames(s.get(path + "?after=1", headers={"Last-Event-ID": ids[1]})) == events[2:]
+    assert frames(s.get(path + "?after=2", headers={"Last-Event-ID": ids[0]})) == events[2:]
+    for cursor in (ids[-1], str(2**53 - 1)):
+        assert s.get(path, headers={"Last-Event-ID": cursor}).text == "data: [DONE]\n\n"
+    for bad in ("-1", "abc", "1.5", str(2**53), "9" * 100):
+        for result in (s.get(path, headers={"Last-Event-ID": bad}), s.get(path + "?after=" + bad)):
+            assert result.status_code == 400 and result.json()["detail"], result.text
+    assert s.get("/health").json()["served"] == 1
 
 
 def test_interrupted_runs_never_restart(tmp_path):

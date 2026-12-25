@@ -50,6 +50,7 @@ class Stats:
             if "key_id" not in {c[1] for c in self.db.execute("PRAGMA table_info(requests)")}:
                 self.db.execute("ALTER TABLE requests ADD COLUMN key_id TEXT")
             self.db.execute("CREATE INDEX IF NOT EXISTS idx_day_key ON requests(day, key_id)")
+            self.db.execute("CREATE INDEX IF NOT EXISTS idx_key_ts ON requests(key_id, ts) WHERE key_id IS NOT NULL")
             self.db.execute("CREATE INDEX IF NOT EXISTS idx_day_user ON requests(day, user_id)")
             if "operation" not in {c[1] for c in self.db.execute("PRAGMA table_info(requests)")}:
                 self.db.execute("ALTER TABLE requests ADD COLUMN operation TEXT")
@@ -204,6 +205,23 @@ class Stats:
                 "by_user": q(f"SELECT user_id, {agg} FROM requests WHERE day >= ? GROUP BY user_id ORDER BY requests DESC"),
             }
 
-    def last_used(self) -> dict:
+    def key_usage(self, key_ids: list[str]) -> dict:
+        """Last recorded activity and settled totals on the same local day as token quotas."""
+        usage = {}
         with self.lock:
-            return dict(self.db.execute("SELECT client, MAX(ts) FROM requests GROUP BY client").fetchall())
+            day = time.strftime("%Y-%m-%d")
+            # Batch below SQLite's older parameter limit. Look up each last use
+            # via idx_key_ts and read only today's rows for the requested IDs.
+            for start in range(0, len(key_ids), 500):
+                batch = key_ids[start:start + 500]
+                marks = ",".join(["(?)"] * len(batch))
+                rows = self.db.execute(f"""
+                    WITH keys(id) AS (VALUES {marks})
+                    SELECT id, (SELECT MAX(ts) FROM requests WHERE key_id = keys.id),
+                           (SELECT COUNT(*) FROM requests WHERE day = ? AND key_id = keys.id),
+                           (SELECT SUM(prompt_tokens + completion_tokens) FROM requests
+                            WHERE day = ? AND key_id = keys.id)
+                    FROM keys""", (*batch, day, day))
+                for kid, last, count, tokens in rows:
+                    usage[kid] = {"last_used": last, "usage_today": {"requests": count, "tokens": tokens or 0}}
+        return usage

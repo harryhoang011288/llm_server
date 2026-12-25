@@ -1,13 +1,17 @@
 """OpenAI compatibility and the shared completion response renderer."""
+import base64
 from contextlib import aclosing
+import struct
 import time
 import uuid
 
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel, StrictBool
 
 from . import api_app
-from .api_generation import GenerationResponse, collect, generation_error_status, prepare
+from .api_errors import openai_error
+from .api_generation import GenerationResponse, collect, generation_error_response, generation_error_status, prepare
 from .backends import IncompleteGeneration
 from .chat_service import ChatRequest
 from .generation import Kind
@@ -15,6 +19,22 @@ from .plan_metrics import PlanMetrics, Sample
 from .planning import plan_frame
 from .app_events import sse
 from .tool_contract import ToolProtocolError
+
+
+class StreamOptions(BaseModel):
+    include_usage: StrictBool | None = None
+
+
+class OpenAIChatRequest(ChatRequest):
+    stream_options: StreamOptions | None = None
+
+
+def completion_error(exc, application):
+    kind = "invalid_tool_call" if isinstance(exc, ToolProtocolError) else None
+    if application:
+        return {"message": str(exc), **({"type": kind} if kind else {})}
+    status = generation_error_status(exc)
+    return openai_error(status, str(exc), kind=kind, code="insufficient_quota" if status == 429 else None)
 
 
 def register(app, deps):
@@ -25,22 +45,41 @@ def register(app, deps):
 
     @app.post("/v1/embeddings")
     async def embeddings(body: dict, request: Request):
+        encoding = body.get("encoding_format")
+        if encoding not in (None, "float", "base64"):
+            raise HTTPException(400, "encoding_format must be float or base64")
         vecs, toks = await do_embed(body.get("input"), request, "embeddings")
+        if encoding == "base64":
+            # The SDK decodes each embedding as a little-endian float32 array.
+            vecs = [base64.b64encode(struct.pack(f"<{len(v)}f", *v)).decode("ascii") for v in vecs]
         return JSONResponse({"object": "list", "model": embedder.name,
                              "data": [{"object": "embedding", "index": i, "embedding": v} for i, v in enumerate(vecs)],
                              "usage": {"prompt_tokens": toks, "total_tokens": toks}})
 
+    def model_entries():
+        # Neither backend reports a model creation timestamp.
+        return [{"id": m["id"], "object": "model", "owned_by": m["location"], "created": 0}
+                for m in app.state.router.models()]
+
+    @app.get("/v1/models/", include_in_schema=False)
     @app.get("/v1/models")
     def models():
-        return {"object": "list",
-                "data": [{"id": m["id"], "object": "model", "owned_by": m["location"]}
-                         for m in app.state.router.models()]}
+        return {"object": "list", "data": model_entries()}
+
+    @app.get("/v1/models/{model_id:path}")
+    def retrieve_model(model_id: str):
+        # A peer ID includes a slash. Only resolve IDs advertised by this router.
+        for model in model_entries():
+            if model["id"] == model_id:
+                return model
+        raise HTTPException(404, "Model not found")
 
     @app.post("/v1/chat/completions")
-    async def chat(req: ChatRequest, request: Request):
-        return await complete(req, request)
+    async def chat(req: OpenAIChatRequest, request: Request):
+        # This option controls the wire format only. Always collect usage for accounting.
+        return await complete(req, request, include_usage=req.stream_options.include_usage if req.stream_options else None)
 
-    async def complete(req, request, application=False, durable=False):
+    async def complete(req, request, application=False, durable=False, include_usage=None):
         started = time.perf_counter()
         background = durable and not getattr(request.state, "foreground_turn", False)
         prepared = await prepare(deps, req, request, "web" if application else "openai", background)
@@ -69,6 +108,8 @@ def register(app, deps):
                 delta = {"content": fields["text"]} if "text" in fields else fields
                 choices.append({"index": 0, "delta": delta, "finish_reason": finish})
                 fields = {}
+            if include_usage is True:
+                fields.setdefault("usage", None)
             return {"id": cid, "object": "chat.completion.chunk", "created": created,
                     "model": backend.name, "choices": choices, **fields}
 
@@ -143,12 +184,12 @@ def register(app, deps):
                         yield frame("answer.checked", verification=notes)
                     ok = True
                     yield frame("answer.finished", finish_reason=stats.get("finish_reason", "stop"))
-                    if stats:  # OpenAI-style usage chunk (+ our speed figure)
+                    if stats and include_usage is not False:
                         yield frame("usage.updated", usage=stats.get("usage"),
                                     tokens_per_second=stats.get("tokens_per_second"))
                 except Exception as e:
                     ok = False
-                    yield {"error": {"message": str(e)}, **({"type": "run.failed"} if application else {})}
+                    yield {"error": completion_error(e, application), **({"type": "run.failed"} if application else {})}
                 finally:
                     if sample:
                         if ok and sample.checked and not sample.waiting and stats.get("finish_reason", "stop") == "stop":
@@ -177,10 +218,7 @@ def register(app, deps):
         except HTTPException:
             raise
         except Exception as e:
-            if isinstance(e, ToolProtocolError):
-                return JSONResponse(status_code=502, content={"error": {"type": "invalid_tool_call", "message": str(e)}})
-            status = generation_error_status(e)
-            return JSONResponse(status_code=status, content={"error": {"message": str(e)}})
+            return generation_error_response(e, completion_error(e, application))
         message = {"role": "assistant", "content": text}
         if calls:
             message = {"role": "assistant", "content": text if text.strip() else None,

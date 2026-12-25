@@ -1,11 +1,13 @@
 """The door of the server: how large a request may be, who may call what, and which other websites may ask."""
 import asyncio
+import uuid
 
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 
 from . import audit, scopes
 from .accounts import MIN_PASSWORD, Auth
+from .api_errors import error_response, public_api
 
 MAX_BODY = 64 * 1024 * 1024  # one request: fits a 40 MB chat or a 30 MB file
 ADMIN_PATHS = ("/api/monitor", "/metrics", "/api/models", "/api/downloads", "/api/hf/", "/api/settings", "/api/remote",
@@ -39,12 +41,28 @@ def add_guard(app, auth, cors):
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
+        if not public_api(request.scope["path"]):
+            return await authorize(request, call_next)
+        # The identifier doubles as the unique accounting operation. Never take
+        # it from a caller, who could otherwise make unrelated requests collide.
+        request.state.api_request_id = uuid.uuid4().hex
+        response = await authorize(request, call_next)
+        response.headers["X-Request-ID"] = request.state.api_request_id
+        if request.scope["path"].startswith("/v1/responses"):
+            response.headers["Cache-Control"] = "no-store"
+        rate = getattr(request.state, "request_rate", None)
+        if rate:
+            response.headers["X-RateLimit-Limit-Requests"] = str(rate[0])
+            response.headers["X-RateLimit-Remaining-Requests"] = str(rate[1])
+        return response
+
+    async def authorize(request, call_next):
         path = request.scope["path"]  # as routing sees it: request.url also holds what the visitor sent as Host
         # Both spellings go through the same admin, API-key and password checks.
         if path.startswith(("/app/v1/monitor", "/app/v1/settings", "/app/v1/users", "/app/v1/kb")):
             path = "/api/" + path.removeprefix("/app/v1/")
         if app.state.draining and request.method == "POST":
-            return JSONResponse({"detail": "Server shutting down"}, status_code=503)
+            return error_response(path, 503, "Server shutting down", code="server_draining", headers={"Retry-After": "1"})
         if path in ("/login", "/logout", "/sw.js", "/manifest.webmanifest") or path.startswith("/static/"):
             response = await call_next(request)
             if path == "/login" and request.method == "POST":
@@ -56,7 +74,7 @@ def add_guard(app, auth, cors):
             return response
         if await asyncio.to_thread(auth.allowed, request):
             if not scopes.allowed(request):
-                return JSONResponse(status_code=403, content={"detail": "API key does not grant this operation"})
+                return error_response(path, 403, "API key does not grant this operation")
             u = request.state.user
             if request.state.scopes is not None and "tools:web" not in request.state.scopes:
                 # Restrict tool catalog discovery and invocation, including MCP, without
@@ -65,9 +83,8 @@ def add_guard(app, auth, cors):
             if request.state.via == "session" and u.get("must_change") and path not in CHANGE_PATHS:
                 if request.method in ("GET", "HEAD") and path == "/":
                     return RedirectResponse("/login?change=1")
-                return JSONResponse(status_code=403, content={
-                    "detail": f"Choose a new password of at least {MIN_PASSWORD} characters first",
-                    "password_change_required": True}, headers={"X-Password-Change": "1"})
+                return error_response(path, 403, f"Choose a new password of at least {MIN_PASSWORD} characters first",
+                                      password_change_required=True, headers={"X-Password-Change": "1"})
             if path in ("/metrics", "/api/monitor") and Auth.request_key(request):
                 return JSONResponse(status_code=403, content={"detail": "Metrics require admin access"})
             admin_area = path.startswith(ADMIN_PATHS) or (path.startswith("/api/kb") and request.method not in ("GET", "HEAD"))
@@ -80,16 +97,17 @@ def add_guard(app, auth, cors):
         if request.method in ("GET", "HEAD") and path == "/":
             return RedirectResponse("/login")
         if Auth.from_this_pc(request) and Auth.cross_site_reason(request):
-            return JSONResponse(status_code=403, content={"detail":
-                                "Requests from other websites don't get this PC's admin access. "
-                                "Open the server at http://127.0.0.1 or http://localhost, or send an API key."})
+            return error_response(path, 403, "Requests from other websites don't get this PC's admin access. "
+                                  "Open the server at http://127.0.0.1 or http://localhost, or send an API key.")
         has_any = await asyncio.to_thread(lambda: auth.has_password or auth.api_key or auth.keys)
-        return JSONResponse(status_code=401, content={"detail": "Sign in or send an API key" if has_any else
-                            "Only this PC can use the server until you set a password or create an API key"})
+        return error_response(path, 401, "Sign in or send an API key" if has_any else
+                              "Only this PC can use the server until you set a password or create an API key")
 
     # Lets web apps on other sites call the API with a key (cookies are never sent). Such
     # requests never get this PC's admin trust: Auth.cross_site_reason() refuses them.
     if cors:
         from fastapi.middleware.cors import CORSMiddleware
         app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"],
-                           allow_headers=["*"], allow_credentials=False)
+                           allow_headers=["*"], allow_credentials=False,
+                           expose_headers=["X-Request-ID", "Retry-After", "X-Should-Retry",
+                                           "X-RateLimit-Limit-Requests", "X-RateLimit-Remaining-Requests"])

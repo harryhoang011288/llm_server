@@ -12,6 +12,7 @@ from .ollama import ThinkSplitter
 from .backends import Backend
 from . import tuning
 from .monitoring import Measurements
+from .tool_contract import ToolProtocolError
 from .tool_loop import stream_with_tools
 
 
@@ -346,6 +347,9 @@ class Scheduler:
                 else:
                     gen = rounds.stream(messages, cancel, **opts)
                 for piece in gen:
+                    # The direct path has no offered tools and bypasses the tool loop's validation.
+                    if not uses_tools and isinstance(piece, dict) and piece.get("tool_calls"):
+                        raise ToolProtocolError("Backend selected a tool outside the current offer")
                     if not send(piece):
                         return
             except Exception as e:  # pass errors to the request

@@ -119,6 +119,9 @@ llmserver/               The application, one module per area:
   api_usage.py             Usage: daily limits and accounting of each request
   api_requests.py, api_engines.py  what a request names (files, tools); waiting for a loading model, embeddings
   api_monitor.py           /health, live numbers, /metrics
+  api_errors.py            OpenAI and Ollama error responses, including authorization and validation failures
+  api_responses.py         OpenAI-compatible /v1/responses, including streams and saved responses
+  response_items.py, response_store.py, response_tools.py  input history, retention and function calls
   api_accounts.py          sign-in, /api/me, chats, users, API keys, stats, the page itself
   api_second_step.py       turning the second sign-in step on and off
   api_kb.py, api_files.py  knowledge base endpoints; /v1/files/extract and each account's files

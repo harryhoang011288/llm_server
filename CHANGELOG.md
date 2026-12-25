@@ -28,6 +28,18 @@
 
 **Upgrade from v1.0.0** — Back up the data directory before starting the new server. The first write to each legacy chat converts it to data format 2. [Recovery instructions](INSTALL.md#updates-and-recovery) cover reverting to format 1.
 
+- Add opt-in, short-lived Responses storage with retrieval and deletion restricted to the creating credential.
+- Continue a saved conversation with `previous_response_id`, including client function results. Each turn checks permissions and charges for the full history.
+- List the input to a saved response with stable item IDs, chronological or reverse order and cursor pagination.
+- Return OpenAI and Ollama error fields on validation, access and queue failures. Reject malformed chat inputs before inference.
+- Forward Ollama JSON and JSON Schema requests on both generation endpoints. Honor OpenAI `stream_options.include_usage` while keeping usage reporting on by default.
+- Support OpenAI model lookup by ID and base64 embeddings. Existing model permissions, local aliases for chat and default float arrays are unchanged.
+- Add request IDs, remaining request counts and retry guidance to OpenAI and Ollama responses. Distinguish temporary limits from exhausted budgets in OpenAI error codes.
+- Set limits and expiration under **Connect an app**. Show today's requests and tokens and the last recorded use for each key. Reusing a name no longer carries over activity from a revoked key.
+- Resume background event streams using standard SSE IDs and `Last-Event-ID`. Existing `after` cursors still work.
+- Add a stateless subset of OpenAI `POST /v1/responses` with text and JSON output, chat permissions and shared usage limits.
+- Stream Responses with named events and distinct completed, incomplete and failed results. Disconnecting releases the generation slot.
+- Support client function calls and matching results on Responses. Reject unrequested tool calls from the engine, including on direct chat requests.
 - Add [Office MCP](OFFICE_MCP.md) for chat and direct clients, including a supervised local worker and local OCR.
 - Add [answer plans](ANSWER_PLANS.md) with editable previews, step results, pause and resume. Web chat automatically offers permitted tools and web search.
 - Adjust the scheduling of memory summaries under load and share identical pending summaries within a chat.

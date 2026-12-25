@@ -684,6 +684,7 @@ CREATE TABLE quota_holds (
 CREATE INDEX idx_day ON requests(day);
 CREATE INDEX idx_day_user ON requests(day, user_id);
 CREATE INDEX idx_day_key ON requests(day, key_id);
+CREATE INDEX idx_key_ts ON requests(key_id, ts) WHERE key_id IS NOT NULL;
 ```
 
 `client` = API key name, `this PC` or `web chat`; `endpoint` ∈ `chat`, `web search chat`,
@@ -757,17 +758,56 @@ Base URL: `http://127.0.0.1:8000` (or the LAN / Tailscale address). Auth per
 Both knowledge upload routes enforce a 30 MiB limit per file. Check the `added`
 and `errors` arrays even after HTTP 200. A batch can succeed for some files only.
 
+For HTTP errors, OpenAI clients can read `error.message` and `error.type` under
+`/v1/`. Types include `invalid_request_error`, `authentication_error`, `permission_error`,
+`not_found_error`, `rate_limit_error`, `invalid_tool_call` and `server_error`. For 422
+validation errors, `error.param` identifies the first top-level field when known.
+The `detail` array lists locations and messages without copying request inputs.
+Ollama endpoints return an `error` string. Existing `detail` fields and HTTP status
+codes remain available on validation, access and queue failures. Once a stream has
+started, check each event for `error` even when the HTTP status was 200.
+
+OpenAI and Ollama responses include a server-generated `X-Request-ID`. When usage
+is recorded, the same ID appears in `requests.operation`. Sending an ID does not
+deduplicate calls. For keys with a requests-per-minute limit, responses that reach
+the rate check include `X-RateLimit-Limit-Requests` and `X-RateLimit-Remaining-Requests`.
+These reflect the shared rolling window at the time of the check. Requests refused
+by that check do not extend the window.
+
+| HTTP | OpenAI `error.code` | Response header and recommended action for either API |
+|---|---|---|
+| 429 | `rate_limit_exceeded` | Wait `Retry-After` seconds for a slot in the 60-second window. |
+| 429 | `concurrency_limit_exceeded` | `Retry-After: 1`. Wait for an active request to finish. |
+| 429 | `insufficient_quota` | `X-Should-Retry: false`. Check the member and key budgets or reduce the request. |
+| 503 | `queue_full`, `model_loading`, `server_draining` | `Retry-After: 1`. Back off further if the server stays busy. |
+| 503 | `model_load_failed` | `X-Should-Retry: false`. Check the model configuration and server logs. |
+
+With CORS enabled, browser apps can read these headers. Once output starts,
+a tool may already have changed a file. Inspect the result before replaying a call.
+
 ### 7.1 OpenAI-compatible
 
 | Method | Path | Description |
 |---|---|---|
-| GET | `/v1/models` | The loaded model. |
+| GET | `/v1/models` | The local model and any configured peer. |
+| GET | `/v1/models/{id}` | Retrieve one listed entry by its exact ID, including a `remote/` prefix. Unknown IDs return 404. |
 | POST | `/v1/chat/completions` | Chat; streaming (SSE) or not. |
+| POST | `/v1/responses` | [Responses](#stateless-responses) for OpenAI clients. Stateless by default. Requires `generation:create`. |
+| GET, DELETE | `/v1/responses/{id}` | Retrieve a [saved response](#saved-responses) as JSON or delete it (204). |
+| GET | `/v1/responses/{id}/input_items` | List the saved input with stable item IDs and cursor pagination. |
 | POST | `/v1/embeddings` | `{"input": str \| [str]}` → OpenAI embedding list + usage. `501` if no embedding model. |
 | POST | `/v1/files/extract` | Multipart `file` (+ optional `keep=true`) → `{name, text, chars, tokens_estimate, truncated}` (+ `id` when kept, for `file_ids`; `keep_error` if it couldn't be kept; for a kept spreadsheet longer than 50 rows a sheet also `preview` + `preview_tokens`: the first rows of each sheet with a note that `analyze_table` reads the whole file). Max 30 MiB, text capped at 1,000,000 chars; Word/Excel files that unpack to more than 200 MB (or hold a non-sheet part over 50 MB) are refused with `400`. |
 | POST | `/v1/kb/search` | `{query, collections?, k?=5 (max 20), min_similarity?}` → `{query, results:[{doc_id, name, collection, page, text, score}]}`. |
 
+Both model endpoints require `models:read` on scoped keys. Each entry has `id`,
+`object` (`model`), `owned_by` (`local` or `remote`) and `created` (0 when the
+creation time is unknown). Looking up a model never contacts the peer or invokes
+inference. Generation permissions are checked separately.
+
 Both `/v1/embeddings` and `/api/embed` accept a string or a nonempty array of up to 2,048 strings.
+`/v1/embeddings` accepts `encoding_format` of `float` (default) or `base64`. The latter
+encodes each vector separately as little-endian IEEE 754 float32 bytes, preserving
+input order, indices and usage. Unsupported encodings return 400 before embedding.
 Invalid inputs and engine input rejections return 400. If the engine rejects a combined
 batch, the server retries smaller groups split at request boundaries. Temporary engine
 failures return 503.
@@ -778,12 +818,13 @@ failures return 503.
 |---|---|---|---|
 | `messages` | array | — | OpenAI format; `content` may be a string or parts (`text`, `image_url` with data URLs); extra fields (e.g. `tool_calls`) allowed. |
 | `stream` | bool | `false` | SSE when true. |
+| `stream_options.include_usage` | bool | `true` | Set to `false` to omit the usage and speed chunk. Accounting and non-streaming responses are unchanged. |
 | `max_tokens` | int | `--max-tokens` | At least 1. |
 | `temperature` | float | 0.7 | 0–2 inclusive. |
 | `top_p` | float | 0.9 | 0–1 inclusive. |
 | `stop` | string or array | — | One string of up to 16 characters or an array of up to 16 strings. |
 | `seed` | int | — | Passed to the engine. |
-| `response_format` | object | — | Set `type` to `text`, `json_object` or `json_schema`. |
+| `response_format` | object | — | Set `type` to `text`, `json_object` or `json_schema`. The last form requires a schema object under `json_schema.schema`. |
 | `n` | int | 1 | Only one completion is supported. |
 | `logprobs` | bool | false | Requesting log probabilities returns HTTP 400. |
 | `chat_template_kwargs` | object | — | e.g. `{"enable_thinking": true}` (passed to llama-server). |
@@ -799,7 +840,7 @@ failures return 503.
 | `server_tools` | bool \| [str] | `false` | Extension: offer the server's tools (§9.2): `true` = all this user may use, or a list of names. |
 | `timezone` | string | — | Extension: the user's IANA time zone (`Asia/Ho_Chi_Minh`), used by `get_datetime` and the date in the tool note. Invalid names are ignored. |
 | `file_ids` | [str] | — | Extension: ids of files kept by `/v1/files/extract` (`keep=true`) that server tools may read (`ctx.files`, e.g. `analyze_table`). Only the caller's own unexpired uploads count; at most 20; unknown ids are ignored. |
-| `model` | string | — | Ignored (one model is loaded). |
+| `model` | string | — | Any local alias uses the loaded model. An explicit `remote/{id}` selects the configured peer for plain text when permitted. |
 
 For [planned answers](ANSWER_PLANS.md#long-answers), the server emits `{"stage":"continuing","continuation":1}` before the first extension and increments the counter for later calls. Each extension uses the visible answer as an assistant prefix without tools. The server checks the remaining context before each call, using the default 16,384-token window if the engine supplies no context size. The per-call output limit and shared budgets still apply. Clients receive one final finish reason and aggregate usage. If generation stalls, repeats a short cycle or runs out of room, the incomplete answer retains `length`. Client tool calls and native JSON constraints skip this path.
 
@@ -808,6 +849,128 @@ Non-streaming responses add `usage` and `tokens_per_second`; `finish_reason` is 
 `length` or `tool_calls` (then `message.tool_calls` holds the app's tool calls and `content` is
 `null` unless the model wrote text first). `usage` covers every round of a request, server tool
 rounds included.
+
+#### Stateless Responses
+
+**Phase 7 — Text and structured output.** `POST /v1/responses` accepts an
+`input` string or an array of messages with `role` and `content`. Include at
+least one user message. System, developer and assistant messages can provide
+context. Content can be a string or a list of `input_text` parts. Assistant
+messages also accept `output_text` so clients can replay the previous `output`.
+Optional `instructions` prepend a system message.
+
+Set `temperature`, `top_p` and `max_output_tokens` to control generation. Use
+`text.format` for `text`, `json_object` or a named `json_schema`. The model
+engine applies the format. For example, the following requests a JSON object.
+
+```json
+{"model":"local","input":"Return the capital of Italy as JSON.","text":{"format":{"type":"json_object"}},"store":false}
+```
+
+Read the assistant's text in `output[].content[].text` or the SDK's `output_text`.
+A token limit yields `status: "incomplete"` and `incomplete_details.reason`
+of `max_output_tokens`. Check this before parsing structured output. Reported
+`usage` contains input, output and total token counts. Requests share the chat
+queue, key and member budgets and explicit peer permissions. The chat-specific
+summary header has no effect here.
+
+The server returns a fresh response ID and echoes optional string `metadata`.
+By default, send the full history on every turn. Background mode, images and
+file inputs are unsupported. Use Chat Completions for images and server tools or the
+[application API](#application-protocol) for durable runs.
+
+**Phase 8 — Streaming.** Set `stream: true` for named Server-Sent Events.
+Read `response.output_text.delta` as text arrives. Each event has a
+`sequence_number` starting at zero. The final event is `response.completed`,
+`response.incomplete` or `response.failed`. It contains the response snapshot,
+including any partial output. There is no separate `[DONE]` marker. A full
+queue returns HTTP 503 before streaming. Closing the stream cancels foreground
+generation. Event numbers are local to the connection and cannot resume it.
+For a truncated `json_schema` reply, the stream omits `response.output_text.done`
+so typed clients can handle `response.incomplete` before parsing the partial JSON.
+
+```python
+for event in client.responses.create(model="local", input="Explain caching.", stream=True):
+    if event.type == "response.output_text.delta":
+        print(event.delta, end="", flush=True)
+    elif event.type == "response.failed":
+        print(event.response.error.message)
+    elif event.type == "response.incomplete":
+        print(event.response.incomplete_details.reason)
+```
+
+**Phase 9 — Client functions.** Supply up to 128 flat function definitions in
+`tools`. Select `auto`, `none`, `required` or `{"type":"function","name":"lookup"}`
+with `tool_choice`. Set `parallel_tool_calls: false` to allow at most one call.
+Only the client executes these functions. The local tool loop validates names
+and arguments using its supported JSON Schema subset. Validate permissions and
+arguments in your app before taking any action. Hosted tools are unsupported.
+
+For example, this definition asks the model to return a lookup request.
+
+```json
+{"input":"Look up order 42","tools":[{"type":"function","name":"lookup","parameters":{"type":"object","properties":{"order":{"type":"integer"}},"required":["order"]}}],"tool_choice":"required"}
+```
+
+Append the original user message, all returned `output` items and one
+`function_call_output` per call to the next request's `input`. Match each
+result by the returned `call_id`, distinct from the output item `id`. Each
+call ID must be unique in the supplied history. Finish all pending calls before
+adding a new message. The result can be a string or a list of `input_text`
+parts. A follow-up ending in a function result uses the existing tool-result
+allowance. In streams, each validated call produces one
+`response.function_call_arguments.delta` followed by
+`response.function_call_arguments.done`. Wait for `response.completed`
+before acting on calls.
+
+#### Saved Responses
+
+**Phase 10 — Retrieval and deletion.** With `store: true`, the gateway keeps
+completed and incomplete responses in process memory. Check the final `store`
+field. A failed request or a result too large to retain has `store: false`.
+The final stream event and the non-streaming reply are available for lookup
+as soon as they arrive. Retrieval returns the saved JSON, without replaying
+events or charging for another generation.
+
+Use the same account and credential that created the response. Named keys,
+the command-line key, local PC access and signed-in accounts are separate.
+Scoped keys require `generation:create`. Missing, deleted, expired and
+other credentials' responses return the same 404. Clients should keep
+their own recovery copy if losing history would interrupt work.
+
+Entries expire after 30 minutes. A restart clears them. Each snapshot is
+limited to 2 MiB of UTF-8 JSON. Oldest entries are evicted first above 32
+entries or 8 MiB per credential, then 256 entries or 32 MiB per gateway.
+Reads never extend retention.
+
+**Phase 11 — Follow-ups.** Pass `previous_response_id` and the next `input`.
+The server prepends the saved input and output before validation, routing
+and quota checks. A follow-up to a function call can supply just the
+corresponding `function_call_output` items. Permissions and budgets are checked
+again. The entire conversation counts toward input tokens. Set the model,
+tools, instructions and sampling options on each request. They do not carry
+over. Messages supplied in `input`, including system messages, do carry over.
+
+The new response defaults to `store: false`. With `store: true`, it retains
+an independent copy of the conversation so requests can branch from any
+saved turn. **Deleting a parent leaves existing children intact.** To remove
+all retained copies, delete each saved response. Stored input above 2 MiB
+returns 413 before inference. If adding the answer exceeds the snapshot
+limit, the answer is returned with `store: false`.
+
+**Phase 12 — Input history.** `GET /v1/responses/{id}/input_items` returns
+`data`, `first_id`, `last_id` and `has_more`. This includes earlier turns
+inherited through `previous_response_id`, followed by the new input in
+chronological order when `order=asc`. The current answer and the separate
+`instructions` field are available through response retrieval. Each newly
+submitted item receives a server ID. Inherited items keep their original IDs.
+
+The default is newest first (`order=desc`), with 20 items per page. Set
+`limit` from 1 to 100. To move forward, pass the last ID as `after`. To
+move backward, pass the first ID as `before`. Both cursors are exclusive.
+`has_more` indicates more results in the direction you requested. Supplying
+both cursors or an unknown item ID returns 400. The SDK automatically
+fetches subsequent pages when iterating `client.responses.input_items.list(id)`.
 
 ### 7.2 Ollama-compatible
 
@@ -823,6 +986,28 @@ rounds included.
 | POST | `/api/embeddings` | Legacy: `prompt` → `embedding`. |
 
 Bodies are parsed as JSON regardless of `Content-Type` (Ollama clients often omit it).
+For both generation routes, `stream` must be a JSON boolean when supplied,
+`options.num_predict` an integer, and `images` an array of base64 strings.
+A missing or null `stream` defaults to streaming. Non-positive `num_predict`
+uses the server's output limit. Malformed messages and options return HTTP 400.
+
+For structured output on either route, send `"format": "json"` to request a JSON
+object, or put a JSON Schema directly in `format`. For example, the following
+request to `/api/generate` forwards the schema to llama.cpp as
+`response_format.json_schema.schema`. Schema support depends on the engine.
+An omitted, null or empty-string `format` leaves output unconstrained.
+
+```json
+{
+  "prompt": "Return the capital of France as a JSON object with a city field.",
+  "stream": false,
+  "format": {
+    "type": "object",
+    "properties": {"city": {"type": "string"}},
+    "required": ["city"]
+  }
+}
+```
 
 ### 7.3 Web client, accounts and administration
 
@@ -844,7 +1029,7 @@ Bodies are parsed as JSON regardless of `Content-Type` (Ollama clients often omi
 | GET/POST | `/api/users` | admin | List (with usage, chat counts, collections, default limits) / create `{username, password, role, limits}`. |
 | PATCH/DELETE | `/api/users/{id}` | admin | `{username?, limits?, role?, disabled?, password?, second_step?: false}` / delete with chats, files, running replies and saved plans. Last admin protected. |
 | GET | `/api/users/log?before=` | admin | The admin log (§5.8), newest first, 100 at a time: `{entries: [{n, t, username, ip, action, about}]}`. |
-| GET/POST | `/api/keys` | admin | List (owner, prefix, last used) / create `{name, user?}` → `{name, key, user, username}`, key shown once. Only omission defaults to admin. Unknown and disabled owners return 400. |
+| GET/POST | `/api/keys` | admin | List owner, prefix, permissions, limits, expiry and usage. Create `{name, user?, scopes?, limits?, expires_at?}` → `{name, key, user, username}`, key shown once. Only omission defaults to admin. Unknown and disabled owners return 400. |
 | DELETE | `/api/keys/{id}` | admin | Revoke. |
 | GET | `/api/connect` | admin | Public (server mode), local, LAN and Tailscale URLs, model, embeddings status. |
 | GET/POST | `/api/backups` | admin | List backups and the last result / make one now (`400` when backups are off). |
@@ -963,10 +1148,14 @@ Each event is `data: <json>\n\n`, ending with `data: [DONE]`.
 | any | Search / tool (extension) | `{"choices":[],"search":{"query":"…","status":"searching","kind":"web"}}` then `status":"done","results":[{"n":1,"title":"…","url":"…"}]` (or `"error"`). Server tools: `kind":"tool","tool":"calculator","query":"<main argument>"` |
 | n | App tool calls | `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"…","type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"Hanoi\"}"}}]}}]}` (each call complete in one delta) |
 | n+1 | Finish | `{"choices":[{"delta":{},"finish_reason":"stop"}]}` (`length` if cut off, `tool_calls` after app tool calls) |
-| n+2 | Usage | `{"choices":[],"usage":{"prompt_tokens":…,"completion_tokens":…,"total_tokens":…},"tokens_per_second":41.3}` |
+| n+2 | Usage (unless disabled) | `{"choices":[],"usage":{"prompt_tokens":…,"completion_tokens":…,"total_tokens":…},"tokens_per_second":41.3}` |
 | err | Error | `{"error":{"message":"…"}}` |
 
-Reasoning appears inline as `<think>…</think>`; with tools there can be one block per round.
+With explicit `"stream_options": {"include_usage": true}`, ordinary completion
+chunks include `"usage": null` before the usage chunk. A stream interrupted by
+an error can end without usage. Check for nonempty `choices` before reading a delta.
+
+Reasoning appears inline as `<think>…</think>`. With tools there can be one block per round.
 
 ### 8.2 Ollama NDJSON (`/api/chat`)
 
@@ -1470,7 +1659,7 @@ another machine with its own storage. Do not share a SQLite folder across hosts.
 | `GET /app/v1/runs?status=active` | List live jobs. Omit the filter for recent runs. |
 | `GET /app/v1/conversations/{cid}/runs` | Recent runs for this chat. |
 | `GET /app/v1/runs/{id}` | Owner-only status, phase, conversation revision and recovery links where available. |
-| `GET /app/v1/runs/{id}/events?after=12` | Replay events after a cursor and follow live output. Reader disconnect leaves the task running. |
+| `GET /app/v1/runs/{id}/events?after=12` | Replay events after a cursor and follow live output. Accepts `Last-Event-ID`. Reader disconnect leaves the task running. |
 | `POST /app/v1/runs/{id}/cancel` | Stop active work or decline a pending approval. |
 | `POST /app/v1/runs/{id}/pause` | Stop a live task and preserve the latest safe checkpoint. |
 | `POST /app/v1/runs/{id}/approve` | Approve a run started with `require_approval: true`. Accepts an optional validated `approved_plan`. |
@@ -1502,8 +1691,13 @@ Each new SSE envelope has `version` 1, `type`, `run_id`, `sequence` and a Unix
 `timestamp`. Payload fields stay at the top level. Background jobs end with
 `run.completed`, `run.incomplete`, `run.waiting_input`, `run.waiting_approval`,
 `run.paused`, `run.failed`, `run.cancelled` or `run.interrupted`, followed by
-`[DONE]`. Terminal frames have stable sequence numbers. Clients can resume after
-the last displayed event without receiving it twice.
+`[DONE]`. Journaled runs send the same sequence in the SSE `id` field for each
+event, including the terminal event. To reconnect, send `Last-Event-ID: 12` or
+use `?after=12`. Replay starts strictly after the larger cursor if both are
+present. Each cursor must contain 1–16 ASCII digits in the range 0 through
+9007199254740991. Invalid cursors return 400. A cursor at or beyond the
+terminal event receives only `[DONE]`. Browser `EventSource` clients send the
+header automatically on reconnect and should call `close()` on `[DONE]`.
 
 The gateway attaches `accounts.db` to `runs.db` for SQLite transactions on local
 storage. It commits a turn's user message, assistant placeholder and run together.
@@ -1532,6 +1726,11 @@ object. Allowed positive integer fields are `tokens_per_day`, `concurrent` and
 `requests_per_minute`. Limits apply to model generation, embeddings and knowledge
 search. Rate and concurrency are process-local. Daily tokens use the key ID recorded
 in the usage database. Renewing a key under the same name does not inherit its usage.
+
+`GET /api/keys` reports `last_used` (Unix seconds or null) and `usage_today`
+(for example, `{"requests":2,"tokens":640}`) per key ID. The totals include
+recorded requests and recovered charges for the server's local quota day.
+Pending reservations and historical rows without a key ID are excluded.
 
 `POST /api/keys` accepts `scopes` as an array of grants. The admin key listing returns
 the supported names and each key's grants. An empty array grants nothing. Omitting

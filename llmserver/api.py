@@ -19,6 +19,7 @@ from . import state as shared, workers
 from .paths import HERE
 from .releases import VERSION
 from .accounts import Auth
+from .api_errors import error_response, public_api, validation_response
 from .backends import Backend, stop_all_engines
 from .chat_service import BAD_UNICODE
 from .embeddings import EmbedHolder, EmbeddingBatcher
@@ -78,6 +79,7 @@ def lifespan(deps):
             yield
         finally:
             app.state.draining = True
+            app.state.responses.clear()
             workers.shutdown()
             await app.state.runs.close()
             for helper in helpers:
@@ -101,18 +103,29 @@ def lifespan(deps):
 
 def answer_errors(app):
     """Plain answers to requests the server can't take."""
-    from fastapi.exception_handlers import request_validation_exception_handler
+    from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
+    from starlette.exceptions import HTTPException as StarletteHTTPException
     from fastapi.exceptions import RequestValidationError
     from fastapi.responses import JSONResponse
 
     @app.exception_handler(AccountingUnavailable)
     @app.exception_handler(workers.WorkerBusy)
     async def worker_busy(request, exc):
-        return JSONResponse({"detail": str(exc)}, status_code=503)
+        return error_response(request.scope["path"], 503, str(exc))
+
+    @app.exception_handler(StarletteHTTPException)
+    async def http_error(request, exc):
+        path = request.scope["path"]
+        if public_api(path):
+            return error_response(path, exc.status_code, exc.detail, headers=exc.headers,
+                                  code=getattr(exc, "code", None))
+        return await http_exception_handler(request, exc)
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(request, exc):
-        """FastAPI's own 422, but without echoing an input JSON can't hold (NaN, Infinity): that crashed into a 500."""
+        """Keep prompts and non-JSON inputs (NaN, Infinity) out of public validation errors."""
+        if request.scope["path"].startswith("/v1/"):
+            return validation_response(exc)
         try:
             return await request_validation_exception_handler(request, exc)
         except ValueError:
@@ -122,7 +135,7 @@ def answer_errors(app):
     @app.exception_handler(UnicodeEncodeError)
     async def invalid_text(request, exc):
         """Half an emoji in a name or an id: the database can't look it up or store it."""
-        return JSONResponse({"detail": BAD_UNICODE}, status_code=400)
+        return error_response(request.scope["path"], 400, BAD_UNICODE)
 
 
 def owner_only(request):
@@ -140,7 +153,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
               backups: Optional["Backups"] = None, embed_batch_ms: float = 4, adaptive_gpu: bool = False, peer=None):
     from fastapi import FastAPI
     from fastapi.staticfiles import StaticFiles
-    from . import api_accounts, api_admin, api_chat, api_files, api_kb, api_monitor, api_ollama, api_requests, api_second_step
+    from . import api_accounts, api_admin, api_chat, api_files, api_kb, api_monitor, api_ollama, api_requests, api_responses, api_second_step
     from .api_engines import Engines
     from .api_guard import add_guard
     from .api_usage import Usage
@@ -180,7 +193,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
         attached_files=api_requests.attached_files, user_text=api_requests.user_text, has_images=api_requests.has_images,
         clean_client_tools=api_requests.clean_client_tools, require_model=engines.require_model, do_embed=engines.do_embed)
     deps.generation = GenerationService(app.state.router, deps)
-    for area in (api_monitor, api_accounts, api_second_step, api_kb, api_admin, api_ollama, api_files, api_chat):
+    for area in (api_monitor, api_accounts, api_second_step, api_kb, api_admin, api_ollama, api_files, api_chat, api_responses):
         area.register(app, deps)
     app.add_route("/mcp", OfficeEndpoint(deps), methods=["POST"])
     return app

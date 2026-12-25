@@ -51,7 +51,9 @@ def clean_client_tools(tools) -> Optional[List[dict]]:
     out = []
     for t in tools:
         fn = t.get("function") if isinstance(t, dict) else None
-        if not isinstance(fn, dict) or not isinstance(fn.get("name"), str) or not fn["name"]:
+        if (not isinstance(fn, dict) or t.get("type", "function") != "function"
+                or not isinstance(fn.get("name"), str) or not fn["name"].strip()
+                or (fn.get("parameters") is not None and not isinstance(fn["parameters"], dict))):
             raise HTTPException(status_code=400, detail="each tool needs {\"type\": \"function\", "
                                 "\"function\": {\"name\": ..., \"parameters\": {...}}}")
         out.append({"type": "function", "function": fn})

@@ -8,6 +8,7 @@ from weakref import WeakValueDictionary
 from fastapi import HTTPException
 
 from .accounts import EXTRAS_FREE, EXTRAS_PER_MESSAGE
+from .api_errors import AdmissionError
 from .api_requests import has_images
 from .quota import Reservations
 from .stats import AccountingUnavailable
@@ -41,7 +42,7 @@ class Usage:
             await asyncio.to_thread(self.usage_db.record, self.client_of(request), model, endpoint, *a,
                                     user_id=self.user_of(request)["id"], key_id=state.get("key_id"),
                                     day=budget.day if budget else None,
-                                    operation=budget.operation if budget else None, **k)
+                                    operation=budget.operation if budget else state.get("api_request_id"), **k)
 
         if lock is None:
             return await write()
@@ -110,14 +111,15 @@ class Usage:
     def check_limits(self, lim, used, kind):
         per_day = lim.get("messages_per_day")
         if kind == "message" and per_day and used["messages"] >= per_day:
-            raise HTTPException(status_code=429, detail=f"You've reached today's limit of "
-                                f"{per_day} messages. It resets at midnight.")
+            raise AdmissionError(429, f"You've reached today's limit of {per_day} messages. It resets at midnight.",
+                                 "insufficient_quota")
         if kind == "extra" and per_day and used["extras"] >= used["messages"] * EXTRAS_PER_MESSAGE + EXTRAS_FREE:
-            raise HTTPException(status_code=429, detail="Too many tool results or summaries for the messages "
-                                "sent today. Send a new message first; the limit resets at midnight.")
+            raise AdmissionError(429, "Too many tool results or summaries for the messages "
+                                 "sent today. Send a new message first; the limit resets at midnight.",
+                                 "insufficient_quota")
         if lim.get("tokens_per_day") and used["tokens"] >= lim["tokens_per_day"]:
-            raise HTTPException(status_code=429, detail=f"You've reached today's limit of "
-                                f"{lim['tokens_per_day']:,} tokens. It resets at midnight.")
+            raise AdmissionError(429, f"You've reached today's limit of {lim['tokens_per_day']:,} tokens. "
+                                 "It resets at midnight.", "insufficient_quota")
 
     async def check_member(self, request, kind: str, messages) -> tuple:
         """Daily limits (kind as for enforce), and whether this member may send images. Returns (user, limits)."""
