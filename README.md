@@ -1035,7 +1035,7 @@ If an app defines a tool with the same name as a server tool, the app's tool is 
 ## Questions about SQL Server tables
 
 Ask “Total sales by month this year” or “10 khách hàng có doanh thu cao nhất”, and the answer comes from the live tables of a
-Microsoft SQL Server. “Export the unpaid orders to Excel” makes a file of up to 50,000 rows. It only reads, and only the tables you pick.
+Microsoft SQL Server (2012 or newer). “Export the unpaid orders to Excel” makes a file of up to 50,000 rows. It only reads, and only the tables you pick.
 
 1. **Make a login that may only read.** In SQL Server Management Studio, with your own password, database and tables:
 
@@ -1059,8 +1059,8 @@ Microsoft SQL Server. “Export the unpaid orders to Excel” makes a file of up
   foreign key together, and a question can use both, such as orders by the customer's city. For tables without such a link, make a
   view in SQL Server and pick the view.
 - **What keeps it reading:** the model can't write SQL. It fills in a form (table, column, filter), and the server builds one `SELECT`
-  from it. A login that may change data, run procedures or manage the server is refused, also later when somebody gives it more
-  rights. So text inside a table can't make it do more. A question ends after 20 seconds and waits at most 5 for a locked table.
+  from it. A login that may change one of those tables, or do more than read in the database or on the server, is refused, also
+  later when somebody gives it more rights. So text inside a table can't make it do more. A question ends after 20 seconds and waits at most 5 for a locked table.
 - **The login** is in `sql_server.json` in the data folder, which only the server's account and administrators can read on a server. It
   isn't in backups, logs or the page, so enter it again after you restore a backup on another machine.
 - **Without a login**, the server signs in to SQL Server with the Windows account it runs under.

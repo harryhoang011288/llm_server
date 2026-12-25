@@ -1510,7 +1510,7 @@ request with `office_tools`. `None` means that `stream_with_tools()` answers it 
 `query_database` is a built-in tool that is offered once an admin has saved a connection. Its description lists the picked tables with
 their columns and links; from about 3,000 characters on, only the names, and `describe` gives the columns.
 
-- **No SQL from the model.** It fills in `operation` (total, group, pivot, top, rows, describe), `table`, `column`, `by`, `where` and so on, as
+- **No SQL from the model.** It fills in `operation` (total, group, top, rows, describe), `table`, `column`, `by`, `where` and so on, as
   for `analyze_table`. `Source` finds the columns, `Select` builds one statement from the names in the catalog, and every value is a
   parameter. `Session.rows()` sends nothing that doesn't start with `SELECT`.
 - **Linked tables:** columns of a table that a foreign key leads to, up to three links away, are read as `Customers.City`. Only picked
