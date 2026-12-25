@@ -39,7 +39,7 @@ echo 'e8191452fa67f07c5cc0cefe00e8a16a9f803ee8a4dc12fe265ff35afd529911  llm-serv
 
 ## Before you run the script
 
-- Allow internet access for the engine, Python packages and model downloads. Reserve space for several gigabytes of model files plus logs and backups. Larger presets need more space.
+- Allow internet access for the engine, Python packages and model downloads. Reserve space for several gigabytes of model files plus logs and backups. Larger presets need more space. The newest build checks the disk space, ports, folders and downloads first and changes nothing if something is wrong. Add `-CheckOnly` (Windows) or `--check-only` (Linux) to run only these checks.
 - For NVIDIA acceleration, run `nvidia-smi` first. The v1.0.0 installers check for driver major version 528 or newer on Windows and 525 or newer on Linux. With no NVIDIA tools, the installers select CPU mode. To force CPU mode, append `-Cpu` on Windows or `--cpu` on Linux.
 - On Ubuntu, use Python 3.10+ with virtual environment support. If prerequisites are missing, run the following once. Server mode can install Python and venv through apt.
 
@@ -107,6 +107,7 @@ The default program folder is `/opt/llm-server`. Omitting `--data-dir` on a new 
 
 | Symptom | What to check |
 | --- | --- |
+| The installer stops with an error | Read `logs/install.log` in the data folder. If it stopped at the first checks, its last line names the log. (Newest build, not v1.0.0.) |
 | Ubuntu reports missing venv or ensurepip | Install the prerequisites above. If using a different Python version, install its matching venv package. |
 | Model fails to load or memory runs low | Check **Self-check** and the data folder's `logs`. Choose a smaller model or reduce context and parallelism. On first install, `-NoVision -NoDraft` or `--no-vision --no-draft` skips optional downloads. |
 | Local chat fails | Check the service or tray, configured port and logs. On Ubuntu server use `sudo journalctl -u llm-server -u llm-caddy -n 100`. |
