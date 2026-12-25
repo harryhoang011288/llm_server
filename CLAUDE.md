@@ -67,7 +67,7 @@ server: `accounts.db` lives next to it.
 
 Python 3.10+ (FastAPI, uvicorn, httpx, sqlite3/FTS5, numpy, pypdf, python-docx, openpyxl, pystray);
 engine = official llama.cpp release binaries (CUDA or CPU; names in `engine_asset_names`), run as
-child processes on free localhost ports plus a second `--embeddings` instance (nomic-embed v1.5 Q8);
+child processes on free localhost ports plus a second `--embeddings` instance (bekko-embedding-v1-a25m Q8);
 default model Qwen3.5-9B Q4_K_M + mmproj; frontend vanilla JS,
 no build step, vendored libs; Windows glue PowerShell 5.1; Linux glue bash + systemd. Only the
 llama.cpp engine (and `echo` for tests) is supported.
@@ -75,7 +75,7 @@ llama.cpp engine (and `echo` for tests) is supported.
 ## File structure
 
 ```
-llm_server.py            Entry point the installers run (serve, chat, set-password, ...). Imports llmserver/ and
+llm_server.py            Entry point the installers run (serve, chat, set-password, measure, ...). Imports llmserver/ and
                          re-exports every name, so `llm_server.<name>` (tests, scripts) keeps working.
 llmserver/               The application, one module per area:
   backends.py              Backend, Echo, LlamaServer + _ENGINES, ModelHolder (bg load + engine watchdog)
@@ -167,11 +167,12 @@ windows/enable-boot.ps1  Registers/removes the S4U boot task (self-elevates); se
 windows/enable-phone.ps1 Tailscale setup + `tailscale serve --bg <port>`; -Off
 windows/enable-lan.ps1   host 0.0.0.0 + firewall rule (Private); -Off
 windows/set-password.ps1 Admin password via CLI
+windows/measure.ps1      Stops the server, runs `llm_server.py measure`, starts it again; -Save
 windows/uninstall.ps1    Removes services/task/firewall/serve/shortcuts; asks before deleting data (both folders)
 linux/install.template.sh  Linux installer source (payload placeholder): desktop + server mode (systemd, Caddy, users)
 linux/build.py           Embeds app files (tar.gz, base64 here-doc) -> dist/install.sh (LF, 0755)
 linux/run.sh, stop.sh    Start/stop for every Linux mode (systemctl / setpriv fallback / user unit / background)
-linux/set-password.sh, uninstall.sh   As on Windows; server: runs as llmserver / removes units, keeps data unless asked
+linux/set-password.sh, measure.sh, uninstall.sh   As on Windows; server: runs as llmserver / removes units, keeps data unless asked
 dist/                    Built installers; ignored by Git. GitHub offers them as downloads (newest.yml, release.yml)
 tests/conftest.py        Server fixture (real processes, temp folders), fakes, sample docs (incl. a tiny PDF writer)
 tests/fakes/             fake_llama_server.py, fake_hf.py, fake_search.py, fake_tailscale.py

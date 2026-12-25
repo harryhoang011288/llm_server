@@ -12,7 +12,7 @@ fix problems in the repo (then /build-installer and have the user re-run the ins
    `python -m pytest -m "not browser"` passes here (includes the real PowerShell parser test).
 2. **Install**: user runs `dist\install.ps1` (right-click > Run with PowerShell). Watch for:
    Python install, llama.cpp asset selection (CUDA 13 if driver >= 580, else CUDA 12), model +
-   `mmproj-BF16.gguf` (fallback F16) + `nomic-embed-text-v1.5.Q8_0.gguf` downloads, shortcuts.
+   `mmproj-BF16.gguf` (fallback F16) + `bekko-embedding-v1-a25m-Q8_0.gguf` downloads, shortcuts.
    If a download URL 404s, find the right file name on Hugging Face and fix the installer.
 3. **First chat**: page opens, model loads (check VRAM with nvidia-smi: model + vision + 16K ctx
    + 2 slots must fit in 8 GB; if not, try 1 slot or -NoVision), streaming works, tokens/s shown.

@@ -19,7 +19,7 @@ from .backups import Backups
 from .embeddings import EmbedHolder
 from .knowledge import KnowledgeBase
 from .models import ModelManager
-from .settings import add_options, env
+from .settings import add_options, env, options
 from .stats import Stats
 from .tool_files import FileStore
 from .tool_registry import ToolRegistry
@@ -131,14 +131,17 @@ def parse(argv=None):
     """The command line. Returns the arguments and a function that ends with an error about them."""
     p = argparse.ArgumentParser(description="Small self-hosted LLM server")
     p.add_argument("--version", action="version", version=f"LLM Server {VERSION}")
-    p.add_argument("mode", choices=["serve", "chat", "set-password", "backup"], nargs="?", default="serve",
-                   help="Also recommend, hardware and engine-pick, for the installers (see each one's --help)")
+    p.add_argument("mode", choices=["serve", "chat", "set-password", "backup", "measure"], nargs="?",
+                   default="serve", help="Also recommend, hardware and engine-pick, for the installers (see each one's --help)")
     add_options(p)  # settings.py
     p.add_argument("--remove", action="store_true", help="With set-password: remove the password")
     p.add_argument("--user", default=None, help="With set-password: whose password (default: the admin)")
     p.add_argument("--system", default=None, help="System prompt (chat mode)")
     p.add_argument("--no-cors", action="store_true", help="Don't let browser apps on other sites call the API")
+    p.add_argument("--save", action="store_true", help="With measure: use the settings it found")
     args = p.parse_args(argv)
+    if args.mode == "measure" and args.config:  # like the installed server: with the settings of config.json
+        args = p.parse_args(options(read_json(args.config)) + (sys.argv[1:] if argv is None else argv))
     if args.batch_size is not None or args.ubatch_size is not None:
         if not (args.batch_size and args.ubatch_size and 1 <= args.ubatch_size <= args.batch_size <= args.ctx):
             p.error("Require 1 <= ubatch-size <= batch-size <= ctx")
@@ -187,6 +190,9 @@ def main():
         set_password(args.config, args.remove, args.user)
     elif args.mode == "backup":
         backup_now(args)
+    elif args.mode == "measure":
+        from . import measure
+        measure.main(args)
     elif args.mode == "chat":
         backend = load_backend(args)
         print(f"Model ready: {backend.name}")

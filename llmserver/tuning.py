@@ -11,6 +11,18 @@ MIN_REPLIES = 8
 MIN_GUESSES = 512
 
 
+def reading_steps(parallel, cpu, vision):
+    """How much of a prompt the engine reads in one step, if nothing else is set: (logical, physical) batch.
+
+    Every other reply gets one token per step, so with the engine's own 2,048 they stop while a long document is read.
+    Measured on a CPU with 2,600 tokens: silences of 7.1 s with 2048/512, 3.0 s with 512/512 and 0.8 s with 128/128,
+    all at the same reading speed. A GPU needs physical steps of 512 to read fast, and some models read a picture in
+    one step."""
+    if parallel < 2:
+        return None, None
+    return (128, 128) if cpu and not vision else (512, 512)
+
+
 def gpu_batches(parallel, sample, reduced=False):
     """Startup policy only. Keep native batches for light loads with ample VRAM."""
     if reduced:

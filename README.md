@@ -262,7 +262,7 @@ bash ./llm-server-v1.0.0.sh                       # installs to ~/.local/share/l
 
 It creates a systemd **user** service `llm-server` that starts when you log in (to keep it running
 without a login: `sudo loginctl enable-linger $USER`). Without systemd it starts the server in the
-background; `run.sh`, `stop.sh`, `set-password.sh` and `uninstall.sh` are in the install folder.
+background; `run.sh`, `stop.sh`, `set-password.sh`, `measure.sh` and `uninstall.sh` are in the install folder.
 
 **Cloud server** (public HTTPS, like the Windows server mode):
 
@@ -317,7 +317,7 @@ Installer options:
 
 - `-Port 8000`
 - `-Ctx 16384` (default from GPU memory; kept from an earlier install unless given)
-- `-Parallel 2` (replies at once: 1, 2, 3 or 4; default from GPU memory; kept unless given)
+- `-Parallel 2` (replies at once: 1, 2, 3, 4, 6 or 8; default from GPU memory; kept unless given)
 - `-ApiKey <key>`
 - `-ListenAll`: makes the server reachable from other devices on your network. They still need a password (sign-in) or an API key; only this PC gets in without one.
 - `-Cpu` forces CPU mode. `-Threads <n>` sets the CPU thread count.
@@ -498,7 +498,7 @@ Each flag can also be set with an environment variable (`LLM_` plus the name in 
 | `--draft-model` | | Small .gguf of the same family that guesses ahead (faster replies); `--no-draft` keeps it set up but unused |
 | `--embed-model` | | Embedding .gguf for `/v1/embeddings` and the knowledge base |
 | `--ctx` | 16384 | Context size, shared by all parallel replies |
-| `--parallel` | 2 | Replies generated at once (1, 2, 3 or 4) |
+| `--parallel` | 2 | Replies generated at once (1, 2, 3, 4, 6 or 8) |
 | `--batch-size`, `--ubatch-size` | Engine defaults | Optional llama.cpp prompt batch and physical microbatch sizes in tokens. Set both together, with 1 ≤ microbatch ≤ batch ≤ context. For example, try 512 and 128 on a memory-constrained GPU. |
 | `--gpu-layers` | -1 | Layers on the GPU (-1 = all) |
 | `--device` | gpu | `cpu`: no GPU, the engine runs on the processor (`-ngl 0`); config.json `"device"` |
@@ -522,7 +522,7 @@ Each flag can also be set with an environment variable (`LLM_` plus the name in 
 | `--no-cors` | | Don't allow browser apps on other sites |
 
 The CLI has other modes: `set-password --config config.json [--user NAME] [--remove]`, `chat --model ...`
-(chats in the terminal), `backup --config ... --backup-dir ...`, `restore` ([Backups](#backups)), and three the installers use:
+(chats in the terminal), `measure --config config.json [--save]` ([several people](#replies-at-once)), `backup --config ... --backup-dir ...`, `restore` ([Backups](#backups)), and three the installers use:
 `hardware` (GPU or CPU, memory, cores as JSON), `recommend --vram-mb N` / `recommend --device cpu
 [--ram-mb N --cores N]` (model, context and replies at once) and `engine-pick` (which llama.cpp
 files to download for `--os linux|windows`, `--device`, `--driver-major`, from `--releases <json>`
@@ -578,7 +578,7 @@ See `CLAUDE.md` for the architecture: the request path, the engine lifecycle, th
 - Apps on other devices need a key, sent as `Authorization: Bearer <key>` or `X-API-Key`. Create a key for each app in the chat page under **Settings > Connect an app**, which also shows ready-to-copy settings and examples. Keys are stored only as hashes and can be revoked. A key can't be used to create other keys.
 - Until a password or key exists, only the PC itself can use the server.
 - Browser apps on other sites can call the API with a key (CORS is on and cookies are never sent). Turn this off with `--no-cors`. This holds on the PC too: a web page or app from another site never gets the PC's no-login admin access, so it needs a key.
-- **Embeddings** are served by a second, small llama-server running `nomic-embed-text-v1.5` (Q8, about 140 MB) from `models/embeddings/`. Nomic models work best with the prefixes `search_document: ` and `search_query: `.
+- **Embeddings** are served by a second, small llama-server running `bekko-embedding-v1-a25m` (Q8, about 140 MB, 384 numbers per text) from `models/embeddings/`. It knows Vietnamese, English and other languages and needs no prefixes. Vectors from two different models can't be compared: after a change of model, an app must make its stored ones again. `--embed-url` (Windows: `-EmbedUrl`) picks another model, and updates keep it.
 - **Home network:** Start menu > LLM Server > **Allow home network access**. This sets the server to listen on all addresses, adds a Windows Firewall rule for private networks, and makes sure a password is set. **Turn off home network access** undoes it.
 
 ### OpenAI Responses
@@ -728,7 +728,7 @@ and requested reply would exceed the shared context. The scheduler may let one s
 context while a larger one waits. The larger request then keeps priority. Estimates
 can differ from the engine’s actual token count.
 
-By default, **2 replies are generated at once** with a **16K** shared context. That's the recommended setting for an 8 GB GPU like the RTX 3070. Further requests wait in a queue (up to 64, then "Server busy"). In the chat page, the admin can set **Settings > Performance > Replies at once** to 1, 2, 3 or 4, and change the **Context size**. The command-line equivalents are `--parallel` and `--ctx`, stored in `config.json` as `parallel` and `ctx`.
+By default, **2 replies are generated at once** with a **16K** shared context. That's the recommended setting for an 8 GB GPU like the RTX 3070. Further requests wait in a queue (up to 64, then "Server busy"). In the chat page, the admin can set **Settings > Performance > Replies at once** to 1, 2, 3, 4, 6 or 8, and change the **Context size**. The command-line equivalents are `--parallel` and `--ctx`, stored in `config.json` as `parallel` and `ctx`.
 
 - With more than one, llama-server runs that many slots with a **unified KV cache** (`-np N --kv-unified`). The context becomes one shared pool: a single conversation can still use all of it, but several long conversations at the same time can run out.
 - Everybody gets a turn: each account in the page and each app key counts on its own. An app that sends many
@@ -741,6 +741,16 @@ By default, **2 replies are generated at once** with a **16K** shared context. T
   this, the server starts it with 16 bits instead. To go back to 16 bits, set `"kv_cache": "f16"` in
   `config.json` and restart the server.
 - Applying the change restarts the engine, which takes about 30 seconds.
+- A long document no longer stops the other replies for seconds: with two or more replies at once the engine reads it in
+  small steps and writes the others in between.
+
+How many replies at once are best depends on the GPU and the model. To find out, run `measure.ps1` in the install folder
+(Linux: `measure.sh`). It tries 1 to 8 replies at once and several reading steps with your model and shows the best
+settings. The server stops for a few minutes meanwhile. With `-Save` (Linux: `--save`) it also uses them:
+
+```powershell
+& "$env:LOCALAPPDATA\LLMServer\measure.ps1" -Save
+```
 
 ## Tuning throughput
 

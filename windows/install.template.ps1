@@ -32,7 +32,7 @@
                          install folder (PC) or C:\LLMData (server). Use a separate data disk on a VM.
     -Port <n>            default: 8000 (on a server only reachable from the VM itself)
     -Ctx <n>             context length. Default: from GPU memory (kept from an earlier install)
-    -Parallel <1|2|3|4>    replies at once. Default: from GPU memory (kept from an earlier install)
+    -Parallel <1..4|6|8>   replies at once. Default: from GPU memory (kept from an earlier install)
     -ModelUrl <url>      a different .gguf to download (default: picked from GPU memory)
     -ApiKey <key>        require this key for the API from other devices
     -Password <pw>       admin sign-in password (12+ characters). Server mode asks if none is set.
@@ -66,7 +66,7 @@ param(
     [string]$DataDir = "",
     [int]$Port = 8000,
     [int]$Ctx = 16384,
-    [ValidateSet(1, 2, 3, 4)][int]$Parallel = 2,
+    [ValidateSet(1, 2, 3, 4, 6, 8)][int]$Parallel = 2,
     [string]$ModelUrl = "",
     [string]$ApiKey = "",
     [string]$Password = "",
@@ -78,7 +78,7 @@ param(
     [switch]$NoVision,
     [switch]$NoDraft,
     [switch]$NoEmbeddings,
-    [string]$EmbedUrl = "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/main/nomic-embed-text-v1.5.Q8_0.gguf",
+    [string]$EmbedUrl = "https://huggingface.co/hotchpotch/bekko-embedding-v1-a25m-GGUF/resolve/e66a79ccc629ecce20a9c54c55bf3d5a8d7a4b13/bekko-embedding-v1-a25m-Q8_0.gguf",
     [string[]]$VisionUrls = @(),
     [string]$BackupDir = "",
     [int]$BackupKeep = 0,
@@ -926,7 +926,13 @@ function Install-LLMServer {
         New-Item -ItemType Directory -Force $embedDir | Out-Null
         $embedPath = Join-Path $embedDir ([IO.Path]::GetFileName(([uri]$EmbedUrl).AbsolutePath))
         if ((-not $Given.ContainsKey("EmbedUrl")) -and $old -and $old.embed_model -and (Test-Path ([string]$old.embed_model))) {
-            $embedPath = [string]$old.embed_model   # an update keeps the embedding model in use
+            # An update keeps the embedding model in use, unless it is the default from before December 2026 (mainly for English).
+            $oldEmbed = [string]$old.embed_model
+            if ($old.embed_chosen -or ([IO.Path]::GetFileName($oldEmbed) -ne "nomic-embed-text-v1.5.Q8_0.gguf")) { $embedPath = $oldEmbed }
+            elseif (-not (Test-Path $embedPath)) {
+                try { Get-File $EmbedUrl $embedPath; Info "Changed to one that knows Vietnamese and other languages. Your documents are indexed again by themselves." }
+                catch { Warn "Could not download the new embedding model; keeping the current one."; $embedPath = $oldEmbed }
+            }
         }
         if (Test-Path $embedPath) { Info "Already downloaded." }
         else {
@@ -1024,6 +1030,7 @@ function Install-LLMServer {
         $cfg["device"] = $device
         if ($Given.ContainsKey("Threads")) { $cfg["threads"] = $Threads }
         $cfg["model"] = $modelPath; $cfg["mmproj"] = $mmprojPath; $cfg["embed_model"] = $embedPath
+        if ($Given.ContainsKey("EmbedUrl")) { $cfg["embed_chosen"] = $true }   # updates never replace it
         if ($draftPath) { $cfg["draft_model"] = $draftPath }
         if ($ApiKey -or -not $cfg.Contains("api_key")) { $cfg["api_key"] = $ApiKey }
         # Daily backups are on unless turned off ("" in the settings). An update keeps the folder chosen before.
