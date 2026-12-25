@@ -17,6 +17,9 @@ Behaviour:
       - "stop writing": from then on no chat gets a word and /slots always says the same, but /health still
         answers, like an engine that hangs in the GPU driver
       - every request is logged as one JSON line to stdout (the server's engine log)
+      - "pause:SECONDS": says "started", waits like a reply that the engine paused, since the shared context was full
+        (/slots shows it), and goes on
+  * GET /props: the version in FAKE_BUILD, like b13528-abc (none by default, as from an engine that never pauses)
   * POST /v1/embeddings: tiny deterministic vectors.
 With FAKE_REJECT_KV set, exits at once with code 1 when asked for a quantized KV cache (-ctk).
 If the file named by FAKE_CRASH_FILE exists at start, exits at once with code 3 (to test the
@@ -54,7 +57,7 @@ PORT = int(ARGS[ARGS.index("--port") + 1])
 LOAD = float(os.environ.get("FAKE_LOAD_SECONDS", "0.5"))
 HOLD_LOADING = os.environ.get("FAKE_LOADING_WHILE", "")  # still loading as long as this file exists
 STUCK = threading.Event()
-WORK = {"chats": 0, "steps": 0}  # for /slots
+WORK = {"chats": 0, "steps": 0, "paused": 0}  # for /slots
 T0 = time.time()
 print("fake llama-server args:", json.dumps(ARGS), flush=True)
 
@@ -87,7 +90,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/slots":
-            return self._json([{"id": 0, "is_processing": WORK["chats"] > 0, "n_prompt_tokens_processed": WORK["steps"]}])
+            return self._json([{"id": 0, "is_processing": WORK["chats"] > 0, "n_prompt_tokens_processed": WORK["steps"],
+                                "n_prompt_tokens": 0 if WORK["paused"] else 9}])
+        if self.path == "/props" and os.environ.get("FAKE_BUILD"):
+            return self._json({"build_info": os.environ["FAKE_BUILD"]})
         ready = time.time() - T0 > LOAD and not os.path.exists(HOLD_LOADING)
         self.send_response(200 if ready else 503)
         self.send_header("Content-Type", "application/json")
@@ -226,6 +232,13 @@ class Handler(BaseHTTPRequestHandler):
                     WORK["steps"] += 1
                     time.sleep(0.1)
                 return
+            if str(content).startswith("pause:"):
+                send({"content": "started, "})
+                WORK["paused"] += 1
+                time.sleep(float(content[6:]))
+                WORK["paused"] -= 1
+                send({"content": "finished"})
+                return send(finish="stop")
             tools = [t["function"]["name"] for t in body.get("tools") or []]
             if last["role"] == "user" and len(tools) == 1 and os.environ.get("FAKE_FUNCTIONS"):
                 scripted = json.loads(os.environ["FAKE_FUNCTIONS"])

@@ -724,7 +724,8 @@ When requests compete, the scheduler rotates among users and gives interactive
 replies the largest share. Tool continuations, background runs and summaries
 each get turns. Requests waiting at least 30 seconds move ahead in arrival order.
 Long prompts can wait even with a free slot when their estimated prompt, images
-and requested reply would exceed the shared context. The scheduler may let one small request use spare
+and a reply of the usual length would exceed the shared context. If replies then get longer and the context runs out,
+the newest one pauses until another has ended, and goes on by itself. The scheduler may let one small request use spare
 context while a larger one waits. The larger request then keeps priority. Estimates
 can differ from the engine’s actual token count.
 

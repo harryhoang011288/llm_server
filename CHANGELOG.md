@@ -2,12 +2,8 @@
 
 ## Unreleased
 
-- Redesign the chat page and the sign-in page after Apple's design guidelines, in light and dark, for phones and computers. Buttons are easier to hit with a finger, text has more contrast, and the page follows the device's settings for less motion, less transparency and more contrast.
-- Show whole chat names in the list, grouped by date. Favorite, rename, move, save and delete are in one menu: ⋯ beside the chat, a right click or long press, or the chat's name at the top of the page.
-- Split Settings into pages with a list, as on a phone's own settings. The keyboard shortcuts are listed there too, and Ctrl+, opens it.
-- Ask in the page's own windows before deleting something and for new names. A changed password is typed twice, hidden, on a page of its own.
-- Start a new chat from the top of the page on a phone, and attach photos from its library or camera there.
 - Keep other replies going while a long document is read. The engine read it in big steps and the others stood still: in a test on a CPU for up to 7 seconds, now for less than 1.
+- Answer long chats side by side. Each chat reserved context for the longest possible reply, so two chats of 20,000 letters took turns although both fit: eight of them now take half the time. If replies get longer than usual and the context runs out, the newest one pauses and goes on by itself.
 - Write up to 8 replies at once (Settings > Performance > Replies at once: 1, 2, 3, 4, 6 or 8). `measure.ps1` (Linux: `measure.sh`) tries your GPU and model with 1 to 8 replies and shows the best settings, or uses them with `-Save` (`--save`).
 - Keep headings and column names with every passage of the knowledge base. A passage from the middle of a section or a price list no longer loses what it is about: in a test with 177 questions about office files, the right passage reached the model for all of them instead of 122. Tables in Word files stay in their place and are cut between rows. Your documents are indexed again by themselves after the update and can be searched meanwhile.
 - Search Vietnamese documents much better. The knowledge base now uses a small model made for many languages, `bekko-embedding-v1-a25m`, instead of one made mainly for English. In a test with 1,200 questions it found the right passage for 93% of Vietnamese questions instead of 88%, and for 91% instead of 53% when the question was Vietnamese and the document English. Questions typed without accents work too, also for words with đ: “dieu kien doi tra” finds “điều kiện đổi trả”.
@@ -150,6 +146,11 @@
 - Reserve daily token budgets across concurrent requests and tool rounds. Add optional per-key rate, concurrency, daily token and expiration limits.
 - Save background replies without an open browser. Web Chat can recover lost acknowledgements and distinguish waiting, interrupted and incomplete runs. Add conversation turn submission, run history, approval, pause and checkpoint recovery.
 - Version Web Chat streaming events and return a direct answer object for non-streaming application requests. OpenAI and Ollama clients retain their existing response formats.
+- Redesign the chat page and the sign-in page after Apple's design guidelines, in light and dark, for phones and computers. Buttons are easier to hit with a finger, text has more contrast, and the page follows the device's settings for less motion, less transparency and more contrast.
+- Show whole chat names in the list, grouped by date. Favorite, rename, move, save and delete are in one menu: ⋯ beside the chat, a right click or long press, or the chat's name at the top of the page.
+- Split Settings into pages with a list, as on a phone's own settings. The keyboard shortcuts are listed there too, and Ctrl+, opens it.
+- Ask in the page's own windows before deleting something and for new names. A changed password is typed twice, hidden, on a page of its own.
+- Start a new chat from the top of the page on a phone, and attach photos from its library or camera there.
 
 ## [1.0.0](https://github.com/harryhoang011288/llm_server/releases/tag/v1.0.0) — 2026-12-21
 
