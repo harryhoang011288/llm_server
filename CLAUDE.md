@@ -93,6 +93,7 @@ llmserver/               The application, one module per area:
   office_menu.py           Requests no rule knows: the model picks one action from a short menu
   office_inputs.py         The inputs of a step: what the host knows, what the model fills in, one function per operation
   office_chat.py           OfficeChat: runs those steps in a chat and writes the answer
+  office_catalog.py        The flat tools that /mcp lists: each call becomes one Office operation and its arguments
   scheduler.py             Workflow admission and per-round model permits
   admission.py             Weighted rotation and shared context estimates
   workers.py, worker_job.py  Disposable document and plugin workers
@@ -180,6 +181,8 @@ tests/test_server_mode.py  Proxy port, password rules, lockout persistence, VRAM
 tests/test_tools.py      App tools pass-through (OpenAI, Ollama, OpenAI SDK), server tools, plugins, permissions, calculator, read_url
 tests/test_spreadsheets.py  Retained file transforms, reconciliation, safety and API tests
 tools/benchmark_requests.py  Everyday Office requests (tests/office_requests.py) from start to finish with a real model
+tools/benchmark_mcp.py   How often a real model picks the right /mcp tool and fields (tests/mcp_requests.py), new or --classic
+tests/test_office_catalog.py  The /mcp tools: one working call per request, near misses, older names, limited members
 tools/benchmark_office.py  Deterministic exports and optional bilingual tool selection
 tests/test_workbook.py      XLSX tool regression checks. Generated cases live in tools/workbook_cases.py
 tests/test_office_tools.py  Office tools (files read back), FileStore, downloads owner-only end to end

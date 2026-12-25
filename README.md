@@ -885,15 +885,18 @@ The server owner keeps a knowledge base in the chat page under **Settings > Know
 
 ## Tools
 
-**[Office MCP](OFFICE_MCP.md)** brings 35 tools for files, spreadsheets, charts, documents, web research and professional workflows to
+**[Office MCP](OFFICE_MCP.md)** brings tools for files, spreadsheets, charts, documents, web research and professional workflows to
 web chat. Attach a workbook with Department and Revenue columns and ask “Rank the top five
 departments by total revenue. Create a bar chart, a Word report and a PDF copy.” A tool-capable
 model can work through the steps and return downloads in the chat. Ask “How many pages are
 in the latest PDF?” to use the result. Admins can manage the tools in Settings → Tools.
-Native MCP clients can also use `/mcp`, and an app with a small model can
-[ask for fewer tools](OFFICE_MCP.md#fewer-tools-for-a-small-model). The 35 entries cover 62 operations. Chat chooses
-a mode for each step and supplies only the relevant inputs to the model. Try “Filter Sales.xlsx
-to Revenue over 1000 and rank departments by total Revenue.”
+Web chat runs 62 operations, grouped under 35 names in Settings, and gives the model only the
+fields that a step needs. Try “Filter Sales.xlsx to Revenue over 1000 and rank departments by total Revenue.”
+
+Native MCP clients use `/mcp`, which lists 22 simple tools for the same operations. Each tool does one job
+with a few plain fields, such as `where="Units > 20 and City = Hue"`, so that a small model can fill them in.
+The older names still work. See [the tools](OFFICE_MCP.md#the-tools) and
+[how to list fewer or the older ones](OFFICE_MCP.md#fewer-tools-for-a-small-model).
 
 With one XLSX attached, ask “If B2:B20 increased by 10%, what would the total be?”
 or “Nếu B2:B20 tăng 10% thì tổng sẽ là bao nhiêu?” to see a projection in chat.
