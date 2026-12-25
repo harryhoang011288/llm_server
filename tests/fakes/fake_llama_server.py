@@ -316,6 +316,7 @@ def slow_exit(*_):
     os._exit(1)
 
 
+log("start", gpu=os.environ.get("CUDA_VISIBLE_DEVICES"))
 threading.Thread(target=lifetime_guard, daemon=True).start()
 SERVER = Server(("127.0.0.1", PORT), Handler)
 if os.environ.get("FAKE_SLOW_EXIT"):

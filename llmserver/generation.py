@@ -62,10 +62,12 @@ class Generation:
     workload: str
     record: Callable
     preview: bool = False
+    remote: bool = False
     ticket: Ticket = field(init=False)
 
     def __post_init__(self):
         self.ticket = Ticket.for_request(self.messages, self.options, self.owner, self.workload, self.scheduler.cost)
+        self.ticket.remote = self.remote
 
     def slot(self, notify=None):
         return self.scheduler.slot(notify, self.ticket)

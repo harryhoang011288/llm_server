@@ -111,6 +111,7 @@ llmserver/               The application, one module per area:
   quota.py                 Daily credits, per-round accounting and key limits
   scopes.py                App key grants and request checks
   routing.py               Model capabilities and optional text inference peer
+  overflow.py              further engines that take what the first has no room for: second GPU, peer; Place = their books
   extract.py               extract_text (PDF/DOCX/XLSX/text)
   models.py                hardware, VRAM/CPU presets, engine release picking, ModelManager (HF)
   accounts.py              passwords, Accounts, Auth (sessions, keys, cross-site/proxy checks)
@@ -179,6 +180,7 @@ tests/fakes/             fake_llama_server.py, fake_hf.py, fake_search.py, fake_
 tests/test_chat.py       Chat, files, queue/parallel, Ollama, embeddings, engine flags, settings
 tests/test_shared_context.py  Booking context by the usual reply length, paused replies
 tests/test_long_waits.py  Signs of life for waiting apps, apps that stop reading, estimated wait
+tests/test_overflow.py    Second GPU or second server takes the overflow
 tests/test_auth.py       PC-only default, sessions, lockout (slow), keys, members, limits, private chats
 tests/test_search_models_kb.py  Web search loop, model manager, knowledge base
 tests/test_passages.py   How documents are split: headings, tables, PDF pages, index upgrade

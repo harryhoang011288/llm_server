@@ -174,6 +174,7 @@ working for tests and scripts.
 | `second_step.py`, `api_second_step.py` | `matching_step()`, `start()`, `check()` | The second sign-in step (§5.4). |
 | `audit.py` | `ACTIONS`, `record()` | The admin log (§5.8). |
 | `chat_store.py`, `chat_search.py` | `load()`, `write()`, `store()`, `MATCH` | Saved chats, one row per message, and the words a search reads. |
+| `overflow.py` | `SecondEngine`, `Extra`, `Place` | An engine on each further GPU, and the scheduler's books for engines that take the overflow (§12). |
 | `stats.py`, `embeddings.py`, `backups.py`, `ollama.py` | `Stats`, `EmbedHolder`, backups, `ollama_messages()`, `ThinkSplitter` | Usage log and daily usage; embeddings engine; daily backups; Ollama format conversion. |
 | `api.py` | `build_app()` | Puts the app together from the parts below. |
 | `api_guard.py` | `add_guard()` | Who may call what, request size, other websites. |
@@ -1672,6 +1673,24 @@ The driver stops on a wrong answer, an undrained queue, a database error or an u
 restart. Use the separate `--expect-overload` run with a small queue to exercise refusal.
 Synthetic short answers do not predict throughput for long generations.
 
+### More than one engine
+
+`Scheduler.others` holds a `Place` for each engine that takes the overflow. A model round goes to the first engine if it
+has a free slot and enough context, else to the first other one that has. While the first engine starts again after a
+crash, rounds go to another one right away. The queue, its order, shares and quotas are common to all. A picture that
+waits for the first engine doesn't keep the others idle.
+
+- `SecondEngine` (`--gpus 0,1`) is a `ModelHolder` of its own with `CUDA_VISIBLE_DEVICES` set to one GPU, a watchdog and
+  `llama-server-gpu1.log`. It loads after the first engine, with its settings and the context that it got, and again when
+  those change. It gets no requests until both match. An update on a Windows PC keeps only the first engine loaded.
+- `Peer` with `LLM_INFERENCE_OVERFLOW` takes rounds without pictures, unless a scoped key lacks `inference:remote`.
+- If another engine fails before it wrote anything, the first one does the round. After a lost connection or a 5xx the
+  other one gets nothing new for 60 seconds. A failure in the middle of a reply ends that reply, as with one engine.
+
+Measured with stand-in engines of 2 slots and 10 s per reply: 8 chats at once are done after 41 s with one engine and
+21 s with two, and the longest wait for the first word falls from 31 s to 10 s. `/api/monitor` lists the other engines
+under `others`. GPU memory and load are still read from GPU 0 only.
+
 ### Reading steps and `measure`
 
 The engine works in steps. Each step holds one token for every reply being written and up to `--batch-size` tokens of
@@ -2345,6 +2364,7 @@ each has the option's name with underscores (`--max-queue` is `max_queue`).
 | `--ctx` | 16384 | Context pool |
 | `--parallel` | 2 | 1, 2, 3, 4, 6 or 8 slots |
 | `--gpu-layers` | −1 | −1 = all (`-ngl 999`) |
+| `--gpus` | — | `0,1`: one engine on each of these GPUs, numbered as in `nvidia-smi` (§12) |
 | `--kv-cache` | `q8_0` | Chat engine KV cache type: `f16`, `q8_0`, `q4_0` (§11.1) |
 | `--host` / `--port` | 127.0.0.1 / 8000 | |
 | `--config` | — | Settings file; `accounts.db` stored alongside |
@@ -2400,6 +2420,7 @@ for non-interactive use), `chat --model …` (terminal chat), `backup --config <
 | `threads` | installer (`-Threads`/`--threads`), you | CPU threads for the engines (`-t`); absent/0 = automatic with Linux CPU limits |
 | `kv_cache` | you | Chat engine KV cache: `f16`, `q8_0`, `q4_0`; absent = the server's default `q8_0` (§11.1) |
 | `tls_internal`, `acme_email` | Linux installer (`acme_email` also Windows) | Kept so updates write the same Caddyfile |
+| `gpus` | you | One engine on each of these GPUs (`--gpus`) |
 | `gpu_layers` | you | Optional partial offload on a GPU (`--gpu-layers`) |
 | `max_queue`, `llama_args`, `auto_batch`, `batch_size` with `ubatch_size`, and the other options of 16.1 | you | Passed on by the supervisor at the next start. Paths, `password` and `config` are not: an installed server has its own |
 | `tool_settings` | Manage tools | `{name: {"enabled": bool}}`; tools not listed use their default (built-ins on, plugins per `ENABLED`) |
@@ -2417,6 +2438,7 @@ for non-interactive use), `chat --model …` (terminal chat), `backup --config <
 | `BRAVE_API_KEY`, `BRAVE_ENDPOINT`, `DDG_ENDPOINT` | server | Search provider and endpoints |
 | `LLM_TAILSCALE` | server | Path to the `tailscale` CLI (tests use a fake) |
 | `LLM_FETCH_ALLOW_PRIVATE` | server | Tests only: `ip:port` pairs web search may fetch although not public (§5.7) |
+| `LLM_INFERENCE_OVERFLOW` | server | Requests at once that the peer takes when the local engines have no room (default 0) |
 | `LLM_ALIVE_SECONDS` | server | Seconds of silence after which a streaming app gets a sign of life (default 10) |
 | `LLM_WATCHDOG_INTERVAL`, `LLM_WATCHDOG_MISSES`, `LLM_WATCHDOG_BACKOFF` | server, supervisor | Watchdog timing (defaults 10 s, 6, `5,15,30,60,120`) |
 | `LLM_SERVER_CHECK_INTERVAL`, `LLM_SERVER_CHECK_MISSES` | supervise.py | How often it asks the server, and after how many misses it restarts it (defaults 30 s, 6) |
