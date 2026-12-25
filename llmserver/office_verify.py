@@ -137,6 +137,15 @@ def spreadsheet(buf, op, args, result, store):
         book.close()
 
 
+def _selected_pages(store, args, pages):
+    from office_tools._mcp_reports import pdf as original
+    source = original(store, args["file_id"])
+    for page, n in zip(pages, args["pages"], strict=True):
+        before = source.pages[n-1]
+        check(page.rotation % 360 == (before.rotation + args.get("rotate", 0)) % 360 and
+              page.extract_text() == before.extract_text(), "selected page content and rotation")
+
+
 def artifact(store, op, args, result, ext, raw):
     from .extract import MAX_FILE_BYTES
     check(0 < len(raw) <= MAX_FILE_BYTES, "file size")
@@ -263,13 +272,8 @@ def artifact(store, op, args, result, ext, raw):
         pdf = PdfReader(buf)
         check(not pdf.is_encrypted and len(pdf.pages), "readable pages")
         if op == "pdf_split":
-            from office_tools._mcp_reports import pdf as original
-            source = original(store, args["file_id"])
             check(len(pdf.pages) == len(args["pages"]), "selected page count")
-            for page, n in zip(pdf.pages, args["pages"]):
-                before = source.pages[n-1]
-                check(page.rotation % 360 == (before.rotation + args.get("rotate", 0)) % 360 and
-                      page.extract_text() == before.extract_text(), "selected page content and rotation")
+            _selected_pages(store, args, pdf.pages)
         if op == "pdf_merge":
             from office_tools._mcp_reports import pdf as original
             check(len(pdf.pages) == sum(len(original(store, fid).pages) for fid in args["file_ids"]), "merged pages")
@@ -308,8 +312,15 @@ def artifact(store, op, args, result, ext, raw):
                   "archive integrity")
             if op == "pdf_split":
                 from pypdf import PdfReader
-                check(names == [f"Page-{n:03}.pdf" for n in args["pages"]] and all(
-                    len(PdfReader(BytesIO(package.read(n))).pages) == 1 for n in names), "split PDF pages")
+                check(names == [f"Page-{n:03}.pdf" for n in args["pages"]], "split PDF pages")
+
+                def selected():
+                    for name in names:
+                        pages = PdfReader(BytesIO(package.read(name))).pages
+                        check(len(pages) == 1, "individual PDF page count")
+                        yield pages[0]
+
+                _selected_pages(store, args, selected())
             if op == "office_package_files":
                 check(len(names) == len(args["file_ids"]), "archive members")
                 for name, fid in zip(names, args["file_ids"]):

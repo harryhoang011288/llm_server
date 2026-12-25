@@ -52,6 +52,23 @@ def page_number(text, default=None):
     return pages.pop() if pages else default
 
 
+def ordered_pages(instruction):
+    """Bind a page sequence without allowing a model to reorder it or treat a rotation as a page."""
+    match = re.search(r"\b(?:pages?|trang) (?:số )?(\d{1,5}(?:\s*(?:, *(?:and |và )?|and |và |to |through |đến |[-–])\s*"
+                      r"(?:(?:page|trang) )?\d{1,5})*)(?!\d)", instruction)
+    if not match or re.search(r"\d|\b(?:pages?|trang|except|excluding|trừ|ngoại trừ)\b",
+                              instruction[:match.start()] + " " + instruction[match.end():]):
+        raise ValueError("Specify one ordered page list or inclusive page range.")
+    numbers = [int(x) for x in re.findall(r"\d+", match[1])]
+    if re.search(r"to |through |đến |[-–]", match[1]):
+        if len(numbers) != 2 or not 0 <= numbers[1] - numbers[0] < 50:
+            raise ValueError("Specify one ascending range of up to 50 pages.")
+        numbers = list(range(numbers[0], numbers[1]+1))
+    if len(set(numbers)) != len(numbers) or len(numbers) > 50 or min(numbers) < 1:
+        raise ValueError("Specify up to 50 distinct pages starting at page 1.")
+    return numbers
+
+
 def export_requested(text):
     """An explicit export of a Word result, including a translation or a filled template."""
     return bool(re.search(
@@ -60,6 +77,7 @@ def export_requested(text):
         r"(?:as|to|sang|thành) (?:a |an )?(?:pdf|plain text|txt|văn bản thuần)|pdf copy)\b", text))
 
 
+NATIVE_CHART = re.compile(r"\b(?:editable chart|native chart|biểu đồ (?:có thể )?chỉnh sửa được)\b", re.I)
 _REQUEST = r"^(?:please |could you |can you |hãy |vui lòng )?"
 _MOVE_SLIDE = re.compile(
     _REQUEST + r"(?:move|di chuyển|chuyển) (?:slide|trang chiếu) (?:số )?([1-9]\d{0,2}) "
@@ -148,7 +166,7 @@ def actions(text, extensions, *, literal=False):
                     r"title|body|heading|tiêu đề|phần nội dung"):
             steps.append("ppt_edit_slide")
         if has(r"insert|add|place|put|chèn|thêm|đặt") and has(r"chart|graph|biểu đồ"):
-            if (extensions & TABLES and not has(r"editable chart|native chart|biểu đồ (?:có thể )?chỉnh sửa được")
+            if (extensions & TABLES and not NATIVE_CHART.search(text)
                     and ("png" not in extensions or has(r"create|make|generate|tạo"))):
                 steps.append("chart_create")
             steps.append("ppt_insert_chart")
@@ -385,12 +403,16 @@ def bindings(chat, name):
                         or re.search(r"\b(?:counter|anti|left|ngược|trái)", instruction)):
                     raise ValueError("Specify a clockwise rotation of 90, 180 or 270 degrees.")
                 bound["rotate"] = int(rotation[1])
+            if bound["single_pdf"] or "rotate" in bound:
+                page_text = instruction[:rotation.start()] + instruction[rotation.end():] if rotation else instruction
+                bound["pages"] = ordered_pages(re.sub(r"\b[\w-]+\.pdf\b", " ", page_text))
         if name == "pdf_ocr":
             bound["page_number"] = page_number(instruction, 1)
         if name == "pdf_extract_tables":
             pages = re.search(r"\b(?:pages?|trang) (\d{1,5})\s*(?:to|through|đến|[-–])\s*(\d{1,5})\b", instruction)
             if pages:
-                if re.search(r"\d|\b(?:pages?|trang)\b", instruction[pages.end():]):
+                if (re.search(r"\b(?:pages?|trang)\b", instruction[:pages.start()])
+                        or re.search(r"\d|\b(?:pages?|trang)\b", instruction[pages.end():])):
                     raise ValueError("Specify a single page range.")
                 bound.update(page_number=int(pages[1]), end_page=int(pages[2]))
             else:
@@ -443,7 +465,7 @@ def bindings(chat, name):
                 # A request about one slide must not return the adjacent slides' notes.
                 bound["count"] = 1
         if name == "ppt_insert_chart":
-            if re.search(r"\b(?:editable chart|native chart|biểu đồ (?:có thể )?chỉnh sửa được)\b", instruction):
+            if NATIVE_CHART.search(instruction):
                 if not index or len(indices) != 1 or re.search(r"\b(?:filter|sort|top|lọc|xếp hạng|tổng)\b", instruction):
                     raise ValueError("Provide one precomputed two-column table and one slide number.")
                 bound["chart_file_id"] = one(TABLES)

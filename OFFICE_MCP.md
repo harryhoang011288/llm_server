@@ -429,7 +429,7 @@ operation runs. For example, `edit_word` with `find` and `replace_with` replaces
 | `fill_template` | Fill in a PDF form or the {{fields}} of a Word template, or make one letter for each person in a table. | `fill_word_template`, `fill_pdf_form` |
 | `edit_word` | Change a Word document: replace words everywhere, rewrite one paragraph or add a comment. Saves a copy. | `edit_word` |
 | `edit_slides` | Change a PowerPoint: a slide's title, text or notes, a chart picture, or the design. Saves a copy. | `edit_slides`, `apply_slide_template` |
-| `edit_pdf` | Save some pages of a PDF as a new PDF, or hide (black out) names, numbers and other words in it. | `organize_pdf` (split), `redact_pdf` |
+| `edit_pdf` | Export selected pages to a ZIP or a single PDF, or redact searchable terms. | `organize_pdf` (split), `redact_pdf` |
 | `convert_file` | Save Word, Excel or PowerPoint as PDF, Word or PDF as plain text, or a PDF table as Excel. | `convert_file`, `extract_pdf_tables` |
 | `translate_document` | Translate a Word or PowerPoint file. The first call returns its text, the second one saves the translations. | `translate_document` |
 | `combine_files` | Put files together: PDFs into one PDF, any files into one compressed ZIP, stack 2–20 tables or join two tables by key. | `organize_pdf` (merge), `package_files`, `query_data` (filter) |
@@ -805,7 +805,11 @@ Ubuntu install `tesseract-ocr tesseract-ocr-eng tesseract-ocr-vie` for both lang
 Classic `read_file` in OCR mode accepts `auto`, `en`, `vi` or `en+vi` in `language`.
 Auto uses the available English and Vietnamese packs. The mean word confidence is
 an engine estimate. Check recognized numbers, names and accents against the original.
-An uploaded scan without selectable text stays available to authorized users for explicit OCR.
+For PNG or JPEG uploads, select the local OCR option in chat or use the upload API with
+`keep=true`. On Linux the upload returns a file ID and a placeholder for accounts with
+OCR or invoice permission. Ask for OCR or extract the invoice to read the image.
+Use single-frame images up to 12 megapixels. A PDF without selectable text stays
+available to authorized users for explicit OCR.
 
 **Redaction limits.** Review every output page before sharing. Matching reads the document's
 text layer. Repeated text in pictures, vector outlines or scans can remain visible. Keep

@@ -166,7 +166,7 @@ def classify(text, ordinary):
                      r"luu|xuat (?!hien)|chen|ghi vao|tao|thay|sua|loc|sap xep|xep hang|copy|paste|verbatim|"
                      r"nguyen van|exactly|no calculation|do not calculate|khong tinh|column names|ten cot|used range|"
                      r"(?:worksheet|sheet|tab)s? (?:has|contains|are)|(?:may|bao nhieu) (?:tab|sheet|trang tinh)s?)\b", words):
-        if _CALC_QUESTION.search(words) and not re.search(r"\b(?:price of|in cell|in [a-z]{1,3}\d+\b(?!:)|gia tri o)\b", words):
+        if (not cell or span) and _CALC_QUESTION.search(words) and not re.search(r"\b(?:price of|in cell|gia tri o)\b", words):
             return "data_analyze"
         if _AUDIT.search(words) and (cell or _FORMAT_TARGET.search(words)) and re.search(
                 r"\b(?:broken references?|investigate|audit|mistakes?|errors?|trace|ra soat|nham|sai dong|de len|tham chieu loi)\b", words):

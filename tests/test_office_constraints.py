@@ -146,8 +146,9 @@ def test_new_operations_over_mcp(server):  # noqa: F811
 
 
 @pytest.mark.parametrize("question, operation, fields", [
-    ("Pull pages 1 and 3 out into a new PDF.", "pdf_split", {"single_pdf": True}),
-    ("Tách trang 3 và 1 thành một tệp PDF, xoay 90 độ.", "pdf_split", {"single_pdf": True, "rotate": 90}),
+    ("Pull pages 1 and 3 out into a new PDF.", "pdf_split", {"single_pdf": True, "pages": [1, 3]}),
+    ("Tách trang 3 và 1 thành một tệp PDF, xoay 90 độ.", "pdf_split", {"single_pdf": True, "rotate": 90, "pages": [3, 1]}),
+    ("Extract pages 4 through 6 as a single PDF.", "pdf_split", {"single_pdf": True, "pages": [4, 5, 6]}),
     ("Extract the table on pages 1 through 4 to Excel.", "pdf_extract_tables", {"page_number": 1, "end_page": 4}),
     ("Trích bảng từ trang 2 đến 4 sang Excel.", "pdf_extract_tables", {"page_number": 2, "end_page": 4}),
 ])
@@ -173,3 +174,63 @@ def test_preserve_the_explicit_source(question):
     unavailable = OfficeChat.from_inputs(messages, mcp.operations(), attached[:1], False)
     with pytest.raises(ValueError):
         unavailable.spec("data_analyze")
+
+
+@pytest.mark.parametrize("question, files_", [
+    ("Export only slide 2 of this presentation to PDF", ["Draft.docx", "Deck.pptx"]),
+    ("Export the first slide of this presentation to PDF", ["Deck.pptx"]),
+    ('Export sheet "Costs" from the workbook to PDF', ["Draft.docx", "Data.xlsx"]),
+    ("Xuất trang tính đầu tiên trong sổ tính sang PDF", ["Data.xlsx"]),
+])
+def test_print_does_not_expand_a_subset(question, files_):
+    from test_office_targets import plan
+    chat = plan(question, *files_)
+    if chat and ("file_convert",) in chat.stages:
+        with pytest.raises(ValueError):
+            chat.spec("file_convert")
+
+
+@pytest.mark.parametrize("question, grant", [
+    ("Export this presentation to PDF.", "ppt_read"),
+    ('Set the title of slide 1 to "Sales" and insert an editable chart from Results.csv', "chart_create"),
+])
+def test_check_secondary_grants_before_the_first_step(question, grant):
+    tools = {k: v for k, v in mcp.operations().items() if k != grant}
+    files_ = [dict(name="Deck.pptx", id="upload001")]
+    if grant == "chart_create":
+        files_.append(dict(name="Results.csv", id="upload002"))
+    chat = OfficeChat.from_inputs([dict(role="user", content=question)], tools, files_, False)
+    assert chat and chat.blocked
+
+
+def test_image_upload_for_ocr(server):  # noqa: F811
+    import os
+    import shutil
+    from test_office_bilingual_files import invoice_image
+
+    def send(raw, keep):
+        return server.post("/v1/files/extract", files={"file": ("Invoice.png", raw)}, data={"keep": keep})
+
+    assert send(b"not an image", "true").status_code == 400
+    raw = invoice_image("PNG")
+    if os.name != "nt":
+        assert send(raw, "false").status_code == 400
+    fid = send(raw, "true").raise_for_status().json()["id"]
+
+    async def workflow():
+        async with connect(server) as session:
+            reply = await session.call_tool("read_file", dict(file_id=fid, scanned=True))
+            assert not reply.is_error and "7532" in reply.structured_content["data"]["text"]
+            invoice = await session.call_tool("extract_fields", dict(file_ids=[fid]))
+            assert not invoice.is_error
+            sheet = load_workbook(download(server, invoice.structured_content["data"])).active
+            assert sheet["A2"].value == "7532"
+    if os.name != "nt" and shutil.which("tesseract"):
+        asyncio.run(workflow())
+
+
+def test_mixed_selection_never_exports_just_the_last_pages():
+    from test_office_targets import plan
+    chat = plan("Extract the table from page 1 and pages 3 through 5 to Excel.", "Report.pdf")
+    with pytest.raises(ValueError, match="single page range"):
+        chat.spec("pdf_extract_tables")

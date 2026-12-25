@@ -335,6 +335,15 @@ def _chart_create(step):
 
 
 def _file_convert(step):
+    if step.files and ext(step.files[0]) in ("xlsx", "pptx"):
+        # Converting the entire source for a partial request could disclose other
+        # sheets or slides. Check again after resolving mixed uploads by name.
+        text = step.instruction.casefold()
+        text = re.sub(r"\b[\w-]+\.(?:xlsx|pptx)\b|\b(?:all (?:sheets|slides)|slide deck)\b", " ", text)
+        if re.search(r"\b(?:only|range|rows?|columns?|cells?|sheets?|worksheets?|tabs?|slides?|pages?|"
+                     r"selected|selection|except|excluding|without|filter|chỉ|chọn|vùng|ô|cột|hàng|dòng|trang|"
+                     r"trừ|bỏ qua|lọc)\b|\b[a-z]{1,3}[1-9]\d{0,6}\b", text):
+            raise ValueError("PDF export supports the whole workbook or presentation only.")
     step.bound["target"] = "txt" if re.search(r"\b(txt|plain text|văn bản thuần)\b", step.question, re.I) else "pdf"
     step.fields.pop("layout", None)
     if step.bound["target"] == "pdf" and step.says(

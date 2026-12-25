@@ -274,6 +274,16 @@ class OfficeChat:
         instance.attached = "</file>" in str(messages[-1].get("content", ""))
         instance.body = messages[-1].get("content", "")
         instance.results = {}
+        # Check compound grants before a preceding step can publish a partial
+        # workflow. The MCP gateway repeats the checks using the actual IDs.
+        if "ppt_insert_chart" in instance.requested and office_actions.NATIVE_CHART.search(mask_literals(instance.question)):
+            instance.blocked |= "chart_create" not in tools
+        if "file_convert" in instance.requested and not instance.requested & (
+                office_actions.WRITERS["docx"] | {"meeting_minutes", "document_translate", "executive_report"}):
+            for source in instance.sources("file_convert"):
+                need = {"xlsx": "excel_read", "pptx": "ppt_read"}.get(ext(source))
+                if need and need not in tools:
+                    instance.blocked = True
         return instance
 
     def sources(self, name):
