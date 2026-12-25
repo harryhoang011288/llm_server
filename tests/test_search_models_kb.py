@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import os
+import socket
 import sys
 import threading
 import time
@@ -126,17 +127,17 @@ def test_page_fetching_checks_every_address(fake_search, private_site, monkeypat
     for bad in ("file:///etc/passwd", "ftp://example.com/x", "http://[::1]:1/", "http://0.0.0.0:1/"):
         assert mod.fetch_page_text(bad) == ""
     # names: every answer must be public, and the connection goes to the checked address
-    real = mod.socket.getaddrinfo
+    real = socket.getaddrinfo
     fake_dns = {"pages.test": ["127.0.0.1"], "internal.test": ["10.0.0.5"], "tailnet.test": ["100.101.1.2"],
                 "rebind.test": ["93.184.216.34", "127.0.0.1"], "public.test": ["93.184.216.34"],
                 "mapped.test": ["::ffff:192.168.1.1"]}
 
     def getaddrinfo(host, port, *a, **k):
         if host in fake_dns:
-            return [(mod.socket.AF_INET6 if ":" in ip else mod.socket.AF_INET, mod.socket.SOCK_STREAM, 6, "",
+            return [(socket.AF_INET6 if ":" in ip else socket.AF_INET, socket.SOCK_STREAM, 6, "",
                      (ip, port)) for ip in fake_dns[host]]
         return real(host, port, *a, **k)
-    monkeypatch.setattr(mod.socket, "getaddrinfo", getaddrinfo)
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
     for name in ("internal.test", "tailnet.test", "rebind.test", "mapped.test"):
         with pytest.raises(mod.BlockedAddress):
             mod.resolve_public(name, 80)

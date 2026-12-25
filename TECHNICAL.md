@@ -169,8 +169,7 @@ The ports of the engines and the Office workers are bound to `127.0.0.1` and nev
 ### 3.1 `llm_server.py` and the `llmserver/` package
 
 `llm_server.py` is the entry point the installers and scripts run (`serve`, `chat`, `set-password`, `measure`, …).
-It explicitly imports legacy names from `llmserver/`, so `llm_server.<name>` keeps
-working for tests and scripts.
+It also holds the names that the tests take from it. A script imports from the module in `llmserver/` itself.
 
 | Module | Key classes / functions | Responsibility |
 |---|---|---|

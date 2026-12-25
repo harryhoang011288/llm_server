@@ -425,7 +425,6 @@ def test_password_hashing(mod):
 
 
 def test_load_backend_needs_the_engine(mod):
-    from types import SimpleNamespace
     assert mod.load_backend(SimpleNamespace(model="echo", llama_server=None)).name == "echo"
     with pytest.raises(ValueError, match="--llama-server"):
         mod.load_backend(SimpleNamespace(model="model.gguf", llama_server=None))

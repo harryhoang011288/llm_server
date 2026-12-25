@@ -75,8 +75,8 @@ llama.cpp engine (and `echo` for tests) is supported.
 ## File structure
 
 ```
-llm_server.py            Entry point the installers run (serve, chat, set-password, measure, ...). Imports llmserver/ and
-                         re-exports every name, so `llm_server.<name>` (tests, scripts) keeps working.
+llm_server.py            Entry point the installers run (serve, chat, set-password, measure, ...). The tests also
+                         take some names of llmserver/ from it; a script imports from llmserver/ itself.
 llmserver/               The application, one module per area:
   backends.py              Backend, Echo, LlamaServer + _ENGINES, ModelHolder (bg load + engine watchdog)
   draft.py                 Draft model: GGUF header reading, plan() (use it or why not), engine flags

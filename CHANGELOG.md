@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Changed:** a script of your own that uses names of `llm_server.py`, such as `llm_server.Scheduler`, has to import them from their module now: `from llmserver.scheduler import Scheduler`. That file no longer passes on names that nothing in the project uses.
 - Read a web page before calculating with what it says, when an answer has a plan. The calculator came first, so the page could only be opened after a calculation without its figures. Exchange rates had to wait for it too, and a file could be made before either.
 - Count an answer from a whole document as complete. When the question said “my documents”, the plan also asked for a search that nobody needed, and the page then showed the answer as unfinished.
 - Get exact figures from a spreadsheet in the knowledge base with an approved plan that has no other document step. The tool failed. An approved plan that only reads a document now cites it too.
