@@ -211,8 +211,9 @@ and Windows Server: weekly, and when installer files change), `newest.yml` and `
   read by its own function in `INPUTS` (`office_actions.py`, `office_inputs.py`). One that saves a file also needs its words in
   `_EDIT_CUES` (`office_scope.py`) and its own check in the table for that format in `office_verify.py`. `tests/test_office_*.py`
   fail when a row or a tool is missing.
-- **A new way to say a comparison**, such as "at least" or "không quá", goes into `office_comparisons.py` and into the list in
-  its test. Everything that reads a condition uses it.
+- **A new way to say a comparison**, such as "at least" or "không quá", or to leave rows out goes into `office_comparisons.py`
+  and into the list in its test. One for an order, such as "largest first", goes into `office_sorting.py` and its test.
+  Everything that reads a request uses them.
 - **Files must not import each other in a circle**, also not inside functions. What two of them need goes into a file below both,
   as in `office_base.py`. `tests/test_imports.py` fails for a new circle and lists the old ones.
 - **A new chat tool** has a row in `TOOLS` (`chat_tools.py`): when a plan runs it, what is expected of it, how long its result
@@ -220,7 +221,8 @@ and Windows Server: weekly, and when installer files change), `newest.yml` and `
   finds sources for the answer to cite is a class in `lookups.py` instead, with its words for the page in `lookupWords`
   (`static/app-tools.js`). No other file needs its name. `tests/test_chat_tools.py` fails when a place is missing.
 - Shared objects (`KB`, `TOOLS`, `FILES`): always `from . import state as shared` and `shared.KB`, never `from .state import KB`.
-- Read numbers in tables only through `office_tools/_numbers.py`: it knows that 25.000 is 25 thousand in Vietnamese.
+- Read numbers in tables only through `office_tools/_numbers.py`: it knows that 25.000 is 25 thousand in Vietnamese. Read dates
+  only through `_dates.py`, which knows that 5/1/2026 is in January there, and sort rows with `in_order()` (`_tables.py`).
 - The page's scripts share one global scope and load in the order of `index.html`. Code that runs while a file loads may only use
   names from files above it (`tools/check_page.js` checks).
 - Ollama endpoints parse JSON without requiring a Content-Type (clients omit it).

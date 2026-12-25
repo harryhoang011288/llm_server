@@ -5,7 +5,7 @@ import csv
 import re
 
 from . import (office_actions, office_cells, office_drafts, office_excel, office_excel_filters, office_excel_router, office_plan,
-               office_queries, office_workflows)
+               office_queries, office_sorting, office_workflows)
 from .office_intent import LITERAL, action_text, mask_literals, selection_text
 from .office_mcp import ranking_text
 from .office_pool import PUBLIC
@@ -48,18 +48,20 @@ def ranking_constraints(question):
     operations = {"sum": "sum|total|add up|tổng|cộng", "mean": "mean|average|trung bình",
                   "count": "count|đếm", "max": "maximum|max|lớn nhất", "min": "minimum|min|nhỏ nhất"}
     explicit = [op for op, words in operations.items() if re.search(r"\b(?:" + words + r")\b", text)]
+    if len(explicit) > 1:  # "tổng nhỏ nhất" is the smallest total
+        explicit = [op for op in explicit if op not in ("max", "min")]
     if len(explicit) == 1:
         bound["operation"] = explicit[0]
-    if re.search(r"\b(highest to lowest|từ cao (?:đến|xuống) thấp)\b", text):
-        bound["order"] = "desc"
-    elif re.search(r"\b(bottom|lowest|ascending|thấp nhất|tăng dần|từ thấp (?:đến|lên) cao)\b", text):
-        bound["order"] = "asc"
-    elif re.search(r"\b(top|highest|descending|cao nhất|giảm dần|đứng đầu)\b", text):
-        bound["order"] = "desc"
     counts = "one two three four five six seven eight nine ten".split()
-    count = re.search(r"\b(?:top|bottom|which|highest|lowest|first) ((?!(?:19|20)\d\d\b)\d+|"
-                      + "|".join(counts) + r")\b", text)
-    if not count and re.search(r"\b(?:(?:cao|thấp) nhất|đứng đầu)\b", text):
+    number = r"((?!(?:19|20)\d\d\b)\d+|" + "|".join(counts) + ")"
+    chosen = f"(?:{office_sorting.MOST}|{office_sorting.LEAST})"
+    count = (re.search(rf"\b(?:top|bottom|which|first|{chosen}) {number}\b", text) or
+             re.search(rf"\b{number} (?:{chosen}\b|(?:[^\W\d_]+ ){{1,3}}(?:with|having) the {chosen}\b)", text))
+    if not count:  # "2 dòng đầu", but not "3 tháng đầu năm"
+        counts = "một hai ba bốn năm sáu bảy tám chín mười".split()
+        count = re.search(r"\b(\d{1,3}|" + "|".join(counts) + r")(?: (?!(?:tháng|ngày|tuần|quý|năm|giờ|phút)\b)[^\W\d_]+){1,3} "
+                          r"đầu(?: tiên)?\b(?! (?:năm|tháng|quý|tuần|kỳ))", text)
+    if not count and re.search(r"\b(?:(?:cao|thấp|lớn|nhỏ|nhiều|ít|bé|kém|tốt|đắt|rẻ|dài|ngắn) nhất|đứng đầu)\b", text):
         # Require a category before nào so a year (năm 2025) isn't a limit.
         counts = "một hai ba bốn năm sáu bảy tám chín mười".split()
         count = re.search(r"\b(\d{1,3}|" + "|".join(counts) + r")(?: [^\W\d_]+){1,4} (?:nào|có|theo|đứng đầu)\b", text)
@@ -69,6 +71,8 @@ def ranking_constraints(question):
     if count:
         token = count[1]
         bound["limit"] = counts.index(token)+1 if token in counts else int(token[:4])
+    if order := office_sorting.order(text, choosing=bool(count)):
+        bound["order"] = order
     return bound
 
 
@@ -395,6 +399,8 @@ def _data_filter(step):
         step.required.append("sort_by")
         if headers and (key := office_queries.named_column(step.question, headers, "sort_by")):
             bound["sort_by"] = key
+        if re.search(r"\blast (?:\d+|two|three|four|five|ten) \w+|\b(?:\d+|hai|ba|bốn|năm|mười) (?:dòng|hàng|đơn|bản ghi)(?: hàng)? cuối\b", step.question, re.I):
+            raise ValueError("Ask for the first rows in the opposite order instead of the last ones.")
         constraints = ranking_constraints(step.question)
         bound["sort"] = constraints.get("order", "asc")
         if "limit" in constraints:

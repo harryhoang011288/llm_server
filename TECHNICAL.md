@@ -348,7 +348,8 @@ For Excel, `office_excel.py` separates the named source and polite phrasing from
 operation. The language, style and filter parsers use normalized English or Vietnamese
 cues and retain original identifiers and values. A formula assignment needs an explicit
 destination. Grouped calculations and exports share the typed predicate parser in
-`office_excel_filters.py`, with the words for a comparison from `office_comparisons.py`. A plain group total or mean on a fully shown upload can
+`office_excel_filters.py`, with the words for a comparison and for rows to leave out from
+`office_comparisons.py`. A CSV file takes the same filters. The words for an order come from `office_sorting.py`. A plain group total or mean on a fully shown upload can
 still use normal chat’s table helper. Filtered groups stay in the Office planner.
 Single-sheet calculations can evaluate supported arithmetic with the bounded Excel
 reader. Direct MCP clients still opt in to arithmetic explicitly.
@@ -1440,6 +1441,21 @@ the table tools, `make_file`, the Office steps and the checks of their results. 
 - `review_document (numbers)` reads a report's figures as `1,234.50` and as `1.234,50` and takes the way that fits the table better.
 - Phone numbers, IDs and IP addresses written with dots (`090.123.456`, `192.168.100.200`) stay text. A version like
   `1.100.200` is read as a number.
+- `number()` and the table tool know the same amounts: `1,200`, `$900`, `12 USD`, `12%` as 0.12, `(40)` as -40. Two
+  currencies in one column get a note, because nothing converts them. A limit of `5` for cells like `12%` is refused.
+- The language of a request (`vietnamese` in a `query`) settles only a guess. What the file shows wins.
+
+**What a date in text means.** `5/1/2026` is 5 January in Vietnam and May 1 in the United States. `office_tools/_dates.py`
+reads it for the same tools and for `project_timeline`. Real Excel dates need none of this.
+
+- `Order.column()` looks for a number above 12 in the column, then in the other columns, then for Vietnamese text. Without
+  any of these the day comes first, and the reply says so. A column with both orders is refused, never sorted as text.
+- `read()` takes `2026-01-31`, `31/1/2026`, `31.01.2026` or `1/31/2026`, also with a time. Other forms, such as `5/1/26` or
+  `5 Jan 2026`, stay text.
+- `analyze_table` turns such a column into dates (`Written`) and shows them as `2026-01-31`. A filter finds them in the
+  file's own style too, such as `Date = 5/1/2026` or `Date contains /2026`.
+- `in_order()` and `sort_keys()` in `_tables.py` are the one way to sort rows: as dates, as numbers, or else as text.
+  Cells that don't fit go to the end, and the reply says so.
 
 **Files for tools** (`FileStore`, global `FILES`, created in `main()` at `<data>/files` or `LLM_FILES_DIR`):
 
@@ -2591,6 +2607,8 @@ each with its own temporary folder, and replace external systems with fakes:
 | `test_ops.py` | Engine watchdog (crash, chats that wait for the restart, crash loop, freeze — POSIX/slow), no orphan engines, supervisor, tray notifications, engine update + rollback, installer build, PowerShell checks (real parser on Windows) |
 | `test_ui.py` | Playwright: rendering, member view + limit, document citations, phone header, voice input (stand-in recognizer), Markdown/PDF export, self-check panel |
 | `test_number_styles.py` | What a dot marks (`25.000`) in the table tools, `make_file`, Office steps, filters, cell edits and the calculator; phone numbers, IDs and IP addresses stay text |
+| `test_typed_tables.py` | Dates and amounts that a table holds as text: the same totals, groups, filters and order in the table tool and the Office steps |
+| `test_office_comparisons.py`, `test_office_sorting.py` | Every way to say a comparison, an order or rows to leave out, in both languages |
 | `test_install_settings.py` | What an update keeps in `config.json`: the rules, and each installer's own step |
 | `test_docs.py` | The areas in CLAUDE.md, sections and links in the documents, and that every file says what it is |
 | `test_vision_file.py` | Which vision file belongs to a model, switching to a text-only model, and what both installers do with it on an update |

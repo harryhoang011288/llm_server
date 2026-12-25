@@ -6,7 +6,7 @@ from typing import Annotated
 from pydantic import Field
 
 from llmserver.office_base import require, tool
-from llmserver.raw_files import TEXT_EXTS, decode_text
+from llmserver.raw_files import MAX_FILE_BYTES, MAX_FILE_MB, TEXT_EXTS, decode_text
 from . import _numbers
 from ._fields import FileId
 from ._mcp_archive import FileIds
@@ -52,7 +52,7 @@ def content(store, fid):
 
 def sources(store, ids):
     files = [store.get(fid) for fid in ids]
-    require(sum(f["size"] for f in files) <= 30_000_000, "Select up to 30 MB total.")
+    require(sum(f["size"] for f in files) <= MAX_FILE_BYTES, f"Select up to {MAX_FILE_MB} MB total.")
     return files
 
 

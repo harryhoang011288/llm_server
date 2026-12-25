@@ -11,6 +11,7 @@ from pydantic import Field
 
 from llmserver.extract import extract_text
 from llmserver.office_base import OfficeError, require, tool
+from llmserver.raw_files import MAX_FILE_BYTES, MAX_FILE_MB
 from office_tools._fields import Body, Chars, FileId, Offset
 from office_tools._mcp_files import page
 from office_tools._office_print import print_pdf
@@ -126,7 +127,7 @@ def pdf_merge(store, file_ids: Annotated[list[FileId], Field(min_length=2, max_l
               filename: str = "Merged.pdf"):
     """Combine 2–10 unencrypted PDFs in file_ids order into a new PDF."""
     from pypdf import PdfWriter
-    require(sum(store.get(fid)["size"] for fid in file_ids) <= 30_000_000, "Merge inputs up to 30 MB total.")
+    require(sum(store.get(fid)["size"] for fid in file_ids) <= MAX_FILE_BYTES, f"Merge inputs up to {MAX_FILE_MB} MB total.")
     writer = PdfWriter()
     for fid in file_ids:
         writer.append(pdf(store, fid))

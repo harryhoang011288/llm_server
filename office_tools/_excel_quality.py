@@ -81,6 +81,7 @@ def issues(headers, rows, columns, q):
         required.update([target, *parts])
         numbers.update([target, *parts])
     styles = {i: columns.style(headers[i]) for i in sorted(numbers)}
+    order = {i: columns.dates(headers[i], mixed=True) for i in dates}
     seen, output = {}, []
     key_name = ", ".join(q.get("keys", []))
     # Record numbers exclude blank rows, consistently for CSV and worksheets with leading title rows.
@@ -97,7 +98,7 @@ def issues(headers, rows, columns, q):
         for i in dates:
             if i not in empty:
                 try:
-                    typed(values[i], "date", q.get("locale"))
+                    typed(values[i], "date", order[i])
                 except ValueError:
                     output.append([line, headers[i], "Invalid date", None, values[i]])
         amounts = {}
@@ -144,6 +145,7 @@ def clean(headers, rows, columns, q):
     # The split may have created new columns. Determine numeric conventions on the resulting values.
     parsed = Columns(names, rows, q.get("locale")) if "split" in q else columns
     styles = {i: parsed.style(names[i]) for i in numbers}
+    order = {i: parsed.dates(names[i]) for i in dates}
     if parsed is not columns:
         columns.notes.extend(parsed.notes)
     seen, result = set(), []
@@ -156,7 +158,7 @@ def clean(headers, rows, columns, q):
                 row[i] = plain(amount)
         for i in dates:
             if not _blank(row[i]):
-                row[i] = typed(row[i], "date", q.get("locale")).isoformat()
+                row[i] = typed(row[i], "date", order[i]).isoformat()
         if keys:
             require(all(_text(row[i]).strip() for i in keys), "Every deduplication key needs a value.")
             key = tuple(_text(row[i]) for i in keys)
