@@ -19,10 +19,9 @@ import math
 import re
 import statistics
 
-from llmserver.raw_files import check_zip, decode_text
-from office_tools import _numbers, _xlsx
+from llmserver.raw_files import MAX_FILE_BYTES, MAX_FILE_MB, check_zip, decode_text
+from office_tools import _dates, _numbers, _xlsx
 
-MAX_BYTES = 30_000_000
 MAX_ROWS = 500_000
 MAX_CELLS = 5_000_000
 TABLE_EXTS = ("xlsx", "xlsm", "csv", "tsv", "txt")
@@ -36,6 +35,7 @@ class Table:
     def __init__(self, file, sheet, header, rows, note=""):
         self.file, self.sheet, self.header, self.rows, self.note = file, sheet, header, rows, note
         self.dots, self.eu = {}, False  # column -> (dots mark thousands, note), and the file's likely answer
+        self.days = {}  # column of dates written as text -> (the day comes first, note)
 
 
 def _ext(name):
@@ -87,8 +87,8 @@ def _sheets(name, data, text, area=None, selected=None):
     """[(sheet name, rows, note)] from a file's bytes or its extracted text."""
     ext = _ext(name)
     if data is not None:
-        if len(data) > MAX_BYTES:
-            raise ValueError(f"{name} is larger than 30 MB")
+        if len(data) > MAX_FILE_BYTES:
+            raise ValueError(f"{name} is larger than {MAX_FILE_MB} MB")
         if ext in ("xlsx", "xlsm"):
             import openpyxl
             check_zip(name, data)
@@ -253,6 +253,7 @@ def load_table(ctx, file=None, sheet=None, area=None, header_rows=1) -> Table:
     if len([sh for sh in sheets if len(sh[1])>1])>1 and not sheet:
         raise ValueError("Multiple worksheets with data. Specify sheet.")
     dots, styles = _numbers.Dots(header, data, hint), {}
+    days, written = _dates.Order(header, data), {}
     for i in range(width):
         strs = [r[i].strip() for r in data
                 if isinstance(r[i], str) and r[i].strip()]
@@ -263,7 +264,10 @@ def load_table(ctx, file=None, sheet=None, area=None, header_rows=1) -> Table:
                 if r[i] is not None:
                     r[i]=Identifier(str(r[i]))
             continue
-        styles[i] = dots.column(i)
+        if style := _written_dates(data, i, strs, days):
+            written[i] = style
+        else:
+            styles[i] = dots.column(i)
     for i, (eu, _) in styles.items():  # text numbers -> numbers, with the column's own decimal style
         for r in data:
             if isinstance(r[i], str):
@@ -274,6 +278,7 @@ def load_table(ctx, file=None, sheet=None, area=None, header_rows=1) -> Table:
         note = (note + "; " if note else "") + "other sheets: " + ", ".join(x[0] for x in sheets[1:])
     t = Table(chosen[0], s[0], header, data, note)
     t.dots, t.eu = {i: style for i, style in styles.items() if style[1] is not None}, hint
+    t.days = written
     return t
 
 
@@ -286,6 +291,26 @@ class Identifier(str):
     pass
 
 
+class Written(_dt.datetime):
+    """A date that the file holds as text, such as 5/1/2026."""
+    text = ""
+
+
+def _written_dates(rows, i, texts, days):
+    """Turn a column of dates like 5/1/2026 into real ones. Returns how it writes them, None if it holds something else."""
+    for some in texts[:50], texts:  # most columns hold something else, which a few cells show
+        if sum(_dates.read(v) is not None or _dates.read(v, False) is not None for v in some) * 10 < len(some) * (8 if some is texts else 5):
+            return None
+    day_first, note = days.column(i)
+    if day_first is None:
+        return None
+    for r in rows:
+        if isinstance(r[i], str) and (d := _dates.read(r[i], day_first)):
+            text, r[i] = r[i], Written(d.year, d.month, d.day, d.hour, d.minute, d.second)
+            r[i].text = text.strip()
+    return day_first, note
+
+
 def _num(v, eu=False):
     """A cell as a number, or None. `eu`: dots mark thousands, as in 1.234.567,89."""
     if isinstance(v,Identifier):
@@ -296,15 +321,8 @@ def _num(v, eu=False):
         return None if isinstance(v, float) and math.isnan(v) else v
     if not isinstance(v, str):
         return None
-    t = v.strip().replace("\u00a0", "")
-    if not t:
-        return None
-    neg = t.startswith("(") and t.endswith(")")
-    if neg:
-        t = t[1:-1]
-    t = t.strip()
-    pct = t.endswith("%")
-    x = _numbers.plain(t[:-1] if pct else t, eu)
+    t, neg, pct = _numbers.parts(v)
+    x = _numbers.plain(t, eu) if t else None
     if x is None:
         return None
     x = float(x) / 100 if pct else float(x)
@@ -475,6 +493,9 @@ def _check_value(name, op, val, ctype):
     if ctype == "date" and _date_span(val) is None and (
             op in _ORDER or op in ("=", "!=") and re.fullmatch(r"\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}", val)):
         raise ValueError(f"write dates for {name} as YYYY-MM-DD (or YYYY-MM, YYYY), not {val!r}")
+    if ctype == "text" and op in _ORDER and re.match(r"\d{4}[-/.]\d", val) and _date_span(val):
+        raise ValueError(f"{name} can't be compared with {val!r}: it holds other text than dates, or some of its dates "
+                         "have the day first and others the month. Tell the user")
 
 
 def _number(val, eu=False):
@@ -483,19 +504,21 @@ def _number(val, eu=False):
 
 def _match(cell, op, val, ctype, number):
     s = _text(cell)
+    seen = (s, cell.text) if isinstance(cell, Written) else (s,)  # '/2026' finds 5/1/2026 as well
     if op == "empty":
         return s == ""
     if op == "notempty":
         return s != ""
     if op in ("in", "nin"):
-        opts = {x.strip().strip("'\"").lower() for x in val.split(",")}
+        listed = val[1:-1] if val[:1] + val[-1:] in ("()", "[]") else val  # 'in (A, B)' and 'in A, B'
+        opts = {x.strip().strip("'\"").lower() for x in listed.split(",")}
         return (s.lower() in opts) == (op == "in")
     if op == "contains":
-        return val.lower() in s.lower()
+        return any(val.lower() in x.lower() for x in seen)
     if op == "ncontains":
-        return val.lower() not in s.lower()
+        return not any(val.lower() in x.lower() for x in seen)
     if op == "starts":
-        return s.lower().startswith(val.lower())
+        return any(x.lower().startswith(val.lower()) for x in seen)
     if op in _ORDER and s == "":
         return False                        # an empty cell is neither above nor below anything
     if ctype == "date":
@@ -520,6 +543,8 @@ def apply_where(t: Table, conds):
     types = {c: _col_type([r[c] for r in t.rows]) for c, _, _ in conds}
     tests = []
     for c, op, v in conds:
+        if c in t.days and op not in ("contains", "ncontains", "starts"):
+            v = _dates.iso(v, t.days[c][0])  # a date in the request is written like the file's
         _check_value(t.header[c], op, v, types[c])
         if c not in t.dots:  # the column's own numbers don't show what a dot means
             style = _numbers.Dots(t.header, t.rows, t.eu).column(c, v)
@@ -704,7 +729,7 @@ def analyze(args, ctx):
             notes.append("more columns: " + ", ".join(h for i, h in enumerate(t.header) if i not in cols))
     else:
         raise ValueError("operation must be describe, total, group, top or rows")
-    unclear = list(dict.fromkeys(t.dots[c][1] for c in read if c in t.dots and t.dots[c][1]))
+    unclear = list(dict.fromkeys(style[c][1] for c in read for style in (t.dots, t.days) if c in style and style[c][1]))
     if unclear:
         more = f"; {len(unclear) - 3} more columns are like this" if len(unclear) > 3 else ""
         notes.append("tell the user that " + "; ".join(unclear[:3]) + more)

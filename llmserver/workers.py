@@ -14,7 +14,7 @@ import threading
 import time
 
 from .extract import FileError, NoImageText, NoPdfText
-from .raw_files import MAX_FILE_BYTES
+from .raw_files import MAX_FILE_BYTES, MAX_FILE_MB
 from .paths import HERE
 
 MEMORY = 1536 * 1024 * 1024
@@ -216,7 +216,7 @@ def document(filename, data, cancel=None, *, index=False, read=None, picture=Non
     """The text of a file. index: its passages and the pages that are scans (see passages.index).
     picture: this page as a JPEG in base64."""
     if len(data) > MAX_FILE_BYTES:
-        raise FileError("File is larger than 30 MB")
+        raise FileError(f"File is larger than {MAX_FILE_MB} MB")
     try:
         return run_job("document", dict(filename=filename, index=index, read=read, picture=picture), 60, cancel, data)
     except (WorkerBusy, Cancelled):

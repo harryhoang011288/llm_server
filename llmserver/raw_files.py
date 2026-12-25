@@ -8,7 +8,8 @@ TEXT_EXTS = {
     "c", "cpp", "cc", "h", "hpp", "cs", "go", "rs", "rb", "php", "sh", "ps1", "bat",
     "sql", "css", "scss", "kt", "swift", "r", "m", "lua", "pl", "tex", "rst", "srt",
 }
-MAX_FILE_BYTES = 30 * 1024 * 1024
+MAX_FILE_MB = 30
+MAX_FILE_BYTES = MAX_FILE_MB * 1024 * 1024
 # Word and Excel files are zip archives: a small upload can unpack to gigabytes (a "zip bomb").
 # Checked from the archive's directory before anything is unpacked.
 MAX_UNZIPPED_BYTES = 200 * 1024 * 1024

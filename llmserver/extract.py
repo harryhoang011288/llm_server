@@ -4,7 +4,7 @@ import math
 import re
 from typing import Optional
 
-from .raw_files import MAX_FILE_BYTES, TEXT_EXTS, check_zip, decode_text
+from .raw_files import MAX_FILE_BYTES, MAX_FILE_MB, TEXT_EXTS, check_zip, decode_text
 
 MAX_FILE_CHARS = 1_000_000
 
@@ -172,7 +172,7 @@ def extract_text(filename: str, data: bytes) -> str:
     """Turns an uploaded document into plain text for the model to read."""
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
     if len(data) > MAX_FILE_BYTES:
-        raise FileError("File is larger than 30 MB")
+        raise FileError(f"File is larger than {MAX_FILE_MB} MB")
 
     if ext in {"png", "jpg", "jpeg"}:
         from .windows_ocr import recognize

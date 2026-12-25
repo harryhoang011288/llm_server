@@ -2,7 +2,7 @@
 import re
 
 from office_tools import _numbers
-from . import office_comparisons
+from . import office_comparisons, office_sorting
 from .office_intent import LITERAL, mask_literals
 
 
@@ -31,6 +31,8 @@ def metadata(text, workbook):
 
 def filtered_rows(has, create):
     """Calling the output 'Excel' does not make the source rows a blank workbook."""
+    if create and has(office_comparisons.LEAVES_OUT):
+        return True
     if has(r"filter|lọc|keep (?:just |only )?(?:the )?rows (?:where|with)|"
            r"(?:just|only) (?:the )?rows .{0,50}where|lưu riêng|chỉ giữ|"
            r"(?:lưu|xuất) (?:những |các )?(?:hàng|dòng|bản ghi|đơn hàng) (?:có|với|mà)"):
@@ -159,7 +161,7 @@ def row_comparison(question, headers=()):
             if re.match(r"[<>!=·≤≥\d]|(?:under|over|below|above|trên|dưới)\b", rest, re.I) or (
                     op in ("eq", "ne", "contains") and not _NEXT_ACTION.match(rest)):
                 raise ValueError("Use one comparison per query.")
-        if re.search(r"\b(?:filter(?:ing)? out|exclud(?:e|ing)|discard|loại bỏ)\b[^.;!?]{0,90}$", masked[:m.start()], re.I):
+        if office_comparisons.leaves_out(masked[:m.start()]):
             if op == "contains":
                 raise ValueError("Please specify a supported positive condition.")
             op = {"eq": "ne", "ne": "eq", "lt": "gte", "lte": "gt", "gt": "lte", "gte": "lt"}[op]
@@ -210,7 +212,7 @@ def named_column(question, headers, role):
                     raise ValueError("Please specify an existing column.")
                 continue
             name = max(possible, key=len)
-            if not _AFTER_HEADER.match(tail[len(name):]):
+            if not _AFTER_HEADER.match(tail[len(name):]) and not office_sorting.follows(tail[len(name):]):
                 raise ValueError("Please specify the complete column name.")
         names.add(_header(name, headers))
     if len(names) > 1:

@@ -6,6 +6,7 @@ words at the original offsets so that data, column names and tab names stay lite
 from calendar import monthrange
 import re
 
+from office_tools import _dates
 from . import office_comparisons
 from .office_excel_language import fold
 from .office_intent import LITERAL
@@ -91,6 +92,8 @@ def _predicate(name, operator, literal, token, vi):
         if " " in token:
             day, month, year = token.split()
             item["value"] = f"{year}-{_MONTHS.index(month)+1:02d}-{int(day):02d}"
+        else:
+            item["value"] = _dates.iso(token, day_first=True)
         item["type"] = "date"
     elif re.fullmatch(_NUMBER, token):
         if operator in ("eq", "ne") and re.match(r"0\d", token):
@@ -98,7 +101,7 @@ def _predicate(name, operator, literal, token, vi):
         if vi:
             if re.search(r"[.,]\d{3}$", token) or ("," in token and "." in token) or token.count(",") > 1:
                 return  # Clarify thousands and mixed decimal conventions.
-            item["value"] = token.replace(".", ",")
+            item["value"] = token.replace(",", ".")
         elif re.fullmatch(r"[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?", token):
             item["value"] = token.replace(",", "")
         else:
@@ -177,7 +180,7 @@ def _conditions(text, words, vi, intro):
                 result[0]["operator"] = "ne"
             query = dict(kind="filter", filters=result, match=next(iter(logic), "all"))
             if vi and any(rule.get("type") for rule in result):
-                query["locale"] = "vi"
+                query["vietnamese"] = True
             return query
         if not (join := _JOIN.match(words, end)):
             return
@@ -243,6 +246,16 @@ _SOURCE_FILE = re.compile(r"\bin (?:the |this |my )?(?:@|(?:excel )?(?:file|work
 
 def parse(question):
     """Require an explicit export or requested output file. A filter alone may be a chat question."""
+    if found := _parse(question):
+        return found
+    # "Everything except the rows where" names the rows that go.
+    kept = office_comparisons.leave_out(question, LITERAL.sub(lambda m: "·"*len(m[0]), question))
+    if kept and (found := _parse(kept)) and "query" in found[1]:
+        found[1]["query"]["exclude"] = True
+        return found
+
+
+def _parse(question):
     if len(question) > 1600 or "·" in question or "@" in question:
         return
     text = question.strip().rstrip(".!?").strip()

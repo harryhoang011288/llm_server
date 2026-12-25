@@ -7,7 +7,7 @@ import re
 import unicodedata
 from typing import Callable, NamedTuple, Optional
 
-from . import office_scope
+from . import office_scope, office_sorting
 from .office_intent import LINK, action_text, mask_literals, request_parts
 from .office_route import ext
 from .tool_contract import arguments
@@ -253,14 +253,11 @@ def named_color(request):
 
 def named_order(request):
     """True for largest or newest first, False for smallest or oldest first, None if the request does not say."""
-    text = plain(mask_literals(request))
-    if re.search(r"\b(?:last|bottom|end|cuoi|duoi)\b", text):
+    text = mask_literals(request)
+    if re.search(r"\b(?:last|bottom|end|cuoi|duoi)\b", plain(text)):
         return None
-    down = re.search(r"\b(?:descending|newest|latest|largest|highest|biggest|most|z(?: to |-)a|giam(?: dan)?|"
-                     r"(?:cao|lon|moi|nhieu|dat) (?:nhat|truoc|den|toi|xuong|len))\b", text)
-    up = re.search(r"\b(?:ascending|oldest|earliest|smallest|lowest|cheapest|least|a(?: to |-)z|tang(?: dan)?|"
-                   r"(?:thap|nho|cu|it|re) (?:nhat|truoc|den|toi|len))\b", text)
-    return bool(down) if bool(down) != bool(up) else None
+    found = office_sorting.order(text, time=True)
+    return found == "desc" if found else None
 
 
 def spec(action, sheets, request=""):

@@ -17,7 +17,7 @@ from office_tools._mcp_ppt import body_placeholder, load, shape_text, slide_data
 from office_tools._mcp_reports import pdf as read_pdf
 from office_tools._mcp_tables import matching_rows
 from office_tools._mcp_word import structural_target
-from office_tools._tables import index, reader, table
+from office_tools._tables import in_order, index, reader, table
 from office_tools._word import paragraphs, word
 
 
@@ -94,12 +94,7 @@ def _filtered(sheet, store, args, result):
         rows, _ = matching_rows(headers, source, args["column"], args["operation"], args["value"])
     check(len(rows) == result["matched_rows"], "matched row count")
     if args["sort_by"]:
-        pos = index(headers, args["sort_by"])
-        read, _ = reader(headers, source, args["sort_by"])
-        filled = [r for r in rows if r[pos] not in (None, "")]
-        key = read if all(read(r[pos]) is not None for r in filled) else lambda v: str(v).casefold()
-        rows = sorted(filled, key=lambda r: key(r[pos]), reverse=args["sort"] in ("desc", "descending")) + [
-            r for r in rows if r[pos] in (None, "")]
+        rows, _ = in_order(headers, rows, args["sort_by"], args["sort"] in ("desc", "descending"), source)
     actual = iter(sheet.values)
     check(list(next(actual)) == headers and result.get("columns", headers) == headers, "filtered headers")
     rows = rows[:args["limit"]]
