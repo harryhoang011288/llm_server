@@ -68,7 +68,7 @@ class Recovery:
     def failure(self, name, plugin, error, rnd, args, messages, ctx):
         reason = str(error)[:500]
         ambiguous = "ambiguous" in reason.casefold() or "select one upload" in reason.casefold()
-        safe = (plugin is not None and plugin.source == "built-in" and reads(name)
+        safe = (plugin is not None and plugin.source == "built-in" and reads(name) and plugin.requires != "web"
                 and isinstance(error, (ValueError, SyntaxError)) and not ambiguous
                 and name not in self.failed and name not in self.closed and rnd + 1 < TOOL_ROUNDS)
         if safe:

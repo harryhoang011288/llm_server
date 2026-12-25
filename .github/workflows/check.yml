@@ -19,9 +19,13 @@ concurrency:
 
 jobs:
   check:
-    name: style, scripts, installer builds, tests
+    name: style, scripts, installer builds, tests (${{ matrix.part }} of 2)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]   # each has half of the test files
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -30,7 +34,7 @@ jobs:
           cache: pip
           cache-dependency-path: constraints.txt
       - run: pip install -r requirements.txt -r requirements-dev.txt -c constraints.txt
-      - run: python tools/check.py
+      - run: python tools/check.py -- --part ${{ matrix.part }}/2
 
   browser:
     name: browser tests (Playwright + Chromium)

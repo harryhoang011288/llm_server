@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from llmserver import lookups, state
-from llmserver.chat_tools import LOOKUPS, TOOLS, about, lookup_name
+from llmserver.chat_tools import ACT, LOOKUPS, TOOLS, about, lookup_name
 from llmserver.knowledge import KnowledgeBase
 from llmserver.planning import PlanOptions
 from llmserver.plan_store import Checkpoint, PlanStore
@@ -39,7 +39,9 @@ def test_no_tool_is_only_half_described():
     assert set(CALLS) == LOOKUPS, "every lookup is tried below"
     for name, row in TOOLS.items():
         assert row.saves or not row.export, name
-        assert row.kind == "tool" or row.reuse <= 3600, f"{name}: what a source says can change"
+        assert row.saves == (row.stage == ACT), f"{name}: a plan runs what saves a file last, and nothing else"
+        web = name in LOOKUPS or registry.tools[name].requires
+        assert row.reuse <= 3600 or not web, f"{name}: what a source says can change"
 
 
 @pytest.fixture(scope="module")
@@ -114,6 +116,41 @@ def test_an_approved_plan_with_figures_only(reply):
     _, _, (event,), report = reply(call("analyze_table", **args), "The total is 30 [1].", text="Add up the prices in my list", tools=["analyze_table"],
                                    approved=("[analyze_table] Add up the prices", "[answer] Report the total"))
     assert event["status"] == "done" and "30" in event["summary"] and event["results"][0]["title"] == "Prices.xlsx"
+    assert report["state"] == "done"
+
+
+PAGE_READ = "[read_url] Read the rent", call("read_url", url="https://example.org/house"), "URL: https://example.org/house\n\nThe rent is 40 dollars a month."
+TIMES_12 = "[calculator] Calculate the rent of a year", call("calculator", expression="40*12"), "480"
+IN_DONG = "[convert_currency] Convert the rent to dong", call("convert_currency", amount=40, from_currency="USD", to_currency="VND"), "40 USD = 1,040,000 VND"
+SAVED = "[make_file] Save the table", call("make_file", format="xlsx", content="|Rent|\n|-|\n|480|"), "Saved rent.xlsx"
+
+
+@pytest.mark.parametrize("planned,called", [
+    ((TIMES_12, PAGE_READ), (PAGE_READ, TIMES_12)),            # what to calculate with is on the page
+    ((IN_DONG, PAGE_READ), (PAGE_READ, IN_DONG)),
+    ((TIMES_12, IN_DONG), (TIMES_12, IN_DONG)),                # an amount can be converted before or after the calculation
+    ((TIMES_12, IN_DONG), (IN_DONG, TIMES_12)),
+    ((SAVED, IN_DONG), (IN_DONG, SAVED)),                      # and the file waits for all of them
+    ((SAVED, PAGE_READ), (PAGE_READ, SAVED)),
+])
+def test_a_plan_reads_before_it_calculates(reply, monkeypatch, planned, called):
+    """The calculator came first in every plan, and the page or the rate could only be read once something had been calculated."""
+    names = [turn["tool_calls"][0]["function"]["name"] for _, turn, _ in called]
+
+    def result(output, name):
+        def func(args, ctx):
+            if name == "make_file":
+                ctx.made.append(dict(name="rent.xlsx", url="/api/files/1"))
+            return output
+        return func
+    for name, (_, _, output) in zip(names, called):
+        monkeypatch.setattr(state.TOOLS.tools[name], "func", result(output, name))
+    script, events, found, report = reply(json.dumps([step for step, _, _ in planned] + ["[answer] Report it"]), *[turn for _, turn, _ in called], "Here it is.",
+                                          text="What is the rent on https://example.org/house for a year?", tools=names)
+    steps = {step["tool"]: step for step in events[0]["steps"]}
+    assert set(steps) == {*names, "answer", "verify"}
+    assert "make_file" not in steps or steps["make_file"]["depends_on"] == [steps[names[0]]["id"]]
+    assert [(event["tool"], event["outcome"]) for event in found] == [(name, "done") for name in names]
     assert report["state"] == "done"
 
 

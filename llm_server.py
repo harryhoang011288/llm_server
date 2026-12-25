@@ -17,30 +17,10 @@ Run:
   python llm_server.py chat  --model ./models/model.gguf
 
 Code layout: the application lives in the llmserver/ package next to this file, one module per
-area (see llmserver/__init__.py). This file is the entry point the installers and scripts run,
-and it preserves legacy exports, so `llm_server.<name>` works as before.
+area (see llmserver/__init__.py). This file is the entry point the installers and scripts run.
 """
-
-# Standard library names historically available to scripts importing llm_server.
-import argparse
-import asyncio
-import atexit
-import hashlib
-import hmac
-import importlib
-import json
 import os
-import re
-import secrets
-import shlex
-import socket
-import sqlite3
-import subprocess
 import sys
-import threading
-import time
-import uuid
-from typing import TYPE_CHECKING, Iterator, List, Optional
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:  # find the llmserver package next to this file, wherever we are started from
@@ -57,57 +37,28 @@ if __name__ == "__main__":  # the installers' questions need neither the app's p
         from llmserver import backups
         sys.exit(backups.main(sys.argv[2:]))
 
-# Keep the original single-file API stable when modules add imports or helpers.
+# The tests load this file and take these names from it. A script imports from llmserver/ itself, for example
+# `from llmserver.scheduler import Scheduler`.
 # ruff: noqa: E402, F401
-import llmserver
-from llmserver import state as shared
-from llmserver.backends import (
-    Backend, text_only, EchoBackend, _free_port, _ENGINES, stop_all_engines, LlamaServerBackend,
-    WATCHDOG_INTERVAL, WATCHDOG_MISSES, WATCHDOG_BACKOFF, WATCHDOG_MAX, WATCHDOG_WINDOW, ModelHolder,
-    prompt_cache_mb, load_backend,
-)
+from llmserver.backends import load_backend, prompt_cache_mb, text_only
 from llmserver.websearch import (
-    BRAVE_ENDPOINT, DDG_ENDPOINT, MAX_QUERIES, MAX_RESULTS, DDG_RETRY_PAUSE, UA, html_to_text,
-    _RECENT, _YEAR, _FILLER, _SPACES, MAX_QUERY_CHARS, clean_query, _current_years, plan_queries,
-    SearchBlocked, search_brave, search_ddg, BlockedAddress, public_ip, _fetch_exceptions, resolve_public,
-    safe_get, fetch_page_text, search_one, web_search,
+    BlockedAddress, clean_query, fetch_page_text, html_to_text, plan_queries, public_ip, resolve_public, safe_get, search_ddg,
 )
-from llmserver.knowledge import KnowledgeBase
-from llmserver.tools import (
-    TOOL_ROUNDS, TOOL_CALLS, TOOL_TIMEOUT, TOOL_TIMEOUT_MAX, TOOL_OUTPUT, TOOL_OUTPUT_MAX, TOOL_NAME_RE,
-    Tool, zone, ToolContext, AttachedFile, typed_text,
-)
-from llmserver.tool_files import FileStore, secrets_token
-from llmserver.builtin_tools import (
-    _CALC_FUNCS, _CALC_CONSTS, calculate, _tool_calculator, _tool_datetime, hosts_in, _same_site,
-    _tool_read_url, builtin_tools,
-)
-from llmserver.tool_registry import TOOLS_README, load_plugin, ToolRegistry
-from llmserver.tool_loop import _arg_summary, _add_usage, stream_with_tools
-from llmserver.scheduler import _END, QueueFull, Scheduler
-from llmserver.extract import (
-    TEXT_EXTS, MAX_FILE_BYTES, MAX_FILE_CHARS, MAX_UNZIPPED_BYTES, MAX_XML_PART_BYTES, MAX_ZIP_ENTRIES,
-    PREVIEW_ROWS, TABLE_EXTS, FileError, _decode_text, check_zip_size, extract_text, table_preview,
-)
+from llmserver.tools import ToolContext
+from llmserver.tool_files import FileStore
+from llmserver.builtin_tools import _same_site, _tool_datetime, _tool_read_url, calculate, hosts_in
+from llmserver.tool_registry import ToolRegistry
+from llmserver.extract import FileError, MAX_FILE_BYTES, MAX_UNZIPPED_BYTES, MAX_XML_PART_BYTES, extract_text
 from llmserver.models import (
-    HF_ENDPOINT, _SPLIT, gpu_memory, system_memory, physical_cores, detect_hardware, fit_label, HF_RESOLVE,
-    VRAM_PRESETS, CPU_PRESETS, CPU_FALLBACK, recommend_cpu_settings, recommend_settings, ENGINE_DL,
-    engine_asset_names, cuda_major_for_driver, ENGINE_TAG, ENGINE_CUDA_VERSIONS, ENGINE_SHA256, engine_for_tag,
-    ModelManager,
+    ENGINE_TAG, detect_hardware, engine_for_tag, fit_label, recommend_cpu_settings, recommend_settings,
 )
 from llmserver.accounts import (
-    SESSION_DAYS, MIN_PASSWORD, LOCKOUT_FAILURES, LOCKOUT_SECONDS, hash_password, verify_password, read_json,
-    write_json, _JSON_LOCK, update_json, DEFAULT_LIMITS, MESSAGE_ENDPOINTS, EXTRA_ENDPOINTS,
-    EXTRAS_PER_MESSAGE, EXTRAS_FREE, Accounts, split_host_port, is_loopback_name, Auth, tailscale_exe,
-    remote_info,
+    Accounts, Auth, hash_password, is_loopback_name, read_json, split_host_port, update_json, verify_password, write_json,
 )
 from llmserver.backups import Backups
 from llmserver.stats import Stats
-from llmserver.embeddings import EmbedHolder
-from llmserver.ollama import ollama_time, ollama_messages, ollama_tool_calls, ThinkSplitter, lan_ip
-from llmserver.api import build_app
-from llmserver.cli import chat_loop, accounts_path, set_password, env, tools_dir, files_dir, log_tool_calls, main
-from llmserver.state import SETTINGS, KB, TOOLS, FILES, READ_URL_ANY, MCP_CALLS_PER_MINUTE
+from llmserver.ollama import ThinkSplitter, ollama_messages
+from llmserver.cli import main
 
 if __name__ == "__main__":
     main()

@@ -15,7 +15,7 @@ from typing import List, Optional
 from . import state as shared
 from .admission import estimate_tokens
 from .backends import Backend, text_only
-from .chat_tools import COMPUTE, LOOKUPS, about, lookup_name, reads
+from .chat_tools import LOOKUPS, about, exact, lookup_name, reads
 from .library import Library, any_name, is_table
 from .lookups import LOOKUP_CLASSES
 from .planning import PlanOptions, draft_task_plan, plan_frame, request_text, with_plan
@@ -198,7 +198,7 @@ def _dispatch(calls, schemas, plugins, lookups, ctx, cancel, recovery, rnd, grap
                         raise ValueError(bad_args)
                     if checkpoint and step:
                         checkpoint.begin(step, bool(lookup) or reads(name) and plugins[name].source == "built-in")
-                    if (policy and policy.strategies and about(name).stage == COMPUTE and plugins[name].source == "built-in"):
+                    if policy and policy.strategies and exact(name) and plugins[name].source == "built-in":
                         def cached_run(job=job, name=name, args=args, ev=ev):
                             value, hit = policy.strategies.cached(
                                 policy.key, name, args, lambda: job[0](*job[1:]), cancel,

@@ -129,7 +129,8 @@ def test_learning_keeps_modes_scope_and_limits():
         return strategies.cached(key, name, {"v": 2}, lambda: "4", cancel, refresh=refresh)
     assert cached("calculator") == ("4", False) and cached("calculator") == ("4", True)
     assert not cached("calculator", True)[1]
-    assert not cached("web_search")[1] and not cached("web_search")[1]
+    for name in ("web_search", "read_url", "convert_currency", "get_datetime"):     # it can be different the next time
+        assert not cached(name)[1] and not cached(name)[1]
     clock[0] += 301
     assert not cached("calculator")[1]
 

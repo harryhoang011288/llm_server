@@ -23,11 +23,11 @@ TOOLS = {
     "web_search": About(LOOK, "Return at least one usable source with a link.", "web", parallel=True, reuse=300),
     "search_documents": About(LOOK, "Find a relevant passage in an accessible document.", "docs", parallel=True, reuse=300),
     "read_document": About(LOOK, "Read the document to its end.", "docs", parallel=True, reuse=300),
-    "read_url": About(),
+    "read_url": About(LOOK, reuse=300),
     "get_datetime": About(LOOK, parallel=True, reuse=0),
     "calculator": About(COMPUTE, "Produce a numeric result for the requested expression.", parallel=True, summary=True),
     "convert_units": About(COMPUTE, "Match the requested quantity and target unit.", parallel=True, summary=True),
-    "convert_currency": About(),
+    "convert_currency": About(COMPUTE, reuse=300),
     "make_file": About(goal="Verify a downloadable file in the requested format.", saves=True, export=True),
     # attached spreadsheets
     "analyze_table": About(LOOK, summary=True),
@@ -55,6 +55,11 @@ def about(name) -> About:
 def reads(name):
     """Whether a call changes nothing, so that it may run again."""
     return about(name).stage < ACT
+
+
+def exact(name):
+    """Whether the same call always gives the same result, so that the result may be kept."""
+    return about(name).stage == COMPUTE and about(name).reuse == inf
 
 
 def lookup_name(event):
