@@ -535,7 +535,12 @@ reach the router, a NAS or other Tailscale devices. `fetch_page_text()` uses `sa
 The chat page and the sign-in page send a `Content-Security-Policy`: images, media, fonts and styles
 load only from this server (or `data:`/`blob:`), and forms go only to it. Otherwise a page or document
 could make the model write an image whose address carries the chat's content to another site. Images
-from other sites are shown as links.
+from other sites are shown as links. The chat page also runs scripts only from the server's own files (`script-src 'self'`),
+so don't write scripts or event attributes into `index.html`.
+
+HTML in a reply only formats text: `renderMarkdown()` (`app-core.js`) keeps the tags and attributes in `REPLY_HTML`. Ids, names,
+styles, classes (except a code block's language) and form fields are dropped, because `$()` and the page's CSS would take them
+for parts of the page.
 
 `read_url` and plugins (`ctx.fetch`) use the same `safe_get()`. `read_url` additionally opens only
 links (or sites) **the user typed** in the chat (`hosts_in()` of `ctx.typed_text`: the user's messages
@@ -626,7 +631,11 @@ CREATE TABLE users (
   second_step TEXT                   -- JSON: secret, last step used, recovery code hashes (added by ALTER TABLE)
 );
 CREATE TABLE admin_log (n INTEGER PRIMARY KEY AUTOINCREMENT, t REAL, username TEXT, ip TEXT, action TEXT, about TEXT);
-CREATE TABLE login_failures (ip TEXT, t REAL);   -- wrong passwords, for the lockout (address or password:<user id>)
+CREATE TABLE login_failures (                    -- wrong passwords, for the lockout
+  ip TEXT,                           -- the address, or password:<user id>, code:<user id>
+  t REAL,
+  account TEXT DEFAULT ''            -- the account tried from that address: its sign-in clears only these (added by ALTER TABLE)
+);
 CREATE INDEX idx_login_failures ON login_failures(ip, t);
 CREATE TABLE chats (
   id TEXT, user_id TEXT, title TEXT, updated REAL,
@@ -1407,7 +1416,7 @@ problem). Each can be switched off in Manage tools and limited per member like a
 |---|---|---|---|
 | `make_file` | `make_file.py` | `format` docx / xlsx / pptx, `title`, `content` (Markdown), `file_name`, `totals` (Excel). Word: headings, paragraphs, bullet/numbered lists (nested), bold/italic/code, links as "text (url)", tables, code blocks. Excel: one sheet per Markdown table (sheet named after the `##` heading above it), else CSV/TSV text; numbers, money, percents and ISO dates become real values with formats (codes with a leading zero, `+` phone numbers and numbers of 16+ digits stay text); bold header, frozen first row, filter, widths; `totals` adds a Total row of `=SUM()` for columns that are mostly numbers (not percents). PowerPoint 16:9: title slide, one slide per `#`/`##` heading ("Slide 2:" prefixes dropped), 14 lines per slide (then "(cont.)"), tables on their own slide, `Notes: …` → speaker notes. Result to the model: "Saved X (size, summary). The user now sees a download button…". | python-docx, openpyxl, python-pptx; `ctx.save_file` |
 | `analyze_table` | `analyze_table.py` | `operation` describe / total / group / top / rows; `column`, `function` (sum, average, count, min, max, median, count_distinct), `by`, `period` (day…year for a date column), `across` (pivot, ≤12 columns), `where` (`Region = North and Amount > 1000`; `>= <= != > < = contains, not contains, starts with, in A, B, is empty`; a date covers its whole day, month or year, `> 2026-03` = after March; empty and non-number cells never match `<`/`>`; unclear dates and text compared with numbers are errors; no `or`), `order`, `limit` (≤100), `columns`, `file`, `sheet`. Header row found among the first 10 rows; column names matched loosely ("amount" → "Amount (USD)"); text numbers parsed per column (`1,234.5`, `1.234,5` or `25.000` when the table shows that style, see "What a dot marks" below, `$`, `₫`, `%`, `(5)`). Reads `ctx.files` (kept originals: whole file) or, without them, the `<file name=…>` text the web client put in the chat (Excel: first 5,000 rows per sheet, and the result says so). `range` (`B3:F90`, with its header) and `header_rows` (1 to 3) pick one table of a sheet. Formula cells without a saved result and errors block a total, saved results are called possibly stale, repeated headers are left out, and rows that look like totals ask for a smaller range. Caps: 30 MB, 500,000 rows, 5,000,000 cells. Read-only. | openpyxl |
-| `convert_units` | `convert.py` | `value`, `from_unit`, `to_unit`; pint plus aliases (°C/°F, sq ft, m2, kph, mph, L/100km ↔ mpg, GB…). `Mb`/`Gb` are bits, `MB`/`GB` and all-lowercase `mb`/`gb` bytes. | pint |
+| `convert_units` | `convert.py` | `value`, `from_unit`, `to_unit`; pint plus aliases (°C/°F, sq ft, m2, kph, mph, L/100km ↔ mpg, GB…). Takes only the powers that units have (`_plain_powers()`), because pint works out any. `Mb`/`Gb` are bits, `MB`/`GB` and all-lowercase `mb`/`gb` bytes. | pint |
 | `convert_currency` | `convert.py` | `amount`, `from_currency`, `to_currency` (codes or common names: dollar, euro, yen, dong…). Rates from open.er-api.com, then the jsDelivr currency-api as fallback (both free, no key), via `ctx.fetch` (public addresses only), cached 6 h per base currency; the answer names the rate date and source and that banks add a margin. If no feed answers, the error tells the model not to give a rate from memory. `REQUIRES = "web"`. | web access |
 
 **What a dot marks.** `25.000` is 25 thousand in Vietnam and 25 in English. `office_tools/_numbers.py` decides it for
@@ -2236,7 +2245,7 @@ notes and the recent unsummarized turns are unchanged.
   `/api/tools`) before it builds the request; Stop ends the wait. The saved answer profile and sampling
   choices are read as soon as `/health` names the model, also while it loads. When `/api/me` doesn't
   answer later on, the page keeps the account it knows.
-- Markdown via marked → DOMPurify → highlight.js; links open in a new tab; code blocks get Copy.
+- Markdown via marked → DOMPurify (`REPLY_HTML`, §5.7) → highlight.js; links open in a new tab; code blocks get Copy.
 - Images resized to ≤1280 px JPEG (q 0.85) before upload; max 4 per message.
 - Reasoning shown collapsed/expanded/hidden; history sent back to the model contains answers only.
 - Read aloud: Markdown stripped, split into ≤220-character chunks for `speechSynthesis`.

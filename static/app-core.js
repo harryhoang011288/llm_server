@@ -127,9 +127,23 @@ function splitThink(text) {
 }
 
 const hasMd = () => window.marked && window.DOMPurify;
+// A reply may repeat HTML from a web page or a document. Only what formats text stays. An id or a name could stand in for a
+// part of this page, because $() finds it, and a style or one of the page's classes could cover the page.
+const REPLY_HTML = {
+  ALLOWED_TAGS: ("a abbr b blockquote br caption code col colgroup dd del details div dl dt em h1 h2 h3 h4 h5 h6 hr i img input ins " +
+    "kbd li mark ol p pre q s samp small span strong sub summary sup table tbody td tfoot th thead tr u ul var wbr").split(" "),
+  ALLOWED_ATTR: "align alt checked class colspan disabled href open rowspan src start title type".split(" "),
+  ALLOW_ARIA_ATTR: false, ALLOW_DATA_ATTR: false,
+};
 function renderMarkdown(el, text, streaming = false) {
   if (!hasMd()) { el.textContent = text; el.style.whiteSpace = "pre-wrap"; return; }
-  el.innerHTML = DOMPurify.sanitize(marked.parse(text, { gfm: true, breaks: true }));
+  el.innerHTML = DOMPurify.sanitize(marked.parse(text, { gfm: true, breaks: true }), REPLY_HTML);
+  el.querySelectorAll("[class]").forEach(part => {      // only a code block's language
+    if (!/^language-\S+$/.test(part.getAttribute("class"))) part.removeAttribute("class");
+  });
+  el.querySelectorAll("input").forEach(box => {         // only the boxes of a task list
+    if (box.type === "checkbox") box.disabled = true; else box.remove();
+  });
   // The page's policy blocks images from other sites (their address could carry chat text out): show a link.
   el.querySelectorAll("img").forEach(img => {
     if (/^(data|blob):/i.test(img.src) || img.src.startsWith(location.origin + "/")) return;

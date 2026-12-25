@@ -298,9 +298,11 @@ def register(app, deps):
         if not isinstance(body, dict):
             body = {}
 
+        name = str(body.get("username") or "").strip()
+        u = await asyncio.to_thread(lambda: auth.accounts.by_name(name) if name else auth.accounts.admin())
+        account = u["id"] if u else ""
+
         def authenticate():
-            name = str(body.get("username") or "").strip()
-            u = auth.accounts.by_name(name) if name else auth.accounts.admin()
             password = str(body.get("password", ""))
             if not u or not u.get("pw_hash") or u["disabled"] or not verify_password(password, u["pw_hash"]):
                 raise HTTPException(status_code=401, detail="Wrong username or password")
@@ -314,13 +316,13 @@ def register(app, deps):
                 if not auth.accounts.second_step_passes(u["id"], code):
                     raise HTTPException(status_code=401, detail="That code isn't right, or was used already")
                 auth.accounts.clear_failures("code:" + u["id"])
-            auth.accounts.clear_failures(ip)
+            auth.accounts.clear_failures(ip, account)
             if auth.public and len(password) < MIN_PASSWORD and not u.get("must_change"):
                 auth.accounts.require_change(u["id"])
                 u["must_change"] = True
             return u
 
-        if not await asyncio.to_thread(auth.accounts.start_attempt, ip):
+        if not await asyncio.to_thread(auth.accounts.start_attempt, ip, account):
             await asyncio.to_thread(auth.accounts.log_admin, "", ip, "Sign-ins blocked after too many wrong passwords",
                                     once_in=LOCKOUT_SECONDS)
             raise HTTPException(status_code=429, detail="Too many attempts. Wait 15 minutes.")
@@ -361,4 +363,6 @@ def register(app, deps):
     @app.head("/", include_in_schema=False)
     @app.get("/")
     def index():
-        return FileResponse(os.path.join(HERE, "static", "index.html"), headers=NO_STORE)
+        # Replies are shown here, so scripts come only from the server's own files.
+        policy = NO_STORE["Content-Security-Policy"] + "; script-src 'self'"
+        return FileResponse(os.path.join(HERE, "static", "index.html"), headers={**NO_STORE, "Content-Security-Policy": policy})

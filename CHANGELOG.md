@@ -9,6 +9,9 @@
 - Read PNG and JPEG invoices with local OCR, recognize Vietnamese task assignments and reconcile explicitly identified split payments.
 - Keep the right rows for every way to say a condition, in English and Vietnamese. “Qty not more than 5” and “Qty không nhỏ hơn 5” could keep the opposite rows of a workbook, and “Qty is up to 5” could save an empty file. A condition with a “not” that the server doesn't know is asked back.
 - Take “a report of up to 200 words” for the length of the text, not for a condition on the rows of the table.
+- Use HTML in a reply only to format text. Forms, buttons, styles and drawings in it are left out, so text that the model repeats from a web page or a document can't change the chat page.
+- Refuse a unit with a power that no unit has in **convert_units**, instead of working it out.
+- Forget only an account's own wrong passwords when it signs in. Those for other accounts from the same address still count.
 - Count the vision file in the label that says whether a model fits, as long as it is ticked for download. A model could say “fits” and still be too big for the graphics card.
 - **Removed:** the 13 older Excel tools that were off by default (`transform_table`, `compare_tables`, `merge_tables`, `pivot_table`, `validate_table`, `edit_workbook`, `excel_dashboard`, `excel_template`, `inspect_workbook`, `preserve_workbook`, `audit_formulas`, `table_insights` and `workbook_charts`). The Office tools do this work now, in the chat and on `/mcp`, except blank templates and some statistics, such as outliers and correlation. If you had switched one of them on, ask with the file attached instead. Your settings stay as they are.
 - **Changed:** a script of your own that uses names of `llm_server.py`, such as `llm_server.Scheduler`, has to import them from their module now: `from llmserver.scheduler import Scheduler`. That file no longer passes on names that nothing in the project uses.

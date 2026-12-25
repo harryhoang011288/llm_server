@@ -196,7 +196,7 @@ def test_too_many_wrong_passwords_are_logged_once(make_server):
     ip = bad.post("/login", json={"username": "typed-my-password-here", "password": "x"})
     assert ip.status_code == 401
     with db:
-        db.execute("INSERT INTO login_failures SELECT ip, t FROM login_failures, (SELECT 1 UNION SELECT 2 UNION SELECT 3), (SELECT 1 UNION SELECT 2 UNION SELECT 3)")
+        db.execute("INSERT INTO login_failures (ip, t) SELECT ip, t FROM login_failures, (SELECT 1 UNION SELECT 2 UNION SELECT 3), (SELECT 1 UNION SELECT 2 UNION SELECT 3)")
     db.close()
     assert [bad.post("/login", json={"username": "typed-my-password-here", "password": "x"}).status_code for _ in range(3)] == [429] * 3
     assert log(s) == [("", "Sign-ins blocked after too many wrong passwords", "")]

@@ -174,7 +174,7 @@ class Accounts:
                 CREATE INDEX IF NOT EXISTS idx_chat_turns ON chat_turns(user_id,cid,created);
                 CREATE TRIGGER IF NOT EXISTS remove_chat_turns AFTER DELETE ON chats
                     BEGIN DELETE FROM chat_turns WHERE user_id=OLD.user_id AND cid=OLD.id; END;
-                CREATE TABLE IF NOT EXISTS login_failures (ip TEXT, t REAL);
+                CREATE TABLE IF NOT EXISTS login_failures (ip TEXT, t REAL, account TEXT DEFAULT '');
                 CREATE INDEX IF NOT EXISTS idx_login_failures ON login_failures(ip, t);
             """)
             self.db.executescript(chat_store.SCHEMA + chat_search.SCHEMA + audit.SCHEMA)
@@ -184,6 +184,8 @@ class Accounts:
                 self.db.execute("ALTER TABLE users ADD COLUMN must_change INTEGER DEFAULT 0")
             if "second_step" not in cols:  # what second_step.py keeps, as JSON
                 self.db.execute("ALTER TABLE users ADD COLUMN second_step TEXT")
+            if "account" not in [r[1] for r in self.db.execute("PRAGMA table_info(login_failures)")]:
+                self.db.execute("ALTER TABLE login_failures ADD COLUMN account TEXT DEFAULT ''")
             if not self.db.execute("SELECT 1 FROM users").fetchone():
                 # First start: the admin account takes over the existing password, if any.
                 old = read_json(config_path).get("password_hash") if config_path else None
@@ -379,22 +381,24 @@ class Accounts:
 
     # ---- wrong-password counts per address, or per account for changing a password ("password:<user id>")
     # (kept in the database, so a restart doesn't reset them)
-    def start_attempt(self, ip: str) -> bool:
+    def start_attempt(self, ip: str, account: str = "") -> bool:
         """Counts a sign-in as failed before its password is checked (clear_failures undoes it), so
-        attempts sent at the same time can't all get past the lockout. False: locked out."""
+        attempts sent at the same time can't all get past the lockout. False: locked out.
+        account: the id of the account that was tried. All of them count together for the address."""
         with self.lock:
             now = time.time()
             if self.db.execute("SELECT COUNT(*) FROM login_failures WHERE ip = ? AND t >= ?",
                                (ip, now - LOCKOUT_SECONDS)).fetchone()[0] >= LOCKOUT_FAILURES:
                 return False
-            self.db.execute("INSERT INTO login_failures (ip, t) VALUES (?, ?)", (ip, now))
+            self.db.execute("INSERT INTO login_failures (ip, t, account) VALUES (?, ?, ?)", (ip, now, account))
             self.db.execute("DELETE FROM login_failures WHERE t < ?", (now - 86400,))
             self.db.commit()
             return True
 
-    def clear_failures(self, ip: str):
+    def clear_failures(self, ip: str, account: str = ""):
+        """After the right password: forgets this account's wrong ones. Those for other accounts still count."""
         with self.lock:
-            self.db.execute("DELETE FROM login_failures WHERE ip = ?", (ip,))
+            self.db.execute("DELETE FROM login_failures WHERE ip = ? AND account = ?", (ip, account))
             self.db.commit()
 
     # ---- the admin log
