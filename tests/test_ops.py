@@ -62,13 +62,14 @@ def crash(server) -> int:
     return pid
 
 
-@pytest.mark.parametrize("slow_exit", ["", "1"], ids=["quick exit", "slow exit"])
-def test_chats_wait_while_a_crashed_engine_restarts(make_server, slow_exit):
+@pytest.mark.parametrize("exit_env", [{}, {"FAKE_SLOW_EXIT": "1"}, {"FAKE_OPEN_DOOR": "1"}], ids=["quick exit", "slow exit", "open door"])
+def test_chats_wait_while_a_crashed_engine_restarts(make_server, exit_env):
     """The reply an engine crash cuts off is HTTP 500 with the error, on Ollama's /api/chat (as Ollama itself
     answers) as on /v1/chat/completions. New chats and one that was in the queue wait for the next engine,
-    also in the moment when the engine no longer listens but its process hasn't ended yet."""
+    also in the moment when the engine no longer listens but its process hasn't ended yet, or still listens but has
+    already lost its connections."""
     s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", "--parallel", 1,
-                    env={"LLM_WATCHDOG_BACKOFF": "1", "FAKE_SLOW_EXIT": slow_exit})
+                    env={"LLM_WATCHDOG_BACKOFF": "1", **exit_env})
 
     def ollama(text):
         return s.post("/api/chat", json={"stream": False, "messages": [{"role": "user", "content": text}]})

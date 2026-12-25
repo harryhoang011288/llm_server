@@ -27,7 +27,8 @@ If the file named by FAKE_CRASH_FILE exists at start, exits at once with code 3 
 watchdog's crash-loop handling). With a draft model (-md), timings include draft_n / draft_n_accepted
 (10 / 7); FAKE_REFUSE_DRAFT=1 makes it exit at start when given -md (like an engine without that option).
 FAKE_SLOW_EXIT=1: when it is terminated, its connections close one second before its process ends, as those
-of an engine that still has to free its GPU.
+of an engine that still has to free its GPU. FAKE_OPEN_DOOR=1: it goes on listening for half a second after its
+connections have closed and then ends. In any crash the system closes both one after the other, in no fixed order.
 Exits by itself after FAKE_MAX_LIFETIME seconds (default 600) so test crashes can't leave
 orphans behind forever.
 """
@@ -309,19 +310,21 @@ class Server(ThreadingHTTPServer):
 
 
 def slow_exit(*_):
-    SERVER.socket.close()
+    open_door = os.environ.get("FAKE_OPEN_DOOR")
+    if not open_door:
+        SERVER.socket.close()
     for connection in SERVER.connections:
         try:
             connection.shutdown(socket.SHUT_RDWR)
         except OSError:
             pass  # already closed
-    time.sleep(float(os.environ["FAKE_SLOW_EXIT"]))
+    time.sleep(0.5 if open_door else float(os.environ["FAKE_SLOW_EXIT"]))
     os._exit(1)
 
 
 log("start", gpu=os.environ.get("CUDA_VISIBLE_DEVICES"))
 threading.Thread(target=lifetime_guard, daemon=True).start()
 SERVER = Server(("127.0.0.1", PORT), Handler)
-if os.environ.get("FAKE_SLOW_EXIT"):
+if os.environ.get("FAKE_SLOW_EXIT") or os.environ.get("FAKE_OPEN_DOOR"):
     signal.signal(signal.SIGTERM, slow_exit)
 SERVER.serve_forever()
