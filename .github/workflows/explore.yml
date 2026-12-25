@@ -1,0 +1,19 @@
+name: explore
+on:
+  push:
+    branches: [claude/sql-server-explore]
+permissions:
+  contents: read
+jobs:
+  localdb:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pymssql==2.4.8
+      - run: python explore/localdb.py
+        env:
+          PYTHONUTF8: "1"
