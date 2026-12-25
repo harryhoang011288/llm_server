@@ -263,7 +263,7 @@ def test_page_works_with_its_own_policy(browser, make_server):
     ctx.add_init_script("window.refused = []; addEventListener('securitypolicyviolation', e => refused.push(e.violatedDirective));")
     pg = page(browser, s, ctx=ctx)
     pg.wait_for_selector('#serverStatus[data-status="ok"]', timeout=20000)
-    pg.fill("#input", "```python\nprint('hi')\n```")
+    pg.fill("#input", "Here is code\n```python\nprint('hi')\n```")
     pg.keyboard.press("Enter")
     pg.wait_for_selector(".msg.assistant pre code.hljs", timeout=30000)
     for name in ("general", "answers", "voice", "performance", "about"):
