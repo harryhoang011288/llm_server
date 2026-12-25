@@ -331,7 +331,7 @@ socket and passes it to the child. Only the child accepts requests there. See
 `/mcp` (`office_endpoint.OfficeEndpoint`, MCP SDK 2.x) builds one stateless server per POST. It lists the
 flat tools of `office_catalog.TOOLS`: `resolve()` turns a call into one operation and its arguments,
 then the same permission check, worker and result check run as in chat. A call that names an older tool
-or its `mode` takes the older path, and `?tools=classic` lists those (web chat's `office_agent` uses it).
+or its `mode` takes the older path, and `?tools=classic` lists those (the sample client `tools/office_agent.py` uses it).
 `?tools=` also narrows the list and the calls to the named areas (`office_pool.AREAS`) or tools, and tool calls
 are limited per account in a 60-second window (`mcp_calls_per_minute`, default 120, 0 = off;
 refused calls return `RATE_LIMITED`). `cli.log_tool_calls` prints the one-line audit record that
@@ -353,8 +353,8 @@ still use normal chat’s table helper. Filtered groups stay in the Office plann
 Single-sheet calculations can evaluate supported arithmetic with the bounded Excel
 reader. Direct MCP clients still opt in to arithmetic explicitly.
 `office_excel_router.py` can identify an operation before every input is known. A batch edit
-still requires a complete host-bound plan. For uncertain calculations, `office_shortlist.py`
-prioritizes the permitted read-only analysis mode. `office_excel_followup.py` resolves a
+still requires a complete host-bound plan. For uncertain calculations, the sample client's
+`tools/office_shortlist.py` prioritizes the permitted read-only analysis mode. `office_excel_followup.py` resolves a
 reference against the preceding user request and a single workbook. Exporting a result
 requires both analysis and filter grants, including for direct MCP calls.
 
@@ -1467,7 +1467,7 @@ request with `office_tools`. `None` means that `stream_with_tools()` answers it 
   to do something or only looks something up. `saves` in `chat_tools.py` says which
   bundled tools those are.
 - Web search is off for a question about this chat's files. Without files, "Node.js" is only a name.
-- The remote client (`office_agent.py`) shares `route()` but not this choice. Requests without a step
+- The sample client (`tools/office_agent.py`) shares `route()` but not this choice. Requests without a step
   use its own tool loop, limited by `protect_fallback()`.
 - Tests: `tests/test_office_split.py` sends what the page sends.
 

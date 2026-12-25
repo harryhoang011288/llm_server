@@ -8,10 +8,10 @@ import pytest
 from docx import Document
 
 from llmserver import office_drafts
-from llmserver.office_agent import run
 from llmserver.office_chat import OfficeChat
 from llmserver.office_mcp import operations
 from llmserver.planning import PlanOptions
+from tools.office_agent import run
 from test_office_mcp import download
 
 
