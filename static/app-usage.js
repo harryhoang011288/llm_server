@@ -4,7 +4,7 @@
 let monitorSession = 0;
 function openUsage() {
   $("usageTitle").textContent = isAdmin() ? "Usage" : "Your usage";
-  $("usage").classList.add("open");
+  openSheet("usage");
   $("liveMonitor").hidden = !isAdmin() || !!$("apiKey").value;
   $("liveBody").replaceChildren();
   $("liveStatus").textContent = "Loading…";
@@ -45,7 +45,7 @@ function planningStats(box, modes, info) {
 }
 
 async function refreshMonitor(session) {
-  const visible = () => session === monitorSession && isAdmin() && $("usage").classList.contains("open");
+  const visible = () => session === monitorSession && isAdmin() && $("usage").open;
   if (!visible()) return;
   try {
     const m = await api("/app/v1/monitor");
@@ -167,11 +167,14 @@ async function loadUsage() {
     bar.title = x ? `${d}: ${x.requests} requests, ${fmtK(tok(x))} tokens` : `${d}: no use`;
     chart.appendChild(bar);
   }
+  chart.setAttribute("role", "img");
+  chart.setAttribute("aria-label", `Tokens per day, ${days[0]} to ${days.at(-1)}. The most in a day was ${fmtK(max)}.`);
   box.appendChild(chart);
   const xs = document.createElement("div"); xs.className = "chart-x";
   xs.innerHTML = `<span>${days[0]}</span><span>${days[days.length - 1]}</span>`; box.appendChild(xs);
   const table = (title, rows, key) => {
     const h = document.createElement("h3"); h.textContent = title; box.appendChild(h);
+    const wide = Object.assign(document.createElement("div"), { className: "cells scroll" });
     const tb = document.createElement("table"); tb.className = "stats";
     tb.innerHTML = '<tr><th></th><th class="n">Requests</th><th class="n">Tokens in</th><th class="n">Tokens out</th><th class="n">Avg speed</th><th class="n">Errors</th></tr>';
     for (const r of rows) {
@@ -181,14 +184,12 @@ async function loadUsage() {
         const td = document.createElement("td"); td.textContent = v; if (i) td.className = "n"; tr.appendChild(td); });
       tb.appendChild(tr);
     }
-    box.appendChild(tb);
+    wide.appendChild(tb); box.appendChild(wide);
   };
   if (!j.mine && j.by_user && j.by_user.length > 1) table("By user", j.by_user, "user");
   table("By app", j.by_client, "client");
   table("By model", j.by_model, "model");
   table("By type", j.by_endpoint, "endpoint");
 }
-$("usageBtn").onclick = () => { $("settings").classList.remove("open"); openUsage(); };
-$("usageClose").onclick = () => $("usage").classList.remove("open");
-$("usage").onclick = e => { if (e.target.id === "usage") $("usage").classList.remove("open"); };
+$("usageBtn").onclick = () => fromSettings(openUsage);
 $("uDays").onchange = loadUsage;

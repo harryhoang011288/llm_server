@@ -154,7 +154,14 @@ async function copyText(text, btn) {
     try { document.execCommand("copy"); } catch {}
     ta.remove();
   }
-  if (btn) { const old = btn.textContent; btn.textContent = "Copied"; setTimeout(() => btn.textContent = old, 1200); }
+  if (!btn) return;
+  const use = btn.querySelector("use"), old = use ? use.getAttribute("href") : btn.textContent;
+  const show = (picture, label) => {
+    if (use) { use.setAttribute("href", picture); btn.setAttribute("aria-label", label); }
+    else btn.textContent = label;
+  };
+  show("#i-check", "Copied");
+  setTimeout(() => show(old, use ? "Copy" : old), 1200);
 }
 
 const fmtK = n => n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, "") + "K" : String(n);
@@ -185,7 +192,7 @@ function btn(label, fn, title) {
 }
 // Runs an action a click started; if it fails, says so instead of leaving the page unchanged.
 async function report(action) {
-  try { await action(); } catch (e) { if (e?.name !== "AbortError") alert(e.message || e); }
+  try { await action(); } catch (e) { if (e?.name !== "AbortError") say(e.message || e); }
 }
 
 const readinessLabels = new Map([
@@ -220,7 +227,7 @@ async function loadInfo(afterLoad = null) {
     if (!hr.ok) throw new Error("Health check failed");
     const j = await hr.json();
     if (request !== healthRequest) return;
-    $("appVersion").textContent = j.app_version ? "LLM Server v" + j.app_version : "";
+    $("appVersion").textContent = j.app_version ? "LLM Server v" + j.app_version : "LLM Server";
     info = { ...info, local: j.local, vision: !!j.vision, ctx: j.ctx, model: j.model };
     state = readinessLabels.has(j.status) ? j.status : "error";
     if (state === "ok" || state === "loading") loadQuality(j.model, j.embedding_model);
@@ -302,12 +309,12 @@ async function api(path, opts = {}) {
   return j;
 }
 
-// Keep the text field accessible, including when the composer is centered.
+// Above the message box, so the text stays readable.
 function showComposerMenu(pop, button) {
   const top = Math.max($("form").getBoundingClientRect().top, Math.min(190, button.getBoundingClientRect().top));
   const left = button.getBoundingClientRect().left;
   pop.style.bottom = (window.innerHeight - top + 6) + "px";
   pop.style.maxHeight = Math.max(0, top - 14) + "px";
-  pop.style.left = Math.max(8, Math.min(left, window.innerWidth - 276)) + "px";
+  pop.style.left = Math.max(8, Math.min(left, window.innerWidth - 296)) + "px";
   pop.hidden = false;
 }

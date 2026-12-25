@@ -38,7 +38,7 @@ function startListening() {
       "network": "Speech input needs an internet connection in this browser.",
       "language-not-supported": `Speech input doesn't support "${rec.lang}" here; pick another language in Settings.`,
     }[e.error];
-    if (why) alert(why);  // "no-speech" and "aborted" need no message
+    if (why) say(why);  // "no-speech" and "aborted" need no message
   };
   rec.onend = () => {
     if (rec !== listening) return;
@@ -46,7 +46,7 @@ function startListening() {
     $("micBtn").setAttribute("aria-pressed", "false"); $("micBtn").classList.remove("on");
     input.focus();
   };
-  try { rec.start(); } catch (e) { alert("Speech input couldn't start: " + e.message); return; }
+  try { rec.start(); } catch (e) { say("Speech input couldn't start: " + e.message); return; }
   listening = rec;
   $("micBtn").setAttribute("aria-pressed", "true"); $("micBtn").classList.add("on");
 }
