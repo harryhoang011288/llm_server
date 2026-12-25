@@ -5,6 +5,7 @@ import io
 import json
 import os
 import shutil
+import signal
 import socket
 import stat
 import subprocess
@@ -13,6 +14,7 @@ import tarfile
 import threading
 import time
 import base64
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import httpx
@@ -381,9 +383,36 @@ def test_linux_desktop_install_run_update_uninstall(tmp_path):
         assert (inst / "engine" / "VERSION.txt").read_text().strip() == "file engine.tar.gz"
         # A download that fails: the server is never stopped
         pid = httpx.get(f"http://127.0.0.1:{port}/health", timeout=5).json()["engine_pid"]
-        r = subprocess.run(common + ["--cpu", "--model-url", "http://127.0.0.1:9/missing.gguf"], env=env,
+        class Broken(BaseHTTPRequestHandler):       # there when the installer checks it, but it can't be downloaded
+            def do_HEAD(self, status=200):
+                self.send_response(status)
+                self.end_headers()
+
+            def do_GET(self):
+                self.do_HEAD(500)
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), Broken)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        r = subprocess.run(common + ["--cpu", "--model-url", f"http://127.0.0.1:{httpd.server_port}/broken.gguf"], env=env,
                            capture_output=True, text=True, timeout=900)
+        httpd.shutdown()
         assert r.returncode and "nothing was changed" in r.stderr, r.stdout[-3000:] + r.stderr[-3000:]
+        log = (data / "logs" / "install.log").read_text()
+        assert "model download failed" in log and "nothing was changed" in log and (data / "logs" / "install.log.3").exists()
+        # Ctrl+C: the same
+        (tmp_path / "slow" / "llama-b1").mkdir(parents=True)
+        (tmp_path / "slow" / "llama-b1" / "llama-server").write_text("#!/bin/sh\ntouch \"$0.started\"; exec sleep 60\n")
+        (tmp_path / "slow" / "llama-b1" / "llama-server").chmod(0o755)
+        with tarfile.open(tmp_path / "slow.tar.gz", "w:gz") as t:
+            t.add(tmp_path / "slow" / "llama-b1", arcname="llama-b1")
+        p = subprocess.Popen(common + ["--cpu", "--engine-file", str(tmp_path / "slow.tar.gz")], env=env, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, text=True, start_new_session=True)
+        for _ in range(600):
+            if (inst / "engine.new" / "llama-server.started").exists():
+                break
+            time.sleep(0.2)
+        os.killpg(p.pid, signal.SIGINT)
+        out = p.communicate(timeout=60)[0]
+        assert p.returncode == 130 and "nothing was changed" in out, out[-3000:]
         assert httpx.get(f"http://127.0.0.1:{port}/health", timeout=5).json()["engine_pid"] == pid
         assert not [p.name for p in inst.iterdir() if p.name.startswith(".install-") or p.name.startswith("engine.")]
     finally:

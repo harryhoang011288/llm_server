@@ -70,7 +70,8 @@ def test_models_page_starts_a_text_only_model_without_it(make_server, text_only)
 def test_windows_installer_step(tmp_path, text_only, kept):
     source = (ROOT / "windows" / "install.template.ps1").read_text(encoding="ascii")
     step = source[source.index("    # --- 2f. Vision file"):source.index("    # --- 2g. Draft model")]
-    native = re.search(r"^function Invoke-Native.*?^}", source, re.S | re.M).group()
+    native = "\n".join(re.search(rf"^(?:function|filter) {name}\b.*?^}}", source, re.S | re.M).group()
+                       for name in ("Write-Log", "Add-ToLog", "Invoke-Native"))
     script = tmp_path / "step.ps1"
     script.write_text(f'''$ErrorActionPreference = "Stop"
 function Step($t) {{ }}

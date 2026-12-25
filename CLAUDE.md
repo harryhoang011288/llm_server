@@ -82,7 +82,7 @@ a change there (names in `llmserver/` stand without the folder):
 | Office steps and `/mcp` | `office_*.py`, `office_tools/_*.py` | `test_office_*.py`, `test_excel_*.py`, `test_workbook.py` |
 | Engine and models | `backends.py`, `draft.py`, `tuning.py`, `models.py`, `takeover.py` | `test_ops.py`, `test_linux_cpu.py`, `test_draft_selfcheck.py`, `test_vision_file.py`, `test_takeover.py`, `test_tuning.py` |
 | Keeping it running | `selfcheck.py`, `monitoring.py`, `db_metrics.py`, `backups.py`, `releases.py`, `handover.py`, `windows/supervise.py` (the outer watchdog, on Linux too), `windows/tray.py` | `test_ops.py`, `test_backups.py`, `test_releases.py`, `test_handover.py`, `test_monitoring.py` |
-| Installers | `setup_info.py`, `install_settings.py`, `windows/*`, `linux/*`, `tools/packages.py`, `tools/rollback.py`, `tools/lock.py` | `test_install_settings.py`, `test_server_mode.py`, `test_linux_cpu.py`, `test_ops.py` |
+| Installers | `setup_info.py`, `install_settings.py`, `windows/*`, `linux/*`, `tools/packages.py`, `tools/rollback.py`, `tools/lock.py` | `test_installer_checks.py`, `test_install_settings.py`, `test_server_mode.py`, `test_linux_cpu.py`, `test_ops.py` |
 | Chat page | `static/index.html`, `static/app.css`, `static/app-*.js`, `static/login.html`, `static/sw.js`; `static/vendor/` comes from npm, don't edit it | `test_ui.py` (browser) |
 
 `tests/conftest.py` starts real servers in temporary folders, and `tests/fakes/` stands in for the engine, Hugging Face, web search

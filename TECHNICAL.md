@@ -2329,6 +2329,15 @@ notes and the recent unsummarized turns are unchanged.
 0. Server mode: require administrator and a valid `-Domain` (re-runs take it from
    `config.json`); refuse `-ListenAll`. A PC-mode run on a server install stops with a message.
 1. Check NVIDIA driver (`nvidia-smi`; driver ≥ 528; warn under 7.5 GB VRAM).
+   1b. **Checks before anything changes** (`Test-Machine`; Linux: `check_machine`; `-CheckOnly` / `--check-only` ends
+   here): password length, folders that can be written, ports in use by others (not those of the running copy), and a
+   `HEAD` request for each model that is missing, which tells whether it is there and how big it is. The space is added
+   up per disk. Every problem is listed, then the installer stops. There may be no Python yet on Windows, so
+   `windows/build.py` writes the model links of all presets into the installer. Server mode asks for a missing admin password now, and step 7 sets it.
+   **Log**: what the installer prints goes to a file in the temp folder and moves to `<data>/logs/install.log` (the last
+   four are kept). The password, the API key and what follows `?` in a link are left out. On Windows, `Invoke-Native` pipes
+   programs through the log (Python writes UTF-8 for that). `Start-Transcript` isn't used, because it writes the
+   command line with the password into its file.
 2. Unpack the embedded payload into `.install-<id>`. **Steps 2 to 6 run while the old server still
    works**; a failure there removes the unpacked files and changes nothing.
 3. Find Python ≥ 3.10 (py launcher, PATH excluding the Store stub, `Program Files\Python313` and
@@ -2615,6 +2624,7 @@ each with its own temporary folder, and replace external systems with fakes:
 | `test_draft_selfcheck.py` | GGUF header reading, when the draft is used and why not, engine flags, Settings on/off and another draft, engine that refuses the draft, each self-check (engine, draft, disk, backups, HTTPS with a local TLS server), `/api/selfcheck` admin-only |
 | `test_backups.py` | One copy of each document for all backups, restoring, damaged and missing copies, space, the backup before an update |
 | `test_server_mode.py` | Proxy port never local (any headers), proxied sign-in/keys/Secure cookie, 12-character rule, forced change of short old passwords on a public server (not on a PC), loopback-only host check, lockout by the proxy's address that survives a restart (slow), GPU presets, backup contents/consistency/retention, restore into another folder (documents still open), backup schedule, supervisor data folder, clean stop and service exit code, server-mode options, installer contents |
+| `test_installer_checks.py` | Both installers' checks before the downloads and their log, with `pwsh` on Linux too |
 | `test_linux_cpu.py` | CPU engine flags (`-ngl 0`, `-t`) for chat and embedding engines, `device` in `/health` and `/api/models`, CPU presets and RAM fit labels, `hardware`/`recommend` CLI, supervisor passes device/threads, llama.cpp release picking for Linux/Windows CPU/CUDA 12/13 (names checked against a real release), `engine-pick` CLI, tray CPU updates, `install.sh` payload, `bash -n` + shellcheck, a full desktop-mode install → run → update (settings, password and embedding model kept) → stop (no processes left) → uninstall (data kept) with a fake engine tarball (slow), a crashed server's engines killed by the supervisor |
 | `test_tools.py` | Calculator (and what it refuses), date/time zones, which links `read_url` may open, plugin loading (problems, name clashes, no `__pycache__`), time limit and output cap, on/off and member permissions; app tools streaming and not, round trip with matching ids, parallel calls, `tool_choice` (named → `required`, `none`), app + server tools together (only app calls returned, same name → app's wins), tool events and usage over rounds, `read_url` against a local page, admin endpoints vs members and keys, tool results not counted as messages, Ollama `tools`, the OpenAI Python SDK (round trip + streaming), tools folder in backups |
 | `test_throughput.py` | Embedding queue: combining, splitting, two calls at once, an engine that hangs, apps that hang up; prompt cache budget; database work off the event loop |
@@ -2830,7 +2840,7 @@ processor". The Windows tray shows "Running on the CPU" and its engine updater k
 One bash file; the app is a base64 tar.gz in a here-document (`payload()`), extracted with `tar`.
 Steps: checks (Linux, x86_64/arm64, curl/tar/base64/sha512sum, Ubuntu version warning) → folders
 (`data-dir.txt` as on Windows) → GPU or CPU (`nvidia-smi`; driver ≥ 525) → Python (`/usr/bin/python3*` first; server
-mode installs `python3-venv` with apt if needed) → unpack, `packages.py get` (§15.1), engine,
+mode installs `python3-venv` with apt if needed; the checks of §15.1, 1b come before that) → unpack, `packages.py get` (§15.1), engine,
 model/vision/embeddings and Caddy, all while the old server runs → wait for replies, stop the server
 (not Caddy) → app files, `packages.py install` (no tray packages), engine → `config.json` (`write-settings` as
 on Windows, `0600`) → password → server or desktop parts → health check. As on Windows a failed
