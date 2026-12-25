@@ -46,7 +46,7 @@ def test_incremental_search(tmp_path):
 def test_totals(name, expected):
     from decimal import Decimal
     from openpyxl.formula import Tokenizer
-    from office_tools.audit import arithmetic
+    from office_tools._excel_audit import arithmetic
     tokens = Tokenizer(f"={name}($A$1:A2)").items
     assert arithmetic(tokens, {"A1": Decimal(2), "A2": Decimal(4)}) == expected
     with pytest.raises(KeyError):

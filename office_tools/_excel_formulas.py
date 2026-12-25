@@ -4,7 +4,7 @@ import operator
 import re
 from decimal import Decimal
 
-from . import workbook as w
+from . import _numbers, _xlsx
 from ._mcp_tables import require
 
 _COMPARE = {"=": operator.eq, "<>": operator.ne, "<": operator.lt, "<=": operator.le,
@@ -17,9 +17,20 @@ _BINARY = re.compile(rf"=({_CELL})\s*([+\-*/])\s*({_CELL})")
 _ARITHMETIC = {"+": operator.add, "-": operator.sub, "*": operator.mul, "/": operator.truediv}
 
 
+def _numeric(raw):
+    if not re.fullmatch(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?", raw):
+        raise ValueError("Expected a plain dot-decimal number")
+    if _numbers.UNCLEAR.fullmatch(raw) and raw.endswith("00"):
+        raise ValueError(f"{raw} is unclear. Write {raw.replace('.', '')} or {float(raw):g}")
+    n = Decimal(raw)
+    if len(raw) > 100 or len(n.as_tuple().digits) > 15 or (n and abs(n) < Decimal("1e-100")):
+        raise ValueError("Keep high precision values as text")
+    return raw
+
+
 def _literal(token):
     if _NUMBER.fullmatch(token):
-        return Decimal(w.numeric(token))
+        return Decimal(_numeric(token))
     require(re.fullmatch(r'"(?:[^"\x00-\x1f]|"")*"', token) and len(token) <= 122,
             "Use a short double-quoted string or a plain number.")
     return token[1:-1].replace('""', '"')
@@ -34,7 +45,7 @@ def _criterion(token):
             sign, value = match[1], value[match.end():]
         require(value.strip() and not re.search(r"[*?~]", value), "Use a nonempty criterion without wildcards.")
         if _NUMBER.fullmatch(value):
-            value = Decimal(w.numeric(value))
+            value = Decimal(_numeric(value))
         else:
             require(sign in ("=", "<>") and not re.match(r"[-+.\d=<%>]", value), "Use simple text or numbers.")
             value = value.casefold()
@@ -62,13 +73,13 @@ def formula(source, cell, sheet=None, *, arithmetic=False, input_counts=None):
         args = [s.strip() for s in re.split(r',(?=(?:[^"]*"[^"]*")*[^"]*$)', match[2])]
     require(type(arithmetic) is bool and (not arithmetic or binary or function in _AGGREGATE),
             "Arithmetic mode requires a binary expression or one numeric aggregate.")
-    _, (cx, cy, _, _) = w.address(cell, True)
+    _, (cx, cy, _, _) = _xlsx.address(cell, True)
     total = 0
     shapes = set()
 
     def read(index, single=False):
         nonlocal total
-        area, (x, y, u, v) = w.address(args[index], single)
+        area, (x, y, u, v) = _xlsx.address(args[index], single)
         args[index] = area
         require(not (x <= cx <= u and y <= cy <= v), "Formula refers to its own cell.")
         total += (u-x+1)*(v-y+1)
@@ -111,7 +122,7 @@ def formula(source, cell, sheet=None, *, arithmetic=False, input_counts=None):
         require(test and _NUMBER.fullmatch(test[3]), "Compare a single cell with a number.")
         args[0] = test[1]
         value = read(0, True)
-        threshold = Decimal(w.numeric(test[3]))
+        threshold = Decimal(_numeric(test[3]))
         args[0] += test[2] + test[3]
         yes, no = map(_literal, args[1:])
         if value:

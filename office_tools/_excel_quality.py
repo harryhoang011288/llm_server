@@ -3,7 +3,6 @@
 from decimal import localcontext
 import re
 
-from . import reports, spreadsheets
 from ._mcp_tables import MAX_CELLS, require
 
 _COMMON = {"kind", "header_row", "cell_range"}
@@ -50,9 +49,23 @@ def validate(q):
         require(len(split["names"]) >= 2, "Specify at least two new column names.")
 
 
+def _blank(value):
+    return value is None or value == ""
+
+
+def _text(value):
+    return "" if _blank(value) else str(value)
+
+
+def _columns(headers, names):
+    if not isinstance(names, list) or not names or len(names) != len(set(names)):
+        raise ValueError("Specify distinct columns")
+    return [headers.index(name) for name in names]
+
+
 def _positions(headers, names):
     require(all(name in headers for name in names), "Select exact source headers for checks and cleaning.")
-    return spreadsheets.columns(headers, names) if names else []
+    return _columns(headers, names) if names else []
 
 
 def issues(headers, rows, columns, q):
@@ -72,11 +85,11 @@ def issues(headers, rows, columns, q):
     key_name = ", ".join(q.get("keys", []))
     # Record numbers exclude blank rows, consistently for CSV and worksheets with leading title rows.
     for line, values in enumerate(rows, 1):
-        empty = {i for i, value in enumerate(values) if not spreadsheets.text(value).strip()}
+        empty = {i for i, value in enumerate(values) if not _text(value).strip()}
         for i in sorted(required & empty):
             output.append([line, headers[i], "Missing", None, None])
         if keys and empty.isdisjoint(keys):
-            key = reports.key_for(values, keys)
+            key = tuple(_text(values[i]) for i in keys)
             if key in seen:
                 output.append([line, key_name, f"Duplicate of record {seen[key]}", None, None])
             else:
@@ -125,7 +138,7 @@ def clean(headers, rows, columns, q):
         require(len(names) <= 100 and len(set(names)) == len(names) and (len(rows)+1)*len(names) <= MAX_CELLS,
                 "Splitting would duplicate a header or exceed table limits.")
         for row in rows:
-            values = spreadsheets.text(row[i]).split(split["separator"], count-1)
+            values = _text(row[i]).split(split["separator"], count-1)
             row[i:i+1] = values + [None] * (count - len(values))
     keys = _positions(names, q.get("unique_by", []))
     dates = _positions(names, q.get("dates", []))
@@ -138,17 +151,17 @@ def clean(headers, rows, columns, q):
     seen, result = set(), []
     for row in rows:
         for i, style in styles.items():
-            if not spreadsheets.blank(row[i]):
+            if not _blank(row[i]):
                 amount = _numeric(row[i], style)
                 require(amount is not None and len(amount.as_tuple().digits) <= 15,
                         "Check number format and precision. Run a validation report first.")
                 row[i] = _plain(amount)
         for i in dates:
-            if not spreadsheets.blank(row[i]):
+            if not _blank(row[i]):
                 row[i] = _typed(row[i], "date", q.get("locale")).isoformat()
         if keys:
-            require(all(spreadsheets.text(row[i]).strip() for i in keys), "Every deduplication key needs a value.")
-            key = reports.key_for(row, keys)
+            require(all(_text(row[i]).strip() for i in keys), "Every deduplication key needs a value.")
+            key = tuple(_text(row[i]) for i in keys)
             if key in seen:
                 continue
             seen.add(key)
@@ -176,7 +189,7 @@ def consolidate(store, file_id, sheet, q):
             names = list(headers)
             require(label not in names and len(names) + bool(label) <= 100, "Choose a free source column.")
         require(set(headers) == set(names), "Consolidation requires the same set of column names.")
-        order = spreadsheets.columns(headers, names)
+        order = _columns(headers, names)
         require((len(result)+len(rows)+1) * (len(names) + bool(label)) <= MAX_CELLS, "Too many cells to consolidate.")
         chars += sum(len(v) for r in rows for v in r if isinstance(v, str)) + (len(name)*len(rows) if label else 0)
         require(chars <= _MAX_TEXT, "Combined data exceeds the text limit.")

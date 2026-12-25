@@ -99,12 +99,9 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
       const guidance = "Answer straightforward questions directly. Use deeper reasoning only when the task needs it.";
       system = system ? system + "\n\n" + guidance : guidance;
     }
-    const selected = myTools.map(t => t.name);
     const request = {
         conversation_id: chat.id, revision: chat.revision, continuation: !!cont, system,
         use_previews: tableToolOn(),
-        table_tools: selected.some(n => tableExports.includes(n))
-          ? selected.filter(n => n === "analyze_table" || tableExports.includes(n)) : [],
         stream: true, queue_updates: true, task_plan: !cont,
         planning_mode: cont ? undefined : planning,
         verify_answers: !cont,

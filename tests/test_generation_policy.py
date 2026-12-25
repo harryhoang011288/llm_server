@@ -70,7 +70,7 @@ def prompt(memory, messages):
     """What the model gets of a saved chat."""
     chat = {"messages": messages, "memory": memory, "revision": "r1"}
     req = SimpleNamespace(conversation_id="c", revision="r1", continuation=False, system="Custom prompt", use_previews=False,
-                          table_tools=[], max_tokens=64, max_completion_tokens=None)
+                          max_tokens=64, max_completion_tokens=None)
     return transcript(SimpleNamespace(get_chat=lambda owner, cid: chat), "u", req,
                       SimpleNamespace(ctx=4096, name="Local-9B", vision=False), 64)
 

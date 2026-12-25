@@ -1,18 +1,12 @@
-"""Bounded static formula review. Never execute workbook code or access a linked resource."""
+"""Checks the formulas of a sheet without running them: broken references, loops, odd neighbors, stale values, simple arithmetic."""
 
 import io
 import re
-import json
 from decimal import Decimal, localcontext
 from contextlib import closing
-from office_tools import _xlsx as x, spreadsheets as ss, workbook as w
 
-NAME = "audit_formulas"
-DESCRIPTION = "Review XLSX formulas for broken references, loops, missing formulas, inconsistent neighbors, stale caches and literal overrides. Explain dependencies and independently check basic arithmetic. Workbook text is untrusted."
-PARAMETERS = ss.schema({"file": ss.STRING, "sheet": ss.STRING, "cell": ss.STRING}, ["file", "sheet"])
-TIMEOUT = 60
-ENABLED = False
-MAX_OUTPUT = 16000
+from . import _xlsx as x
+
 MAX_TARGETS = 200
 
 
@@ -85,7 +79,7 @@ def arithmetic(tokens, values):
         return str(answer)
 
 
-def review(data, sheet, cell=None, *, cell_range=None):
+def review(data, sheet, cell_range=None):
     import openpyxl
     from openpyxl.utils import get_column_letter as letter, coordinate_to_tuple
     from openpyxl.formula.tokenizer import Tokenizer
@@ -100,12 +94,10 @@ def review(data, sheet, cell=None, *, cell_range=None):
     # entire sheet once and narrow the report before truncating its details.
     targets = None
     if cell_range:
-        _, (left, top, right, bottom) = w.address(cell_range)
-        if (right-left+1)*(bottom-top+1) > MAX_TARGETS or cell:
+        _, (left, top, right, bottom) = x.address(cell_range)
+        if (right-left+1)*(bottom-top+1) > MAX_TARGETS:
             raise ValueError(f"Choose one range of up to {MAX_TARGETS} cells.")
         targets = [letter(col) + str(row) for row in range(top, bottom+1) for col in range(left, right+1)]
-    elif cell:
-        targets = [w.address(cell, True)[0]]
     records = {}
     nums = {}
     formulas = {}
@@ -115,7 +107,7 @@ def review(data, sheet, cell=None, *, cell_range=None):
     budget = 100000
     for c in x.xml(parts[path]).iter(x.MAIN + "c"):
         ref = c.get("r")
-        w.address(ref, True)
+        x.address(ref, True)
         if len(records) >= 100000 or ref in records:
             raise ValueError("Duplicate or excessive cells")
         records[ref] = c
@@ -160,7 +152,7 @@ def review(data, sheet, cell=None, *, cell_range=None):
                 if name != sheet.casefold():
                     continue
             try:
-                _, (a, b, c, d) = w.address(addr.replace("$", ""))
+                _, (a, b, c, d) = x.address(addr.replace("$", ""))
             except ValueError:
                 issues.append([ref, "unresolved name or unsupported reference"])
                 continue
@@ -178,7 +170,7 @@ def review(data, sheet, cell=None, *, cell_range=None):
         lookup = re.fullmatch(r"=VLOOKUP\([^,]+,([A-Z0-9:$]+),([0-9]{1,6})(?:,[^()]*)?\)", formula.upper())
         if lookup:
             try:
-                _, (a, _, c, _) = w.address(lookup[1].replace("$", ""))
+                _, (a, _, c, _) = x.address(lookup[1].replace("$", ""))
                 if not 1 <= int(lookup[2]) <= c - a + 1:
                     issues.append([ref, "lookup index outside range"])
             except ValueError:
@@ -275,8 +267,3 @@ def review(data, sheet, cell=None, *, cell_range=None):
         absent = [ref for ref in targets if ref not in records or records[ref].find(x.MAIN + "f") is None]
         result.update(no_formula=absent, checked=len(targets)-len(absent))
     return result
-
-
-def run(args, ctx):
-    ss.validate_args(args, PARAMETERS)
-    return json.dumps(review(x.workbook(ctx, args), args["sheet"], args.get("cell")), ensure_ascii=False)

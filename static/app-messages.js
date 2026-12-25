@@ -540,14 +540,7 @@ function chatTemp(chat) {
 // What the model gets of an attached file: a big spreadsheet's first rows (preview) while a table tool
 // can read the whole file, else the whole text.
 function usesPreview(f) { return !!f.preview && (f.previewOnly || tableToolOn()); }
-function fileText(f) {
-  if (!usesPreview(f)) return f.text;
-  const selected = myTools.map(t => t.name);
-  if (!selected.some(n => tableExports.includes(n))) return f.preview;
-  const operations = selected.filter(n => n === "analyze_table" || tableExports.includes(n));
-  return f.preview.replaceAll("use the analyze_table tool for totals, averages, counts, filters and other exact answers.",
-    "Available spreadsheet tools: " + operations.join(", ") + ".");
-}
+function fileText(f) { return usesPreview(f) ? f.preview : f.text; }
 function fileTokens(f) { return usesPreview(f) ? f.previewTokens : f.tokens; }
 
 function replyStatus(text = "") {

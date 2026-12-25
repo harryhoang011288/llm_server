@@ -4,12 +4,14 @@ import io
 import re
 import zipfile
 from xml.etree import ElementTree as ET
-from collections import Counter
 
 MAIN = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 UNKNOWN = "[formula result unavailable]"
 CACHED = "[saved formula result]"
 ERROR = "[Excel error]"
+MAX_CELLS = 100_000
+MAX_UNZIPPED = 200 * 1024 * 1024  # an .xlsx is a zip: refuse ones that unpack to more (zip bombs)
+MAX_XML_PART = 50 * 1024 * 1024   # parts openpyxl reads whole (shared strings, styles); sheets are streamed
 
 
 def xml(data):
@@ -18,12 +20,21 @@ def xml(data):
     return ET.fromstring(data)
 
 
-def package(data):
-    from office_tools.analyze_table import _check_zip
+def check_zip(name, data):
+    """Refuses a workbook that would unpack to more than MAX_UNZIPPED (checked before unpacking)."""
+    try:
+        infos = zipfile.ZipFile(io.BytesIO(data)).infolist()
+    except (zipfile.BadZipFile, ValueError) as e:
+        raise ValueError(f"Could not read {name}: {e}")
+    if (len(infos) > 10_000 or sum(i.file_size for i in infos) > MAX_UNZIPPED
+            or any(i.file_size > MAX_XML_PART and not i.filename.startswith("xl/worksheets/") for i in infos)):
+        raise ValueError(f"{name} unpacks to more than {MAX_UNZIPPED // 1048576} MB; it can't be analyzed here")
 
+
+def package(data):
     if len(data) > 30_000_000:
         raise ValueError("Workbook exceeds 30 MB")
-    _check_zip("Workbook", data)
+    check_zip("Workbook", data)
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         if (
             len(archive.namelist()) != len(set(archive.namelist()))
@@ -37,13 +48,16 @@ def package(data):
     return parts
 
 
-def workbook(ctx, args):
-    from office_tools.spreadsheets import source
+def address(value, single=False):
+    from openpyxl.utils import range_boundaries
 
-    f = source(ctx, args.get("file"))
-    if not f.name.lower().endswith(".xlsx"):
-        raise ValueError("Select an exact .xlsx upload")
-    return f.read()
+    ref = value.upper()
+    if not re.fullmatch(r"[A-Z]{1,3}[1-9][0-9]{0,5}(:[A-Z]{1,3}[1-9][0-9]{0,5})?", ref) or (single and ":" in ref):
+        raise ValueError("Use local A1 references only")
+    x, y, u, v = range_boundaries(ref)
+    if not (x <= u <= 256 and y <= v <= 100_000) or (u - x + 1) * (v - y + 1) > MAX_CELLS:
+        raise ValueError("Range exceeds workbook limits")
+    return ref, (x, y, u, v)
 
 
 def displayed(cell):
@@ -110,44 +124,18 @@ def blocks(points):
     return result
 
 
-def describe(parts, *, max_cells=None):
+def layout(raw, max_cells):
+    """The tables and merged cells of one sheet, from its XML: read-only worksheets don't show them."""
     from openpyxl.utils import coordinate_to_tuple
 
-    result = []
-    for path, raw in parts.items():
-        if not re.fullmatch(r"xl/worksheets/sheet\d+\.xml", path):
-            continue
-        root = xml(raw)
-        points = {}
-        counts = Counter()
-        for index, c in enumerate(root.iter(MAIN + "c"), 1):
-            if max_cells is not None and index > max_cells:
-                raise ValueError("Too many cells for region detection.")
-            if not any(c.find(MAIN + t) is not None for t in ("f", "v", "is")):
-                continue
+    root = xml(raw)
+    points = {}
+    for index, c in enumerate(root.iter(MAIN + "c"), 1):
+        if index > max_cells:
+            raise ValueError("Too many cells for region detection.")
+        if any(c.find(MAIN + t) is not None for t in ("f", "v", "is")):
             r, k = coordinate_to_tuple(c.get("r"))
             points.setdefault(r, set()).add(k)
-            counts["populated"] += 1
-            if c.find(MAIN + "f") is not None:
-                counts["formulas"] += 1
-                if not c.findtext(MAIN + "v"):
-                    counts["uncached"] += 1
-            if c.get("t") == "e":
-                counts["errors"] += 1
-        for t in ("mergeCell", "conditionalFormatting", "dataValidation", "sheetProtection", "drawing"):
-            counts[t] = sum(1 for _ in root.iter(MAIN + t))
-        areas = blocks(points)
-        result.append(
-            dict(
-                path=path,
-                regions=areas[:20],
-                region_count=len(areas),
-                counts=dict(counts),
-                hidden_rows=[n.get("r") for n in root.iter(MAIN + "row") if n.get("hidden") in ("1", "true")][:30],
-                hidden_columns=[
-                    [n.get("min"), n.get("max")] for n in root.iter(MAIN + "col") if n.get("hidden") in ("1", "true")
-                ][:30],
-                merges=[n.get("ref") for n in root.iter(MAIN + "mergeCell")][:20],
-            )
-        )
-    return result
+    areas = blocks(points)
+    merges = [n.get("ref") for n in root.iter(MAIN + "mergeCell")]
+    return dict(regions=areas[:20], region_count=len(areas), merges=merges[:20], merge_count=len(merges))

@@ -19,7 +19,6 @@ from llmserver.builtin_tools import calculate
 from llmserver.tool_registry import ToolRegistry
 from llmserver.tools import Tool, ToolContext
 from office_tools.analyze_table import analyze
-from office_tools.dashboard import template, TEMPLATES
 
 
 def _expression(text):
@@ -35,31 +34,10 @@ def matches(name, got, expected):
         expr = got.get("expression")
         return (set(got) == {"expression"} and isinstance(expr, str)
                 and _expression(expr) == _expression(expected["expression"]))
-    if name == "excel_template":
-        got = {"language": "en", **got}
-        expected = {"language": "en", **expected}
     if name == "analyze_table" and expected.get("operation") == "total":
         expected = {"function": "sum", **expected}
         got = {"function": "sum", **got}
     return got == expected
-
-
-def template_headers(args):
-    """Exercise the actual generator with an in-memory save target."""
-    from openpyxl import load_workbook
-
-    saved = []
-
-    def capture(name, data, mime, **kwargs):
-        saved.append(data)
-        return {"name": name}
-
-    template(args, SimpleNamespace(save_file=capture))
-    book = load_workbook(io.BytesIO(saved[0]), read_only=True)
-    try:
-        return list(next(book.active.iter_rows(min_row=5, max_row=5, values_only=True)))
-    finally:
-        book.close()
 
 
 @lru_cache(maxsize=64)
@@ -85,45 +63,29 @@ def cases():
         a, b = i + 21, i + 7
         url = f"https://example.org/report/{i}"
         total = ("analyze_table", dict(**book, operation="total", column=col))
-        inspect = ("inspect_workbook", dict(file=f))
+        units = ("convert_units", dict(value=a, from_unit="km", to_unit="m"))
         tasks = [
             (f"Calculate {a}*{b}", f"Tính {a}*{b}", [("calculator", dict(expression=f"{a}*{b}"))]),
-            (f"Convert {a} km to m", f"Đổi {a} km sang m", [("convert_units", dict(value=a, from_unit="km", to_unit="m"))]),
+            (f"Convert {a} km to m", f"Đổi {a} km sang m", [units]),
             (f"Convert {b} USD to VND", f"Đổi {b} USD sang VND", [("convert_currency", dict(amount=b, from_currency="USD", to_currency="VND"))]),
             (f"Read {url}", f"Đọc trang {url}", [("read_url", dict(url=url))]),
-            (f"Inspect the sheets in {f}", f"Liệt kê các trang tính trong {f}", [inspect]),
             (f"Sum {col} on {f} sheet {s}", f"Tính tổng {col} trong {f} trang {s}", [total]),
-            (f"Audit formulas on {f} sheet {s}", f"Kiểm tra lỗi công thức trong {f} trang {s}", [("audit_formulas", book)]),
-            (f"List charts in {f}", f"Liệt kê biểu đồ trong {f}", [("workbook_charts", dict(file=f, action="inspect"))]),
-            (f"Profile column {col} in {f} sheet {s}", f"Thống kê mô tả cột {col} trong {f} trang {s}", [("table_insights", dict(**book, operation="profile", column=col))]),
-            (f"Create a blank invoice template for team {a}", f"Tạo mẫu hóa đơn trống cho nhóm {a}", [("excel_template", dict(kind="invoice"))]),
             (f"Explain what an Excel formula like =A{a} means", f"Giải thích công thức Excel =A{a}", []),
             (f"Rewrite politely: send report {b}", f"Viết lịch sự hơn: gửi báo cáo {b}", []),
-            (f"First inspect {f}, then sum {col} on {s}", f"Xem cấu trúc {f} trước, rồi tính tổng {col} trên {s}", [inspect, total]),
+            (f"Convert {a} km to m, then sum {col} on {f} sheet {s}", f"Đổi {a} km sang m, rồi tính tổng {col} trong {f} trang {s}", [units, total]),
             (f"Retry the failed total of {col} on {f} sheet {s}", f"Thử lại phép tính tổng {col} trên trang {s} của {f}", [total]),
         ]
         for j, (en, vi, steps) in enumerate(tasks):
             for lang, prompt in (("en", en), ("vi", vi)):
-                reference = ([("excel_template", dict(steps[0][1], language=lang))]
-                             if steps and steps[0][0] == "excel_template" else steps)
-                yield dict(lang=lang, prompt=prompt, steps=reference, file=f if f in prompt else None,
-                           repair=j == 13, result=str(a*b if j == 0 else 83001 + i*100 + j))
+                yield dict(lang=lang, prompt=prompt, steps=steps, file=f if f in prompt else None,
+                           repair=prompt.startswith(("Retry", "Thử lại")), result=str(a*b if j == 0 else 83001 + i*100 + j))
 
 
 def argument_cases():
-    """The 40 standard arithmetic/template prompts plus 16 targeted variations."""
+    """The 20 standard arithmetic prompts plus 8 targeted variations."""
     for case in cases():
-        if case["steps"] and case["steps"][0][0] in ("calculator", "excel_template"):
+        if case["steps"] and case["steps"][0][0] == "calculator":
             yield case
-    kinds = [("attendance", "chấm công"), ("expenses", "chi phí"),
-             ("inventory", "tồn kho"), ("invoice", "hóa đơn")]
-    for i, (kind, vi) in enumerate(kinds):
-        for lang, prompt, output in [
-            ("en", f"Create a blank {kind} template in Vietnamese", "vi"),
-            ("vi", f"Tạo mẫu {vi} bằng tiếng Anh", "en"),
-        ]:
-            yield dict(prompt=prompt, lang=lang, steps=[("excel_template", dict(kind=kind, language=output))],
-                       repair=False, file=None, result=str(95730 + 2*i + (lang == "vi")))
     for lang, expr, result in [
         ("en", "12003-11987", "16"), ("vi", "7301-7199", "102"),
         ("en", "345 × 67", "23115"), ("vi", "812 ÷ 4", "203"),
@@ -195,11 +157,6 @@ def evaluate(case, catalog, client=None, thinking=False, *, inject=False):
                 outputs.append(value == case["result"])
                 if not outputs[-1]:
                     return value
-            if name == check == "excel_template":
-                ref = steps[-1][1]
-                outputs.append(template_headers(args) == TEMPLATES[ref["kind"]][ref["language"] == "vi"])
-                if not outputs[-1]:
-                    return "Unexpected workbook headers"
             if check_total and name == "analyze_table":
                 output = analyze(args, ctx)
                 expected = f"sum of {steps[-1][1]['column']}: **{int(case['result']):,}**"
@@ -234,12 +191,12 @@ def evaluate(case, catalog, client=None, thinking=False, *, inject=False):
     matched = selected and all(matches(name, got, expected)
                                for (name, got), (_, expected) in zip(probe.calls, steps))
     verified = matched and done == names and (not check_total or calculations == [True])
-    if check in ("calculator", "excel_template"):
+    if check == "calculator":
         verified = verified and outputs == [True]
     ok = verified and (answer == case["result"] if steps else bool(answer))
     row = dict(success=ok, selected=selected, predictions=probe.calls)
-    if check in ("calculator", "excel_template"):
-        row[check + "_output"] = outputs == [True]
+    if check == "calculator":
+        row["calculator_output"] = outputs == [True]
     if check_total:
         row["calculation"] = calculations == [True]
     if steps:
@@ -263,7 +220,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int)
     parser.add_argument("--thinking", action="store_true")
-    parser.add_argument("--arguments-only", action="store_true", help="56 calculator and workbook template prompts")
+    parser.add_argument("--arguments-only", action="store_true", help="28 calculator prompts")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--shard", type=int, choices=range(5), help="Run one fifth of the suite")
     args = parser.parse_args()

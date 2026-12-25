@@ -916,7 +916,7 @@ class Reply:
             done = valid_measurement(self.question_text, args, str(content))
         if made:
             done = all(valid_output(self.ctx, f) for f in made)
-        if about(name).export:
+        if about(name).saves:
             suffix = "." + str(args["format"]).casefold() if name == "make_file" and args.get("format") else ""
             done = done and any(f.get("name") and f.get("url") and f["name"].casefold().endswith(suffix) for f in made)
             # Do not retry a potentially completed write after an ambiguous result.

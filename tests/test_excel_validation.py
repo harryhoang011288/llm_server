@@ -7,7 +7,7 @@ from openpyxl.worksheet.table import Table
 import pytest
 
 from llmserver.office_mcp import OfficeError, validate_operation
-from office_tools import _excel_edits as edits, _excel_preserve as keep, _xlsx, preserve
+from office_tools import _excel_edits as edits, _excel_preserve as keep, _xlsx
 from test_excel_edits import Store
 
 
@@ -173,7 +173,7 @@ def test_corrupt_chart_stops_publication(book, monkeypatch):
     def corrupt(*args):
         parts = _xlsx.package(save(*args))
         parts["xl/charts/chart1.xml"] = parts["xl/charts/chart1.xml"].replace(b"$B$4", b"$B$3")
-        return preserve.pack(parts)
+        return keep.pack(parts)
     monkeypatch.setattr(keep, "restore", corrupt)
     result = store.run([dict(kind="set", cell="B2", value=50)])
     assert result["error"]["code"] == "VERIFICATION_FAILED" and not store.outputs

@@ -41,9 +41,6 @@ def transcript(accounts, owner, req, backend, default_output, new_message=None):
                 text = f.get("text", "")
                 if f.get("preview") and (f.get("previewOnly") or req.use_previews):
                     text = f["preview"]
-                    if req.table_tools:
-                        text = text.replace("use the analyze_table tool for totals, averages, counts, filters and other exact answers.",
-                                            "Available spreadsheet tools: " + ", ".join(req.table_tools) + ".")
                 parts.append(f'<file name="{f["name"]}">\n{text}\n</file>')
             if message.get("text"):
                 parts.append(message["text"])

@@ -7,12 +7,11 @@ import re
 import sys
 import threading
 from collections import Counter
-from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
-from openpyxl import Workbook, load_workbook
+from openpyxl import Workbook
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -22,12 +21,11 @@ from llmserver.tool_registry import ToolRegistry
 from llmserver.tools import ToolContext
 from tools.benchmark_tools import Probe, InvalidPrediction
 
-CATALOG = ("analyze_table", "inspect_workbook", "transform_table", "calculator", "convert_units")
+CATALOG = ("analyze_table", "calculator", "convert_units")
 LANGS = ("en", "vi", "mixed")
 SYSTEM = ("Use the attached files and tools for data. Do not guess missing choices. If a request "
           "is ambiguous, ask one question naming both alternatives before calling any tool. "
-          "For totals return just the number without separators. For lists separate values with commas. "
-          "After an export return only the number of exported data rows.")
+          "For totals return just the number without separators. For lists separate values with commas.")
 
 
 def workbook(sheets):
@@ -69,18 +67,15 @@ def cases(seed=42):
         east = sum(values[::2])
         west = sum(values[1::2])
         ranked = sorted(sales[1:], key=lambda row: row[2], reverse=True)
-        export = [["ID", "Net"]] + [[r[0], r[2]] for r in ranked if r[2] > 100]
         base = dict(file=current, sheet=sheet, column="Net")
         total = dict(base, operation="total")
-        inspect = ("inspect_workbook", {"file": current})
         analyze = "analyze_table"
 
-        def task(label, prompts, steps, expected, *, alternatives=(), output=None, history=None, hidden=False):
+        def task(label, prompts, steps, expected, *, alternatives=(), history=None):
             for lang, prompt in zip(LANGS, prompts):
                 yield dict(task=label, variant=variant, lang=lang, prompt=prompt, steps=steps, files=files,
-                           result=str(expected), alternatives=alternatives, output=output, history=history,
-                           manifest="Files: " + ", ".join(files) + ". Sheets in each: Plan, " +
-                           ("one other sheet (inspect to learn its name)" if hidden else sheet) +
+                           result=str(expected), alternatives=alternatives, history=history,
+                           manifest="Files: " + ", ".join(files) + ". Sheets in each: Plan, " + sheet +
                            ". Headers: ID, Region, Net, Gross. Region values: East, West.")
 
         yield from task("select_file", [
@@ -119,26 +114,12 @@ def cases(seed=42):
             f"Sum Net trên {sheet} cho Orders.xlsx và Orders-old.xlsx, two totals in that order.",
         ], [(analyze, total), (analyze, dict(total, file=prior))], f"{net},{net+180}")
 
-        yield from task("discover_sheet", [
-            "Inspect Orders.xlsx, then sum Net on its only sheet other than Plan.",
-            "Xem cấu trúc Orders.xlsx trước, rồi tính tổng Net trên trang duy nhất khác Plan.",
-            "Inspect Orders.xlsx, sau đó tính tổng Net trên sheet duy nhất khác Plan.",
-        ], [inspect, (analyze, total)], net, hidden=True)
-
         yield from task("follow_up", [
             "Use that same file and sheet. Sum Gross instead of Net.",
             "Vẫn tệp và trang đó. Tính tổng Gross thay cho Net.",
             "Giữ file và sheet vừa chọn. Sum Gross instead of Net.",
         ], [(analyze, dict(total, column="Gross"))], net+72,
             history=f"Use Orders.xlsx, sheet {sheet}, column Net for my next request.")
-
-        yield from task("export", [
-            f"From Orders.xlsx sheet {sheet}, filter Net > 100, sort Net numerically descending and export only ID and Net to XLSX.",
-            f"Từ Orders.xlsx trang {sheet}, lọc Net > 100, sắp xếp Net theo số giảm dần và xuất chỉ ID và Net ra XLSX.",
-            f"Orders.xlsx sheet {sheet}: lọc Net > 100, sort Net numerically descending, xuất XLSX chỉ ID và Net.",
-        ], [("transform_table", dict(file=current, sheet=sheet, where="Net > 100", sort_by="Net",
-                                     numeric_sort=True, descending=True, columns=["ID", "Net"], format="xlsx"))],
-            len(export)-1, output=export)
 
         for label, prompts, options in [
             ("ask_file", [f"Sum Net on {sheet} in the workbook.", f"Tính tổng Net trên {sheet} trong tệp.",
@@ -161,8 +142,6 @@ def normalized(args):
             del args["order"]
         if args.get("columns") == ["ID"]:
             del args["columns"]
-    if "sort_by" in args:
-        args.setdefault("format", "xlsx")
     if isinstance(args.get("where"), str):
         args["where"] = re.sub(r"\s*([=>])\s*", r"\1", args["where"])
     return args
@@ -179,13 +158,6 @@ class WorkflowProbe(Probe):
 def evaluate(case, tools, client=None):
     ctx = ToolContext(user_text=case["prompt"])
     ctx.files = [attachment(n, data) for n, data in case["files"].items()]
-    saved = []
-
-    def capture(name, data, mime, **kwargs):
-        saved.append((name, data))
-        return {"name": name}
-
-    ctx.save_file = capture
     messages = [dict(role="system", content=SYSTEM)]
     if case["history"]:
         messages.extend([dict(role="user", content=case["history"]), dict(role="assistant", content="OK")])
@@ -207,13 +179,6 @@ def evaluate(case, tools, client=None):
     selected = rejected is None and [n for n, _ in probe.calls] == [n for n, _ in steps]
     matched = selected and all(normalized(a) == normalized(b) for (_, a), (_, b) in zip(probe.calls, steps))
     executed = len(events) == len(steps) and all(e["status"] == "done" for e in events)
-    exported = not saved
-    if case["output"]:
-        exported = False
-        if len(saved) == 1 and saved[0][0].endswith(".xlsx"):
-            with closing(load_workbook(io.BytesIO(saved[0][1]), read_only=True)) as book:
-                actual = [[str(v) for v in row] for row in book.active.values]
-                exported = len(book.worksheets) == 1 and actual == [[str(v) for v in r] for r in case["output"]]
     if case["alternatives"]:
         correct = "?" in answer and all(re.search(r"(?<!\w)"+re.escape(v)+r"(?!\w)", answer, re.I)
                                         for v in case["alternatives"])
@@ -222,9 +187,7 @@ def evaluate(case, tools, client=None):
     row = {k: case[k] for k in ("task", "variant", "lang", "prompt", "manifest", "history")}
     row.update(expected=steps, expected_answer=case["result"], calls=probe.calls, answer=answer,
                events=events, rejected=rejected, selected=selected, arguments=matched, executed=executed,
-               answer_ok=correct, success=matched and executed and exported and correct)
-    if case["output"]:
-        row["export_ok"] = exported
+               answer_ok=correct, success=matched and executed and correct)
     return row
 
 

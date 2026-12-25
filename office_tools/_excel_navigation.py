@@ -70,10 +70,7 @@ def detailed(book, detail):
     result["next_offset"] = end if end < (ws.max_column or 0) else None
     # openpyxl read-only worksheets omit merged ranges. Inspect only the selected
     # worksheet's validated XML, without materializing all workbook cells.
-    raw = book._archive.read(ws._worksheet_path)
-    layout, = _xlsx.describe({"xl/worksheets/sheet1.xml": raw}, max_cells=MAX_CELLS)
-    result.update(regions=layout["regions"], region_count=layout["region_count"],
-                  merges=layout["merges"], merge_count=layout["counts"]["mergeCell"])
+    result.update(_xlsx.layout(book._archive.read(ws._worksheet_path), MAX_CELLS))
     return result
 
 

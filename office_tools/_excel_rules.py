@@ -3,7 +3,7 @@
 from datetime import date
 import re
 
-from . import _excel_rows, workbook
+from . import _excel_rows, _xlsx
 from ._excel_analysis import _condition, _typed
 from ._mcp_tables import require
 
@@ -107,7 +107,7 @@ def apply(ws, item):
 
     require(ws.max_row >= 2 and not ws.merged_cells.ranges, "Row highlighting needs unmerged data below row 1.")
     area = f"A2:{get_column_letter(ws.max_column)}{ws.max_row}"
-    workbook.address(area)
+    _xlsx.address(area)
     parts = []
     for clause in item["filters"]:
         index = _excel_rows.column(ws, clause["column"])
