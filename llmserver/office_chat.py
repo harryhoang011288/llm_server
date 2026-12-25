@@ -144,6 +144,9 @@ class OfficeChat:
                     messages, helper_names, {f["id"] for f in uploads})
             if instance.fallback and (instance.blocked or instance.only_asks()):
                 return None
+            # What goes into the new file may be in the database, and only normal chat can look there.
+            if instance.fallback and not instance.files and "query_database" in helper_names:
+                return None
         return instance
 
     def chat_can(self, messages, helpers, uploads):
