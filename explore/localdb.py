@@ -36,7 +36,7 @@ def relay():
 ready = threading.Event(); threading.Thread(target=relay, daemon=True).start(); ready.wait(10)
 
 def con(user=None, password=None, db="master", **k):
-    k = {"encryption": "require", "login_timeout": 10, "timeout": 20, **k}
+    k = {"encryption": "request", "login_timeout": 10, "timeout": 20, **k}
     return pymssql.connect(server="127.0.0.1", port="11433", user=user, password=password, database=db, **k)
 def q(c, sql, *p):
     cur = c.cursor(); cur.execute(sql, p or None)
@@ -49,12 +49,10 @@ def show(title, f):
 sqlcmd = next(iter(glob.glob(r"C:\Program Files\Microsoft SQL Server\Client SDK\ODBC\*\Tools\Binn\SQLCMD.EXE")), "sqlcmd")
 LDB = r"(localdb)\llmtest"
 sh(sqlcmd, "-S", LDB, "-Q", "CREATE LOGIN boss WITH PASSWORD='Bs!12345678x', CHECK_POLICY=OFF; ALTER SERVER ROLE sysadmin ADD MEMBER boss; SELECT SERVERPROPERTY('IsIntegratedSecurityOnly')")
-for enc in ("off", "request", "require"):
+for enc in ("require",):
     os.environ["TDSDUMP"] = f"dump-{enc}.txt"
-    show("sspi " + enc, lambda: q(con(encryption=enc), "SELECT SUSER_SNAME()"))
     show("boss " + enc, lambda: q(con("boss", "Bs!12345678x", encryption=enc), "SELECT SUSER_SNAME()"))
-    try: print(open(f"dump-{enc}.txt", errors="replace").read()[-6000:] if enc != "off" else "")
-    except OSError as e: print(e)
+    print("\n".join(l.rstrip() for l in open(f"dump-{enc}.txt", errors="replace") if any(w in l.lower() for w in ("encr", "tls", "ssl", "error", "detected flag")))[:3000])
 del os.environ["TDSDUMP"]
 import functools
 con = functools.partial(con)
