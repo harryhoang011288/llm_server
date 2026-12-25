@@ -157,6 +157,17 @@ def test_unpaired_surrogates_are_refused(make_server):
     assert r.is_success, r.text  # a whole pair is an ordinary emoji
 
 
+@pytest.mark.parametrize("url", ["https://pictures.example/a.png", "http://127.0.0.1:9/a.png", "file:///etc/hostname",
+                                 "data:text/plain;base64,AAAA"])
+def test_a_picture_is_sent_not_linked(make_server, url):
+    """Only the picture itself is taken, as documented."""
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
+    ask = [{"role": "user", "content": [{"type": "text", "text": "what?"}, {"type": "image_url", "image_url": {"url": url}}]}]
+    r = s.post("/v1/chat/completions", json={"messages": ask})
+    assert r.status_code == 400 and "data:image/" in r.text, r.text
+    assert not s.engine_requests()
+
+
 def test_head_requests(make_server):
     s = make_server()
     for path in ("/", "/login", "/health"):

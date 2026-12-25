@@ -19,6 +19,14 @@
 - Use HTML in a reply only to format text. Forms, buttons, styles and drawings in it are left out, so text that the model repeats from a web page or a document can't change the chat page.
 - Refuse a unit with a power that no unit has in **convert_units**, instead of working it out.
 - Forget only an account's own wrong passwords when it signs in. Those for other accounts from the same address still count.
+- End the session on the server too when somebody signs out. Other devices stay signed in.
+- **Changed:** `/login` takes only JSON (`Content-Type: application/json`). A script that signs in with a form has to send JSON.
+- **Changed:** a picture in an API request has to be in the request itself (`data:image/...;base64,...`), as documented. Links to pictures are refused with a 400.
+- Keep the shared key of `config.json` off the server's command line.
+- Take a name like `README.md` or `setup.py` in a question for a file, not for a site that **read_url** may open. Written as a link, it still opens.
+- Install Python 3.13 on Windows where Python is missing, instead of 3.12.8, which no longer gets fixes. An installed server keeps its Python.
+- Check the download of the Windows service wrapper against a known checksum, and close a new server's folders to other accounts before anything is put into them. On a Linux desktop, only your own account can read the data folder now.
+- Say in **Allow home network access** that this connection isn't encrypted.
 - Count the vision file in the label that says whether a model fits, as long as it is ticked for download. A model could say “fits” and still be too big for the graphics card.
 - **Removed:** the 13 older Excel tools that were off by default (`transform_table`, `compare_tables`, `merge_tables`, `pivot_table`, `validate_table`, `edit_workbook`, `excel_dashboard`, `excel_template`, `inspect_workbook`, `preserve_workbook`, `audit_formulas`, `table_insights` and `workbook_charts`). The Office tools do this work now, in the chat and on `/mcp`, except blank templates and some statistics, such as outliers and correlation. If you had switched one of them on, ask with the file attached instead. Your settings stay as they are.
 - **Changed:** a script of your own that uses names of `llm_server.py`, such as `llm_server.Scheduler`, has to import them from their module now: `from llmserver.scheduler import Scheduler`. That file no longer passes on names that nothing in the project uses.

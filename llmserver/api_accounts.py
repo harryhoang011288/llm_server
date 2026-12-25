@@ -14,7 +14,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 
 from . import state as shared
-from .accounts import Accounts, Auth, DEFAULT_LIMITS, LOCKOUT_SECONDS, MIN_PASSWORD, SESSION_DAYS, update_json, verify_password
+from .accounts import Accounts, Auth, DEFAULT_LIMITS, LOCKOUT_SECONDS, MIN_PASSWORD, NO_PASSWORD, SESSION_DAYS, update_json, verify_password
 from .office_pool import FAMILIES
 from .paths import HERE
 from .scopes import SCOPES, parse_scopes
@@ -282,6 +282,9 @@ def register(app, deps):
     @app.post("/login")
     async def login(request: Request):
         ip = Auth.client_ip(request)
+        # The sign-in page sends JSON. A form on another website can't.
+        if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+            raise HTTPException(status_code=415, detail="Send the sign-in as JSON (Content-Type: application/json)")
         if not await asyncio.to_thread(lambda: auth.has_password):
             raise HTTPException(status_code=400, detail="No password is set on the server. "
                                 "On the PC, use 'Set password' in the Start menu.")
@@ -304,7 +307,9 @@ def register(app, deps):
 
         def authenticate():
             password = str(body.get("password", ""))
-            if not u or not u.get("pw_hash") or u["disabled"] or not verify_password(password, u["pw_hash"]):
+            may = u and u.get("pw_hash") and not u["disabled"]
+            # Always checks a password: a quicker answer would tell which names exist.
+            if not verify_password(password, u["pw_hash"] if may else NO_PASSWORD) or not may:
                 raise HTTPException(status_code=401, detail="Wrong username or password")
             if u["second_step"]:
                 code = str(body.get("code") or "").strip()
@@ -341,6 +346,7 @@ def register(app, deps):
 
     @app.post("/logout")
     def logout(request: Request):
+        auth.sign_out(request.cookies.get("llm_session"))
         resp = JSONResponse({"ok": True})
         # Must match the cookie's flags, or browsers ignore the deletion.
         secure = Auth.is_https(request)

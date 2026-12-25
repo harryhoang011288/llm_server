@@ -57,6 +57,10 @@ def test_datetime_and_link_rules(mod):
     assert hosts == {"www.example.com", "docs.python.org", "203.0.113.5", "2001:db8::1"}
     assert mod._same_site("example.com", hosts) and mod._same_site("blog.example.com", hosts)
     assert not mod._same_site("evil.com", hosts) and not mod._same_site("example.com.evil.com", hosts)
+    # A file name isn't a site, although .md and .py are also countries. Written as a link it is one.
+    assert mod.hosts_in("compare README.md, src/setup.py and main.rs with backup.zip.") == set()
+    assert mod.hosts_in("see https://readme.md or www.setup.py, docs.rs/regex and allegro.pl") == {
+        "readme.md", "www.setup.py", "docs.rs", "allegro.pl"}
     refused = mod._tool_read_url({"url": "https://evil.com/?q=secret"}, mod.ToolContext(None, None, "hi"))
     assert refused.startswith("Not opened")
 
