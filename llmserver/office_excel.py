@@ -2,6 +2,7 @@
 import json
 import re
 
+from . import office_comparisons
 from .office_intent import LITERAL, mask_literals
 
 _CELL = r"[A-Za-z]{1,3}[1-9]\d{0,6}"
@@ -35,7 +36,6 @@ _STATS = {
     "growth": "growth", "growth rate": "growth", "tăng trưởng": "growth", "tỷ lệ tăng trưởng": "growth",
 }
 _STAT = "|".join(_STATS)
-_OP = {"=": "eq", "!=": "ne", ">": "gt", ">=": "gte", "<": "lt", "<=": "lte"}
 _FORMATS = {"percentage": "percent", "percent": "percent", "phần trăm": "percent", "date": "date",
             "ngày": "date", "currency": "currency", "tiền tệ": "currency", "vnd": "vnd", "usd": "usd", "decimal": "decimal",
             "số nguyên": "integer", "integer": "integer"}
@@ -49,14 +49,12 @@ def unquote(token):
     return token[1:-1] if LITERAL.fullmatch(token) else token
 
 
-_WORDS = {"is": "=", "equals": "=", "bằng": "=", "là": "=", "exceeds": ">", "is above": ">", "lớn hơn": ">",
-          "is at least": ">=", "ít nhất là": ">=", "is at most": "<=", "at or below": "<=", "nhỏ hơn hoặc bằng": "<=", "tối đa là": "<="}
+_COMPARE = {op: words for op, words in office_comparisons.patterns().items() if op != "contains"}
 
 
 def _conditions(text):
     masked = mask_literals(text)
-    # Keep the conjunction inside an inclusive comparison in the same clause.
-    masked = re.sub(r"\b(?:at or below|nhỏ hơn hoặc bằng)\b", lambda m: "·"*len(m[0]), masked, flags=re.I)
+    masked = office_comparisons.JOINED.sub(lambda m: "·"*len(m[0]), masked)
     parts = re.split(r" (and|or|và|hoặc) ", masked, flags=re.I)
     if len(parts) > 15:
         return
@@ -66,13 +64,12 @@ def _conditions(text):
     filters, pos = [], 0
     for i in range(0, len(parts), 2):
         chunk = text[pos:pos+len(parts[i])]
-        rule = re.fullmatch(rf"({_NAME})(?: *(>=|<=|!=|=|>|<) *| ({'|'.join(_WORDS)}) )"
-                            rf"({_QUOTED}|{_NUMBER}|\d{{4}}-\d\d-\d\d)", chunk, re.I)
+        rule = re.fullmatch(rf"({_NAME}) *(?:{office_comparisons.groups(_COMPARE)}) *"
+                            rf"(?P<value>{_QUOTED}|{_NUMBER}|\d{{4}}-\d\d-\d\d)", chunk, re.I)
         if not rule:
             return
-        token = rule[4]
-        op = rule[2] or _WORDS[rule[3].casefold()]
-        clause = dict(column=unquote(rule[1]), operator=_OP[op], value=unquote(token))
+        token = rule["value"]
+        clause = dict(column=unquote(rule[1]), operator=next(op for op in _COMPARE if rule[op]), value=unquote(token))
         if re.fullmatch(_NUMBER, token):
             clause["type"] = "number"
         elif re.fullmatch(r"\d{4}-\d\d-\d\d", token):

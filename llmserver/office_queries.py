@@ -2,6 +2,7 @@
 import re
 
 from office_tools import _numbers
+from . import office_comparisons
 from .office_intent import LITERAL, mask_literals
 
 
@@ -55,30 +56,24 @@ def in_reply(has):
 
 # Mask quoted data before scanning for operators. Keep offsets so values and headers
 # are recovered verbatim, including mixed case, leading zeroes and punctuation.
-_OPS = {
-    "gte": r"at least|ít nhất|tối thiểu|>=|≥",
-    "lte": r"at most|no more than|tối đa|không quá|<=|≤",
-    "gt": r"greater than|over|above|higher than|more than|exceeds?|trên|lớn hơn|cao hơn|>",
-    "lt": r"less than|below|under|lower than|dưới|nhỏ hơn|thấp hơn|<",
-    "ne": r"does not equal|not equal to|is not|khác|!=|<>",
-    "contains": r"contains?|chứa",
-    "eq": r"equal to|equals?|is|là|bằng|==?",
-}
+_OPS = office_comparisons.patterns()
 _COMPARISON = re.compile(
-    r"(?<![\w·])(?P<column>\w+|·{2,})\s*(?:is\s+)?(?:" +
-    "|".join(f"(?P<{op}>{words})" for op, words in _OPS.items()) +
+    r"(?<![\w·])(?P<column>\w+|·{2,})\s*(?:" + office_comparisons.groups(_OPS) +
     r")\s*[$€£]?\s*(?P<value>·{2,}|[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|[\w-]+)(?![\w·]|[.,]\d)", re.I)
 # _COMPARISON skips every amount it doesn't know, and a skipped filter means a result over all rows.
 _AMOUNT = re.compile(
-    r"(?<![\w·])(?P<column>\w+|·{2,})\s*(?:is\s+)?(?P<op>" + "|".join(_OPS[k] for k in ("gte", "lte", "gt", "lt")) +
+    r"(?<![\w·])(?P<column>\w+|·{2,})\s*(?P<op>" + "|".join(_OPS[k] for k in ("gte", "lte", "gt", "lt")) +
     r")\s*(?P<amount>(?P<sign>[$€£₫]?)\s*(?P<digits>[+-]?\d+(?:[.,]\d+)*)"
     r"(?P<scale>(?:k|m|bn|tr|\s*(?:nghìn|ngàn|triệu|tỷ|tỉ|thousand|million|billion))\b)?"
     r"(?P<dong>\s*(?:₫|(?:đ|vn[dđ]|đồng)\b))?)(?![\w·]|[.,]\d)", re.I)
 _FILTER_CONTEXT = re.compile(
     r"\b(?:filter(?:ed)?|where|with|whose|keep|rows|records|lọc|có|chỉ (?:giữ|gồm|chứa)|dòng|hàng)\b", re.I)
-_BAD_DECIMAL = re.compile(
-    r"(?:[<>=≥≤]|\b(?:above|below|over|under|than|least|most|exceeds?|equals?|trên|dưới|hơn|ít nhất|"
-    r"tối đa|tối thiểu|không quá|bằng|khác))\s*[$€£]?\s*[+-]?\d+(?:\.\d+)?,\d{1,2}(?!\d)", re.I)
+_BAD_DECIMAL = re.compile("(?:" + "|".join(p for op, p in _OPS.items() if op != "contains") +
+                          r")\s*[$€£]?\s*[+-]?\d+(?:\.\d+)?,\d{1,2}(?!\d)", re.I)
+# "A report of up to 200 words" limits the text, not the rows.
+_LENGTH = re.compile(r"\s+(?:words?|characters?|sentences?|paragraphs?|bullets?|bullet points?|pages?|slides?|"
+                     r"từ|chữ|ký tự|câu|đoạn|gạch đầu dòng|trang)\b", re.I)
+_NEGATED = re.compile(r"(?:\b(?:not|never|không|chưa|chẳng)|n['’]t)\s*$", re.I)
 _UNSUPPORTED = re.compile(
     r"\b(?:(?:starts?|ends?|begins?) with|(?:bắt đầu|kết thúc) bằng|between .{1,60} and|từ \d+ đến)\b", re.I)
 _PREDICATE_START = re.compile(
@@ -106,8 +101,6 @@ def _plain_amounts(masked):
     """Write 1.200.000, 100.000đ or $1,250 as plain digits at the same length, so that offsets stay aligned.
     100.000 alone stays as it is, because it is read like the numbers in the file."""
     def digits(m):
-        if m["op"][0].isalpha() and (m.start("op") == m.end("column") or m.end("op") == m.start("amount")):
-            return m[0]  # "Turnover 100" is no comparison
         text = m["digits"] + ("₫" if m["sign"] == "₫" or m["dong"] else "")
         if not _numbers.UNCLEAR.fullmatch(text):
             text = _numbers.plain(text, _numbers.typed(text, False))
@@ -131,11 +124,12 @@ def row_comparison(question, headers=()):
     clause = None
     for m in _COMPARISON.finditer(masked):
         op = next(k for k in _OPS if m[k])
-        # An operator spelled as a word needs word boundaries on both sides.
-        if m[op][0].isalpha() and (m.start(op) == m.end("column") or m.end(op) == m.start("value")):
-            continue
         if op in ("eq", "ne", "contains") and m[op][0].isalpha() and not _FILTER_CONTEXT.search(masked[:m.start()]):
             continue
+        if _LENGTH.match(masked, m.end()):
+            continue
+        if _NEGATED.search(masked, 0, m.start(op)):
+            raise ValueError("Write the condition without a negation, for example at most 5.")
         name = question[slice(*m.span("column"))]
         value = masked[slice(*m.span("value"))]
         if value.startswith("·"):

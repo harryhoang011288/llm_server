@@ -238,6 +238,24 @@ def test_model_manager_flow(manager):
     assert s.post("/api/models/delete", json={"path": "Start-Q4.gguf"}).status_code == 200
 
 
+def test_a_vision_file_counts_for_what_fits(tmp_path, monkeypatch):
+    import asyncio
+    from llmserver.models import ModelManager
+    manager = ModelManager(None, str(tmp_path), None)
+    monkeypatch.setattr(ModelManager, "vram_total", 8)
+    gb = 1024 ** 3
+    repo = [("mmproj-F16.gguf", 0.9), ("Q4.gguf", 5.5), ("Q5.gguf", 6.3), ("Q8.gguf", 9.5)]
+
+    async def tree(path, params):
+        return [dict(type="file", path=name, size=int(size * gb)) for name, size in repo]
+    monkeypatch.setattr(manager, "hf_get", tree)
+    files = asyncio.run(manager.hf_files("a/b"))["files"]
+    assert [(f["fit"], f["fit_vision"]) for f in files] == [("fits", "fits"), ("fits", "tight"), ("too big", "too big")]
+    del repo[0]
+    files = asyncio.run(manager.hf_files("a/b"))["files"]
+    assert [f["fit_vision"] for f in files] == [f["fit"] for f in files] == ["fits", "fits", "too big"]
+
+
 def test_the_draft_model_in_use_cannot_be_deleted(tmp_path):
     from types import SimpleNamespace
     from llmserver.models import ModelManager

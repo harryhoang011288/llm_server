@@ -427,12 +427,9 @@ def build_pptx(title: str, blocks) -> bytes:
     L_TITLE, L_CONTENT, L_ONLY = prs.slide_layouts[0], prs.slide_layouts[1], prs.slide_layouts[5]
     slides = _slides(title, blocks)
 
-    def fit(shape, left=0.6, top=None, width=None, height=None):
-        shape.left, shape.width = Inches(left), Inches(width or 13.333 - 2 * left)
-        if top is not None:
-            shape.top = Inches(top)
-        if height is not None:
-            shape.height = Inches(height)
+    def fit(shape, top, height):
+        shape.left, shape.width = Inches(0.6), Inches(13.333 - 2 * 0.6)
+        shape.top, shape.height = Inches(top), Inches(height)
 
     def runs(par, text, size):
         for t, bold, italic, code in inline_runs(text):

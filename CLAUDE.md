@@ -209,6 +209,8 @@ and Windows Server: weekly, and when installer files change), `newest.yml` and `
   `STEPS` (`office_steps.py`): its tool, label, files and what it saves. The tool that offers it to apps is in `TOOLS`
   (`office_catalog.py`), the words that ask for it in `office_route.py`. One that saves a file also needs its words in `_EDIT_CUES`
   (`office_scope.py`) and a check of the file in `office_verify.py`. `tests/test_office_*.py` fail when a row or a tool is missing.
+- **A new way to say a comparison**, such as "at least" or "không quá", goes into `office_comparisons.py` and into the list in
+  its test. Everything that reads a condition uses it.
 - **Files must not import each other in a circle**, also not inside functions. What two of them need goes into a file below both,
   as in `office_base.py`. `tests/test_imports.py` fails for a new circle and lists the old ones.
 - **A new chat tool** has a row in `TOOLS` (`chat_tools.py`): when a plan runs it, what is expected of it, how long its result

@@ -129,11 +129,11 @@ def detect_hardware() -> dict:
             "logical_cpus": os.cpu_count() or 1}
 
 
-def fit_label(size_bytes: int, vram_gb: Optional[float], vision: bool = False, device: str = "gpu") -> str:
-    """Rough guess whether a model file fits in GPU memory (or, without a GPU, in RAM) with some context."""
+def fit_label(size_bytes: int, vram_gb: Optional[float], device: str = "gpu") -> str:
+    """Rough guess whether a model file, or it and its vision file, fits in GPU memory (without a GPU: in RAM) with some context."""
     if not vram_gb:
         return "unknown"
-    need = size_bytes / 1024**3 + 1.2 + (0.9 if vision else 0)
+    need = size_bytes / 1024**3 + 1.2
     if device == "cpu":  # RAM: leave room for the system, the server and the embedding model
         budget = vram_gb - 2.5
         if need <= budget * 0.85:
@@ -583,10 +583,11 @@ class ModelManager:
                 mmproj.append({"path": p, "size": size})
             elif not _SPLIT.search(p):
                 files.append({"path": p, "size": size})
-        for f in files:
-            f["fit"] = fit_label(f["size"], vram, device=self.device)
         files.sort(key=lambda f: f["size"])
         mmproj.sort(key=lambda f: (0 if re.search(r"f16", f["path"], re.I) else 1, f["size"]))
+        for f in files:
+            f["fit"] = fit_label(f["size"], vram, self.device)
+            f["fit_vision"] = fit_label(f["size"] + sum(v["size"] for v in mmproj[:1]), vram, self.device)
         cpu = self.device == "cpu"
         return {"repo": repo, "files": files, "mmproj": mmproj[:1], "device": self.device,
                 "vram_gb": None if cpu else vram, "ram_gb": vram if cpu else None}

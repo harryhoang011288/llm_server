@@ -631,6 +631,24 @@ def test_manual_release_check(browser, make_server, request):
     assert not pg.errors
 
 
+def test_the_fit_label_follows_the_vision_file(browser, make_server, request):
+    ctx = browser.new_context(viewport={"width": 1100, "height": 800})
+    request.addfinalizer(ctx.close)
+    ctx.route("**/api/hf/files*", lambda route: route.fulfill(json={
+        "files": [{"path": "Q4.gguf", "size": 5 << 30, "fit": "fits", "fit_vision": "too big"}], "mmproj": [{"path": "mmproj.gguf", "size": 1 << 30}]}))
+    pg = page(browser, make_server("--model", "echo"), ctx=ctx)
+    ready(pg)
+    pg.evaluate("openModels()")
+    pg.evaluate("hfFiles('a/b')")
+    badge, switch = pg.locator("#hfResults .badge"), pg.locator("#hfResults .switch")
+    sync_api.expect(badge).to_have_text("too big")
+    sync_api.expect(badge).to_have_class("badge toobig")
+    switch.uncheck()
+    sync_api.expect(badge).to_have_text("fits")
+    sync_api.expect(badge).to_have_class("badge fits")
+    assert not pg.errors
+
+
 def test_installable_as_an_app(browser, make_server, tmp_path, request):
     """Chromium sees a valid, installable web app; the service worker answers page loads (and an
     offline page when the server can't be reached) without keeping anything in a cache."""

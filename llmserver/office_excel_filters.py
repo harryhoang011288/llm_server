@@ -6,6 +6,7 @@ words at the original offsets so that data, column names and tab names stay lite
 from calendar import monthrange
 import re
 
+from . import office_comparisons
 from .office_excel_language import fold
 from .office_intent import LITERAL
 
@@ -55,20 +56,12 @@ _ROWS = re.compile(
     r"(?:(?:where|with|whose|for which|in which|that have|when|ma|co|khi|thoa dieu kien|voi|voi dieu kien|vua co|"
     r"for(?: either)?|handled by|except those with) )?"
     r"(?:so (?:gio|luong|tien) (?:o|trong) )?")
-_OPS = {
-    "gte": r">=|≥|(?:is )?(?:greater than or equal to|at least|no less than|on or after)|"
-           r"lon hon hoac bang|it nhat(?: la)?|khong duoi|tu ngay",
-    "lte": r"<=|≤|(?:is )?(?:less than or equal to|at most|no more than|on or before|no later than)|"
-           r"muon nhat(?: la)?|nho hon hoac bang|toi da(?: la)?|khong qua|den het ngay",
-    "gt": r">|(?:is )?(?:above|over|greater than|more than|higher than|(?:strictly )?after)|exceeds|vuot(?: qua)?|lon hon|cao hon|tren|hon|sau(?: ngay)?",
-    "lt": r"<|(?:is )?(?:below|under|less than|lower than|before)|precedes|nho hon|thap hon|duoi|truoc(?: ngay)?",
-    "ne": r"!=|<>|is not|does not equal|khong bang|khac(?: voi)?",
-    "eq": r"==|=|(?:is )?equal to|equals|is|(?:co gia tri )?la|bang|vao ngay",
-    "contains": r"contains|chua",
-}
-_OPERATOR = "|".join(f"(?P<{name}>{pattern})" for name, pattern in _OPS.items())
+# Dates have words of their own.
+_OPS = {op: fold(pattern) for op, pattern in office_comparisons.patterns({
+    "gte": "on or after|từ ngày", "lte": "on or before|no later than|muộn nhất(?: là)?|đến hết ngày",
+    "gt": "(?:strictly )?after|sau(?: ngày)?", "lt": "before|precedes|trước(?: ngày)?", "eq": "vào ngày"}).items()}
 _COLUMN = rf"(?:(?:the )?column |cot )?({_LABEL})(?: column)?"
-_RULE = re.compile(rf"{_COLUMN} *(?:{_OPERATOR}) *({_VALUE})(?=$| )")
+_RULE = re.compile(rf"{_COLUMN} *(?:{office_comparisons.groups(_OPS)}) *({_VALUE})(?=$| )")
 _INTERVAL = re.compile(rf"{_COLUMN} (?:(?:is|falls) )?(?:between|from|tu|trong khoang(?: tu)?) (?:ngay )?({_DATE}|{_NUMBER}) "
                        rf"(?:and|through|to|den|toi) (?:het )?(?:ngay )?({_DATE}|{_NUMBER})"
                        r"(?: (?:inclusive|ke ca hai moc|tinh ca hai dau))?(?=$| )")
@@ -135,10 +128,7 @@ def _clause(text, words, vi, pos, implicit, alternative):
     elif match := _AT_LEAST.match(words, pos):
         pairs = [("gte", 2)]
     elif match := _RULE.match(words, pos):
-        op = next(k for k in _OPS if match[k])
-        if match[op][0].isalpha() and (match.start(op) == match.end(1) or match.end(op) == match.start(match.lastindex)):
-            return
-        pairs = [(op, match.lastindex)]
+        pairs = [(next(k for k in _OPS if match[k]), match.lastindex)]
     elif implicit and (match := _PAIR.match(words, pos)):
         if match[1] in ("if", "when", "unless", "not", "without", "only", "neu", "khong", "dung", "no"):
             return

@@ -348,7 +348,7 @@ For Excel, `office_excel.py` separates the named source and polite phrasing from
 operation. The language, style and filter parsers use normalized English or Vietnamese
 cues and retain original identifiers and values. A formula assignment needs an explicit
 destination. Grouped calculations and exports share the typed predicate parser in
-`office_excel_filters.py`. A plain group total or mean on a fully shown upload can
+`office_excel_filters.py`, with the words for a comparison from `office_comparisons.py`. A plain group total or mean on a fully shown upload can
 still use normal chat’s table helper. Filtered groups stay in the Office planner.
 Single-sheet calculations can evaluate supported arithmetic with the bounded Excel
 reader. Direct MCP clients still opt in to arithmetic explicitly.
@@ -1161,7 +1161,7 @@ An omitted, null or empty-string `format` leaves output unconstrained.
 | POST | `/api/downloads` | `{repo, file, mmproj?}` → download ids. |
 | POST | `/api/downloads/{id}/cancel` | |
 | GET | `/api/hf/search?q=` | GGUF models sorted by downloads (25). |
-| GET | `/api/hf/files?repo=` | Single-file GGUFs with size and fit label; best mmproj. |
+| GET | `/api/hf/files?repo=` | Single-file GGUFs with size and fit label, `fit` alone and `fit_vision` with the vision file; best mmproj. |
 
 ---
 

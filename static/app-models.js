@@ -121,8 +121,10 @@ async function hfFiles(repo) {
     }
     if (!j.files.length) box.appendChild(Object.assign(document.createElement("div"),
                           { className: "hint", textContent: "No single-file GGUF models in this repo." }));
+    const labels = [];
     for (const f of j.files) {
-      const row = listRow({ picture: "file", name: f.path, detail: gb(f.size), badges: [[f.fit, f.fit.replace(" ", "")]] });
+      const row = listRow({ picture: "file", name: f.path, detail: gb(f.size), badges: [f.fit] });
+      labels.push([row.querySelector(".badge"), f]);
       row.append(btn("Download", async b => {
         b.disabled = true;
         try {
@@ -133,6 +135,13 @@ async function hfFiles(repo) {
       }));
       files.appendChild(row);
     }
+    // Whether a model fits depends on the vision file that comes with it.
+    const showFit = () => { for (const [badge, f] of labels) {
+      badge.textContent = vision && vision.checked ? f.fit_vision : f.fit;
+      badge.className = "badge " + badge.textContent.replace(" ", "");
+    } };
+    showFit();
+    if (vision) vision.onchange = showFit;
     if (files.childElementCount) box.appendChild(files);
   } catch (e) { box.innerHTML = ""; box.appendChild(Object.assign(document.createElement("div"),
                   { className: "hint", textContent: e.message })); }
