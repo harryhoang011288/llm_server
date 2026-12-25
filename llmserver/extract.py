@@ -253,7 +253,7 @@ def extract_text(filename: str, data: bytes) -> str:
     raise FileError("This doesn't look like a text file")
 
 
-def table_preview(filename: str, text: str, rows: int = PREVIEW_ROWS) -> str:
+def table_preview(filename: str, text: str) -> str:
     """The first rows of each sheet of a spreadsheet's text (as extract_text wrote it), with a note
     saying how many were left out, or "" for other files and sheets that are short already.
     Used when the original is kept for analyze_table, which reads the whole file itself."""
@@ -272,7 +272,7 @@ def table_preview(filename: str, text: str, rows: int = PREVIEW_ROWS) -> str:
         capped = bool(body) and body[-1].startswith("... (more rows")
         if capped:
             body = body[:-1]
-        keep = rows + 1  # the column names, then `rows` rows
+        keep = PREVIEW_ROWS + 1  # the column names, then the rows
         if len(body) <= keep and not capped:
             out.append(sheet)
             continue

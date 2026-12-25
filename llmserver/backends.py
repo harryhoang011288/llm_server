@@ -565,10 +565,10 @@ class LlamaServerBackend(CompletionStream):
             self.asked = None  # all chats are done
         return busy and now - self.moved >= self.first_token_timeout
 
-    def _log_tail(self, n=25) -> str:
+    def _log_tail(self) -> str:
         try:
             with open(self.log_path, encoding="utf-8", errors="replace") as f:
-                return "".join(f.readlines()[-n:])
+                return "".join(f.readlines()[-25:])
         except OSError:
             return "(no log)"
 
@@ -604,10 +604,10 @@ WATCHDOG_MAX, WATCHDOG_WINDOW = 5, 600  # at most 5 restarts in 10 minutes, then
 LOADING_WAIT = 120  # seconds a request waits for a model that is still loading
 
 
-def keep_logs(path, count=3):
+def keep_logs(path):
     """Moves the log of the last start aside (.1 is the newest): after a crash the next engine starts by itself,
     and what the old one said would be lost."""
-    for n in range(count, 0, -1):
+    for n in range(3, 0, -1):
         try:
             os.replace(f"{path}.{n - 1}" if n > 1 else path, f"{path}.{n}")
         except OSError:
