@@ -35,6 +35,10 @@
 - Give everybody a turn when many ask at once. Each person in the page and each app now takes turns with the others. Before, an app that sent 15 requests was answered first, and the next person waited for all of them: over two minutes in a test with 20-second replies, now at most until the next reply ends.
 - Let up to 64 requests wait instead of 16, and never let one app take all the places. The chat page now waits by itself when the line is full, and apps are told a realistic time to try again instead of always one second.
 - Keep one reply free for chats while background work runs, if two or more run at once.
+- Let searches, tools and uploads wait their turn. The fifth web search at the same time failed and the model answered without it, and of twelve files sent at once eight were refused. Now all of them get through.
+- Answer simple questions while other chats work on files or searches. Six chats in a long step used to hold up everybody else, although the model had nothing to do.
+- Run Office work in up to three processes, one per two processors. Eight workbooks at once took 11.8 seconds in a test on four processors and now take 5.2.
+- Stop at once when a chat is stopped during a search. Eight stopped chats could hold up every request for seconds on a small server.
 
 **Upgrade from v1.0.0** — Back up the data directory before starting the new server. The first write to each legacy chat converts it to data format 2. [Recovery instructions](INSTALL.md#updates-and-recovery) cover reverting to format 1.
 
