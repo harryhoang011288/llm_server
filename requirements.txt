@@ -22,3 +22,4 @@ defusedxml>=0.7           # hardened XML parsing for openpyxl
 beautifulsoup4>=4.12,<5   # public HTML tables and metadata
 pdfplumber>=0.11.6        # PDF table extraction
 pypdfium2>=4.30,<6        # bounded rendering for OCR and redaction
+pymssql>=2.4.8            # SQL Server tables (query_database tool). Before 2.4.8 a time limit was shared by all connections

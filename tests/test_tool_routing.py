@@ -11,8 +11,7 @@ from llmserver.tools import ToolContext
 
 
 def test_bilingual_routing():
-    registry = ToolRegistry(None, None)
-    tools = registry.tools
+    tools = {t.name: t for t in ToolRegistry(None, None).for_user({"role": "admin"})}
     def route(text, files=()):
         ctx = SimpleNamespace(files=[SimpleNamespace(name=f) for f in files])
         messages = [dict(role="user", content="Convert 100 USD to EUR"),
@@ -43,7 +42,7 @@ def test_bilingual_routing():
 def test_no_new_permissions_or_custom_removal():
     ctx = SimpleNamespace(files=[])
     messages = [dict(role="user", content="Calculate 3*17")]
-    tools = ToolRegistry(None, None).tools
+    tools = {t.name: t for t in ToolRegistry(None, None).for_user({"role": "admin"})}
     tools["custom"] = SimpleNamespace(source="custom.py")
     assert set(shortlist(tools, messages, ctx)) == {"calculator", "custom"}
     del tools["calculator"]

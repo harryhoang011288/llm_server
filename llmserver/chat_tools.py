@@ -29,6 +29,7 @@ TOOLS = {
     "convert_currency": About(COMPUTE, reuse=300),
     "make_file": About(goal="Verify a downloadable file in the requested format.", saves=True),
     "analyze_table": About(LOOK, summary=True),
+    "query_database": About(LOOK, "Return the figures or rows from the database.", summary=True, reuse=300),
 }
 LOOKUPS = frozenset(name for name, row in TOOLS.items() if row.kind != "tool")
 
