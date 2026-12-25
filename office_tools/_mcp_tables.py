@@ -4,12 +4,13 @@ import io
 import math
 import re
 from collections import defaultdict
+from functools import partial
 from typing import Annotated, Literal
 
 from pydantic import Field
 
 from llmserver.office_base import require, tool
-from office_tools import _numbers
+from office_tools import _dates, _numbers
 from office_tools._excel_analysis import analyze, transform
 from office_tools._excel_arithmetic import read_rows
 from office_tools._excel_edits import audit, edit, preview
@@ -17,7 +18,7 @@ from office_tools._excel_navigation import inspect_sheets
 from office_tools._fields import FileId
 from office_tools._mcp_reports import font_path
 from office_tools._numbers import number
-from office_tools._tables import create, index, noted, put, reader, save_book, table, workbook, worksheet
+from office_tools._tables import PERCENT, create, in_order, index, noted, put, reader, save_book, table, workbook, worksheet
 from office_tools._xlsx import values
 
 Rows = Annotated[list[Annotated[list[str | int | float | bool | None], Field(min_length=1, max_length=100)]],
@@ -111,14 +112,8 @@ def data_filter(store, file_id: FileId, column: str = "",
         filtered = rows
     matched = len(filtered)
     if sort_by:
-        pos = index(headers, sort_by)
-        read, note = reader(headers, rows, sort_by)
+        filtered, note = in_order(headers, filtered, sort_by, sort in ("descending", "desc"), rows)
         notes.append(note)
-        filled = [row for row in filtered if row[pos] not in (None, "")]
-        numeric = all(read(row[pos]) is not None for row in filled)
-        filled.sort(key=lambda r: read(r[pos]) if numeric else str(r[pos]).casefold(),
-                    reverse=sort in ("descending", "desc"))
-        filtered = filled + [row for row in filtered if row[pos] in (None, "")]
     if limit is not None:
         filtered = filtered[:limit]
     result = {**create(store, [headers, *filtered], filename), "matched_rows": matched, "saved_rows": len(filtered),
@@ -132,18 +127,24 @@ def matching_rows(headers, rows, column, operation, value):
     """(the rows, a note if an amount was unclear)"""
     import operator
     pos = index(headers, column)
-    thousands, note, limit = False, "", None
+    note, limit = "", None
     if operation in ("gt", "lt", "gte", "lte"):
-        thousands, note = _numbers.Dots(headers, rows).column(pos, value)
-        limit = number(value, isinstance(value, str) and _numbers.typed(value, thousands))
+        day_first, note = _dates.Order(headers, rows).column(pos)
+        limit = _dates.read(value, day_first)
+        read = partial(_dates.read, day_first=day_first)
+        if limit is None:
+            thousands, note = _numbers.Dots(headers, rows).column(pos, value)
+            limit = number(value, isinstance(value, str) and _numbers.typed(value, thousands))
+            read = partial(number, thousands=thousands)
+            require(not _numbers.unclear_percent((r[pos] for r in rows), value), PERCENT)
 
     def matches(v):
         if operation == "contains":
             return str(value).casefold() in str(v if v is not None else "").casefold()
         if operation in ("eq", "ne"):
             return (str(v) == str(value)) == (operation == "eq")
-        n = number(v, thousands)
-        require(n is not None and limit is not None, "Comparison needs numeric values.")
+        n = read(v)
+        require(n is not None and limit is not None, "Comparison needs numeric values or dates.")
         return {"gt": operator.gt, "lt": operator.lt, "gte": operator.ge, "lte": operator.le}[operation](n, limit)
 
     return [r for r in rows if matches(r[pos])], note

@@ -2,7 +2,7 @@
 import re
 
 from office_tools import _numbers
-from . import office_comparisons
+from . import office_comparisons, office_sorting
 from .office_intent import LITERAL, mask_literals
 
 
@@ -210,7 +210,7 @@ def named_column(question, headers, role):
                     raise ValueError("Please specify an existing column.")
                 continue
             name = max(possible, key=len)
-            if not _AFTER_HEADER.match(tail[len(name):]):
+            if not _AFTER_HEADER.match(tail[len(name):]) and not office_sorting.follows(tail[len(name):]):
                 raise ValueError("Please specify the complete column name.")
         names.add(_header(name, headers))
     if len(names) > 1:

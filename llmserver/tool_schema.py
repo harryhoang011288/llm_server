@@ -4,6 +4,7 @@ import re
 import zipfile
 from copy import deepcopy
 
+from . import office_sorting
 from .tool_routing import _EXPORT, _FILTER, _VIEW, _latest
 from .raw_files import check_zip, decode_text
 from .table_scope import sheet_mentions, resolve
@@ -169,8 +170,7 @@ def server_spec(tool, messages, ctx, scope=None):
         if op == "group":
             required.add("by")
             # Numeric sorting cannot express a requested sequence of named groups.
-            if not re.search(r"\b(sort|rank|asc|desc|ascending|descending|lowest|highest|smallest|largest|"
-                             r"top|bottom|sắp xếp|tăng dần|giảm dần|cao nhất|thấp nhất)\b", text):
+            if not re.search(r"\b(sort|rank|sắp xếp|xếp hạng)\b", text) and not office_sorting.named(text):
                 props.pop("order", None)
         if op in ("total", "group") and not re.search(r"\b(count|đếm)\b", text):
             required.add("column")
@@ -182,7 +182,7 @@ def server_spec(tool, messages, ctx, scope=None):
         keep = set(("file sheet column where operation " + keys[op]).split())
         if scope:
             keep.update(("range", "header_rows"))
-        if op == "rows" and not re.search(r"\b(sort|order|ascending|descending|sắp xếp|tăng dần|giảm dần)\b", text):
+        if op == "rows" and not re.search(r"\b(sort|order|sắp xếp)\b", text) and not office_sorting.named(text):
             # Passing a column to the rows operation sorts the result.
             keep.difference_update(("column", "order"))
         props = schema["properties"] = {k: v for k, v in props.items() if k in keep}

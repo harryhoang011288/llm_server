@@ -1,13 +1,12 @@
 """A table read by its columns: how each one writes numbers and dates, and which rows a filter keeps."""
-from datetime import datetime
 from decimal import Decimal
 import operator
 import re
 
 from llmserver.office_base import require
-from . import _excel_headers, _numbers
+from . import _dates, _excel_headers, _numbers
 from ._numbers import number
-from ._tables import index, table
+from ._tables import MIXED, PERCENT, index, table
 
 COMPARISONS = {"eq": operator.eq, "ne": operator.ne, "lt": operator.lt, "lte": operator.le,
                "gt": operator.gt, "gte": operator.ge}
@@ -20,12 +19,14 @@ MAX_TEXT = 10_000_000
 
 
 class Columns:
-    """How each column of a table writes its numbers. A locale in the request wins. Without one, the column shows
-    whether 25.000 is 25 thousand, and the result says so if that is a guess."""
+    """How each column of a table writes its numbers and dates. A locale in the request wins. Without one, the column
+    shows whether 25.000 is 25 thousand and 5/1/2026 is in January, and the result says so if that is a guess.
+    `vietnamese`: the request is in Vietnamese, which settles the guess."""
 
-    def __init__(self, headers, rows, locale):
+    def __init__(self, headers, rows, locale, vietnamese=False):
         self.headers, self.locale, self.notes = headers, locale, []
-        self.dots = _numbers.Dots(headers, rows)
+        self.dots = _numbers.Dots(headers, rows, vietnamese=vietnamese)
+        self.days = _dates.Order(headers, rows, vietnamese)
 
     def style(self, column, *more):
         if self.locale:
@@ -33,6 +34,15 @@ class Columns:
         thousands, note = self.dots.column(index(self.headers, column), *more)
         self.notes.append(note)
         return _DOTS if thousands else ""
+
+    def dates(self, column, mixed=False):
+        """The locale that this column's dates follow: vi has the day first, en the month. `mixed`: accept both."""
+        if self.locale:
+            return self.locale
+        day_first, note = self.days.column(index(self.headers, column))
+        require(mixed or day_first is not None, MIXED.format(column))
+        self.notes.append(note)
+        return "en" if day_first is False else "vi"
 
 
 def numeric(value, locale):
@@ -45,17 +55,13 @@ def numeric(value, locale):
         if len(value) > 128:
             return None
         value = value.strip()
-        if locale == _DOTS or not locale and _numbers.dong(value):
-            value = _numbers.plain(value, bool(locale))
-        elif locale:
+        if locale in _AMOUNTS:
             # A second currency marker must not disappear during normalization.
             value = _CURRENCY.sub("", value, count=1)
             if not _AMOUNTS[locale].fullmatch(value):
                 return None
             value = value.replace(".", "").replace(",", ".") if locale == "vi" else value.replace(",", "")
-        elif not re.fullmatch(r"[+-]?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?", value):
-            return None
-    return number(value)
+    return number(value, locale == _DOTS)
 
 
 def typed(value, kind, locale):
@@ -64,17 +70,9 @@ def typed(value, kind, locale):
         require(n is not None, "Expected a number. Check the selected locale and column.")
         return n
     if kind == "date":
-        text = str(value).strip()
-        # The workbook reader serializes Excel timestamps as YYYY-MM-DD HH:MM:SS.
-        if locale and (m := re.fullmatch(r"(\d{1,2})/(\d{1,2})/(\d{4})", text)):
-            month, day = (m[2], m[1]) if locale == "vi" else (m[1], m[2])
-            text = f"{m[3]}-{month.zfill(2)}-{day.zfill(2)}"
-        require(re.fullmatch(r"\d{4}-\d\d-\d\d(?:[ T]\d\d:\d\d:\d\d(?:\.\d{1,6})?)?", text),
-                "Use an ISO date or a date matching the selected locale.")
-        try:
-            return datetime.fromisoformat(text).date()
-        except ValueError:
-            require(False, "Invalid calendar date.")
+        day = _dates.read(str(value), locale == "vi" if locale in _AMOUNTS else None)
+        require(day, "Use dates like 2026-01-31, or dates that are all written alike in the selected locale.")
+        return day.date()
     return str(value)
 
 
@@ -107,11 +105,16 @@ def condition(clause, locale, columns=None):
     wanted = locale
     if kind == "number" and not locale:
         text = [literal] if isinstance(literal, str) else []
+        require(not re.fullmatch(r"\s*[+-]?\d{1,3},\d{3}\s*", str(literal)), "Write the number without a separator, such as 1000.")
         locale = columns.style(clause["column"], *text) if columns else ""
         # 1.200.000 and 12.5 mean the same with any file. 25.000 is read like this column.
-        if text and _numbers.typed(literal, locale == _DOTS) and _numbers.plain(literal, True):
+        if text and _numbers.typed(literal, locale == _DOTS) and _numbers.plain(_numbers.parts(literal)[0], True):
             wanted = _DOTS
+        require(not columns or not _numbers.unclear_percent(columns.dots.values(index(columns.headers, clause["column"])), literal),
+                PERCENT)
     expected = typed(literal, kind, wanted)
+    if kind == "date" and columns:
+        locale = columns.dates(clause["column"])
     return lambda v: v not in BLANK and COMPARISONS[op](typed(v, kind, locale), expected)
 
 
@@ -134,11 +137,11 @@ def load_source(store, file_id, sheet, q, prefix="", *, resolve_headers=False):
         options["arithmetic"] = True
     headers, rows = table(store, file_id, sheet, **options)
     check_cells(rows, headers)
-    columns = Columns(headers, rows, q.get("locale", ""))
+    columns = Columns(headers, rows, q.get("locale", ""), q.get("vietnamese", False))
     if resolve_headers:
         q = _excel_headers.resolve(headers, q, columns.notes)
     if "filters" in q:
         rules = [(index(headers, c["column"]), condition(c, q.get("locale"), columns)) for c in q["filters"]]
         match = any if q.get("match") == "any" else all
-        rows = [r for r in rows if match(test(r[pos]) for pos, test in rules)]
+        rows = [r for r in rows if match(test(r[pos]) for pos, test in rules) != q.get("exclude", False)]
     return headers, rows, columns, q
