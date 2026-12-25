@@ -53,13 +53,13 @@ function downloadText(name, text, type) {
 }
 async function exportMarkdown(meta, includeReasoning = false) {
   try { const c = await chatFor(meta); downloadText(exportFileName(c, ".md"), chatMarkdown(c, includeReasoning), "text/markdown;charset=utf-8"); }
-  catch (e) { alert("Couldn't save this chat: " + e.message); }
+  catch (e) { say("Couldn't save this chat: " + e.message); }
 }
 
 // PDF: the chat is laid out in #printView (only it is printed), then the print dialog opens.
 async function exportPdf(meta, includeReasoning = false) {
   let c;
-  try { c = await chatFor(meta); } catch (e) { alert("Couldn't open this chat: " + e.message); return; }
+  try { c = await chatFor(meta); } catch (e) { say("Couldn't open this chat: " + e.message); return; }
   const view = $("printView"); view.innerHTML = "";
   const h = document.createElement("h1"); h.textContent = c.title || "Chat";
   const sub = document.createElement("div"); sub.className = "pv-sub"; sub.textContent = `Saved from LLM Chat on ${exportDate()}`;
@@ -103,26 +103,15 @@ async function exportPdf(meta, includeReasoning = false) {
   window.print();
 }
 
-// The small menu next to a chat in the list.
-function exportMenu(meta, anchor) {
-  const pop = $("exportPop");
-  if (!pop.hidden && pop.dataset.chat === meta.id) { pop.hidden = true; return; }
-  pop.innerHTML = ""; pop.dataset.chat = meta.id;
-  const include = document.createElement("input");
-  pop.append(btn("Markdown (.md)", () => { pop.hidden = true; exportMarkdown(meta, include.checked); }, "A text file with the whole chat"),
-             btn("PDF…", () => { pop.hidden = true; exportPdf(meta, include.checked); }, "Opens the print dialog: choose Save as PDF"));
-  include.type = "checkbox";
-  if ($("reasoning").value !== "hide") {
-    const label = document.createElement("label");
-    label.append(include, " Include reasoning");
-    pop.append(label);
+// Saves with exportMarkdown or exportPdf. A chat that holds reasoning goes out without it unless you say so.
+async function exportChat(meta, save) {
+  const chat = await chatFor(meta);
+  let withReasoning = false;
+  if ($("reasoning").value !== "hide" && chat.messages.some(m => m.reasoning)) {
+    const choice = await ask({ title: "Include reasoning?", message: "This chat also holds what the model wrote before its answers.",
+      choices: [{ label: "Answers only", value: "answers" }, { label: "Include reasoning", value: "all" }] });
+    if (!choice) return;
+    withReasoning = choice === "all";
   }
-  pop.hidden = false;
-  const r = anchor.getBoundingClientRect();
-  pop.style.top = Math.min(r.bottom + 4, window.innerHeight - pop.offsetHeight - 8) + "px";
-  pop.style.left = Math.max(8, Math.min(r.left, window.innerWidth - pop.offsetWidth - 8)) + "px";
+  await save(meta, withReasoning);
 }
-document.addEventListener("click", e => {
-  const pop = $("exportPop");
-  if (!pop.hidden && !pop.contains(e.target) && !e.target.closest(".export-btn")) pop.hidden = true;
-});

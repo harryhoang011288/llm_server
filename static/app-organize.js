@@ -5,8 +5,12 @@ let searchTimer, searchVersion = 0, organizing = false;
 function setChatFolders(names) {
   for (const select of [$("chatFilter"), $("moveChats")]) {
     const previous = select.value;
-    while (select.options.length > 3) select.remove(3);
-    for (const name of names) select.add(new Option("▸ " + name, "folder:" + name));
+    select.querySelector("optgroup")?.remove();
+    if (names.length) {
+      const folders = Object.assign(document.createElement("optgroup"), { label: "Folders" });
+      folders.append(...names.map(name => new Option(name, "folder:" + name)));
+      select.append(folders);
+    }
     select.value = previous;
     if (select.selectedIndex < 0) select.selectedIndex = 0;
   }
@@ -75,14 +79,24 @@ $("selectChats").onclick = () => selectMode($("bulkChats").hidden);
 $("chatFilter").onchange = () => { selectMode(false); refreshChats(); };
 $("addStar").onclick = () => organize([...selectedChats], {favorite: true});
 $("removeStar").onclick = () => organize([...selectedChats], {favorite: false});
+async function moveChats(ids, value) {
+  const folder = value !== "new" ? value === "none" ? "" : value.slice(7)
+    : await ask({title: "New folder", action: "Create", field: {placeholder: "Name", max: 64}});
+  if (folder !== null) await organize(ids, {folder});
+}
 $("moveChats").onchange = e => {
   const value = e.target.value;
   e.target.value = "";
-  if (!value) return;
-  const folder = value === "new" ? prompt("New folder name (up to 64 characters)")?.trim()
-    : value === "none" ? "" : value.slice(7);
-  if (value !== "new" || folder) organize([...selectedChats], {folder});
+  if (value) moveChats([...selectedChats], value);
 };
+// The folders to choose from are the ones the list's own filter offers.
+async function moveChat(meta) {
+  const folders = [...$("chatFilter").options].filter(o => o.value.startsWith("folder:") && o.value !== "folder:" + meta.folder);
+  const value = await ask({title: "Move to folder", choices: [
+    ...folders.map(o => ({label: o.text, value: o.value})),
+    ...(meta.folder ? [{label: "No folder", value: "none"}] : []), {label: "New folder…", value: "new"}]});
+  if (value) await moveChats([meta.id], value);
+}
 
 // Search rendered message text without rewriting sanitized Markdown, code or reasoning.
 let findTimer, matches = [], matchIndex = 0;
