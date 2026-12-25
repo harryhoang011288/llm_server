@@ -1,5 +1,6 @@
 """Knowledge base: collections, indexing, embeddings + full-text search. passages.py splits the documents."""
 
+import contextlib
 import os
 import re
 import sqlite3
@@ -81,11 +82,16 @@ class KnowledgeBase:
                     content_rowid='id', tokenize='unicode61 remove_diacritics 2');
                 CREATE TABLE IF NOT EXISTS scans (doc_id TEXT, page INTEGER, text TEXT, done INTEGER DEFAULT 0,
                     tries INTEGER DEFAULT 0, model TEXT, PRIMARY KEY (doc_id, page));
+                -- Tables of their own: an older version adds a collection by its two columns, also after an undone update.
+                CREATE TABLE IF NOT EXISTS collection_settings (name TEXT PRIMARY KEY, hidden INTEGER DEFAULT 0, folder TEXT);
+                CREATE TABLE IF NOT EXISTS watched_files (collection TEXT, file TEXT, size INTEGER, changed REAL,
+                    PRIMARY KEY (collection, file));
+                CREATE TABLE IF NOT EXISTS former_docs (id TEXT PRIMARY KEY, collection TEXT, name TEXT);
                 CREATE TRIGGER IF NOT EXISTS docs_scans AFTER DELETE ON docs BEGIN
                     DELETE FROM scans WHERE doc_id = old.id; END;
             """)
             # heading: the file's name, then the headings above the passage on a second line. NULL: indexed by an older version.
-            for table, column in (("chunks", "heading TEXT"), ("docs", "layout INTEGER")):
+            for table, column in (("chunks", "heading TEXT"), ("docs", "layout INTEGER"), ("docs", "note TEXT")):
                 if column.split()[0] not in {r[1] for r in self.db.execute(f"PRAGMA table_info({table})")}:
                     self.db.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
             # The words index has d for đ; its tokenizer takes off the other accents. An older version can use it too.
@@ -108,6 +114,8 @@ class KnowledgeBase:
             self.db.commit()
         self.queue = queue.Queue()
         self.progress = {}  # doc id -> [done, total]
+        self.new_folder = False  # one was chosen: look at it now
+        self.folder_state = {}  # collection -> what the last look at its watched folder found (folders.py)
         self.reader_model = None
         self.can_read = False  # whether something reads scanned pages; None: not known yet (see scans.py)
         self._revision = 0
@@ -163,17 +171,19 @@ class KnowledgeBase:
     def collections(self) -> List[dict]:
         with self.lock:
             rows = self.db.execute("""
-                SELECT c.name, COUNT(d.id), IFNULL(SUM(d.chunks), 0), IFNULL(SUM(d.size), 0)
-                FROM collections c LEFT JOIN docs d ON d.collection = c.name
+                SELECT c.name, COUNT(d.id), IFNULL(SUM(d.chunks), 0), IFNULL(SUM(d.size), 0), IFNULL(s.hidden, 0), s.folder
+                FROM collections c LEFT JOIN docs d ON d.collection = c.name LEFT JOIN collection_settings s ON s.name = c.name
                 GROUP BY c.name ORDER BY c.name COLLATE NOCASE""").fetchall()
-        return [{"name": r[0], "docs": r[1], "chunks": r[2], "size": r[3]} for r in rows]
+        return [{"name": r[0], "docs": r[1], "chunks": r[2], "size": r[3], "shared": not r[4], "folder": r[5]} for r in rows]
 
-    def create_collection(self, name: str) -> str:
+    def create_collection(self, name: str, shared: bool = False) -> str:
+        """shared: members whose collections aren't picked one by one may search it."""
         name = self.clean_name(name)
         with self.lock:
             if self.db.execute("SELECT 1 FROM collections WHERE name = ? COLLATE NOCASE", (name,)).fetchone():
                 raise ValueError("A collection with that name already exists")
-            self.db.execute("INSERT INTO collections VALUES (?, ?)", (name, time.time()))
+            self.db.execute("INSERT INTO collections (name, created) VALUES (?, ?)", (name, time.time()))
+            self.db.execute("INSERT OR REPLACE INTO collection_settings (name, hidden) VALUES (?, ?)", (name, not shared))
             self.db.commit()
         os.makedirs(os.path.join(self.files, name), exist_ok=True)
         return name
@@ -183,14 +193,78 @@ class KnowledgeBase:
             self.db.execute("DELETE FROM chunks WHERE collection = ?", (name,))
             self.db.execute("DELETE FROM docs WHERE collection = ?", (name,))
             known = self.db.execute("DELETE FROM collections WHERE name = ?", (name,)).rowcount
+            self.db.execute("DELETE FROM collection_settings WHERE name = ?", (name,))
+            for table in ("watched_files", "former_docs"):
+                self.db.execute(f"DELETE FROM {table} WHERE collection = ?", (name,))
+            self.folder_state.pop(name, None)
             self.db.commit()
             self._invalidate(name)
             if known:  # any other name could be a path to somewhere else
                 import shutil
                 shutil.rmtree(os.path.join(self.files, name), ignore_errors=True)
 
+    def change_collection(self, name: str, **settings):
+        """shared=True or False; folder=a path on this machine to keep it in step with, or None."""
+        with self.lock:
+            if not self.db.execute("SELECT 1 FROM collections WHERE name = ?", (name,)).fetchone():
+                raise ValueError("Unknown collection")
+            self.db.execute("INSERT OR IGNORE INTO collection_settings (name) VALUES (?)", (name,))
+            if "shared" in settings:
+                self.db.execute("UPDATE collection_settings SET hidden = ? WHERE name = ?", (not settings["shared"], name))
+            if "folder" in settings:
+                folder = settings["folder"]
+                if folder:
+                    folder = os.path.realpath(os.path.expanduser(folder)) if os.path.isabs(os.path.expanduser(folder)) else ""
+                    if not os.path.isdir(folder):
+                        raise ValueError("There is no such folder on the server's machine. Give its full path.")
+                    if os.path.commonprefix([os.path.join(folder, ""), os.path.join(os.path.realpath(self.dir), "")]) in (
+                            os.path.join(folder, ""), os.path.join(os.path.realpath(self.dir), "")):
+                        raise ValueError("The server keeps its own files there. Choose another folder.")
+                self.db.execute("UPDATE collection_settings SET folder = ? WHERE name = ?", (folder or None, name))
+                self.db.execute("DELETE FROM watched_files WHERE collection = ?", (name,))   # its documents stay
+                self.folder_state.pop(name, None)
+                self.new_folder = True
+            self.db.commit()
+
+    # ---- watched folders: folders.py looks through them
+    def folders(self) -> dict:
+        with self.lock:
+            return dict(self.db.execute("SELECT name, folder FROM collection_settings WHERE folder IS NOT NULL"))
+
+    def watched(self, collection: str) -> dict:
+        """{file: (size, time of change)} as they were when they were added."""
+        with self.lock:
+            return {r[0]: (r[1], r[2]) for r in self.db.execute(
+                "SELECT file, size, changed FROM watched_files WHERE collection = ?", (collection,))}
+
+    def watched_file(self, collection: str, folder: str, file: str, stat: Optional[tuple]):
+        with self.lock:
+            if stat:   # unless another folder was chosen meanwhile
+                self.db.execute("INSERT OR REPLACE INTO watched_files SELECT ?, ?, ?, ? WHERE EXISTS "
+                                "(SELECT 1 FROM collection_settings WHERE name = ? AND folder = ?)",
+                                (collection, file, *stat, collection, folder))
+            else:
+                self.db.execute("DELETE FROM watched_files WHERE collection = ? AND file = ?", (collection, file))
+            self.db.commit()
+
+    def has_file(self, collection: str, name: str, data: bytes) -> bool:
+        """Whether that very file is there and readable already, so that it needn't be read again."""
+        with self.lock:
+            rows = self.db.execute("SELECT path FROM docs WHERE collection = ? AND name = ? AND size = ? AND status = 'ready' "
+                                   "AND NOT EXISTS (SELECT 1 FROM docs n WHERE n.collection = docs.collection AND n.name = docs.name "
+                                   "AND n.id != docs.id)", (collection, name, len(data))).fetchall()
+        try:
+            with open(self._locate(rows[0][0], collection, name), "rb") as f:
+                return f.read() == data
+        except (OSError, IndexError):
+            return False
+
+    @staticmethod
+    def supported(filename: str) -> bool:
+        return "." in filename and filename.rsplit(".", 1)[-1].lower() in TEXT_EXTS | {"pdf", "docx", "pptx", "xlsx", "xlsm", "png", "jpg", "jpeg"}
+
     def docs(self, collection: Optional[str] = None) -> List[dict]:
-        sql = "SELECT id, collection, name, size, added, status, error, chunks, embed_model FROM docs"
+        sql = "SELECT id, collection, name, size, added, status, error, chunks, embed_model, note FROM docs"
         args = ()
         if collection:
             sql, args = sql + " WHERE collection = ?", (collection,)
@@ -198,7 +272,7 @@ class KnowledgeBase:
             rows = self.db.execute(sql + " ORDER BY name COLLATE NOCASE", args).fetchall()
             scans = {r[0]: {"pages": r[1], "read": r[2], "failed": r[3]} for r in self.db.execute(
                 "SELECT doc_id, COUNT(*), COUNT(text), SUM(text IS NULL AND tries >= ?) FROM scans GROUP BY doc_id", (SCAN_TRIES,))}
-        keys = ["id", "collection", "name", "size", "added", "status", "error", "chunks", "embed_model"]
+        keys = ["id", "collection", "name", "size", "added", "status", "error", "chunks", "embed_model", "note"]
         out = [dict(zip(keys, r), scans=scans.get(r[0])) for r in rows]
         for d in out:
             if d["id"] in self.progress:
@@ -209,7 +283,7 @@ class KnowledgeBase:
     def add_file(self, collection: str, filename: str, data: bytes) -> str:
         filename = (filename or "").replace("\\", "/").rsplit("/", 1)[-1].strip() or "file"
         ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
-        if ext not in TEXT_EXTS | {"pdf", "docx", "pptx", "xlsx", "xlsm", "png", "jpg", "jpeg"}:
+        if not self.supported(filename):
             raise ValueError(f"{filename}: .{ext or '?'} files aren't supported "
                              "(use PDF, Word .docx, PowerPoint .pptx, Excel .xlsx, or text/Markdown/CSV/code files)")
         if len(data) > MAX_FILE_BYTES:
@@ -298,11 +372,19 @@ class KnowledgeBase:
             with self.db as db:
                 db.execute("DELETE FROM chunks WHERE doc_id=?", (did,))
                 db.executemany("DELETE FROM docs WHERE id=?", [(i,) for i, _ in removed])
+                db.execute("INSERT OR REPLACE INTO former_docs VALUES (?, ?, ?)", (did, coll, name))
             self._invalidate(coll)
             for i, path in removed:
                 self.progress.pop(i, None)
                 self._unlink(self._locate(path, coll, name))
         return name
+
+    def delete_named(self, collection: str, name: str):
+        with self.lock:
+            ids = [r[0] for r in self.db.execute("SELECT id FROM docs WHERE collection = ? AND name = ? ORDER BY chunks DESC", (collection, name))]
+        for did in ids:
+            with contextlib.suppress(ValueError):   # the first one takes a pending version with it
+                self.delete_doc(did)
 
     def reindex(self, did: str) -> str:
         """Returns the document's name."""
@@ -391,15 +473,20 @@ class KnowledgeBase:
             row = self.db.execute("SELECT text FROM chunks WHERE doc_id = ? AND text LIKE '% | %' ORDER BY id LIMIT 1", (did,)).fetchone()
         return row[0].partition("\n")[0].replace(" | ", ", ")[:300] if row else "unknown"
 
-    def doc_file(self, did: str):
+    def find_doc(self, did: str):
+        """(name, collection, where its file is). A link to a version that was replaced leads to the current one."""
         with self.lock:
-            row = self.db.execute("SELECT path, name, collection FROM docs WHERE id = ?", (did,)).fetchone()
-        if not row:
-            raise ValueError("Document not found")
-        path = self._locate(*row[:1], row[2], row[1])
+            row = self.db.execute("SELECT path, name, collection FROM docs WHERE id = ?", (did,)).fetchone() or self.db.execute(
+                "SELECT d.path, d.name, d.collection FROM former_docs f JOIN docs d ON d.collection = f.collection AND d.name = f.name "
+                "WHERE f.id = ? ORDER BY d.chunks > 0 DESC", (did,)).fetchone()
+        path = self._locate(row[0], row[2], row[1]) if row else ""
         if not os.path.isfile(path):
             raise ValueError("Document not found")
-        return path, row[1]
+        return row[1], row[2], path
+
+    def doc_file(self, did: str):
+        name, _, path = self.find_doc(did)
+        return path, name
 
     # ---- indexing (one document at a time, in the background)
     def _worker(self):
@@ -430,7 +517,7 @@ class KnowledgeBase:
             for attempt in range(5):
                 try:
                     # With a cancel event it waits its turn; without one a busy moment is an error at once.
-                    pieces, scans = document(name, data, cancel=threading.Event(), index=True, read=read)
+                    pieces, scans, note = document(name, data, cancel=threading.Event(), index=True, read=read)
                     break
                 except WorkerBusy:
                     if attempt == 4:
@@ -486,12 +573,13 @@ class KnowledgeBase:
                 for old, _ in retired:
                     self.db.execute("DELETE FROM chunks WHERE doc_id=?", (old,))
                     self.db.execute("DELETE FROM docs WHERE id=?", (old,))
+                    self.db.execute("INSERT OR REPLACE INTO former_docs VALUES (?, ?, ?)", (old, coll, name))
                 self.db.execute("DELETE FROM chunks WHERE doc_id = ?", (did,))
                 self.db.executemany(
                     "INSERT INTO chunks (doc_id, collection, page, heading, text, emb) VALUES (?, ?, ?, ?, ?, ?)",
                     [(did, coll, *piece, e) for piece, e in zip(pieces, embs)])
-                self.db.execute("UPDATE docs SET status = 'ready', chunks = ?, embed_model = ?, layout = ? WHERE id = ?",
-                                (len(pieces), self.embedder.name if use_emb else None, LAYOUT, did))
+                self.db.execute("UPDATE docs SET status = 'ready', chunks = ?, embed_model = ?, layout = ?, note = ? WHERE id = ?",
+                                (len(pieces), self.embedder.name if use_emb else None, LAYOUT, note or None, did))
                 self.db.commit()
                 self._invalidate(coll)
                 for _, old_path in retired:

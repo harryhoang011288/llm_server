@@ -439,9 +439,15 @@
           <button id="kbDelColl" class="danger" type="button">Delete collection</button>
         </span>
       </div>
+      <section class="cells" id="kbSettings" hidden>
+        <label class="row"><span>Members may search it<small id="kbSharedText"></small></span><input type="checkbox" class="switch" id="kbShared"></label>
+        <button id="kbFolder" class="row nav" type="button"><span>Follow a folder<small id="kbFolderText"></small></span></button>
+      </section>
       <button class="drop" id="kbDrop" type="button" hidden></button>
       <input id="kbFiles" type="file" multiple hidden
              accept=".png,.jpg,.jpeg,.pdf,.docx,.pptx,.xlsx,.xlsm,.txt,.md,.markdown,.csv,.tsv,.json,.jsonl,.xml,.html,.htm,.yaml,.yml,.log,.ini,.toml,.py,.js,.ts,.java,.c,.cpp,.cs,.go,.rs,.rb,.php,.sh,.ps1,.sql,.tex,.rst,.srt">
+      <form class="searchBox" id="kbTry" hidden><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input id="kbQuery" type="search" placeholder="Try a search in this collection" aria-label="Try a search in this collection" maxlength="1000" enterkeyhint="search"></form>
+      <div id="kbFound" aria-live="polite"></div>
       <div id="kbDocs"></div>
       <p class="note" id="kbHint">Documents uploaded here are stored on the server. Turn on <strong>Docs</strong> in a chat
         and the model searches them when a question needs it, citing the file and page.</p>

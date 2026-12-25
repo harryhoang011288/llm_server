@@ -224,6 +224,14 @@ function userBubble(m, i) {
   return wrap;
 }
 
+// Writes the text into the element, with the words of the query marked. Accents don't matter.
+function markWords(element, text, query) {
+  const flat = text => text.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "").replace(/đ/g, "d");
+  const terms = new Set(flat(query).match(/[\p{L}\p{N}]{2,}/gu));
+  for (const word of text.split(/([\p{L}\p{N}]+)/gu))
+    element.append(terms.has(flat(word)) ? Object.assign(document.createElement("mark"), { textContent: word }) : word);
+}
+
 // Resolve plain citation text only after Markdown sanitization. Keep code and links intact.
 function passageLink(link, source) {
   if (!source?.passage || !source.url.startsWith("/api/kb/file/")) return;
@@ -242,15 +250,7 @@ function passageLink(link, source) {
     dialog.append(bar, text);
     if (source.scan) bar.after(Object.assign(document.createElement("p"), { className: "hint",
       textContent: "Read from a scanned page. Check numbers and names in the document." }));
-    const flat = text => text.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "").replace(/đ/g, "d");
-    const terms = new Set(flat(source.query || "").match(/[\p{L}\p{N}]{2,}/gu));
-    for (const word of source.passage.split(/([\p{L}\p{N}]+)/gu)) {
-      if (!terms.has(flat(word))) text.append(word);
-      else {
-        const mark = document.createElement("mark");
-        mark.textContent = word; text.append(mark);
-      }
-    }
+    markWords(text, source.passage, source.query || "");
     document.body.append(dialog); dialog.showModal();
   });
 }

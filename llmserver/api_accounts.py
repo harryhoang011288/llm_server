@@ -132,8 +132,9 @@ def register(app, deps):
             x["usage_today"] = usage_db.today(u["id"])
             x["chats"] = auth.accounts.chat_count(u["id"])
             out.append(x)
+        collections = shared.KB.collections() if shared.KB else []
         return {"users": out, "default_limits": DEFAULT_LIMITS,
-                "collections": [c["name"] for c in shared.KB.collections()] if shared.KB else [],
+                "collections": [c["name"] for c in collections], "shared_collections": [c["name"] for c in collections if c["shared"]],
                 "tools": [t["name"] for t in shared.TOOLS.listing()] if shared.TOOLS else [],
                 "office_modes": FAMILIES if shared.TOOLS and shared.TOOLS.mcp_tools else {}}
 

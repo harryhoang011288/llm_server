@@ -22,6 +22,7 @@ ACTIONS = {
     ("POST", "/api/models/activate"): "Switched the model", ("POST", "/api/models/delete"): "Deleted a model",
     ("POST", "/api/downloads"): "Started a model download", ("POST", "/api/downloads/{did}/cancel"): "Cancelled a model download",
     ("POST", "/api/kb/collections"): "Added a document collection", ("DELETE", "/api/kb/collections/{name}"): "Deleted a document collection",
+    ("PATCH", "/api/kb/collections/{name}"): "Changed a document collection",
     ("POST", "/api/kb/upload"): "Added documents", ("DELETE", "/api/kb/docs/{did}"): "Deleted a document",
     ("POST", "/api/kb/docs/{did}/reindex"): "Read a document again",
     # Every account, since these decide who gets in.

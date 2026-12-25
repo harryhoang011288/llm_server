@@ -24,6 +24,7 @@ from .api_errors import error_response, public_api, validation_response
 from .backends import Backend, stop_all_engines
 from .chat_service import BAD_UNICODE
 from .embeddings import EmbedHolder, EmbeddingBatcher
+from .folders import FolderWatch
 from .models import ModelManager
 from .monitoring import ResourceMonitor
 from .scans import ScanReader
@@ -200,7 +201,9 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
         attached_files=api_requests.attached_files, user_text=api_requests.user_text, has_images=api_requests.has_images,
         clean_client_tools=api_requests.clean_client_tools, require_model=engines.require_model, do_embed=engines.do_embed)
     deps.generation = GenerationService(app.state.router, deps)
-    deps.readers = [ScanReader(shared.KB, backend, scheduler)] if shared.KB and getattr(args, "read_scans", True) else []
+    deps.readers = [FolderWatch(shared.KB)] if shared.KB else []
+    if shared.KB and getattr(args, "read_scans", True):
+        deps.readers.append(ScanReader(shared.KB, backend, scheduler))
     for area in (api_monitor, api_accounts, api_second_step, api_kb, api_admin, api_ollama, api_files, api_chat, api_responses):
         area.register(app, deps)
     app.add_route("/mcp", OfficeEndpoint(deps), methods=["POST"])

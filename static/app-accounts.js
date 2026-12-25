@@ -218,7 +218,7 @@ function userForm(u) {
     colls.innerHTML = '<h3>Collections this person may search</h3><div class="cells checks"></div>';
     for (const c of usersData.collections) {
       const lab = document.createElement("label"), x = document.createElement("input");
-      x.type = "checkbox"; x.value = c; x.checked = !l.collections || l.collections.includes(c);
+      x.type = "checkbox"; x.value = c; x.checked = l.collections ? l.collections.includes(c) : usersData.shared_collections.includes(c);
       lab.append(x, Object.assign(document.createElement("span"), { textContent: c })); colls.querySelector(".checks").appendChild(lab);
     }
   }
@@ -254,7 +254,8 @@ function userForm(u) {
                 tokens_per_day: el("tokens_per_day").value ? +el("tokens_per_day").value : null,
                 chats_mb: el("chats_mb").value ? +el("chats_mb").value : null,
                 web: el("web").checked, docs: el("docs").checked, uploads: el("uploads").checked, thinking: el("thinking").checked,
-                collections: picked.length === usersData.collections.length ? null : picked,
+                // As shared now means: also the ones that are shared later.
+                collections: String(picked) === String(usersData.shared_collections) ? null : picked,
                 tools: toolInputs.every(x => x.checked) ? null : pickedTools } };
     if (el("password").value) body.password = el("password").value;
     if (!isNew) body.disabled = el("disabled").checked;
