@@ -6,6 +6,7 @@ later, and whatever a question does is rolled back."""
 import os
 import re
 import threading
+from collections import Counter
 from contextlib import contextmanager, suppress
 from typing import NamedTuple
 
@@ -14,6 +15,8 @@ from .accounts import read_json, write_json
 FILE = "sql_server.json"     # beside config.json. It holds the login, and backups.py leaves it out
 MAX_TABLES = 40
 LOGIN_SECONDS, QUERY_SECONDS = 8, 20
+HOPS = 3                     # Order lines > Orders > Customers > Regions
+SHOWN, MOST = 20, 100        # rows and groups in the chat
 KINDS = {
     **dict.fromkeys("bigint int smallint tinyint decimal numeric money smallmoney float real".split(), "number"),
     **dict.fromkeys("date datetime datetime2 smalldatetime datetimeoffset".split(), "date"),
@@ -81,6 +84,56 @@ class Table(NamedTuple):
     @property
     def id(self):
         return f"{self.schema}.{self.name}"
+
+
+def short_names(tables):
+    """{id: name}, with the schema only where two tables have the same name."""
+    times = Counter(t.name.casefold() for t in tables)
+    return {t.id: t.name if times[t.name.casefold()] == 1 else t.id for t in tables}
+
+
+class Field(NamedTuple):
+    path: tuple           # the links that lead from the table asked about to this column's table
+    column: Column
+
+
+class Source:
+    """A table with its own columns and those of the tables it points to, such as Customers.City for Orders."""
+
+    def __init__(self, table: Table, tables):
+        self.table, self.by_id = table, {t.id: t for t in tables}
+        names = short_names(tables)
+        self.name, self.header, self.fields, self.linked = names[table.id], [], [], []
+        level, seen = [(table, (), "")], {table.id}
+        for depth in range(HOPS + 1):
+            for t, path, prefix in level:
+                self.header += [prefix + c.name for c in t.columns]
+                self.fields += [Field(path, c) for c in t.columns]
+            found = [(link, path, prefix) for t, path, prefix in level for link in t.links if link.table not in seen]
+            times = Counter(link.table for link, _, _ in found)
+            # Two links to one table are told apart by their columns: ShipToId.City and BillToId.City.
+            level = [(self.by_id[link.table], (*path, link), (names[link.table] if times[link.table] == 1 else prefix + link.column) + ".")
+                     for link, path, prefix in found if depth < HOPS]
+            seen |= set(times)
+            self.linked += [prefix[:-1] for _, _, prefix in level]
+
+    def own(self):
+        return range(len(self.table.columns))
+
+    def find(self, name, what="column"):
+        from office_tools.analyze_table import find_col
+        name = self.plain(str(name or ""))
+        try:
+            return find_col(self, name, what)
+        except ValueError as exc:
+            if "ambiguous" in str(exc):  # that word keeps the model from trying again
+                raise ValueError(str(exc).replace("ambiguous " + what, f"more than one {what} fits", 1)) from None
+            raise
+
+    def plain(self, text):
+        """Orders.Total -> Total, for the table asked about."""
+        names = "|".join(re.escape(n) for n in {self.name, self.table.name, self.table.id})
+        return re.sub(rf"(?i)(?<![\w.\]])\[?(?:{names})\]?\.(?=[\w\[])", "", text)
 
 
 def address(text):

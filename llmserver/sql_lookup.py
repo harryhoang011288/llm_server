@@ -1,4 +1,4 @@
-"""query_database: figures and rows from the live tables of a SQL Server (its connection is in sql_server.py).
+"""What query_database does (sql_tool.py): figures and rows from the live tables of a SQL Server.
 
 The model fills in a form like the one of analyze_table and never writes SQL. The SELECT is put together here, from names
 that the database itself gave and with every value as a quoted parameter. So neither the model nor a text inside a table can
@@ -8,24 +8,18 @@ import unicodedata
 from collections import Counter
 from decimal import Decimal
 from types import SimpleNamespace
-from typing import NamedTuple
 
 from office_tools import _numbers
 from office_tools._tables import MAX_CELLS, create
-from office_tools.analyze_table import PERIODS, _date_span, find_col, md_table, parse_where
+from office_tools.analyze_table import _date_span, md_table, parse_where
 
 from . import state as shared
-from .sql_server import Column, Table
-from .tools import Tool
+from .sql_server import MOST, SHOWN, Source, short_names
 
-FUNCS = ("sum", "average", "count", "min", "max", "count_distinct")
-LINKS = 3                 # Order lines > Orders > Customers > Regions
-SHOWN, MOST = 20, 100     # rows and groups in the chat
 IN_FILE = 50_000          # rows in an Excel file
 SAMPLE = 500              # rows and values looked at for examples
 ACROSS = 12
 CELL, LONG = 200, 4000    # characters of a text in the chat, and in a file
-SCHEMA_TEXT = 3000        # characters about the tables in the tool's description
 YES_NO = {**dict.fromkeys(("1", "yes", "true", "y", "có", "đúng", "rồi"), 1), **dict.fromkeys(("0", "no", "false", "n", "không", "sai", "chưa"), 0)}
 # "Order date between 2026-01-01 and 2026-01-31"
 BETWEEN = re.compile(r"(?<![\w.])(\[[^\]]+\]|(?!(?:and|or)\b)[\w.]+(?: (?!(?:and|or)\b)[\w.]+)*?)\s+between\s+(.+?)\s+and\s+(.+?)(?=\s+and\s|;|$)", re.I)
@@ -37,12 +31,6 @@ TONES = "\u0300\u0301\u0303\u0309\u0323"
 def quoted(name):
     """A name from the catalog for a SELECT. A percent sign would be a parameter's place otherwise."""
     return "[" + name.replace("]", "]]").replace("%", "%%") + "]"
-
-
-def short_names(tables):
-    """{id: name}, with the schema only where two tables have the same name."""
-    times = Counter(t.name.casefold() for t in tables)
-    return {t.id: t.name if times[t.name.casefold()] == 1 else t.id for t in tables}
 
 
 def legacy(text):
@@ -63,49 +51,6 @@ def folded(text):
     """Without capitals and accents: people type Ha Noi for Hà Nội."""
     text = unicodedata.normalize("NFD", text.casefold().replace("đ", "d"))
     return " ".join("".join(c for c in text if not unicodedata.combining(c)).split())
-
-
-class Field(NamedTuple):
-    path: tuple           # the links that lead from the table asked about to this column's table
-    column: Column
-
-
-class Source:
-    """A table with its own columns and those of the tables it points to, such as Customers.City for Orders."""
-
-    def __init__(self, table: Table, tables):
-        self.table, self.by_id = table, {t.id: t for t in tables}
-        names = short_names(tables)
-        self.name, self.header, self.fields, self.linked = names[table.id], [], [], []
-        level, seen = [(table, (), "")], {table.id}
-        for depth in range(LINKS + 1):
-            for t, path, prefix in level:
-                self.header += [prefix + c.name for c in t.columns]
-                self.fields += [Field(path, c) for c in t.columns]
-            found = [(link, path, prefix) for t, path, prefix in level for link in t.links if link.table not in seen]
-            times = Counter(link.table for link, _, _ in found)
-            # Two links to one table are told apart by their columns: ShipToId.City and BillToId.City.
-            level = [(self.by_id[link.table], (*path, link), (names[link.table] if times[link.table] == 1 else prefix + link.column) + ".")
-                     for link, path, prefix in found if depth < LINKS]
-            seen |= set(times)
-            self.linked += [prefix[:-1] for _, _, prefix in level]
-
-    def own(self):
-        return range(len(self.table.columns))
-
-    def find(self, name, what="column"):
-        name = self.plain(str(name or ""))
-        try:
-            return find_col(self, name, what)
-        except ValueError as exc:
-            if "ambiguous" in str(exc):  # that word keeps the model from trying again
-                raise ValueError(str(exc).replace("ambiguous " + what, f"more than one {what} fits", 1)) from None
-            raise
-
-    def plain(self, text):
-        """Orders.Total -> Total, for the table asked about."""
-        names = "|".join(re.escape(n) for n in {self.name, self.table.name, self.table.id})
-        return re.sub(rf"(?i)(?<![\w.\]])\[?(?:{names})\]?\.(?=[\w\[])", "", text)
 
 
 def tidy(where):
@@ -502,71 +447,8 @@ def pick(tables, name):
     raise ValueError(f"no table {str(name or '')[:60]!r}. Tables: " + ", ".join(names.values()))
 
 
-def run(args, ctx):
+def answer(args, ctx):
     if args.get("operation") not in ("describe", "total", "group", "top", "rows"):
         raise ValueError("operation must be describe, total, group, top or rows")
     with shared.DATABASE.asking() as (db, tables):
-        lookup = Lookup(db, tables, args, ctx)
-        return lookup.run()
-
-
-# ------------------------------------------------------------------ what the model is offered
-def in_words(tables):
-    """The tables for the tool's description, with their columns as long as that stays short."""
-    names, lines = short_names(tables), []
-    for t in tables:
-        columns = [c.name + ("" if c.kind in ("text", "number") else f" ({c.kind})") for c in t.columns]
-        more = f" and {len(columns) - 40} more, see describe" if len(columns) > 40 else ""
-        links = Source(t, tables).linked
-        lines.append(f"- {names[t.id]}: {', '.join(columns[:40])}{more}" + (f" > {', '.join(links)}" if links else ""))
-    text = "\n".join(" ".join(line.split()) for line in lines)
-    linked = any(" > " in line for line in lines)
-    if len(text) > SCHEMA_TEXT:
-        text, linked = "\n".join(f"- {' '.join(names[t.id].split())}" for t in tables) + "\nCall describe first for a table's columns.", linked
-    return "Tables:\n" + text + ("\nColumns of the tables after > can be used too, written like Customers.City." if linked else "")
-
-
-class QueryDatabase(Tool):
-    """Its description names the tables that an admin picked, so it changes with them."""
-
-    lane = "database"      # slow questions to the database don't keep the calculator waiting
-
-    def offered(self):
-        return bool(shared.DATABASE and shared.DATABASE.ready)
-
-    def spec(self):
-        spec = super().spec()
-        tables = shared.DATABASE.known if self.offered() else []
-        if tables:
-            fn = spec["function"]
-            names = list(short_names(tables).values())
-            table = {**fn["parameters"]["properties"]["table"], "enum": names}
-            fn["description"] += "\n" + in_words(tables)
-            fn["parameters"] = {**fn["parameters"], "properties": {**fn["parameters"]["properties"], "table": table}}
-        return spec
-
-
-def tool():
-    return QueryDatabase(
-        "query_database",
-        "Look up live figures and rows in the company's database (Microsoft SQL Server), read-only. Use it for every question about "
-        "the tables below instead of guessing or adding up rows yourself. operation: total (one figure), group (a figure for each value "
-        "of a column, or for each month), top (highest or lowest rows), rows (matching rows), describe (a table's columns with example "
-        "values: use it when you are unsure how a value is written).",
-        {"type": "object", "properties": {
-            "operation": {"type": "string", "enum": ["total", "group", "top", "rows", "describe"]},
-            "table": {"type": "string", "description": "The table that has one row for each thing to count or add up"},
-            "column": {"type": "string", "description": "total, group: the column to calculate on. top, rows: the column to sort by"},
-            "function": {"type": "string", "enum": list(FUNCS), "description": "Default sum, or count without a column"},
-            "by": {"type": "string", "description": "group: the column to group by"},
-            "period": {"type": "string", "enum": list(PERIODS), "description": "group: when 'by' is a date"},
-            "across": {"type": "string", "description": "group: a second column, for a table with its values side by side"},
-            "where": {"type": "string", "description": "Optional filter, e.g. Status = Paid and OrderDate >= 2026-01-01. A date can also be a "
-                                                       "month (2026-03) or a year. Also contains, in (A, B), is empty"},
-            "order": {"type": "string", "enum": ["desc", "asc"]},
-            "limit": {"type": "integer", "description": f"Rows or groups to show, default {SHOWN}, at most {MOST}"},
-            "columns": {"type": "array", "items": {"type": "string"}, "description": "top, rows: the columns to show"},
-            "excel": {"type": "boolean", "description": "true only when the user asks for a file: saves all matching rows as an Excel file "
-                                                        "to download. Then don't call make_file"}},
-         "required": ["operation", "table"]},
-        run, timeout=45, max_output=8000, requires="database")
+        return Lookup(db, tables, args, ctx).run()

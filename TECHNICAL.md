@@ -181,7 +181,7 @@ It also holds the names that the tests take from it. A script imports from the m
 | `tools.py`, `tool_files.py`, `builtin_tools.py`, `tool_registry.py` | `Tool`, `ToolContext`, `AttachedFile`, `FileStore`, `ToolRegistry` | Tool limits and context, files tools read and write, calculator / get_datetime / read_url, plugin loading (data folder + `office_tools/`). |
 | `chat_tools.py` | `TOOLS`, `about()`, `LOOKUPS` | What plans, checks, retries, saved plans and the registry know about each chat tool, one row a tool. |
 | `lookups.py` | `WebSearch`, `SearchDocuments`, `ReadDocument` | The server's tools that find sources: definition, call, what the model reads, numbered sources, errors. |
-| `sql_server.py`, `sql_lookup.py`, `api_database.py` | `SqlServer`, `Session`, `QueryDatabase` | Read-only questions to the tables of a SQL Server: connection, login and its rights; the tool and its `SELECT`; the settings (§9.5). |
+| `sql_server.py`, `sql_tool.py`, `sql_lookup.py`, `api_database.py` | `SqlServer`, `Session`, `QueryDatabase`, `Lookup` | Read-only questions to the tables of a SQL Server: connection, login and its rights; what the model is offered; the `SELECT` and the answer; the settings (§9.5). |
 | `tool_loop.py` | `stream_with_tools()` | Dispatches permitted server tools across rounds and returns app calls as `tool_calls`. |
 | `scheduler.py` | `Scheduler`, `QueueFull` | Weighted admission, shared context, adaptive limit, thread bridge, cancellation. |
 | `extract.py`, `raw_files.py` | `extract_text()`, `table_preview()`, `check_zip()`, `FileError` | PDF (pypdf), DOCX (python-docx), XLSX (openpyxl), text/code; first rows of big sheets; zip-bomb guard. Never trust the size a sheet gives (`<dimension>`): it is optional, and some programs always write `A1`. |
@@ -1505,7 +1505,7 @@ request with `office_tools`. `None` means that `stream_with_tools()` answers it 
   use its own tool loop, limited by `protect_fallback()`.
 - Tests: `tests/test_office_split.py` sends what the page sends.
 
-### 9.5 Tables of a SQL Server (`sql_server.py`, `sql_lookup.py`)
+### 9.5 Tables of a SQL Server (`sql_server.py`, `sql_tool.py`, `sql_lookup.py`)
 
 `query_database` is a built-in tool that is offered once an admin has saved a connection. Its description lists the picked tables with
 their columns and links; from about 3,000 characters on, only the names, and `describe` gives the columns.

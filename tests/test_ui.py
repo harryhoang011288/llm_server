@@ -331,7 +331,7 @@ def test_connecting_a_sql_server(browser, make_server):
     pg.fill("#dbUser", "reader")
     pg.fill("#dbPassword", "not the password")
     pg.click("#dbConnect")
-    pg.wait_for_selector("#dbState:has-text('Login failed')")
+    pg.wait_for_selector("#dbState:has-text('refused the sign-in')")
     assert pg.is_hidden("#dbPick")
     pg.fill("#dbPassword", "Reader-for-tests-1")
     pg.click("#dbConnect")
@@ -348,7 +348,7 @@ def test_connecting_a_sql_server(browser, make_server):
     switch = member(True)
     assert not switch.is_checked()
     switch.check()
-    with pg.expect_response(lambda r: "/api/users/" in r.url and r.request.method == "PATCH") as saved:
+    with pg.expect_response(lambda r: "/users/" in r.url and r.request.method == "PATCH") as saved:
         pg.locator("#usersPanel button:visible:text-is('Save')").first.click()
     assert saved.value.ok and saved.value.request.post_data_json["limits"]["database"] is True
     pg.keyboard.press("Escape")

@@ -13,7 +13,7 @@ import openpyxl
 import pytest
 
 import localdb
-from llmserver import sql_lookup, sql_server, state
+from llmserver import sql_lookup, sql_server, sql_tool, state
 from llmserver.sql_server import SqlServer, Unavailable
 
 pytestmark = pytest.mark.skipif(not localdb.tool(), reason="needs SQL Server LocalDB")
@@ -88,7 +88,7 @@ def ask(shop, tmp_path, monkeypatch):
     ctx = SimpleNamespace(save_file=save, now=lambda: dt.datetime(2026, 12, 26), role="admin")
 
     def run(**args):
-        return sql_lookup.run(args, ctx)
+        return sql_lookup.answer(args, ctx)
     run.files, run.database = files, database
     return run
 
@@ -328,7 +328,7 @@ def test_a_changed_table_is_noticed(ask, shop, tmp_path):
     admin(shop, "ALTER TABLE kho.Hàng ADD Giá decimal(18,2) NULL")
     assert "Giá" in ask(operation="describe", table="Hàng")
     after = json.loads((tmp_path / sql_server.FILE).read_text(encoding="utf-8"))["known"]
-    assert before != after and "Giá" in sql_lookup.in_words(SqlServer(str(tmp_path)).known)
+    assert before != after and "Giá" in sql_tool.in_words(SqlServer(str(tmp_path)).known)
     admin(shop, "ALTER TABLE kho.Hàng DROP COLUMN Giá")
 
 

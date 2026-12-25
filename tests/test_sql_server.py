@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from conftest import FAKE_ENGINE, FAKES, set_password
-from llmserver import office_chat, sql_lookup, sql_server, state
+from llmserver import office_chat, sql_lookup, sql_server, sql_tool, state
 from llmserver.planning import PlanOptions
 from llmserver.sql_server import Column, Link, SqlServer, Table, Unavailable, address
 from llmserver.tool_loop import stream_with_tools
@@ -108,8 +108,8 @@ def test_members_need_a_switch_of_their_own(database):
     assert not has({"role": "admin"}) and not has(allowed)
 
 
-def test_from_the_settings_to_an_answer(make_server):
-    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", env={"PYTHONPATH": str(FAKES / "driver")})
+def test_from_the_settings_to_an_answer(make_server, tmp_path):
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", "--backup-dir", tmp_path / "backups", env={"PYTHONPATH": str(FAKES / "driver")})
     set_password(s, "admin-password-1")
     question = 'tool:query_database {"operation": "total", "table": "Orders", "column": "Total"}'
     assert "query_database" not in s.get("/api/tools").text.partition('"available":true')[0] and not s.get("/api/database").json()["set_up"]
@@ -139,9 +139,8 @@ def test_from_the_settings_to_an_answer(make_server):
     log = s.get("/api/users/log").json()["entries"]
     assert any(e["action"] == "Connected SQL Server tables" and "dbo.Orders" in e["about"] for e in log)
     # The password is in one file only: not in an answer, a log or a backup.
-    backup = s.post("/api/backups").json()
-    archive = next((s.dir / "backups").glob("*.zip"), None) or next(s.dir.rglob("llm-backup-*.zip"), None)
-    assert archive, backup
+    s.post("/api/backups").raise_for_status()
+    archive, = (tmp_path / "backups").glob("llm-backup-*.zip")
     with zipfile.ZipFile(archive) as z:
         assert not any(sql_server.FILE in n or PASSWORD.encode() in z.read(n) for n in z.namelist())
     holding = [p.name for p in s.dir.rglob("*") if p.is_file() and p.suffix != ".zip" and PASSWORD.encode() in p.read_bytes()]
@@ -157,7 +156,7 @@ def test_the_model_knows_the_tables(database):
     assert "- Orders: OrderId, OrderDate (date), Total, Paid (yes/no), CustomerId > Customers" in fn["description"]
     assert fn["parameters"]["properties"]["table"]["enum"] == ["Customers", "Orders"]
     many = [Table("dbo", f"Table{i}", tuple(Column(f"Column{j}", "int") for j in range(30))) for i in range(30)]
-    text = sql_lookup.in_words(many)
+    text = sql_tool.in_words(many)
     assert len(text) < 1000 and "Table29" in text and "Column1" not in text and "describe first" in text
     database.forget()
     assert "Orders" not in json.dumps(tool.spec()) and "enum" not in tool.spec()["function"]["parameters"]["properties"]["table"]
@@ -165,7 +164,7 @@ def test_the_model_knows_the_tables(database):
 
 def test_names_of_the_same_table_in_two_schemas():
     twice = [ORDERS, ORDERS._replace(schema="old"), CUSTOMERS]
-    assert list(sql_lookup.short_names(twice).values()) == ["dbo.Orders", "old.Orders", "Customers"]
+    assert list(sql_server.short_names(twice).values()) == ["dbo.Orders", "old.Orders", "Customers"]
     assert sql_lookup.pick(twice, "old.orders").schema == "old" and sql_lookup.pick(twice, "[dbo].[Customers]") is CUSTOMERS
     with pytest.raises(ValueError, match="Tables: dbo.Orders, old.Orders, Customers"):
         sql_lookup.pick(twice, "Orders")
@@ -222,7 +221,7 @@ def test_the_saved_file_completes_the_plan(database, monkeypatch):
 # ---------------------------------------------------------------- the SELECT
 def test_every_name_comes_from_the_catalog():
     odd = Table("dbo", "Odd]Table %", (Column("Rate %", "int"), Column("x]; DROP TABLE y --", "nvarchar")))
-    source = sql_lookup.Source(odd, [odd])
+    source = sql_server.Source(odd, [odd])
     select = sql_lookup.Select(source)
     assert select.value(0) == "t0.[Rate %%]" and select.body() == " FROM [dbo].[Odd]]Table %%] AS t0"
     assert select.value(1) == "t0.[x]]; DROP TABLE y --]"
@@ -233,7 +232,7 @@ def test_every_name_comes_from_the_catalog():
 def test_two_links_to_one_table():
     towns = Table("dbo", "Towns", (Column("Id", "int", key=True), Column("Name", "nvarchar")))
     trips = Table("dbo", "Trips", (Column("FromId", "int"), Column("ToId", "int")), (Link("FromId", "dbo.Towns", "Id"), Link("ToId", "dbo.Towns", "Id")))
-    source = sql_lookup.Source(trips, [towns, trips])
+    source = sql_server.Source(trips, [towns, trips])
     assert source.header == ["FromId", "ToId", "FromId.Id", "FromId.Name", "ToId.Id", "ToId.Name"]
     with pytest.raises(ValueError, match="more than one column fits 'Name'"):
         source.find("Name")
