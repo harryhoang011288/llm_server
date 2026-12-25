@@ -128,15 +128,17 @@ def test_random_crowds_keep_the_books(flaky, monkeypatch):
         async def one():
             await asyncio.sleep(rnd.random() * .2)
             work = asyncio.create_task(ask(sched, rnd.choice((ASK, PICTURE)), rnd.randrange(1, 900)))
-            if rnd.random() < .2:
+            stays = rnd.random() >= .2
+            if not stays:
                 await asyncio.sleep(rnd.random() * .02)
                 work.cancel()
-            await asyncio.gather(work, return_exceptions=True)
+            answer, = await asyncio.gather(work, return_exceptions=True)
+            assert answer in ("first", "other") or not stays
             place = sched.others[0]
             assert 0 <= sched.occupied <= 3 and 0 <= place.occupied <= 2
             assert sched.reserved <= sched.capacity and place.reserved <= place.capacity
         await asyncio.gather(*(one() for _ in range(300)))
-        assert first.most <= 3 and other.most == 2 and first.served + other.served > 230
+        assert first.most <= 3 and other.most == 2
         await clean(sched)
     asyncio.run(run())
 
