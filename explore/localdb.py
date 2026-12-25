@@ -63,11 +63,11 @@ for s in ["CREATE DATABASE Shop COLLATE Vietnamese_CI_AS", "CREATE LOGIN reader 
 b = con("boss", "Bs!12345678x", db="Shop", autocommit=True)
 setup = """
 CREATE TABLE dbo.Customers(CustomerId int IDENTITY PRIMARY KEY, Name nvarchar(80) NOT NULL, City varchar(40) NULL, Utf varchar(80) COLLATE Latin1_General_100_CI_AS_SC_UTF8 NULL, Latin varchar(40) COLLATE SQL_Latin1_General_CP1_CI_AS NULL, Salary money NULL)
-CREATE TABLE dbo.Orders(OrderId int IDENTITY(10248,1) PRIMARY KEY, CustomerId int NOT NULL REFERENCES dbo.Customers(CustomerId), OrderDate datetime NOT NULL, Shipped date NULL, At2 datetime2 NULL, Off datetimeoffset NULL, T time NULL, Total decimal(18,2) NULL, M money NULL, F float NULL, Paid bit NULL, G uniqueidentifier NULL, X xml NULL, B varbinary(10) NULL, H hierarchyid NULL, [Ngày đặt] date NULL, [Weird]]Name] int NULL, Long nvarchar(max) NULL, Old ntext NULL)
+CREATE TABLE dbo.Orders(OrderId int IDENTITY(10248,1) PRIMARY KEY, CustomerId int NOT NULL REFERENCES dbo.Customers(CustomerId), OrderDate datetime NOT NULL, Shipped date NULL, At2 datetime2 NULL, Offs datetimeoffset NULL, T time NULL, Total decimal(18,2) NULL, M money NULL, F float NULL, Paid bit NULL, G uniqueidentifier NULL, X xml NULL, B varbinary(10) NULL, H hierarchyid NULL, [Ngày đặt] date NULL, [Weird]]Name] int NULL, Long nvarchar(max) NULL, Old ntext NULL)
 CREATE TABLE dbo.Secret(Id int, Pin nvarchar(20))
 CREATE TABLE dbo.Lines(LineId int IDENTITY PRIMARY KEY, OrderId int REFERENCES dbo.Orders(OrderId), Qty int)
 INSERT dbo.Customers(Name,City,Utf,Latin,Salary) VALUES (N'Nguyễn Văn Ánh',N'Hà Nội',N'Nguyễn đ ₫ 🙂',N'café',12.5),(N'Trần Thị B',N'Đà Nẵng',N'x',N'O''Brien',7)
-INSERT dbo.Orders(CustomerId,OrderDate,Shipped,At2,Off,T,Total,M,F,Paid,G,X,B,H,[Ngày đặt],[Weird]]Name],Long,Old) VALUES (1,'2026-01-05T23:59:59.997','2026-01-06','2026-01-05T10:11:12.1234567','2026-01-05T23:30:00+07:00','10:11:12',1234567890123456.78,99.9999,0.1,1,NEWID(),N'<a>đ</a>',0x0102,'/1/','2026-02-03',5,REPLICATE(CAST(N'đ' AS nvarchar(max)),9000),N'cũ'),(2,'2026-02-01',NULL,NULL,NULL,NULL,NULL,NULL,NULL,0,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL)
+INSERT dbo.Orders(CustomerId,OrderDate,Shipped,At2,Offs,T,Total,M,F,Paid,G,X,B,H,[Ngày đặt],[Weird]]Name],Long,Old) VALUES (1,'2026-01-05T23:59:59.997','2026-01-06','2026-01-05T10:11:12.1234567','2026-01-05T23:30:00+07:00','10:11:12',1234567890123456.78,99.9999,0.1,1,NEWID(),N'<a>đ</a>',0x0102,'/1/','2026-02-03',5,REPLICATE(CAST(N'đ' AS nvarchar(max)),9000),N'cũ'),(2,'2026-02-01',NULL,NULL,NULL,NULL,NULL,NULL,NULL,0,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL)
 INSERT dbo.Lines(OrderId,Qty) VALUES (10248,3),(10248,4),(10249,5)
 """
 show("setup", lambda: q(b, setup))
@@ -89,7 +89,7 @@ for who, pw in (("reader", "Rd!12345678x"), ("writer", "Wr!12345678x")):
     show(who + " fks", lambda: q(r, "SELECT OBJECT_NAME(parent_object_id),OBJECT_NAME(referenced_object_id),parent_column_id,referenced_column_id FROM sys.foreign_key_columns"))
     show(who + " pk", lambda: q(r, "SELECT OBJECT_NAME(ic.object_id),ic.column_id FROM sys.index_columns ic JOIN sys.indexes i ON i.object_id=ic.object_id AND i.index_id=ic.index_id WHERE i.is_primary_key=1"))
 r = con("reader", "Rd!12345678x", "Shop")
-show("types", lambda: q(r, "SELECT OrderDate,Shipped,At2,Off,T,Total,M,F,Paid,G,X,B,LEN(Long),Old,[Ngày đặt],[Weird]]Name] FROM dbo.Orders"))
+show("types", lambda: q(r, "SELECT OrderDate,Shipped,At2,Offs,T,Total,M,F,Paid,G,X,B,LEN(Long),Old,[Ngày đặt],[Weird]]Name] FROM dbo.Orders"))
 show("text raw", lambda: q(r, "SELECT Name,City,Utf,Latin FROM dbo.Customers"))
 show("text cast", lambda: q(r, "SELECT CAST(Name AS nvarchar(4000)),CAST(City AS nvarchar(4000)),CAST(Utf AS nvarchar(4000)),CAST(Latin AS nvarchar(4000)) FROM dbo.Customers"))
 import unicodedata as u
@@ -123,6 +123,14 @@ def locked():
     finally: print("   took", round(time.time() - t, 1)); w.rollback()
 show("locked", locked)
 show("iso", lambda: q(r, "SELECT CONVERT(char(7),OrderDate,126),CONVERT(char(10),OrderDate,126),CONCAT(YEAR(DATEADD(day,26-DATEPART(iso_week,OrderDate),OrderDate)),'-W',RIGHT(CONCAT('0',DATEPART(iso_week,OrderDate)),2)) FROM dbo.Orders"))
+show("money math", lambda: q(r, "SELECT SUM(Total),SUM(CAST(M AS decimal(38,4))),AVG(CAST(CustomerId AS decimal(38,10))),SUM(F),SUM(SUM(Total)) OVER(),COUNT(*) OVER() FROM dbo.Orders GROUP BY CustomerId"))
+show("grouping", lambda: q(r, "SELECT k,a,GROUPING(a),SUM(v),COUNT_BIG(*) FROM (SELECT CONVERT(char(7),t0.OrderDate,126) AS k, t1.City AS a, t0.Total AS v FROM dbo.Orders AS t0 LEFT JOIN dbo.Customers AS t1 ON t1.CustomerId=t0.CustomerId) q GROUP BY GROUPING SETS ((k,a),(k))"))
+show("text group", lambda: q(r, "SELECT k, COUNT_BIG(*), COUNT(DISTINCT k) FROM (SELECT CAST(Long AS nvarchar(max)) AS k FROM dbo.Orders) q GROUP BY k"))
+show("rowcount set", lambda: q(r, "SET LOCK_TIMEOUT 5000; SET DEADLOCK_PRIORITY LOW"))
+show("two statements", lambda: q(r, "SELECT 1; SELECT 2"))
+show("bad column", lambda: q(r, "SELECT Nope FROM dbo.Orders"))
+show("divide", lambda: q(r, "SELECT CAST('x' AS int)"))
+show("accent", lambda: q(r, "SELECT COUNT(*) FROM dbo.Customers WHERE Name COLLATE Latin1_General_100_CI_AI LIKE %s", "%nguyen van%"))
 show("compat", lambda: q(r, "SELECT compatibility_level, collation_name FROM sys.databases WHERE name=DB_NAME()"))
 for enc in ("off", "request", "require"):
     show("encryption " + enc, lambda: q(con("boss", "Bs!12345678x", db="master", encryption=enc), "SELECT encrypt_option FROM sys.dm_exec_connections WHERE session_id=@@SPID"))
