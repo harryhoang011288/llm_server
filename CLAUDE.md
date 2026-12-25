@@ -87,7 +87,7 @@ a change there (names in `llmserver/` stand without the folder):
 
 `tests/conftest.py` starts real servers in temporary folders, and `tests/fakes/` stands in for the engine, Hugging Face, web search
 and Tailscale. `python tools/code_map.py tests/` says what each test file covers. `tools/benchmark*.py` and `tools/load_peak.py` measure a running
-server. Workflows in `.github/workflows/`: `check.yml` (every pull request and push), `install-tests.yml` (real installs on Linux
+server, and `tools/office_agent.py` is a sample client of `/mcp` that several Office tests use. Workflows in `.github/workflows/`: `check.yml` (every pull request and push), `install-tests.yml` (real installs on Linux
 and Windows Server: weekly, and when installer files change), `newest.yml` and `release.yml` (the installers as downloads),
 `packages.yml` (newer package versions as a pull request on Mondays).
 

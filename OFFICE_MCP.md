@@ -286,15 +286,15 @@ python -m pip install -r requirements.txt
 python llm_server.py serve --model /path/to/model.gguf --llama-server /path/to/llama-server --config config.json
 ```
 
-In another terminal, run the reference client. It uses the same server for MCP, chat, uploads and
-downloads. The default base URL is `http://127.0.0.1:8000`. Set `--url` and the environment variable
+In another terminal, run the sample client. It comes with the source, not with an installed server, and
+uses the same server for MCP, chat, uploads and downloads. The default base URL is `http://127.0.0.1:8000`. Set `--url` and the environment variable
 `LLM_API_KEY` for a remote account.
 
 ```sh
-python -m llmserver.office_agent --upload sales.xlsx --report \
+python tools/office_agent.py --upload sales.xlsx --report \
   "Rank the top five departments by total revenue and prepare a chart, Word report and PDF."
 
-python -m llmserver.office_agent --tools find_files,inspect_file \
+python tools/office_agent.py --tools find_files,inspect_file \
   "Which files have sales in the filename? Include their sizes."
 ```
 
@@ -311,7 +311,7 @@ for multiple files. Planned results include steps, completed tool events, an ans
 artifact references. A denied or failed step never restarts the request in the general loop.
 
 ```sh
-python -m llmserver.office_agent --plan --upload Sales.xlsx \
+python tools/office_agent.py --plan --upload Sales.xlsx \
   "Filter Revenue over 1000, create a chart of Revenue by Department and a Word report with a PDF copy."
 ```
 

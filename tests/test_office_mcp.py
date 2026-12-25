@@ -15,10 +15,10 @@ from pptx import Presentation
 from pypdf import PdfReader
 
 from conftest import FAKE_ENGINE, set_password
-from llmserver.office_agent import run
 from llmserver.office_catalog import TOOLS
 from llmserver.office_endpoint import CallLimit
 from llmserver.office_pool import FAMILIES, PUBLIC, encode
+from tools.office_agent import run
 
 BASE_NAMES = set("""file_list file_search file_info file_read_text file_convert excel_inspect excel_read
 excel_create excel_write data_profile data_filter data_aggregate chart_create word_read word_create

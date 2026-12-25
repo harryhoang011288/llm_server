@@ -6,8 +6,8 @@ from types import SimpleNamespace
 import httpx2
 import pytest
 
-from llmserver import office_agent
 from llmserver.tool_contract import arguments
+from tools import office_agent
 from test_office_mcp import upload
 
 

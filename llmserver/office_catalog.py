@@ -826,7 +826,7 @@ class Selection:
 
 
 EVERYTHING = Selection(frozenset())
-CLASSIC = Selection(frozenset({"classic"}))     # the older tools only: web chat's own steps, llmserver/office_agent.py
+CLASSIC = Selection(frozenset({"classic"}))     # the older tools only: web chat's own steps, tools/office_agent.py
 
 
 def selected(values):
