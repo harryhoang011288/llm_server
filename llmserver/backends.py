@@ -851,6 +851,11 @@ class ModelHolder(Backend):
                 except httpx.ConnectError:  # it no longer listens, so it never got this chat
                     if not ends(b, self, cancel):
                         raise
+                except (httpx.NetworkError, httpx.RemoteProtocolError, IncompleteGeneration):
+                    # Cut off. It isn't sent again, since it could be what crashed the engine. It keeps its place until
+                    # the crash shows: the next chat could still find the engine listening, and be cut off as well.
+                    ends(b, self, cancel, 2)
+                    raise
             elif self.status == "error" or time.monotonic() >= end or cancel.is_set() or self._closing.is_set():
                 raise RuntimeError(self.error or "Model is still loading")
             else:

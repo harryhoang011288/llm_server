@@ -123,6 +123,9 @@ class EmbedHolder:
             except httpx.ConnectError:  # it no longer listens, so it never got these texts
                 if not ends(b, self) or self._closing.is_set():
                     raise
+            except (httpx.NetworkError, httpx.RemoteProtocolError):     # cut off: see ModelHolder.stream
+                ends(b, self, seconds=2)
+                raise
             end = time.monotonic() + LOADING_WAIT
             while self.status == "loading" and time.monotonic() < end and not self._closing.is_set():
                 time.sleep(0.1)

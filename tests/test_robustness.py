@@ -159,11 +159,11 @@ def test_embedding_engine_is_retried_after_a_failed_load(monkeypatch):
 
 
 @pytest.fixture
-def embed_holder(tmp_path, monkeypatch):
+def embed_holder(tmp_path, monkeypatch, request):
     """The embedding engine as the server runs it, with a short pause before a restart."""
     from llmserver import embeddings
     monkeypatch.setattr(embeddings, "WATCHDOG_BACKOFF", [0.1])
-    monkeypatch.setenv("FAKE_SLOW_EXIT", "1")
+    monkeypatch.setenv(getattr(request, "param", "FAKE_SLOW_EXIT"), "1")
     holder = embeddings.EmbedHolder(SimpleNamespace(
         embed_model="e.gguf", llama_server=os.path.join(ROOT, "tests", "fakes", "fake_llama_server.py"), gpu_layers=0,
         log_dir=str(tmp_path)))
@@ -203,6 +203,19 @@ def test_texts_wait_for_the_next_embedding_engine(embed_holder):
         with pytest.raises(httpx.TransportError):
             cut_off.result()
     assert embed_holder.restarts == 1
+
+
+@pytest.mark.parametrize("embed_holder", ["FAKE_OPEN_DOOR"], indirect=True)
+def test_the_next_texts_do_not_reach_a_crashing_engine(embed_holder):
+    """The text that a crash cuts off keeps its place in the line until the crash shows, even if the engine still listens."""
+    first = embed_holder.backend
+    with ThreadPoolExecutor() as pool:
+        cut_off = pool.submit(embed_holder.embed, ["slow embedding input"])
+        assert until(lambda: '"embed"' in first._log_tail())
+        first.proc.terminate()
+        with pytest.raises(httpx.TransportError):
+            cut_off.result()
+        assert embed_holder.embed(["hi"]) == [[2.0, 0.5, -0.5]]
 
 
 def test_indexing_goes_on_after_a_database_error(tmp_path, monkeypatch):

@@ -38,7 +38,6 @@ def register(app, deps):
             raise HTTPException(status_code=404, detail="The knowledge base is not enabled")
         return shared.KB
 
-    @app.get("/app/v1/kb")
     @app.get("/api/kb")
     def kb_overview(request: Request, collection: Optional[str] = None):
         k = kb()
@@ -52,7 +51,6 @@ def register(app, deps):
         return {"collections": collections, "docs": docs, "can_edit": can_edit, "can_watch": can_edit and request.state.via == "local",
                 "embeddings": embedder.status if embedder else "off"}
 
-    @app.post("/app/v1/kb/collections")
     @app.post("/api/kb/collections")
     def kb_create(body: dict, request: Request):
         owner_only(request)
@@ -62,7 +60,6 @@ def register(app, deps):
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
 
-    @app.patch("/app/v1/kb/collections/{name}")
     @app.patch("/api/kb/collections/{name}")
     def kb_change_collection(name: str, body: dict, request: Request):
         """{shared?: whether members may search it, folder?: a path to keep it in step with, or null}"""
@@ -85,7 +82,6 @@ def register(app, deps):
         request.state.about = ": ".join(done)
         return {"ok": True}
 
-    @app.delete("/app/v1/kb/collections/{name}")
     @app.delete("/api/kb/collections/{name}")
     def kb_delete_collection(name: str, request: Request):
         owner_only(request)
@@ -93,7 +89,6 @@ def register(app, deps):
         kb().delete_collection(name)
         return {"ok": True}
 
-    @app.post("/app/v1/kb/upload")
     @app.post("/api/kb/upload")
     async def kb_upload(request: Request, collection: str = Form(...), files: List[UploadFile] = File(...)):
         owner_only(request)
@@ -108,7 +103,6 @@ def register(app, deps):
         request.state.about = f"{collection}: {', '.join(names)}" if names else None
         return {"added": added, "errors": errors}
 
-    @app.delete("/app/v1/kb/docs/{did}")
     @app.delete("/api/kb/docs/{did}")
     def kb_delete_doc(did: str, request: Request):
         owner_only(request)
@@ -118,7 +112,6 @@ def register(app, deps):
             raise HTTPException(status_code=404, detail=str(e))
         return {"ok": True}
 
-    @app.post("/app/v1/kb/docs/{did}/reindex")
     @app.post("/api/kb/docs/{did}/reindex")
     def kb_reindex(did: str, request: Request):
         owner_only(request)
@@ -128,7 +121,6 @@ def register(app, deps):
             raise HTTPException(status_code=404, detail=str(e))
         return {"ok": True}
 
-    @app.get("/app/v1/kb/file/{did}")
     @app.get("/api/kb/file/{did}")
     def kb_file(did: str, request: Request):
         try:

@@ -39,7 +39,7 @@ READS = {("POST", "/api/settings/check-update"), ("POST", "/api/me/second-step/n
 
 def record(accounts, request, status, ip):
     """After a request: writes it down if it changed something and worked."""
-    path = getattr(request.scope.get("route"), "path", "").replace("/app/v1/", "/api/", 1)
+    path = getattr(request.scope.get("route"), "path", "")
     action = ACTIONS.get((request.method, path))
     about = getattr(request.state, "about", "")
     if not action or status >= 400 or about is None:

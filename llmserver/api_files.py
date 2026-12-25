@@ -58,7 +58,6 @@ def register(app, deps):
             raise HTTPException(status_code=404, detail="File storage is off on this server")
         return shared.FILES
 
-    @app.get("/app/v1/files")
     @app.get("/api/files")
     def my_files(request: Request):
         """Files this account has: attachments kept for tools and files tools made."""
@@ -66,7 +65,6 @@ def register(app, deps):
         return {"files": [FileStore.public(m) for m in store.list(user_of(request)["id"])],
                 "keep_days": round(store.keep / 86400, 2), "quota_mb": round(store.quota / 1048576)}
 
-    @app.get("/app/v1/files/{fid}")
     @app.get("/api/files/{fid}")
     def get_file(fid: str, request: Request):
         """Downloads one of this account's files (never someone else's). Always as an attachment,
@@ -83,7 +81,6 @@ def register(app, deps):
                             headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store",
                                      "Content-Security-Policy": "sandbox; default-src 'none'"})
 
-    @app.delete("/app/v1/files/{fid}")
     @app.delete("/api/files/{fid}")
     def delete_file(fid: str, request: Request):
         if not files_on().delete(user_of(request)["id"], fid):
