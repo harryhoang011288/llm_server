@@ -376,12 +376,54 @@ def test_switching_collections_while_files_load(browser, make_server):
       clearTimeout(kbTimer);
       return [...document.querySelectorAll("#kbDocs .n")].map(x => x.textContent);
     }""")
-    assert names == ["B.pdf", "B2.pdf", "B3.pdf"]
-    states = [x.inner_text() for x in pg.locator("#kbDocs .sz").all()]
-    assert states[1].endswith("2 scanned pages not read") and states[2] == "reading scanned pages, 3 of 5 done…"
+    assert names == ["B3.pdf", "B2.pdf", "B.pdf"]   # what needs a look comes first
+    states = [x.inner_text() for x in pg.locator("#kbDocs .meta").all()]
+    assert states[0] == "reading scanned pages, 3 of 5 done…" and states[1].endswith("2 scanned pages not read")
     # an action that fails says so
     pg.evaluate("() => { const b = btn('x', async () => { throw new Error('disk full'); }); document.body.append(b); b.click(); }")
     assert pg.inner_text("dialog.alert p") == "disk full"
+
+
+def test_knowledge_page(browser, make_server, docs, tmp_path):
+    s = make_server("--model", "echo")
+    folder = tmp_path / "Work"
+    folder.mkdir()
+    (folder / "Opening hours.txt").write_text("The warehouse opens at half past seven.")
+    (folder / "movie.avi").write_bytes(b"x")
+    pg = browser.new_context(viewport={"width": 1100, "height": 900}).new_page()
+    pg.goto(s.url + "/")
+    ready(pg)
+    pg.evaluate("openKb()")
+    pg.click("#kbNewColl")
+    pg.fill("dialog.alert input", "Work")
+    pg.click("dialog.alert button:text-is('Create')")
+    pg.wait_for_selector("#kbSettings:visible")
+    assert not pg.is_checked("#kbShared")   # members see it when it is shared
+    pg.check("#kbShared")
+    pg.wait_for_function("kbCollections[0].shared")
+    pg.click("#kbFolder")
+    pg.fill("dialog.alert input", str(folder))
+    pg.click("dialog.alert button:text-is('Follow')")
+    pg.wait_for_function("document.querySelector('#kbDocs .n')?.textContent === 'Opening hours.txt'", timeout=20_000)
+    pg.wait_for_function("document.querySelector('#kbFolderText').textContent.includes('1 file left out: movie.avi')")
+    pg.wait_for_function("!document.querySelector('#kbDocs .st-busy')")
+    pg.fill("#kbQuery", "when does the wàrehouse open")
+    pg.press("#kbQuery", "Enter")
+    pg.wait_for_selector("#kbFound .found")
+    assert pg.inner_text("#kbFound a") == "Opening hours.txt" and "warehouse" in pg.locator("#kbFound mark").all_inner_texts()
+    if os.environ.get("SHOTS"):
+        pg.screenshot(path=os.environ["SHOTS"] + "/kb-wide.png")
+        pg.set_viewport_size({"width": 390, "height": 844})
+        pg.wait_for_timeout(400)
+        pg.screenshot(path=os.environ["SHOTS"] + "/kb-phone.png")
+        pg.set_viewport_size({"width": 1100, "height": 900})
+    pg.fill("#kbQuery", "zebra")
+    pg.press("#kbQuery", "Enter")
+    pg.wait_for_selector("#kbFound .hint")
+    pg.click("#kbFolder")
+    pg.click("dialog.alert button:text-is('Stop following')")
+    pg.wait_for_function("document.querySelector('#kbFolderText').textContent.startsWith('New and changed')")
+    assert pg.locator("#kbDocs .n").count() == 1
 
 
 def test_document_answer_has_citations(browser, make_server, docs):

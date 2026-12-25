@@ -623,6 +623,12 @@ table.stats .n { text-align: right; white-space: nowrap; font-variant-numeric: t
 /* Two smaller windows: compare answers, and the passage a source was found in */
 .answerCompare, .passage { width: min(1040px, calc(100vw - 32px)); max-width: none; max-height: calc(100dvh - 64px); padding: 14px 18px 18px; border: 0; border-radius: 22px; background: var(--panel); box-shadow: var(--lift); }
 .passage { width: min(620px, calc(100vw - 32px)); }
+#kbFound:not(:empty) { margin: 12px 0 20px; }
+#kbTry { margin-top: 20px; }
+#kbFound .found { padding: 12px 16px; }
+#kbFound .found > a { font-weight: 600; overflow-wrap: anywhere; }
+#kbFound blockquote { margin: 6px 0 0; color: var(--muted); font-size: var(--small); line-height: 1.5; overflow-wrap: anywhere; white-space: pre-wrap; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 5; overflow: hidden; }
+#kbDocs .warned { color: var(--warn); }
 :is(.answerCompare, .passage) > .bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 .passage .bar a { min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
 .passage blockquote { margin: 0; padding: 16px; border-radius: 14px; background: var(--cell); line-height: 1.6; overflow-wrap: anywhere; white-space: pre-wrap; }

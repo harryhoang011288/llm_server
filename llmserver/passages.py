@@ -6,7 +6,7 @@ import re
 from collections import Counter
 from itertools import groupby
 
-from .extract import FileError, PICTURE_EXTS, TEXT_EXTS, _decode_text, extract_text, open_word, pdf_pages, sheet_rows
+from .extract import FileError, MAX_ROWS, PICTURE_EXTS, TEXT_EXTS, _decode_text, extract_text, open_word, pdf_pages, sheet_rows
 
 LAYOUT = 1       # raise it when passages change: documents split by an older version are indexed again at start
 SIZE = 900       # characters in a passage
@@ -328,7 +328,9 @@ def _csv(text):
 
 
 def _workbook(data):
-    for title, rows, _ in sheet_rows(data):
+    for title, rows, cut in sheet_rows(data):
+        if cut:
+            yield "note", f"Only the first {MAX_ROWS:,} rows of the sheet “{title}” can be found. Totals use all of them."
         if any(rows):
             yield "heading", (0, title)
             yield "table", rows
@@ -336,7 +338,7 @@ def _workbook(data):
 
 def blocks(filename, data, read=None):
     """The parts of a file in reading order: ("page", number), ("heading", (level, text)), ("text", text), ("table", rows)
-    and ("scan", number) for a page that is a picture. `read`: {page: its text in Markdown} for those already read."""
+    ("scan", number) for a page that is a picture, and ("note", text) for something that is left out. `read`: {page: its text in Markdown} for those already read."""
     read = read or {}
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
     readers = {"docx": _word, "pdf": lambda data: _pdf(data, read), "xlsx": _workbook, "xlsm": _workbook, "pptx": _slides}
@@ -551,10 +553,11 @@ def passages(filename, data, read=None):
 
 
 def index(filename, data, read=None):
-    """(its passages, the numbers of the scanned pages that are not in `read`)"""
+    """(its passages, the numbers of the scanned pages that are not in `read`, what else is left out)"""
     try:
         parts = blocks(filename, data, read)
-        return split(filename, [p for p in parts if p[0] != "scan"]), [number for kind, number in parts if kind == "scan"]
+        return (split(filename, [p for p in parts if p[0] not in ("scan", "note")]), [number for kind, number in parts if kind == "scan"],
+                " ".join(text for kind, text in parts if kind == "note"))
     except FileError:
         raise
     except Exception as exc:

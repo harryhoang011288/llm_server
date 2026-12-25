@@ -180,6 +180,7 @@ working for tests and scripts.
 | `knowledge.py` | `KnowledgeBase`, `docs_tool()` | Collections, upload, background indexing, hybrid search. |
 | `scans.py` | `ScanReader` | Has the chat model read scanned pages for the knowledge base, in the background. |
 | `library.py` | `Library` | Whole documents and exact figures from the knowledge base for a chat: `read_document`, `analyze_table`. |
+| `folders.py` | `FolderWatch`, `check()` | Keeps a collection in step with a folder on the server's machine. |
 | `passages.py` | `blocks()`, `split()`, `passages()` | What a document is made of (headings, text, tables) and the passages the knowledge base searches. |
 | `knowledge_mcp.py` | `search()`, `schema()` | Document search as a tool on `/mcp`. |
 | `tools.py`, `tool_files.py`, `builtin_tools.py`, `tool_registry.py` | `Tool`, `ToolContext`, `AttachedFile`, `FileStore`, `ToolRegistry` | Tool limits and context, files tools read and write, calculator / get_datetime / read_url, plugin loading (data folder + `office_tools/`). |
@@ -381,7 +382,8 @@ forwarding headers are believed.
 | Chat, Ollama, embeddings, files | ✓ | ✓ | ✓ (limits apply) |
 | Own chats (`/api/chats`), `/api/me` | ✓ | ✓ | ✓ |
 | Knowledge base: list, open file, search | ✓ all | ✓ all | Allowed collections only |
-| Knowledge base: create/upload/delete/reindex | ✓ | ✗ | ✗ |
+| Knowledge base: create/share/upload/delete/reindex | ✓ | ✗ | ✗ |
+| Knowledge base: follow a folder | ✓ on the machine itself | ✗ | ✗ |
 | Models, downloads, Hugging Face search | ✓ | ✗ | ✗ |
 | Users, keys, settings, connect info, remote info | ✓ | ✗ | ✗ |
 | Monitor and `/metrics`, backups, self-check, turning tools on and off | ✓ | ✗ | ✗ |
@@ -408,7 +410,7 @@ Admin-only paths are enforced centrally in the middleware (`ADMIN_PATHS` =
 | `tokens_per_day` | 200,000 | `429` when today's prompt+completion tokens reach the limit. |
 | `chats_mb` | 500 | Total size of the member's saved chats (`chat_meta.bytes`, `chat_store.check_room`). A save or a new background turn that would grow past it is refused (`400` / `413`); shrinking, deleting and the end of a reply already being written always work. `null` = no limit. |
 | `web` | on | If off, `web_search` is silently disabled. |
-| `docs` / `collections` | on / all | KB tool and search restricted to allowed collections. |
+| `docs` / `collections` | on / shared | KB tool and search restricted to allowed collections: the listed ones, or without a list the ones shared with members. |
 | `uploads` | on | If off, image parts → `403`; `/v1/files/extract` → `403`. |
 | `thinking` | on | If off, `enable_thinking` forced to `false`. |
 | `tools` | all (`null`) | Server tools this member may use: `null` = every tool the admin has switched on, or a list of names. Tools with `REQUIRES = "web"` (e.g. `read_url`) also need `web`. The app's own tools (`tools` in the request) are never limited: they run in the app. |
@@ -707,7 +709,8 @@ CREATE TABLE docs (
   status TEXT,          -- queued | indexing | ready | error
   error TEXT, chunks INTEGER DEFAULT 0,
   embed_model TEXT,     -- NULL = keyword-only index
-  layout INTEGER        -- passages.LAYOUT when it was split; NULL = by an older version
+  layout INTEGER,       -- passages.LAYOUT when it was split; NULL = by an older version
+  note TEXT             -- what a search can't find, e.g. the rows after the first 5,000; NULL = nothing
 );
 CREATE TABLE chunks (
   id INTEGER PRIMARY KEY AUTOINCREMENT, doc_id TEXT, collection TEXT,
@@ -724,6 +727,10 @@ CREATE TABLE scans (                         -- pages that are pictures; deleted
   text TEXT,                                 -- Markdown from the model; NULL = not read yet, '' = nothing on it
   done INTEGER, tries INTEGER, model TEXT,   -- done = 0 with a text: to be read again
   PRIMARY KEY (doc_id, page));
+-- Beside `collections`, because older versions insert two columns there. No row = shared, no folder.
+CREATE TABLE collection_settings (name TEXT PRIMARY KEY, hidden INTEGER DEFAULT 0, folder TEXT);
+CREATE TABLE watched_files (collection TEXT, file TEXT, size INTEGER, changed REAL, PRIMARY KEY (collection, file));
+CREATE TABLE former_docs (id TEXT PRIMARY KEY, collection TEXT, name TEXT);   -- ids of replaced and deleted documents
 -- triggers chunks_ai / chunks_ad keep chunks_fts in sync; they index heading and text together, with đ as d
 -- (the tokenizer removes all other accents). PRAGMA user_version = knowledge.WORDS; when lower, the words are indexed again at start.
 ```
@@ -1110,13 +1117,14 @@ An omitted, null or empty-string `format` leaves output unconstrained.
 
 | Method | Path | Who | Description |
 |---|---|---|---|
-| GET | `/api/kb?collection=` | user | Collections and documents (filtered to allowed), `can_edit`, embeddings status. A document with scanned pages has `scans: {pages, read, failed}`. |
-| POST | `/api/kb/collections` | admin | `{name}` (letters, digits, space, `.`, `-`, max 40). |
+| GET | `/api/kb?collection=` | user | Collections and documents (filtered to allowed), `can_edit`, embeddings status. A document with scanned pages has `scans: {pages, read, failed}`, one with rows left out a `note`. A collection has `shared` and, for admins, `folder: {path, checked, files, waiting, skipped, skipped_names, problem}`. `can_watch`: this request may choose a folder. |
+| POST | `/api/kb/collections` | admin | `{name, shared?=false}` (letters, digits, space, `.`, `-`, max 40). |
+| PATCH | `/api/kb/collections/{name}` | admin | `{shared?, folder?}`. `folder`: full path or `null`, `403` unless the request comes from the machine itself. |
 | DELETE | `/api/kb/collections/{name}` | admin | Deletes files and index. A name that isn't a collection deletes nothing. |
 | POST | `/api/kb/upload` | admin | Multipart `collection`, `files[]`; same name replaces; returns `{added, errors}`. |
 | DELETE | `/api/kb/docs/{id}` | admin | |
 | POST | `/api/kb/docs/{id}/reindex` | admin | |
-| GET | `/api/kb/file/{id}` | allowed users | Original file, inline. |
+| GET | `/api/kb/file/{id}` | allowed users | Original file, inline. The id of a replaced document opens the current one of that name. |
 
 ### 7.5 Model manager
 
@@ -1575,6 +1583,17 @@ deleting the current version cancels its pending replacement.
   - Measured on 2026-12-25 with 13 office files made for it (handbooks, price lists, contracts; English and
     Vietnamese) and 177 questions, nomic-embed v1.5: the right passage was among the five for 122 questions with
     the older splitting and for all 177 now. As PDFs: 161 and 172. 1,200 questions on Wikipedia articles: 78% and 81%.
+- **Folders** (`folders.py`): `FolderWatch.run` is a task beside the requests that calls `check()` for every followed folder
+  once a minute, and soon after one is chosen. Size and time of change in `watched_files` tell what is new. A file waits until
+  its last change is `SETTLED` = 5 s old. The document is named after the file and the folders below the followed one
+  ("2026 - Contract.docx"). Links, hidden files and Office's `~$` files are left out. Nothing is taken out while a part of the folder
+  can't be read, or when all files are gone at once. A document deleted in the page comes back only when its file changes.
+  Only a request from the machine itself may choose a folder: the server reads it with its own rights, which are more than a
+  signed-in admin has from elsewhere.
+- **Sharing**: `create_collection` hides a new collection from members (`collection_settings.hidden`). `allowed_collections`
+  gives a member the collections picked for them or, without a list, those that are shared.
+- **Links that last**: `former_docs` keeps the ids of replaced and deleted documents, and `find_doc` leads them to the current
+  document with that name in that collection.
 - **Scans** (`scans.py`): `ScanReader.run` is a task beside the requests. It takes the document with the fewest pages left,
   has a document worker draw the page (JPEG, 1,280 pixels on the longer side, about 1,300 tokens), and asks the chat
   model for its text as `background` work in the scheduler, thinking off, temperature 0. When another request waits, the page is
@@ -2588,7 +2607,7 @@ each with its own temporary folder, and replace external systems with fakes:
 | `test_response*.py` | `/v1/responses`: streams, saved responses, history and function calls |
 | `test_generation*.py`, `test_fair_line.py`, `test_inference_permits.py`, `test_shared_context.py`, `test_slot_capacity.py`, `test_load_policy.py`, `test_workflow_capacity.py`, `test_scheduler_backups.py` | The line for the model: turns, permits per round, shared context, cancelling, slow readers |
 | `test_long_waits.py`, `test_reading_steps.py`, `test_overflow.py`, `test_tuning.py`, `test_cache_controls.py`, `test_monitoring.py` | Signs of life while waiting, long documents beside other replies and `measure`, a second GPU or server, engine settings, live numbers |
-| `test_passages.py`, `test_scans.py`, `test_local_ocr.py`, `test_knowledge_mcp.py`, `test_grounding.py`, `test_comparisons.py`, `test_document_queue.py` | Knowledge base: passages, scanned pages, search on `/mcp`, evidence for the model, the queue for reading documents |
+| `test_passages.py`, `test_folders.py`, `test_scans.py`, `test_local_ocr.py`, `test_knowledge_mcp.py`, `test_grounding.py`, `test_comparisons.py`, `test_document_queue.py` | Knowledge base: passages, watched folders and sharing, scanned pages, search on `/mcp`, evidence for the model, the queue for reading documents |
 | `test_api_*.py`, `test_app_runs.py`, `test_key_usage.py`, `test_quota.py`, `test_usage_batch.py`, `test_settings.py` | What apps and the page send and get, background runs, keys, daily limits and their accounting, the table of settings |
 | `test_durability.py`, `test_reliability.py`, `test_robustness.py`, `test_handover.py`, `test_takeover.py`, `test_releases.py` | Faults, restarts and hostile pages; updates that keep the port open and the model loaded, and go back when they fail |
 | `test_performance.py`, `test_peak_load.py`, `test_peak_storage.py`, `test_quality.py`, `test_workflow_benchmark.py` | Speed limits with the test engine, the load driver, storage under load, and the benchmarks' own scoring |

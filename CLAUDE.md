@@ -85,6 +85,7 @@ llmserver/               The application, one module per area:
   knowledge.py             KnowledgeBase, docs_tool
   library.py               Library: read_document and analyze_table over the knowledge base in a chat (whole files, exact totals)
   scans.py                 ScanReader: the chat model reads scanned pages of the knowledge base, as background work
+  folders.py               FolderWatch: keeps a collection in step with a folder on the server's machine
   passages.py              splits a document for the knowledge base: headings and column names stay with each passage (raise LAYOUT
                            when that changes)
   knowledge_mcp.py         search_knowledge_base, the document search offered on /mcp beside the Office tools
@@ -187,6 +188,7 @@ tests/test_auth.py       PC-only default, sessions, lockout (slow), keys, member
 tests/test_search_models_kb.py  Web search loop, model manager, knowledge base
 tests/test_library.py    Whole documents in a chat: what is offered, long ones in parts, figures from spreadsheets, names
 tests/test_scans.py      Scanned pages: read by the chat model or Windows OCR, giving way to chats, old databases
+tests/test_folders.py    Watched folders, collections shared with members, links to replaced files, notes on rows left out
 tests/test_passages.py   How documents are split: headings, tables, PDF pages, index upgrade
 tests/test_knowledge_mcp.py  Document search on /mcp: what a real MCP client finds, and who may search what
 tests/test_ops.py        Watchdogs, supervisor, tray logic + engine updater, installer build, PowerShell parse
