@@ -177,6 +177,10 @@ class Select:
         return (f" FROM {self.table(self.source.table)} AS t0" + "".join(self.joins)
                 + (" WHERE " + " AND ".join(self.where) if self.where else ""))
 
+    def one(self):
+        """1 for each row. It names a column, because a login that may read only some of them can't count rows without one."""
+        return f"CASE WHEN {self.column(0)} IS NULL THEN 1 ELSE 1 END"
+
     def param(self, value):
         self.params.append(value)
         return "%s"
@@ -241,7 +245,7 @@ class Select:
     def measure(self, func, i):
         """(what to put in the inner SELECT as v, the function over it)"""
         if i is None or func == "count":
-            return ("1" if i is None else self.value(i)), "COUNT_BIG(v)"
+            return (self.one() if i is None else self.value(i)), "COUNT_BIG(v)"
         c, name, sql = self.source.fields[i].column, self.source.header[i], self.value(i)
         if func == "count_distinct":
             return sql, "COUNT_BIG(DISTINCT v)"
@@ -343,7 +347,7 @@ class Lookup:
     # -------------------------------------------------------------- operations
     def describe(self):
         source, shown = self.source, list(self.source.own())[:60]
-        count = self.rows(f"SELECT COUNT_BIG(*){self.select.body()}")[0][0]
+        count = self.rows(f"SELECT COUNT_BIG({self.select.one()}){self.select.body()}")[0][0]
         columns = ",".join(self.select.shown(i) for i in shown)
         rows = self.rows(f"SELECT TOP ({SAMPLE}) {columns}{self.select.body()}")
         out = []
@@ -460,7 +464,7 @@ class Lookup:
             order = f" ORDER BY {self.select.value(sort)} {'DESC' if self.descending else 'ASC'}"
         top = min(IN_FILE, MAX_CELLS // len(cols) - 1) if self.file else self.limit
         listed = ",".join(self.select.shown(c) for c in cols)
-        count = self.rows(f"SELECT COUNT_BIG(*){self.select.body()}")[0][0]
+        count = self.rows(f"SELECT COUNT_BIG({self.select.one()}){self.select.body()}")[0][0]
         if not count:
             return self.nothing()
         rows = self.rows(f"SELECT TOP ({top}) {listed}{self.select.body()}{order}")

@@ -119,16 +119,18 @@ def refused(exc, server):
 class Session:
     """One connection for one question. It only takes SELECT."""
 
-    def __init__(self, connection):
-        self.connection = connection
+    def __init__(self, connection, literal):
+        self.connection, self.literal = connection, literal     # literal(value) writes a value the way SQL wants it
 
     def rows(self, sql, params=()):
         if not sql.startswith("SELECT "):
             raise RuntimeError("Only SELECT may be sent")
+        # The driver fills in %s too, but it also takes the start of a column like [%discount] for a place to fill in.
+        values = iter(params)
+        sql = re.sub("%[%s]", lambda m: "%" if m[0] == "%%" else self.literal(next(values)), sql)
         cursor = self.connection.cursor()
         try:
-            # The driver only reads %% as one % when there are parameters.
-            cursor.execute(*((sql, tuple(params)) if params else (sql.replace("%%", "%"),)))
+            cursor.execute(sql)
             return cursor.fetchall()
         except Exception as exc:
             number, text = error_of(exc)
@@ -227,7 +229,7 @@ class SqlServer:
         except Exception as exc:
             raise Unavailable(refused(exc, settings["server"])) from None  # the driver's own error can hold the login
         try:
-            yield Session(connection)
+            yield Session(connection, lambda value: pymssql._mssql.substitute_params("%s", (value,), "UTF-8").decode())
         finally:
             with suppress(Exception):
                 connection.rollback()

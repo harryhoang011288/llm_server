@@ -1,6 +1,8 @@
 """Stands in for the SQL Server driver: a server with this folder in PYTHONPATH finds a small shop at the address shop.local.
 What a real SQL Server answers is tried in test_sql_server_real.py."""
+import re
 from decimal import Decimal
+from types import SimpleNamespace
 
 TABLES = {("dbo", "Customers"): [("CustomerId", "int"), ("Name", "nvarchar")],
           ("dbo", "Orders"): [("OrderId", "int"), ("OrderDate", "datetime"), ("Total", "decimal"), ("Status", "nvarchar")]}
@@ -12,11 +14,11 @@ class OperationalError(Exception):
 
 
 class Cursor:
-    def execute(self, sql, params=None):
-        self.sql, self.params = sql, params
+    def execute(self, sql):
+        self.sql = sql
 
     def fetchall(self):
-        sql, chosen = self.sql, (self.params or [()])[0]
+        sql, chosen = self.sql, re.findall(r"N'([^']*)'", self.sql)
         if "SERVERPROPERTY" in sql:
             return [(16, self.user)]
         if "fn_my_permissions(NULL" in sql:
@@ -56,3 +58,12 @@ def connect(server, user, password, **_):
     if password != PASSWORD:
         raise OperationalError((18456, f"Login failed for user '{user}'.DB-Lib error message 20018".encode()))
     return Connection(user)
+
+
+def literal(_, values, charset):
+    value, = values
+    text = ",".join(literal(_, (v,), charset).decode() for v in value) if isinstance(value, list) else str(value)
+    return (f"({text})" if isinstance(value, list) else "N'" + text.replace("'", "''") + "'" if isinstance(value, str) else text).encode(charset)
+
+
+_mssql = SimpleNamespace(substitute_params=literal)

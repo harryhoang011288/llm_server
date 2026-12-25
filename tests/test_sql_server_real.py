@@ -5,6 +5,7 @@ import io
 import json
 import time
 import unicodedata
+from contextlib import suppress
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -21,7 +22,7 @@ SETUP = """
 CREATE TABLE dbo.Customers(CustomerId int IDENTITY PRIMARY KEY, Name nvarchar(80) NOT NULL, City varchar(40) NULL, Emoji varchar(80) COLLATE Latin1_General_100_CI_AS_SC_UTF8 NULL, Salary money NULL)
 CREATE TABLE dbo.Orders(OrderId int IDENTITY(10248,1) PRIMARY KEY, CustomerId int NULL REFERENCES dbo.Customers(CustomerId), OrderDate datetime NOT NULL, Shipped date NULL,
  Made datetimeoffset NULL, At time NULL, Total decimal(18,2) NULL, Fee money NULL, Rate float NULL, Paid bit NULL, Status nvarchar(200) NULL, Code uniqueidentifier DEFAULT NEWID(), Extra xml NULL, Raw varbinary(10) NULL,
- Spot hierarchyid NULL, [Ngày đặt] date NULL, [Discount %] int NULL, [Odd]]Name] int NULL, Notes nvarchar(max) NULL, Old ntext NULL, Year int NULL)
+ Spot hierarchyid NULL, [Ngày đặt] date NULL, [Discount %] int NULL, [%discount] int NULL, [Odd]]Name] int NULL, Notes nvarchar(max) NULL, Old ntext NULL, Year int NULL)
 CREATE TABLE dbo.[Order Lines](LineId int IDENTITY PRIMARY KEY, OrderId int NOT NULL REFERENCES dbo.Orders(OrderId), Qty int NOT NULL)
 CREATE TABLE dbo.Secret(Id int, Pin nvarchar(20))
 INSERT dbo.Customers(Name,City,Emoji,Salary) VALUES (N'Nguyễn Văn Ánh',@hanoi,N'đ ₫ 🙂',12.5),(N'Trần Thị B',@danang,N'x',7),(N'Smith and Sons',NULL,NULL,1)
@@ -93,8 +94,8 @@ def ask(shop, tmp_path, monkeypatch):
 
 
 def cells(text):
-    """The rows of the answer's table."""
-    return [[c.strip() for c in line.strip("| ").split(" | ")] for line in text.splitlines() if line.startswith("| ")][1:]
+    """The answer's table: its header and its rows."""
+    return [[c.strip() for c in line[2:-2].split(" | ")] for line in text.splitlines() if line.startswith("| ")]
 
 
 # ---------------------------------------------------------------- what the login may do
@@ -144,6 +145,8 @@ def test_nothing_but_picked_tables(ask, shop, tmp_path, monkeypatch):
     assert "Salary" in ask(operation="describe", table="Customers")
     monkeypatch.setattr(state, "DATABASE", ask.database)  # this login may not see that column
     assert "Salary" not in ask(operation="describe", table="Customers")
+    assert "number of rows: **3**" in ask(operation="total", table="Customers")
+    assert len(cells(ask(operation="group", table="Orders", by="Customers.City"))) == 4
 
 
 @pytest.mark.parametrize("value", [
@@ -151,7 +154,13 @@ def test_nothing_but_picked_tables(ask, shop, tmp_path, monkeypatch):
     "x\x00'; DROP TABLE dbo.Orders --", "x\\'; DROP TABLE dbo.Orders --", "%s %(a)s %%", "]; DROP TABLE dbo.Orders --", "x\n GO\n DROP TABLE dbo.Orders"])
 def test_a_value_stays_a_value(ask, value):
     for op in ("=", "!=", "contains", "starts with", "in"):
-        ask(operation="rows", table="Orders", where=f"Status {op} {value}")
+        with suppress(ValueError):       # a filter with ; in it is refused before anything is sent
+            ask(operation="rows", table="Orders", where=f"Status {op} {value}")
+    for op in ("=", "!=", "<", "contains", "ncontains", "starts", "in", "nin"):
+        with ask.database.asking() as (db, tables):
+            lookup = sql_lookup.Lookup(db, tables, dict(operation="total", table="Orders"), None)
+            lookup.select.add(lookup.source.find("Status"), op, value)
+            lookup.run()
     with pytest.raises(ValueError):
         ask(operation="rows", table="Orders", column=value)
     assert "number of rows: **5**" in ask(operation="total", table="Orders")
@@ -224,7 +233,7 @@ def test_figures(ask):
     ("Shipped = 2026-01-06", 1), ("Made = 2026-01-05", 1), ("Ngày đặt = 2026-02", 1), ("Paid = no", 2), ("Paid is null", 1), ("Paid != yes", 3),
     ("Status = Đã giao", 2), ("Status = đã giao", 2), ("Status != Đã giao", 3), ("Status in (Đã giao, Chờ)", 3), ("Status in ('Đã giao')", 2),
     ("Status not in ('Chờ')", 4), ("Status like '%giao%'", 2), ("Status is empty", 1), ("Status is not empty", 4), ("Status not contains giao", 3),
-    ("Total > 1000", 3), ("Total > 1.000.000", 2), ("Total = 1000.1", 1), ("Total is empty", 1), ("Discount % >= 10", 2), ("Odd]Name = 5", 1),
+    ("Total > 1000", 3), ("Total > 1.000.000", 2), ("Total = 1000.1", 1), ("Total is empty", 1), ("Discount % >= 10", 2), ("%discount is empty and OrderId > 1", 5), ("Odd]Name = 5", 1),
     ("Notes contains 50%", 1), ("Notes contains [off]_", 1), ("Notes contains 5%[", 0), ("Notes = 'O''Brien'", 1), ("Notes starts with O'", 1), ("Old = cũ", 1),
     ("Customers.City = Hà Nội", 2), ("City = Đà Nẵng", 1), ("City contains Nội", 2), ("City starts with Đà", 1), ("City in (Hà Nội, Đà Nẵng)", 3), ("City is empty", 2),
     ("Customers.Name = 'Smith and Sons'", 1), ("Orders.Total > 1000 and Customers.Name contains Ánh", 2), ("dbo.Orders.Status = Chờ", 1), ("CustomerId = 1", 2)])

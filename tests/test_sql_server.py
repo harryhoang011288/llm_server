@@ -253,10 +253,10 @@ def test_unclear_filters_are_refused(database, where, problem):
 def test_only_select_is_sent():
     sent = []
     cursor = SimpleNamespace(execute=lambda *a: sent.append(a), fetchall=lambda: [])
-    session = sql_server.Session(SimpleNamespace(cursor=lambda: cursor))
+    session = sql_server.Session(SimpleNamespace(cursor=lambda: cursor), repr)
     for sql in ("DELETE FROM x", "EXEC x", "with x as (select 1) delete x", "; SELECT 1"):
         with pytest.raises(RuntimeError):
             session.rows(sql)
     session.rows("SELECT [a%%]")
-    session.rows("SELECT [a%%] WHERE b=%s", ["%"])
-    assert sent == [("SELECT [a%]",), ("SELECT [a%%] WHERE b=%s", ("%",))]
+    session.rows("SELECT [%%discount%%%%s] WHERE b=%s AND c=%s", ["%s", 5])
+    assert sent == [("SELECT [a%]",), ("SELECT [%discount%%s] WHERE b='%s' AND c=5",)]
