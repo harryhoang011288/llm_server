@@ -6,20 +6,9 @@ import unicodedata
 from .office_intent import LITERAL, action_text, mask_literals
 from .office_base import artifact_path
 from .office_pool import MODE, PUBLIC
+from .office_steps import STEPS
 
-OUTPUTS = {
-    "xlsx": "excel_create excel_write excel_batch data_filter data_aggregate pdf_extract_tables web_extract_table "
-            "web_save_sources extract_action_items invoice_extract expense_reconcile project_timeline",
-    "docx": "word_create word_apply_template word_edit word_find_replace word_add_comments meeting_minutes executive_report",
-    "pptx": "ppt_create ppt_edit_slide ppt_speaker_notes ppt_insert_chart ppt_apply_template",
-    "pdf": "pdf_merge pdf_fill_form pdf_redact",
-    "zip": "office_package_files word_mail_merge pdf_split",
-    "png": "chart_create",
-    "txt": "email_draft web_monitor_changes",
-    "converted copy": "file_convert",
-    "translated copy": "document_translate",
-}
-FORMAT = {op: ext for ext, ops in OUTPUTS.items() for op in ops.split()}
+# How a plan says that a saved file is checked. A step can have its own words in office_steps.py.
 CHECKS = {
     "xlsx": "Reopen the spreadsheet and check its cells and dimensions.",
     "docx": "Reopen the document and check its requested content.",
@@ -27,14 +16,6 @@ CHECKS = {
     "pdf": "Reopen the PDF and check pages and requested fields.",
     "zip": "Check member names, count and integrity.",
     "png": "Check the chart image and bar count.",
-    "data_aggregate": "Recalculate the group values and compare the saved ranking.",
-    "data_profile": "Count missing and numeric values in each column.",
-    "data_analyze": "Check the selected data and calculate a read-only result.",
-    "excel_inspect": "Resolve worksheet names and headers before analysis.",
-    "web_verify_claims": "Check each claim against its cited excerpts.",
-    "expense_reconcile": "Check reference counts and reconciliation status.",
-    "file_convert": "Reopen the converted file in the requested format.",
-    "document_translate": "Check translated content against the supplied segments.",
 }
 SHEET = re.compile(r'\b(?:worksheet|sheet|tab|trang tính)\b\s*(?:named\s+)?["“]?([^"”.,;!?\n]+)', re.I)
 
@@ -48,7 +29,7 @@ def valid_output(op, result, used, target=None):
             or type(data.get("size")) is not int or data["size"] <= 0 or not isinstance(data.get("name"), str)):
         return False
     stem, _, suffix = data["name"].rpartition(".")
-    expected = target if op in {"file_convert", "document_translate"} else FORMAT[op]
+    expected = target if op in {"file_convert", "document_translate"} else STEPS[op].saves
     if op == "pdf_split" and target == "pdf":
         expected = "pdf"
     if not stem or suffix.casefold() != expected:
@@ -98,8 +79,8 @@ def describe(step, operation, tools):
     if operation not in tools:
         return step
     tool = tools[operation]
-    output = FORMAT.get(operation, "evidence")
-    criterion = CHECKS.get(operation) or CHECKS.get(output)
+    output = STEPS[operation].saves or "evidence"
+    criterion = STEPS[operation].check or CHECKS.get(output)
     if not criterion:
         criterion = ("Check source links and returned evidence." if tool.requires == "web" else
                      "Check the saved copy." if tool.writes else "Validate the requested records or excerpt.")

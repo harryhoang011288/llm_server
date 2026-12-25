@@ -9,11 +9,10 @@ from openpyxl import load_workbook
 from pypdf import PdfReader
 
 from conftest import FAKE_ENGINE, set_password
-from llmserver.office_chat import LABELS
 from llmserver.office_queries import row_comparison
 from llmserver.office_route import route
 from llmserver.office_workflows import links
-from llmserver.office_pool import PUBLIC
+from llmserver.office_pool import DESCRIPTIONS, PUBLIC
 from test_office_mcp import operation, BASE_NAMES, NAMES, sales, upload, verify_report
 
 CHAT = dict(office_tools=True, server_tools=True)
@@ -45,7 +44,7 @@ def verify_files(server, results):
 
 def test_office_chat_catalog(server):
     listed = server.get("/api/tools").json()["tools"]
-    assert {t["name"] for t in listed if t["source"] == "Office MCP" and t["available"]} == NAMES == set(LABELS)
+    assert {t["name"] for t in listed if t["source"] == "Office MCP" and t["available"]} == NAMES == set(DESCRIPTIONS)
     used = set()
 
     def run(prompt, name, *ids, **args):

@@ -4,24 +4,9 @@ from pathlib import Path
 
 from .extract import TEXT_EXTS
 from .office_intent import LITERAL, mask_literals, mentions_file, named_files
+from .office_steps import TABLES, saves
 
-LABELS = {
-    "word_edit": "Edit the Word copy", "word_compare": "Compare the Word documents",
-    "word_find_replace": "Replace text in a copy", "word_mail_merge": "Create personalized letters",
-    "word_add_comments": "Add a Word comment", "pdf_split": "Export individual PDF pages",
-    "pdf_extract_tables": "Extract a PDF table", "pdf_ocr": "Recognize a scanned page",
-    "pdf_fill_form": "Complete the PDF form", "pdf_redact": "Redact a PDF copy",
-    "ppt_read": "Read slides and notes", "ppt_edit_slide": "Edit the presentation",
-    "ppt_apply_template": "Apply the slide master", "ppt_insert_chart": "Insert the chart",
-    "ppt_speaker_notes": "Set speaker notes", "office_search_content": "Search document contents",
-    "office_extract_fields": "Extract labelled fields", "office_check_numbers": "Verify report figures",
-    "office_check_document": "Check document structure", "office_package_files": "Package selected files",
-}
-TABLES = {"xlsx", "csv", "tsv"}
 DOCUMENTS = {"docx", "pptx", "pdf"} | TEXT_EXTS
-WRITERS = {"docx": {"word_edit", "word_find_replace", "word_add_comments", "word_create", "word_apply_template"},
-           "pptx": {"ppt_edit_slide", "ppt_apply_template", "ppt_insert_chart", "ppt_speaker_notes", "ppt_create"},
-           "pdf": {"file_convert", "pdf_fill_form", "pdf_redact", "pdf_merge"}}
 
 
 _ORDINAL = "first second third fourth fifth sixth seventh eighth ninth tenth".split()
@@ -392,8 +377,7 @@ def bindings(chat, name):
     def one(formats):
         if len(formats) == 1:
             for tool, result in reversed(outputs):
-                if (tool in WRITERS.get(next(iter(formats)), ()) or
-                        tool == "document_translate" and extension(result) in formats):
+                if saves(tool, result, next(iter(formats))):
                     return result["file_id"]
         files = selected(formats)
         if len(files) != 1:

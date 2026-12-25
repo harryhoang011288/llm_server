@@ -11,6 +11,7 @@ from .office_mcp import ranking_text
 from .office_pool import PUBLIC
 from .office_queries import row_comparison
 from .office_route import _select, declared_columns, ext
+from .office_steps import STEPS
 from office_tools._numbers import separator
 
 EXACT_PAGE = re.compile(r"\b(?:word for word|verbatim|(?:full|entire|exact) (?:text|wording)|"
@@ -126,9 +127,9 @@ class Step:
         return re.search(pattern, self.instruction, re.I)
 
     def bind_files(self):
-        if self.name in office_workflows.LABELS:
+        if STEPS[self.name].rules == "office_workflows":
             self.bound.update(office_workflows.bindings(self.chat, self.name))
-        elif self.name in office_actions.LABELS:
+        elif STEPS[self.name].rules == "office_actions":
             self.bound.update(office_actions.bindings(self.chat, self.name))
         elif "file_id" in self.fields or "file_ids" in self.fields:
             self.files = self.chat.sources(self.name)

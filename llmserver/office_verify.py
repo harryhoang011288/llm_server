@@ -3,13 +3,12 @@ from collections import defaultdict
 from decimal import Decimal
 from io import BytesIO
 import json
-import math
 from pathlib import Path
 from urllib.parse import urlsplit
 from zipfile import ZipFile
 
 from .office_base import OfficeError, check, equal
-from .office_plan import FORMAT
+from .office_steps import STEPS
 
 
 class Pending:
@@ -138,7 +137,7 @@ def _selected_pages(store, args, pages):
 def artifact(store, op, args, result, ext, raw):
     from .extract import MAX_FILE_BYTES
     check(0 < len(raw) <= MAX_FILE_BYTES, "file size")
-    expected = FORMAT[op]
+    expected = STEPS[op].saves
     if op == "file_convert":
         expected = args["target"]
     if op == "pdf_split" and args.get("single_pdf"):

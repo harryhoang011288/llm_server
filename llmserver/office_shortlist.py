@@ -10,9 +10,9 @@ from .office_intent import read_request
 from .office_mcp import model_schema, public_schema
 from .office_pool import FAMILIES, MODE
 from .office_semantics import read_concepts
+from .office_steps import TABLES
 
 
-_TABLES = {"csv", "tsv", "xlsx"}
 # Ordered alternatives within one file. A comparison or a saved-file lookup
 # needs more context than a single upload and is handled by the broad menu.
 _READ = {"docx": ("word_read",), "xlsx": ("excel_read",), "pdf": ("pdf_read", "pdf_ocr"),
@@ -42,7 +42,7 @@ def _priority(active, ext, literal):
         candidates.append("search_content")
     if "fields" in cues and (_FIELDS.search(active) or literal):
         candidates.append("extract_fields")
-    if ext in _TABLES and cues & {"missing", "types"} and cues & {"amount", "column", "cell"}:
+    if ext in TABLES and cues & {"missing", "types"} and cues & {"amount", "column", "cell"}:
         candidates.append("profile_data")
     if {"mail", "summary"} <= cues:
         candidates.append("summarize_email")
@@ -108,7 +108,7 @@ def narrow(offered, active, extension, *, literal=False, limit=3):
         return offered
     candidates = {"read_file": _READ.get(extension, ("file_read_text",)),
                   "inspect_file": _INSPECT.get(extension, ("file_info",))}
-    if extension in _TABLES:
+    if extension in TABLES:
         candidates["profile_data"] = ("data_analyze",) if calculation else ("data_profile",)
     else:
         candidates["review_document"] = ("office_check_document", "contract_review")
