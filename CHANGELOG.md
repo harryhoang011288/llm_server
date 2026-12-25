@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Give apps on `/mcp` 22 simple tools instead of 35. Each does one job with a few plain fields, such as `where="Units > 20 and City = Hue"`, and has no modes. Calls with the older names still work, and `/mcp?tools=classic` lists them.
 - Restart an engine that hangs without ending. It still answered health checks, so chats timed out one after another until someone restarted the server. The server itself is now restarted too when it stops answering for about three minutes.
 - Keep the engine's last three logs as `llama-server.log.1` to `.3`. A restart after a crash used to overwrite what the engine said.
 - Show a daily backup that could not start, for example because its drive is gone, as failed. Self-check still showed the last good one.

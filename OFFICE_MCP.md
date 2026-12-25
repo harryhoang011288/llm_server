@@ -12,15 +12,17 @@ The endpoint speaks MCP 2026-07-28 and the older versions that start with `initi
 
 All the tool definitions together can fill a large part of a small context window. An app can
 ask for only the tools it needs by adding `?tools=` to the address, with area names, tool
-names from the [tool catalog](#tool-catalog), or both.
+names from the [tool list](#the-tools), or both.
 
 ```text
-http://127.0.0.1:8000/mcp?tools=files,data,create_report
+http://127.0.0.1:8000/mcp?tools=files,data,create_file
 ```
 
-The areas are `files`, `data`, `documents`, `pdf`, `slides`, `web`, `work` and `knowledge`.
-Discovery lists only those tools and a call to any other one is refused. This never adds
-permissions. An unknown name returns HTTP 400.
+The areas are `files`, `data`, `documents`, `pdf`, `slides`, `web`, `work` and `knowledge`. Discovery
+lists only those tools, with only the fields that the area needs, and a call to any other one is refused.
+This never adds permissions. An unknown name returns HTTP 400.
+
+`?tools=classic` lists the [older tools with modes](#tool-catalog) instead, alone or with area names.
 
 ## Search the knowledge base
 
@@ -52,8 +54,7 @@ An account finds only what it can search in web chat:
 - A search counts toward the account's and the key's token and request limits. Over a limit it returns
   `QUOTA_EXCEEDED` or `RATE_LIMITED`.
 
-`search_content` is a different tool. It looks for an exact phrase in files that were uploaded for a
-task, by their file IDs.
+`search_content` is a different tool. It looks for an exact phrase in the account's own files, by their file IDs.
 
 ## Call limit and log
 
@@ -398,11 +399,78 @@ concurrently from the same attachment. They publish in order after each write in
 is durable. Approved and resumed plans stay sequential. Translation may ask the
 model once more for missing text or changed numbers before saving a document.
 
+## The tools
+
+Discovery lists **22 Office tools** for an unrestricted account, and
+[`search_knowledge_base`](#search-the-knowledge-base) once there are documents to search. Each one is flat: no modes and no nested
+objects, and every field says what it takes. The fields a call fills in decide which
+operation runs. For example, `edit_word` with `find` and `replace_with` replaces words, and with
+`paragraph` and `comment` it adds a comment.
+
+| Tool | What it does | Older names |
+|---|---|---|
+| `find_files` | List my saved files with their size and date, or find one by name. Not for making new files. | `find_files` |
+| `read_file` | Read a file: text, Word, a PDF page, slides or Excel cells. For Excel without cells it lists the sheets and column headers. | `read_file`, `inspect_file` |
+| `search_content` | Find a word or phrase inside files. | `search_content` |
+| `extract_fields` | Get named values, such as Total or City, from files. Or put the details of invoices into one Excel list. | `extract_fields`, `extract_invoices` |
+| `query_table` | Answer questions about an Excel or CSV table: totals, averages, counts, groups, repeated values, what-if changes, matching rows and sorting. Matching or sorted rows are saved as a new Excel file. | `profile_data`, `query_data` |
+| `write_cells` | Add rows to the end of an Excel sheet, or write a value or a formula into a cell. Saves a copy. | `write_excel` (batch, update) |
+| `edit_sheet` | Change the rows, columns or look of an Excel sheet. Saves a copy. | `write_excel` (batch) |
+| `create_chart` | Draw a chart from an Excel or CSV table: a bar chart picture, or a Gantt chart of tasks in Excel. | `create_chart`, `create_project_timeline` |
+| `create_file` | Create a new Word, PowerPoint or Excel file from what the user says, or save an email draft. | `create_report` (word), `create_slides`, `write_excel` (create), `draft_email` |
+| `fill_template` | Fill in a PDF form or the {{fields}} of a Word template, or make one letter for each person in a table. | `fill_word_template`, `fill_pdf_form` |
+| `edit_word` | Change a Word document: replace words everywhere, rewrite one paragraph or add a comment. Saves a copy. | `edit_word` |
+| `edit_slides` | Change a PowerPoint: a slide's title, text or notes, a chart picture, or the design. Saves a copy. | `edit_slides`, `apply_slide_template` |
+| `edit_pdf` | Save some pages of a PDF as a new PDF, or hide (black out) names, numbers and other words in it. | `organize_pdf` (split), `redact_pdf` |
+| `convert_file` | Save a Word file as PDF, a Word or PDF file as plain text, or a table on a PDF page as Excel. | `convert_file`, `extract_pdf_tables` |
+| `translate_document` | Translate a Word or PowerPoint file. The first call returns its text, the second one saves the translations. | `translate_document` |
+| `combine_files` | Put files together: PDFs into one PDF, any files into one compressed ZIP, or two tables into one Excel table. | `organize_pdf` (merge), `package_files`, `query_data` (filter) |
+| `compare_files` | Show the differences between two Word files or two tables, or check the figures of a text against a table. | `compare_documents`, `review_document` (numbers), `reconcile_expenses`, `query_data` (filter) |
+| `review_document` | Check a document for risky contract terms or for unfinished parts. | `review_document` (contract, structure) |
+| `summarize_files` | Turn notes into meeting minutes or an Excel list of action items (to-dos), sum up an email thread, or write a briefing from several files. | `process_meeting`, `summarize_email`, `create_report` (executive) |
+| `web_research` | Search the web for a topic, news or PDF documents. Returns sources with extracts. | `web_research` |
+| `check_web_pages` | Read named values from web pages, compare one value between pages, or check whether pages contain a statement. With only an address it tells whether that page changed since the last check. | `web_extract`, `web_verify_claims`, `web_monitor_changes` |
+| `save_web_pages` | Save a table from a web page, or a list of web sources, as an Excel file. | `web_export` |
+
+```json
+{"name":"query_table","arguments":{"file_id":"sample_id","calculate":"sum","column":"Revenue","group_by":"Department","where":"Revenue > 1000","sort_by":"Revenue","descending":true,"limit":5}}
+```
+
+```json
+{"name":"edit_sheet","arguments":{"file_id":"sample_id","sheet":"Sales","action":"highlight","where":"Status = Unpaid","color":"yellow"}}
+```
+
+- **Conditions.** `where` takes `Units > 20`, `City = Hue`, `City contains Ha`, `Email is blank` and up to
+  eight of these joined with only `and` or only `or`. Write dates as `2026-03-01`.
+- **Near misses.** The server reads `average` as `mean`, `docx` as `word`, `"3"` as 3, one value as a list of one,
+  and a header typed as `revenue` as `Revenue` if no other header fits. A file ID with a slip in it, or the file's
+  exact name, finds the account's file if only one fits. A wrong field or choice is refused with
+  the ones that exist.
+- **Results.** `query_table` returns a number or up to ten rows, and saves matching, sorted or limited rows as a new
+  Excel file. Every edit makes a copy, so pass its `file_id` to the next edit.
+- **Permissions** stay with the [older names](#tool-catalog) in Settings → Tools and in member limits. A tool shows
+  only the fields and choices that the account may use.
+
+Some rarely used options are not in this list: several changes in one call, previews, a header below row 1, `locale`,
+percentages, growth, and nested styles. Use the older tools for them.
+
+**Older names.** Apps that already call the tools below, or the operation names before them, keep working at the same
+address. Only discovery changed. An app that picks tools from discovery by name can add `?tools=classic`.
+
+**Scores.** `python tools/benchmark_mcp.py --engine PATH/llama-server --model MODEL.gguf` asks a real model the
+requests of `tests/mcp_requests.py` and runs each call on sample files. Add `--classic` for the older tools.
+Qwen3.5 4B (Q4_K_M, thinking off), first call only, on 84 of those requests in English and Vietnamese:
+
+| Tools | Right tool | Whole call right |
+|---|---|---|
+| 35 older tools | 128 of 168 | 84 of 168 |
+| 22 tools | 155 of 168 | 146 of 168 |
+
 ## Tool catalog
 
-Discovery lists **35 public Office tools** for an unrestricted account, and
-[`search_knowledge_base`](#search-the-knowledge-base) once there are documents to search. There are 62 operations
-across the Office catalog, including 16 tools with multiple modes. Parentheses in a table indicate a separate
+These are the older tools, which `?tools=classic` lists. Web chat's own Office steps use them too.
+There are **35 public tools** for an unrestricted account and 62 operations
+behind them, including 16 tools with multiple modes. Parentheses in a table indicate a separate
 `mode` value. For example, call `edit_word` with `"mode":"comment"`, a file ID,
 a 1-based paragraph and a comment. Send only the fields for that mode.
 The MCP discovery schema is one flat list of fields, because several clients and model

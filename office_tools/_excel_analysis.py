@@ -661,6 +661,8 @@ def _export_rows(store, file_id, sheet, query, other_file_id):
     result = {"sheet": "Data", "matched_rows": matched, "saved_rows": len(rows), **noted(*notes)}
     if len(json.dumps(headers, ensure_ascii=False)) <= 4000:
         result["columns"] = headers
+        if len(json.dumps(shown := rows[:10], ensure_ascii=False)) <= 4000:
+            result.update(rows=shown, preview_truncated=len(rows) > 10)
     return [headers, *rows], result
 
 

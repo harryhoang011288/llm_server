@@ -23,7 +23,7 @@ class Arguments(BaseModel):
 # No field for a collection: a 4B model sometimes filled it in unasked with the wrong one, and then found nothing.
 SCHEMA = {"type": "object", "required": ["query"], "additionalProperties": False, "properties": {
     "query": {"type": "string", "description": "What to look for, in a few words"},
-    "max_results": {"type": "integer", "minimum": 1, "maximum": 10}}}
+    "max_results": {"type": "integer", "minimum": 1, "maximum": 10, "description": "Number of passages, 5 if left out"}}}
 
 
 async def search(deps, request, collections, arguments):

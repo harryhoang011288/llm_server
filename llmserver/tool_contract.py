@@ -127,6 +127,11 @@ def _validate(value, schema, path, depth):
         _bounds(len(value), schema, path, "minLength", "maxLength")
 
 
+def validate(value, schema, path):
+    """Raise ValueError with the field and what is wrong with it."""
+    _validate(value, schema, path, 0)
+
+
 def _bounds(value, schema, path, lower, upper):
     lo, hi = schema.get(lower), schema.get(upper)
     if type(lo) in (int, float) and value < lo:

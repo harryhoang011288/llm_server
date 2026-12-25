@@ -199,7 +199,7 @@ async def run(url, prompt, *, key="", upload=None, names=None, trace=None, max_r
         names = REPORT
     headers = {"Authorization": "Bearer " + key} if key else {}
     async with httpx2.AsyncClient(base_url=url, headers=headers, timeout=180) as client, \
-            streamable_http_client(url.rstrip("/") + "/mcp", http_client=client) as (read, write), \
+            streamable_http_client(url.rstrip("/") + "/mcp?tools=classic", http_client=client) as (read, write), \
             ClientSession(read, write) as session:
         await session.initialize()
         catalog = (await session.list_tools()).tools

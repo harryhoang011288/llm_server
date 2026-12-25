@@ -6,10 +6,12 @@ import secrets
 import pytest
 
 from conftest import set_password
-from test_office_mcp import NAMES, connect
+from llmserver.office_catalog import TOOLS
+from test_office_mcp import connect
 from test_search_models_kb import wait_indexed
 
 TOOL = "search_knowledge_base"
+OFFICE = TOOLS.keys()
 LEAVE = ("Quy định nghỉ phép\n\nNhân viên chính thức được nghỉ phép 14 ngày mỗi năm và phải báo trước ba ngày.\n\n"
          "Tiền đi lại được trả vào ngày 25 hằng tháng.")
 PUMP = ("Pump manual\n\nError E731 means the inlet filter is blocked. Clean the filter and restart the pump.\n\n"
@@ -58,7 +60,7 @@ def test_an_app_finds_passages_in_two_languages(server):
     async def workflow():
         async with connect(server) as s:
             offered = await tools(s)
-            assert offered.keys() == NAMES | {TOOL}
+            assert offered.keys() == OFFICE | {TOOL}
             tool = offered[TOOL]
             assert tool.annotations.read_only_hint and not tool.annotations.open_world_hint
             assert tool.input_schema["required"] == ["query"]
@@ -76,9 +78,12 @@ def test_an_app_finds_passages_in_two_languages(server):
         async with connect(server, query="?tools=knowledge") as s:
             assert (await tools(s)).keys() == {TOOL}
             assert (await s.call_tool("find_files", {})).structured_content["error"]["code"] == "PERMISSION_DENIED"
-        async with connect(server, query="?tools=pdf") as s:
-            assert TOOL not in await tools(s)
-            await search(s, "PERMISSION_DENIED", query="E731")
+        for others in ("pdf", "classic"):
+            async with connect(server, query="?tools=" + others) as s:
+                assert TOOL not in await tools(s)
+                await search(s, "PERMISSION_DENIED", query="E731")
+        async with connect(server, query="?tools=classic,knowledge") as s:
+            assert (await tools(s)).keys() == {TOOL}
     asyncio.run(workflow())
     assert "operation=search_knowledge_base success=True" in server.log() and "E731" not in server.log()
     kinds = {r["endpoint"]: r["requests"] for r in server.get("/api/stats?days=1").json()["by_endpoint"]}
@@ -98,7 +103,7 @@ def test_a_member_searches_only_their_collections(server):
             await search(s, "INVALID_ARGUMENT", query="salary", collection="Private")
             assert (await s.call_tool("find_files", {})).structured_content["error"]["code"] == "PERMISSION_DENIED"
         async with connect(server, key(server, user=ben)) as s:
-            assert (await tools(s)).keys() == NAMES
+            assert (await tools(s)).keys() == OFFICE
             await search(s, "PERMISSION_DENIED", query="nghỉ phép")
     asyncio.run(workflow())
     server.client.patch("/api/users/" + ben, json={"limits": {"docs": False, "uploads": False}}).raise_for_status()
@@ -115,10 +120,10 @@ def test_key_permissions_decide_which_tools_an_app_gets(server):
             for name in ("find_files", "file_list"):  # the second is a name from before the tools were grouped
                 assert (await s.call_tool(name, {})).structured_content["error"]["code"] == "PERMISSION_DENIED"
         async with connect(server, key(server, scopes=office)) as s:
-            assert (await tools(s)).keys() == NAMES
+            assert (await tools(s)).keys() == OFFICE
             await search(s, "PERMISSION_DENIED", query="E731")
         async with connect(server, key(server, scopes=[*office, "knowledge:search"])) as s:
-            assert (await tools(s)).keys() == NAMES | {TOOL}
+            assert (await tools(s)).keys() == OFFICE | {TOOL}
     asyncio.run(workflow())
     for scopes in (["mcp:invoke"], ["knowledge:search"], ["mcp:invoke", "tools:office"]):
         assert server.post("/mcp", headers=key(server, scopes=scopes)).status_code == 403, scopes

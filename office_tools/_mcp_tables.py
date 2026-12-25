@@ -244,9 +244,13 @@ def _read_table(store, file_id, sheet, header_row=1, cell_range="", arithmetic=F
 
 
 def index(headers, column):
-    if column not in headers:
+    """The column with this header. "revenue" also finds "Revenue" if no other header fits."""
+    if column in headers:
+        return headers.index(column)
+    near = [i for i, h in enumerate(headers) if h.casefold() == str(column).strip().casefold()]
+    if len(near) != 1:
         raise OfficeError("COLUMN_NOT_FOUND", f"Choose an exact column from {headers}.")
-    return headers.index(column)
+    return near[0]
 
 
 def number(value, thousands=False):

@@ -295,8 +295,11 @@ operations to a supervised Python child on `127.0.0.1:8002`. The gateway reserve
 socket and passes it to the child. Only the child accepts requests there. See
 [private worker](OFFICE_MCP.md#private-worker) for configuration and recovery.
 
-`/mcp` (`office_mcp.OfficeEndpoint`, MCP SDK 2.x) builds one stateless server per POST. `?tools=`
-narrows the list and the calls to the named areas (`office_pool.AREAS`) or tools, and tool calls
+`/mcp` (`office_mcp.OfficeEndpoint`, MCP SDK 2.x) builds one stateless server per POST. It lists the
+flat tools of `office_catalog.TOOLS`: `resolve()` turns a call into one operation and its arguments,
+then the same permission check, worker and result check run as in chat. A call that names an older tool
+or its `mode` takes the older path, and `?tools=classic` lists those (web chat's `office_agent` uses it).
+`?tools=` also narrows the list and the calls to the named areas (`office_pool.AREAS`) or tools, and tool calls
 are limited per account in a 60-second window (`mcp_calls_per_minute`, default 120, 0 = off;
 refused calls return `RATE_LIMITED`). `cli.log_tool_calls` prints the one-line audit record that
 `invoke` writes for every Office tool call and the endpoint writes for a document search.
