@@ -32,6 +32,9 @@ def hash_password(password: str, salt: Optional[str] = None) -> str:
     return f"pbkdf2${salt}${dk.hex()}"
 
 
+NO_PASSWORD = f"pbkdf2${'0' * 32}${'0' * 64}"   # fits nothing: checking against it takes as long as a wrong password
+
+
 def verify_password(password: str, stored: str) -> bool:
     try:
         _, salt, digest = stored.split("$")
@@ -176,6 +179,7 @@ class Accounts:
                     BEGIN DELETE FROM chat_turns WHERE user_id=OLD.user_id AND cid=OLD.id; END;
                 CREATE TABLE IF NOT EXISTS login_failures (ip TEXT, t REAL, account TEXT DEFAULT '');
                 CREATE INDEX IF NOT EXISTS idx_login_failures ON login_failures(ip, t);
+                CREATE TABLE IF NOT EXISTS signed_out (session TEXT PRIMARY KEY, expires REAL);
             """)
             self.db.executescript(chat_store.SCHEMA + chat_search.SCHEMA + audit.SCHEMA)
             self._init_chat_metadata()
@@ -400,6 +404,16 @@ class Accounts:
         with self.lock:
             self.db.execute("DELETE FROM login_failures WHERE ip = ? AND account = ?", (ip, account))
             self.db.commit()
+
+    # ---- sessions that were signed out before they ran out
+    def end_session(self, session: str, expires: float):
+        with self.lock, self.db:
+            self.db.execute("DELETE FROM signed_out WHERE expires < ?", (time.time(),))
+            self.db.execute("INSERT OR IGNORE INTO signed_out VALUES (?, ?)", (session, expires))
+
+    @_locked
+    def session_ended(self, session: str) -> bool:
+        return self.db.execute("SELECT 1 FROM signed_out WHERE session = ?", (session,)).fetchone() is not None
 
     # ---- the admin log
     def log_admin(self, username: str, ip: str, action: str, about: str = "", once_in: float = 0):
@@ -736,10 +750,15 @@ class Auth:
         if not hmac.compare_digest(sig.encode(), self._sig(f"{uid}.{ver}.{exp}").encode()) or int(exp) < time.time():
             return None
         u = self.accounts.get(uid)
-        if not u or u["disabled"] or str(u["token_version"]) != ver:
+        if not u or u["disabled"] or str(u["token_version"]) != ver or self.accounts.session_ended(sig):
             return None
         return u
 
+    def sign_out(self, token: Optional[str]):
+        """Ends this session. A copy of its cookie stops working too; the account's other devices stay signed in."""
+        if self.token_user(token):
+            _, _, expires, sig = token.split(".")
+            self.accounts.end_session(sig, int(expires))
 
     def find_key(self, key: str) -> Optional[dict]:
         digest = hashlib.sha256(key.encode()).hexdigest()

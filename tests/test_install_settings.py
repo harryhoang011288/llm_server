@@ -50,7 +50,7 @@ def install(request, tmp_path):
                  "ServerMode": "SERVER_MODE", "ListenAll": "LISTEN_ALL"}
         script = "\n".join([
             "set -eu", defaults, re.search(r"^json_get\(\).*?^}", source, re.S | re.M).group(),
-            "step() { :; }; info() { :; }; die() { echo \"FAILED $*\"; exit 1; }", "main() {",
+            "step() { :; }; info() { :; }; warn() { :; }; die() { echo \"FAILED $*\"; exit 1; }", "main() {",
             f"local SYS_PY='{sys.executable}' VENV_PY='{sys.executable}' APP='{inst}/app/llm_server.py' DATA_DIR='{data}'",
             f"local cfg_path='{path}' DEVICE={device} LLAMA_SERVER=engine MODEL_PATH='{models['new.gguf']}' MMPROJ_PATH=''",
             f"local EMBED_PATH='' DRAFT_PATH='' keep_model={int(keep)}",
@@ -68,7 +68,7 @@ def install(request, tmp_path):
         given = {k: "$true" if v is True else v if isinstance(v, int) else f"'{v}'" for k, v in options.items()}
         script = tmp_path / "step.ps1"
         script.write_text("\n".join([
-            '$ErrorActionPreference = "Stop"', "function Step($t) { }", "function Info($t) { }", *functions,
+            '$ErrorActionPreference = "Stop"', "function Step($t) { }", "function Info($t) { }", "function Warn($t) { }", *functions,
             "$Port = 8000; $Ctx = 16384; $Parallel = 2; $Threads = 0; $BackupKeep = 0; $ProxyPort = 8001; $ApiKey = ''; $BackupDir = ''",
             "$Domain = ''; $AcmeEmail = ''; $ServerMode = $false; $ListenAll = $false; $NoVision = $false; $NoModel = $false",
             f"$InstallDir = '{inst}'; $DataDir = '{data}'; $cfgPath = '{path}'; $venvPy = '{sys.executable}'; $device = '{device}'",

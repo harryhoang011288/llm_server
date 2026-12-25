@@ -325,6 +325,8 @@ def test_linux_desktop_install_run_update_uninstall(tmp_path):
         assert cfg["password_hash"] and oct((data / "config.json").stat().st_mode)[-3:] == "600"
         assert (inst / "data-dir.txt").read_text().strip() == str(data)
         h = wait_http(f"http://127.0.0.1:{port}/health", timeout=60)
+        # Chats and passwords are for nobody else on the machine, wherever the backups go
+        assert {oct((data / name).stat().st_mode)[-3:] for name in (".", "accounts.db")} == {"700", "600"}
         assert h["device"] == "cpu" and h["embeddings"] in ("ok", "loading")
         args = engine_args((data / "logs" / "llama-server.log").read_text())
         assert args[args.index("-ngl") + 1] == "0" and args[args.index("-t") + 1] == "2"
