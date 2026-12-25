@@ -232,7 +232,7 @@ def test_linux_installer_payload():
                  "CAP_NET_BIND_SERVICE", "KillMode=mixed", "StartLimitIntervalSec=0", "LLM_SERVICE=1",
                  "sha512sum", "engine-pick", "recommend --device cpu", "flush_interval -1",
                  "header_up X-Forwarded-For {remote_host}", "ProtectSystem=strict",
-                 'tls_internal=e["TLS_INTERNAL"]', 'json_get "$cfg_path" tls_internal'):
+                 'LLM_SET_TLS_INTERNAL="$TLS_INTERNAL"', 'json_get "$cfg_path" tls_internal'):
         assert need in text, need
 
 

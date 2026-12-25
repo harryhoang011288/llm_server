@@ -541,91 +541,20 @@ main() {
 
     # --- 5. Settings ---------------------------------------------------------------------
     step "Writing settings"
-    # Daily backups are on unless turned off ("" in the settings). An update keeps the folder chosen before.
-    if [ "$BACKUP_DIR" = off ]; then
-        BACKUP_DIR=""
-    elif [ -z "$BACKUP_DIR" ] && grep -q '"backup_dir"' "$cfg_path" 2>/dev/null; then
-        BACKUP_DIR=$(json_get "$cfg_path" backup_dir)
-        [ -z "$BACKUP_DIR" ] || mkdir -p "$BACKUP_DIR" || die "the backup folder $BACKUP_DIR isn't available. Name another one with --backup-dir."
-    else
-        BACKUP_DIR=$(abspath "${BACKUP_DIR:-$DATA_DIR/backups}"); mkdir -p "$BACKUP_DIR"; chmod 700 "$BACKUP_DIR"
-    fi
     # Other devices never get in without signing in (a password) or an app key: only this computer has free access.
     if [ "$LISTEN_ALL" = 1 ] && [ -z "$API_KEY" ]; then info "--listen-all: other devices on your network can reach the server once you set a password or create an app key."; fi
-    # Keeps everything from an earlier install (password, app keys, search key, chosen model,
-    # Settings changes...) and only updates what the installer manages.
-    # Read again: Settings may have been changed while the files above were downloading.
-    if [ -f "$cfg_path" ]; then
-        cp -p "$cfg_path" "$cfg_path.before-update"
-        local now_model; now_model=$(json_get "$cfg_path" model)
-        if [ "$keep_model" = 1 ] && [ "$now_model" != "$MODEL_PATH" ] && [ -f "$now_model" ]; then
-            MODEL_PATH="$now_model"; MMPROJ_PATH=""
-            [ "$NO_VISION" = 1 ] || MMPROJ_PATH=$(json_get "$cfg_path" mmproj)
-            [ -f "$MMPROJ_PATH" ] || MMPROJ_PATH=""
-        fi
-    fi
-    CFG="$cfg_path" REC="$rec" DEVICE="$DEVICE" LLAMA_SERVER="$LLAMA_SERVER" MODEL_PATH="$MODEL_PATH" \
-    MMPROJ_PATH="$MMPROJ_PATH" EMBED_PATH="$EMBED_PATH" DRAFT_PATH="$DRAFT_PATH" PORT="$PORT" PORT_SET="$PORT_SET" CTX="$CTX" \
-    PARALLEL="$PARALLEL" THREADS="$THREADS" API_KEY="$API_KEY" API_KEY_SET="$API_KEY_SET" \
-    TLS_INTERNAL="$TLS_INTERNAL" ACME_EMAIL="$ACME_EMAIL" \
-    LISTEN_ALL="$LISTEN_ALL" SERVER_MODE="$SERVER_MODE" PROXY_PORT="$PROXY_PORT" DOMAIN="$DOMAIN" \
-    BACKUP_DIR="$BACKUP_DIR" BACKUP_KEEP="$BACKUP_KEEP" EMBED_CHOSEN="$EMBED_FILE$([ "$EMBED_URL_SET" = 0 ] || echo url)" \
-    "$VENV_PY" - <<'PY'
-import json, os
-e = os.environ
-path = e["CFG"]
-try:
-    with open(path, encoding="utf-8-sig") as f:
-        cfg = json.load(f)
-except FileNotFoundError:
-    cfg = {}
-rec = json.loads(e["REC"])
-server = e["SERVER_MODE"] == "1"
-host = "0.0.0.0" if e["LISTEN_ALL"] == "1" else cfg.get("host", "127.0.0.1")
-cfg["host"] = "127.0.0.1" if server else host  # behind Caddy the server is never reachable directly
-if e["PORT_SET"] == "1" or "port" not in cfg:
-    cfg["port"] = int(e["PORT"])
-# Context and replies-at-once: keep what was chosen before unless given now; new installs use the preset.
-if e["CTX"]:
-    cfg["ctx"] = int(e["CTX"])
-elif "ctx" not in cfg or cfg.get("device", "gpu") != e["DEVICE"]:
-    cfg["ctx"] = rec["ctx"]
-if e["PARALLEL"]:
-    cfg["parallel"] = int(e["PARALLEL"])
-elif "parallel" not in cfg or cfg.get("device", "gpu") != e["DEVICE"]:
-    cfg["parallel"] = rec["parallel"]
-cfg.setdefault("max_tokens", 4096)
-cfg["device"] = e["DEVICE"]
-if e["THREADS"]:
-    cfg["threads"] = int(e["THREADS"])
-cfg["llama_server"] = e["LLAMA_SERVER"]
-cfg["model"], cfg["mmproj"], cfg["embed_model"] = e["MODEL_PATH"], e["MMPROJ_PATH"], e["EMBED_PATH"]
-if e["EMBED_CHOSEN"]:
-    cfg["embed_chosen"] = True  # updates never replace it
-if e["DRAFT_PATH"]:
-    cfg["draft_model"] = e["DRAFT_PATH"]
-if e["API_KEY_SET"] == "1" or "api_key" not in cfg:
-    cfg["api_key"] = e["API_KEY"]
-cfg["backup_dir"] = e["BACKUP_DIR"]
-if e["BACKUP_KEEP"]:
-    cfg["backup_keep"] = int(e["BACKUP_KEEP"])
-cfg.setdefault("backup_keep", 14 if server else 7)
-cfg.setdefault("backup_hour", 3)
-if server:
-    cfg.update(server_mode=True, proxy_port=int(e["PROXY_PORT"]), public_url="https://" + e["DOMAIN"],
-               domain=e["DOMAIN"], start_at_boot=True, tls_internal=e["TLS_INTERNAL"] == "1")
-    if e["ACME_EMAIL"]:
-        cfg["acme_email"] = e["ACME_EMAIL"]
-else:
-    for k in ("server_mode", "proxy_port", "public_url", "domain", "tls_internal", "acme_email"):
-        cfg.pop(k, None)
-tmp = path + ".tmp"
-with open(tmp, "w", encoding="utf-8") as f:
-    json.dump(cfg, f, indent=2)
-os.chmod(tmp, 0o600)
-os.replace(tmp, path)
-PY
-    PORT=$(json_get "$cfg_path" port)
+    # What an update keeps and what it sets again is decided in llmserver/install_settings.py, the same as on Windows.
+    # In the environment a key is in no list of processes.
+    LLM_SET_DATA_DIR="$DATA_DIR" LLM_SET_SERVER_MODE="$SERVER_MODE" LLM_SET_LISTEN_ALL="$LISTEN_ALL" \
+    LLM_SET_DEVICE="$DEVICE" LLM_SET_PRESET_CTX="$(rec_get '["ctx"]')" LLM_SET_PRESET_PARALLEL="$(rec_get '["parallel"]')" \
+    LLM_SET_PORT="$([ "$PORT_SET" = 0 ] || echo "$PORT")" LLM_SET_CTX="$CTX" LLM_SET_PARALLEL="$PARALLEL" LLM_SET_THREADS="$THREADS" \
+    LLM_SET_LLAMA_SERVER="$LLAMA_SERVER" LLM_SET_MODEL="$MODEL_PATH" LLM_SET_MMPROJ="$MMPROJ_PATH" LLM_SET_KEEP_MODEL="$keep_model" \
+    LLM_SET_NO_VISION="$NO_VISION" LLM_SET_DRAFT_MODEL="$DRAFT_PATH" LLM_SET_EMBED_MODEL="$EMBED_PATH" \
+    LLM_SET_EMBED_CHOSEN="$([ -z "$EMBED_FILE" ] && [ "$EMBED_URL_SET" = 0 ] || echo 1)" \
+    LLM_SET_API_KEY="$API_KEY" LLM_SET_API_KEY_SET="$API_KEY_SET" LLM_SET_BACKUP_DIR="$BACKUP_DIR" LLM_SET_BACKUP_KEEP="$BACKUP_KEEP" \
+    LLM_SET_DOMAIN="$DOMAIN" LLM_SET_PROXY_PORT="$PROXY_PORT" LLM_SET_ACME_EMAIL="$ACME_EMAIL" LLM_SET_TLS_INTERNAL="$TLS_INTERNAL" \
+    "$VENV_PY" "$APP" write-settings || die "the settings could not be written (see above)."
+    PORT=$(json_get "$cfg_path" port); BACKUP_DIR=$(json_get "$cfg_path" backup_dir)
     if [ -n "$PASSWORD" ]; then
         [ ${#PASSWORD} -ge 12 ] || die "--password needs at least 12 characters."
         LLM_NEW_PASSWORD="$PASSWORD" "$VENV_PY" "$APP" set-password --config "$cfg_path" >/dev/null

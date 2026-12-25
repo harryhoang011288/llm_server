@@ -2335,8 +2335,10 @@ notes and the recent unsummarized turns are unchanged.
 7. **Switch.** Back up the data (§6.6), take over the port (PC mode, below) or wait up to 30 s for
    running replies (`rollback.py --wait-idle`), stop the server and tray (Caddy stays up), swap in the app, packages and engine by renaming; when switching to a separate
    data folder, move `config.json` and `accounts.db` there. Write `config.json`, read again because
-   Settings may have changed meanwhile: merge all existing keys; port/ctx/parallel from the command line, else
-   kept from before, else the GPU preset. Server mode adds `server_mode`, `proxy_port`,
+   Settings may have changed meanwhile: `llm_server.py write-settings` (`llmserver/install_settings.py`, the same rules
+   for both installers, values in `LLM_SET_*` variables) merges all existing keys; port/ctx/parallel from the command
+   line, else kept from before, else the preset. ctx and parallel also start again from the preset when `device`
+   changes. Server mode adds `server_mode`, `proxy_port`,
    `public_url`, `domain`, `backup_*` and forces `host` to `127.0.0.1`. `-Password` (12+) sets the
    admin password; server mode asks for one interactively if none exists.
    **The port stays open** in PC and Linux desktop mode (`llmserver/handover.py`): the installer starts a helper
@@ -2794,8 +2796,8 @@ Steps: checks (Linux, x86_64/arm64, curl/tar/base64/sha512sum, Ubuntu version wa
 (`data-dir.txt` as on Windows) → GPU or CPU (`nvidia-smi`; driver ≥ 525) → Python (`/usr/bin/python3*` first; server
 mode installs `python3-venv` with apt if needed) → unpack, `packages.py get` (§15.1), engine,
 model/vision/embeddings and Caddy, all while the old server runs → wait for replies, stop the server
-(not Caddy) → app files, `packages.py install` (no tray packages), engine → `config.json` (merged by a
-Python snippet, `0600`) → password → server or desktop parts → health check. As on Windows a failed
+(not Caddy) → app files, `packages.py install` (no tray packages), engine → `config.json` (`write-settings` as
+on Windows, `0600`) → password → server or desktop parts → health check. As on Windows a failed
 update goes back to the version that worked; an EXIT trap (`on_exit`) does it, so Ctrl+C counts too.
 
 **Engine choice** (`llm_server.py engine-pick`, `engine_for_tag`; both installers): the release
@@ -2810,7 +2812,7 @@ its `$ORIGIN` rpath (verified with `ldd`). `engine/VERSION.txt` holds `b13528 cp
 **Updates** keep: the model (unless `--model-url`/`--model-file`), its own vision file, the embedding model
 (unless `--embed-url`/`--embed-file`; the default until December 2026, nomic-embed v1.5, is replaced by the new one
 unless config.json has `embed_chosen`, which these options set), ctx/parallel (unless given, or the device changed), password,
-keys, all other keys in config.json. The Windows installer got the same embedding-model rule.
+keys, all other keys in config.json. The Windows installer writes `config.json` with the same code and has the same embedding-model rule.
 
 ### 23.2 Server mode: users, permissions, units
 
