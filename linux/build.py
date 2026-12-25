@@ -29,6 +29,7 @@ FILES = {  # path inside the install folder -> source
     "run.sh": os.path.join(HERE, "run.sh"),
     "stop.sh": os.path.join(HERE, "stop.sh"),
     "set-password.sh": os.path.join(HERE, "set-password.sh"),
+    "measure.sh": os.path.join(HERE, "measure.sh"),
     "uninstall.sh": os.path.join(HERE, "uninstall.sh"),
 }
 

@@ -9,6 +9,7 @@ from typing import NamedTuple, Optional
 
 DEFAULT_KV_CACHE = "q8_0"
 KV_CACHE_TYPES = ("f16", "q8_0", "q4_0")
+REPLIES = (1, 2, 3, 4, 6, 8)  # at the same time
 
 
 class Setting(NamedTuple):
@@ -31,7 +32,7 @@ SETTINGS = [
     Setting("model", "echo", "Path to a .gguf file (with --llama-server), or 'echo' for testing"),
     Setting("ctx", 16384, "Context length", int, engine=("chat",), page=True),
     Setting("parallel", 2, "Replies generated at the same time (llama-server engine; context becomes a shared pool)", int,
-            choices=(1, 2, 3, 4), engine=("chat",), page=True),
+            choices=REPLIES, engine=("chat",), page=True),
     Setting("host", "127.0.0.1", None),
     Setting("port", 8000, None, int),
     Setting("max_tokens", 1024, "Default reply length limit", int),

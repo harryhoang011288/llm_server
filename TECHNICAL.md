@@ -153,7 +153,7 @@ All engine ports are bound to `127.0.0.1` and never exposed.
 
 ### 3.1 `llm_server.py` and the `llmserver/` package
 
-`llm_server.py` is the entry point the installers and scripts run (`serve`, `chat`, `set-password`, …).
+`llm_server.py` is the entry point the installers and scripts run (`serve`, `chat`, `set-password`, `measure`, …).
 It explicitly imports legacy names from `llmserver/`, so `llm_server.<name>` keeps
 working for tests and scripts.
 
@@ -185,6 +185,7 @@ working for tests and scripts.
 | `api_generation.py` | `GenerationResponse`, `collect` | Queue admission and disconnect handling for both APIs. |
 | `api_accounts.py`, `api_kb.py`, `api_files.py`, `api_chat.py`, `api_ollama.py`, `api_admin.py` | `register(app, deps)` each | Endpoints per area: sign-in, chats, users, keys, stats, the page; knowledge base; files; OpenAI API; Ollama API; admin areas. |
 | `cli.py` | `main()`, `serve()`, `set_password()` | `serve`, `chat`, `set-password` and the other CLI modes. |
+| `measure.py` | `run()`, `long_document()`, `at_once()` | `measure`: tries reading steps and replies at once with the real model, to choose settings by (§12). |
 | `state.py`, `paths.py` | `KB`, `TOOLS`, `FILES`, `SETTINGS`; `HERE` | Objects set at start (always `from . import state as shared`); the app folder. |
 
 ### 3.2 Web client (`static/`)
@@ -211,6 +212,7 @@ themes), qrcode-generator. See [section 14](#14-web-client).
 | `enable-phone.ps1` | Tailscale setup and `tailscale serve`. |
 | `enable-lan.ps1` | LAN binding and firewall rule. |
 | `set-password.ps1` | Admin password via CLI. |
+| `measure.ps1` | Stops the server, runs `llm_server.py measure`, starts it again. |
 | `uninstall.ps1` | Removal with optional data retention. |
 
 ---
@@ -524,7 +526,7 @@ engine\              llama.cpp CUDA build (+ cudart DLLs), VERSION.txt
 caddy\               server mode: caddy.exe, Caddyfile, VERSION.txt, caddy-service.exe/.xml (WinSW)
 llmserver-service.exe/.xml   server mode: WinSW wrapper for the LLMServer service
 data-dir.txt         only when the data folder is elsewhere
-*.ps1                run, stop, uninstall, enable-*, set-password
+*.ps1                run, stop, uninstall, enable-*, set-password, measure
 ```
 
 Data folder (on a PC usually the same folder, so it also holds the program folder's entries):
@@ -1049,7 +1051,7 @@ An omitted, null or empty-string `format` leaves output unconstrained.
 | GET | `/api/connect` | admin | Public (server mode), local, LAN and Tailscale URLs, model, embeddings status. |
 | GET/POST | `/api/backups` | admin | List backups and the last result / make one now (`400` when backups are off). |
 | GET | `/api/remote` | admin | Tailscale installed/serving status and URL. |
-| GET/POST | `/api/settings` | admin | `brave_api_key`, `parallel` (1/2/3/4), `ctx` (2K–128K), `draft` (on/off), `draft_model` (path in the models folder, `""` = none); applying parallel/ctx/draft restarts the engine (`409` while busy). GET also returns `draft`: `{use, model, reason, enabled, drafted, accepted}` (§31). |
+| GET/POST | `/api/settings` | admin | `brave_api_key`, `parallel` (1/2/3/4/6/8), `ctx` (2K–128K), `draft` (on/off), `draft_model` (path in the models folder, `""` = none); applying parallel/ctx/draft restarts the engine (`409` while busy). GET also returns `draft`: `{use, model, reason, enabled, drafted, accepted}` (§31). |
 | GET | `/api/selfcheck` | admin (not key) | Runs the self-check (§31) → `{checks: [{id, name, status: ok/warn/fail/off, detail, fix, action?}], summary, time}`. |
 | GET | `/api/stats?days=30` | user | Totals, by day/model/client/endpoint/user; members get only their own (`mine: true`). |
 | GET | `/api/tools` | user | The server tools this account may use (`name`, `description`, `source`). The admin (not with a key) gets every tool with `enabled`, `available`, `requires`, `parameters`, `timeout`, plus `problems` (files that failed to load) and `folder`; `can_edit` says which. |
@@ -1657,6 +1659,30 @@ The driver stops on a wrong answer, an undrained queue, a database error or an u
 restart. Use the separate `--expect-overload` run with a small queue to exercise refusal.
 Synthetic short answers do not predict throughput for long generations.
 
+### Reading steps and `measure`
+
+The engine works in steps. Each step holds one token for every reply being written and up to `--batch-size` tokens of
+prompts, so the other replies stop while a long document is read. With more than one reply at once the server therefore
+reads in steps of 512 on a GPU (the engine's own default is 2,048) and 128 on a CPU without a vision file
+(`tuning.reading_steps`). A batch pair in the settings, `--auto-batch` or a batch option in `llama_args` win, and with
+one reply at once the engine's default stays. Measured on a 4-core CPU with a small model and a document of 2,616 tokens
+next to a running reply:
+
+| Steps (logical/physical) | Document read in | Words of the other reply meanwhile | Its longest silence |
+|---|---|---|---|
+| 2048/512 (before) | 10.4 s | 4 | 7.1 s |
+| 512/512 | 10.6 s | 7 | 3.0 s |
+| 256/256 | 11.0 s | 12 | 1.5 s |
+| 128/128 | 10.8 s | 22 | 0.8 s |
+
+The best numbers depend on the GPU and the model, so `llm_server.py measure --config <file> [--save]` tries them there.
+`measure.ps1` and `measure.sh` stop the server for it and start it again. It loads the configured model with three step
+sizes and lets a long document arrive next to a running reply. It takes the size with the shortest silence that reads at
+least 90% as fast as the fastest. Then it writes 1, 2, 4, 6 and 8 replies at once, with and without the draft model. It
+takes the highest number that adds at least 10% to the total speed and leaves each reply 10 tokens/s. `--save` writes
+`batch_size`, `ubatch_size`, `parallel` and, with a draft model, `draft` to `config.json`. It refuses to run next to the
+server, since both would share the GPU.
+
 ### GPU prompt batches and prefix reuse
 
 Opt in with `--auto-batch` or `LLM_AUTO_BATCH=1`. GPU starts with four slots or less than 8 GiB free use
@@ -1793,7 +1819,7 @@ can revoke an individual key independently of its owner's sessions.
 
 | Mechanism | Detail |
 |---|---|
-| Slots | Weighted rotation with an event per waiter and a separate admission limit. The default is **2** and the options are 1/2/3/4. `LlamaServerBackend` and `EchoBackend` both run in parallel. |
+| Slots | Weighted rotation with an event per waiter and a separate admission limit. The default is **2** and the options are 1/2/3/4/6/8. `LlamaServerBackend` and `EchoBackend` both run in parallel. |
 | Queue | Up to `--max-queue` (64) waiting requests, 256 MB together; beyond that `503 Server busy`. |
 | Who asks | An account in the page, each of its app keys, and its apps without a key take turns separately (`api_generation.way_in`). |
 | Share of the queue | Nobody may have more waiting requests than places are still free. One asker gets 33 of 64, a second one about half of the rest, and so on, so there is room for the next one. |
@@ -1839,7 +1865,7 @@ context, queue and workload at each of `--parallel 2`, `--parallel 3` and
 `--parallel 4`. Keep batch defaults for the initial comparison. Repeat with
 `--batch-size 512 --ubatch-size 128` to test smaller prompt batches. Both
 options are also available on the server. A reduced context on reload caps
-both sizes. Health reports the explicit batch settings, or null when left
+both sizes. Health reports the batch settings, or null when left
 to the engine. Record peak memory, correct completions, first text, throughput
 and tail latency before choosing settings. Keep enough room for other GPU jobs.
 
@@ -2296,7 +2322,7 @@ each has the option's name with underscores (`--max-queue` is `max_queue`).
 | `--no-draft` | — | Don't use the draft model |
 | `--embed-model` | — | Embedding GGUF (or `echo`) |
 | `--ctx` | 16384 | Context pool |
-| `--parallel` | 2 | 1, 2, 3 or 4 slots |
+| `--parallel` | 2 | 1, 2, 3, 4, 6 or 8 slots |
 | `--gpu-layers` | −1 | −1 = all (`-ngl 999`) |
 | `--kv-cache` | `q8_0` | Chat engine KV cache type: `f16`, `q8_0`, `q4_0` (§11.1) |
 | `--host` / `--port` | 127.0.0.1 / 8000 | |
@@ -2669,6 +2695,7 @@ helper.
 | `run.sh` | Server: `systemctl start` both units, or the setpriv fallback. Desktop: the user unit, else `setsid -f` supervisor. Waits for `/health`. |
 | `stop.sh [--all]` | `systemctl stop` (server) / user unit stop, then stops by exact argument match: python processes running `app/supervise.py`, then `app/llm_server.py`, then any process whose executable is under `engine/`; `--all` also Caddy. Never matches a shell that merely mentions the path. |
 | `set-password.sh` | `llm_server.py set-password` (server: as `llmserver` via `runuser`, needs sudo). 12+ characters. |
+| `measure.sh [--save]` | Stops the server, runs `llm_server.py measure` (server: as `llmserver`, needs sudo), starts it again. |
 | `uninstall.sh [--yes-delete-data]` | Stops and removes units (and ufw rules), removes the program; asks before deleting data and backups (non-interactive: keeps them); keeps the service users unless data is deleted. |
 
 ### 23.5 Process handling on POSIX

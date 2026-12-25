@@ -5,6 +5,7 @@ import asyncio
 import atexit
 import json
 import os
+import re
 import shlex
 import socket
 import subprocess
@@ -299,6 +300,7 @@ class CompletionStream(Backend):
         finally:
             try:
                 loop.run_until_complete(events.aclose())
+                loop.run_until_complete(loop.shutdown_asyncgens())  # those of httpx, which a reply cut short leaves open
             finally:
                 loop.close()
 
@@ -805,6 +807,9 @@ class ModelHolder(Backend):
                 time.sleep(0.1)
 
 
+OWN_BATCH = re.compile(r"(?<!\S)(?:-b|-ub|--batch-size|--ubatch-size)\b")  # in llama_args
+
+
 def prompt_cache_mb(device: str, ram_gb: Optional[float]) -> int:
     """RAM for llama-server's prompt cache (reused conversation prefixes). Its default, 8 GB, can
     use up a CPU-only machine's memory next to the model: there it gets an eighth of RAM (at most
@@ -859,6 +864,8 @@ def load_backend(args) -> Backend:
             micro = getattr(args, "ubatch_size", None)
             if auto_batch:
                 batch, micro = tuning.gpu_batches(getattr(args, "parallel", 1), sample, reduced_batch)
+            if not batch and not OWN_BATCH.search(args.llama_args or ""):
+                batch, micro = tuning.reading_steps(getattr(args, "parallel", 1), args.gpu_layers == 0, args.mmproj)
             if batch:
                 # Recompute after automatic context reductions and settings reloads.
                 batch = min(batch, ctx)
