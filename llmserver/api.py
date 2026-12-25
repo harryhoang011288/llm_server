@@ -11,6 +11,7 @@ register(app, deps), where deps holds the shared objects and helpers put togethe
 import asyncio
 import os
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Optional
@@ -31,6 +32,9 @@ from .routing import Router
 from .stats import AccountingUnavailable, Stats
 
 TIDY_SECONDS = 3600  # how often expired files are deleted
+# For database work, waiting uploads and everything else in asyncio.to_thread. Python's own pool has 8 threads on 4
+# processors, so a few slow jobs held up every request, even the check who is asking.
+THREADS = 64
 
 
 if TYPE_CHECKING:  # only named in a quoted type hint
@@ -69,6 +73,7 @@ def lifespan(deps):
     """What runs beside the requests, and the order in which everything ends."""
     @asynccontextmanager
     async def running(app):
+        asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(THREADS, "work"))
         poller = asyncio.create_task(deps.monitor.poll()) if deps.use_gpu else None
         helpers = [asyncio.create_task(job) for job in
                    (recover_usage(deps.usage_db), tidy(), index_chats(deps.auth.accounts))]

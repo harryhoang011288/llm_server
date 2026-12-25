@@ -195,10 +195,10 @@ def test_background_chats_with_tools_leave_room_for_others():
     async def run():
         s = make(parallel=2)
         crowd = Crowd(s)
-        for i in range(8):
+        for i in range(12):
             crowd.ask(f"job {i}", "background", prepare=True)
         await settle()
-        assert s.active == s.parallel + 4 - scheduler.SEATS_KEPT
+        assert s.active == s.seats // 2
         crowd.ask("person", prepare=True)
         await settle()
         assert crowd.owners()[-1] == "person"
