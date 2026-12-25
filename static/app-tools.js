@@ -1,5 +1,31 @@
 // The server enforces tool permissions. The chat uses the list for attachment previews.
 "use strict";
+// The words for the server's tools that find sources, the same ones as in llmserver/lookups.py. "step" is for a call
+// that wasn't in the plan. Other tools go by their own name.
+const searchFailed = x => `Search failed (${x.query}): ${x.error}`;
+const lookupWords = {
+  web_search: {
+    icon: "globe", name: "Search web", step: "Search the web",
+    running: x => `Searching the web: ${x.query}…`, done: x => `Searched the web: ${x.query}`, failed: searchFailed,
+  },
+  search_documents: {
+    icon: "book", name: "Search documents", step: "Search documents",
+    running: x => `Searching your documents: ${x.query}…`, done: x => `Searched your documents: ${x.query}`, failed: searchFailed,
+  },
+  read_document: {
+    icon: "book", name: "Read a document", step: "Read a document",
+    running: x => `Reading ${x.query}${x.part ? `, part ${x.part}` : ""}…`, done: x => `Read ${x.query}`,
+    failed: x => `Could not read ${x.query}: ${x.error}`,
+  },
+};
+// The two searches don't give their name in an event.
+const toolName = event => event.tool || (event.kind === "web" ? "web_search" : "search_documents");
+function toolWords(event) {
+  const q = event.query ? `: ${event.query}` : "";
+  return event.kind !== "tool" && lookupWords[toolName(event)] || {
+    icon: "tool", running: x => `Using ${x.tool}${q}…`, done: x => `Used ${x.tool}${q}`, failed: x => `${x.tool} failed${q}: ${x.error}`,
+  };
+}
 let myTools = [];   // [{name, description}] the server lets this account use
 
 function userZone() { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || null; } catch { return null; } }

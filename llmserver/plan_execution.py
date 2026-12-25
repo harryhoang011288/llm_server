@@ -3,43 +3,25 @@
 from dataclasses import dataclass
 from time import perf_counter
 
+from .chat_tools import LOOKUPS, about
 from .planning import plan_frame
 
-LOOKUPS = {"web_search", "search_documents", "read_document"}
-INPUTS = LOOKUPS | {"inspect_workbook", "analyze_table", "audit_formulas", "table_insights", "get_datetime"}
-COMPUTE = {"calculator", "convert_units"}
-LOCAL = {"prepare", "answer", "verify"}
-
-
-def lookup_name(event):
-    """The lookup that a search event is about, or None for another tool. Two of them read documents."""
-    return {"web": "web_search", "docs": event.get("tool") or "search_documents"}.get(event["kind"])
+# The steps of a plan that no tool does: their place in it, and what is expected of them.
+LOCAL = {"prepare": (0, "Identify the inputs and requested outputs."),
+         "answer": (4, "Address the requested parts and respect the output format."),
+         "verify": (5, "Resolve or flag evidence, calculation and coverage issues.")}
 
 
 def level(name):
-    if name in INPUTS:
-        return 1
-    if name in COMPUTE:
-        return 2
-    return {"prepare": 0, "answer": 4, "verify": 5}.get(name, 3)
+    return LOCAL[name][0] if name in LOCAL else about(name).stage
 
 
 def independent(name, plugins):
-    return name in LOOKUPS or (name in COMPUTE | {"get_datetime"} and plugins[name].source == "built-in")
+    return name in LOOKUPS or about(name).parallel and plugins[name].source == "built-in"
 
 
-def criterion(tool):
-    return {
-        "prepare": "Identify the inputs and requested outputs.",
-        "web_search": "Return at least one usable source with a link.",
-        "search_documents": "Find a relevant passage in an accessible document.",
-        "read_document": "Read the document to its end.",
-        "calculator": "Produce a numeric result for the requested expression.",
-        "convert_units": "Match the requested quantity and target unit.",
-        "make_file": "Verify a downloadable file in the requested format.",
-        "answer": "Address the requested parts and respect the output format.",
-        "verify": "Resolve or flag evidence, calculation and coverage issues.",
-    }.get(tool, "Return a usable result without an execution error.")
+def criterion(name):
+    return LOCAL[name][1] if name in LOCAL else about(name).goal
 
 
 @dataclass

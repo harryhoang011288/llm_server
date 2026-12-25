@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Count an answer from a whole document as complete. When the question said “my documents”, the plan also asked for a search that nobody needed, and the page then showed the answer as unfinished.
+- Get exact figures from a spreadsheet in the knowledge base with an approved plan that has no other document step. The tool failed. An approved plan that only reads a document now cites it too.
 - Size the context and the replies at once for the processor when a Windows update no longer finds the graphics card, and the other way round, as on Linux. It kept the sizes of the graphics card. On an ordinary update your own values stay, and both installers now write the settings with the same code.
 - Use the newest model file in the models folder with `-NoModel` on Windows, as on Linux. An update went back to the model before.
 - Keep other replies going while a long document is read. The engine read it in big steps and the others stood still: in a test on a CPU for up to 7 seconds, now for less than 1.

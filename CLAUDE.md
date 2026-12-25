@@ -81,8 +81,8 @@ llmserver/               The application, one module per area:
   backends.py              Backend, Echo, LlamaServer + _ENGINES, ModelHolder (bg load + engine watchdog)
   draft.py                 Draft model: GGUF header reading, plan() (use it or why not), engine flags
   selfcheck.py             The self-check's checks (engine, model, draft, embeddings, disk, backups, HTTPS)
-  websearch.py             Brave/DuckDuckGo, safe_get + public_ip (SSRF guard), WEB_TOOL
-  knowledge.py             KnowledgeBase, docs_tool
+  websearch.py             Brave/DuckDuckGo, safe_get + public_ip (SSRF guard)
+  knowledge.py             KnowledgeBase
   library.py               Library: read_document and analyze_table over the knowledge base in a chat (whole files, exact totals)
   scans.py                 ScanReader: the chat model reads scanned pages of the knowledge base, as background work
   folders.py               FolderWatch: keeps a collection in step with a folder on the server's machine
@@ -91,6 +91,8 @@ llmserver/               The application, one module per area:
   knowledge_mcp.py         search_knowledge_base, the document search offered on /mcp beside the Office tools
   grounding.py             bounded document ranking, local follow-ups, excerpt filtering and compact evidence
   tools.py                 Tool limits, Tool, ToolContext, AttachedFile
+  chat_tools.py            What plans, checks, retries and the registry know about each chat tool: one row a tool
+  lookups.py               The tools that find sources (web_search, search_documents, read_document): one class a tool
   tool_files.py            FileStore (files tools read and write)
   builtin_tools.py         calculator, get_datetime, read_url
   tool_registry.py         plugin loading (data folder + office_tools/), ToolRegistry
@@ -197,6 +199,7 @@ tests/test_ops.py        Watchdogs, supervisor, tray logic + engine updater, ins
 tests/test_ui.py         Playwright smoke tests (marker: browser)
 tests/test_backups.py    Documents shared by all backups, restore, damage, space
 tests/test_server_mode.py  Proxy port, password rules, lockout persistence, VRAM presets, backups/restore, service supervisor
+tests/test_chat_tools.py  Every tool is described wherever it has to be, and each lookup works in a plan
 tests/test_tools.py      App tools pass-through (OpenAI, Ollama, OpenAI SDK), server tools, plugins, permissions, calculator, read_url
 tests/test_spreadsheets.py  Retained file transforms, reconciliation, safety and API tests
 tools/benchmark_requests.py  Everyday Office requests (tests/office_requests.py) from start to finish with a real model
@@ -350,6 +353,10 @@ README.md                User-facing docs for every feature
   installers into `dist/`, which stays out of Git). A new module in `llmserver/` is picked up by both builds automatically.
 - **A new address is open to every member until the guard knows it.** For admins, start it with a prefix in `ADMIN_PATHS`
   (`api_guard.py`). For everybody, add it to the list in `tests/test_access.py`, which fails for an address in neither.
+- **A new chat tool** has a row in `TOOLS` (`chat_tools.py`): what a plan expects of it, whether it may run twice, whether it
+  saves a file. The tool itself is a `Tool` in `builtin_tools.py` or a file in `office_tools/`. One that finds sources for the
+  answer to cite is a class in `lookups.py` instead, with its words for the page in `lookupWords` (`static/app-tools.js`).
+  No other file needs its name. `tests/test_chat_tools.py` fails when a place is missing.
 - Ollama endpoints parse JSON without requiring a Content-Type (clients omit it).
 - CSS needs `[hidden] { display:none !important }` (flex rules override `hidden`).
 - The chat page follows Apple's guidelines: read TECHNICAL.md §14.1 before you add a control. Colors come from the variables at

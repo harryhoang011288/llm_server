@@ -31,7 +31,7 @@ def test_all_roles_share_one_worker_and_scoped_evidence(monkeypatch):
     def search(plan):
         searches.append(plan)
         return [{"title": "Report", "url": "https://example.org", "snippet": "Costs were 240 then 312."}]
-    monkeypatch.setattr("llmserver.tool_loop.web_search", search)
+    monkeypatch.setattr("llmserver.lookups.web_search", search)
     script = Script('["[web_search] Find costs","[answer] Compare costs"]', call("web_search", query="costs"),
                     '{"sources":[1,999],"calculations":[["subtract",312,240],["add",112,400]]}',
                     "Costs were 240 then 312 [1].", "[]")
@@ -169,7 +169,7 @@ def test_two_queries_share_one_fresh_record_and_invalidate_together(tmp_path, mo
     def search(plan):
         requests.append(plan)
         return records
-    monkeypatch.setattr("llmserver.tool_loop.web_search", search)
+    monkeypatch.setattr("llmserver.lookups.web_search", search)
     q = messages("Research and compare retail and wholesale prices.")
     store = PlanStore(str(tmp_path / "stats.db"))
     cp = Checkpoint(store, "a", q, [], [])

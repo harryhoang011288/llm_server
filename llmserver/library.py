@@ -61,19 +61,6 @@ class Library:
             "The names are: " + "; ".join(among) + "." if len(among) <= NAMED else "Find it with search_documents first."))
 
     # ---------------------------------------------------------------- definitions
-    def read_tool(self):
-        name = {"type": "string", "description": "Its name"}
-        if len(self.docs) <= NAMED:
-            name["enum"] = list(self.docs)
-        return {"type": "function", "function": {
-            "name": "read_document",
-            "description": ("Read one of the user's documents from start to end. Use it to summarize or explain a whole document, or to "
-                            "list everything in it. For a single fact use search_documents."),
-            "parameters": {"type": "object", "required": ["document"], "additionalProperties": False, "properties": {
-                "document": name,
-                "from_part": {"type": "integer", "minimum": 1,
-                              "description": "Only to go on with a long document, from the part that the last result names"}}}}}
-
     def table_tool(self, tool: Tool):
         """analyze_table for the spreadsheets of the knowledge base, made from the one for attached files."""
         # Small models make up a cell range when they are offered one.

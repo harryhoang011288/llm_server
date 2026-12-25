@@ -5,11 +5,13 @@ import re
 from dataclasses import dataclass
 
 from .backends import text_only
+from .chat_tools import LOOKUPS, about
 from .office_intent import action_text
 from .plan_requirements import requirements
 from .verification import arithmetic
 
 
+NO_WEB = re.compile(r"\b(?:do not search|no web|without (?:web|search)|không (?:tìm|tra cứu) trên web)\b", re.I)
 _INSTRUCTIONS = (
     "Create a public task plan. Return ONLY a JSON array of 1 to 4 short action labels "
     "in the user's language. Use one step for simple requests. No answers, explanations, private "
@@ -244,7 +246,7 @@ class PlanOptions:
         if not gap:
             names = {s.partition("]")[0][1:] for s in actions}
             # Recover useful steps if a small model omits an explicit lookup or export.
-            if ("search_documents" in tools and "search_documents" not in names and
+            if ("search_documents" in tools and not any(about(n).kind == "docs" for n in names) and
                     re.search(r"\b(?:my documents|our documents|search documents|tài liệu của tôi)\b", text)):
                 actions.insert(int(bool(actions and actions[0].startswith("[prepare]"))),
                                "[search_documents] " + ("Tìm tài liệu liên quan" if vi else "Find relevant passages"))
@@ -252,15 +254,14 @@ class PlanOptions:
                     re.search(r"\b(?:search the web|online research|tìm trên web|tra cứu trực tuyến)\b", text)):
                 actions.insert(int(bool(actions and actions[0].startswith("[prepare]"))),
                                "[web_search] " + ("Tra cứu nguồn trực tuyến" if vi else "Find online sources"))
-            if ("make_file" in tools and not names.intersection({"make_file", "excel_template", "excel_dashboard",
-                    "transform_table", "edit_workbook", "preserve_workbook", "workbook_charts"}) and
+            if ("make_file" in tools and not any(about(n).saves for n in names) and
                     re.search(r"\b(?:make|create|export|generate|tạo|xuất)\b.{0,100}\b"
                               r"(?:pptx|powerpoint|docx|xlsx|excel file|slide deck|word document|trình chiếu)\b",
                               action_text(text))):
                 actions.append("[make_file] " + ("Tạo tệp để tải xuống" if vi else "Create the downloadable file"))
         # Preserve explicitly distinct lookups while removing redundant steps.
         actions = list(dict.fromkeys(actions))
-        if re.search(r"\b(?:do not search|no web|without (?:web|search)|không (?:tìm|tra cứu) trên web)\b", text):
+        if NO_WEB.search(text):
             actions = [a for a in actions if not a.startswith("[web_search]")]
         if self.scores and len(self.scores) > 1:
             positions = [i for i, a in enumerate(actions) if a[1:].partition("]")[0] in self.scores]
@@ -275,7 +276,7 @@ class PlanOptions:
         if not output:
             if any(s.startswith("[make_file]") for s in actions):
                 verify = "Kiểm tra tệp và định dạng" if vi else "Check the file and its format"
-            elif any(s.startswith(("[web_search]", "[search_documents]")) for s in actions):
+            elif LOOKUPS.intersection(plan_frame(actions)["plan_tools"]):
                 verify = "Đối chiếu câu trả lời với nguồn" if vi else "Check the answer against the sources"
             elif any(s.startswith("[convert_units]") for s in actions):
                 verify = "Kiểm tra giá trị và đơn vị" if vi else "Check the converted value and unit"

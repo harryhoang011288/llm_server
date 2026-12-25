@@ -17,7 +17,7 @@ def test_search_lends_permit_and_reacquires_before_next_round(monkeypatch, cance
         assert release.wait(5)
         return []
 
-    monkeypatch.setattr("llmserver.tool_loop.web_search", search)
+    monkeypatch.setattr("llmserver.lookups.web_search", search)
 
     async def run():
         sched = Scheduler(EchoBackend(), 1, 1)

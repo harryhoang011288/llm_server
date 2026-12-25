@@ -67,14 +67,14 @@ from llmserver.backends import (
     prompt_cache_mb, load_backend,
 )
 from llmserver.websearch import (
-    BRAVE_ENDPOINT, DDG_ENDPOINT, WEB_TOOL, MAX_QUERIES, MAX_RESULTS, DDG_RETRY_PAUSE, UA, html_to_text,
+    BRAVE_ENDPOINT, DDG_ENDPOINT, MAX_QUERIES, MAX_RESULTS, DDG_RETRY_PAUSE, UA, html_to_text,
     _RECENT, _YEAR, _FILLER, _SPACES, MAX_QUERY_CHARS, clean_query, _current_years, plan_queries,
     SearchBlocked, search_brave, search_ddg, BlockedAddress, public_ip, _fetch_exceptions, resolve_public,
     safe_get, fetch_page_text, search_one, web_search,
 )
-from llmserver.knowledge import KnowledgeBase, docs_tool
+from llmserver.knowledge import KnowledgeBase
 from llmserver.tools import (
-    TOOL_ROUNDS, TOOL_CALLS, TOOL_TIMEOUT, TOOL_TIMEOUT_MAX, TOOL_OUTPUT, TOOL_OUTPUT_MAX, RESERVED_TOOLS, TOOL_NAME_RE,
+    TOOL_ROUNDS, TOOL_CALLS, TOOL_TIMEOUT, TOOL_TIMEOUT_MAX, TOOL_OUTPUT, TOOL_OUTPUT_MAX, TOOL_NAME_RE,
     Tool, zone, ToolContext, AttachedFile, typed_text,
 )
 from llmserver.tool_files import FileStore, secrets_token
