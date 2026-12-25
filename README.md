@@ -765,7 +765,7 @@ How many replies at once are best depends on the GPU and the model. To find out,
 settings. The server stops for a few minutes meanwhile. With `-Save` (Linux: `--save`) it also uses them:
 
 ```powershell
-& "$env:LOCALAPPDATA\LLMServer\measure.ps1" -Save
+powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\LLMServer\measure.ps1" -Save
 ```
 
 ## Tuning throughput
