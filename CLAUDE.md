@@ -178,6 +178,7 @@ tests/conftest.py        Server fixture (real processes, temp folders), fakes, s
 tests/fakes/             fake_llama_server.py, fake_hf.py, fake_search.py, fake_tailscale.py
 tests/test_chat.py       Chat, files, queue/parallel, Ollama, embeddings, engine flags, settings
 tests/test_shared_context.py  Booking context by the usual reply length, paused replies
+tests/test_long_waits.py  Signs of life for waiting apps, apps that stop reading, estimated wait
 tests/test_auth.py       PC-only default, sessions, lockout (slow), keys, members, limits, private chats
 tests/test_search_models_kb.py  Web search loop, model manager, knowledge base
 tests/test_passages.py   How documents are split: headings, tables, PDF pages, index upgrade

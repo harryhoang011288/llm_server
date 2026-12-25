@@ -1,6 +1,8 @@
 """Admission and disconnect handling shared by both generation APIs."""
 
 import asyncio
+import json
+import os
 import time
 from functools import partial
 from contextlib import aclosing
@@ -95,10 +97,17 @@ def queue_busy(full: QueueFull):
     return AdmissionError(503, full.detail, "queue_full", retry_after=full.retry_after)
 
 
-class GenerationResponse(StreamingResponse):
-    """Reject overload before sending headers. Web clients can opt into queued SSE updates."""
+ALIVE_SECONDS = float(os.environ.get("LLM_ALIVE_SECONDS", 10))  # apps and proxies give up on a connection that stays silent, often after 60 seconds
+READER_SECONDS = 300  # an app that takes no data for so long doesn't read any more
 
-    def __init__(self, generation: Generation, render, queue_updates=False, app_run_id=None, **kwargs):
+
+class GenerationResponse(StreamingResponse):
+    """Reject overload before sending headers. Web clients can opt into queued SSE updates.
+    `alive`: what an app gets every ten seconds while there is nothing else to send, a comment in SSE."""
+
+    def __init__(self, generation: Generation, render, queue_updates=False, app_run_id=None,
+                 alive=lambda: ": waiting\n\n", **kwargs):
+        self.alive = alive
         self.app_run_id = app_run_id
         self.sequence = 0
         self.queue_updates = queue_updates
@@ -113,39 +122,62 @@ class GenerationResponse(StreamingResponse):
         return sse(event)
 
     async def __call__(self, scope, receive, send):
-        started = False
+        started = ended = False
+        last = time.monotonic()  # when something was sent
 
         async def forward(message):
-            nonlocal started
+            nonlocal started, ended, last
             if message["type"] == "http.response.start":
                 if started:
                     return
                 started = True
-            await send(message)
+            ended = message["type"] == "http.response.body" and not message.get("more_body")
+            await asyncio.wait_for(send(message), READER_SECONDS)
+            last = time.monotonic()
 
-        async def position(number):
+        async def extra(text):
             if not started:
                 await forward({"type": "http.response.start", "status": 200, "headers": self.raw_headers})
-            data = (self.encode(dict(type="run.queued", queue_position=number)) if self.app_run_id
-                    else 'data: {"queue_position":%d}\n\n' % number)
-            await send({"type": "http.response.body", "body": data.encode(), "more_body": True})
+            if not ended:
+                await forward({"type": "http.response.body", "body": text.encode(), "more_body": True})
+
+        async def position(number):
+            event = {"queue_position": number, **self.generation.scheduler.wait_for(number)}
+            await extra(self.encode(dict(type="run.queued", **event)) if self.app_run_id
+                        else "data: " + json.dumps(event, separators=(",", ":")) + "\n\n")
+
+        async def signs_of_life():
+            while not ended:
+                silent = time.monotonic() - last
+                if silent >= ALIVE_SECONDS:
+                    await extra(self.alive())
+                else:
+                    await asyncio.sleep(ALIVE_SECONDS - silent)
 
         async def run():
             notify = position if self.queue_updates else None
-            async with self.generation.slot(notify), aclosing(self.pieces), aclosing(self.body_iterator):
-                await self.stream_response(forward)
+            signs = asyncio.create_task(signs_of_life())
+            try:
+                async with self.generation.slot(notify), aclosing(self.pieces), aclosing(self.body_iterator):
+                    await self.stream_response(forward)
+            except asyncio.TimeoutError:
+                pass  # its place at the model and in the line is free again
+            finally:
+                signs.cancel()
+                await asyncio.gather(signs, return_exceptions=True)
 
         try:
             await until_disconnect(receive, run)
         except QueueFull as full:
             if started:  # the shutdown deadline expired while queued
                 error = {"error": {"message": "Server shutting down"}}
-                if self.app_run_id:
-                    error["type"] = "run.failed"
+                if self.media_type != "text/event-stream":
+                    text = json.dumps({"error": "Server shutting down"}) + "\n"
+                elif self.app_run_id:
+                    text = self.encode({**error, "type": "run.failed"}) + "data: [DONE]\n\n"
                 else:
-                    error["error"] = openai_error(503, "Server shutting down")
-                await send({"type": "http.response.body",
-                            "body": (self.encode(error) + "data: [DONE]\n\n").encode()})
+                    text = sse({"error": openai_error(503, "Server shutting down")}) + "data: [DONE]\n\n"
+                await send({"type": "http.response.body", "body": text.encode()})
             else:
                 raise queue_busy(full)
         if self.background is not None:

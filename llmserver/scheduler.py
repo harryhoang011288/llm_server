@@ -19,7 +19,7 @@ from .tool_loop import stream_with_tools
 
 _END = object()
 _RELEASE = object()
-_BUFFER_SIZE = 64
+_BUFFER_SIZE = 32768  # pieces of a reply that may wait for a slow reader. The model is free again when it has written them
 
 
 WAITING_BYTES = 256 << 20  # all waiting requests together
@@ -159,7 +159,6 @@ class Scheduler:
 
     def _grow(self, ticket):
         """The reply got longer than expected. Nobody else starts until the context has room again."""
-        ticket.reply += GROWTH
         if ticket.held is not None:
             more = min(GROWTH, self.capacity - ticket.held)
             ticket.held += more
@@ -261,6 +260,12 @@ class Scheduler:
         if not self._holds:
             return 1
         return max(1, min(60, math.ceil(sum(self._holds) / len(self._holds) * self.waiting / 2 / self.limit)))
+
+    def wait_for(self, position):
+        """For a queue event: about how long the request at this position still has to wait, once it is known."""
+        if not self._holds:
+            return {}
+        return dict(wait_seconds=math.ceil(sum(self._holds) / len(self._holds) * position / self.limit))
 
     def check_capacity(self, ticket):
         if self._expired or getattr(self.backend, "configuring", False):
@@ -417,8 +422,14 @@ class Scheduler:
                 self._release(ticket)
 
         def send(item):
+            nonlocal written
             if cancel.is_set():
                 return False
+            if isinstance(item, str):
+                written += len(item) // 4 or 1
+                if written > ticket.reply:
+                    ticket.reply += GROWTH
+                    loop.call_soon_threadsafe(self._grow, ticket)
             if item is _RELEASE:
                 loop.call_soon_threadsafe(release_model)
                 return True
@@ -488,10 +499,6 @@ class Scheduler:
                     if not self._expired:
                         outcome = "timed_out" if isinstance(item, TimeoutError) else "failed"
                     raise item
-                if isinstance(item, str):
-                    written += len(item) // 4 or 1
-                    if written > ticket.reply:
-                        self._grow(ticket)
                 if isinstance(item, dict):
                     self.metrics.output(item, ticket.workload)
                     self._learn((item.get("usage") or {}).get("completion_tokens"))

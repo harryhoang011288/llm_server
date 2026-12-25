@@ -734,6 +734,8 @@ By default, **2 replies are generated at once** with a **16K** shared context. T
 - With more than one, llama-server runs that many slots with a **unified KV cache** (`-np N --kv-unified`). The context becomes one shared pool: a single conversation can still use all of it, but several long conversations at the same time can run out.
 - Everybody gets a turn: each account in the page and each app key counts on its own. An app that sends many
   requests takes turns with everybody else, and can't fill the queue. A refused app is told in `Retry-After` when to come back, and the chat page tries again by itself.
+- An app that streams hears from the server every ten seconds while it waits, so it doesn't give up on a long queue. An
+  app that doesn't stream hears nothing until its answer is complete, so allow for the wait in its timeout.
 - With two or more replies at once, background work leaves one of them free for chats.
 - Concurrent replies can stream more slowly. A free slot still needs enough context for the next request.
 - Raising the context uses more GPU memory. If the model fails to load afterwards, pick a lower value.
@@ -750,7 +752,7 @@ How many replies at once are best depends on the GPU and the model. To find out,
 settings. The server stops for a few minutes meanwhile. With `-Save` (Linux: `--save`) it also uses them:
 
 ```powershell
-& "$env:LOCALAPPDATA\LLMServer\measure.ps1" -Save
+powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\LLMServer\measure.ps1" -Save
 ```
 
 ## Tuning throughput

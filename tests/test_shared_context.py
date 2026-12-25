@@ -50,7 +50,6 @@ def test_two_long_chats_at_once(pauses, together):
 def test_a_longer_reply_reserves_more_as_it_grows():
     async def run():
         sched = Scheduler(Engine(True, USUAL_REPLY + 2 * GROWTH - 10), 64, 2)
-        sched.backend.stream = lambda *a, **k: iter(["word"] * sched.backend.words)
         prompt = estimate_tokens(LETTERS, {})
         seen = []
         async for _ in sched.stream(LETTERS, max_tokens=8192):
@@ -58,7 +57,7 @@ def test_a_longer_reply_reserves_more_as_it_grows():
         assert seen[0] == prompt + USUAL_REPLY and max(seen) == prompt + USUAL_REPLY + 2 * GROWTH
         assert not sched.reserved
 
-        sched._learn(None)
+        sched._lengths.clear()
         for tokens in [300] * 7 + [2000]:
             assert sched.usual == USUAL_REPLY
             sched._learn(tokens)

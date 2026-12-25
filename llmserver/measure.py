@@ -32,7 +32,7 @@ class Reply(threading.Thread):
         super().__init__(daemon=True)
         self.backend, self.prompt, self.tokens = backend, prompt, tokens
         self.times, self.usage, self.error, self.cancel = [], {}, None, threading.Event()
-        self.began = time.monotonic()
+        self.began = time.perf_counter()
         self.start()
 
     def run(self):
@@ -40,7 +40,7 @@ class Reply(threading.Thread):
             for piece in self.backend.stream([{"role": "user", "content": self.prompt}], self.cancel, max_tokens=self.tokens,
                                              template_kwargs={"enable_thinking": False}):
                 if isinstance(piece, str):
-                    self.times.append(time.monotonic())
+                    self.times.append(time.perf_counter())
                 else:
                     self.usage = piece.get("usage") or self.usage
         except Exception as exc:
@@ -71,7 +71,7 @@ def long_document(backend, tokens):
     seconds = reader.times[0] - reader.began
     seen = [t for t in writer.times if t <= reader.times[0]] + [t for t in writer.times if t > reader.times[0]][:1]
     silence = max((b - a for a, b in zip(seen, seen[1:]) if b >= reader.began), default=0)
-    return dict(reading=read / seconds, silence=silence)
+    return dict(reading=read / max(1e-6, seconds), silence=silence)
 
 
 def room(backend):
