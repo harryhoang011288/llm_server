@@ -178,10 +178,10 @@ def test_canvas_branch_and_passage(browser, make_server):
     pg.evaluate("""() => {
       const a = document.createElement('a');
       a.href = '/api/kb/file/doc';
-      passageLink(a, {url:'/api/kb/file/doc', passage:'Cost <img> 24', query:'COST'});
+      passageLink(a, {url:'/api/kb/file/doc', passage:'Cost <img> 24', query:'COST', scan:true});
       a.click();
     }""")
-    assert pg.inner_text("dialog[open] mark") == "Cost"
+    assert pg.inner_text("dialog[open] mark") == "Cost" and "Read from a scanned page" in pg.inner_text("dialog[open]")
     assert not pg.locator("dialog[open] img").count()
     assert not pg.errors
 
@@ -366,14 +366,19 @@ def test_switching_collections_while_files_load(browser, make_server):
         const name = new URL(path, location.origin).searchParams.get("collection");
         if (!name) return {collections: [{name: "A", docs: 1}, {name: "B", docs: 1}], can_edit: true, embeddings: "ok"};
         await new Promise(r => setTimeout(r, waits[name]));
-        return {docs: [{id: 1, name: name + ".pdf", status: "ready", size: 1, chunks: 1, search: "x"}]};
+        return {docs: [{id: 1, name: name + ".pdf", status: "ready", size: 1, chunks: 1, search: "x"},
+                       {id: 2, name: name + "2.pdf", status: "ready", size: 1, chunks: 1, search: "x", scans: {pages: 5, read: 3, failed: 2}},
+                       {id: 3, name: name + "3.pdf", status: "indexing", scans: {pages: 5, read: 3, failed: 0}}]};
       };
       const first = renderKb("A");
       await new Promise(r => setTimeout(r, 100));
       await Promise.all([first, renderKb("B")]);
+      clearTimeout(kbTimer);
       return [...document.querySelectorAll("#kbDocs .n")].map(x => x.textContent);
     }""")
-    assert names == ["B.pdf"]
+    assert names == ["B.pdf", "B2.pdf", "B3.pdf"]
+    states = [x.inner_text() for x in pg.locator("#kbDocs .sz").all()]
+    assert states[1].endswith("2 scanned pages not read") and states[2] == "reading scanned pages, 3 of 5 done…"
     # an action that fails says so
     pg.evaluate("() => { const b = btn('x', async () => { throw new Error('disk full'); }); document.body.append(b); b.click(); }")
     assert pg.inner_text("dialog.alert p") == "disk full"

@@ -240,6 +240,8 @@ function passageLink(link, source) {
     const bar = Object.assign(document.createElement("div"), { className: "bar" });
     bar.append(original, btn("Close", () => dialog.close()));
     dialog.append(bar, text);
+    if (source.scan) bar.after(Object.assign(document.createElement("p"), { className: "hint",
+      textContent: "Read from a scanned page. Check numbers and names in the document." }));
     const flat = text => text.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "").replace(/đ/g, "d");
     const terms = new Set(flat(source.query || "").match(/[\p{L}\p{N}]{2,}/gu));
     for (const word of source.passage.split(/([\p{L}\p{N}]+)/gu)) {

@@ -103,11 +103,14 @@ async function renderKb(select) {
     textContent: kbCanEdit ? "No files in this collection yet. Drop some above." : "No files in this collection." }));
   for (const d of j.docs) {
     let detail, kind = "";
-    if (d.status === "ready") detail = `${gb(d.size)} · ${d.chunks} passages · ${d.search}`;
+    const unread = d.scans ? d.scans.pages - d.scans.read : 0, scanning = d.scans && unread > d.scans.failed;
+    if (d.status === "ready") detail = `${gb(d.size)} · ${d.chunks} passages · ${d.search}` +
+      (unread ? ` · ${unread} scanned page${unread > 1 ? "s" : ""} not read${scanning ? " yet" : ""}` : "");
     else if (d.status === "error") { kind = "st-error"; detail = "failed: " + (d.error || "unknown error"); }
     else {
       busy = true; kind = "st-busy";
-      detail = d.status === "indexing" && d.progress ? `indexing ${Math.floor(d.progress[0] / d.progress[1] * 100)}%` : d.status + "…";
+      detail = d.status === "indexing" && d.progress ? `indexing ${Math.floor(d.progress[0] / d.progress[1] * 100)}%`
+        : d.status === "indexing" && scanning ? `reading scanned pages, ${d.scans.read} of ${d.scans.pages} done…` : d.status + "…";
     }
     const row = listRow({ picture: "file", name: d.name, detail, kind });
     const open = document.createElement("a");
@@ -127,7 +130,7 @@ async function renderKb(select) {
 
 function kbDropText(busy = "") {
   $("kbDrop").replaceChildren(icon("file"), Object.assign(document.createElement("strong"), { textContent: busy || "Add files" }),
-    Object.assign(document.createElement("small"), { textContent: "Choose them or drop them here. PDF, PNG, JPEG, Word, Excel and text · Windows OCR up to 12 scanned pages" }));
+    Object.assign(document.createElement("small"), { textContent: "Choose them or drop them here. PDF, PNG, JPEG, Word, PowerPoint, Excel and text · the chat model reads scanned pages when it has time" }));
 }
 async function kbUpload(files) {
   const coll = $("kbColl").value;

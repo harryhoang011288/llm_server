@@ -947,7 +947,7 @@ class Reply:
             if not passage:
                 continue
             self.sources += 1
-            n, page = self.sources, f", page {r['page']}" if r["page"] else ""
+            n, page = self.sources, (f", page {r['page']}" if r["page"] else "") + ", read from a scan" * bool(r.get("scan"))
             above = source_excerpt(r.get("heading") or "")
             if self.compact and not include_title:
                 parts.append(f"{above}: {compact_passage(passage)} [{n}]" if above else f"{compact_passage(passage)} [{n}]")
@@ -955,7 +955,7 @@ class Reply:
                 parts.append("\n".join(x for x in (f"[{n}] {r['name']} ({r['collection']}{page})", above, passage) if x))
             results.append({"n": n, "title": r["name"] + (f" · p. {r['page']}" if r["page"] else ""),
                             "url": f"/api/kb/file/{r['doc_id']}" + (f"#page={r['page']}" if r["page"] else ""),
-                            "collection": r["collection"], "query": query[:300],
+                            "collection": r["collection"], "query": query[:300], **({"scan": True} if r.get("scan") else {}),
                             "passage": (f"{above}\n\n{passage}" if above else passage)[:1800]})
         if self.compact:
             return compact_sources(parts) or missing_evidence(self.messages), results

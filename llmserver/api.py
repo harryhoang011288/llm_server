@@ -26,6 +26,7 @@ from .chat_service import BAD_UNICODE
 from .embeddings import EmbedHolder, EmbeddingBatcher
 from .models import ModelManager
 from .monitoring import ResourceMonitor
+from .scans import ScanReader
 from .scheduler import Scheduler
 from .runs import Runs
 from .routing import Router
@@ -76,7 +77,7 @@ def lifespan(deps):
         asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(THREADS, "work"))
         poller = asyncio.create_task(deps.monitor.poll()) if deps.use_gpu else None
         helpers = [asyncio.create_task(job) for job in
-                   (recover_usage(deps.usage_db), tidy(), index_chats(deps.auth.accounts))]
+                   (recover_usage(deps.usage_db), tidy(), index_chats(deps.auth.accounts), *(r.run() for r in deps.readers))]
         worker = shared.OFFICE_WORKER
         try:
             if worker:
@@ -199,6 +200,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
         attached_files=api_requests.attached_files, user_text=api_requests.user_text, has_images=api_requests.has_images,
         clean_client_tools=api_requests.clean_client_tools, require_model=engines.require_model, do_embed=engines.do_embed)
     deps.generation = GenerationService(app.state.router, deps)
+    deps.readers = [ScanReader(shared.KB, backend, scheduler)] if shared.KB and getattr(args, "read_scans", True) else []
     for area in (api_monitor, api_accounts, api_second_step, api_kb, api_admin, api_ollama, api_files, api_chat, api_responses):
         area.register(app, deps)
     app.add_route("/mcp", OfficeEndpoint(deps), methods=["POST"])

@@ -66,6 +66,7 @@ SETTINGS = [
     Setting("draft", True, "Use the draft model (--no-draft leaves it set up; Settings can turn it on)", bool,
             engine=("chat",), page=True),
     Setting("embed_model", None, "Embedding .gguf for /v1/embeddings (runs a second, small llama-server)", file=True),
+    Setting("read_scans", True, "Let the chat model read scanned pages of the knowledge base when it has time", bool),
     Setting("api_key", None, None),
     Setting("proxy_port", 0, "Also listen on 127.0.0.1:<port> for an HTTPS reverse proxy (Caddy). Requests there "
             "never get this PC's admin trust; their address comes from X-Forwarded-For", int),

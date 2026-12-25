@@ -13,6 +13,7 @@ Behaviour:
         offered): a call to NAME with those arguments; several such parts = parallel calls
       - if the last message is a tool result: an answer citing [1]
       - "repeat:TEXT" is answered with TEXT, one word per event
+      - a picture is answered with FAKE_PAGE, if set (what stands on a scanned page)
       - text goes out as UTF-8, not escaped (like the real engine)
       - "stop writing": from then on no chat gets a word and /slots always says the same, but /health still
         answers, like an engine that hangs in the GPU driver
@@ -265,7 +266,9 @@ class Handler(BaseHTTPRequestHandler):
                 return tool_call("web_search", {"query": "llama.cpp latest release"})
             if last["role"] == "user" and "search_documents" in tools and "policy" in text:
                 return tool_call("search_documents", {"query": "vacation policy"})
-            if last["role"] == "user" and str(content).startswith("repeat:"):
+            if os.environ.get("FAKE_PAGE") and isinstance(content, list) and any(p.get("type") == "image_url" for p in content):
+                send({"content": os.environ["FAKE_PAGE"]})
+            elif last["role"] == "user" and str(content).startswith("repeat:"):
                 for w in str(content)[7:].split(" "):
                     send({"content": w + " "})
             elif not tools and os.environ.get("FAKE_TRANSLATION") and text.startswith("translate the following"):
