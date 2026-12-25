@@ -94,11 +94,11 @@ def retrieval_cases(folder):
     kb = KnowledgeBase(folder, None)
     kb.create_collection("Lab")
     keys = "cedar maple amber silver violet pearl hazel coral opal olive spring sand lime snow gold stone lark dune ocean oak".split()
-    for i, key in enumerate(keys):
-        kb.db.execute("INSERT INTO docs(id,collection,name,status) VALUES (?, 'Lab', ?, 'ready')", (key, key))
-        kb.db.execute("INSERT INTO chunks(doc_id,collection,text) VALUES (?, 'Lab', ?)",
-                      (key, f"Project {key} has reference number {805+i}."))
-    kb.db.commit()
+    with kb.lock, kb.db as db:  # the knowledge base's own threads write too
+        for i, key in enumerate(keys):
+            db.execute("INSERT INTO docs(id,collection,name,status) VALUES (?, 'Lab', ?, 'ready')", (key, key))
+            db.execute("INSERT INTO chunks(doc_id,collection,text) VALUES (?, 'Lab', ?)",
+                       (key, f"Project {key} has reference number {805+i}."))
     try:
         for i, key in enumerate(keys):
             hits = kb.search(key, ["Lab"], 3)
