@@ -1779,7 +1779,7 @@ can revoke an individual key independently of its owner's sessions.
 | Who asks | An account in the page, each of its app keys, and its apps without a key take turns separately (`api_generation.way_in`). |
 | Share of the queue | Nobody may have more waiting requests than places are still free. One asker gets 33 of 64, a second one about half of the rest, and so on, so there is room for the next one. |
 | Refusal | `Retry-After` is the time in which half of the queue will have moved on, from the last 32 model rounds (1 to 60 s; the OpenAI library waits no longer). The chat page sends again every few seconds for ten minutes. |
-| Background work | Never holds the last place at the model when there are two or more, and leaves two of the workflow threads to others. |
+| Background work | Never holds the last place at the model when there are two or more, and has at most half of the seats (requests at work, below). |
 | Context | `-c ctx` is one pool; with parallel > 1 `--kv-unified` lets a single conversation use the full context, but simultaneous long conversations share it. Default 16K. Stored at 8 bits (`q8_0`, §11.1). |
 | Long chats | Server selects notes and recent complete turns from saved chats. Browser summaries remain available (§14.3). |
 | Resizing | Applying new parallel/ctx requires an idle server (`409` otherwise) and restarts the engine. |
@@ -1834,9 +1834,10 @@ database transaction, with backoff capped at five seconds. Startup marks
 remaining open runs interrupted using committed events. No model or tool
 call is replayed to repair a database write.
 
-At most four additional workflow
-threads can run, and total admitted plus queued requests never exceed configured
-parallelism plus queue capacity. A zero-length queue preserves immediate admission
+Up to 16 requests beyond the model slots may be at work, each in a thread of its own: chats that
+wait for a search, a file or an Office step. They don't keep the model from others. Nobody has more of these
+seats than are still free, and background work has at most half. Total admitted plus queued requests never
+exceed configured parallelism plus queue capacity. A zero-length queue preserves immediate admission
 only. Reconfiguration and idle tuning still check the entire workflow count.
 `/api/monitor` and Prometheus report `inference_occupied` and `parked` alongside `active`.
 Adaptive changes apply to model admission. `monitoring.py` polls NVIDIA device 0
@@ -1847,12 +1848,15 @@ The configured value and the engine's KV cache stay unchanged.
 Document parsing and knowledge chunking use two disposable workers with a
 60-second deadline. Plugin discovery and execution have two independent slots.
 Linux limits worker address space and Windows limits job memory to 1.5 GiB.
-The gateway caps built-ins and tool lookups at four concurrent calls each.
-Cancellable document jobs wait in FIFO order for up to five seconds. The
-queue holds at most four waiting jobs and 64 MiB of input. Excess or expired
-requests receive 503. Direct synchronous jobs without a cancellation signal
-still fail fast. The private Office executor admits one PDF OCR job at a time
-within its existing three-slot ceiling. The monitor exposes worker capacity,
+The gateway runs four built-in tools, four web searches and four knowledge base searches at once.
+Further jobs wait in FIFO order: 16 documents (256 MiB of input) for up to 60 seconds, 32 of every
+other kind for up to 30. Excess or expired uploads receive 503. Jobs without a cancellation signal
+still fail fast. A tool runs apart from its chat (`workers.apart`), so a stopped chat ends at once. The
+job keeps its place until it has really ended.
+`OfficePool` starts one Office process per two processors, at most three, about three jobs at once in total.
+The others start after the first one and use free ports. Scans are read one at a time, in the first process.
+`asyncio.to_thread` has 64 threads (`api.THREADS`). With Python's default, 8 on 4 processors, a few slow jobs
+held up the check who is asking, and so every request. The monitor exposes worker capacity,
 failures and cancellations. Prometheus uses fixed series without user labels.
 `first_answer_seconds` measures queue-inclusive latency to visible answer text.
 Per-workload queue and answer timings, `tool_wait_seconds`, `context_reserved`

@@ -4,8 +4,8 @@ import asyncio
 import math
 import threading
 import time
-from collections import deque
-from contextlib import aclosing, asynccontextmanager
+from collections import Counter, deque
+from contextlib import aclosing, asynccontextmanager, suppress
 from typing import List
 
 from .admission import AGING_SECONDS, Rotation, Ticket, estimate_tokens
@@ -23,7 +23,7 @@ _BUFFER_SIZE = 64
 
 
 WAITING_BYTES = 256 << 20  # all waiting requests together
-SEATS_KEPT = 2  # of the replies at work, for requests that aren't background work
+EXTRA_SEATS = 16  # chats that may work on a file, a search or another step while others use the model
 
 
 class QueueFull(Exception):
@@ -103,6 +103,7 @@ class Scheduler:
         self._summaries = set()
         self._background = set()    # background work that holds a permit
         self._background_seats = 0  # background work that was let in, also between two rounds
+        self._seated = Counter()    # who asked -> their requests that were let in
         self._holds = deque(maxlen=32)  # seconds for which the last permits were held
         self.on_idle = self._idle_timer = None
         self.resize(parallel)
@@ -121,6 +122,11 @@ class Scheduler:
         self._wake()
 
     @property
+    def seats(self):
+        """Requests that may be at work, at the model or between two rounds. Each has a thread of its own."""
+        return self.parallel + EXTRA_SEATS
+
+    @property
     def occupied(self):
         return self.active - self.parked
 
@@ -129,18 +135,18 @@ class Scheduler:
         return getattr(self.backend, "ctx", None) or 0
 
     def _held_back(self, ticket):
-        """Background work leaves one place at the model to everybody else, if there are two or more."""
-        if not ticket.background:
-            return False
+        """Waits although there is room, so that there is some for the others: background work leaves one place at
+        the model free if there are two or more, and half of the seats. Nobody has more seats than are free."""
         if ticket.prepare:
-            return self._background_seats >= self.parallel + 4 - SEATS_KEPT
-        return self.limit > 1 and len(self._background) >= self.limit - 1
+            return (ticket.background and self._background_seats >= self.seats // 2
+                    or ticket.owner != "" and self._seated[ticket.owner] > self.seats - self.active)
+        return ticket.background and self.limit > 1 and len(self._background) >= self.limit - 1
 
     def _fits(self, ticket):
         if self._held_back(ticket):
             return False
         if ticket.prepare:
-            return self.active < self.parallel + 4 and (self.max_queue > 0 or self.occupied < self.limit)
+            return self.active < self.seats and (self.max_queue > 0 or self.occupied < self.limit)
         return self.occupied < self.limit and (not self.capacity or
                 self.reserved + min(ticket.tokens, self.capacity) <= self.capacity)
 
@@ -152,7 +158,7 @@ class Scheduler:
         # A returning round already has a workflow thread. At the thread cap,
         # only those rounds can progress, regardless of age or priority.
         candidates = list(self._returning)
-        if self.active < self.parallel + 4:
+        if self.active < self.seats:
             candidates.extend(self._queue)
         now = time.monotonic()
         busy = self.busy
@@ -199,7 +205,7 @@ class Scheduler:
         if winner is not None:
             winner.ready.set()
         if self._positions:
-            for number, ticket in enumerate(order if self.active < self.parallel + 4 else self._queue, 1):
+            for number, ticket in enumerate(order if self.active < self.seats else self._queue, 1):
                 if ticket in self._positions and self._positions[ticket] != number:
                     self._positions[ticket] = number
                     ticket.ready.set()
@@ -228,7 +234,7 @@ class Scheduler:
     def check_capacity(self, ticket):
         if self._expired or getattr(self.backend, "configuring", False):
             raise QueueFull()
-        available = self._fits(ticket) and not self._returning and self.active < self.parallel + 4
+        available = self._fits(ticket) and not self._returning and self.active < self.seats
         must_wait = not available or self.waiting
         full = (must_wait and self.waiting >= self.max_queue
                 or self.active + self.waiting >= self.parallel + self.max_queue)
@@ -280,6 +286,7 @@ class Scheduler:
                             raise QueueFull()
                         self.active += 1
                         self._background_seats += ticket.background
+                        self._seated[ticket.owner] += 1
                         if ticket.prepare:
                             # Workflow capacity is bounded separately. This ticket
                             # competes in rotation only when its prompt is ready.
@@ -343,6 +350,9 @@ class Scheduler:
                 self._give_back(ticket)
             self.active -= 1
             self._background_seats -= ticket.background
+            self._seated[ticket.owner] -= 1
+            if not self._seated[ticket.owner]:
+                del self._seated[ticket.owner]
             self.served += 1
             self._wake()
             if (self.on_idle and not self.active and not self.waiting and not self._expired
@@ -356,6 +366,7 @@ class Scheduler:
         loop = asyncio.get_running_loop()
         q: asyncio.Queue = asyncio.Queue()
         cancel = threading.Event()
+        ended = asyncio.Event()
 
         tool_opts = {k: opts.pop(k, None) for k in ("web", "kb_collections", "server_tools", "client_tools",
                                                     "tool_choice", "parallel_tool_calls", "tool_ctx", "kb_min_similarity", "office",
@@ -387,6 +398,7 @@ class Scheduler:
             return True
 
         def worker():
+            gen = None
             try:
                 rounds = _Rounds(self.backend, send, ticket.held is not None, opts.pop("quota", None))
                 if uses_tools:
@@ -404,6 +416,10 @@ class Scheduler:
             finally:
                 if not cancel.is_set():
                     send(_END)
+                with suppress(Exception):
+                    gen.close()  # a reply that was stopped: ends its engine connection before the next one starts
+                with suppress(RuntimeError):  # the loop is closed
+                    loop.call_soon_threadsafe(ended.set)
 
         t = threading.Thread(target=worker, daemon=True)
         started = time.monotonic()
@@ -464,6 +480,8 @@ class Scheduler:
                 self.metrics.samples["generation_seconds"].append(time.monotonic() - started)
             cancel.set()  # client left or finished: stop generating
             space.release()  # wake a producer blocked by a full buffer
-            await asyncio.to_thread(t.join, 0.5 if self._expired else None)
+            # Wait for the end of the step at work, without holding one of the threads that all requests share.
+            with suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(ended.wait(), 0.5 if self._expired else None)
             if ticket.held is not None:
                 self._release(ticket)  # cancellation/error before the release frame
