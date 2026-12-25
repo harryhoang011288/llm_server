@@ -320,10 +320,14 @@ def test_connecting_a_sql_server(browser, make_server):
         switch = pg.locator("#usersPanel .sql")
         assert switch.is_visible() == shown
         return switch.locator("input")
+
+    def back():
+        pg.click("#usersPanel .back")
+        pg.wait_for_selector("#usersPanel", state="hidden")
     member(False)
-    pg.keyboard.press("Escape")
-    pg.keyboard.press("Escape")
-    close_settings(pg)
+    pg.click("#usersPanel .back")
+    assert pg.is_visible("#usersList")
+    back()
     setting(pg, "database")
     pg.wait_for_selector("#dbRemove", state="hidden")
     pg.fill("#dbServer", "shop.local")
@@ -344,16 +348,14 @@ def test_connecting_a_sql_server(browser, make_server):
     pg.click("#dbConnect")                       # with the saved password
     pg.wait_for_selector("#dbPick")
     assert pg.is_checked("#dbTables input[value='dbo.Orders']") and not pg.is_checked("#dbTables input[value='dbo.Customers']")
-    pg.keyboard.press("Escape")
     switch = member(True)
     assert not switch.is_checked()
     switch.check()
     with pg.expect_response(lambda r: "/users/" in r.url and r.request.method == "PATCH") as saved:
         pg.locator("#usersPanel button:visible:text-is('Save')").first.click()
     assert saved.value.ok and saved.value.request.post_data_json["limits"]["database"] is True
-    pg.keyboard.press("Escape")
-    pg.keyboard.press("Escape")
-    close_settings(pg)
+    pg.wait_for_selector("#usersList")
+    back()
     setting(pg, "database")
     pg.click("#dbRemove")
     answer_question(pg, "Remove")
