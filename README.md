@@ -1121,18 +1121,22 @@ The server makes one backup a day at 03:00, or soon after it starts if it was of
 another drive: a broken disk takes the backups on it along. A PC keeps the newest 7 and a server 14.
 `-BackupDir off` turns daily backups off. A daily backup that would leave less than 1 GB free on its drive is
 skipped, and Self-check says so. Each backup is one zip file
-with `config.json`, `accounts.db` (users and chats), `stats.db`, the knowledge base and your
-tools folder (`tools/*.py`). Databases
+with `config.json`, `accounts.db` (users and chats), `stats.db`, the index of the knowledge base and your
+tools folder (`tools/*.py`). The documents themselves lie beside the zips in the folder `llm-backup-documents`,
+one copy of each for all backups, so copy the whole backup folder when you take backups off the machine. A
+document goes when no backup needs it any more. Databases
 are copied with SQLite's backup function, so backups taken while people are chatting are
 consistent. Models aren't included, since they can be downloaded again.
 
 - Back up now: `POST /api/backups` (admin), or
-  `python llm_server.py backup --config <data>\config.json --backup-dir <folder>`.
+  `python llm_server.py backup --config <data>\config.json --backup-dir <folder>`. With `--complete`
+  (`POST /api/backups?complete=true`) the zip also holds the documents. Use that for a backup you want to move alone.
 - List: `GET /api/backups`. Results are logged in `logs\backup.log`.
 - Before every update the installer makes one too, also without a backup folder set (then in
   `<data folder>\backups`, keeping 3). `-NoBackup` / `--no-backup` skips it.
 - To restore, stop the server and run this in the installation folder. It takes the newest backup, or
-  the one named with `--file <zip>`, asks first, and keeps the replaced data in a `before-restore-…` folder:
+  the one named with `--file <zip>`, asks first, and keeps the replaced data in a `before-restore-…` folder. If documents
+  are missing beside the zip it stops, unless you add `--skip-missing`:
   - Windows PC: `.\stop.ps1`, then `.\venv\Scripts\python.exe app\llm_server.py restore`, then `.\run.ps1`
   - Windows server (as administrator): `Stop-Service LLMServer`, the same command, `Start-Service LLMServer`
   - Linux: `sudo ./stop.sh`, `sudo venv/bin/python app/llm_server.py restore`, `sudo ./run.sh`

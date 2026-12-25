@@ -140,6 +140,7 @@ def parse(argv=None):
     p.add_argument("--user", default=None, help="With set-password: whose password (default: the admin)")
     p.add_argument("--system", default=None, help="System prompt (chat mode)")
     p.add_argument("--no-cors", action="store_true", help="Don't let browser apps on other sites call the API")
+    p.add_argument("--complete", action="store_true", help="With backup: put the documents into the zip too, so that it can be moved alone")
     p.add_argument("--save", action="store_true", help="With measure: use the settings it found")
     args = p.parse_args(argv)
     if args.mode == "measure" and args.config:  # like the installed server: with the settings of config.json
@@ -184,7 +185,7 @@ def backup_now(args):
     data = os.path.dirname(os.path.abspath(args.config))
     args.log_dir = args.log_dir or os.path.join(data, "logs")
     args.kb_dir = args.kb_dir or os.path.join(data, "knowledge")
-    r = make_backups(args).run()
+    r = make_backups(args).run(complete=args.complete)
     print(f"Backup written: {os.path.join(args.backup_dir, r['file'])} ({r['size'] // 1024} KB)")
 
 

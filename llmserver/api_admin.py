@@ -87,11 +87,12 @@ def register(app, deps):
                 "last": backups.last, "backups": backups.list()}
 
     @app.post("/api/backups")
-    async def backup_now():
+    async def backup_now(complete: bool = False):
+        """?complete=true puts the documents into the zip too, so that it can be moved alone."""
         if not backups:
             raise HTTPException(status_code=400, detail="Backups are off (no backup folder is set)")
         try:
-            return await asyncio.to_thread(backups.run)
+            return await asyncio.to_thread(backups.run, complete=complete)
         except Exception as e:
             raise HTTPException(status_code=500, detail=f"Backup failed: {e}")
 

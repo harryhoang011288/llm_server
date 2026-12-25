@@ -926,6 +926,8 @@ def test_windows_uninstall_deletes_only_its_own_files(tmp_path, shared, answer):
     for f in ("config.json", "accounts.db", "accounts.db-journal", "models/m.gguf", "tools/mine.py", "logs/stats.db"):
         (data / f).write_text("x")
     (backups / "llm-backup-20260101-030000.zip").write_text("x")
+    (backups / "llm-backup-documents/ab").mkdir(parents=True)
+    (backups / "llm-backup-documents/ab/abc").write_text("x")
     if shared:
         (data / "thesis.docx").write_text("mine")
         (data / "files" / "photo.jpg").write_text("mine")
@@ -947,5 +949,5 @@ $cfg = [pscustomobject]@{{ backup_dir = "{backups}" }}
         assert (data / "files" / "photo.jpg").exists() and "left for you" in r.stdout
     else:
         assert names == kept
-    zips = (["llm-backup-20260101-030000.zip"] if answer == "n" else []) + (["photos.zip"] if shared else [])
+    zips = (["llm-backup-20260101-030000.zip", "llm-backup-documents"] if answer == "n" else []) + (["photos.zip"] if shared else [])
     assert (sorted(p.name for p in backups.iterdir()) if backups.exists() else []) == zips

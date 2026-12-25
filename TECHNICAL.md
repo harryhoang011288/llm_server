@@ -583,7 +583,7 @@ logs\                stats.db, llama-server.log, llama-server-embeddings.log (.1
                      backup.log, llmserver-service.*.log (server mode, WinSW),
                      runs.db (background runs of the page and their events), plan-checkpoints.db (steps of
                      answer plans); both keep a day and aren't in backups
-backups\             default folder: llm-backup-YYYYMMDD-HHMMSS.zip (§6.6)
+backups\             default folder: llm-backup-YYYYMMDD-HHMMSS.zip and llm-backup-documents\ (§6.6)
 caddy\               server mode: data\ (certificates, account keys), config\, logs\
 config.json          settings (see 16.2)
 accounts.db          users, chats, login failures
@@ -789,15 +789,25 @@ and renamed when complete:
 | `config.json` | settings, app-key hashes, session secret |
 | `accounts.db` | users, chats, login failures |
 | `stats.db` | usage stats |
-| `knowledge/knowledge.db`, `knowledge/files/**` | knowledge base index and originals |
+| `knowledge/knowledge.db` | knowledge base index |
+| `documents.json` | the originals that belong to this backup: `{"knowledge/files/…": {sha256, size, time}}` |
+| `knowledge/files/**` | the originals themselves, only in a complete backup (`--complete`) |
 | `tools/**` | tool plugins |
 | `BACKUP.txt` | the data format and how to restore |
+
+**Documents** are stored once for all backups, beside the zips in `llm-backup-documents/<first two digits>/<sha256>`. A
+file whose path, size and time are as in the newest backup's list isn't read again. Its copy is, each time: every backup depends on
+it, so a damaged one is replaced from the original. After pruning, copies that no zip in the folder lists are
+deleted, unless one of our zips can't be read or the copy was used within a day (another process may be making a backup).
+Measured with 1,000 documents of 400 KB: 0.3 s and 0 MB for a further day instead of 7.5 s and 400 MB. A version
+that doesn't know this folder refuses to restore such a zip and changes nothing. So the backup before an update is complete when the version it
+replaces doesn't know the folder.
 
 SQLite files are copied with SQLite's online backup API (`Connection.backup`), so a backup taken
 while the server is writing is consistent. Models are left out (they can be downloaded again).
 Schedule: a thread runs one backup a day at `backup_hour` (local time, default 03:00), and one
 shortly after start if the newest is more than 26 hours old. The daily backup is refused if it would leave less
-than 1 GB free (`SPARE`; its size is taken from the newest one). Retention: newest `backup_keep`
+than 1 GB free (`SPARE`; its size is taken from the newest one, plus the documents that aren't stored yet). Retention: newest `backup_keep`
 (installers: 14 on a server, 7 on a PC) by modification time. Also: `python llm_server.py backup --config … --backup-dir …`
 (works while the server runs) and `POST /api/backups`. Results go to `logs\backup.log`.
 
@@ -809,11 +819,11 @@ without losing a message.
 **Restore**: stop the server, then `python app/llm_server.py restore [--file <zip>] [--config
 <data>/config.json] [--yes]` (`backups.restore()`; standard library only, default: the newest backup of this
 installation). It refuses while the server answers, a backup from a newer data format, unknown or unsafe
-names in the zip, bad checksums and damaged databases, all before touching anything. Files are swapped by
+names in the zip, missing documents (unless `--skip-missing`), bad checksums and damaged databases, all before touching anything. Files are swapped by
 renaming; what they replace, with the databases' `-wal`/`-shm` files, goes to `before-restore-<time>/`
 in the data folder, and comes back if a rename fails. As root on Linux the files get the data folder's owner.
 Keep copies off the VM too (a disk snapshot or a copy of the
-zips), since a backup on the same VM doesn't survive losing the VM.
+whole backup folder), since a backup on the same VM doesn't survive losing the VM.
 
 ---
 
@@ -1104,7 +1114,7 @@ An omitted, null or empty-string `format` leaves output unconstrained.
 | GET/POST | `/api/keys` | admin | List owner, prefix, permissions, limits, expiry and usage. Create `{name, user?, scopes?, limits?, expires_at?}` → `{name, key, user, username}`, key shown once. Only omission defaults to admin. Unknown and disabled owners return 400. |
 | DELETE | `/api/keys/{id}` | admin | Revoke. |
 | GET | `/api/connect` | admin | Public (server mode), local, LAN and Tailscale URLs, model, embeddings status. |
-| GET/POST | `/api/backups` | admin | List backups and the last result / make one now (`400` when backups are off). |
+| GET/POST | `/api/backups` | admin | List backups and the last result / make one now (`?complete=true`: with the documents in the zip; `400` when backups are off). |
 | GET | `/api/remote` | admin | Tailscale installed/serving status and URL. |
 | GET/POST | `/api/settings` | admin | `brave_api_key`, `parallel` (1/2/3/4/6/8), `ctx` (2K–128K), `draft` (on/off), `draft_model` (path in the models folder, `""` = none); applying parallel/ctx/draft restarts the engine (`409` while busy). GET also returns `draft`: `{use, model, reason, enabled, drafted, accepted}` (§31). |
 | GET | `/api/selfcheck` | admin (not key) | Runs the self-check (§31) → `{checks: [{id, name, status: ok/warn/fail/off, detail, fix, action?}], summary, time}`. |
@@ -2596,6 +2606,7 @@ each with its own temporary folder, and replace external systems with fakes:
 | `test_number_styles.py` | What a dot marks (`25.000`) in the table tools, `make_file`, Office steps, filters, cell edits and the calculator; phone numbers, IDs and IP addresses stay text |
 | `test_vision_file.py` | Which vision file belongs to a model, switching to a text-only model, and what both installers do with it on an update |
 | `test_draft_selfcheck.py` | GGUF header reading, when the draft is used and why not, engine flags, Settings on/off and another draft, engine that refuses the draft, each self-check (engine, draft, disk, backups, HTTPS with a local TLS server), `/api/selfcheck` admin-only |
+| `test_backups.py` | One copy of each document for all backups, restoring, damaged and missing copies, space, the backup before an update |
 | `test_server_mode.py` | Proxy port never local (any headers), proxied sign-in/keys/Secure cookie, 12-character rule, forced change of short old passwords on a public server (not on a PC), loopback-only host check, lockout by the proxy's address that survives a restart (slow), GPU presets, backup contents/consistency/retention, restore into another folder (documents still open), backup schedule, supervisor data folder, clean stop and service exit code, server-mode options, installer contents |
 | `test_linux_cpu.py` | CPU engine flags (`-ngl 0`, `-t`) for chat and embedding engines, `device` in `/health` and `/api/models`, CPU presets and RAM fit labels, `hardware`/`recommend` CLI, supervisor passes device/threads, llama.cpp release picking for Linux/Windows CPU/CUDA 12/13 (names checked against a real release), `engine-pick` CLI, tray CPU updates, `install.sh` payload, `bash -n` + shellcheck, a full desktop-mode install → run → update (settings, password and embedding model kept) → stop (no processes left) → uninstall (data kept) with a fake engine tarball (slow), a crashed server's engines killed by the supervisor |
 | `test_tools.py` | Calculator (and what it refuses), date/time zones, which links `read_url` may open, plugin loading (problems, name clashes, no `__pycache__`), time limit and output cap, on/off and member permissions; app tools streaming and not, round trip with matching ids, parallel calls, `tool_choice` (named → `required`, `none`), app + server tools together (only app calls returned, same name → app's wins), tool events and usage over rounds, `read_url` against a local page, admin endpoints vs members and keys, tool results not counted as messages, Ollama `tools`, the OpenAI Python SDK (round trip + streaming), tools folder in backups |
