@@ -108,7 +108,7 @@ def busy(make_server):
 
 def test_apps_understand_it(busy):
     openai = pytest.importorskip("openai")
-    with openai.OpenAI(base_url=busy.url + "/v1", api_key="none", max_retries=0, timeout=httpx.Timeout(30, read=1.5)) as client:
+    with openai.OpenAI(base_url=busy.url + "/v1", api_key="none", max_retries=0, timeout=1.5) as client:
         chunks = list(client.chat.completions.create(model="m", messages=[{"role": "user", "content": "repeat:one two"}], stream=True))
     assert "".join(c.choices[0].delta.content or "" for c in chunks if c.choices) == "one two "     # more than the 1.5 s it waits
 
