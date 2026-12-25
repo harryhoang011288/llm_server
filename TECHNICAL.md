@@ -1806,7 +1806,7 @@ can revoke an individual key independently of its owner's sessions.
 | Share of the queue | Nobody may have more waiting requests than places are still free. One asker gets 33 of 64, a second one about half of the rest, and so on, so there is room for the next one. |
 | Refusal | `Retry-After` is the time in which half of the queue will have moved on, from the last 32 model rounds (1 to 60 s; the OpenAI library waits no longer). The chat page sends again every few seconds for ten minutes. |
 | Background work | Never holds the last place at the model when there are two or more, and has at most half of the seats (requests at work, below). |
-| Context | `-c ctx` is one pool; with parallel > 1 `--kv-unified` lets a single conversation use the full context, but simultaneous long conversations share it. Default 16K. Stored at 8 bits (`q8_0`, §11.1). |
+| Context | `-c ctx` is one pool; with parallel > 1 `--kv-unified` lets a single conversation use the full context, but simultaneous long conversations share it. A reply reserves its usual length, not `max_tokens` (below). Default 16K. Stored at 8 bits (`q8_0`, §11.1). |
 | Long chats | Server selects notes and recent complete turns from saved chats. Browser summaries remain available (§14.3). |
 | Resizing | Applying new parallel/ctx requires an idle server (`409` otherwise) and restarts the engine. |
 
@@ -1826,8 +1826,16 @@ An asker who had no turn for 30 seconds goes first, the longest wait before the 
 last turn doesn't count. It used to: an app with 15 waiting requests then went before everybody else, since
 all of them were old. When the workflow limit is reached,
 only returning rounds are eligible. Positions are estimates that can change as requests arrive.
-The engine context counter charges estimated text, tool schemas, 2,048 tokens per
-image and requested output. A large winner waits for capacity to drain and may
+The engine context counter charges estimated text (four bytes a token, but one token for each digit), tool
+schemas, 2,048 tokens per image and the reply. For the reply it counts the usual length: 1,024 tokens at first, then
+what three of the last four replies needed, at least 256 and at most `max_tokens`. A reply that gets longer reserves
+256 more at a time, and nobody else starts until there is room again. If the context runs out after all, llama.cpp
+b13528 and later pause the newest reply, read it again once another one has ended and go on where it was.
+`LlamaServerBackend.paused` sees that in `/slots`, and the silence then doesn't count for the timeouts (for 15 minutes
+at most). Older engines end all replies with an error instead, and a round with a picture can't be paused. Both
+reserve the whole `max_tokens`, as before. `pauses` is set from the version in the engine's `/props`.
+`tools/check_pause.py` checks it with a real engine, and the install tests on GitHub run it.
+A large winner waits for capacity to drain and may
 occupy the entire pool. Later rounds refresh the estimate after tools return.
 Quota reservation uses separate conservative accounting.
 

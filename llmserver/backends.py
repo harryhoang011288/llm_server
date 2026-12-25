@@ -226,6 +226,10 @@ class CompletionStream(Backend):
     """Streaming transport for a private llama.cpp child or a configured peer."""
     headers = None
 
+    def paused(self):
+        """True while a silent reply is not a failure: the engine has paused one until there is room for it."""
+        return False
+
     async def _events(self, body):
         """Only model output counts as progress, never SSE comments or empty deltas."""
         import httpx
@@ -271,13 +275,22 @@ class CompletionStream(Backend):
         events = self._events(body)
         first = True
 
-        async def read():
+        async def read(seconds):
             pending = asyncio.create_task(anext(events))
+            began = look = time.monotonic()
+            end = began + seconds
             try:
                 while not cancel.is_set():
                     done, _ = await asyncio.wait([pending], timeout=0.1)
                     if done:
                         return pending.result()
+                    now = time.monotonic()
+                    if now - look >= min(5, seconds / 4) and now - began < LONGEST_PAUSE:
+                        look = now
+                        if self.paused():
+                            end = now + seconds
+                    if now >= end:
+                        raise asyncio.TimeoutError
             finally:
                 if not pending.done():
                     pending.cancel()
@@ -287,7 +300,7 @@ class CompletionStream(Backend):
             while not cancel.is_set():
                 seconds = self.first_token_timeout if first else self.idle_timeout
                 try:
-                    event = loop.run_until_complete(asyncio.wait_for(read(), seconds))
+                    event = loop.run_until_complete(read(seconds))
                 except StopAsyncIteration:
                     return
                 except asyncio.TimeoutError as exc:
@@ -386,6 +399,7 @@ class LlamaServerBackend(CompletionStream):
     handed = False  # an update passes it on to the next server
     asked = None    # time.monotonic() when a chat asked for text, or got the last piece; None: no chat waits
     look, moved = None, 0.0  # what stuck() saw last, and since when
+    pauses = False  # when the shared context is full, a reply waits for the others to end (PAUSES_SINCE)
 
     @classmethod
     def running(cls, state, proc, draft_depth):
@@ -481,6 +495,26 @@ class LlamaServerBackend(CompletionStream):
                 self.close()
                 raise RuntimeError("llama-server did not become ready in 15 minutes")
             time.sleep(1)
+        if chat and self.parallel > 1 and "--no-kv-unified-preempt" not in cmd:
+            self.pauses = self._build() >= PAUSES_SINCE
+
+    def _build(self) -> int:
+        """The engine's version, 0 if it doesn't say."""
+        try:
+            info = self.client.get(self.base + "/props", timeout=10).json().get("build_info")
+            return int(re.match(r"b(\d+)", info)[1])
+        except Exception:
+            return 0
+
+    def paused(self):
+        """A paused reply gave its tokens back and will be read again."""
+        if not self.pauses:
+            return False
+        try:
+            slots = self.client.get(self.base + "/slots", timeout=5).json()
+            return any(slot["is_processing"] and slot.get("n_prompt_tokens") == 0 for slot in slots)
+        except Exception:
+            return False
 
     def embed(self, texts: List[str]) -> List[List[float]]:
         r = self.client.post(self.base + "/v1/embeddings", json={"input": texts}, timeout=120)
@@ -554,6 +588,10 @@ class LlamaServerBackend(CompletionStream):
             self._log.close()  # the engine's output file (a new one per engine start)
 
 
+# This llama.cpp build and later ones pause the newest reply when the shared context is full. It goes on once another
+# reply has ended. Older ones ended all replies with an error.
+PAUSES_SINCE = 13528
+LONGEST_PAUSE = 900  # seconds
 WATCHDOG_INTERVAL = float(os.environ.get("LLM_WATCHDOG_INTERVAL", 10))   # seconds between checks
 WATCHDOG_MISSES = int(os.environ.get("LLM_WATCHDOG_MISSES", 6))          # failed checks = hung
 WATCHDOG_BACKOFF = [float(x) for x in os.environ.get("LLM_WATCHDOG_BACKOFF", "5,15,30,60,120").split(",")]
@@ -750,6 +788,10 @@ class ModelHolder(Backend):
     @property
     def ctx(self):
         return self.backend.ctx if self.backend else None
+
+    @property
+    def pauses(self):
+        return getattr(self.backend, "pauses", False)
 
     @property
     def name(self) -> str:
