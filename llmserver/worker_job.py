@@ -1,20 +1,23 @@
 """One private job. Only JSON and explicitly staged file bytes cross the boundary."""
+import base64
 import hashlib
 import json
 from pathlib import Path
 import secrets
 import sys
 
-from .extract import extract_text, MAX_FILE_BYTES, MAX_FILE_CHARS, NoPdfText
+from .extract import extract_text, page_picture, MAX_FILE_BYTES, MAX_FILE_CHARS, NoPdfText
 from .workers import MEMORY
 
 
 def run(folder, request):
     if "filename" in request:
         data = (folder / "input").read_bytes()
+        if request.get("picture"):
+            return {"value": base64.b64encode(page_picture(request["filename"], data, request["picture"])).decode()}
         if request["index"]:
-            from .passages import passages
-            return {"value": passages(request["filename"], data)}
+            from .passages import index
+            return {"value": index(request["filename"], data, {int(n): text for n, text in (request.get("read") or {}).items()})}
         return {"value": extract_text(request["filename"], data)[:MAX_FILE_CHARS + 1]}
 
     from .tool_registry import load_plugin, format_result

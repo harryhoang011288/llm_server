@@ -163,6 +163,7 @@ working for tests and scripts.
 | `websearch.py` | `web_search()`, `plan_queries()`, `search_brave()`, `search_ddg()`, `read_pages()`, `safe_get()`, `WEB_TOOL` | Search providers, query planning (1–2 queries, dates for news), page reading behind the private-address guard. |
 | `grounding.py` | `rerank()`, `local_query()`, `select_evidence()` | Bounded evidence handling for document tools. |
 | `knowledge.py` | `KnowledgeBase`, `docs_tool()` | Collections, upload, background indexing, hybrid search. |
+| `scans.py` | `ScanReader` | Has the chat model read scanned pages for the knowledge base, in the background. |
 | `passages.py` | `blocks()`, `split()`, `passages()` | What a document is made of (headings, text, tables) and the passages the knowledge base searches. |
 | `knowledge_mcp.py` | `search()`, `schema()` | Document search as a tool on `/mcp`. |
 | `tools.py`, `tool_files.py`, `builtin_tools.py`, `tool_registry.py` | `Tool`, `ToolContext`, `AttachedFile`, `FileStore`, `ToolRegistry` | Tool limits and context, files tools read and write, calculator / get_datetime / read_url, plugin loading (data folder + `office_tools/`). |
@@ -674,6 +675,11 @@ CREATE TABLE chunks (
 CREATE INDEX idx_chunks_doc ON chunks(doc_id);
 CREATE VIRTUAL TABLE chunks_fts USING fts5(text, content='chunks', content_rowid='id',
                                            tokenize='unicode61 remove_diacritics 2');
+CREATE TABLE scans (                         -- pages that are pictures; deleted with their document (trigger docs_scans)
+  doc_id TEXT, page INTEGER,
+  text TEXT,                                 -- Markdown from the model; NULL = not read yet, '' = nothing on it
+  done INTEGER, tries INTEGER, model TEXT,   -- done = 0 with a text: to be read again
+  PRIMARY KEY (doc_id, page));
 -- triggers chunks_ai / chunks_ad keep chunks_fts in sync; they index heading and text together, with đ as d
 -- (the tokenizer removes all other accents). PRAGMA user_version = knowledge.WORDS; when lower, the words are indexed again at start.
 ```
@@ -812,7 +818,7 @@ a tool may already have changed a file. Inspect the result before replaying a ca
 | GET | `/v1/responses/{id}/input_items` | List the saved input with stable item IDs and cursor pagination. |
 | POST | `/v1/embeddings` | `{"input": str \| [str]}` → OpenAI embedding list + usage. `501` if no embedding model. |
 | POST | `/v1/files/extract` | Multipart `file` (+ optional `keep=true`) → `{name, text, chars, tokens_estimate, truncated}` (+ `id` when kept, for `file_ids`; `keep_error` if it couldn't be kept; for a kept spreadsheet longer than 50 rows a sheet also `preview` + `preview_tokens`: the first rows of each sheet with a note that `analyze_table` reads the whole file). Max 30 MiB, text capped at 1,000,000 chars; Word/Excel files that unpack to more than 200 MB (or hold a non-sheet part over 50 MB) are refused with `400`. |
-| POST | `/v1/kb/search` | `{query, collections?, k?=5 (max 20), min_similarity?}` → `{query, results:[{doc_id, name, collection, page, heading, text, score}]}`. `heading`: the headings above the passage, `A > B`, or `""`. |
+| POST | `/v1/kb/search` | `{query, collections?, k?=5 (max 20), min_similarity?}` → `{query, results:[{doc_id, name, collection, page, heading, text, scan, score}]}`. `heading`: the headings above the passage, `A > B`, or `""`. `scan`: read from a picture of the page, so check numbers. |
 
 Both model endpoints require `models:read` on scoped keys. Each entry has `id`,
 `object` (`model`), `owned_by` (`local` or `remote`) and `created` (0 when the
@@ -1060,7 +1066,7 @@ An omitted, null or empty-string `format` leaves output unconstrained.
 
 | Method | Path | Who | Description |
 |---|---|---|---|
-| GET | `/api/kb?collection=` | user | Collections and documents (filtered to allowed), `can_edit`, embeddings status. |
+| GET | `/api/kb?collection=` | user | Collections and documents (filtered to allowed), `can_edit`, embeddings status. A document with scanned pages has `scans: {pages, read, failed}`. |
 | POST | `/api/kb/collections` | admin | `{name}` (letters, digits, space, `.`, `-`, max 40). |
 | DELETE | `/api/kb/collections/{name}` | admin | Deletes files and index. A name that isn't a collection deletes nothing. |
 | POST | `/api/kb/upload` | admin | Multipart `collection`, `files[]`; same name replaces; returns `{added, errors}`. |
@@ -1512,6 +1518,9 @@ deleting the current version cancels its pending replacement.
     sheet, a row with one cell is a title, and two rows of names are joined ("Quarter 1 Plan"). If the names and
     one row don't fit in a passage, each cell gets a line `name: value`. PDF tables need drawn lines (pdfplumber,
     at most `RULED_SECONDS` = 20 s per file); others are plain text.
+  - *Scans*: `extract.pdf_pages` notes pages without text, and pages with under 100 characters on a large picture (a
+    scanner app's line, a stamp). `blocks()` lists them as `("scan", page)` until `scans` has their text, which is
+    Markdown and so keeps headings and tables.
   - *Text*: paragraphs are put together up to 900 characters. A longer one is cut after a line or a sentence, else
     between words, and the next passage repeats up to 150 characters. Short sections on the same page share a
     passage of up to 400 characters, with their headings in the text. Page headers and footers of a PDF are kept once.
@@ -1520,6 +1529,21 @@ deleting the current version cancels its pending replacement.
   - Measured on 2026-12-25 with 13 office files made for it (handbooks, price lists, contracts; English and
     Vietnamese) and 177 questions, nomic-embed v1.5: the right passage was among the five for 122 questions with
     the older splitting and for all 177 now. As PDFs: 161 and 172. 1,200 questions on Wikipedia articles: 78% and 81%.
+- **Scans** (`scans.py`): `ScanReader.run` is a task beside the requests. It takes the document with the fewest pages left,
+  has a document worker draw the page (JPEG, 1,280 pixels on the longer side, about 1,300 tokens), and asks the chat
+  model for its text as `background` work in the scheduler, thinking off, temperature 0. When another request waits, the page is
+  given up and started again later, at most `CUTS` = 3 times. A page is tried `SCAN_TRIES` = 3 times. The document goes
+  into the index again after its last page and after every tenth of a long one. A document with nothing but scans
+  stays `indexing` until then, and a new version of a file doesn't replace the old one before its scans are read.
+  `clean()` cuts a reply that repeats itself and brings tables into one form. If the rows of a table don't have as
+  many cells as there are names, the names say so: in a table without lines the model can take two columns for one.
+  Search results and passages for the model carry `scan`. Scans from before December 2026 are found once at start.
+  - Without a model that sees: Windows OCR, 12 pages at a time (it has no Vietnamese). Elsewhere the document gets an
+    error, and is read as soon as such a model is loaded.
+  - Measured on 2026-12-25, Qwen3.5 4B Q4_K_M on 4 vCPUs, pages printed, blurred, tilted by half a degree and speckled: a
+    Vietnamese contract with 236 of 236 words right in 2 minutes, also when printed small (8 point), and a price list of 45 rows with
+    all 180 numbers right in 6 minutes. At 1,100 and 1,540 pixels alike. A chat sent while the model looked at a page
+    waited 32 seconds. Not measured on a GPU.
 - **Embedding model**: `bekko-embedding-v1-a25m` (Q8, 137 MB, 384 numbers, MIT), chosen on 2026-12-25 for Vietnamese.
   Share of 1,200 Wikipedia questions (XQuAD) with the right passage first / among the five, same passages and code:
 

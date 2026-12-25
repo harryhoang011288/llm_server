@@ -198,7 +198,7 @@ function passageLink(link, source) {
     dialog.onclose = () => dialog.remove();
     const original = link.cloneNode(false);
     original.textContent = source.title || "Open document";
-    dialog.append(close, "  ", original, "\n\n");
+    dialog.append(close, "  ", original, source.scan ? "\n\nRead from a scanned page. Check numbers and names in the document." : "", "\n\n");
     const flat = text => text.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "").replace(/đ/g, "d");
     const terms = new Set(flat(source.query || "").match(/[\p{L}\p{N}]{2,}/gu));
     for (const word of source.passage.split(/([\p{L}\p{N}]+)/gu)) {

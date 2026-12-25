@@ -103,11 +103,16 @@ async function renderKb(select) {
     const row = document.createElement("div"); row.className = "mrow";
     const n = document.createElement("span"); n.className = "n"; n.textContent = d.name;
     const st = document.createElement("span"); st.className = "sz";
-    if (d.status === "ready") { st.classList.add("st-ready"); st.textContent = `${gb(d.size)} · ${d.chunks} passages · ${d.search}`; }
+    const unread = d.scans ? d.scans.pages - d.scans.read : 0, scanning = d.scans && unread > d.scans.failed;
+    if (d.status === "ready") {
+      st.classList.add("st-ready"); st.textContent = `${gb(d.size)} · ${d.chunks} passages · ${d.search}`;
+      if (unread) st.textContent += ` · ${unread} scanned page${unread > 1 ? "s" : ""} not read${scanning ? " yet" : ""}`;
+    }
     else if (d.status === "error") { st.classList.add("st-error"); st.textContent = "failed: " + (d.error || "unknown error"); }
     else {
       busy = true; st.classList.add("st-busy");
-      st.textContent = d.status === "indexing" && d.progress ? `indexing ${Math.floor(d.progress[0] / d.progress[1] * 100)}%` : d.status + "…";
+      st.textContent = d.status === "indexing" && d.progress ? `indexing ${Math.floor(d.progress[0] / d.progress[1] * 100)}%`
+        : d.status === "indexing" && scanning ? `reading scanned pages, ${d.scans.read} of ${d.scans.pages} done…` : d.status + "…";
     }
     row.append(n, st);
     const open = document.createElement("a"); open.href = "/app/v1/kb/file/" + d.id; open.target = "_blank";
@@ -139,7 +144,7 @@ async function kbUpload(files) {
     if (!r.ok) throw new Error(j.detail || r.statusText);
     if (j.errors.length) alert("Some files were not added:\n" + j.errors.join("\n"));
   } catch (e) { alert("Upload failed: " + e.message); }
-  $("kbDrop").innerHTML = 'Drop files here or click to choose<br><small>PDF, PNG, JPEG, Word, Excel and text · Windows OCR up to 12 scanned pages</small>';
+  $("kbDrop").innerHTML = 'Drop files here or click to choose<br><small>PDF, PNG, JPEG, Word, PowerPoint, Excel and text · the chat model reads scanned pages when it has time</small>';
   renderKb();
 }
 
