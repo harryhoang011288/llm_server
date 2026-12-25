@@ -154,8 +154,14 @@ class OfficeChat:
             # An unbound, read-only whole-table question may still be answerable with analyze_table.
             # Keep previews, explicit targets, declined grants and ambiguous file scopes in the planner.
             if instance.requested == {"data_analyze"}:
-                if (not instance.blocked and not instance.advanced and len(files) == 1
-                        and "analyze_table" in helper_names and not allow_writers(_latest(messages))
+                # A plain "total by category" is also available in normal
+                # chat. Qualified groups and named sources stay with MCP.
+                analysis = instance.advanced[1]["analysis"] if instance.advanced else {}
+                simple_group = (analysis.get("group_by") and analysis.keys() <= {"kind", "column", "group_by", "arithmetic"}
+                                and not instance.advanced[2] and not instance.advanced[1].get("sheet")
+                                and analysis["kind"] in ("sum", "mean"))
+                if (not instance.blocked and (not instance.advanced or simple_group) and len(files) == 1
+                        and "analyze_table" in helper_names and (simple_group or not allow_writers(_latest(messages)))
                         and not office_scope.PREVIEW.search(_latest(messages))
                         and not office_cells.ranges(mask_literals(instance.question))
                         and instance.chat_can(messages, helper_names, {f["id"] for f in uploads})):

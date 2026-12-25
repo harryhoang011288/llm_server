@@ -311,8 +311,14 @@ Every call checks its group again. The search runs through `api_kb.find_passages
 `POST /v1/kb/search`, so quota, key limits and usage (`kb search`) are the same. The result then gets the
 evidence rules of web chat (`grounding.select_evidence`, `source_excerpt`), up to 10,000 characters.
 
-For Excel, `office_excel.py` tries explicit syntax first. The language, style and filter parsers
-use normalized English or Vietnamese cues and retain original identifiers and values.
+For Excel, `office_excel.py` separates the named source and polite phrasing from the
+operation. The language, style and filter parsers use normalized English or Vietnamese
+cues and retain original identifiers and values. A formula assignment needs an explicit
+destination. Grouped calculations and exports share the typed predicate parser in
+`office_excel_filters.py`. A plain group total or mean on a fully shown upload can
+still use normal chat’s table helper. Filtered groups stay in the Office planner.
+Single-sheet calculations can evaluate supported arithmetic with the bounded Excel
+reader. Direct MCP clients still opt in to arithmetic explicitly.
 `office_excel_router.py` can identify an operation before every input is known. A batch edit
 still requires a complete host-bound plan. For uncertain calculations, `office_shortlist.py`
 prioritizes the permitted read-only analysis mode. `office_excel_followup.py` resolves a

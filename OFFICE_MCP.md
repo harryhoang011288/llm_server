@@ -220,6 +220,25 @@ Asking what mail merge does or asking to leave the files closed should not
 generate letters. Use “Run a mail merge with Letter.docx and Names.csv” to
 request the merge.
 
+With a single workbook you can ask for a grouped answer with a condition.
+“Can you give me the total Sales by Region where Cost > 8?” and “Tính giúp
+mình tổng cột Sales theo từng Region với điều kiện Cost trên 8 nhé.” both
+return a sum for each region in chat. To export the matching rows, ask
+for a new file. Quote names that contain spaces, as in “In "Monthly
+ledger.xlsx", calculate the average Sales where City is Hue.” Use the
+exact spelling of the attachment and its column names.
+
+For a dropdown, give the range and every choice, for example “Make
+Sales!D2:D20 a dropdown with "To do", "In progress" and "Done".” For a
+formula, name the destination separately from its inputs. “Cho ô D5 là
+công thức tính tổng D2:D4” puts the formula `=SUM(D2:D4)` in D5 on a copy.
+A request to calculate the sum alone gives an answer in chat.
+
+The planner also recognizes a header or footer with replacement text,
+a slide move relative to another slide, and ordered PDF page selections.
+Say whether to combine pages into one PDF or save them separately. Whole-file
+conversion cannot omit an appendix, selected pages or particular slides.
+
 For an exact lookup, specify a single page, slide, cell or contiguous range.
 The planner recognizes page and slide numbers in digits and common ordinal
 words in both languages. It can bind a single edit such as “Put 34 in D7 on

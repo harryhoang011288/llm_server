@@ -287,6 +287,8 @@ def basic_actions(extensions, has, quoted_types, *, inserting=False):
     pdf = has(r"pdfs?")
     convert = has(r"convert|export|save (?:.{1,55} )?as|turn .{0,55}into|chuyển|đổi|xuất(?! hiện)|lưu .{1,55} thành|"
                   r"(?:get|give me|make|create|need|want) a pdf (?:copy|version) of|(?:cần|muốn) (?:một )?bản pdf của|"
+                  r"can (?:mot )?ban pdf cua|chuyen|xuat|"
+                  r"(?:give me|make|create|need|want|get|provide) (?:a |one )?(?:single |printable )?pdf (?:of|from)|"
                   r"(?:would like|['’]d like|want|need) .{1,60} converted (?:to|into)")
     table = bool(TABLE & extensions)
     chart = has(r"chart|graph|plot|visuali[sz]e|biểu đồ|đồ thị")
@@ -312,8 +314,9 @@ def basic_actions(extensions, has, quoted_types, *, inserting=False):
     # even if there is an unrelated Word attachment.
     report = table and (rank or has(r"filter|lọc")) and has(r"report|báo cáo")
     if (extensions in ({"xlsx"}, {"pptx"}) and pdf and convert and not report and not chart and not rank
-            and not has(r"filter|selected|selection|only|range|sheet [\w-]+|slides? \d+|lọc|chỉ|vùng|trang chiếu \d+")
-            and has(r"(?:as|to|into|sang|thành|ra) (?:a |một |file |tệp )?pdf|pdf (?:copy|version) of|bản pdf của")):
+            and not has(r"filter|selected|selection|only|range|sheet (?!hiện tại\b)[\w-]+|slides? \d+|lọc|chỉ|vùng|trang chiếu \d+")
+            and has(r"(?:as|to|into|sang|thành|ra|thanh) (?:a |one |một |mot )?(?:single |bản |ban |file |tệp )?pdf|"
+                    r"pdf (?:(?:copy|version) )?(?:of|from)|(?:bản|ban) pdf (?:của|cua)")):
         return [("file_convert",)]
     if convert and not report and (("docx" in extensions and pdf) or
                                    (extensions & {"docx", "pdf"} and has(r"txt|plain text|văn bản thuần"))):

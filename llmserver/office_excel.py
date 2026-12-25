@@ -238,8 +238,11 @@ _RANGE_REF = re.compile(rf"(?<![\w.:])(?:({_NAME}|'[^']+')!)?({_CELL}(?::{_CELL}
 
 def _range_answer(text):
     """Recognize a single explicit range, without silently dropping a filter or a second operation."""
+    from .office_excel_language import exclusion
+    if exclusion(text):
+        return
     refs = list(_RANGE_REF.finditer(text))
-    if len(refs) != 1 or re.search(r"\b(?:if (?!it)|where|except|exclude|only rows|skip|filter|sort|chart|"
+    if len(refs) != 1 or re.search(r"\b(?:if (?!it)|where|when|except|exclude|only rows|skip|filter|sort|chart|"
                                    r"khi|ngoại trừ|bỏ qua|lọc|sắp xếp|biểu đồ|xlsx|csv|tsv)\b|[<>=]", text, re.I):
         return
     ref = refs[0]
@@ -267,7 +270,7 @@ def _range_answer(text):
     if ":" not in area or re.search(
             r"\d|[+*/%]|\b(?:for|by|on|per|plus|minus|above|below|greater|less|between|over|under|"
             r"rows?|visible|excluding|including|trên|dưới|theo|mỗi|cho các|trừ|cộng thêm|hàng|dòng|"
-            r"lớn hơn|nhỏ hơn|chỉ tính|chia|nhân)\b", body, re.I):
+            r"lớn hơn|nhỏ hơn|chỉ tính|chia|nhân|without|ẩn)\b", body, re.I):
         return
     stats = [name for name, pattern in _RANGE_STATS.items() if re.search(r"\b(?:"+pattern+r")\b", body, re.I)]
     if stats and not re.search(r"\b(?:copy|paste|quote|transcribe|round|chép|dán|làm tròn|nguyên văn)\b", body, re.I):
@@ -410,24 +413,73 @@ def _strict(question):
         return "data_filter", dict(query=query), (m[2], m[3])
 
 
+_OPENING = re.compile(
+    r"(?:(?:please|(?:can|could|would|will) you|would you mind|help me|ban(?: co the)?|vui long|hay|"
+    r"nho ban|giup (?:minh|toi)|lam on) ){1,3}")
+_CLOSING = re.compile(
+    r"(?:,? (?:please|thanks|thank you|for me|for us|(?:giup|gium|ho|cho) (?:minh|toi|em)|"
+    r"voi|nhe|nha|duoc khong)){1,3}$")
+_BOOK = r"""(?:"[^"]+\.xlsx"|“[^”]+\.xlsx”|[\w-]+\.xlsx)"""
+_SOURCE = re.compile(
+    rf"(?:(?:in|on|from|using|for|looking at|trong|tren|tu|voi|o|dung) (?:the )?(?:(?:file|tep|workbook) )?)?"
+    rf"({_BOOK}(?= |[,:])|[\w-]+(?: [\w.-]+){{1,6}}\.xlsx(?=[,:]))[,:]? ")
+_INSIDE = re.compile(
+    rf" (?:in|from|of|using|trong|tren|tu|cua|o) (?:the )?(?:(?:file|tep|workbook) )?({_BOOK})(?=$|[, ]|[?.!]$)")
+
+
+def _trim(text):
+    from .office_excel_language import fold
+    text = text.strip().rstrip(".!?").rstrip()
+    words = fold(mask_literals(text))
+    start = m.end() if (m := _OPENING.match(words)) else 0
+    end = m.start() if (m := _CLOSING.search(words)) else len(text)
+    return text[start:end].strip()
+
+
 def parse(question, *, xlsx=True):
-    """Keep explicit MCP forms first, then recognize complete conversational requests."""
-    # Keep an explicit source separate from sheet names and data. Bind
-    # that name to a single owned attachment, including when others exist.
-    if xlsx and len(question) <= 1800 and (source := re.fullmatch(
-            r'(?:in|from|trong|từ) (?:the |file |tệp )?("[^"]+\.xlsx"|[\w-]+\.xlsx),\s+(.+)', question, re.I)):
-        if re.search(r"\.(?:xlsx|csv|tsv)\b", source[2], re.I):
+    """Keep each explicit source separate from sheet names, output names and data."""
+    if not xlsx or len(question) > 1800:
+        return _parse_action(question, xlsx=xlsx)
+    from .office_excel_language import fold
+    text = _trim(question)
+    if re.search(r"\.xlsx\b", text, re.I):
+        if len(re.findall(r"\.(?:xlsx|csv|tsv)\b", text, re.I)) > 1:
+            # Explicit two-table queries keep both sources in mention order.
+            return _strict(text)
+        if re.search(r"\.(?:docx?|pptx?|pdf|txt|md)\b", text, re.I):
             return
-        plan = _parse_action(source[2], xlsx=True)
-        if plan and not plan[2]:
-            return plan[0], plan[1], (unquote(source[1]),)
-        return
-    return _parse_action(question, xlsx=xlsx)
+        words = fold(text)
+        if source := _SOURCE.match(words) or _INSIDE.search(words):
+            # Do not reinterpret a filename in quoted data as an attachment.
+            if source.start() and mask_literals(text)[source.start()+1] == " ":
+                return
+            name = unquote(text[slice(*source.span(1))])
+            rest = text[:source.start()] + text[source.end():]
+            # Asking to show an existing formula is a raw lookup. Only
+            # explanations and checks need the analysis operation.
+            if re.search(r"\b(?:show (?:me )?|read |doc |cho (?:toi|minh) xem )(?:the )?(?:formula|cong thuc)\b",
+                         fold(rest)) and not re.search(r"\b(?:check|explain|verify|kiem tra|giai thich)\b", fold(rest)):
+                return
+            plan = _parse_action(_trim(rest), xlsx=True)
+            if plan and not plan[2]:
+                return plan[0], plan[1], (name,)
+            return
+    return _parse_action(text, xlsx=True)
 
 
 def _parse_action(question, *, xlsx):
     from . import office_excel_language as language
+    # An explicit formula assignment can mention totals and ranges too.
+    if xlsx and len(question) <= 1800 and language.mentions_formula(question):
+        if formula := language.formula_edit(question):
+            return formula
     if plan := _strict(question):
+        if xlsx and plan[0] == "data_analyze" and not plan[1].get("sheet"):
+            # As with conversational summaries, evaluate supported arithmetic
+            # on a single workbook. Unsupported formulas still fail closed.
+            analysis = plan[1]["analysis"]
+            if analysis["kind"] in ("sum", "mean", "median", "min", "max", "distinct", "range"):
+                analysis["arithmetic"] = True
         return plan
     if not xlsx or len(question) > 1800:
         return

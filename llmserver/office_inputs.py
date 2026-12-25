@@ -335,14 +335,31 @@ def _chart_create(step):
 
 
 def _file_convert(step):
-    if step.files and ext(step.files[0]) in ("xlsx", "pptx"):
-        # Converting the entire source for a partial request could disclose other
-        # sheets or slides. Check again after resolving mixed uploads by name.
+    if step.files and ext(step.files[0]) in ("docx", "xlsx", "pptx"):
+        # Converting a partial request could disclose private parts of a file.
+        # Apply restrictions to the resolved source, outside literals and filenames.
         text = step.instruction.casefold()
-        text = re.sub(r"\b[\w-]+\.(?:xlsx|pptx)\b|\b(?:all (?:sheets|slides)|slide deck)\b", " ", text)
+        text = re.sub(r"(?<![\w.-])" + re.escape(step.files[0]["name"].casefold()) + r"(?![\w-]|\.\w)", " ", text)
+        if office_actions.EXCLUSION.search(text) or not step.results and re.search(
+                r"\b(?:just (?:the|my|this|these|a)|summary|subset|excerpt|portion|records?|entries|sections?|"
+                r"chapters?|appendi(?:x|ces)|(?:first|last|top|bottom) \d+|phụ lục|bản ghi|tóm tắt|một phần|"
+                r"chỉ riêng|trích đoạn)\b", text):
+            raise ValueError("Export supports the whole source file only.")
+        if ext(step.files[0]) == "docx" and not step.results and re.search(
+                r"\b(?:only|selected|selection|pages?|paragraphs?|"
+                r"chỉ|trang|đoạn|mục|chương)\b", text):
+            raise ValueError("Export supports the whole document only.")
+    if step.files and ext(step.files[0]) in ("xlsx", "pptx"):
+        # One slide per page and original sheet order describe the renderer's
+        # default output. A subset after one of these phrases is still rejected.
+        text = re.sub(r"\b(?:all (?:the )?(?:sheets|slides|worksheets|tabs)|slide deck|"
+                      r"(?:one|1) slide per page|mỗi (?:trang (?:một|1) slide|slide (?:một|1) trang)|"
+                      r"moi trang mot slide|(?:the )?sheets in (?:their )?(?:current|original) order|"
+                      r"tất cả (?:các )?(?:trang tính|sheet|slide|trang chiếu)|"
+                      r"theo thứ tự (?:các )?(?:sheet|trang tính) hiện tại)\b", " ", text)
         if re.search(r"\b(?:only|range|rows?|columns?|cells?|sheets?|worksheets?|tabs?|slides?|pages?|"
-                     r"selected|selection|except|excluding|without|filter|chỉ|chọn|vùng|ô|cột|hàng|dòng|trang|"
-                     r"trừ|bỏ qua|lọc)\b|\b[a-z]{1,3}[1-9]\d{0,6}\b", text):
+                     r"selected|selection|filter|chỉ|chọn|vùng|ô|cột|hàng|dòng|trang|"
+                     r"lọc|chi|vung|hidden|ẩn)\b|\b[a-z]{1,3}[1-9]\d{0,6}\b", text):
             raise ValueError("PDF export supports the whole workbook or presentation only.")
     step.bound["target"] = "txt" if re.search(r"\b(txt|plain text|văn bản thuần)\b", step.question, re.I) else "pdf"
     step.fields.pop("layout", None)

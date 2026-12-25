@@ -187,6 +187,7 @@ tools/benchmark_mcp.py   How often a real model picks the right /mcp tool and fi
 tests/test_office_constraints.py  Bilingual requests, source binding, field conflicts, grants and MCP round trips
 tests/test_excel_quality.py, tests/test_excel_validation.py  Data quality, preservation and live Excel rules
 tests/test_office_bilingual_files.py, tests/test_office_documents34.py  OCR, reconciliation, document edits and isolated PDF export
+tests/test_office_conversation.py, tests/test_office_{doc,style}_conversation.py  Bilingual tool selection, arguments and saved copies
 tests/test_office_catalog.py  The /mcp tools: one working call per request, near misses, older names, limited members
 tools/benchmark_office.py  Deterministic exports and optional bilingual tool selection
 tests/test_workbook.py      XLSX tool regression checks. Generated cases live in tools/workbook_cases.py

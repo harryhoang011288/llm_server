@@ -117,6 +117,57 @@ def read_only(text):
         return "excel_read"
 
 
+_REVIEW = re.compile(
+    r"\b(?:formulas?|references?|cong thuc|tham chieu)\b")
+_REVIEW_VERB = re.compile(
+    r"\b(?:check|trace|review|audit|explain|verify|spot|drifted|discrepancy|"
+    r"kiem tra|doi chieu|giai thich|sai|lech|do cac|khong khop)\b")
+_BUSINESS_QUESTION = re.compile(
+    r"\b(?:break[ -]even|projected|forecast|projections?|estimate|how many more|how much \w+ do|"
+    r"(?:work out|calculate) .{0,60}(?:per|each)|how many .{1,60} should we|"
+    r"when (?:do|will) we .{0,40}(?:below|above|reach)|"
+    r"du kien|uoc tinh|hoa von|tiet kiem|ngan sach|von|chi phi .{0,40}(?:moi|tung)|"
+    r"bao nhieu (?:ve|tien|von|nguoi)|(?:vuot|du|con|duoc|khoang) bao nhieu|trung vi)\b")
+_FILE_CHANGE = re.compile(
+    r"\b(?:export|save|download|create|edit|update|insert|enter|put|set|write|replace|change|add|format|"
+    r"filter|sort|rank|top|xuat (?!hien)|luu|tao|chen|dien|nhap|dat|ghi vao|cap nhat|thay doi|dinh dang|"
+    r"loc|sap xep|xep hang|bieu do|chart|pivot|pdf|docx|pptx|csv|other file)\b")
+
+
+def workbook_question(text):
+    """Recognize an audit or forecast about a named workbook even in a hypothetical question."""
+    words = fold(mask_literals(re.sub(r"\b(?:khoản|khoảng|giá nhập|xuất hóa đơn|dùng số liệu)\b", " ", text)))
+    if (_FILE_CHANGE.search(words) or _ADVICE.search(words) or re.search(
+            r"\b(?:how to|how do i|example|can i|should i|walk me through how|explain how to|"
+            r"ignore|without|closed|never|do not|don't|tips|guide|tutorial|cach|nen|khong can|"
+            r"instructions|possible|instead of|file size|verbatim|nguyen van|as written|chinh xac)\b", words)):
+        return False
+    return bool((_REVIEW.search(words) and _REVIEW_VERB.search(words) and re.search(
+        r"\b(?:check|audit|trace|review|verify|spot|kiem tra|xem|doi chieu|do cac)\b", words))
+        or (_BUSINESS_QUESTION.search(words) and re.search(
+            r"\b(?:how many|how much|when|what|calculate|work out|tinh|bao nhieu|may|nao)\b", words)))
+
+
+def _batch_request(words, cell):
+    """Select the editor for a requested rule or layout. Binding still requires a complete change."""
+    if re.search(r"\b(?:so co dinh|current value|in (?:my|the|your) (?:answer|reply|response)|"
+                 r"xuong dong sau|khi tra loi|tra loi|co nhung gi|trong chat|in chat|as displayed|as shown)\b", words):
+        return False
+    if not (cell or _FORMAT_TARGET.search(words) or "xlsx" in words):
+        return False
+    return bool(
+        re.search(r"\b(?:drop[ -]?downs?|pick ?lists?|data validation|only accepts?|danh sach (?:chon|tha xuong)|"
+                  r"menu xo xuong|xac thuc du lieu|chi nhan|chi chon duoc)\b", words)
+        and re.search(r"\b(?:add|give|turn|make|insert|create|apply|set|lam|tao|chen|them|dat|thiet lap)\b", words)
+        or re.search(r"\b(?:add|fill|insert|enter|place|put|write|make|set|chen|them|dat|dien|nhap)\b"
+                     r".{0,100}\b(?:formulas?|cong thuc)\b", words)
+        and not re.search(r"\b(?:as text|literal|check|review|explain|kiem tra|chuoi|giai thich)\b", words)
+        or re.search(r"\b(?:format|apply|change|freeze|wrap|bold|shade|set up|dinh dang|to mau|co dinh|"
+                     r"xuong dong|in dam|can giua)\b", words)
+        and re.search(r"\b(?:conditional formatting|freeze|wrap|bold|italics?|fill|decimals|currency|"
+                      r"dinh dang co dieu kien|xuong dong|in dam|in nghieng|nen|co dinh)\b", words))
+
+
 def classify(text, ordinary):
     """Prefer unambiguous task words over generic cell, chart, or new file cues."""
     if len(text) > 1800 or len(ordinary) > 1 and ordinary != [("excel_inspect",), ("data_aggregate",)]:
@@ -139,10 +190,10 @@ def classify(text, ordinary):
     if not _NO_OUTPUT.search(words) and not re.search(
             r"\b(?:what|which|how|why|did|does|is there|can i|(?<!to )read|show me|quote|verbatim|exactly|"
             r"nguyen van|trong cau tra loi|doc|xem|nhu the nao|co phai|giu nguyen dinh dang)\b", words):
-        rule = re.search(r"\b(?:drop[ -]?down|data validation|danh sach (?:chon|tha xuong)|xac thuc du lieu)\b", words)
+        if _batch_request(words, cell):
+            return "excel_batch"
         if (cell or _FORMAT_TARGET.search(words)) and (
-                rule and re.search(r"\b(?:add|insert|create|apply|set|tao|chen|them|dat)\b", words)
-                or _FORMAT_ACTION.search(words) and re.search(
+                _FORMAT_ACTION.search(words) and re.search(
                     r"\b(?:number format|decimal places?|width|height|wrapping|borders?|thousands separators|"
                     r"(?:navy|blue|yellow|pink|green|red) fill|do rong|chieu cao|hang nghin|dinh dang co dieu kien|"
                     r"can (?:trai|phai|giua)|duong vien|ngat dong)\b", words)):
@@ -171,6 +222,9 @@ def classify(text, ordinary):
         if _AUDIT.search(words) and (cell or _FORMAT_TARGET.search(words)) and re.search(
                 r"\b(?:broken references?|investigate|audit|mistakes?|errors?|trace|ra soat|nham|sai dong|de len|tham chieu loi)\b", words):
             return "data_analyze"
+    if ordinary == [("data_profile",)] and re.search(
+            r"\b(?:sum|total|mean|average|median|tong|trung binh|trung vi)\b.{1,60}\b(?:where|when|khi|voi dieu kien)\b", words):
+        return "data_analyze"
     if ordinary == [("data_profile",)] and not re.search(r"\b(?:distinct|unique|khac nhau|subtract|tru tong)\b", words):
         return
     if not cell and re.search(r"\b(?:vung da su dung|may hang va cot|each numeric column|how many tabs|tong so trang tinh|co may the|tung cot|"
@@ -207,6 +261,8 @@ def classify(text, ordinary):
             ordinary and ordinary[0][0] in ("excel_read", "excel_inspect", "data_profile")):
         if not _STAT.search(words) and not _AUDIT.search(words) and not _PROJECTION.search(words):
             return
+    if saving and re.search(r"\bpull out .{1,100} and save\b", words) and not _NO_OUTPUT.search(words):
+        return "data_filter"
     if (saving and _CONDITION.search(words) and not _NO_OUTPUT.search(words)
             and not re.search(r"\b(?:sort|sap xep|profile|pivot|group by|aggregate|nhom theo|theo tung|blanks?|missing|check)\b", words)):
         return "data_filter"
@@ -288,5 +344,7 @@ def read_exception(text):
         return bool(re.search(r"\b(?:what|how|estimate|project|forecast|show|compare|preview|simulate|"
                               r"tong|bao nhieu|may|nao|uoc tinh|du bao|tinh|xem|so sanh|du kien|du phong)\b", words))
     if _AUDIT.search(words) and _ADDRESS.search(words) and not _FORMULA.search(words):
+        if re.search(r"\bcho (?:o )?[a-z]{1,3}\d+ la cong thuc\b", words):
+            return False
         return classify(read_clause(text), []) == "data_analyze"
     return False

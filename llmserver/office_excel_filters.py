@@ -60,7 +60,7 @@ _OPS = {
            r"lon hon hoac bang|it nhat(?: la)?|khong duoi|tu ngay",
     "lte": r"<=|≤|(?:is )?(?:less than or equal to|at most|no more than|on or before|no later than)|"
            r"muon nhat(?: la)?|nho hon hoac bang|toi da(?: la)?|khong qua|den het ngay",
-    "gt": r">|(?:is )?(?:above|over|greater than|more than|higher than|(?:strictly )?after)|exceeds|lon hon|cao hon|tren|hon|sau(?: ngay)?",
+    "gt": r">|(?:is )?(?:above|over|greater than|more than|higher than|(?:strictly )?after)|exceeds|vuot(?: qua)?|lon hon|cao hon|tren|hon|sau(?: ngay)?",
     "lt": r"<|(?:is )?(?:below|under|less than|lower than|before)|precedes|nho hon|thap hon|duoi|truoc(?: ngay)?",
     "ne": r"!=|<>|is not|does not equal|khong bang|khac(?: voi)?",
     "eq": r"==|=|(?:is )?equal to|equals|is|(?:co gia tri )?la|bang|vao ngay",
@@ -151,6 +151,16 @@ def _clause(text, words, vi, pos, implicit, alternative):
     column = _original(text, match, 1)
     return match.end(), [_predicate(column, op, _original(text, match, group), match[group], vi)
                          for op, group in pairs]
+
+
+def predicates(text, vi):
+    """Reuse the same complete, typed comparison grammar for inline calculations."""
+    if "·" in text:
+        return
+    words = fold(LITERAL.sub(lambda m: "·"*len(m[0]), text))
+    if query := _conditions(text, words, vi, ""):
+        query.pop("kind")
+        return query
 
 
 def _conditions(text, words, vi, intro):

@@ -265,6 +265,12 @@ _READ_ONLY = re.compile(
     r"(?: (?:the|this|any|anything|file|original|workbook|spreadsheet|sheet|it|them|formulas?|tệp|gì|bảng tính|"
     r"các công thức đó|này|bản|gốc|nhé)){0,5}[.!]?$")
 
+# A conditional instruction does not authorize an immediate edit.
+_PENDING_APPROVAL = re.compile(
+    r"\b(?:(?:if|unless|once|when|only after|after|until) (?:[\w'-]+ ){0,5}"
+    r"(?:approve[sd]?|approval|confirm(?:s|ed|ation)?|authorize[sd]?|signs? off|permission|go.ahead)|"
+    r"(?<!trước )(?<!truoc )(?:nếu|khi|sau khi|chỉ khi|neu|chi khi) (?:[\w-]+ ){0,5}"
+    r"(?:duyệt|duyet|chấp thuận|chap thuan|xác nhận|xac nhan|đồng ý|dong y))\b")
 # A final "không?" often makes a request polite. Require a negative construction
 # or an action verb after không, rather than rejecting every occurrence.
 _DECLINED = re.compile(
@@ -284,6 +290,8 @@ _DECLINED = re.compile(
     r"sẽ (?:báo khi nào (?:bắt đầu|làm)|phê duyệt sau)|"
     r"wait (?:before|until|for)|skip (?:\w+ing|the)|not yet|"
     r"without (?:creating|making|writing|saving|editing|changing|updating|exporting)|"
+    r"(?:(?<!nội )(?<!noi )dung|khong|chua|khoi) (?:can |duoc |voi |nen )?(?:sua|doi|chuyen|xuat|luu(?! gi ca)|them|chen|ghi|dien|tach|"
+    r"loc|in dam|dinh dang|di chuyen|thay|gop|tao|cap nhat|doc|mo|kiem tra|phan tich|tinh tong)|"
     r"đừng|chớ|khoan|hoãn|tạm dừng|hẵng|hủy|huỷ|rút lại|chưa sẵn sàng|"
     r"(?:chờ|đợi) (?:tôi|mình|đến|cho|xác nhận|phê duyệt)|"
     r"(?:không|chưa) (?:cần|được|muốn|nên|bao giờ|phải|vội|tạo|lập|soạn|viết|ghi|lưu|xuất|"
@@ -300,7 +308,7 @@ _GUIDANCE = re.compile(
     r"what (?:does|do) .{0,100}\bmean|why (?:do|does|is|are|should|would)|"
     r"(?<!khoảng )(?<!ngăn )(?<!phân )cách(?! nhau)|"
     r"(?<!tài liệu )(?<!sách )(?<!cuốn )(?<!bản )(?<!buổi )(?<!dịch )(?<!tờ )hướng dẫn|"
-    r"làm sao|làm thế nào|"
+    r"làm sao|làm thế nào|lam sao|lam the nao|huong dan|chi (?:minh|toi) cach|cac buoc de|"
     r"giải thích|tại sao|vì sao|khác gì|khác nhau (?:ra sao|thế nào|như thế nào)|như thế nào|"
     r"bước nào|các bước để|(?:bấm|nhấn|chọn) (?:vào )?đâu|(?:phải |cần )?vào đâu để|"
     r"(?:menu|nút|lệnh|tùy chọn) nào|tùy chọn .{0,100}ở đâu|nghĩa là gì)\b"
@@ -407,6 +415,12 @@ def action_text(text):
     # Counts already provided in the chat and paper exercises don't
     # authorize an attachment lookup. Check before dropping the context.
     plain = mask_literals(text)
+    if _PENDING_APPROVAL.search(plain) or re.search(
+            r"\b(?:remind me to|(?:nhắc|nhac) (?:tôi|mình|toi|minh) (?:nhớ|nho|kiểm tra|kiem tra|làm|lam))\b", plain):
+        return ""
+    if re.search(r"\b(?:formulas?|công thức|cong thuc)\b", plain) and re.search(
+            r"\b(?:did you|have you|(?:bạn|ban) (?:đã|da)|cách (?:xem|kiểm tra)|cach (?:xem|kiem tra))\b", plain):
+        return ""
     if re.search(r"\b(?:nên dùng|nen dung|nên nhập|nen nhap) (?:công thức|cong thuc) (?:nào|nao)\b", plain):
         return ""
     if re.search(r"^(?:please |hay |hãy |xin )?(?:dừng|đừng|huy (?:viec|yeu cau|lenh)|khong (?:can |duoc )?(?:mo|doc|xuat|luu|sua))\b", plain):
@@ -486,7 +500,7 @@ def action_text(text):
         return "apply that correction" if quoted_correction(history, current) else ""
     # Explain a formula at a specific location only. General questions on
     # writing formulas remain in chat, including examples with cell addresses.
-    if re.search(r"\b(?:walk me through|explain|giải thích)\b", text):
+    if re.search(r"\b(?:walk me through|explain|giải thích|what does (?:the )?formula|công thức .{0,40} nghĩa là gì)\b", text):
         from .office_excel import parse
         if (plan := parse(current)) and plan[0] == "data_analyze":
             analysis = plan[1]["analysis"]
@@ -494,6 +508,10 @@ def action_text(text):
                 return text
     if re.search(r"\b(?:translate (?:the |this )?(?:phrase|sentence|quote)|dịch (?:câu|cụm từ))\b", text):
         return ""
+    if ".xlsx" in text and not _INACTIVE.search(text) and not _DECLINED.search(plain):
+        from .office_excel_router import workbook_question
+        if workbook_question(text):
+            return ANALYZE_ONLY
     text = office_scope.directive(text)
     if not text or _INACTIVE.search(text):
         return ""
@@ -514,7 +532,8 @@ def action_text(text):
             text = re.sub(r"=if\(", "=function(", text)
     if (_CELL.search(text) or _ADDRESS.search(text)) and re.search(r"\b(?:if|unless|or|nếu|trừ khi|hoặc|hay là)\b", text):
         # A conditional or choice cannot be represented by a single literal write.
-        if re.search(r"\b(?:set|update|change|enter|type|put|paste|write|insert|đổi|sửa|ghi|nhập|gõ|điền|dán)\b", text):
+        if re.search(r"\b(?:set|update|change|enter|type|put|paste|write|insert|đổi|sửa|ghi|nhập|gõ|điền|dán)\b",
+                     re.sub(r"chặn (?:luôn )?nếu ai nhập giá trị khác[.!]?$", "", text)):
             return ""
     if (_CHAT_ONLY.search(text) and re.search(r"\b(?:write|draft|translate|dịch|viết|soạn)\b", text)
             and not re.search(r"\.(?:docx|xlsx|pptx|pdf)\b|attached|đính kèm", text)):
@@ -580,7 +599,7 @@ def allow_writers(prompt):
     if not prompt:
         return True  # too long to judge
     text = " ".join(mask_literals(LINK.sub(" ", prompt)).split())
-    if office_scope.PREVIEW.search(text):
+    if _PENDING_APPROVAL.search(text) or office_scope.PREVIEW.search(text):
         return False
     if _CANCELLED.search(text):
         return False
