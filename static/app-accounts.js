@@ -224,7 +224,7 @@ function userForm(u) {
   }
   const tls = f.querySelector(".tls");
   if ((usersData.tools || []).length) {
-    tls.innerHTML = '<details class="more"><summary>Tools this person may use (when switched on)</summary><div class="cells checks"></div></details>';
+    tls.innerHTML = '<details class="more"><summary>Tools this person may use</summary><div class="cells checks"></div></details>';
     for (const name of usersData.tools) {
       const lab = document.createElement("label"), x = document.createElement("input");
       const modes = usersData.office_modes?.[name];

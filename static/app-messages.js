@@ -393,6 +393,7 @@ function assistantBubble(m, i) {
   acts.append(foot);
   wrap.append(b, acts);
   wrap._update = (streaming, isThinking) => {
+    wrap.classList.toggle("live", streaming);
     taskProgress.update(plan, m, streaming);
     const mode = $("reasoning").value;
     det.hidden = !(m.reasoning && mode !== "hide");
