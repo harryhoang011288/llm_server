@@ -224,9 +224,11 @@ def make_app(args, error):
                                      if os.path.isfile(args.model) else os.path.join(HERE, "models"))
     manager = ModelManager(backend, models_dir, args.config)
     accounts = Accounts(accounts_path(args.config), args.config)
-    auth = Auth(args.config, args.api_key, args.password, accounts)
-    if read_json(args.config).get("brave_api_key"):
-        shared.SETTINGS["brave_api_key"] = read_json(args.config)["brave_api_key"]
+    saved = read_json(args.config)
+    api_key = args.api_key or saved.get("api_key")
+    auth = Auth(args.config, str(api_key) if api_key else None, args.password, accounts)
+    if saved.get("brave_api_key"):
+        shared.SETTINGS["brave_api_key"] = saved["brave_api_key"]
     stats = Stats(stats_path(args))
     embedder = EmbedHolder(args, ready.get("embed")) if args.embed_model else None
     shared.KB = KnowledgeBase(args.kb_dir or os.path.join(HERE, "..", "knowledge"), embedder)
@@ -247,7 +249,7 @@ def make_app(args, error):
     backups = make_backups(args)
     if backups:
         backups.start_schedule()
-    app = build_app(backend, args.api_key, args.max_queue, args.max_tokens, manager, parallel, auth, args.port,
+    app = build_app(backend, auth.api_key, args.max_queue, args.max_tokens, manager, parallel, auth, args.port,
                     stats, embedder, args.host, not args.no_cors, args.public_url, backups,
                     embed_batch_ms=args.embed_batch_ms, adaptive_gpu=args.adaptive_gpu, peer=peer)
     return app, backend, embedder

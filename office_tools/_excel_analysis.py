@@ -7,7 +7,7 @@ import re
 from statistics import median
 
 from llmserver.office_base import check, equal, require
-from . import _excel_quality
+from . import _dates, _excel_quality
 from ._excel_arithmetic import read_rectangle
 from ._excel_columns import BLANK, MAX_TEXT, Columns, check_cells, condition, load_source, numeric, plain, typed
 from ._numbers import number
@@ -23,14 +23,15 @@ _BINARY = ("join", "consolidate", "compare", "reconcile")
 def _validate(q, kinds):
     require(isinstance(q, dict) and q.get("kind") in kinds, "Choose a supported table operation.")
     kind = q["kind"]
-    fields = {"kind", "header_row", "cell_range", "locale"}
+    fields = {"kind", "header_row", "cell_range", "locale", "vietnamese"}
     if kind in (*_STATS, "duplicates", "unique", "filter"):
         fields.add("arithmetic")
         require(type(q.get("arithmetic", False)) is bool, "Use true or false for arithmetic.")
-    require(q.get("locale", "") in ("", "vi", "en"), "Choose locale en or vi.")
+    require(q.get("locale", "") in ("", "vi", "en") and type(q.get("vietnamese", False)) is bool, "Choose locale en or vi.")
     if kind not in _BINARY:
-        fields.update(("filters", "match"))
+        fields.update(("filters", "match", "exclude"))
         require("match" not in q or ("filters" in q and q["match"] in ("all", "any")), "Choose all or any for filters.")
+        require("exclude" not in q or ("filters" in q and type(q["exclude"]) is bool), "Use exclude with filters.")
         if "filters" in q:
             require(isinstance(q["filters"], list) and 1 <= len(q["filters"]) <= 8, "Use one to eight filters.")
             for clause in q["filters"]:
@@ -533,14 +534,18 @@ def _export_rows(store, file_id, sheet, query, other_file_id, *, resolve_headers
         notes = notes + other[2].notes
     elif q["kind"] in ("aggregate", "pivot"):
         headers, rows = _group(headers, rows, q, q.get("operation", "sum"), columns)
-        columns = Columns(headers, rows, q.get("locale", ""))  # the results have columns of their own
+        columns = Columns(headers, rows, q.get("locale", ""), q.get("vietnamese", False))  # the results have columns of their own
     require(len(headers) == len(set(headers)), "Output labels conflict. Rename the source columns.")
     if "sort_by" in q:
         pos = index(headers, q["sort_by"])
         nonblank = [r for r in rows if r[pos] not in BLANK]
         kind, locale = q.get("sort_type"), q.get("locale")
+        if kind is None and nonblank and all(_dates.read(r[pos]) or _dates.read(r[pos], False) for r in nonblank):
+            kind = "date"
         if kind in (None, "number"):
             locale = columns.style(q["sort_by"])
+        elif kind == "date":
+            locale = columns.dates(q["sort_by"])
         if kind is None:
             numbers = [numeric(r[pos], locale) for r in nonblank]
             require(None not in numbers or all(v is None for v in numbers),

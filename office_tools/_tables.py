@@ -11,12 +11,14 @@ from time import monotonic
 
 from llmserver.office_base import OfficeError, require
 from llmserver.raw_files import decode_text
-from . import _numbers, _xlsx
+from . import _dates, _numbers, _xlsx
 from ._excel_arithmetic import read_rows
 from ._numbers import number
 from ._xlsx import values
 
 MAX_CELLS = 250000
+MIXED = "Some dates in {} have the day first and others the month. Write them all alike first."
+PERCENT = "This column has percentages. Write the limit with a percent sign, such as 5%."
 
 
 @contextmanager
@@ -135,8 +137,40 @@ def index(headers, column):
 
 def reader(headers, rows, column):
     """(function that reads this column's values as numbers, a note if an amount like 25.000 was unclear)"""
-    thousands, note = _numbers.Dots(headers, rows).column(index(headers, column))
+    thousands, note = _numbers.Dots(headers, rows).column(column if type(column) is int else index(headers, column))
     return partial(number, thousands=thousands), note
+
+
+def sort_keys(headers, rows, column, source=()):
+    """(a comparable value for each row: a date, a number or else its text, None for a row that belongs at the end; a
+    note about cells that were hard to read). `column`: its header or its position. `source`: all rows of the table, if
+    these are only some of them."""
+    i = column if type(column) is int else index(headers, column)
+    cells = [row[i] for row in rows]
+    filled = [v for v in cells if v is not None and str(v).strip()]
+    day_first, day_note = _dates.Order(headers, source or rows).column(i)
+    require(day_first is not None, MIXED.format(headers[i]))
+    for read, note in ((partial(_dates.read, day_first=day_first), day_note),
+                       reader(headers, source or rows, i)):
+        odd = [v for v in filled if read(v) is None]
+        if not odd or len(odd) * 2 < len(filled):
+            if odd:
+                last = f"Rows whose {headers[i]} is like {str(odd[0])[:30]!r} are at the end"
+                note = f"{note}. {last}" if note else last
+            return [read(v) for v in cells], note
+    return [str(v).strip().casefold() if v is not None and str(v).strip() else None for v in cells], ""
+
+
+def ordered(keys, descending=False):
+    """The positions of the keys in order, with those that are None last."""
+    filled = sorted((i for i, k in enumerate(keys) if k is not None), key=lambda i: keys[i], reverse=descending)
+    return filled + [i for i, k in enumerate(keys) if k is None]
+
+
+def in_order(headers, rows, column, descending=False, source=()):
+    """(the rows sorted by a column, with its empty cells last; a note)"""
+    keys, note = sort_keys(headers, rows, column, source)
+    return [rows[i] for i in ordered(keys, descending)], note
 
 
 def noted(*notes):

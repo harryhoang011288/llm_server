@@ -2,7 +2,7 @@
 import re
 import unicodedata
 from collections import defaultdict
-from datetime import date, timedelta
+from datetime import timedelta
 from decimal import Decimal
 from typing import Annotated
 
@@ -10,7 +10,7 @@ from pydantic import Field
 
 from llmserver.office_base import require, tool
 from llmserver.office_excel_language import fold
-from . import _numbers
+from . import _dates, _numbers
 from ._fields import FileId
 from ._mcp_pdf import recognize_page
 from ._mcp_reports import pdf
@@ -189,15 +189,19 @@ def project_timeline(store, file_id: FileId, filename: str = "Timeline.xlsx"):
     from openpyxl.utils import get_column_letter
     headers, records = table(store, file_id)
     names = [h.casefold() for h in headers]
+    order, notes = _dates.Order(headers, records), []
     require({"task", "start", "end"} <= set(names) and 1 <= len(records) <= 300,
             "Provide Task, Start, End and optionally Owner for 1–300 tasks.")
+    first_day = {}
+    for k in ("start", "end"):
+        first_day[k], note = order.column(names.index(k))
+        notes.append(note)
     tasks = []
     for i, values in enumerate(records, 2):
         row = dict(zip(names, values))
-        try:
-            start, end = (date.fromisoformat(str(row[k]).split(" ")[0]) for k in ("start", "end"))
-        except ValueError:
-            require(False, f"Use YYYY-MM-DD dates on row {i}.")
+        start, end = (_dates.read(row[k], first_day[k]) for k in ("start", "end"))
+        require(start and end, f"Check the dates on row {i}. Write them like 2026-01-31.")
+        start, end = start.date(), end.date()
         require(row["task"] and start <= end, f"Check task or date order on row {i}.")
         tasks.append([row["task"], row.get("owner"), start, end, (end-start).days+1])
     first, last = min(t[2] for t in tasks), max(t[3] for t in tasks)
@@ -219,4 +223,4 @@ def project_timeline(store, file_id: FileId, filename: str = "Timeline.xlsx"):
             cell.fill = PatternFill("solid", fgColor="ECB640" if a == b else "16857B")
             if a == b:
                 cell.value = "Milestone"
-    return {**save_book(store, book, filename), "summary": f"{len(tasks)} tasks over {weeks} weeks."}
+    return {**save_book(store, book, filename), "summary": f"{len(tasks)} tasks over {weeks} weeks.", **noted(*notes)}

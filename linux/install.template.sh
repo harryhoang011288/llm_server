@@ -528,6 +528,11 @@ main() {
     # Everything slow or likely to fail happens here. A failure leaves the installed server as it was.
     VENV_PY="$INSTALL_DIR/venv/bin/python"
     mkdir -p "$INSTALL_DIR/engine" "$DATA_DIR/models" "$DATA_DIR/logs" "$DATA_DIR/knowledge"
+    # Chats, passwords and keys are for nobody else on this machine. (Server mode sets the final permissions at the end.)
+    [ "$SERVER_MODE" = 1 ] || umask 077
+    if [ "$SERVER_MODE" = 0 ] || [ ! -e "$cfg_path" ]; then
+        chmod 700 "$DATA_DIR" 2>/dev/null || warn "$DATA_DIR belongs to another account: others on this machine may be able to read it."
+    fi
     STAGE=$(mktemp -d "$INSTALL_DIR/.install-XXXXXXXX")
     payload | tar -xz -C "$STAGE"
     local NEW_APP="$STAGE/app/llm_server.py"
@@ -755,6 +760,7 @@ main() {
     step "Writing settings"
     # Other devices never get in without signing in (a password) or an app key: only this computer has free access.
     if [ "$LISTEN_ALL" = 1 ] && [ -z "$API_KEY" ]; then info "--listen-all: other devices on your network can reach the server once you set a password or create an app key."; fi
+    [ "$LISTEN_ALL" = 0 ] || warn "This connection isn't encrypted: use it only in a network you trust."
     # What an update keeps and what it sets again is decided in llmserver/install_settings.py, the same as on Windows.
     # In the environment a key is in no list of processes.
     LLM_SET_DATA_DIR="$DATA_DIR" LLM_SET_SERVER_MODE="$SERVER_MODE" LLM_SET_LISTEN_ALL="$LISTEN_ALL" \
@@ -1101,6 +1107,7 @@ Restart=on-failure
 RestartSec=10s
 KillMode=mixed
 TimeoutStopSec=45s
+UMask=0077
 
 [Install]
 WantedBy=default.target

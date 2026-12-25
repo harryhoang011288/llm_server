@@ -67,7 +67,7 @@ SETTINGS = [
             engine=("chat",), page=True),
     Setting("embed_model", None, "Embedding .gguf for /v1/embeddings (runs a second, small llama-server)", file=True),
     Setting("read_scans", True, "Let the chat model read scanned pages of the knowledge base when it has time", bool),
-    Setting("api_key", None, None),
+    Setting("api_key", None, None, config=False),  # cli.py reads it from config.json: other programs can see a command line
     Setting("proxy_port", 0, "Also listen on 127.0.0.1:<port> for an HTTPS reverse proxy (Caddy). Requests there "
             "never get this PC's admin trust; their address comes from X-Forwarded-For", int),
     Setting("public_url", None, "The server's public https:// address (shown in Connect an app)"),

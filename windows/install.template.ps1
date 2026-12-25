@@ -10,7 +10,7 @@
       Windows services (the server and Caddy for HTTPS), no tray and no shortcuts.
 
   Installs:
-    * Python 3.12 (only if no suitable Python 3.10+ is found; from python.org, no winget needed)
+    * Python 3.13 (only if no suitable Python 3.10+ is found; from python.org, no winget needed)
     * The LLM server (web chat + OpenAI/Ollama-compatible API + request queue)
     * The official llama.cpp CUDA engine, a tested release (no NVIDIA GPU, or -Cpu: the CPU engine)
     * A model picked for your GPU's memory (8 GB: Qwen3.5 9B; 16 GB: 9B Q8; 24 GB: 27B;
@@ -55,7 +55,7 @@
     -Domain <name>       the public name, e.g. chat.example.com (its DNS A record -> this VM)
     -AcmeEmail <email>   optional: for Let's Encrypt expiry notices
     -ProxyPort <n>       internal port Caddy forwards to, default 8001 (127.0.0.1 only)
-    -WinSWSha256 <hash>  optional: expected SHA-256 of the WinSW service wrapper download
+    -WinSWSha256 <hash>  only for another -WinSWVersion: the SHA-256 its download must have
     -NoPause             don't wait for Enter at the end (scripts, automated tests); a failed
                          install then exits with code 1
     -CheckOnly           only check this machine (disk space, ports, downloads...) and change nothing
@@ -187,7 +187,7 @@ function Find-Python {
         if ($c.Source -and $c.Source -notlike "*WindowsApps*") { [void]$cands.Add(@($c.Source)) }
     }
     foreach ($n in "Python313", "Python312") { [void]$cands.Add(@((Join-Path $env:ProgramFiles "$n\python.exe"))) }
-    [void]$cands.Add(@((Join-Path $env:LOCALAPPDATA "Programs\Python\Python312\python.exe")))
+    foreach ($n in "Python313", "Python312") { [void]$cands.Add(@((Join-Path $env:LOCALAPPDATA "Programs\Python\$n\python.exe"))) }
     $check = "import sys;print(sys.executable if sys.version_info>=(3,10) else '')"
     foreach ($c in $cands) {
         $exe = $c[0]
@@ -200,6 +200,20 @@ function Find-Python {
         } catch { }
     }
     return $null
+}
+
+# Runs Python's own installer, from python.org.
+function Install-Python([string]$Version, [string]$Options) {
+    $file = Join-Path $env:TEMP "python-$Version-amd64.exe"
+    Get-File "https://www.python.org/ftp/python/$Version/python-$Version-amd64.exe" $file
+    $sig = Get-AuthenticodeSignature $file
+    if ($sig.Status -ne "Valid" -or $sig.SignerCertificate.Subject -notmatch "Python Software Foundation") {
+        Remove-Item $file -Force
+        throw "The Python installer's signature isn't valid ($($sig.Status)); not running it."
+    }
+    $p = Start-Process $file -ArgumentList "/quiet $Options Include_test=0" -Wait -PassThru
+    if ($p.ExitCode -ne 0) { throw "Python installer failed (exit code $($p.ExitCode))" }
+    Remove-Item $file -Force -ErrorAction SilentlyContinue
 }
 
 function New-Shortcut {
@@ -599,18 +613,24 @@ function Get-LatestTag([string]$Repo) {
 }
 
 function Get-WinSW([string]$Dest) {
+    $known = @($WinSWSha256 | Where-Object { $_ })
+    if (-not $known -and $WinSWVersion -eq "v2.12.0") {   # WinSW-x64.exe, WinSW.NET461.exe
+        $known = "05b82d46ad331cc16bdc00de5c6332c1ef818df8ceefcd49c726553209b3a0da",
+                 "b5066b7bbdfba1293e5d15cda3caaea88fbeab35bd5b38c41c913d492aadfc4f"
+    }
     $cache = Join-Path $env:TEMP "llmserver-winsw-$WinSWVersion.exe"
+    if ($known -and (Test-Path $cache) -and (Get-FileHash $cache -Algorithm SHA256).Hash -notin $known) { Remove-Item $cache -Force }
     if (-not (Test-Path $cache)) {
         $base = "https://github.com/winsw/winsw/releases/download/$WinSWVersion"
         try { Get-File "$base/WinSW-x64.exe" $cache }
         catch { Get-File "$base/WinSW.NET461.exe" $cache }   # needs .NET Framework 4.6.1 (built in)
     }
     $hash = (Get-FileHash $cache -Algorithm SHA256).Hash
-    if ($WinSWSha256 -and $hash -ne $WinSWSha256.ToUpper()) {
+    if ($known -and $hash -notin $known) {
         Remove-Item $cache -Force
-        throw "WinSW download doesn't match -WinSWSha256 (got $hash)."
+        throw "The WinSW download failed its checksum (got $hash); not installing it."
     }
-    Info "WinSW $WinSWVersion SHA-256: $hash"
+    if ($known) { Info "WinSW $WinSWVersion (checksum ok)" } else { Info "No known checksum for WinSW $WinSWVersion; not checked. SHA-256: $hash" }
     Copy-Item $cache $Dest -Force
 }
 
@@ -903,6 +923,13 @@ function Install-LLMServer {
 
     # --- 2. Get everything ready while a running copy keeps working ---------
     # Everything slow or likely to fail happens here. A failure leaves the installed server as it was.
+    if ($ServerMode -and -not (Test-Path $earlierCfg) -and -not (Test-Path (Join-Path $InstallDir "config.json"))) {
+        # Closed to other accounts before anything is put into them. The services are added at the end.
+        New-Item -ItemType Directory -Force $InstallDir, $DataDir | Out-Null
+        $owners = "*S-1-5-32-544:(OI)(CI)F", "*S-1-5-18:(OI)(CI)F"     # administrators, the system
+        Set-PrivateFolder $InstallDir ($owners + "*S-1-5-32-545:(OI)(CI)RX")
+        Set-PrivateFolder $DataDir $owners
+    }
     $stage = Join-Path $InstallDir (".install-" + [Guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Path $stage -Force | Out-Null
     $script:Unused = @($stage, (Join-Path $InstallDir "engine.install"))   # deleted if we fail before the switch
@@ -927,35 +954,24 @@ function Install-LLMServer {
     $python = Find-Python
     if (-not $python -and $ServerMode) {
         # Not the version you have for yourself: Python's installer would replace your copy instead of adding one.
-        $pyVer = "3.12.8", "3.13.17" | Where-Object { -not (Test-Path "HKCU:\Software\Python\PythonCore\$($_.Substring(0, 4))") } |
+        # Both are the last ones of their line that come with an installer for Windows.
+        $pyVer = "3.13.17", "3.12.10" | Where-Object { -not (Test-Path "HKCU:\Software\Python\PythonCore\$($_.Substring(0, 4))") } |
             Select-Object -First 1
         if (-not $pyVer) {
             throw "The service needs Python for all users, but 3.12 and 3.13 are both installed for you only. Uninstall one (Settings > Apps) and run this again."
         }
         Info "Installing Python $pyVer for all users from python.org (the service can't use one installed for a single user)..."
-        $pyInst = Join-Path $env:TEMP "python-$pyVer-amd64.exe"
-        Get-File "https://www.python.org/ftp/python/$pyVer/python-$pyVer-amd64.exe" $pyInst
-        $sig = Get-AuthenticodeSignature $pyInst
-        if ($sig.Status -ne "Valid" -or $sig.SignerCertificate.Subject -notmatch "Python Software Foundation") {
-            Remove-Item $pyInst -Force
-            throw "The Python installer's signature isn't valid ($($sig.Status)); not running it."
-        }
-        $p = Start-Process $pyInst -ArgumentList "/quiet InstallAllUsers=1 PrependPath=1 Include_test=0" -Wait -PassThru
-        if ($p.ExitCode -ne 0) { throw "Python installer failed (exit code $($p.ExitCode))" }
-        Remove-Item $pyInst -Force -ErrorAction SilentlyContinue
+        Install-Python $pyVer "InstallAllUsers=1 PrependPath=1"
         $python = Find-Python
         if (-not $python) { throw "Python was installed but could not be found. Open a new PowerShell window and run this again." }
     }
     if (-not $python) {
-        Info "No Python 3.10+ found. Installing Python 3.12 for your user..."
+        Info "No Python 3.10+ found. Installing Python 3.13 for your user..."
         if (Get-Command winget -ErrorAction SilentlyContinue) {
-            Invoke-Native winget @("install", "-e", "--id", "Python.Python.3.12", "--scope", "user",
+            Invoke-Native winget @("install", "-e", "--id", "Python.Python.3.13", "--scope", "user",
                 "--silent", "--accept-package-agreements", "--accept-source-agreements")
         } else {
-            $pyInst = Join-Path $env:TEMP "python-3.12.8-amd64.exe"
-            Get-File "https://www.python.org/ftp/python/3.12.8/python-3.12.8-amd64.exe" $pyInst
-            $p = Start-Process $pyInst -ArgumentList "/quiet InstallAllUsers=0 PrependPath=0 Include_test=0" -Wait -PassThru
-            if ($p.ExitCode -ne 0) { throw "Python installer failed (exit code $($p.ExitCode))" }
+            Install-Python "3.13.17" "InstallAllUsers=0 PrependPath=0"
         }
         $python = Find-Python
         if (-not $python) { throw "Python was installed but could not be found. Restart your PC and run this installer again." }
@@ -1217,6 +1233,7 @@ function Install-LLMServer {
         Step "Writing settings"
         # Other devices never get in without signing in (a password) or an app key: only this PC has free access.
         if ($ListenAll -and -not $ApiKey) { Info "-ListenAll: other devices on your network can reach the server once you set a password or create an app key." }
+        if ($ListenAll) { Warn "This connection isn't encrypted: use it only in a network you trust." }
         $values = @{
             DATA_DIR = $DataDir; SERVER_MODE = [int][bool]$ServerMode; LISTEN_ALL = [int][bool]$ListenAll
             DEVICE = $device; PRESET_CTX = $rec.ctx; PRESET_PARALLEL = $rec.parallel

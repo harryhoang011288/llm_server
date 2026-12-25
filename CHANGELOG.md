@@ -8,10 +8,25 @@
 - Edit simple Word headers, footers and table cells, move PowerPoint slides, insert editable charts and export ordered PDF pages. An optional isolated Linux renderer handles print layouts.
 - Read PNG and JPEG invoices with local OCR, recognize Vietnamese task assignments and reconcile explicitly identified split payments.
 - Keep the right rows for every way to say a condition, in English and Vietnamese. “Qty not more than 5” and “Qty không nhỏ hơn 5” could keep the opposite rows of a workbook, and “Qty is up to 5” could save an empty file. A condition with a “not” that the server doesn't know is asked back.
+- Read dates that a table holds as text, such as 5/1/2026 in a CSV file, as dates. They were compared as text, so a total “since 1 January”, a group by month or an order by date could be wrong without a warning. The answer says so when the day and the month could be swapped.
+- Sort, filter and add up amounts like 1,200, $900 or 12% in the Office steps. They were sorted as text, with 900 above 15,000, and a filter or ranking refused them.
+- Keep the order that a request asks for. “Largest first”, “newest first” and “từ lớn đến nhỏ” saved the smallest first, and “lấy 2 dòng đầu” kept every row.
+- Leave rows out when a request says so. “Lọc bỏ các dòng có Zone là North” kept only those rows.
+- Filter a CSV file by several conditions, a range or a date, as an Excel file.
+- Find rows in the chat with a list in brackets, such as `Zone in (North, South)`. It matched nothing.
+- Show every kind of file that the server reads in the page's file pickers, such as .kt, .swift and .conf. A table between 28.6 and 30 MB can be read as well as uploaded.
 - Take “a report of up to 200 words” for the length of the text, not for a condition on the rows of the table.
 - Use HTML in a reply only to format text. Forms, buttons, styles and drawings in it are left out, so text that the model repeats from a web page or a document can't change the chat page.
 - Refuse a unit with a power that no unit has in **convert_units**, instead of working it out.
 - Forget only an account's own wrong passwords when it signs in. Those for other accounts from the same address still count.
+- End the session on the server too when somebody signs out. Other devices stay signed in.
+- **Changed:** `/login` takes only JSON (`Content-Type: application/json`). A script that signs in with a form has to send JSON.
+- **Changed:** a picture in an API request has to be in the request itself (`data:image/...;base64,...`), as documented. Links to pictures are refused with a 400.
+- Keep the shared key of `config.json` off the server's command line.
+- Take a name like `README.md` or `setup.py` in a question for a file, not for a site that **read_url** may open. Written as a link, it still opens.
+- Install Python 3.13 on Windows where Python is missing, instead of 3.12.8, which no longer gets fixes. An installed server keeps its Python.
+- Check the download of the Windows service wrapper against a known checksum, and close a new server's folders to other accounts before anything is put into them. On a Linux desktop, only your own account can read the data folder now.
+- Say in **Allow home network access** that this connection isn't encrypted.
 - Count the vision file in the label that says whether a model fits, as long as it is ticked for download. A model could say “fits” and still be too big for the graphics card.
 - **Removed:** the 13 older Excel tools that were off by default (`transform_table`, `compare_tables`, `merge_tables`, `pivot_table`, `validate_table`, `edit_workbook`, `excel_dashboard`, `excel_template`, `inspect_workbook`, `preserve_workbook`, `audit_formulas`, `table_insights` and `workbook_charts`). The Office tools do this work now, in the chat and on `/mcp`, except blank templates and some statistics, such as outliers and correlation. If you had switched one of them on, ask with the file attached instead. Your settings stay as they are.
 - **Changed:** a script of your own that uses names of `llm_server.py`, such as `llm_server.Scheduler`, has to import them from their module now: `from llmserver.scheduler import Scheduler`. That file no longer passes on names that nothing in the project uses.

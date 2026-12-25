@@ -5,7 +5,7 @@ import re
 import zipfile
 from xml.etree import ElementTree as ET
 
-from llmserver.raw_files import check_zip
+from llmserver.raw_files import MAX_FILE_BYTES, MAX_FILE_MB, check_zip
 
 MAIN = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 UNKNOWN = "[formula result unavailable]"
@@ -21,8 +21,8 @@ def xml(data):
 
 
 def package(data):
-    if len(data) > 30_000_000:
-        raise ValueError("Workbook exceeds 30 MB")
+    if len(data) > MAX_FILE_BYTES:
+        raise ValueError(f"Workbook exceeds {MAX_FILE_MB} MB")
     check_zip("Workbook", data)
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         if (

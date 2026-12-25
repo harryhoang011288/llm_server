@@ -569,9 +569,9 @@ def installer_step(start: str, end: str) -> str:
 
 @pytest.mark.skipif(not (shutil.which("powershell") or shutil.which("pwsh")), reason="PowerShell not installed")
 @pytest.mark.parametrize("mine,shared,gets,uses", [
-    ([], [], "3.12.8", "Python312"),
-    (["3.13"], [], "3.12.8", "Python312"),
-    (["3.12"], [], "3.13.17", "Python313"),     # a second 3.12 would replace mine
+    ([], [], "3.13.17", "Python313"),
+    (["3.12"], [], "3.13.17", "Python313"),
+    (["3.13"], [], "3.12.10", "Python312"),     # a second 3.13 would replace mine
     (["3.13"], ["3.12"], "", "Python312"),
     (["3.12", "3.13"], [], "", ""),
 ])
@@ -674,6 +674,29 @@ try { Get-ServerParts "stage" } catch { "STOPPED $($_.Exception.Message)" }
     assert "keeping v2.0.0" in r.stdout and "STOPPED Could not reach GitHub" in r.stdout, r.stdout + r.stderr
 
 
+@pytest.mark.skipif(not (shutil.which("powershell") or shutil.which("pwsh")), reason="PowerShell not installed")
+def test_the_service_wrapper_is_checked_before_it_is_used(tmp_path):
+    source = (ROOT / "windows" / "install.template.ps1").read_text(encoding="ascii")
+    r = run_powershell(tmp_path / "winsw.ps1", rf"""
+$env:TEMP = "{tmp_path}"; $WinSWVersion = "v2.12.0"; $WinSWSha256 = ""
+{re.search(r"^function Get-WinSW[(].*?^}", source, re.S | re.M).group()}
+function Get-File($Url, $OutFile) {{ Write-Host "GET $Url"; Set-Content $OutFile "changed" }}
+$cache = Join-Path $env:TEMP "llmserver-winsw-v2.12.0.exe"
+$dest = Join-Path $env:TEMP "winsw.exe"
+Set-Content $cache "an old copy"
+try {{ Get-WinSW $dest }} catch {{ "STOPS $_" }}
+"LEFT $((Test-Path $cache) -or (Test-Path $dest))"
+Set-Content $cache "changed"
+$WinSWSha256 = (Get-FileHash $cache -Algorithm SHA256).Hash.ToLower()
+Get-WinSW $dest
+"INSTALLED $(Test-Path $dest)"
+""")
+    lines = [x.strip() for x in r.stdout.splitlines()]
+    assert lines[0].startswith("GET https://github.com/winsw/winsw/releases/download/v2.12.0/WinSW-x64.exe"), r.stdout + r.stderr
+    assert lines[1].startswith("STOPS The WinSW download failed its checksum") and lines[2] == "LEFT False", r.stdout + r.stderr
+    assert lines[3:] == ["WinSW v2.12.0 (checksum ok)", "INSTALLED True"], r.stdout + r.stderr
+
+
 def in_order(text: str, *steps):
     at = [text.index(x) for x in steps]
     assert at == sorted(at), [x for _, x in sorted(zip(at, steps))]
@@ -681,14 +704,14 @@ def in_order(text: str, *steps):
 
 def test_installers_do_the_slow_work_before_they_stop_the_server():
     text = (ROOT / "windows" / "install.template.ps1").read_text(encoding="ascii")
-    in_order(text[text.index("function Install-LLMServer {"):], "Read-EarlierConfig $earlierCfg", "Expand-Archive -Path $zip",
+    in_order(text[text.index("function Install-LLMServer {"):], "Read-EarlierConfig $earlierCfg", "Set-PrivateFolder $DataDir $owners", "Expand-Archive -Path $zip",
              "$python = Find-Python", '"get")', '"--try-staged"', "Select-Engine", "Get-Engine $pick", "Get-File $u $dest", "Get-File $EmbedUrl",
              "Get-ServerParts $stage", '"--backup-running"', '"hold" $logsDir', '"--wait-idle"', "Stop-Running $stage -KeepEngines:($held -and -not (Test-Path $newEngine))", '"--backup-stopped"',
              '"--install-staged"', '(Join-Path $InstallDir "app\\packages.py"), "install")',
              "Switch-Engine $newEngine", "Write-Settings $venvPy", "Start-Supervisor", '"--wait-healthy"',
              "Undo-Update", '"--finish-staged"', '"release" $logsDir', "Creating shortcuts")
     text = (ROOT / "linux" / "install.template.sh").read_text(encoding="utf-8")
-    in_order(text[text.index("main() {"):], 'payload | tar', 'packages.py" get', "--try-staged", "engine-pick", 'get_file "$main_url"',
+    in_order(text[text.index("main() {"):], 'chmod 700 "$DATA_DIR"', 'payload | tar', 'packages.py" get', "--try-staged", "engine-pick", 'get_file "$main_url"',
              'get_file "$u" "$dest"', 'get_file "$EMBED_URL"', "|| get_caddy", "--backup-running", 'hold "$HELD"', "--wait-idle", "    stop_running\n", "--backup-stopped",
              "--install-staged", 'packages.py" install || die "the Python packages could not be installed."\n    APP=',
              'mv "$engine_dir.new"', '"$APP" write-settings', "install_server_parts;", "--wait-healthy", "UNDO=0", "--finish-staged")

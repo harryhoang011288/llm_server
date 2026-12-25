@@ -119,6 +119,8 @@ def check_request_shape(req: ChatRequest, msgs: List[dict]):
                     image = part.get("image_url")
                     if not isinstance(image, dict) or not isinstance(image.get("url"), str) or not image["url"]:
                         raise GenerationError(400, f"{field}.image_url.url must be a nonempty string")
+                    if not image["url"].startswith("data:image/"):  # not a link or a file path
+                        raise GenerationError(400, f"{field}.image_url.url must hold the picture itself (data:image/...;base64,...)")
                 else:
                     raise GenerationError(400, f"{field}.type must be text or image_url")
         calls = message.get("tool_calls")

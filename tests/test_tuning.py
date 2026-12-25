@@ -139,6 +139,7 @@ def test_memory_ceiling_and_bounded_retry(monkeypatch):
 def test_auto_context_fallback_and_supervisor(make_server):
     cmd = server_command({"model": "m.gguf", "auto_ctx": True, "adaptive_draft": False})
     assert "--auto-ctx" in cmd and "--no-adaptive-draft" in cmd
+    assert "secret" not in " ".join(server_command({"model": "m.gguf", "api_key": "secret"}))   # others can see it there
     server = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", "--ctx", 8192,
                          "--auto-ctx", env={"FAKE_OOM_CTX": "8192"})
     h = server.get("/health").json()

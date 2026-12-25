@@ -184,7 +184,7 @@ no-login admin access.
 
 What the installer sets up on the VM:
 
-- Python 3.12 for all users (3.13 if 3.12 is already installed for one user, which a service can't use)
+- Python 3.13 for all users (3.12 if 3.13 is already installed for one user, which a service can't use)
   and the Microsoft C++ runtime from their official installers (Windows Server has no winget),
   the llama.cpp engine, Caddy and the WinSW service wrapper.
 - Two services that start at boot and restart after a crash: **LLMServer** (the server and its
@@ -333,7 +333,7 @@ Installer options:
 - `-DataDir <path>`: keep settings, accounts, models, the knowledge base and logs in another folder or disk
 - `-BackupDir <path>`, `-BackupKeep 7`: the folder for daily backups and how many are kept. `-BackupDir off` turns them off
 - `-CheckOnly`: only checks the machine (disk space, ports, downloads, folders) and changes nothing. Every other run keeps a log in `logs\install.log` in the data folder
-- Server mode: `-ServerMode`, `-Domain <name>`, `-AcmeEmail <email>`, `-ProxyPort 8001`, `-WinSWSha256 <hash>`
+- Server mode: `-ServerMode`, `-Domain <name>`, `-AcmeEmail <email>`, `-ProxyPort 8001`
 
 Running the installer again updates the server and the engine and keeps your model and settings. Only the context and the number of replies at once start again from the recommended values if the engine moves from the graphics card to the processor or back. Downloads happen first, so the server is only away while files are swapped and the model loads. On a Windows PC the model even stays loaded, unless the update changes the model, the engine or their settings. Requests that arrive meanwhile, also from apps, wait and are answered by the new version, so set an app's timeout to a minute or more. Running replies get up to 60 seconds to finish, the chat page shows "Restarting…" and sends a waiting message by itself, and the new version is first tried out next to the running one. If it still doesn't work after the switch, the previous one is started again with your settings and data. Settings are stored in `%LOCALAPPDATA%\LLMServer\config.json`, and logs in the `logs` folder next to it. The Start menu has **LLM Chat**, **Stop LLM Server** and **Uninstall LLM Server**.
 
@@ -555,6 +555,7 @@ The server still counts tokens toward usage and limits.
 - The server listens only on the PC by default, and requests from the PC itself are the admin.
 - Other devices need a password session or an API key. Until one exists, only the PC can use the server.
 - For access away from home, use **Enable phone access**, which goes through Tailscale with HTTPS. Never forward a router port to the server.
+- **Allow home network access** isn't encrypted. In a network that others use too, take **Enable phone access** instead.
 - Passwords need at least 12 characters and are stored as PBKDF2 hashes; API keys are stored as SHA-256 hashes.
 - Anyone can add a second step to their sign-in under **Settings**, your name, **Second sign-in step**: a code from an authenticator app after the password. Lost the phone? Use one of the recovery codes, ask an admin to turn it off in **Users**, or set the password again on the PC.
 - **Settings > Users > Activity** lists what admins changed, when and from which address, for a year. It holds no passwords or keys.
@@ -583,7 +584,7 @@ See `CLAUDE.md` for the architecture: the request path, the engine lifecycle, th
 - Until a password or key exists, only the PC itself can use the server.
 - Browser apps on other sites can call the API with a key (CORS is on and cookies are never sent). Turn this off with `--no-cors`. This holds on the PC too: a web page or app from another site never gets the PC's no-login admin access, so it needs a key.
 - **Embeddings** are served by a second, small llama-server running `bekko-embedding-v1-a25m` (Q8, about 140 MB, 384 numbers per text) from `models/embeddings/`. It knows Vietnamese, English and other languages and needs no prefixes. Vectors from two different models can't be compared: after a change of model, an app must make its stored ones again. `--embed-url` (Windows: `-EmbedUrl`) picks another model, and updates keep it.
-- **Home network:** Start menu > LLM Server > **Allow home network access**. This sets the server to listen on all addresses, adds a Windows Firewall rule for private networks, and makes sure a password is set. **Turn off home network access** undoes it.
+- **Home network:** Start menu > LLM Server > **Allow home network access**. This sets the server to listen on all addresses, adds a Windows Firewall rule for private networks, and makes sure a password is set. **Turn off home network access** undoes it. This connection isn't encrypted, so anybody in the same network could read passwords and chats: use it only in a network you trust.
 
 ### OpenAI Responses
 
@@ -966,7 +967,7 @@ The model can call tools: the server's own (they run on the server), and an app'
 
 - **calculator**: exact arithmetic, percentages, powers, square roots, logarithms and trigonometry. It never runs code: anything that isn't plain math is refused.
 - **get_datetime**: the date and time in your time zone (your browser sends it), or in a city's zone ("what time is it in Tokyo?").
-- **read_url**: reads a web page or online PDF **at a link you paste** and gives the model its text. It only opens links and sites that someone typed in the chat, never a link found only inside a page or an attached file, and never addresses on this PC or the home network. Only for people allowed to use Web search.
+- **read_url**: reads a web page or online PDF **at a link you paste** and gives the model its text. It only opens links and sites that someone typed in the chat (a name like `setup.py` counts as a file unless it is written as a link), never a link found only inside a page or an attached file, and never addresses on this PC or the home network. Only for people allowed to use Web search.
 
 **Office tools** also come with the server:
 

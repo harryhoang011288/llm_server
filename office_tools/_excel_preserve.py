@@ -7,8 +7,8 @@ import re
 import zipfile
 
 from llmserver.office_base import require
+from llmserver.raw_files import MAX_FILE_BYTES
 from . import _xlsx
-from .analyze_table import MAX_BYTES
 
 RID = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
 PART = re.compile(r"xl/(?:drawings/(?:drawing\d+\.xml|_rels/drawing\d+\.xml\.rels)|"
@@ -148,6 +148,6 @@ def pack(parts):
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         for path, raw in parts.items():
             z.writestr(path, raw)
-    if out.tell() > MAX_BYTES:
+    if out.tell() > MAX_FILE_BYTES:
         raise ValueError("Output too large")
     return out.getvalue()

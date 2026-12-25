@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, List, Optional
 from .embeddings import prefixes
 from .grounding import normalize, rerank, unaccented
 from .extract import FileError
-from .raw_files import MAX_FILE_BYTES, TEXT_EXTS
+from .raw_files import MAX_FILE_BYTES, MAX_FILE_MB, TEXT_EXTS
 from .passages import LAYOUT
 from .workers import WorkerBusy, document
 
@@ -288,7 +288,7 @@ class KnowledgeBase:
             raise ValueError(f"{filename}: .{ext or '?'} files aren't supported "
                              "(use PDF, Word .docx, PowerPoint .pptx, Excel .xlsx, or text/Markdown/CSV/code files)")
         if len(data) > MAX_FILE_BYTES:
-            raise ValueError(f"{filename} is larger than {MAX_FILE_BYTES // (1024 * 1024)} MB")
+            raise ValueError(f"{filename} is larger than {MAX_FILE_MB} MB")
         # At most one searchable version and one candidate per logical file.
         # A queued or failed reindex may still own the last good chunks.
         with self.lock:

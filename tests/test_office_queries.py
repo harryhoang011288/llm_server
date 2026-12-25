@@ -59,7 +59,8 @@ def test_filter_sort_export(prompt):
 ])
 def test_literal_predicate_preserves_a_code(prompt):
     params, info, rows = execute(prompt, "data_filter")
-    assert params["filter"] == {"column": "Code", "operator": "eq", "value": "001"}
+    rule, = params["query"]["filters"] if "query" in params else [params["filter"]]
+    assert rule == {"column": "Code", "operator": "eq", "value": "001"}
     assert info["matched_rows"] == 1 and rows[1][0] == "001"
 
 

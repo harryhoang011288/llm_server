@@ -1,13 +1,12 @@
 """Changes to whole rows, columns and sheets of a private workbook copy: remove or sort rows, mark cells, add a
 calculated column, hide columns, rename the sheet. The first row holds the headers."""
 from copy import copy
-from datetime import date, datetime
 import re
 
 from llmserver.office_base import require
 from . import _numbers
 from ._numbers import number
-from ._tables import reader
+from ._tables import ordered, reader, sort_keys
 
 KINDS = {  # kind -> (required fields, optional fields), like _excel_edits._FIELDS
     "remove_rows": ({"rows"}, set()),
@@ -24,7 +23,6 @@ COLORS = {"red": "FF9C9C", "orange": "FFC48C", "yellow": "FFF59D", "green": "B5E
           "purple": "D9C3F0", "pink": "FFC7DE", "gray": "D9D9D9"}
 _TOTAL = re.compile(r"\s*(?:(?:grand |sub)?totals?|sum|tổng(?: cộng| số)?|cộng)\b", re.I)
 _REF = re.compile(r"(?<![\w.!'])(\$?[A-Z]{1,3}\$?)([1-9]\d*)(?![\w(])")
-_DATE = re.compile(r"(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})|(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})")
 
 
 def validate(item):
@@ -137,34 +135,6 @@ class Table:
         return _REF.sub(moved, value)
 
 
-def _day(value):
-    m = _DATE.fullmatch(value.strip()) if isinstance(value, str) else None
-    if m:
-        y, mo, d = (m[1], m[2], m[3]) if m[1] else (m[6], m[5], m[4])
-        try:
-            return date(int(y), int(mo), int(d))
-        except ValueError:
-            return None
-
-
-def _sort_keys(values, header):
-    """One comparable value for each cell: dates, numbers, or else text. None for an empty cell."""
-    require(not any(Table.formula(v) for v in values), "Sort by a column without formulas.")
-    filled = [v for v in values if v is not None and str(v).strip()]
-    require(filled, "That column is empty.")
-    if all(isinstance(v, (date, datetime)) for v in filled):
-        def key(v): return v.isoformat()
-    elif all(_day(v) for v in filled):
-        def key(v): return _day(v).isoformat()
-    else:
-        read, _ = reader([header], [[v] for v in values], header)
-        if all(not isinstance(v, (date, datetime)) and read(v) is not None for v in filled):
-            key = read
-        else:
-            def key(v): return str(v).strip().casefold()
-    return [key(v) if v is not None and str(v).strip() else None for v in values]
-
-
 def _matches(ws, at, item):
     header = str(ws.cell(1, at).value or at)
     cells = [ws.cell(r, at) for r in range(2, ws.max_row + 1)]
@@ -218,12 +188,15 @@ def apply(ws, item):
     if kind == "sort_rows":
         table, at = Table(ws), column(ws, item["column"])
         header = str(ws.cell(1, at).value or letter(at))
-        keys = _sort_keys([row[at - 1][0] for row in table.rows], header)
-        filled = sorted((i for i, k in enumerate(keys) if k is not None), key=lambda i: keys[i],
-                        reverse=item.get("descending", False))
-        table.write(filled + [i for i, k in enumerate(keys) if k is None])
-        return {"rows": len(keys), "note": f"Sorted {len(keys)} rows by {header}, "
-                                           f"{'largest or newest' if item.get('descending') else 'smallest or oldest'} first"}
+        names = [str(c.value or letter(i)) for i, c in enumerate(ws[1], 1)]
+        cells = [[None if table.formula(v) else v for v, _ in row] for row in table.rows]
+        require(not any(table.formula(row[at - 1][0]) for row in table.rows), "Sort by a column without formulas.")
+        keys, unclear = sort_keys(names, cells, at - 1)
+        require(any(k is not None for k in keys), "That column is empty.")
+        table.write(ordered(keys, item.get("descending", False)))
+        note = (f"Sorted {len(keys)} rows by {header}, "
+                f"{'largest or newest' if item.get('descending') else 'smallest or oldest'} first")
+        return {"rows": len(keys), "note": f"{note}. {unclear}" if unclear else note}
     if kind == "mark_cells":
         columns = [column(ws, item["column"])] if item["column"].strip() else range(1, ws.max_column + 1)
         cells = [c for at in columns for c in _matches(ws, at, item)]
