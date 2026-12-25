@@ -186,10 +186,14 @@ def classify(text, ordinary):
             and _FILE.search(words) and not re.search(r"\b(?:rank|sort|sap xep|xep hang|nhom|group)\b", words)):
         return "data_filter"
     if not _FILE_CHANGE.search(words):
+        if (ordinary == [("office_search_content",)] and re.search(
+                r"\b(?:average|mean|median|minimum|maximum|trung binh|trung vi)\b", words)
+                and re.search(r"\b(?:for (?:orders|rows|records) with|cho (?:cac|nhung) (?:dong|don|hang) co)\b", words)):
+            return "data_analyze"
         if re.search(r"\b(?:list each once|each value once|moi gia tri .{0,12}mot lan)\b", words):
             return "data_analyze"
         if re.search(r"\b(?:sum|total|average|median|mean|minimum|maximum|tong(?! quan)|trung binh|trung vi|lon nhat|nho nhat)\b", words) and re.search(
-                r"\b(?:break out|broken down by|per order by|theo tung|trong tung|cho tung)\b", words):
+                r"\b(?:break out|breakdown of|broken down by|per order by|theo tung|trong tung|cho tung)\b", words):
             return "data_analyze"
     if ordinary in ([("excel_create",)], [("excel_inspect",), ("data_aggregate",)]):
         from .office_intent import read_request

@@ -286,7 +286,8 @@ def basic_actions(extensions, has, quoted_types, *, inserting=False):
                r"(?:in|to|as|microsoft|báo cáo|thông báo|tài liệu|văn bản|tệp|bằng) word")
     pdf = has(r"pdfs?")
     convert = has(r"convert|export|save (?:.{1,55} )?as|turn .{0,55}into|chuyển|đổi|xuất(?! hiện)|lưu .{1,55} thành|"
-                  r"(?:get|give me|make|create|need|want) a pdf (?:copy|version) of|(?:cần|muốn) (?:một )?bản pdf của|"
+                  r"(?:get|give me|make|create|need|want|save) a pdf (?:copy|version) of|"
+                  r"(?:cần|muốn|lưu(?: giúp (?:mình|tôi))?) (?:một )?bản pdf của|"
                   r"can (?:mot )?ban pdf cua|chuyen|xuat|"
                   r"(?:give me|make|create|need|want|get|provide) (?:a |one )?(?:single |printable )?pdf (?:of|from)|"
                   r"(?:would like|['’]d like|want|need) .{1,60} converted (?:to|into)")

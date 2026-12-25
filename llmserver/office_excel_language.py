@@ -128,6 +128,10 @@ def _header(text, body):
     for pattern in (*cues, r"\b"):
         found = []
         for m in re.finditer(pattern + r"([a-z][\w-]*)\b", body):
+            # A row unit ("each order", "mỗi đơn") is not a named metric.
+            if (re.search(r"\b(?:each|every|moi|tung) $", body[:m.start(1)]) and
+                    m[1] in ("order", "item", "record", "row", "don", "hang", "dong", "san")):
+                continue
             if _NO_VALUE.fullmatch(m[1]) or m[1] in {
                     "it", "what", "all", "just", "this", "chat", "price", "numbers", "data", "excel", "range",
                     "number", "that", "which", "how", "nao", "go", "before", "if", "with", "chi", "vung", "trung", "ca", "nhung",
@@ -363,6 +367,12 @@ def conversational(question):
         return
     if summary := _summary(text, words):
         return Request("data_analyze", "", dict(analysis=summary)).plan()
+    # A profile or an unconditional aggregate cannot answer a request about a
+    # subset. Keep the operation read-only and ask for a precise condition.
+    if re.search(r"\b(?:that (?:are|were|have)|still (?:open|pending|active)|only (?:those|the ones)|"
+                 r"for (?:orders|rows|records) with|cac (?:dong|don|hang) (?:dang|con|co)|"
+                 r"nhung (?:dong|don|hang) (?:dang|con|co))\b", words):
+        return
     if (_GROUP_FIRST.match(words) or _FILTER_FIRST.match(words) or re.search(
             r"\b(?:where|when(?! you add )|(?<!truoc )khi|voi dieu kien|cac don co|nhung don co)\b", words)) and not (
             _FORMULA.search(words) or _PROJECTION.search(words)):

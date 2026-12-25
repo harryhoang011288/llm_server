@@ -122,3 +122,24 @@ def test_scenario_target_is_the_changing_field(calculate, prompt):  # noqa: F811
 ])
 def test_raw_value_does_not_format(prompt):
     assert bound(prompt, "excel_read")["cell_range"] == "C7"
+
+
+@pytest.mark.parametrize("prompt", [
+    "What's the total price of the transactions that are still pending in March?",
+    "Tìm trung bình cột Price cho các đơn có trạng thái đang xử lý.",
+    "Find the average Price for orders with status pending.",
+])
+def test_unsupported_restrictions_require_clarification(prompt):
+    chat = request_plan(prompt)
+    assert chat.stages == [("data_analyze",)]
+    with pytest.raises(ValueError):
+        chat.spec("data_analyze")
+
+
+@pytest.mark.parametrize("prompt", [
+    "Save a PDF version of the attached Word document.",
+    "Lưu giúp tôi một bản PDF của văn bản Word đính kèm.",
+])
+def test_conversion_uses_original_document(prompt):
+    args = bound(prompt, "file_convert", "Agreement.docx")
+    assert args["file_id"] == "upload000" and args["target"] == "pdf"
