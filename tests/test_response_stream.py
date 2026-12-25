@@ -95,7 +95,8 @@ def test_response_overload_before_stream_and_disconnect(make_server):
     s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", "--parallel", 1, "--max-queue", 0)
     body = {"model": "m.gguf", "input": "stall after token", "stream": True}
     with s.client.stream("POST", PATH, json=body, timeout=5) as response:
-        assert any(line == "event: response.output_text.delta" for line in response.iter_lines())
+        lines = response.iter_lines()  # keep the connection open: a dropped iterator closes it, which frees the slot
+        assert any(line == "event: response.output_text.delta" for line in lines)
         busy = s.post(PATH, json=body, timeout=3)
         assert busy.status_code == 503 and busy.headers["retry-after"] == "1"
         assert busy.json()["error"]["code"] == "queue_full"
