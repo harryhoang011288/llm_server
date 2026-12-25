@@ -40,7 +40,7 @@ def server(make_server):
     s = make_server("--model", "echo")
     set_password(s, "admin-password-1")
     s.post("/api/users", json={"username": "maria", "password": "maria-password-1"}).raise_for_status()
-    keys = [s.post("/api/keys", json={"name": "app", **scopes}).raise_for_status().json()["key"] for scopes in ({}, {"scopes": ["files:read"]})]
+    keys = [s.post("/api/keys", json={"name": name, **scopes}).raise_for_status().json()["key"] for name, scopes in (("app", {}), ("reader", {"scopes": ["files:read"]}))]
     app, reader = (s.remote(headers={"Authorization": "Bearer " + key}) for key in keys)
     return s, {"a member": s.login("maria", "maria-password-1"), "an app's key": app, "an app that reads files": reader, "a stranger": s.remote()}
 
