@@ -159,7 +159,6 @@ class Scheduler:
 
     def _grow(self, ticket):
         """The reply got longer than expected. Nobody else starts until the context has room again."""
-        ticket.reply += GROWTH
         if ticket.held is not None:
             more = min(GROWTH, self.capacity - ticket.held)
             ticket.held += more
@@ -423,8 +422,14 @@ class Scheduler:
                 self._release(ticket)
 
         def send(item):
+            nonlocal written
             if cancel.is_set():
                 return False
+            if isinstance(item, str):
+                written += len(item) // 4 or 1
+                if written > ticket.reply:
+                    ticket.reply += GROWTH
+                    loop.call_soon_threadsafe(self._grow, ticket)
             if item is _RELEASE:
                 loop.call_soon_threadsafe(release_model)
                 return True
@@ -494,10 +499,6 @@ class Scheduler:
                     if not self._expired:
                         outcome = "timed_out" if isinstance(item, TimeoutError) else "failed"
                     raise item
-                if isinstance(item, str):
-                    written += len(item) // 4 or 1
-                    if written > ticket.reply:
-                        self._grow(ticket)
                 if isinstance(item, dict):
                     self.metrics.output(item, ticket.workload)
                     self._learn((item.get("usage") or {}).get("completion_tokens"))
