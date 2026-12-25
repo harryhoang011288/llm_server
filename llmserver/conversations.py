@@ -27,7 +27,7 @@ def transcript(accounts, owner, req, backend, default_output, new_message=None):
         ctx = backend.ctx
         query = next((m.get("text", "") for m in reversed(history) if m["role"] == "user"), "")
         limit = max(320, min(4200, int((ctx or 4096) * 0.55)))
-        notes = (req.notes[:limit] if req.notes is not None else select_notes(memory, query, backend.name, limit))
+        notes = select_notes(memory, query, backend.name, limit)
         messages = [{"role": "system", "content": req.system}] if req.system else []
         for message in history[start:]:
             if message["role"] == "assistant":

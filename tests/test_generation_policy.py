@@ -13,6 +13,7 @@ from conftest import set_password
 from llmserver import workers
 from llmserver.admission import AGING_SECONDS, Rotation, Ticket, WORKLOADS, estimate_tokens
 from llmserver.chat_context import budget_history, OversizedTurn, select_notes
+from llmserver.conversations import transcript
 from llmserver.scheduler import QueueFull, Scheduler
 from llmserver.tool_registry import ToolRegistry
 from llmserver.tools import ToolContext
@@ -63,6 +64,47 @@ def test_user_fairness_and_shared_context():
                 assert scheduler.reserved == 100
         assert not scheduler.reserved
     asyncio.run(run())
+
+
+def prompt(memory, messages):
+    """What the model gets of a saved chat."""
+    chat = {"messages": messages, "memory": memory, "revision": "r1"}
+    req = SimpleNamespace(conversation_id="c", revision="r1", continuation=False, system="Custom prompt", use_previews=False,
+                          table_tools=[], max_tokens=64, max_completion_tokens=None)
+    return transcript(SimpleNamespace(get_chat=lambda owner, cid: chat), "u", req,
+                      SimpleNamespace(ctx=4096, name="Local-9B", vision=False), 64)
+
+
+def test_saved_chat_continues_from_its_notes():
+    messages = [dict(role="user", text="Port: 7211"), dict(role="assistant", answer="Noted", reasoning="PRIVATE_THINK"),
+                dict(role="user", text="Next"), dict(role="assistant", answer="Okay", reasoning="PRIVATE_THINK"),
+                dict(role="user", text="Which port?")]
+    records = [dict(kind="correction", key="port", text="Port = 9327"), dict(kind="goal", key="", text="Goal: keep data")]
+    system, first, *rest = prompt(dict(version=2, upto=2, records=records, overview="File tests."), messages)
+    assert system == dict(role="system", content="Custom prompt")
+    assert first["role"] == "user" and first["content"].startswith("Earlier chat notes") and first["content"].endswith("Next")
+    assert all(note in first["content"] for note in ("Port = 9327", "keep data", "File tests."))
+    assert rest == [dict(role="assistant", content="Okay"), dict(role="user", content="Which port?")]
+    older = prompt(dict(upto=2, text="Legacy topic"), messages)      # notes of an older version
+    assert "Legacy topic" in older[1]["content"] and "7211" not in str(older)
+    assert "Earlier chat notes" not in str(prompt(None, messages))
+
+
+def test_notes_that_fit_the_question():
+    fields = [dict(kind="technical", key="tệp cấu hình", text="Tệp cấu hình: /opt/test.cfg"),
+              dict(kind="correction", key="port", text="Port: 4111")]
+
+    def notes(question, records=fields, limit=300, model="Tiny-0.5B.gguf"):
+        return select_notes(dict(version=2, records=records), question, model, limit)
+    # A small model that is asked for one value gets only that one.
+    assert notes("Tệp cấu hình là gì? Chỉ ghi giá trị.") == "Tệp cấu hình: /opt/test.cfg"
+    for text in (notes("Port and tệp cấu hình? Return only the value."), notes("Explain port changes"),
+                 notes("What is the port? Just the number.", [*fields, dict(kind="goal", key="", text="Stay offline")])):
+        assert "4111" in text and "/opt/test.cfg" in text
+    many = [dict(kind="goal", key="goal", text="Goal: protect data")] + [
+        dict(kind="fact", key=f"server{i}", text=f"Server{i}: {i}") for i in range(20)] + [
+        dict(kind="fact", key="compiler", text="Compiler: zephyr")]
+    assert notes("Which compiler?", many, 35, "Local-9B") == "Facts · Compiler: zephyr"
 
 
 def test_context_compaction_preserves_system_latest_pair_and_images():

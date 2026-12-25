@@ -185,6 +185,7 @@ tests/test_shared_context.py  Booking context by the usual reply length, paused 
 tests/test_long_waits.py  Signs of life for waiting apps, apps that stop reading, estimated wait
 tests/test_overflow.py    Second GPU or second server takes the overflow
 tests/test_auth.py       PC-only default, sessions, lockout (slow), keys, members, limits, private chats
+tests/test_access.py     Which addresses are for everybody; all others must refuse members and app keys
 tests/test_search_models_kb.py  Web search loop, model manager, knowledge base
 tests/test_library.py    Whole documents in a chat: what is offered, long ones in parts, figures from spreadsheets, names
 tests/test_scans.py      Scanned pages: read by the chat model or Windows OCR, giving way to chats, old databases
@@ -344,6 +345,8 @@ README.md                User-facing docs for every feature
   open a pull request; the `check` workflow runs on it. Never push straight to `main` unless asked.
 - **Done means `python tools/check.py` ends with ALL CHECKS PASSED** (it also builds both
   installers into `dist/`, which stays out of Git). A new module in `llmserver/` is picked up by both builds automatically.
+- **A new address is open to every member until the guard knows it.** For admins, start it with a prefix in `ADMIN_PATHS`
+  (`api_guard.py`). For everybody, add it to the list in `tests/test_access.py`, which fails for an address in neither.
 - Ollama endpoints parse JSON without requiring a Content-Type (clients omit it).
 - CSS needs `[hidden] { display:none !important }` (flex rules override `hidden`).
 - The chat page follows Apple's guidelines: read TECHNICAL.md §14.1 before you add a control. Colors come from the variables at

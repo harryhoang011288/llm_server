@@ -526,7 +526,7 @@ button.mrow { justify-content: flex-start; border-radius: 0; background: none; c
 .badge.active, .badge.fits { background: color-mix(in srgb, var(--good) 15%, transparent); color: var(--good); }
 .badge.tight { background: color-mix(in srgb, var(--warn) 15%, transparent); color: var(--warn); }
 .badge.toobig { background: color-mix(in srgb, var(--err) 14%, transparent); color: var(--err); }
-.st-error { color: var(--err); } .st-busy { color: var(--warn); } .st-ready { color: var(--good); }
+.st-error { color: var(--err); } .st-busy { color: var(--warn); }
 .txt > .bar { height: 5px; margin-top: 6px; border-radius: 99px; background: var(--fill2); overflow: hidden; }
 .txt > .bar div { height: 100%; border-radius: inherit; background: var(--tint); transition: width .4s; }
 .trow { display: flex; align-items: center; gap: 14px; padding: 10px 16px; cursor: pointer; }
