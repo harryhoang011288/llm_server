@@ -155,7 +155,9 @@ body.compact #sidebar { display: none; }
   .chat-item:hover:not(.active) { background: var(--hover); }
   .chat-item button.t:hover { background: none; }
   .chat-more { position: absolute; right: 3px; opacity: 0; }
-  .chat-item:is(:hover, :focus-within, .active):has(.chat-more), .chat-item:has(.star) { padding-right: 31px; }
+  .chat-item:is(:hover, :focus-within, .active):has(.chat-more):not(:has(.star)) { padding-right: 31px; }
+  .chat-item:is(:hover, :focus-within, .active) .star { margin-left: 28px; }        /* the star itself stays where it is */
+  .chat-item:has(.star) .chat-more { right: 31px; }
   .chat-item:hover .chat-more, .chat-item:focus-within .chat-more, .chat-item.active .chat-more { opacity: 1; }
 }
 @media (pointer: coarse) {
