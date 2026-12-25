@@ -1756,7 +1756,11 @@ can revoke an individual key independently of its owner's sessions.
 | Mechanism | Detail |
 |---|---|
 | Slots | Weighted rotation with an event per waiter and a separate admission limit. The default is **2** and the options are 1/2/3/4. `LlamaServerBackend` and `EchoBackend` both run in parallel. |
-| Queue | Up to `--max-queue` (16) waiting requests; beyond that `503 Server busy`. |
+| Queue | Up to `--max-queue` (64) waiting requests, 256 MB together; beyond that `503 Server busy`. |
+| Who asks | An account in the page, each of its app keys, and its apps without a key take turns separately (`api_generation.way_in`). |
+| Share of the queue | Nobody may have more waiting requests than places are still free. One asker gets 33 of 64, a second one about half of the rest, and so on, so there is room for the next one. |
+| Refusal | `Retry-After` is the time in which half of the queue will have moved on, from the last 32 model rounds (1 to 60 s; the OpenAI library waits no longer). The chat page sends again every few seconds for ten minutes. |
+| Background work | Never holds the last place at the model when there are two or more, and leaves two of the workflow threads to others. |
 | Context | `-c ctx` is one pool; with parallel > 1 `--kv-unified` lets a single conversation use the full context, but simultaneous long conversations share it. Default 16K. Stored at 8 bits (`q8_0`, §11.1). |
 | Long chats | Server selects notes and recent complete turns from saved chats. Browser summaries remain available (§14.3). |
 | Resizing | Applying new parallel/ctx requires an idle server (`409` otherwise) and restarts the engine. |
@@ -1772,8 +1776,10 @@ two to background runs and one to summaries. When queued and returning requests
 total at least `max(4, 2 × effective slot limit)`, one background turn moves to
 summaries. If a summary is already running under this load, other eligible work
 usually runs ahead of a second summary. Empty classes are skipped. Each class
-prefers the least recently served account, preserving arrival order within one account.
-After 30 seconds, older eligible requests go first. When the workflow limit is reached,
+prefers the asker served least recently, preserving arrival order within one asker.
+An asker who had no turn for 30 seconds goes first, the longest wait before the others. Time before the
+last turn doesn't count. It used to: an app with 15 waiting requests then went before everybody else, since
+all of them were old. When the workflow limit is reached,
 only returning rounds are eligible. Positions are estimates that can change as requests arrive.
 The engine context counter charges estimated text, tool schemas, 2,048 tokens per
 image and requested output. A large winner waits for capacity to drain and may
@@ -2260,7 +2266,7 @@ each has the option's name with underscores (`--max-queue` is `max_queue`).
 | `--stats-db` | `<log-dir>/stats.db` | |
 | `--api-key` | — | Legacy shared key (admin) |
 | `--password` | — | Sets the admin password at start |
-| `--max-queue` | 16 | Waiting requests before 503 |
+| `--max-queue` | 64 | Waiting requests before 503 |
 | `--auto-ctx` | off | Use `--ctx` as a ceiling and reduce it when GPU memory is short at start |
 | `--auto-batch` | off | Choose prompt batches for the GPU at start |
 | `--batch-size`, `--ubatch-size` | engine tuning | Prompt batch sizes in tokens; give both or neither |

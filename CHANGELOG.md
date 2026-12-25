@@ -28,6 +28,10 @@
 - The server now prints one line for each Office tool call, without arguments or file contents.
 - The MCP library moves to version 2, which adds MCP 2026-07-28. Older MCP clients keep working.
 
+- Give everybody a turn when many ask at once. Each person in the page and each app now takes turns with the others. Before, an app that sent 15 requests was answered first, and the next person waited for all of them: over two minutes in a test with 20-second replies, now at most until the next reply ends.
+- Let up to 64 requests wait instead of 16, and never let one app take all the places. The chat page now waits by itself when the line is full, and apps are told a realistic time to try again instead of always one second.
+- Keep one reply free for chats while background work runs, if two or more run at once.
+
 **Upgrade from v1.0.0** — Back up the data directory before starting the new server. The first write to each legacy chat converts it to data format 2. [Recovery instructions](INSTALL.md#updates-and-recovery) cover reverting to format 1.
 
 - Add opt-in, short-lived Responses storage with retrieval and deletion restricted to the creating credential.
