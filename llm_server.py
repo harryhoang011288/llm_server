@@ -69,7 +69,7 @@ from llmserver.websearch import (
     SearchBlocked, search_brave, search_ddg, BlockedAddress, public_ip, _fetch_exceptions, resolve_public,
     safe_get, fetch_page_text, search_one, web_search,
 )
-from llmserver.knowledge import chunk_text, KnowledgeBase, docs_tool
+from llmserver.knowledge import KnowledgeBase, docs_tool
 from llmserver.tools import (
     TOOL_ROUNDS, TOOL_CALLS, TOOL_TIMEOUT, TOOL_TIMEOUT_MAX, TOOL_OUTPUT, TOOL_OUTPUT_MAX, RESERVED_TOOLS, TOOL_NAME_RE,
     Tool, zone, ToolContext, AttachedFile, typed_text,

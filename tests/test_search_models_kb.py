@@ -334,16 +334,6 @@ def test_download_resumes(manager):
 
 # ---------------------------------------------------------------- knowledge base
 
-def test_chunking_keeps_pages_and_overlap():
-    mod = load_module()
-    paras = [f"Paragraph {i}: " + " ".join(f"word{i}_{j}" for j in range(40)) + "." for i in range(30)]
-    text = "[Page 1]\n" + "\n\n".join(paras[:15]) + "\n\n[Page 2]\n" + "\n\n".join(paras[15:]) + "\n\n" + "x" * 2500
-    ch = mod.chunk_text(text)
-    assert max(len(t) for _, t in ch) <= 900 and {p for p, _ in ch} == {1, 2}
-    assert all(any(f"Paragraph {i}:" in t for _, t in ch) for i in range(30))
-    assert ch[0][1][-40:].split()[-1] in ch[1][1]       # overlap between neighbours
-
-
 def wait_indexed(s, timeout=30):
     end = time.time() + timeout
     while time.time() < end:

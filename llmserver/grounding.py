@@ -106,6 +106,11 @@ def excerpt(text, limit, terms):
     return ("…" if start else "") + text[start:end] + ("…" if end < len(text) else "")
 
 
+def whole(row):
+    """All words that belong to a passage: its text, the headings above it and the file's name."""
+    return normalize(f"{row['text']} {row.get('heading') or ''} {row['name']}")
+
+
 def select_evidence(found, query, budget):
     q = normalize(query[:512])
     ids = identifiers(q)
@@ -114,8 +119,7 @@ def select_evidence(found, query, budget):
     if len(exact) == 1:
         matches = []
         for row in found:
-            content = normalize(row["text"] + " " + row["name"])
-            if exact[0].search(content):
+            if exact[0].search(whole(row)):
                 matches.append(row)
         # Require literal evidence for one specific identifier. For comparisons
         # keep complementary hits and let the model identify any gaps.
@@ -126,7 +130,7 @@ def select_evidence(found, query, budget):
         uncovered = set(range(len(exact)))
         first, rest = [], []
         for row in found:
-            content = normalize(row["text"] + " " + row["name"])
+            content = whole(row)
             covered = {i for i in uncovered if exact[i].search(content)}
             (first if covered else rest).append(row)
             uncovered -= covered
@@ -134,10 +138,11 @@ def select_evidence(found, query, budget):
     selected = []
     seen = set()
     for i, row in enumerate(found):
-        if row["text"] in seen:
+        heading = row.get("heading") or ""
+        if (heading, row["text"]) in seen:
             continue
-        seen.add(row["text"])
-        overhead = len(row["name"]) + len(row.get("collection", "")) + 24
+        seen.add((heading, row["text"]))
+        overhead = len(row["name"]) + len(row.get("collection", "")) + len(heading) + 24
         if budget - overhead < 100:
             continue
         # Reserve room for a second source even if the first passage is very long.
@@ -145,7 +150,7 @@ def select_evidence(found, query, budget):
         if allowance < 100:
             allowance = budget - overhead
         part = excerpt(row["text"], allowance, terms)
-        if any(part == prev["text"] for prev in selected):
+        if any((part, heading) == (prev["text"], prev.get("heading") or "") for prev in selected):
             continue
         budget -= overhead
         selected.append(dict(row, text=part))
@@ -180,7 +185,7 @@ def focused_sources(found, query):
     if not matched:
         return found
     subject = identifiers(query)[0].casefold()
-    return [row for row in found if row in matched or subject in normalize(row.get("name", "")) or re.search(
+    return [row for row in found if row in matched or subject in normalize(f"{row.get('name', '')} {row.get('heading') or ''}") or re.search(
         r"\b(?:corrected|correction|supersedes|instead|updated|except|however|not|đính chính|cập nhật|không)\b",
         row["text"], re.I)]
 
