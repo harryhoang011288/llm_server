@@ -115,7 +115,7 @@ _HEADER_CUES = (
     r"smallest|distinct|unique|tong(?: cong)?|trung binh|trung vi|cong) (?:of |for |in |cua )?",
     r"\b(?:use|based on|according to|dua vao|trong|in|from|of|each|moi|tung|if|neu|gia su|cot|ma) ",
 )
-_AFTER_HEADER = re.compile(r" (?:values?|figures?|come to|goes|went|tang|giam|rose|fell|grows|cao nhat|thap nhat|"
+_AFTER_HEADER = re.compile(r" (?:values?|figures?|come to|(?:goes|went) (?:up|down)|tang|giam|rose|fell|grows|cao nhat|thap nhat|"
                            r"lon nhat|nho nhat|trung binh|trung vi|co gia tri|khac nhau|khong trung|bi lap)\b")
 
 
