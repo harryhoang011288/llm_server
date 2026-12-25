@@ -67,7 +67,7 @@ server: `accounts.db` lives next to it.
 
 Python 3.10+ (FastAPI, uvicorn, httpx, sqlite3/FTS5, numpy, pypdf, python-docx, openpyxl, pystray);
 engine = official llama.cpp release binaries (CUDA or CPU; names in `engine_asset_names`), run as
-child processes on free localhost ports plus a second `--embeddings` instance (nomic-embed v1.5 Q8);
+child processes on free localhost ports plus a second `--embeddings` instance (bekko-embedding-v1-a25m Q8);
 default model Qwen3.5-9B Q4_K_M + mmproj; frontend vanilla JS,
 no build step, vendored libs; Windows glue PowerShell 5.1; Linux glue bash + systemd. Only the
 llama.cpp engine (and `echo` for tests) is supported.

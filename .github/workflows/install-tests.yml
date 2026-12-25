@@ -41,9 +41,9 @@ env:
   # installers from this machine (Hugging Face turns busy GitHub machines away with "429 Too Many
   # Requests"). The installers still download them over HTTP, as they would from Hugging Face.
   TEST_MODEL: https://huggingface.co/ggml-org/models/resolve/main/tinyllamas/stories15M-q4_0.gguf
-  TEST_EMBED: https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/main/nomic-embed-text-v1.5.Q8_0.gguf
+  TEST_EMBED: https://huggingface.co/hotchpotch/bekko-embedding-v1-a25m-GGUF/resolve/e66a79ccc629ecce20a9c54c55bf3d5a8d7a4b13/bekko-embedding-v1-a25m-Q8_0.gguf
   LOCAL_MODEL: http://127.0.0.1:8765/stories15M-q4_0.gguf
-  LOCAL_EMBED: http://127.0.0.1:8765/nomic-embed-text-v1.5.Q8_0.gguf
+  LOCAL_EMBED: http://127.0.0.1:8765/bekko-embedding-v1-a25m-Q8_0.gguf
 
 jobs:
   linux:
