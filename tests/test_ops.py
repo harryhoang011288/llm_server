@@ -374,6 +374,14 @@ def tray(monkeypatch, tmp_path):
     return t
 
 
+def test_tray_goes_on_without_its_log(tray, monkeypatch):
+    """A full disk is when its messages matter most."""
+    def full(*a, **kw):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr("builtins.open", full)
+    tray.log("server did not start")
+
+
 def test_tray_watchdog_notifications(tray):
     prev = {}
     H = lambda r=0, g=False: {"status": "ok", "watchdog": {"restarts": r, "gave_up": g, "last": {"reason": "the engine exited unexpectedly (code 3)"}}}
@@ -643,6 +651,85 @@ function Invoke-Native($Exe, $ArgList) {{ "RUN $ArgList" }}
     runs = [x for x in r.stdout.splitlines() if x.startswith("RUN")]
     assert (runs[0] == f"RUN -m venv --clear {venv}" and runs[1].endswith("install") if renewed
             else len(runs) == 1 and runs[0].endswith("get")), r.stdout + r.stderr
+
+
+@pytest.mark.skipif(not (shutil.which("powershell") or shutil.which("pwsh")), reason="PowerShell not installed")
+@pytest.mark.parametrize("password, serve, says", [
+    ("", 0, "Done! To chat from your phone"),               # the admin password is asked first
+    ("already set", 0, "Done! To chat from your phone"),
+    ("already set", 1, "Not finished: 'tailscale serve' failed"),
+    ("not chosen", 0, "Not finished: The password was not set."),
+])
+def test_phone_access_reports_what_happened(tmp_path, password, serve, says):
+    """What a program prints is not its exit code, and Tailscale prints a link the user has to open."""
+    shutil.copy(ROOT / "windows" / "enable-phone.ps1", tmp_path)
+    (tmp_path / "config.json").write_text(json.dumps({"port": 8123, "password_hash": "x" * (password == "already set")}))
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / "llm_server.py").write_text(f"print('Setting the password for admin'); raise SystemExit({int(password == 'not chosen')})")
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(tmp_path / "venv")], check=True)
+    status = {"BackendState": "Running", "Self": {"DNSName": "pc.tail1.ts.net."}, "User": {"1": {"LoginName": "me"}}}
+    fake = tmp_path / "bin" / "fake.py"
+    fake.parent.mkdir()
+    fake.write_text(f"""import sys
+if sys.argv[1] == "status": print({json.dumps(status)!r})
+if sys.argv[1:] == ["serve", "--bg", "8123"]: print("To enable HTTPS, visit: https://login.tailscale.com/f/x"); sys.exit({serve})
+""")
+    if IS_WIN:
+        (fake.parent / "tailscale.cmd").write_text(f'@"{sys.executable}" "{fake}" %*\n')
+    else:
+        (fake.parent / "tailscale").write_text(f'#!/bin/sh\nexec "{sys.executable}" "{fake}" "$@"\n')
+        (fake.parent / "tailscale").chmod(0o755)
+        (tmp_path / "venv" / "Scripts").mkdir()
+        (tmp_path / "venv" / "Scripts" / "python.exe").symlink_to(tmp_path / "venv" / "bin" / "python")
+    r = subprocess.run([shutil.which("powershell") or "pwsh", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                        str(tmp_path / "enable-phone.ps1"), "-Quiet"], capture_output=True, text=True, timeout=180,
+                       env={**os.environ, "PATH": str(fake.parent) + os.pathsep + os.environ["PATH"]})
+    assert says in r.stdout and ("Not finished" in r.stdout) == ("Not finished" in says), r.stdout + r.stderr
+    assert ("Setting the password for admin" in r.stdout) == (password != "already set")
+    assert ("https://login.tailscale.com/f/x" in r.stdout) == (password != "not chosen")
+
+
+@pytest.mark.skipif(not (shutil.which("powershell") or shutil.which("pwsh")), reason="PowerShell not installed")
+@pytest.mark.parametrize("given, device, wanted", [
+    ("@{}", "cpu", {"backup_dir": "B", "backup_keep": 30, "proxy_port": 9001, "ctx": 4096, "parallel": 1}),
+    ("@{}", "gpu", {"backup_dir": "B", "backup_keep": 30, "proxy_port": 9001, "ctx": 16384, "parallel": 2}),   # it has a GPU now
+    ("@{ ProxyPort = 9002; BackupKeep = 7; Ctx = 2048 }", "gpu", {"backup_dir": "B", "backup_keep": 7, "proxy_port": 9002, "ctx": 2048, "parallel": 2}),
+    ("@{ BackupDir = 1 }", "cpu", {"backup_dir": "other", "backup_keep": 30, "proxy_port": 9001, "ctx": 4096, "parallel": 1}),
+])
+def test_windows_update_keeps_the_servers_choices(tmp_path, given, device, wanted):
+    """Only what is given with the update changes: backups must not move back to the data disk by themselves."""
+    data, backups, other = tmp_path / "data", tmp_path / "backups", tmp_path / "other"
+    data.mkdir()
+    cfg = data / "config.json"
+    cfg.write_text(json.dumps({"server_mode": True, "domain": "chat.example.com", "port": 8000, "proxy_port": 9001, "ctx": 4096,
+                               "parallel": 1, "device": "cpu", "backup_dir": str(backups), "backup_keep": 30, "password_hash": "x"}))
+    source = (ROOT / "windows" / "install.template.ps1").read_text(encoding="ascii")
+    start = source[source.index("    $earlier = $null"):source.index("    if ($ServerMode) {\n        Write-Host")]
+    r = run_powershell(tmp_path / "settings.ps1", rf"""
+$Given = {given}
+$ServerMode = $true; $Domain = ""; $AcmeEmail = ""; $ListenAll = $false; $ApiKey = ""; $Password = ""; $NoVision = $true
+$Port = 8000; $ProxyPort = 8001; $Ctx = 0; $Parallel = 0; $BackupDir = ""; $BackupKeep = 14
+if ($Given.ProxyPort) {{ $ProxyPort = $Given.ProxyPort }}
+if ($Given.BackupKeep) {{ $BackupKeep = $Given.BackupKeep }}
+if ($Given.Ctx) {{ $Ctx = $Given.Ctx }}
+if ($Given.BackupDir) {{ $BackupDir = "{other}" }}
+$InstallDir = "{tmp_path}"; $DataDir = "{data}"; $cfgPath = "{cfg}"; $device = "{device}"; $keepOld = $true
+$rec = @{{ ctx = 16384; parallel = 2 }}; $llamaServer = "llama-server"; $modelPath = "m.gguf"; $mmprojPath = $embedPath = $draftPath = ""
+function Step($text) {{ }}
+{re.search(r"^function Read-EarlierConfig.*?^}", source, re.S | re.M).group()}
+function Install {{
+{start}
+{installer_step("5. Config", "6. Start")}
+    "CADDY to $ProxyPort for $Domain"
+}}
+Install
+""")
+    assert r.returncode == 0, r.stdout + r.stderr
+    got = json.loads(cfg.read_text(encoding="utf-8-sig"))
+    folder = {"B": str(backups), "other": str(other)}[wanted.pop("backup_dir")]
+    assert got.pop("backup_dir") == folder and {k: got[k] for k in wanted} == wanted, r.stdout
+    assert got["device"] == device and got["password_hash"] == "x"
+    assert f"CADDY to {wanted['proxy_port']} for chat.example.com" in r.stdout
 
 
 @pytest.mark.skipif(not shutil.which("powershell"), reason="Windows PowerShell not installed")

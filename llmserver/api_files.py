@@ -9,12 +9,24 @@ from . import state as shared
 from .api_generation import prepare_input
 from .workers import document
 from .extract import MAX_FILE_BYTES, FileError, NoPdfText, MAX_FILE_CHARS, table_preview
+from .tokens import count_tokens
 from .tool_files import FileStore
 
 
 def register(app, deps):
     """Adds these endpoints to app; deps holds the shared objects and helpers (see api.build_app)."""
     user_of, enforce = deps.user_of, deps.enforce
+
+    async def tokens_of(text):
+        """What the page compares with the context. The engine knows it exactly, unless the text is far too long."""
+        tokens = count_tokens(text)
+        engine = getattr(deps.backend, "backend", None)
+        if hasattr(engine, "count_tokens") and tokens < 2 * (engine.ctx or 0):
+            try:
+                return await asyncio.to_thread(engine.count_tokens, text)
+            except Exception:  # restarting, or an engine without this endpoint
+                pass
+        return tokens
 
     # ---------------------------------------------------------- files
     @app.post("/app/v1/files/extract")
@@ -37,16 +49,16 @@ def register(app, deps):
         truncated = len(text) > MAX_FILE_CHARS
         text = text[:MAX_FILE_CHARS].strip()
         out = {"name": file.filename, "text": text, "chars": len(text),
-               "tokens_estimate": len(text) // 4 + 1, "truncated": truncated}
+               "tokens_estimate": await tokens_of(text), "truncated": truncated}
         if keep and shared.FILES:
             try:
                 meta = await asyncio.to_thread(shared.FILES.save, user["id"], file.filename or "file", data,
                                                file.content_type or "application/octet-stream", "upload")
                 out["id"] = meta["id"]
                 # Big spreadsheets: the model gets their first rows, analyze_table reads the whole file.
-                preview = table_preview(file.filename or "file", text)
+                preview = table_preview(file.filename or "file", text, tokens=(deps.backend.ctx or 16384) // 4)
                 if preview:
-                    out.update(preview=preview, preview_tokens=len(preview) // 4 + 1)
+                    out.update(preview=preview, preview_tokens=count_tokens(preview))
             except (ValueError, OSError) as e:
                 out["keep_error"] = str(e)
         return out

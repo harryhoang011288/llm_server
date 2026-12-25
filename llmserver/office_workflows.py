@@ -31,6 +31,13 @@ LOOKUPS = {"web_search_advanced", "web_search_documents", "web_search_news", "we
 SINGLE = {"web_monitor_changes", "web_extract_table"}
 TRANSLATION = re.compile(r"\b(?:(?:need|want|prepare|make|provide|get) (?:a |an )?([\w-]+) translation|"
                          r"(?:cần|muốn|tạo|làm) (?:một )?bản dịch (tiếng [\w-]+))\b", re.I)
+# A part of a document gets translated in the chat. The step makes a copy of the whole file.
+_PART = re.compile(r"\b(?:(?:first|second|third|fourth|fifth|last|next|\d+(?:st|nd|rd|th)) (?:\w+ ){0,2}?"
+                   r"(?:paragraph|sentence|line|page|section|slide|chapter|article|clause|part)s?|"
+                   r"(?:paragraph|sentence|line|page|section|slide|chapter|article|clause|part)s? (?:no\.? |number )?\d+|"
+                   r"(?:đoạn|câu|trang|mục|phần|chương|điều|khoản|slide|dòng) (?:văn |chiếu )?(?:đầu|cuối|thứ|số|mở đầu|kết luận|\d+)|"
+                   r"(?:translate|dịch) (?:(?:only|just|the|this|chỉ|riêng|phần|đoạn) )*(?:title|headings?|summary|abstract|"
+                   r"introduction|conclusion|tiêu đề|tóm tắt|mở đầu|kết luận))\b", re.I)
 
 # The email itself gets written, not an email address, signature or campaign.
 _WRITE = "draft|compose|write|prepare|soạn"
@@ -113,10 +120,12 @@ def actions(text, extensions, *, urls, local=False):
             steps.append("invoice_extract")
         if has(r"reconcile|match|đối chiếu|đối soát") and has(r"expenses?|receipts?|invoices?|payments?|chi phí|thanh toán|hóa đơn"):
             steps.append("expense_reconcile")
-        if extensions & {"docx", "pptx"} and (has(r"translate|(?<!bản )dịch") or TRANSLATION.search(text)):
+        notes = "pptx" in extensions and has(r"speaker notes?|presenter notes?|slide notes?|ghi chú") and has(
+            r"add|write|set|put|insert|thêm|viết|ghi vào")
+        if (extensions & {"docx", "pptx"} and (has(r"translate|(?<!bản )dịch") or TRANSLATION.search(text))
+                and (notes or not _PART.search(text))):  # with notes, the slide number says where they go
             steps.append("document_translate")
-            if "pptx" in extensions and has(r"speaker notes?|presenter notes?|slide notes?|ghi chú") and has(
-                    r"add|write|set|put|insert|thêm|viết|ghi vào"):
+            if notes:
                 steps.append("ppt_speaker_notes")
         if timeline and has(
                 r"create|make|build|draw|generate|prepare|turn|produce|export|tạo|vẽ|lập"):
@@ -301,11 +310,12 @@ def readout(results):
 
 
 def translate_segments(parts, args, backend, cancel, opts, charge):
-    """Translate worker-extracted segments with ordinary, metered inference."""
-    cache = {}
-    for text in parts:
-        if cancel.is_set():
-            return
+    """Translate worker-extracted segments with ordinary, metered inference. Yields how many are done.
+    Returns those that stay as they were, because the model left them out or changed their numbers."""
+    from office_tools._translate import same_numbers
+    cache, kept = {}, []
+    for done, text in enumerate(parts):
+        yield done
         if text in cache:
             continue
         target = args["language"]
@@ -314,20 +324,23 @@ def translate_segments(parts, args, backend, cancel, opts, charge):
         tokens = min(opts.get("max_tokens") or 1024, max(64, 2*len(text)+32), 2048)
         for attempt in range(2):
             if cancel.is_set():
-                return
-            output = []
+                return kept
+            output, cut = [], False
             for piece in backend.stream(prompt, cancel, temperature=0, max_tokens=tokens,
                                         template_kwargs={"enable_thinking": False}):
                 if isinstance(piece, dict):
                     charge(piece)
-                    if piece.get("finish_reason") == "length":
-                        raise ValueError("Translation cut off. Use shorter paragraphs.")
+                    cut |= piece.get("finish_reason") == "length"
                 elif isinstance(piece, str):
                     output.append(piece)
             cache[text] = "".join(output).strip()
-            if cache[text] and re.findall(r"\d+", cache[text]) == re.findall(r"\d+", text):
+            if cache[text] and not cut and same_numbers(text, cache[text]):
                 break
             prompt[0]["content"] += " Keep every number exactly as written, in order. Provide a nonempty translation."
         else:
-            raise ValueError("Translation missing or changed numbers. Review the source text.")
+            cache[text] = text
+            kept.append(text)
+    if len(kept) == len(cache):
+        raise ValueError("Translation missing or changed numbers. Review the source text.")
     args["translations"] = [cache[text] for text in parts]
+    return kept

@@ -105,6 +105,7 @@ def pivot(args, ctx):
 def _pivot(args, ctx):
     deadline = time.monotonic() + 50
     header, rows = load(args, ctx, PIVOT, deadline)
+    rows, left_out = ss.details(header, rows, args.get("decimal_comma"))
     labels = args["rows"]
     indices = ss.columns(header, labels)
     across = header.index(args["across"])
@@ -161,7 +162,7 @@ def _pivot(args, ctx):
                 totals[depth] = [0] * len(names)
     emit("Grand total", (), totals[0])
     name = ss.write(ctx, [("Pivot", headings, result)], "xlsx", "Pivot", deadline)
-    return f"Saved {name}: {len(rows)} source rows, {len(groups)} groups, {len(names)} categories."
+    return f"Saved {name}: {len(rows)} source rows, {len(groups)} groups, {len(names)} categories.{left_out}"
 
 
 def validate(args, ctx):

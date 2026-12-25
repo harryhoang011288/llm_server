@@ -12,13 +12,16 @@ SUMs, which this tool writes itself. No macro formats.
 """
 import datetime as _dt
 import io
+import math
 import re
+from collections import Counter
 
-from office_tools import _numbers
+from office_tools import _details, _numbers, _xlsx
 
 MAX_CONTENT = 300_000        # characters of Markdown
 MAX_ROWS = 100_000           # Excel rows over all sheets
 MAX_SLIDES = 60
+MORE = " (cont.)"            # the title of a slide that goes on with the one before
 MIME = {
     "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -27,9 +30,9 @@ MIME = {
 
 # ------------------------------------------------------------------ Markdown blocks
 
-_HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
+_HEADING = re.compile(r"^ {0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$")
 _ITEM = re.compile(r"^(\s*)(?:[-*+•]|(\d{1,3})[.)])\s+(.*)$")  # a bullet, or a number
-_RULE = re.compile(r"^\s*([-*_])(\s*\1){2,}\s*$")
+_RULE = re.compile(r"^\s*(?:([-*])(\s*\1){2,}|_(\s*_){2})\s*$")  # a longer row of ____ is a place to sign
 _TABLE_SEP = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$")
 
 
@@ -60,18 +63,22 @@ def parse_markdown(text: str):
     ('table', [rows]) ('code', text) ('rule',). As in Markdown, a list counts on from its first number."""
     lines = str(text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
     blocks, para, i = [], [], 0
-    counts = {}  # depth -> last number of the list that is open there
+    indents = []  # of the lists that are open, from the outermost one
+    counts = {}   # depth -> last number of the list that is open there
 
     def flush():
+        """The chat page shows single line breaks (addresses, signatures), so files keep them. Only long lines that
+        go on in the middle of a sentence are one paragraph."""
         if para:
-            blocks.append(("para", " ".join(p.strip() for p in para)))
+            wrapped = all(len(p) >= 60 for p in para[:-1]) and any(p[:1].islower() for p in para[1:])
+            blocks.append(("para", (" " if wrapped else "\n").join(para)))
             para.clear()
 
     while i < len(lines):
         line = lines[i]
         item = None if _RULE.match(line) else _ITEM.match(line)
         if line[:1].strip() and not item:
-            counts = {}  # text that isn't indented ends the lists
+            indents, counts = [], {}  # text that isn't indented ends the lists
         if line.strip().startswith("```"):
             flush()
             code, i = [], i + 1
@@ -108,7 +115,12 @@ def parse_markdown(text: str):
         if item:
             flush()
             indent, number, text = item.groups()
-            depth = min((len(indent.replace("\t", "    ")) + 1) // 3, 4)
+            width = len(indent.expandtabs(4))
+            while indents and width < indents[-1]:
+                indents.pop()
+            if not indents or width > indents[-1] + 1:  # models indent by 2, 3 or 4 spaces
+                indents.append(width)
+            depth = min(len(indents) - 1, 4)
             counts = {d: n for d, n in counts.items() if d < depth or d == depth and number}
             if number:
                 counts[depth] = counts.get(depth, int(number) - 1) + 1
@@ -117,60 +129,100 @@ def parse_markdown(text: str):
                 blocks.append(("bullet", depth, text.strip()))
             i += 1
             continue
-        if line.lstrip().startswith(">"):
-            line = line.lstrip()[1:]
-        para.append(line)
+        para.append(line.strip().removeprefix(">").strip())
         i += 1
     flush()
     return blocks
 
 
-_INLINE = re.compile(r"(\*\*[^*]+?\*\*|__[^_]+?__|`[^`]+?`|\*[^*\s][^*]*?\*|\[[^\]]+?\]\([^)\s]+?\))")
+# A mark has no space on its inner side ("Name: ____ Date: ____" is a form), and one in a word or number isn't one:
+# 60*120*75 cm is a size.
+_INLINE = re.compile(r"""
+    `(?P<code>[^`]+)`
+    |\[(?P<label>[^\[\]]+)\]\((?P<url>(?:[^()\s]|\([^()\s]*\))+)\)
+    |\*\*\*(?=\S)(?P<both>[^*]+)(?<=\S)\*\*\*
+    |\*\*(?=\S)(?P<bold>[^*]+(?:(?:\*[^*]+\*|(?<=\w)\*(?=\w))[^*]*){0,9}?)(?<=\S)\*\*
+    |(?<![\w*])\*(?=\S)(?P<italic>[^*]+(?:\*\*[^*]+\*\*[^*]*){0,9}?)(?<=\S)\*(?![\w*])
+    |(?<![\w_])__(?=[^\s_])(?P<bold2>[^_]+?)(?<=\S)__(?![\w_])
+    |(?<![\w_])_(?=[^\s_])(?P<italic2>[^_]+?)(?<=\S)_(?![\w_])
+    """, re.X)
+_ESCAPED = re.compile(r"\\([!-/:-@\[\]^_`{|}~])")  # \* and \$, but not \\: \\server\share is a path
+_HIDDEN = {0x10F000 + c: chr(c) for c in range(33, 127)}  # what stands for them while the marks are read
+_BREAK = re.compile(r"(?<![ \t])[ \t]*<br\s*/?>[ \t]*\n?", re.I)
 
 
 def inline_runs(text: str):
-    """[(text, bold, italic, code)] for **bold**, *italic*, `code` and [link](url)."""
-    out, pos = [], 0
-    for m in _INLINE.finditer(text):
-        if m.start() > pos:
-            out.append((text[pos:m.start()], False, False, False))
-        t = m.group(0)
-        if t.startswith(("**", "__")):
-            out.append((t[2:-2], True, False, False))
-        elif t.startswith("`"):
-            out.append((t[1:-1], False, False, True))
-        elif t.startswith("["):
-            label, url = re.match(r"\[([^\]]+)\]\(([^)]+)\)", t).groups()
-            out.append((label if label == url else f"{label} ({url})", False, False, False))
-        else:
-            out.append((t[1:-1], False, True, False))
-        pos = m.end()
-    if pos < len(text):
-        out.append((text[pos:], False, False, False))
-    return out or [("", False, False, False)]
+    """[(text, bold, italic, code)] for **bold**, *italic*, ***both***, `code`, [link](url), <br> and \\* (a plain *)."""
+    out = []
+
+    def add(t, bold, italic):
+        out.append((_BREAK.sub("\n", t).translate(_HIDDEN), bold, italic, False))
+
+    def read(part, bold, italic):
+        pos = 0
+        for m in _INLINE.finditer(part):
+            add(part[pos:m.start()], bold, italic)
+            pos, kind = m.end(), m.lastgroup
+            if kind == "code":  # a backslash in it is a backslash
+                out.append((re.sub("[\U0010f021-\U0010f07e]", lambda c: "\\" + c[0], m[kind]).translate(_HIDDEN),
+                            bold, italic, True))
+            elif kind == "url":
+                read(m["label"], bold, italic)
+                if m["label"] != m["url"]:
+                    add(f" ({m['url']})", bold, italic)
+            else:
+                read(m[kind], bold or not kind.startswith("italic"), italic or not kind.startswith("bold"))
+        add(part[pos:], bold, italic)
+
+    read(_ESCAPED.sub(lambda m: chr(0x10F000 + ord(m[1])), text), False, False)
+    return [run for run in out if run[0]] or [("", False, False, False)]
 
 
 def plain(text: str) -> str:
     return "".join(r[0] for r in inline_runs(str(text)))
 
 
+def literal(text: str) -> str:
+    """Markdown that shows exactly this text."""
+    if parse_markdown(text) == [("para", text)] and plain(text) == text:
+        return text
+    return re.sub(r"[!-/:-@\[\]^_`{|}~]", lambda m: "\\" + m[0], text)
+
+
+def _same(heading: str, title: str) -> bool:
+    return plain(heading).strip().casefold() == title.strip().casefold()
+
+
 # ------------------------------------------------------------------ Word
 
-def build_docx(title: str, blocks) -> bytes:
-    import docx
+def write_blocks(d, blocks):
+    """Add the blocks of a text to a Word document."""
     from docx.shared import Pt
 
-    d = docx.Document()
-    first_h1 = next((b for b in blocks if b[0] == "heading"), None)
-    if title and not (first_h1 and first_h1[1] == 1 and plain(first_h1[2]).strip() == title.strip()):
-        d.add_heading(title, level=0)
+    def add_run(p, t, bold, italic, code):
+        r = p.add_run(t)
+        r.bold, r.italic = bold or None, italic or None
+        if code:
+            r.font.name = "Consolas"
 
     def add_runs(p, text):
-        for t, bold, italic, code in inline_runs(text):
-            r = p.add_run(t)
-            r.bold, r.italic = bold or None, italic or None
-            if code:
-                r.font.name = "Consolas"
+        for run in inline_runs(text):
+            add_run(p, *run)
+
+    def add_paragraphs(text):
+        """Short lines stay together (an address, a signature). A long line is a paragraph of its own."""
+        long = [len(line) >= 60 for line in plain(text).split("\n")]
+        p, line = d.add_paragraph(), 0
+        for t, *marks in inline_runs(text):
+            for k, part in enumerate(t.split("\n")):
+                if k:
+                    line += 1
+                    if long[line - 1] or long[line]:
+                        p = d.add_paragraph()
+                    else:
+                        part = "\n" + part
+                if part:
+                    add_run(p, part, *marks)
 
     def style(name, fallback):
         try:
@@ -196,14 +248,9 @@ def build_docx(title: str, blocks) -> bytes:
     for b in blocks:
         kind = b[0]
         if kind == "heading":
-            lvl = b[1]
-            if lvl == 1 and title and plain(b[2]).strip() == title.strip() and not d.paragraphs:
-                d.add_heading(plain(b[2]), level=0)
-            else:
-                p = d.add_heading("", level=min(lvl, 4))
-                add_runs(p, b[2])
+            add_runs(d.add_heading("", level=min(b[1], 4)), b[2])
         elif kind == "para":
-            add_runs(d.add_paragraph(), b[1])
+            add_paragraphs(b[1])
         elif kind in ("bullet", "number"):
             base = "List Bullet" if kind == "bullet" else "List Number"
             name = base if b[1] == 0 else f"{base} {min(b[1] + 1, 3)}"
@@ -234,6 +281,20 @@ def build_docx(title: str, blocks) -> bytes:
                 p.paragraph_format.space_after = Pt(0)
         elif kind == "rule":
             d.add_paragraph("")
+
+
+def build_docx(title: str, blocks) -> bytes:
+    import docx
+
+    d = docx.Document()
+    heads = [b for b in blocks if b[:2] == ("heading", 1)]
+    # The text can start with its title, maybe in other words.
+    if heads and blocks[0] is heads[0] and (len(heads) == 1 or _same(heads[0][2], title)):
+        d.add_heading(plain(heads[0][2]), level=0)
+        blocks = blocks[1:]
+    elif title and not any(_same(b[2], title) for b in heads):
+        d.add_heading(title, level=0)
+    write_blocks(d, blocks)
     if title:
         d.core_properties.title = title[:200]
     buf = io.BytesIO()
@@ -261,8 +322,9 @@ def cell_value(text, thousands=False):
     neg = t.startswith("(") and t.endswith(")")
     if neg:
         t = t[1:-1].strip()
-    money = re.search(_MONEY, t) or _numbers.dong(t)
-    cents = re.match(r"[-+]?\s*" + _MONEY, t)   # $40, -$40, $ -40
+    money = re.search(_MONEY, t)
+    sign = f'"{money[0]}"' if money else '"₫"' if _numbers.dong(t) else ""
+    front = re.match(r"[-+]?\s*" + _MONEY, t)   # $40, -$40, $ -40
     t = _numbers.english(t, thousands)
     if t.endswith("%") and _NUM.match(t[:-1].strip()):
         v = float(re.sub("[, ]", "", t[:-1])) / 100
@@ -270,7 +332,10 @@ def cell_value(text, thousands=False):
     if _NUM.match(t) and not _CODE.match(re.sub("[, ]", "", t)):
         num = re.sub("[, ]", "", t)
         v = float(num) if "." in num else int(num)
-        fmt = ("#,##0.00" if cents or isinstance(v, float) else "#,##0") if money or "," in t else None
+        fmt = "#,##0"
+        if front or isinstance(v, float):
+            fmt += "." + "0" * max(2, len(num.partition(".")[2]))  # $0.125 isn't $0.13
+        fmt = sign + fmt if front else f"{fmt} {sign}" if sign else fmt if "," in t else None
         return (-v if neg else v), fmt
     m = _DATE.match(s)
     if m:
@@ -306,7 +371,7 @@ def _tables_from_text(content: str):
 
 
 def _sheet_name(name, used):
-    base = re.sub(r"[\[\]:*?/\\]", " ", plain(name or "")).strip()[:31] or f"Sheet{len(used) + 1}"
+    base = re.sub(r"[\[\]:*?/\\\n]", " ", plain(name or "")).strip()[:31] or f"Sheet{len(used) + 1}"
     n, k = base, 2
     while n.lower() in used:
         suffix = f" ({k})"
@@ -328,7 +393,7 @@ def build_xlsx(title: str, content: str, totals: bool = False):
         raise ValueError(f"too many rows (more than {MAX_ROWS:,})")
     wb = openpyxl.Workbook()
     wb.remove(wb.active)
-    used, notes = set(), []
+    used, notes, sheets = set(), [], []
     head_fill = PatternFill("solid", fgColor="DDEBF7")
     for idx, (heading, rows) in enumerate(tables):
         name = heading or (title if len(tables) == 1 else None) or f"Sheet{idx + 1}"
@@ -339,7 +404,7 @@ def build_xlsx(title: str, content: str, totals: bool = False):
         styles = [dots.column(ci) for ci in range(ncol)]
         notes += [note for thousands, note in styles if thousands and note]
         widths = [0] * ncol
-        nums, filled = [0] * ncol, [0] * ncol
+        formats = [[] for _ in range(ncol)]  # of the numbers in each column, without percents
         for ri, row in enumerate(rows, start=1):
             for ci in range(ncol):
                 raw = row[ci] if ci < len(row) else ""
@@ -351,28 +416,32 @@ def build_xlsx(title: str, content: str, totals: bool = False):
                 c.value = v
                 if isinstance(v, str):
                     c.data_type = "s"           # text stays text, even "=…" (never a formula)
+                    if "\n" in v:
+                        c.alignment = Alignment(wrap_text=True, vertical="top")
                 if fmt and fmt != "@text":
                     c.number_format = fmt
-                if ri > 1 and v is not None:
-                    filled[ci] += 1
-                    if isinstance(v, (int, float)) and "%" not in (fmt or ""):
-                        nums[ci] += 1
-                widths[ci] = max(widths[ci], min(len(str(raw)), 60))
+                if ri > 1 and isinstance(v, (int, float)) and "%" not in (fmt or ""):
+                    formats[ci].append(fmt or "General")
+                widths[ci] = max(widths[ci], min(max(map(len, texts[ri - 1][ci].split("\n"))), 60))
         for ci in range(ncol):
             h = ws.cell(row=1, column=ci + 1)
             h.font, h.fill = Font(bold=True), head_fill
             h.alignment = Alignment(vertical="center", wrap_text=True)
             ws.column_dimensions[get_column_letter(ci + 1)].width = max(8, widths[ci] + 2)
-        last = len(rows)
-        if totals and last > 1:
-            t = last + 1
-            ws.cell(row=t, column=1, value="Total").font = Font(bold=True)
-            for ci in range(1, ncol):
-                if nums[ci] and nums[ci] * 2 >= filled[ci]:   # mostly numbers, not percents
-                    col = get_column_letter(ci + 1)
-                    c = ws.cell(row=t, column=ci + 1, value=f"=SUM({col}2:{col}{last})")
-                    c.font = Font(bold=True)
-                    c.number_format = ws.cell(row=2, column=ci + 1).number_format
+        mixed = [len(set(re.findall('"(.)"', " ".join(f)))) > 1 for f in formats]  # dollars and euros
+
+        def read(ci, text):
+            v = None if mixed[ci] or "%" in text else cell_value(text, styles[ci][0])[0]
+            return v if isinstance(v, (int, float)) else None
+
+        last, results = len(rows), {}
+        if total := _details.sums(texts[0], texts[1:], read, totals):
+            last = total[0] + 1
+            results = _details.put_sums(ws, 2, total)
+            for ci in total[2]:
+                ws.cell(last + 1, ci + 1).number_format = Counter(formats[ci]).most_common(1)[0][0]
+                ws.column_dimensions[get_column_letter(ci + 1)].width += 2
+        sheets.append(results)
         ws.freeze_panes = "A2"
         if last > 1:
             ws.auto_filter.ref = f"A1:{get_column_letter(ncol)}{last}"
@@ -380,20 +449,30 @@ def build_xlsx(title: str, content: str, totals: bool = False):
         wb.properties.title = title[:200]
     buf = io.BytesIO()
     wb.save(buf)
-    return buf.getvalue(), notes
+    return _xlsx.with_results(buf.getvalue(), sheets), notes
 
 
 # ------------------------------------------------------------------ PowerPoint
 
+_NOTES = re.compile(r"\s*(?:speaker notes?|notes|ghi chú (?:của |cho )?(?:diễn giả|người (?:nói|trình bày|thuyết trình)))"
+                    r"\s*:\s*(.*)", re.I | re.S)
+
+
 def _slides(title: str, blocks):
-    """[(slide title, [items])], items: ('text', depth, text, number or None) ('table', rows) ('notes', text)."""
+    """[(slide title, [items])], items: ('table', rows) ('notes', text) ('text', depth, text, its mark). The mark is a
+    number, None for a bullet or "" for plain text."""
     slides, cur = [], None
-    for b in blocks:
+    for i, b in enumerate(blocks):
         kind = b[0]
         if kind == "heading" and b[1] <= 2:
             b = (b[0], b[1], re.sub(r"(?i)^\s*slide\s*\d+\s*[:.\-–—]\s*", "", b[2]))  # "Slide 2: X" -> "X"
-            if b[1] == 1 and not slides and cur is None and title and plain(b[2]).strip() == title.strip():
-                continue
+            if b[1] == 1 and cur is None and title:
+                if _same(b[2], title):
+                    continue
+                if blocks[i + 1:i + 2] and blocks[i + 1][0] == "heading":  # the deck's name in other words
+                    cur = ("", [("text", 0, b[2], "")])
+                    slides.append(cur)
+                    continue
             cur = (plain(b[2]), [])
             slides.append(cur)
             continue
@@ -401,25 +480,54 @@ def _slides(title: str, blocks):
             cur = ("", [])
             slides.append(cur)
         if kind == "heading":
-            cur[1].append(("text", 0, "**" + plain(b[2]) + "**", None))
+            cur[1].append(("text", 0, "**" + plain(b[2]) + "**", ""))
         elif kind == "para":
-            m = re.match(r"^\s*(speaker notes|notes)\s*:\s*(.*)$", plain(b[1]), re.I)
-            if m:
-                cur[1].append(("notes", m.group(2)))
-            else:
-                cur[1].append(("text", 0, b[1], None))
+            lines = b[1].split("\n")
+            for k, line in enumerate(lines):
+                if m := _NOTES.match("\n".join(map(plain, lines[k:]))):
+                    cur[1].append(("notes", m[1]))
+                    break
+                cur[1].append(("text", 0, line, ""))
         elif kind in ("bullet", "number"):
             cur[1].append(("text", b[1], b[2], b[3] if kind == "number" else None))
         elif kind == "table":
             cur[1].append(("table", b[1]))
         elif kind == "code":
             for line in b[1].split("\n"):
-                cur[1].append(("text", 0, "`" + line + "`" if line.strip() else "", None))
+                cur[1].append(("text", 0, "`" + line + "`" if line.strip() else "", ""))
     return [s for s in slides if s[0] or s[1]]
 
 
-def build_pptx(title: str, blocks) -> bytes:
+def _height(text, size, width):
+    """About how many points high a text gets in a box of this width. PowerPoint only shrinks a text that is too long
+    once somebody edits it. Calibri's letters are a bit less than half as wide as the font size."""
+    letters = max(1, width / (0.48 * size))
+    return sum(max(1, math.ceil(len(line) / letters)) for line in plain(text).split("\n")) * 1.22 * size
+
+
+def _text_fits(items, size):
+    return sum(_height(it[2], size, 800) + 0.2 * size for it in items) <= 396
+
+
+def _table_fits(rows, size):
+    width = 871 / max(map(len, rows)) - 15
+    return sum(max(_height(cell, size, width) for cell in row) + 7.2 for row in rows) <= 414
+
+
+def _pages(items, fits, head=(), most=14):
+    """Up to 14 lines or rows per slide, fewer long ones"""
+    pages = [[]]
+    for it in items:
+        if pages[-1] and (len(pages[-1]) == most or not fits([*head, *pages[-1], it])):
+            pages.append([])
+        pages[-1].append(it)
+    return [[*head, *page] for page in pages]
+
+
+def build_pptx(title: str, blocks, dense=False) -> bytes:
+    """dense: smaller text rather than another slide, for a deck with a requested number of slides"""
     from pptx import Presentation
+    from pptx.oxml.ns import qn
     from pptx.util import Inches, Pt
 
     prs = Presentation()
@@ -434,23 +542,32 @@ def build_pptx(title: str, blocks) -> bytes:
         if height is not None:
             shape.height = Inches(height)
 
+    def heading(shape, name, top, height):
+        shape.text = name
+        fit(shape, top=top, height=height)
+        size = next((n for n in (44, 36, 32, 28, 24) if _height(name, n, 860) <= 72 * height), 20)
+        for run in (r for par in shape.text_frame.paragraphs for r in par.runs):
+            run.font.size = Pt(size)
+
     def runs(par, text, size):
         for t, bold, italic, code in inline_runs(text):
-            r = par.add_run()
-            r.text = t
-            r.font.size = Pt(size)
-            if bold:
-                r.font.bold = True
-            if italic:
-                r.font.italic = True
-            if code:
-                r.font.name = "Consolas"
+            for k, line in enumerate(t.split("\n")):
+                if k:
+                    par.add_line_break()
+                r = par.add_run()
+                r.text = line
+                r.font.size = Pt(size)
+                if bold:
+                    r.font.bold = True
+                if italic:
+                    r.font.italic = True
+                if code:
+                    r.font.name = "Consolas"
 
     count = 0
     if title:
         s = prs.slides.add_slide(L_TITLE)
-        s.shapes.title.text = title
-        fit(s.shapes.title, top=2.2, height=1.5)
+        heading(s.shapes.title, title, 2.2, 1.5)
         sub = s.placeholders[1]
         fit(sub, top=3.9, height=1.2)
         first = slides[0] if slides and not slides[0][0] else None
@@ -464,29 +581,32 @@ def build_pptx(title: str, blocks) -> bytes:
         count += 1
 
     def text_slide(name, items, notes):
-        s = prs.slides.add_slide(L_CONTENT)
-        s.shapes.title.text = name
-        fit(s.shapes.title, top=0.35, height=1.0)
-        body = s.placeholders[1]
-        fit(body, top=1.45, height=5.6)
-        tf = body.text_frame
-        tf.word_wrap = True
-        n = len(items)
-        size = 24 if n <= 5 else 20 if n <= 8 else 16 if n <= 12 else 14
-        for k, it in enumerate(items):
+        s = prs.slides.add_slide(L_CONTENT if items else L_ONLY)
+        heading(s.shapes.title, name, 0.35, 1.0)
+        if items:
+            body = s.placeholders[1]
+            fit(body, top=1.45, height=5.6)
+            tf = body.text_frame
+            tf.word_wrap = True
+            size = next((n for n in (24, 20, 18, 16, 14, 12) if _text_fits(items, n)), 10)
+        for k, (_, depth, text, mark) in enumerate(items):
             par = tf.paragraphs[0] if k == 0 else tf.add_paragraph()
-            par.level = min(it[1], 4)
-            runs(par, ("" if it[3] is None else f"{it[3]}. ") + it[2], size - 2 * min(it[1], 2))
+            par.level = min(depth, 4)
+            if mark is not None:
+                props = par._p.get_or_add_pPr()
+                props.append(props.makeelement(qn("a:buNone"), {}))
+                if mark == "":
+                    props.set("marL", "0")
+                    props.set("indent", "0")
+            runs(par, ("" if mark in (None, "") else f"{mark}. ") + text, size - 2 * min(depth, 2))
         if notes:
             s.notes_slide.notes_text_frame.text = "\n".join(notes)
-        return s
 
     def table_slide(name, rows, notes):
         s = prs.slides.add_slide(L_ONLY)
-        s.shapes.title.text = name
-        fit(s.shapes.title, top=0.35, height=1.0)
+        heading(s.shapes.title, name, 0.35, 1.0)
         ncol = max(len(r) for r in rows)
-        size = 16 if len(rows) <= 8 and ncol <= 5 else 12
+        size = 16 if len(rows) <= 8 and ncol <= 5 and _table_fits(rows, 16) else 12 if _table_fits(rows, 12) else 10
         shape = s.shapes.add_table(len(rows), ncol, Inches(0.6), Inches(1.5), Inches(12.1),
                                    Inches(min(5.6, 0.4 * len(rows))))
         tbl = shape.table
@@ -512,18 +632,17 @@ def build_pptx(title: str, blocks) -> bytes:
                 groups.append(("text", [it]))
         if not groups:
             groups = [("text", [])]
+        shown, most = name, 99 if dense else 14
         for kind, payload in groups:
             if kind == "text":
-                chunks = [payload[i:i + 14] for i in range(0, max(1, len(payload)), 14)]
+                chunks = _pages(payload, lambda part: _text_fits(part, 12 if dense else 14), most=most)
             else:
-                head, body = payload[:1], payload[1:]
-                chunks = [head + body[i:i + 14] for i in range(0, max(1, len(body)), 14)]
-            for k, chunk in enumerate(chunks):
+                chunks = _pages(payload[1:], lambda part: _table_fits(part, 10 if dense else 12), payload[:1], most)
+            for chunk in chunks:
                 if count >= MAX_SLIDES:
                     raise ValueError(f"more than {MAX_SLIDES} slides; shorten the content")
-                shown = name if k == 0 else (name + " (cont.)").strip()
                 (text_slide if kind == "text" else table_slide)(shown, chunk, notes)
-                notes, count = [], count + 1
+                shown, notes, count = (name + MORE).strip(), [], count + 1
     if not len(prs.slides._sldIdLst):
         raise ValueError("nothing to put on slides")
     buf = io.BytesIO()
@@ -541,14 +660,14 @@ def file_name(name: str, title: str, fmt: str) -> str:
     return f"{base}.{fmt}"
 
 
-def summary(fmt: str, blocks, content: str) -> str:
+def summary(fmt: str, title: str, blocks, content: str) -> str:
     if fmt == "xlsx":
         tables = _tables_from_text(content)
         return f"{len(tables)} sheet(s), {sum(max(0, len(t[1]) - 1) for t in tables):,} data rows"
     heads = sum(1 for b in blocks if b[0] == "heading")
     tables = sum(1 for b in blocks if b[0] == "table")
     if fmt == "pptx":
-        return f"{len(_slides('', blocks))} content slide(s)"
+        return f"{len(_slides(title, blocks))} content slide(s)"
     return f"{heads} heading(s), {tables} table(s)"
 
 
@@ -577,7 +696,7 @@ def make_file(args, ctx):
     name = file_name(args.get("file_name"), title, fmt)
     info = save(name, data, MIME[fmt]) or {}
     shown = info.get("name", name) if isinstance(info, dict) else name
-    return (f"Saved {shown} ({len(data) / 1024:,.0f} KB, {summary(fmt, blocks, content)}). The user now sees a "
+    return (f"Saved {shown} ({len(data) / 1024:,.0f} KB, {summary(fmt, title, blocks, content)}). The user now sees a "
             "download button for it under your reply. Tell them it's ready in a sentence; don't write a link "
             "or repeat the whole content." + "".join(f" Also tell them that {n}." for n in notes[:3]))
 
@@ -595,7 +714,7 @@ PARAMETERS = {"type": "object", "properties": {
     "title": {"type": "string", "description": "The document's title"},
     "content": {"type": "string", "description": "The full content in Markdown"},
     "file_name": {"type": "string", "description": "Optional file name without extension"},
-    "totals": {"type": "boolean", "description": "Excel only: add a Total row that sums each number column"}},
+    "totals": {"type": "boolean", "description": "Excel only: add a Total row that sums each number column (don't write one yourself)"}},
     "required": ["format", "content"]}
 TIMEOUT = 60
 MAX_OUTPUT = 600

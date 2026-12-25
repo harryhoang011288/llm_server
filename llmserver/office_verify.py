@@ -10,6 +10,7 @@ from zipfile import ZipFile
 
 from .office_mcp import OfficeError
 from .office_plan import FORMAT
+from .word_text import all_paragraphs, paragraph_text
 
 
 def check(ok, detail):
@@ -41,13 +42,14 @@ def equal(a, b):
 
 def ranking(store, args):
     """Recompute independently from source rows, including optional filtering and tie order."""
-    from office_tools._mcp_tables import table, matching_rows, reader
+    from office_tools._mcp_tables import details, index, table, matching_rows, reader
     headers, rows = table(store, args["file_id"], args["sheet"])
+    rows, _ = details(headers, rows, (args.get("filter") or {}).get("value"))
     read, _ = reader(headers, rows, args["column"])
     if args.get("filter"):
         f = args["filter"]
         rows, _ = matching_rows(headers, rows, f["column"], f["operator"], f["value"])
-    key, value = headers.index(args["group_by"]), headers.index(args["column"])
+    key, value = index(headers, args["group_by"]), index(headers, args["column"])
     groups = defaultdict(list)
     op = args["operation"]
     for row in rows:
@@ -56,13 +58,25 @@ def ranking(store, args):
     reduce = {"mean": lambda vs: sum(vs)/len(vs), "sum": sum, "max": max, "min": min, "count": len}[op]
     pairs = [(k, reduce(v)) for k, v in groups.items()]
     pairs.sort(key=lambda x: x[1], reverse=args["order"] == "desc")
-    return pairs[:args["limit"]], len(pairs)
+    return pairs[:args["limit"]], len(pairs), [headers[key], op.title() + " of " + headers[value]]
 
 
 def matches_ranking(rows, expected):
     return len(rows) == len(expected) and all(
         label == key and type(value) in (float, int) and equal(value, total)
         for (label, value), (key, total) in zip(rows, expected))
+
+
+def real_sums(sheet, row):
+    """{column: result} of formulas such as =SUM(B2:B4,B6:B6)-B5, from the cells they name."""
+    results = {}
+    for cell in next(sheet.iter_rows(min_row=row, max_row=row)):
+        if cell.data_type == "f":
+            add, _, less = cell.value.partition(")")
+            cells = [c for area in add.removeprefix("=SUM(").split(",") for (c,) in sheet[area]]
+            results[cell.column - 1] = float(sum(Decimal(str(c.value)) for c in cells if isinstance(c.value, (int, float)))
+                                             - sum(Decimal(str(sheet[ref].value)) for ref in less.split("-") if ref))
+    return results
 
 
 def spreadsheet(buf, op, args, result, store):
@@ -80,21 +94,26 @@ def spreadsheet(buf, op, args, result, store):
         check(sheet.max_row and sheet.max_column, "worksheet dimensions")
         if op in ("excel_create", "excel_write"):
             y, x = coordinate_to_tuple(args.get("start_cell", "A1"))
-            rows = args["rows"]
+            rows, total = args["rows"], None
+            if args.get("totals"):
+                from office_tools._mcp_tables import total_row
+                bare, total = total_row(rows)
             width = max(map(len, rows))
             saved = list(sheet.iter_rows(min_row=y, min_col=x, max_row=y+len(rows)-1, max_col=x+width-1))
             check(len(saved) == len(rows) and all(
-                c.data_type != "f" and equal(c.value, v) for row, target in zip(saved, rows)
-                for c, v in zip(row, target)), "literal cell values")
-            return "Literal cell values"
+                c.data_type != "f" and equal(c.value, v) for i, (row, target) in enumerate(zip(saved, rows))
+                for c, v in zip(row, target) if not total or i != total[0] + (not bare) or c.column - 1 not in total[2]),
+                "literal cell values")
+            if total:
+                check(real_sums(sheet, total[0] + 2 - bare) == {c: v[2] for c, v in total[2].items() if v}, "sums in the total row")
+            return "Literal cell values" + (" and sums" if total else "")
         if "saved_rows" in result:
             check(sheet.max_row == result["saved_rows"] + 1, "saved row count")
         if "row_count" in result:
             check(sheet.max_row == result["row_count"], "table row count")
         if op == "data_aggregate":
             saved = list(sheet.values)
-            expected, groups = ranking(store, args)
-            columns = [args["group_by"], args["operation"].title() + " of " + args["column"]]
+            expected, groups, columns = ranking(store, args)
             check(list(saved[0]) == columns and matches_ranking(saved[1:], expected), "group totals or order")
             # The chart, report and answer use the preview independently of the workbook.
             check(result["columns"] == columns and result["sheet"] == sheet.title == "Data" and
@@ -103,14 +122,14 @@ def spreadsheet(buf, op, args, result, store):
             check(matches_ranking(result["rows"], expected[:10]), "ranking preview")
             return "Groups, values, ranking and preview"
         if op == "data_filter":
-            from office_tools._mcp_tables import table, matching_rows, reader
+            from office_tools._mcp_tables import details, index, table, matching_rows, reader
             headers, source = table(store, args["file_id"], args["sheet"])
-            rows = source
+            rows = source = details(headers, source, args["value"])[0]
             if args["column"]:
                 rows, _ = matching_rows(headers, source, args["column"], args["operation"], args["value"])
             check(len(rows) == result["matched_rows"], "matched row count")
             if args["sort_by"]:
-                pos = headers.index(args["sort_by"])
+                pos = index(headers, args["sort_by"])
                 read, _ = reader(headers, source, args["sort_by"])
                 filled = [r for r in rows if r[pos] not in (None, "")]
                 key = read if all(read(r[pos]) is not None for r in filled) else lambda v: str(v).casefold()
@@ -137,6 +156,18 @@ def spreadsheet(buf, op, args, result, store):
         book.close()
 
 
+def translated(source, saved, translations):
+    """Whether the saved file has all translations in their order, and the rest of its text is still there."""
+    from office_tools._translate import one_line, paragraphs, texts
+    before, after = ("\n".join("".join(text for _, text, *_ in p) for p in paragraphs(f)) for f in (source, saved))
+    at = 0
+    for text in map(one_line, translations):
+        if (at := after.find(text, at)) < 0:
+            return False
+        at += len(text)
+    return len(after) - len(before) == sum(len(one_line(t)) for t in translations) - sum(map(len, texts(source)))
+
+
 def artifact(store, op, args, result, ext, raw):
     from .extract import MAX_FILE_BYTES
     check(0 < len(raw) <= MAX_FILE_BYTES, "file size")
@@ -154,35 +185,39 @@ def artifact(store, op, args, result, ext, raw):
         doc = Document(buf)
         check(doc.paragraphs or doc.tables, "document body")
         if op == "word_create":
+            from office_tools._mcp_reports import blocks, report_blocks
+            from office_tools.make_file import plain
             check(doc.core_properties.title == args["title"], "document title")
-            expected = [line[3:] if line.startswith("## ") else line for line in args["content"].splitlines()
-                        if line.strip()]
-            if args.get("include_heading", True):
-                expected.insert(0, args["title"])
-            if args["chart_file_id"]:
-                expected.append("")  # python-docx puts the drawing in its own paragraph.
-            check([p.text for p in doc.paragraphs] == expected, "report content")
+            title = args["title"] if args.get("include_heading", True) else ""
+            expected, actual = [title], []
+            for kind, *parts in report_blocks(title, args["content"]):
+                if kind == "table":
+                    expected += [plain(cell) for row in parts[0] for cell in row]
+                elif kind != "rule":
+                    text = parts[0] if kind in ("para", "code") else parts[1]
+                    expected.append(text if kind == "code" else plain(text))
+            if args["data_file_id"]:
+                from office_tools._mcp_tables import table
+                cols, rows = table(store, args["data_file_id"])
+                values = [["" if v is None else str(v) for v in row] for row in [cols, *rows]]
+                check([[cell.text for cell in row.cells] for row in doc.tables[-1].rows] == values, "report values")
+                expected += [v for row in values for v in row]
+            for block in blocks(doc):
+                actual += [cell.text for cell in block] if isinstance(block, list) else [block.text]
+            check(" ".join(actual).split() == " ".join(expected).split(), "report content")
             if args["chart_file_id"]:
                 chart = store.read(args["chart_file_id"], {"png"})
                 check(doc.inline_shapes and any(rel.reltype.endswith("/image") and rel.target_part.blob == chart
                                                 for rel in doc.part.rels.values()), "embedded chart")
-            if args["data_file_id"]:
-                from office_tools._mcp_tables import table
-                cols, rows = table(store, args["data_file_id"])
-                actual = [[cell.text for cell in row.cells] for row in doc.tables[0].rows]
-                check(actual == [["" if v is None else str(v) for v in row] for row in [cols, *rows]], "report values")
         if op == "word_edit" and args["paragraph"]:
             check(doc.paragraphs[args["paragraph"]-1].text == args["text"], "edited paragraph")
-        if op in ("word_find_replace", "document_translate"):
-            from office_tools._mcp_word import paragraphs
-            saved = [p.text for p in paragraphs(doc)]
-            if op == "document_translate":
-                check([t for t in saved if t.strip()] == args["translations"], "translated paragraphs")
-            else:
-                from office_tools._mcp_reports import word
-                original_doc = word(store, args["file_id"])
-                check(saved == [p.text.replace(args["find"], args["replacement"]) for p in paragraphs(original_doc)],
-                      "replaced text")
+        if op == "document_translate":
+            from office_tools._mcp_reports import word
+            check(translated(word(store, args["file_id"]), doc, args["translations"]), "translated paragraphs")
+        if op == "word_find_replace":
+            from office_tools._mcp_reports import word
+            saved, before = ([paragraph_text(p) for p in all_paragraphs(d)] for d in (doc, word(store, args["file_id"])))
+            check(saved == [text.replace(args["find"], args["replacement"]) for text in before], "replaced text")
         if op == "word_add_comments":
             from office_tools._mcp_reports import word
             from office_tools._mcp_word import paragraphs
@@ -200,16 +235,18 @@ def artifact(store, op, args, result, ext, raw):
         return "Word structure and requested elements"
     if ext == "pptx":
         from pptx import Presentation
-        slides = Presentation(buf).slides
+        deck = Presentation(buf)
+        slides = deck.slides
         check(len(slides) and len(slides) == result.get("slide_count", len(slides)), "slide count")
         if op == "ppt_create":
             check(slides[0].shapes.title.text == args["title"], "slide title")
             if args.get("expected_slide_count"):
-                check(len(slides) == args["expected_slide_count"], "requested slide count including cover")
+                from office_tools.make_file import MORE
+                topics = [s for s in slides if not s.shapes.title.text.endswith(MORE)]  # a very long one goes on
+                check(len(topics) == args["expected_slide_count"], "requested slide count including cover")
         if op == "document_translate":
-            from office_tools._mcp_business import slide_paragraphs
-            saved = [p.text for s in slides for p in slide_paragraphs(s.shapes) if p.text.strip()]
-            check(saved == args["translations"], "translated slide text")
+            from office_tools._mcp_ppt import load
+            check(translated(load(store, args["file_id"]), deck, args["translations"]), "translated slide text")
         if "slide" in args:
             slide = slides[args["slide"]-1]
             if args.get("title"):
@@ -244,14 +281,15 @@ def artifact(store, op, args, result, ext, raw):
         return f"{len(pdf.pages)} readable pages"
     if ext == "png":
         from PIL import Image
-        from office_tools._mcp_tables import reader, table
+        from office_tools._mcp_tables import details, index, reader, table
         headers, rows = table(store, args["file_id"], args["sheet"])
+        rows, _ = details(headers, rows)
         with Image.open(buf) as image:
             check(image.format == "PNG" and image.size == (1280, 140+70*len(rows)), "chart dimensions")
             image.verify()
         column = args["value_column"] or headers[1]
         read, _ = reader(headers, rows, column)
-        values = [read(row[headers.index(column)]) for row in rows]
+        values = [read(row[index(headers, column)]) for row in rows]
         lo, hi = min(0, min(values)), max(0, max(values))
         scale = (hi-lo) or 1
         zero = int(400 + 620*(-lo)/scale)

@@ -108,6 +108,27 @@ def requested_rows(rows, question):
     return rows
 
 
+# A table with its sums below, not a column of line totals.
+_TOTALS = re.compile(r"\b(?:totals?|sums?) (?:row|line|at the (?:bottom|end))|\b(?:row|line) (?:of|for|with) (?:the )?(?:total|sum)s?\b|"
+                     r"\b(?:with|and|plus|add|include|show) (?:a |an |the )?(?:grand |overall )?totals?\b(?! (?:column|per|by|for each))|"
+                     r"\bgrand total\b|\b(?:dòng|hàng|có|tính|ghi|thêm|và) (?:dòng |hàng )?tổng\b|\btổng cộng\b", re.I)
+
+
+def real_totals(rows, question):
+    """Whether a new workbook needs real sums: the user asks for a total row, or the model wrote one. It adds up in its
+    head. A total that the user gave stays as it is."""
+    from office_tools import _details
+
+    def read(_, v):
+        return v if isinstance(v, (int, float)) else None
+    own = _details.own_total(rows, read)[1]
+    if own is None:
+        return bool(_TOTALS.search(question))
+    given = re.findall(r"(?:totals?|tổng(?: cộng| số)?)\b\D{0,15}(\d+(?:[., ]\d{3}(?!\d))*(?:[.,]\d+)?)", question, re.I)
+    given = {float(re.sub(r"[., ](?=\d{3}(?!\d))", "", number).replace(",", ".")) for number in given}
+    return not any(v in given for v in rows[own] if read(0, v))
+
+
 class Step:
     """One step while its inputs are worked out. `fields` are the ones the model may fill in, `bound` the known values."""
 
@@ -266,10 +287,12 @@ def _excel_create(step):
         columns = step.results["data_profile"]["columns"]
         step.bound["rows"] = [["Column", "Missing", "Numeric"], *[[c["name"], c["missing"], c["numeric"]] for c in columns]]
         step.bound["sheet"] = "Profile"
+    step.fields.pop("totals")  # select() sees when the rows need it
     step.description += LITERAL_CELLS
 
 
 def _word_create(step):
+    from office_tools.make_file import literal as exactly
     chat, bound, results = step.chat, step.bound, step.results
     step.fields.pop("include_heading")
     if office_drafts.NO_HEADING.search(step.instruction):
@@ -279,20 +302,21 @@ def _word_create(step):
     bound.update(data_file_id=summary["file_id"] if summary else "",
                  chart_file_id=results.get("chart_create", {}).get("file_id", ""))
     if summary:
-        bound["content"] = ranking_text(summary)
+        bound["content"] = exactly(ranking_text(summary))
     elif filtered is not None:
         bound["content"] = f'{filtered["saved_rows"]} rows saved from {filtered["matched_rows"]} matches.'
         if filtered["saved_rows"] <= 100 and 1 <= len(filtered.get("columns", ())) <= 8:
             bound["data_file_id"] = filtered["file_id"]
     elif (literal := office_drafts.literal_body(step.question)) is not None:
-        bound["content"] = literal
+        bound["content"] = exactly(literal)
     elif not (chat.files or results or chat.attached or chat.background.strip()):
         bound.update(office_drafts.opening_notice(step.question) or office_drafts.event_notice(step.question))
     if (summary or filtered is not None) and (title := office_plan.result_title(step.question, "word_create")):
         bound["title"] = title
     step.description = ("Supply a short title. The host has the document body." if "content" in bound else
                         "Write a Word document. Use a short title. Put the complete final text for the reader "
-                        "in content, including all requested facts. Do not describe the task or add claims.")
+                        "in content (Markdown: ## headings, - lists, | tables |), including all requested facts. "
+                        "Do not describe the task or add claims.")
 
 
 def _chart_create(step):

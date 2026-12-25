@@ -186,6 +186,7 @@ def dashboard(args, ctx):
     header, rows = ss.read(ss.source(ctx, args.get("file")), args.get("sheet"), args.get("delimiter"), deadline)
     if len(rows) * len(header) > MAX_DATA:
         raise ValueError("Dashboard input exceeds 100,000 cells")
+    rows, left_out = ss.details(header, rows, args.get("decimal_comma"))
     with localcontext() as calc:
         calc.prec = 150
         headings, records, metrics, count = aggregate(header, rows, args)
@@ -242,7 +243,7 @@ def dashboard(args, ctx):
         "A14" if len(metrics) > 8 else "A11",
     )
     name = save(ctx, book, "Dashboard", deadline)
-    return f"Saved {name} with {len(records)} groups. Summary values and KPIs are a snapshot in first-seen order."
+    return f"Saved {name} with {len(records)} groups. Summary values and KPIs are a snapshot in first-seen order.{left_out}"
 
 
 TEMPLATES = {

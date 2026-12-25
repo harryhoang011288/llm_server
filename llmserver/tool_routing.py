@@ -10,8 +10,11 @@ _VIEW = re.compile(r"\b(show|display|list|view|hiển thị|liệt kê|xem)\b")
 _FILTER = re.compile(r"\b(filter|lọc)\b")
 _EXPLAIN = re.compile(r"^(?:please\s+)?(?:rewrite|rephrase|paraphrase|explain (?:what|how)|"
                       r"viết lại|viết lịch sự|giải thích (?:công thức|cách))\b")
+# "Tổng quan", "tổng hợp" and "tổng thống" are an overview, a summary and a president. "Tổng thể tích" is a total volume.
+NOT_A_TOTAL = r"tổng (?:quan|quát|kết(?! quả)|hợp(?! đồng)|thể(?! tích)|thống|giám đốc|bí thư|công ty)\b"
+SUM = rf"(?!{NOT_A_TOTAL})tổng|sum(?! up\b)"
 _TABLE_RULES = (
-    (r"sum|total|average|count|top \d+|group by|tổng|trung bình|đếm|nhóm theo", "analyze_table"),
+    (SUM + r"|total|average|count|top \d+|group by|trung bình|đếm|nhóm theo", "analyze_table"),
     (r"outliers?|profile|correlation|trend|pareto|thống kê mô tả|bất thường|xu hướng|tương quan", "table_insights"),
     (r"reconcile|compare|differences|đối chiếu|so sánh", "compare_tables"),
     (r"merge|append|join|combine|gộp|ghép|nối bảng", "merge_tables"),

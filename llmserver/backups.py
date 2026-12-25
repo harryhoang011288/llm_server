@@ -62,12 +62,25 @@ class Backups:
             pass
 
     @staticmethod
-    def _copy_sqlite(src: str, dst: str):
+    def _copy_sqlite(src: str, dst: str, pages: int = 2000):
+        """In small steps, so the server can save chats in between. SQLite starts the copy again after each
+        such change: the fourth time it is made in one go, and changes wait for it."""
         a = sqlite3.connect(src, timeout=30)
         b = sqlite3.connect(dst)
+        left, restarts = float("inf"), 0
+
+        def progress(status, remaining, total):
+            nonlocal left, restarts
+            restarts += status == 0 and remaining >= left  # 0: a step was copied and there is more
+            left = remaining
+            if restarts > 2:
+                raise InterruptedError
         try:
             with b:
-                a.backup(b)
+                try:
+                    a.backup(b, pages=pages, progress=progress)
+                except InterruptedError:
+                    a.backup(b)
         finally:
             b.close()
             a.close()
@@ -126,7 +139,7 @@ class Backups:
                     self.check_space(spare)
                 part = final + ".part"
                 with tempfile.TemporaryDirectory() as tmp, \
-                        zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED) as z:
+                        zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED, strict_timestamps=False) as z:
                     for i, (src, arc, is_db) in enumerate(self.sources()):
                         if is_db:
                             copy = os.path.join(tmp, f"{i}.db")

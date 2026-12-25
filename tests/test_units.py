@@ -204,6 +204,9 @@ def test_search_ddg_parses_results(mod, monkeypatch):
     ('"a" or "b"', '"a" or "b"'),                      # quotes inside a query are kept
     ("what is the capital of Peru?", "what is the capital of Peru"),
     ("search", "search"),                              # a bare word isn't filler
+    ("Google CEO", "Google CEO"), ("search engine market share", "search engine market share"),
+    ("can you google the weather in Paris", "the weather in Paris"), ("please search llama.cpp", "llama.cpp"),
+    ("search online for cheap flights", "cheap flights"), ("find me a hotel in Hue", "a hotel in Hue"),
     ("x " * 200, ("x " * 75).strip()),                 # long: cut at a word
 ])
 def test_clean_query(mod, raw, want):
@@ -216,7 +219,7 @@ def test_plan_queries_dates_recent_questions(mod):
     plan = mod.plan_queries({"queries": ["Vietnam news", "llama.cpp latest release 2026", "Python 3.13 changes"]}, now)
     assert plan == [{"q": "Vietnam news December 2026", "plain": "Vietnam news"},
                     {"q": "llama.cpp latest release 2026", "plain": "llama.cpp latest release 2026"}]  # has a year; max 2
-    assert mod.plan_queries({"queries": "tin tức hôm nay"}, now)[0]["q"] == "tin tức hôm nay December 2026"
+    assert mod.plan_queries({"queries": "tin tức hôm nay"}, now)[0]["q"] == "tin tức hôm nay tháng 12 2026"
     assert [p["q"] for p in mod.plan_queries({"query": "Peru capital", "queries": ["peru capital", " "]}, now)] == \
         ["Peru capital"]                                 # old `query` argument, repeats and blanks dropped
     assert mod.plan_queries({"queries": [{"x": 1}, None]}, now) == []
@@ -558,6 +561,18 @@ def test_calculator_refuses_unclear_commas(expr):
     from llmserver.builtin_tools import calculate
     with pytest.raises(ValueError, match="space after the comma"):
         calculate(expr)
+
+
+def test_calculator_percentages():
+    """200 + 15% is 230 on a phone and 200.15 in Excel: refused, like an unclear comma. The rest is clear."""
+    from llmserver.builtin_tools import calculate
+    for expr, value in [("15% * 80", "12"), ("200 + 15% * 80", "212"), ("100 * (1 + 8%)", "108"), ("1 - 12.5%", "0.875"),
+                        ("20% + 5%", "0.25"), ("100% - 15% - 5%", "0.8"), ("10 % 3", "1"), ("500 * 8% / 12", "3.33333333333")]:
+        assert calculate(expr) == value
+    for expr, hint in [("1250000 + 10%", r"write \(...\) \* \(1 \+ 0.1\) for 10% more"),
+                       ("(200 + 100) - 5%", r"\(1 - 0.05\) for 5% less")]:
+        with pytest.raises(ValueError, match=hint):
+            calculate(expr)
 
 
 def test_chunks_keep_every_word():

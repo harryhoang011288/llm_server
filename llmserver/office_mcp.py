@@ -30,7 +30,7 @@ class OfficeError(ValueError):
 class OfficeTool(Tool):
     """Generate the advertised schema and the runtime validator from one signature."""
 
-    def __init__(self, fn, writes):
+    def __init__(self, fn, writes, most):
         fields = {p.name: (p.annotation, ... if p.default is p.empty else p.default)
                   for p in inspect.signature(fn).parameters.values() if p.name != "store"}
         model = create_model(fn.__name__, __config__=ConfigDict(
@@ -48,12 +48,13 @@ class OfficeTool(Tool):
 
         super().__init__(fn.__name__, inspect.getdoc(fn), schema, invoke, source="Office MCP",
                          requires="web" if fn.__name__.startswith("web_") else None)
-        self.writes = writes
+        self.writes, self.most = writes, most
         self.validate = model.model_validate
 
 
-def tool(fn=None, *, writes=False):
-    return OfficeTool(fn, writes) if fn else lambda f: OfficeTool(f, writes)
+def tool(fn=None, *, writes=False, most=16000):
+    """most: characters of the result, which a model has to read."""
+    return OfficeTool(fn, writes, most) if fn else lambda f: OfficeTool(f, writes, most)
 
 
 @lru_cache
@@ -362,7 +363,7 @@ def execute(selected, args, store):
         result = {"success": True, "data": data}
         if getattr(data, "checks", None):
             result["verification"] = data.checks
-        if len(json.dumps(result, ensure_ascii=False, allow_nan=False)) > 16000:
+        if len(json.dumps(result, ensure_ascii=False, allow_nan=False)) > getattr(selected, "most", 16000):
             raise OfficeError("OUTPUT_TOO_LARGE", "Request fewer rows, columns or characters.")
         return result
     except ValidationError as exc:

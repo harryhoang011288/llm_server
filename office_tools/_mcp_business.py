@@ -5,17 +5,25 @@ from typing import Annotated
 from pydantic import Field
 
 from llmserver.office_mcp import tool
+from . import _details
 from ._mcp_files import FileId
 from ._mcp_ppt import load, save
 from ._mcp_reports import save_word, word
 from ._mcp_review import content, sources
-from ._mcp_tables import create, reader, require, table
-from ._mcp_word import paragraphs, rewrite
+from ._mcp_tables import create, details, reader, require, table
+from ._translate import fill, same_numbers, texts
 
 Title = Annotated[str, Field(min_length=1, max_length=150)]
-ACTION = re.compile(r"\b(action(?: item)?|todo|follow[- ]up|assigned to|will|must|cần làm|nhiệm vụ)\b", re.I)
-DECISION = re.compile(r"\b(decisions?|decided|agreed|approved|resolved|quyết định|đồng ý)\b", re.I)
-QUESTION = re.compile(r"\?|\b(open issue|pending|unresolved|outstanding)\b", re.I)
+ACTION = re.compile(r"\b(action(?: item)?|todo|follow[- ]up|assigned to|will|must|cần làm|nhiệm vụ|sẽ|(?<!không )phải|"
+                    r"phụ trách|phân công|giao cho|chịu trách nhiệm)\b|^(?-i:[A-Z])[\w.'-]+ to (?:send|call|write|prepare|"
+                    r"check|finish|complete|review|contact|update|share|ask|find|book|order|draft|create|confirm|arrange)\b", re.I)
+DECISION = re.compile(r"\b(decisions?|decided|agreed|approved|resolved|quyết định|đồng ý|thống nhất|nhất trí|thông qua|"
+                      r"phê duyệt|đã duyệt|chốt)\b", re.I)
+QUESTION = re.compile(r"\?|\b(open issue|pending|unresolved|outstanding|chưa rõ|chưa chốt|chưa (?:có )?quyết định|"
+                      r"chờ duyệt|cần làm rõ)\b", re.I)
+VIETNAMESE = {"Meeting minutes": "Biên bản họp", "Discussion": "Nội dung trao đổi", "Decisions": "Quyết định",
+              "Actions": "Công việc", "Open questions": "Vấn đề còn mở", "Task": "Công việc", "Owner": "Người phụ trách",
+              "Due": "Hạn", "Priority": "Ưu tiên", "Source": "Nguồn"}
 
 
 def lines(store, fid):
@@ -23,6 +31,12 @@ def lines(store, fid):
             for line in paragraph.splitlines() if line.strip()]
     require(rows and len(rows) <= 5000, "Use a readable document with up to 5,000 lines.")
     return rows
+
+
+def headings(rows, *names):
+    """The headings of a file about these lines, in their language."""
+    vietnamese = any(_details._VIETNAMESE.search(line) for _, line in rows)
+    return [VIETNAMESE[name] if vietnamese else name for name in names]
 
 
 def draft(title):
@@ -44,13 +58,15 @@ def section(doc, title, items):
 @tool(writes=True)
 def meeting_minutes(store, file_id: FileId, filename: str = "Minutes.docx"):
     """Organize meeting notes or a transcript into Word minutes with decisions, actions and open questions."""
-    doc = draft("Meeting minutes")
+    rows = lines(store, file_id)
     groups = {k: [] for k in ("Discussion", "Decisions", "Actions", "Open questions")}
-    for where, text in lines(store, file_id):
+    title, *names = headings(rows, "Meeting minutes", *groups)
+    doc = draft(title)
+    for where, text in rows:
         key = next((name for name, pat in (("Open questions", QUESTION), ("Decisions", DECISION), ("Actions", ACTION))
                     if pat.search(text)), "Discussion")
         groups[key].append(text)
-    for name, items in groups.items():
+    for name, items in zip(names, groups.values()):
         if items:
             section(doc, name, items)
     return {**save_word(store, doc, filename), "summary": f'Decisions recorded — {len(groups["Decisions"])}. '
@@ -61,12 +77,15 @@ def tasks(rows):
     for where, line in rows:
         if not ACTION.search(line) or "?" in line:
             continue
-        task = re.sub(r"^(?:action(?: item)?|todo|follow[- ]up|nhiệm vụ)\s*[:\-]\s*", "", line, flags=re.I)
+        task = re.sub(r"^(?:action(?: item)?|todo|follow[- ]up|nhiệm vụ|việc cần làm|phân công)\s*[:\-]\s*", "", line, flags=re.I)
         person = re.search(r"\b(?:owner|assigned to|assignee)\s*[:=]?\s*([^,;|]+?)(?=\s+(?:due|by|priority)\b|[,;|]|$)", task, re.I)
         if not person:
-            person = re.match(r"([\w.'-]+(?: [\w.'-]+){0,2})\s*(?:\bwill\b|\bmust\b|:|\s+-\s+)", task, re.I)
-        due = re.search(r"\b(?:due(?: date)?|by|deadline)\s*[:=]?\s*([^,;|]+?)(?=\s+priority\b|[,;|]|$)", task, re.I)
-        priority = re.search(r"\b(?:priority\s*[:=]?\s*)?(urgent|high|medium|low|P[0-3])\b", task, re.I)
+            person = re.match(r"([\w.'-]+(?: [\w.'-]+){0,4}?)\s*(?:\b(?:will|must|to|sẽ|phải|phụ trách|chịu trách nhiệm)\b|"
+                              r":|\s+-\s+)", task, re.I)
+        due = re.search(r"\b(?:due(?: date)?|by|deadline|trước|hạn(?: chót| cuối| hoàn thành)?|chậm nhất(?: là)?)\s*[:=]?\s*"
+                        r"(?:ngày )?([^,;|]+?)(?=\s+(?:priority|ưu tiên)\b|[,;|]|$)", task, re.I)
+        priority = re.search(r"\b(?:priority\s*[:=]?\s*)?(urgent|high|medium|low|P[0-3]|khẩn(?: cấp)?|gấp|"
+                             r"(?<=ưu tiên )(?:cao|trung bình|thấp))\b", re.sub(r"(ưu tiên)\s*[:=]\s*", r"\1 ", task), re.I)
         yield [task, person[1].strip() if person else None, due[1].strip(" .") if due else None,
                priority[1] if priority else None, where]
 
@@ -74,9 +93,10 @@ def tasks(rows):
 @tool(writes=True)
 def extract_action_items(store, file_id: FileId, filename: str = "Actions.xlsx"):
     """Export explicit action lines to Excel with owner, due date, priority and source location when available."""
-    rows = list(tasks(lines(store, file_id)))
+    found = lines(store, file_id)
+    rows = list(tasks(found))
     require(0 < len(rows) <= 500, "Supply 1–500 explicit action lines such as 'Action: Mia will call by Friday'.")
-    return {**create(store, [["Task", "Owner", "Due", "Priority", "Source"], *rows], filename),
+    return {**create(store, [headings(found, "Task", "Owner", "Due", "Priority", "Source"), *rows], filename),
             "summary": f"Action items found — {len(rows)}. Check missing owners and dates."}
 
 
@@ -149,32 +169,26 @@ def slide_paragraphs(shapes):
 def translation_input(store, fid):
     is_word = store.get(fid)["name"].lower().endswith(".docx")
     file = word(store, fid) if is_word else load(store, fid)
-    items = paragraphs(file) if is_word else (p for s in file.slides for p in slide_paragraphs(s.shapes))
-    parts = [p for p in items if p.text.strip()]
-    require(1 <= len(parts) <= 40 and sum(len(p.text) for p in parts) <= 3000,
-            "Translate 1–40 short paragraphs at a time, up to 3,000 characters.")
-    require(all("".join(r.text for r in p.runs) == p.text for p in parts),
-            "Choose simple paragraphs without fields, links or manual breaks.")
+    parts = texts(file)
+    require(parts, "This file has no text to translate.")
+    letters = sum(map(len, parts))
+    require(letters <= 40000 and len(parts) <= 800, f"This file has {letters:,} characters in {len(parts):,} parts. "
+            "Up to 40,000 characters in 800 parts can be translated at once. Attach it in smaller files.")
     return file, parts, is_word
 
 
-@tool(writes=True)
+@tool(writes=True, most=120000)
 def document_translate(store, file_id: FileId, language: Title, translations: list[str] | None = None,
                        filename: str = "Translated"):
     """Translate DOCX/PPTX. Omit translations to read segments, then supply one translated string per segment in order."""
     file, parts, is_word = translation_input(store, file_id)
     if translations is None:
-        return {"language": language, "segments": [p.text for p in parts]}
-    require(len(parts) == len(translations), "Supply one translated string for every source paragraph.")
-    for p, text in zip(parts, translations):
-        require(text.strip() and len(text) <= 6000 and re.findall(r"\d+", p.text) == re.findall(r"\d+", text),
-                "Check missing translations or changed numbers.")
-        if is_word:
-            rewrite(p, re.compile(r".+", re.S), lambda _: text, [1, 6000])
-        else:
-            p.runs[0].text = text
-            for r in p.runs[1:]:
-                r.text = ""
+        return {"language": language, "segments": parts}
+    require(len(parts) == len(translations), "Supply one translated string for every segment.")
+    for n, (text, new) in enumerate(zip(parts, translations), 1):
+        require(new.strip() and len(new) <= 6000 + 2 * len(text) and same_numbers(text, new),
+                f"Check segment {n} for a missing translation or changed numbers.")
+    fill(file, translations)
     output = (save_word if is_word else save)(store, file, filename)
     return {**output, "summary": f"Translated into {language}. Review wording and layout."}
 
@@ -182,9 +196,11 @@ def document_translate(store, file_id: FileId, language: Title, translations: li
 def table_report(doc, store, fid):
     headers, rows = table(store, fid)
     require(0 < len(rows) <= 5000 and len(headers) <= 30, "Choose a nonempty summary table up to 5000 × 30.")
-    doc.add_paragraph(f"{len(rows)} records")
+    rows, left_out = details(headers, rows)
+    doc.add_paragraph(f"{len(rows)} records" + (f". {left_out}." if left_out else ""))
     for i, header in enumerate(headers):
-        if not re.search(r"\b(total|revenue|cost|amount|sales|quantity|qty|expense|budget|profit)\b", header, re.I):
+        if not re.search(r"\b(total|revenue|cost|amount|sales|quantity|qty|expense|budget|profit|tổng|doanh (?:thu|số)|chi phí|"
+                         r"số (?:tiền|lượng)|thành tiền|ngân sách|lợi nhuận)\b", header, re.I):
             continue
         read, note = reader(headers, rows, header)
         values = [read(r[i]) for r in rows]

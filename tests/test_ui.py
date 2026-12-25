@@ -13,6 +13,7 @@ import pytest
 
 from conftest import REMOTE, set_password
 from llmserver import second_step
+from llmserver.tokens import count_tokens
 from test_search_models_kb import wait_indexed
 
 pytestmark = pytest.mark.browser
@@ -727,9 +728,33 @@ def test_answer_settings_and_budget(browser, make_server):
     assert body["top_k"] == 0 and body["min_p"] == 0.05 and body["kb_min_similarity"] == 0.42
     assert pg.evaluate("answerOptions({assistantId:'coder'})") == {"temperature": 0.2}
     assert pg.evaluate("promptBudget(8192)") == 4096
-    assert pg.evaluate("msgChars({role:'user',files:[{text:'abcde',preview:'ab',previewOnly:true}]})") == 2
+    assert pg.evaluate("msgTokens({role:'user',files:[{text:'1'.repeat(99),preview:'25.000',previewOnly:true}]})") == 8
+    for text in ("", "Tổng: 25.000 ₫, 12/03/2026\n" * 9, "第一天签署 2026", "😀 a\u2028b"):
+        assert abs(pg.evaluate("estTok", text) - count_tokens(text)) <= 1
     pg.evaluate("loadQuality('other')")
     assert pg.evaluate("answerOptions(current)") == {"temperature": 0.7}
+    assert not pg.errors
+
+
+def test_a_file_full_of_numbers(browser, make_server):
+    """Each digit is a token, so such a file is four times as long for the model as the same text in words."""
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    pg.evaluate("info.ctx = 8192")
+    files = [{"name": n, "mimeType": "text/plain", "buffer": t.encode()} for n, t in
+             (("words.txt", "invoice " * 1250), ("numbers.txt", "1250000 " * 1250))]  # 10,000 characters each
+    pg.set_input_files("#fileInput", files)
+    pg.wait_for_function("pendingFiles.length === 2 && !pendingFiles.some(f => f.loading)")
+    words, numbers = pg.evaluate("pendingFiles")
+    assert words["text"] == ("invoice " * 1250).strip() and not words["truncated"]
+    assert numbers["text"].endswith("[Preview only]") and 4500 < numbers["tokens"] < 6000  # as much as fits
+    assert len(numbers["text"]) == pytest.approx(numbers["tokens"], rel=0.02)
+    assert pg.locator("#attachments").inner_text().count("first part") == 1
+    # Without the Office tools nothing can read the rest.
+    pg.evaluate("pendingFiles = []; myTools = myTools.filter(t => t.source !== 'Office MCP')")
+    pg.set_input_files("#fileInput", files)
+    pg.wait_for_function("document.querySelector('#messages').innerText.includes('numbers.txt has about 10K tokens')")
+    assert pg.evaluate("pendingFiles.map(f => f.name)") == ["words.txt"]
     assert not pg.errors
 
 
@@ -1597,6 +1622,25 @@ def test_office_chat(browser, make_server, tmp_path):
     pg.context.close()
 
 
+@pytest.mark.parametrize("keep_plan, button", [(True, "Resume plan"), (False, "Continue")])
+def test_a_file_that_was_too_long_starts_again_with_more_room(browser, make_server, keep_plan, button):
+    from conftest import FAKE_ENGINE
+    from test_long_files import WORD, tries
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
+    pg = page(browser, s, width=375)
+    ready(pg)
+    pg.wait_for_function("!!current")
+    pg.evaluate("keep => { $('maxTokens').value = 304; $('keepPlan').checked = keep; }", keep_plan)
+    send(pg, WORD["Office step"])
+    pg.wait_for_selector(".msg.assistant:last-child .actions button:text-is('Retry')")
+    last = pg.locator(".msg.assistant").last
+    assert "longer than the limit for one reply" in last.inner_text() and tries(s) == [304, 608]
+    last.locator("button", has_text=button).click()  # goes on with the text otherwise, and nothing can write the file
+    pg.wait_for_selector(".downloads .dl")
+    assert tries(s) == [304, 608, 608, 1216] and pg.locator(".msg.assistant").count() == 1
+    assert not pg.errors
+
+
 def test_office_steps_leave_questions_to_normal_chat(browser, make_server, tmp_path):
     """The page decides which options and files each request carries, so check the split with its real requests."""
     from conftest import FAKE_ENGINE
@@ -1739,3 +1783,172 @@ def test_background_lost_receipt_then_next_message(browser, make_server):
     assert [m.get("answer") for m in saved["messages"][1::2]] == ["You said: first", "You said: second"]
     assert pg.evaluate("current.revision") == saved["revision"]
     assert not pg.errors
+
+
+def asked(pg):
+    """The messages of the open chat: questions as they are, "-" for a reply."""
+    return pg.evaluate("current.messages.map(m => m.role === 'user' ? m.text : m.answer ? '-' : '')")
+
+
+def test_a_chat_goes_on_on_another_device(browser, make_server):
+    """The phone went on with a chat that is still open on the PC."""
+    s = make_server("--model", "echo")
+    pc, phone = page(browser, s), page(browser, s, width=390)
+    ready(pc)
+    send(pc, "one")
+    chat = "current && current.messages.length"
+    phone.reload()
+    ready(phone)
+    phone.evaluate("openChat(chats[0])")
+    phone.wait_for_function(chat)
+    send(phone, "two")
+    # A message on the older page is added after the phone's.
+    send(pc, "three")
+    assert asked(pc) == ["one", "-", "two", "-", "three", "-"]
+    assert pc.locator(".msg.user").all_inner_texts()[1].startswith("two")
+    assert pc.locator("#messages .error").all_inner_texts() == []
+    # The phone's page catches up when it is looked at again.
+    phone.evaluate("looked = 0; document.dispatchEvent(new Event('visibilitychange'))")
+    phone.wait_for_function(chat + " === 6")
+    assert phone.locator(".msg.user").count() == 3
+    # Asking again for a reply that is no longer the last one: nothing gets lost.
+    send(phone, "four")
+    pc.locator(".msg.assistant button", has_text="Retry").last.click()
+    pc.wait_for_function(chat + " === 8 && !controller")
+    assert "changed on another device" in pc.inner_text("#messages .error") and not pc.locator("#messages .error button").count()
+    assert asked(pc) == asked(phone)
+    # A new name on one page, a new message on the other.
+    send(phone, "five")
+    pc.once("dialog", lambda d: None)
+    pc.evaluate("window.prompt = () => 'Invoices'; renameChat(chats[0])")
+    pc.wait_for_function(chat + " === 10")
+    pc.wait_for_function("!current._dirty")
+    saved = s.get("/app/v1/conversations/" + pc.evaluate("current.id")).json()
+    assert saved["title"] == "Invoices" and len(saved["messages"]) == 10
+    # Deleted on the phone while the PC goes on with it.
+    phone.evaluate("deleteChat(chats[0])")
+    phone.wait_for_function("!chats.length")
+    send(pc, "six")
+    assert asked(pc) == ["one", "-", "two", "-", "three", "-", "four", "-", "five", "-", "six", "-"]
+    assert len(s.get("/app/v1/conversations/" + pc.evaluate("current.id")).json()["messages"]) == 12
+    assert not pc.errors and not phone.errors
+
+
+def test_a_message_that_could_not_be_saved(browser, make_server):
+    s = make_server("--model", "echo")
+    pg = page(browser, s)
+    ready(pg)
+    pg.route("**/app/v1/conversations/*", lambda r: r.abort() if r.request.method == "PUT" else r.continue_())
+    pg.fill("#input", "keep this")
+    pg.keyboard.press("Enter")
+    pg.wait_for_selector("#messages .error button")
+    pg.wait_for_function("!current._dirty || current._saving.then(() => 0, () => 1)")
+    assert pg.locator("#messages .error").count() == 1
+    pg.unroute("**/app/v1/conversations/*")
+    pg.evaluate("window.dispatchEvent(new Event('online'))")
+    pg.wait_for_function("!current._dirty")
+    assert s.get("/app/v1/conversations/" + pg.evaluate("current.id")).json()["messages"][0]["text"] == "keep this"
+    pg.click("#messages .error button")
+    pg.wait_for_function("current.messages.length === 2 && !controller")
+    assert asked(pg) == ["keep this", "-"]
+    assert pg.evaluate("takeUnsent()") == []
+
+
+def test_signed_out_while_typing(browser, make_server):
+    """After signing in again, the message is back in the message box."""
+    s = make_server("--model", "echo")
+    s.post("/api/users", json={"username": "reader", "password": "reader-test-123"})
+    pg = page(browser, s, remote=True)
+
+    def sign_in():
+        pg.fill("#user", "reader")
+        pg.fill("#pw", "reader-test-123")
+        pg.click("#go")
+        ready(pg)
+    sign_in()
+    for text in ("first message", "second message"):
+        pg.context.clear_cookies()
+        pg.fill("#input", text)
+        pg.keyboard.press("Enter")
+        pg.wait_for_selector("#go")
+        sign_in()
+        assert pg.input_value("#input") == text
+        send(pg, text)
+        pg.reload()
+        ready(pg)
+        assert pg.input_value("#input") == ""
+    assert asked(pg) == ["first message", "-", "second message", "-"]
+
+
+def test_enter_waits_for_attachments(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    held = []
+    pg.route("**/app/v1/files/extract", lambda route: held.append(route))
+    file = {"name": "a.txt", "mimeType": "text/plain", "buffer": b"The code is 4711."}
+    pg.set_input_files("#fileInput", [file, {**file, "name": "b.txt"}])
+    pg.fill("#input", "What is the code?")
+    pg.wait_for_function("pendingFiles.length === 1")
+    pg.keyboard.press("Enter")
+    assert pg.input_value("#input") == "What is the code?" and pg.is_disabled("#send")
+    held.pop().continue_()
+    pg.wait_for_function("pendingFiles.length === 2")
+    # The rest belongs to this chat, not to the one opened next.
+    pg.click("#newChat")
+    held.pop().continue_()
+    pg.wait_for_timeout(300)
+    assert pg.evaluate("pendingFiles.length") == 0
+    pg.unroute("**/app/v1/files/extract")
+    pg.set_input_files("#fileInput", file)
+    pg.wait_for_function("!document.querySelector('#send').disabled")
+    send(pg, "What is the code?")
+    assert "4711" in pg.evaluate("current.messages[0].files[0].text")
+    assert not pg.errors
+
+
+def test_paste_and_drop(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    pg.evaluate("""window.moved = (type, where, parts) => {
+      const data = new DataTransfer();
+      for (const [kind, value] of Object.entries(parts))
+        kind === "file" ? data.items.add(new File([value], value, {type: value.endsWith("png") ? "image/png" : "text/plain"}))
+                        : data.setData(kind, value);
+      const init = {bubbles: true, cancelable: true};
+      const event = type === "paste" ? new ClipboardEvent(type, {...init, clipboardData: data})
+                                     : new DragEvent(type, {...init, dataTransfer: data});
+      document.querySelector(where).dispatchEvent(event);
+      return event.defaultPrevented;
+    }; window.added = []; addFiles = async files => added.push(...files.map(f => f.name)); 0""")
+
+    def moved(*args):
+        return pg.evaluate("a => [moved(...a), added.splice(0)]", list(args))
+    cells = {"text/plain": "Hà Nội\t1000", "text/html": "<table><tr><td>Hà Nội</td></tr></table>"}
+    assert moved("paste", "#input", {**cells, "file": "image.png"}) == [False, []]  # Excel: the browser pastes the text
+    assert moved("paste", "#input", {"file": "image.png"}) == [True, ["image.png"]]
+    assert moved("paste", "#input", {"text/html": "<img src=x>", "file": "image.png"}) == [True, ["image.png"]]
+    assert moved("paste", "#input", {**cells, "file": "notes.txt"}) == [True, ["notes.txt"]]
+    assert moved("drop", "#input", {"text/plain": "some words"}) == [False, []]
+    assert moved("drop", "#input", {"file": "notes.txt"}) == [True, ["notes.txt"]]
+    assert moved("drop", "#sidebar", {"file": "notes.txt"}) == [True, []]  # must not open in place of the page
+    assert not pg.errors
+
+
+def test_voice_input_on_android(browser, make_server):
+    """Chrome on Android sends every guess as a final result, with confidence 0."""
+    ctx = browser.new_context(user_agent="Mozilla/5.0 (Linux; Android 14; Pixel 8) Chrome/140.0 Mobile Safari/537.36")
+    ctx.add_init_script("""window.SpeechRecognition = class {
+      start() { window.heard = said => this.onresult({results: said.map(([transcript, confidence]) =>
+        Object.assign([{transcript, confidence}], {isFinal: true}))}); }
+      abort() {}
+    };""")
+    pg = page(browser, make_server("--model", "echo"), ctx=ctx)
+    ready(pg)
+    pg.click("#micBtn")
+    said = [["doanh thu", 0], ["doanh thu tháng", 0], ["doanh thu tháng ba", 0.9]]
+    for n, text in enumerate(["doanh thu", "doanh thu tháng", "doanh thu tháng ba"], 1):
+        pg.evaluate("heard", said[:n])
+        assert pg.input_value("#input") == text
+    pg.evaluate("heard", [*said, [" so với", 0], [" so với tháng hai", 0]])
+    assert pg.input_value("#input") == "doanh thu tháng ba so với tháng hai"
+    ctx.close()

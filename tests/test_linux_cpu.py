@@ -292,6 +292,32 @@ def test_linux_uninstall_deletes_only_its_own_files(tmp_path, shared):
 
 
 @LINUX_ONLY
+@pytest.mark.parametrize("earlier, given, wanted", [
+    ({}, "", ("8001", "0", "")),
+    ({"proxy_port": 9001, "tls_internal": True, "acme_email": "me@example.com"}, "", ("9001", "1", "me@example.com")),
+    ({"proxy_port": 9001}, "PROXY_PORT=9002", ("9002", "0", "")),
+])
+def test_linux_update_keeps_the_servers_choices(tmp_path, earlier, given, wanted):
+    """Only what is given with the update changes: another port would no longer match a proxy the owner set up."""
+    source = (ROOT / "linux" / "install.template.sh").read_text()
+    defaults = source[source.index('SERVER_MODE=0; DOMAIN=""'):source.index("usage()")]
+    json_get = source[source.index("json_get() {"):source.index("# ---", source.index("json_get() {"))]
+    step = source[source.index('    local cfg_path="$DATA_DIR/config.json"'):source.index('    if [ "$earlier_server" = "true" ]')]
+    if earlier:
+        (tmp_path / "config.json").write_text(json.dumps({"server_mode": True, **earlier}))
+    r = subprocess.run(["bash", "-c", f"""set -euo pipefail
+{defaults}
+{given}
+DATA_DIR="{tmp_path}"; SYS_PY="{sys.executable}"; die() {{ echo "$*" >&2; exit 1; }}
+{json_get}
+keep() {{
+{step}
+}}
+keep; printf '%s\\n' "$PROXY_PORT" "$TLS_INTERNAL" "$ACME_EMAIL" """], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0 and tuple(r.stdout.splitlines()) == wanted, r.stdout + r.stderr
+
+
+@LINUX_ONLY
 @pytest.mark.slow
 def test_linux_desktop_install_run_update_uninstall(tmp_path):
     """The real install.sh in desktop mode (no root, no systemd user service), with a fake engine

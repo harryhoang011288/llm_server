@@ -66,6 +66,21 @@ function restoreDraft() {
   $("input").value = text;
   autoGrow();
 }
+// A sent message until the server has it: signing in again must not lose it.
+function keepUnsent(id, text) {
+  const key = draftKey("unsent");
+  try {
+    if (key && text) sessionStorage.setItem(key, JSON.stringify([id, text]));
+    else if (key && JSON.parse(sessionStorage.getItem(key))?.[0] === id) sessionStorage.removeItem(key);
+  } catch {}
+}
+function takeUnsent() {
+  try {
+    const kept = JSON.parse(sessionStorage.getItem(draftKey("unsent")));
+    sessionStorage.removeItem(draftKey("unsent"));
+    return kept || [];
+  } catch { return []; }
+}
 $("input").addEventListener("input", () => {
   clearTimeout(draftTimer);
   draftTimer = setTimeout(saveDraft, 250);

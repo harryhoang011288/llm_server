@@ -109,6 +109,8 @@ class KnowledgeBase:
                 "SELECT id FROM docs WHERE status IN ('queued', 'indexing')")]
         for did in pending:
             self.queue.put(did)
+        self._incomplete = threading.Event()  # there may be documents without embeddings
+        self._incomplete.set()
         threading.Thread(target=self._worker, daemon=True).start()
         threading.Thread(target=self._upgrade_embeddings, daemon=True).start()
 
@@ -126,19 +128,21 @@ class KnowledgeBase:
 
     def _upgrade_embeddings(self):
         """Re-indexes documents made without (or with a different) embedding model."""
-        while not self._embed_ready(wait=900):
-            if not self.embedder or self.embedder.status == "off" or getattr(self.embedder, "gave_up", False):
-                return
-            time.sleep(5)  # its watchdog is retrying a failed load
-        with self.lock:
-            stale = [r[0] for r in self.db.execute(
-                "SELECT id FROM docs WHERE status = 'ready' AND IFNULL(embed_model, '') != ?",
-                (self.embedder.name,))]
+        while self._incomplete.wait():
+            while not self._embed_ready(wait=900):
+                if not self.embedder or self.embedder.status == "off" or getattr(self.embedder, "gave_up", False):
+                    return
+                time.sleep(5)  # its watchdog is retrying a failed load
+            self._incomplete.clear()
+            with self.lock:
+                stale = [r[0] for r in self.db.execute(
+                    "SELECT id FROM docs WHERE status = 'ready' AND IFNULL(embed_model, '') != ?",
+                    (self.embedder.name,))]
+                for did in stale:
+                    self.db.execute("UPDATE docs SET status = 'queued' WHERE id = ?", (did,))
+                self.db.commit()
             for did in stale:
-                self.db.execute("UPDATE docs SET status = 'queued' WHERE id = ?", (did,))
-            self.db.commit()
-        for did in stale:
-            self.queue.put(did)
+                self.queue.put(did)
 
     # ---- collections and documents
     @staticmethod
@@ -388,6 +392,8 @@ class KnowledgeBase:
                 self._invalidate(coll)
                 for _, old_path in retired:
                     self._unlink(self._locate(old_path, coll, name))
+            if not use_emb:
+                self._incomplete.set()  # the engine may come back
         except Exception as e:
             with self.lock:
                 self.db.execute("UPDATE docs SET status = 'error', error = ? WHERE id = ?", (str(e)[:300], did))

@@ -205,6 +205,27 @@ class EngineError(RuntimeError):
         self.status = status
 
 
+class ContextOverflow(EngineError):
+    """The prompt is longer than the model's context. The engine did nothing."""
+
+    def __init__(self, status, tokens, ctx):
+        RuntimeError.__init__(self, f"This is too long for the model: {tokens:,} tokens, and it can read {ctx:,} at once. "
+                                    "Remove a file, shorten the text or start a new chat.")
+        self.status, self.tokens, self.ctx = status, tokens, ctx
+
+
+def refusal(status, body):
+    """The error for an answer of the engine that isn't a reply."""
+    try:
+        error = json.loads(body)["error"]
+        if error.get("type") == "exceed_context_size_error":
+            return ContextOverflow(status, error["n_prompt_tokens"], error["n_ctx"])
+        body = str(error["message"])
+    except (ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return EngineError(status, body[:300])
+
+
 class EmbeddingInputError(RuntimeError):
     """The engine rejected the input and a combined batch may need splitting."""
 
@@ -234,8 +255,7 @@ class CompletionStream(Backend):
         async with httpx.AsyncClient(timeout=None, trust_env=False, verify=self._ssl_context) as client:
             async with client.stream("POST", self.base + "/v1/chat/completions", json=body, headers=self.headers) as response:
                 if response.status_code != 200:
-                    detail = (await response.aread()).decode(errors="replace")[:300]
-                    raise EngineError(response.status_code, detail)
+                    raise refusal(response.status_code, (await response.aread()).decode(errors="replace"))
                 metadata = {}
                 finished = False
                 async for line in lines_of(response):
@@ -247,7 +267,8 @@ class CompletionStream(Backend):
                         break
                     event = json.loads(data)
                     if "error" in event:
-                        raise RuntimeError(str(event["error"]))
+                        fault = event["error"]
+                        raise RuntimeError(str(fault.get("message") or fault) if isinstance(fault, dict) else str(fault))
                     choice = (event.get("choices") or [{}])[0]
                     if choice.get("finish_reason"):
                         finished = True
@@ -479,6 +500,11 @@ class LlamaServerBackend(CompletionStream):
                 self.close()
                 raise RuntimeError("llama-server did not become ready in 15 minutes")
             time.sleep(1)
+
+    def count_tokens(self, text):
+        r = self.client.post(self.base + "/tokenize", json={"content": text}, timeout=10)
+        r.raise_for_status()
+        return len(r.json()["tokens"])
 
     def embed(self, texts: List[str]) -> List[List[float]]:
         r = self.client.post(self.base + "/v1/embeddings", json={"input": texts}, timeout=120)

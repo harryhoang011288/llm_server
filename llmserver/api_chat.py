@@ -8,13 +8,20 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from . import api_app
 from .api_generation import GenerationResponse, collect, generation_error_status, prepare
-from .backends import IncompleteGeneration
+from .backends import ContextOverflow, IncompleteGeneration
 from .chat_service import ChatRequest
 from .generation import Kind
 from .plan_metrics import PlanMetrics, Sample
 from .planning import plan_frame
 from .app_events import sse
 from .tool_contract import ToolProtocolError
+
+
+def error_of(exc):
+    error = {"message": str(exc)}
+    if isinstance(exc, ContextOverflow):  # OpenAI clients shorten the chat when they see this code
+        error.update(type="invalid_request_error", code="context_length_exceeded")
+    return error
 
 
 def register(app, deps):
@@ -148,7 +155,7 @@ def register(app, deps):
                                     tokens_per_second=stats.get("tokens_per_second"))
                 except Exception as e:
                     ok = False
-                    yield {"error": {"message": str(e)}, **({"type": "run.failed"} if application else {})}
+                    yield {"error": error_of(e), **({"type": "run.failed"} if application else {})}
                 finally:
                     if sample:
                         if ok and sample.checked and not sample.waiting and stats.get("finish_reason", "stop") == "stop":
@@ -180,7 +187,7 @@ def register(app, deps):
             if isinstance(e, ToolProtocolError):
                 return JSONResponse(status_code=502, content={"error": {"type": "invalid_tool_call", "message": str(e)}})
             status = generation_error_status(e)
-            return JSONResponse(status_code=status, content={"error": {"message": str(e)}})
+            return JSONResponse(status_code=status, content={"error": error_of(e)})
         message = {"role": "assistant", "content": text}
         if calls:
             message = {"role": "assistant", "content": text if text.strip() else None,

@@ -76,7 +76,8 @@ jobs:
       - name: install (server mode, CPU)
         run: |
           sudo bash dist/install.sh --server-mode --domain llm.localhost --tls-internal --cpu \
-            --model-url "$LOCAL_MODEL" --embed-url "$LOCAL_EMBED" --no-vision --password "$TEST_PASSWORD"
+            --model-url "$LOCAL_MODEL" --embed-url "$LOCAL_EMBED" --no-vision --password "$TEST_PASSWORD" \
+            --backup-dir /srv/llm-backups --proxy-port 8101
       - name: services are running under systemd
         run: systemctl is-active llm-server llm-caddy
       - name: smoke test (this machine + public HTTPS)
@@ -93,8 +94,13 @@ jobs:
           python3 tools/smoke_test.py
       - name: re-running the installer updates in place and keeps settings
         run: |
-          sudo bash dist/install.sh --server-mode --domain llm.localhost --tls-internal --cpu --no-vision
+          sudo bash dist/install.sh --server-mode --cpu --no-vision
           python3 tools/smoke_test.py --public https://llm.localhost --password "$TEST_PASSWORD" --insecure
+          sudo python3 -c 'import glob, json
+          c = json.load(open("/var/lib/llm-server/config.json"))
+          print("backups in", c["backup_dir"], "proxy port", c["proxy_port"])
+          assert (c["backup_dir"], c["proxy_port"]) == ("/srv/llm-backups", 8101)
+          assert glob.glob("/srv/llm-backups/llm-backup-*.zip")'
       - name: uninstall keeps the data
         run: |
           sudo /opt/llm-server/uninstall.sh < /dev/null
@@ -162,7 +168,8 @@ jobs:
         shell: powershell
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File dist\install.ps1 -ServerMode -Domain llm.localhost -Cpu `
-            -ModelUrl $env:LOCAL_MODEL -EmbedUrl $env:LOCAL_EMBED -NoVision -Password $env:TEST_PASSWORD -NoPause
+            -ModelUrl $env:LOCAL_MODEL -EmbedUrl $env:LOCAL_EMBED -NoVision -Password $env:TEST_PASSWORD -NoPause `
+            -BackupDir C:\LLMBackups -ProxyPort 8101
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: services are running
         run: |
@@ -199,10 +206,14 @@ jobs:
       - name: re-running the installer updates in place and keeps settings
         shell: powershell
         run: |
-          powershell -NoProfile -ExecutionPolicy Bypass -File dist\install.ps1 -ServerMode -Domain llm.localhost -Cpu -NoVision -NoPause
+          powershell -NoProfile -ExecutionPolicy Bypass -File dist\install.ps1 -ServerMode -Cpu -NoVision -NoPause
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/smoke_test.py --public https://llm.localhost --password $env:TEST_PASSWORD --insecure
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $c = Get-Content C:\LLMData\config.json -Raw | ConvertFrom-Json
+          "backups in $($c.backup_dir), proxy port $($c.proxy_port)"
+          if ($c.backup_dir -ne "C:\LLMBackups" -or $c.proxy_port -ne 8101) { exit 1 }
+          if (-not (Get-ChildItem C:\LLMBackups -Filter llm-backup-*.zip)) { "no backup there"; exit 1 }
       - name: Windows-only engine cleanup regression
         run: |
           $testEnv = Join-Path $env:RUNNER_TEMP "engine-test"

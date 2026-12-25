@@ -14,18 +14,18 @@ from typing import List, Optional
 
 from . import state as shared
 from .admission import estimate_tokens
-from .backends import Backend, text_only
+from .backends import Backend, ContextOverflow, text_only
 from .grounding import (compact_passage, compact_sources, evidence_budget, focused_sources, local_query,
                         missing_evidence, select_evidence, source_excerpt)
 from .knowledge import docs_tool
 from .planning import PlanOptions, draft_task_plan, plan_frame, request_text, with_plan
-from .plan_continuation import extend_answer
+from .plan_continuation import extend_answer, more_room
 from .plan_execution import COMPUTE, INPUTS, LOCAL, LOOKUPS, ExecutionPlan, independent, level, timed_call
 from .plan_runtime import Budget, LimitReached
 from .plan_roles import guide, paired_lookup, select_roles
 from .plan_evidence import missing_input, valid_output, valid_measurement
 from .quality import compact_model
-from .tool_contract import ToolProtocolError, arguments, check_choice
+from .tool_contract import CutOff, ToolProtocolError, arguments, check_choice
 from .tool_recovery import Recovery
 from .verification import AnswerCheck, arithmetic, check_answer, clarification, _generate
 from .tool_registry import ToolRegistry
@@ -33,6 +33,7 @@ from .workers import lookup
 from .tool_routing import shortlist
 from .tool_schema import analysis_scope, server_spec, tool_hint
 from .table_scope import clarification_context
+from .tokens import count_tokens, cut_to
 from .tools import TOOL_CALLS, TOOL_ROUNDS, Tool, ToolContext
 from .websearch import PAGES_TEXT, WEB_TOOL, plan_queries, web_search
 
@@ -72,7 +73,7 @@ NO_ANSWER_TEXT = ("I wanted to use another tool, but this reply can't make more 
 OVER_LIMIT = "Not run: this reply has used all its tool calls. Answer with the results you have."
 NOT_ASKED = "Not run: the user didn't ask for a file. Answer in the chat, and don't mention this."
 LONG_CHAT = 2000  # tokens of earlier messages from which the tool list stays the same
-RESULT_MIN = 600  # characters a tool result keeps even when the context is nearly full
+RESULT_MIN = 200  # tokens a tool result keeps even when the context is nearly full
 
 
 class ToolCallText:
@@ -137,10 +138,43 @@ def _fit(content, ctx, messages, tools, max_tokens, waiting):
     if not isinstance(ctx, int) or ctx <= 0:
         return content
     room = ctx - min(max_tokens or 512, ctx // 4) - estimate_tokens(messages, {"tools": tools})
-    limit = max(RESULT_MIN, room * 5 // 2 // max(1, waiting))  # about 2.5 characters a token, to be safe
-    if len(content) <= limit:
-        return content
-    return content[:limit] + "\n... (cut to fit the conversation; the rest was left out)"
+    return cut_to(content, max(RESULT_MIN, room // max(1, waiting)))
+
+
+def _fitted(backend, prompt, cancel, sent, policy, **opts):
+    """Streams a reply. If the prompt is too long, it runs again with shorter tool results, the longest first.
+    Results the app itself `sent` stay as they are. A tool call that reaches the limit runs again once with more room."""
+    spent = {}
+    for attempt in range(3):
+        calls, stats = None, {}
+        try:
+            for piece in backend.stream(prompt, cancel, **opts):
+                if isinstance(piece, str):
+                    yield piece
+                elif piece.get("tool_calls"):
+                    calls = piece
+                else:
+                    stats = piece
+            _add_usage(spent, stats)
+            if (calls and stats.get("finish_reason") == "length" and not cancel.is_set() and attempt < 2
+                    and (room := more_room(backend, stats, opts.get("max_tokens") or 512, policy))):
+                opts["max_tokens"], policy = room, None
+                continue
+            if calls:
+                yield calls
+            if stats:
+                yield {**stats, "usage": {**(stats.get("usage") or {}), **spent}} if spent else stats
+            return
+        except ContextOverflow as exc:
+            ours = {i: count_tokens(m["content"]) for i, m in enumerate(prompt)
+                    if m.get("role") == "tool" and m.get("tool_call_id") not in sent and isinstance(m.get("content"), str)}
+            spare = sum(ours.values()) - (exc.tokens - exc.ctx + min(1024, exc.ctx // 8)) * (attempt + 4) // 4
+            if attempt == 2 or not ours or spare < 100 * len(ours):
+                raise
+            for left, i in zip(range(len(ours), 0, -1), sorted(ours, key=ours.get)):  # the short ones stay whole
+                size = min(ours[i], spare // left)
+                spare -= size
+                prompt[i] = {**prompt[i], "content": cut_to(prompt[i]["content"], size)}
 
 
 def _read_docs(args, query, collections, similarity):
@@ -317,6 +351,7 @@ class Reply:
         self.targeted, self.focus = False, None  # the one skipped step the model is asked for again
         self.sources = self.made_calls = self.event_count = self.plan_ms = 0
         self.facts = {}
+        self.sent = {m.get("tool_call_id") for m in messages if m.get("role") == "tool"}  # results from the app
         self.recovery = Recovery()
 
     def run(self):
@@ -601,6 +636,11 @@ class Reply:
         self.charge(self.stats)
         if self.cancel.is_set():
             return DONE
+        if calls and self.stats.get("finish_reason") == "length":
+            if not self.client_tools:  # an app knows what "length" means
+                yield {"stage": "waiting"}
+                yield ("\n\n" if draft and not hold else "") + str(CutOff())
+            return DONE
         if not calls:
             if forced:
                 raise ToolProtocolError("Backend did not return a required tool call")
@@ -697,9 +737,9 @@ class Reply:
         return guide(prompt, "writer", self.facts, compare=roles.analyze)
 
     def generate(self, prompt, kw, hold, answering, forced):
-        """Streams the model's text. Returns its tool calls and, with a plan, the text."""
+        """Streams the model's text. Returns its tool calls and the text."""
         calls, draft, thinking, drafting = None, [], False, False
-        pieces = self.backend.stream(prompt, self.cancel, **kw, **self.opts)
+        pieces = _fitted(self.backend, prompt, self.cancel, self.sent, self.policy, **kw, **self.opts)
         for piece in _without_tool_text(pieces, self.cancel) if answering else pieces:
             if isinstance(piece, dict):
                 if piece.get("tool_calls"):
@@ -717,8 +757,7 @@ class Reply:
                 if not thinking and piece.rsplit("</think>", 1)[-1].strip():
                     drafting = True
                     yield {"stage": "drafting"}
-            if self.policy:
-                draft.append(piece)
+            draft.append(piece)
             yield {"draft": piece} if hold else piece
         return calls, draft
 

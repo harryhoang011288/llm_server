@@ -37,6 +37,21 @@ def package(data):
     return parts
 
 
+def with_results(raw, sheets):
+    """Save the results of formulas too: {cell: number} for each sheet. Excel calculates them again when it opens the
+    file. Previews on a phone, Excel's Protected View and this server show what is saved."""
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(raw)) as old, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as new:
+        for item in old.infolist():
+            data = old.read(item)
+            sheet = re.fullmatch(r"xl/worksheets/sheet(\d+)\.xml", item.filename)
+            for cell, number in (sheets[int(sheet[1]) - 1] if sheet else {}).items():
+                data = re.sub(rb'(<c r="%s"[^>]*><f>[^<]*</f>)<v\s*(?:/>|></v>)' % cell.encode(),
+                              rb"\g<1><v>%s</v>" % f"{number:.15g}".encode(), data, count=1)
+            new.writestr(item, data)
+    return out.getvalue()
+
+
 def workbook(ctx, args):
     from office_tools.spreadsheets import source
 

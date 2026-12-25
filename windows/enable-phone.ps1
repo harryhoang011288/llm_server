@@ -27,12 +27,12 @@ function Find-Tailscale {
     return $null
 }
 
-# Runs a program and returns its exit code (output is shown).
+# Runs a program. Read its exit code from $LASTEXITCODE: storing this function's result would also store what
+# the program prints, so nobody sees it (such as Tailscale's link) and any text looks like a failure.
 function Invoke-Exe {
     param([string]$Exe, [string[]]$ArgList)
     $ErrorActionPreference = "Continue"
     & $Exe @ArgList
-    return $LASTEXITCODE
 }
 
 function Get-TsStatus($ts) {
@@ -57,8 +57,8 @@ function Main {
     # 1. A password, so only you can sign in from other devices.
     if (-not $cfg.password_hash) {
         Write-Host "Step 1: choose a password for the 'admin' account (used to sign in from your phone)." -ForegroundColor Cyan
-        $rc = Invoke-Exe $py @($app, "set-password", "--config", $cfgPath)
-        if ($rc -ne 0) { throw "The password was not set." }
+        Invoke-Exe $py @($app, "set-password", "--config", $cfgPath)
+        if ($LASTEXITCODE -ne 0) { throw "The password was not set." }
     } else {
         Write-Host "Step 1: password is already set (change it with 'Set password' in the Start menu)." -ForegroundColor Cyan
     }
@@ -96,8 +96,8 @@ function Main {
     Write-Host ""
     Write-Host "Step 3: sharing the server privately over HTTPS" -ForegroundColor Cyan
     Write-Host "(If Tailscale shows a link to enable HTTPS, open it and approve; this then continues.)"
-    $rc = Invoke-Exe $ts @("serve", "--bg", [string]$cfg.port)
-    if ($rc -ne 0) { throw "'tailscale serve' failed (see the message above)." }
+    Invoke-Exe $ts @("serve", "--bg", [string]$cfg.port)
+    if ($LASTEXITCODE -ne 0) { throw "'tailscale serve' failed (see the message above)." }
 
     $st = Get-TsStatus $ts
     $url = "https://" + ([string]$st.Self.DNSName).TrimEnd(".")

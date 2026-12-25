@@ -420,11 +420,56 @@ def bind(plan, files):
     return dict(options, file_id=sources[0]["id"])
 
 
+_TITLES = {"sum": "Total", "mean": "Average", "median": "Median", "min": "Lowest", "max": "Highest", "count": "Filled cells",
+           "distinct": "Different values", "growth": "Growth", "percentage": "Percentage", "unique": "Values",
+           "duplicates": "Repeated values", "current_total": "Total now", "projected_total": "New total", "change": "Change",
+           "projected_mean": "New average", "projected_min": "New lowest", "projected_max": "New highest"}
+
+
+def _show(value, pair=": "):
+    """A cell, a list of cells or a list of rows as inert Markdown."""
+    if type(value) in (int, float):
+        return f"{value:,}"
+    if isinstance(value, list):
+        return ", ".join(pair.join(map(_show, v)) if isinstance(v, list) else _show(v) for v in value) or "none"
+    return re.sub(r"([\\\[\]!*<>#_\x60|])", r"\\\1", " ".join(str("" if value is None else value).split()))
+
+
+def _items(data):
+    """Any other result as a list."""
+    for key, value in data.items():
+        title = f"- {key.replace('_', ' ')}: "
+        if isinstance(value, dict):
+            value = [value] if value else []
+        if isinstance(value, list) and value and isinstance(value[0], dict):
+            yield title
+            for item in value:
+                yield "  - " + ", ".join(f"{k.replace('_', ' ')}: {_show(v)}" for k, v in item.items() if v != [])
+        elif value != []:
+            yield title + _show(value)
+
+
 def answer(result):
+    """What the user reads instead of the raw result."""
+    def lines(title, values):
+        return f"{title}:\n\n" + "\n".join(f"- {_TITLES[k]}: {_show(v, ' × ')}" for k, v in values.items())
+
+    kind = result.get("kind")
     if "value" in result and "column" in result:
-        unit = "%" if result.get("kind") in ("percentage", "growth") else ""
-        return f"{result['column']} = {result['value']}{unit}"
-    return json.dumps(result, ensure_ascii=False, indent=2)
+        unit = "%" if kind in ("percentage", "growth") else ""
+        return f"{_TITLES[kind]} ({_show(result['column'])}): **{_show(result['value'])}{unit}**"
+    if kind == "range":
+        return lines(f"{_show(result['sheet'])}, {result['cell_range']}", result["statistics"])
+    if kind == "scenario":
+        return lines(f"{_show(result.get('column') or result['range'])} {result['percent']:+g}%",
+                     {k: result[k] for k in ("current_total", "projected_total", "change", "projected_mean",
+                                             "projected_min", "projected_max")})
+    if result.get("columns") and result.get("rows"):
+        rows = [map(_show, row) for row in (result["columns"], *result["rows"])]
+        rows.insert(1, ["---"] * len(result["columns"]))
+        return "\n".join("| " + " | ".join(row) + " |" for row in rows) + (
+            "\n\nOnly the first rows are shown." if result.get("preview_truncated") else "")
+    return "\n".join(_items(result))
 
 
 def ambiguous_number(question, writing=False):

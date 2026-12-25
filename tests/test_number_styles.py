@@ -42,12 +42,12 @@ class Files(dict):
         return self[fid]
 
 
-def step(files, name, **params):
+def step(files, name, raw=False, **params):
     """(result, saved rows) of an Office step, with its own check of the saved file."""
     pending = Pending(files)
     result = operations()[name].func(params, pending)
-    _, ext, raw = pending.output
-    return result, [list(r) for r in load_workbook(BytesIO(raw)).active.values] if ext == "xlsx" else raw
+    _, ext, data = pending.output
+    return result, [list(r) for r in load_workbook(BytesIO(data)).active.values] if ext == "xlsx" and not raw else data
 
 
 def tsv(header, *rows):
@@ -244,9 +244,9 @@ def test_chat_answers_with_the_amounts(make_server, prompt):
     ids = [upload(s, "prices.csv", data) for data in (b"Item,Price\nA,45.000\nB,50.000\nC,25.000\n",
                                                       b"Item,Price\nA,45.000\nB,1.250.000\n")]
     text, _ = s.stream(prompt, office_file_ids=ids[:1], **CHAT)
-    assert text.startswith("Price = 120000") and '"45.000" in Price was read as 45,000.' in text and "times too big." in text
+    assert text.startswith("Total (Price): **120,000**") and '"45.000" in Price was read as 45,000.' in text and "times too big." in text
     text, _ = s.stream(prompt, office_file_ids=ids[1:], **CHAT)
-    assert text == "Price = 1295000"
+    assert text == "Total (Price): **1,295,000**"
 
 
 def test_management_report_adds_up_amounts():

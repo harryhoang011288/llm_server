@@ -388,3 +388,108 @@ def test_two_test_servers_never_share_a_port(make_server, monkeypatch):
     monkeypatch.setattr(conftest, "free_port", lambda: next(ports, 0) or free())
     second = make_server("--model", "echo")
     assert second.port != first.port and second.proc.poll() is None
+
+
+@pytest.mark.parametrize("change", [
+    lambda a, uid: a.create("minh", "long-password-13"), lambda a, uid: a.update(uid, limits={"web": False}),
+    lambda a, uid: a.set_password(uid, "long-password-14"), lambda a, uid: a.delete(uid),
+    lambda a, uid: a.require_change(uid), lambda a, uid: a.start_attempt("10.0.0.9"),
+    lambda a, uid: a.clear_failures("10.0.0.8"), lambda a, uid: a.delete_chat(uid, "c1")],
+    ids="create update set_password delete require_change start_attempt clear_failures delete_chat".split())
+def test_failed_accounts_write_does_not_keep_the_database_locked(tmp_path, change):
+    """Another program (a backup's copy) reads the file for longer than the write waits. The write fails, and
+    before, its transaction stayed open: no chat could be saved until some later write went through."""
+    from llmserver.accounts import Accounts
+    path = tmp_path / "accounts.db"
+    accounts = Accounts(str(path))
+    uid = accounts.create("lan", "long-password-12")["id"]
+    accounts.put_chat(uid, "c1", {"title": "x", "messages": [{"role": "user", "text": "hello"}]})
+    accounts.start_attempt("10.0.0.8")
+    accounts.db.execute("PRAGMA busy_timeout=20")
+    reader = sqlite3.connect(path)
+    reader.execute("BEGIN")
+    reader.execute("SELECT COUNT(*) FROM users").fetchone()
+    with pytest.raises(sqlite3.OperationalError, match="locked"):
+        change(accounts, uid)
+    reader.close()
+    assert not accounts.db.in_transaction
+    with sqlite3.connect(path, timeout=0) as other:     # the run journal, the next backup
+        other.execute("DELETE FROM login_failures")
+    other.close()
+    assert accounts.get(uid) and accounts.get_chat(uid, "c1")      # nothing of the change is left
+    change(accounts, uid)
+
+
+@pytest.mark.parametrize("writes", [0, 1, 50])
+def test_chats_can_be_saved_while_the_backup_copies_them(tmp_path, monkeypatch, writes):
+    from llmserver import backups
+    path, copy, steps = tmp_path / "accounts.db", tmp_path / "copy.db", []
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE chats (data TEXT)")
+        db.executemany("INSERT INTO chats VALUES (?)", [("x" * 3000,)] * 100)
+
+    class Source(sqlite3.Connection):
+        def backup(self, target, *, progress=None, **options):
+            def step(*state):
+                steps.append(state)
+                if len(steps) <= writes:
+                    with sqlite3.connect(path, timeout=1) as other:
+                        other.execute("INSERT INTO chats VALUES ('new')")
+                    other.close()
+                if progress:
+                    progress(*state)
+            super().backup(target, progress=step, **options)
+    connect = sqlite3.connect
+    monkeypatch.setattr(backups.sqlite3, "connect", lambda f, **o: connect(f, factory=Source if f == str(path)
+                                                                          else sqlite3.Connection, **o))
+    backups.Backups._copy_sqlite(str(path), str(copy), pages=10)
+    monkeypatch.undo()
+    with sqlite3.connect(copy) as db:
+        assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        rows = db.execute("SELECT COUNT(*) FROM chats").fetchone()[0]
+    # Many saves in a row can't start the copy again forever: the last try makes it in one go.
+    assert len(steps) > 5 if writes < 2 else 4 <= len(steps) < 20
+    assert 100 + min(writes, 1) <= rows <= 100 + writes
+
+
+def test_backup_with_a_file_older_than_zip_knows(tmp_path):
+    """A plugin copied from a disk without a clock has the date 1970: it made every backup fail."""
+    from llmserver.backups import Backups
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "config.json").write_text("{}")
+    plugin = tmp_path / "tools" / "mine.py"
+    plugin.write_text("x = 1")
+    os.utime(plugin, (0, 0))
+    made = Backups(str(tmp_path / "backups"), str(tmp_path / "config.json"), None, None).run()
+    import zipfile
+    with zipfile.ZipFile(tmp_path / "backups" / made["file"]) as z:
+        assert z.read("tools/mine.py") == b"x = 1"
+
+
+def test_document_added_while_the_embedding_engine_was_away(tmp_path, monkeypatch):
+    """It is found by keywords only, and gets its embeddings when the engine is back, not after a restart."""
+    from llmserver import knowledge
+    engine = SimpleNamespace(status="ok", name="fake", embed=lambda texts: [[1.0, 0.0]] * len(texts))
+    monkeypatch.setattr(knowledge, "time", SimpleNamespace(time=time.time, sleep=lambda s: time.sleep(min(s, .05))))
+    kb = knowledge.KnowledgeBase(str(tmp_path), engine)
+    kb.create_collection("Docs")
+
+    def state(name):
+        return next((d["search"] for d in kb.docs() if d["name"] == name and d["status"] == "ready"), None)
+    kb.add_file("Docs", "a.txt", b"The first text about the office.")
+    assert until(lambda: state("a.txt")) == "meaning + keywords"
+    engine.status = "error"
+    kb.add_file("Docs", "b.txt", b"The second text about the garden.")
+    assert until(lambda: state("b.txt")) == "keywords only"
+    engine.status = "ok"
+    assert until(lambda: state("b.txt") == "meaning + keywords", 5)
+    assert state("a.txt") == "meaning + keywords"
+
+
+def test_member_changes_are_saved_all_or_none(make_server):
+    s = make_server("--model", "echo")
+    uid = s.post("/api/users", json={"username": "lan", "password": "long-password-12"}).json()["id"]
+    r = s.client.patch(f"/api/users/{uid}", json={"limits": {"web": False}, "password": "short"})
+    assert r.status_code == 400 and "at least" in r.json()["detail"]
+    member = next(u for u in s.get("/api/users").json()["users"] if u["id"] == uid)
+    assert member["limits"]["web"] is True

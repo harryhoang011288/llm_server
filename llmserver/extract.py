@@ -1,6 +1,9 @@
 """Text from uploaded files (PDF, Word, Excel, text)."""
+import re
+import unicodedata
 
-
+from .tokens import count_tokens
+from .word_text import word_text
 
 TEXT_EXTS = {
     "txt", "md", "markdown", "csv", "tsv", "json", "jsonl", "xml", "html", "htm", "yaml",
@@ -18,6 +21,7 @@ MAX_ZIP_ENTRIES = 10_000
 
 
 PREVIEW_ROWS = 50  # rows per sheet the model sees of a spreadsheet kept for analyze_table
+PREVIEW_TOKENS = 4096  # of all sheets together
 TABLE_EXTS = ("xlsx", "xlsm", "csv", "tsv")
 
 
@@ -29,12 +33,29 @@ class NoPdfText(FileError):
     """A valid PDF that needs explicit scan processing."""
 
 
+# Windows-1258 writes a Vietnamese tone as a letter of its own after the vowel. Western texts (Windows-1252)
+# have other letters at those places, but not after one like the \xea of "ti\xea\xccn" (tiền), and no
+# word that starts with \xf0 (đ).
+_VIETNAMESE = re.compile(rb"[\xc2\xc3\xca\xd4\xd5\xdd\xe2\xe3\xea\xf4\xf5\xfd][\xcc\xd2\xde\xec\xf2]"
+                         rb"|(?<![A-Za-z\xc0-\xff])[\xd0\xf0]")
+_NOT_VIETNAMESE = re.compile(
+    rb"(?<![aeiouyAEIOUY\xc2\xc3\xca\xd4\xd5\xdd\xe2\xe3\xea\xf4\xf5\xfd])[\xcc\xd2\xde\xec\xf2]")
+
+
 def _decode_text(data: bytes) -> str:
+    """The text of a file: UTF-8, UTF-16 with its marker, or what Windows programs save as "ANSI"."""
+    # UTF-16 only with its marker: any even number of bytes "decodes" as UTF-16, into nonsense.
     for enc in ("utf-8-sig", "utf-16") if data[:2] in (b"\xff\xfe", b"\xfe\xff") else ("utf-8-sig",):
         try:
             return data.decode(enc)
         except UnicodeDecodeError:
             pass
+    text = data.decode("utf-8-sig", errors="replace")
+    broken = text.count("\ufffd")
+    if broken * 5 < len(text) - len(text.encode("ascii", "ignore")):  # UTF-8 with a few letters cut in half
+        return text
+    if _VIETNAMESE.search(data) and not _NOT_VIETNAMESE.search(data):
+        return unicodedata.normalize("NFC", data.decode("cp1258", errors="replace"))
     return data.decode("cp1252", errors="replace")
 
 
@@ -45,6 +66,11 @@ def check_zip_size(data: bytes, what: str = "file"):
     try:
         infos = zipfile.ZipFile(io.BytesIO(data)).infolist()
     except (zipfile.BadZipFile, ValueError) as e:
+        if data.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"):  # the container of old Office versions, and of a password
+            if "EncryptedPackage".encode("utf-16-le") in data:
+                raise FileError(f"This {what} has a password. Save a copy without it and use that one")
+            raise FileError(f"This {what} has the format of an old Office version. Save it in the current one "
+                            "(.xlsx or .docx) and use that copy")
         raise FileError(f"Could not read {what}: {e}")
     total = sum(i.file_size for i in infos)
     big_part = any(i.file_size > MAX_XML_PART_BYTES and not i.filename.startswith("xl/worksheets/")
@@ -73,11 +99,14 @@ def extract_text(filename: str, data: bytes) -> str:
     if ext == "pdf":
         try:
             from pypdf import PdfReader
+            from pypdf.errors import FileNotDecryptedError
         except ImportError:
             raise FileError("PDF support needs: pip install pypdf")
         try:
             reader = PdfReader(io.BytesIO(data))
             pages = [(p.extract_text() or "").strip() for p in reader.pages]
+        except FileNotDecryptedError:
+            raise FileError("This PDF has a password. Save a copy without it and use that one")
         except Exception as e:
             raise FileError(f"Could not read PDF: {e}")
         missing = [i for i, text in enumerate(pages) if not text]
@@ -98,6 +127,7 @@ def extract_text(filename: str, data: bytes) -> str:
 
     if ext == "pptx":
         from office_tools._mcp_ppt import presentation, slide_data
+        check_zip_size(data, "PowerPoint file")
         try:
             deck = presentation(data)
             return "\n".join(f"[Slide {n}]\n{info['text']}\n{info['notes']}"
@@ -111,14 +141,9 @@ def extract_text(filename: str, data: bytes) -> str:
             raise FileError("Word support needs: pip install python-docx")
         check_zip_size(data, "Word file")
         try:
-            d = docx.Document(io.BytesIO(data))
+            return word_text(docx.Document(io.BytesIO(data)))
         except Exception as e:
             raise FileError(f"Could not read Word file: {e}")
-        parts = [p.text for p in d.paragraphs if p.text.strip()]
-        for t in d.tables:
-            rows = [" | ".join(c.text.strip() for c in r.cells) for r in t.rows]
-            parts.append("\n".join(rows))
-        return "\n\n".join(parts)
 
     if ext in ("xlsx", "xlsm"):
         try:
@@ -162,16 +187,29 @@ def extract_text(filename: str, data: bytes) -> str:
             raise FileError("The workbook is empty")
         return "\n\n".join(out)
 
-    if ext in ("doc", "xls", "ppt", "zip", "exe", "dll", "png", "jpg", "jpeg", "gif"):
-        raise FileError(f".{ext} files aren't supported; try PDF, Word (.docx), Excel (.xlsx) or text")
-    if ext in TEXT_EXTS or b"\x00" not in data[:4096]:
+    if ext not in ("doc", "xls", "ppt", "zip", "exe", "dll", "gif") and (
+            ext in TEXT_EXTS or b"\x00" not in data[:4096]):
         return _decode_text(data)
-    raise FileError("This doesn't look like a text file")
+    if not ext:
+        raise FileError("This doesn't look like a text file")
+    raise FileError(f".{ext} files aren't supported; "
+                    "try PDF, Word (.docx), Excel (.xlsx) or text, and pictures as JPEG or PNG")
 
 
-def table_preview(filename: str, text: str, rows: int = PREVIEW_ROWS) -> str:
+def _shorter(line, tokens):
+    """The first cells of a very wide row."""
+    size = count_tokens(line)
+    if size <= tokens:
+        return line
+    start = line[:len(line) * tokens // size]
+    end = max(start.rfind("\t"), start.rfind(","), start.rfind(";"))
+    return (start[:end] if end > 0 else start) + " …"
+
+
+def table_preview(filename: str, text: str, rows: int = PREVIEW_ROWS, tokens: int = PREVIEW_TOKENS) -> str:
     """The first rows of each sheet of a spreadsheet's text (as extract_text wrote it), with a note
-    saying how many were left out, or "" for other files and sheets that are short already.
+    saying how many were left out, or "" for other files and sheets that are short already. All sheets
+    together have about `tokens` tokens: 50 rows with 30 amounts each would fill the model's whole context.
     Used when the original is kept for analyze_table, which reads the whole file itself."""
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
     if ext not in TABLE_EXTS:
@@ -180,21 +218,30 @@ def table_preview(filename: str, text: str, rows: int = PREVIEW_ROWS) -> str:
         sheets = [("## Sheet: " + part).rstrip("\n") for part in text.split("## Sheet: ")[1:]]
     else:
         sheets = [text]
-    out, cut = [], False
-    for sheet in sheets:
-        lines = sheet.split("\n")
-        head = 1 if ext in ("xlsx", "xlsm") else 0  # the "## Sheet:" line
-        body = lines[head:]
+    head = 1 if ext in ("xlsx", "xlsm") else 0  # the "## Sheet:" line
+    bodies = [sheet.split("\n")[head:] for sheet in sheets]
+    sizes = [count_tokens("\n".join(body[:rows + 1])) for body in bodies]
+    out, cut = list(sheets), False
+    for left, i in zip(range(len(sheets), 0, -1), sorted(range(len(sheets)), key=sizes.__getitem__)):
+        # Small sheets come first and leave more room for the others.
+        body, room = bodies[i], max(60, tokens // left)
         capped = bool(body) and body[-1].startswith("... (more rows")
         if capped:
             body = body[:-1]
-        keep = rows + 1  # the column names, then `rows` rows
-        if len(body) <= keep and not capped:
-            out.append(sheet)
+        if len(body) <= rows + 1 and sizes[i] <= room and not capped:
+            tokens -= sizes[i]
             continue
-        cut = True
-        more = len(body) - keep
-        out.append("\n".join(lines[:head] + body[:keep]) +
-                   f"\n... ({'at least ' if capped else ''}{more:,} more rows not shown here. The whole file is "
-                   "attached: use the analyze_table tool for totals, averages, counts, filters and other exact answers.)")
+        cut, shown, width = True, [], room // 2
+        for line in body[:rows + 1]:  # the column names, then `rows` rows
+            line = _shorter(line, width)
+            room -= count_tokens(line)
+            if room < 0 and len(shown) > 1:
+                break
+            shown.append(line)
+        tokens -= count_tokens("\n".join(shown))
+        more = len(body) - len(shown)
+        what = f"{'at least ' if capped else ''}{more:,} more rows" if more or capped else "more columns"
+        out[i] = "\n".join(sheets[i].split("\n")[:head] + shown) + (
+            f"\n... ({what} not shown here. The whole file is attached: use the analyze_table tool for totals, "
+            "averages, counts, filters and other exact answers.)")
     return "\n\n".join(out) if cut else ""

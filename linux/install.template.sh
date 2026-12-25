@@ -69,7 +69,7 @@ umask 022
 
 # ------------------------------------------------------------------ options
 
-SERVER_MODE=0; DOMAIN=""; ACME_EMAIL=""; TLS_INTERNAL=0; PROXY_PORT=8001
+SERVER_MODE=0; DOMAIN=""; ACME_EMAIL=""; TLS_INTERNAL=0; PROXY_PORT=""
 INSTALL_DIR=""; DATA_DIR=""; PORT=8000; CTX=""; PARALLEL=""; FORCE_CPU=0; THREADS=""
 MODEL_URL=""; MODEL_FILE=""; VISION_URLS=(); EMBED_FILE=""
 EMBED_URL="https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/main/nomic-embed-text-v1.5.Q8_0.gguf"
@@ -214,10 +214,11 @@ main() {
     fi
 
     # Validate numbers early
-    is_int "$PORT" && is_int "$PROXY_PORT" && is_int "${BACKUP_KEEP:-0}" || die "--port, --proxy-port and --backup-keep take numbers."
+    is_int "$PORT" && is_int "${PROXY_PORT:-8001}" && is_int "${BACKUP_KEEP:-0}" || die "--port, --proxy-port and --backup-keep take numbers."
     [ -z "$CTX" ] || is_int "$CTX" || die "--ctx takes a number."
     [ -z "$THREADS" ] || is_int "$THREADS" || die "--threads takes a number."
     case "$PARALLEL" in ""|1|2|3|4) ;; *) die "--parallel must be 1, 2, 3 or 4." ;; esac
+    [ -z "$PASSWORD" ] || [ ${#PASSWORD} -ge 12 ] || die "--password needs at least 12 characters."
 
     # Folders
     if [ -z "$INSTALL_DIR" ]; then
@@ -250,7 +251,9 @@ main() {
         # An update keeps the earlier HTTPS choices unless given again.
         [ "$TLS_INTERNAL" = 1 ] || [ "$(json_get "$cfg_path" tls_internal)" != "true" ] || TLS_INTERNAL=1
         [ -n "$ACME_EMAIL" ] || ACME_EMAIL=$(json_get "$cfg_path" acme_email)
+        [ -n "$PROXY_PORT" ] || PROXY_PORT=$(json_get "$cfg_path" proxy_port)
     fi
+    PROXY_PORT=${PROXY_PORT:-8001}
     if [ "$earlier_server" = "true" ] && [ "$SERVER_MODE" = 0 ]; then
         die "this is a server install. To update it, run the installer again with --server-mode (as root)."
     fi
@@ -619,7 +622,6 @@ os.replace(tmp, path)
 PY
     PORT=$(json_get "$cfg_path" port)
     if [ -n "$PASSWORD" ]; then
-        [ ${#PASSWORD} -ge 12 ] || die "--password needs at least 12 characters."
         LLM_NEW_PASSWORD="$PASSWORD" "$VENV_PY" "$APP" set-password --config "$cfg_path" >/dev/null
         info "Admin password set."
     elif [ "$SERVER_MODE" = 1 ] && [ -z "$(json_get "$cfg_path" password_hash)" ]; then
@@ -799,7 +801,9 @@ install_server_parts() {
     find "$DATA_DIR" -mindepth 1 -maxdepth 1 ! -name caddy -exec chmod -R go-rwx {} +
     chown -R llmcaddy:llmcaddy "$caddy_data"; chmod -R go-rwx "$caddy_data"
     if [ -n "$BACKUP_DIR" ]; then case "$BACKUP_DIR/" in "$DATA_DIR/"*) ;; *)
-        chown -R llmserver:llmserver "$BACKUP_DIR"; chmod 700 "$BACKUP_DIR" ;; esac; fi
+        # It may hold other files too: only ours get a new owner.
+        chown llmserver:llmserver "$BACKUP_DIR"; chmod 700 "$BACKUP_DIR"
+        find "$BACKUP_DIR" -maxdepth 1 -name 'llm-backup-*' -exec chown llmserver:llmserver {} + ;; esac; fi
 
     # --- systemd services ------------------------------------------------------------------
     step "Writing the systemd services (llm-server, llm-caddy)"

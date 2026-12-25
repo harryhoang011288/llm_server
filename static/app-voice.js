@@ -25,8 +25,9 @@ function startListening() {
   const input = $("input"), base = input.value && !/\s$/.test(input.value) ? input.value + " " : input.value;
   rec.onresult = e => {
     if (rec !== listening || chat !== current) return;
-    let text = "";
-    for (let i = 0; i < e.results.length; i++) text += e.results[i][0].transcript;
+    // Chrome on Android calls every guess final, with confidence 0, and each one repeats the words before it.
+    const guess = r => /android/i.test(navigator.userAgent) && r.isFinal && !r[0].confidence;
+    const text = [...e.results].filter((r, i, all) => i === all.length - 1 || !guess(r)).map(r => r[0].transcript).join("");
     input.value = base + text.replace(/^\s+/, "");
     input.dispatchEvent(new Event("input"));
   };

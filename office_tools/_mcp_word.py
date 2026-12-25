@@ -2,17 +2,21 @@
 import difflib
 import io
 import re
+from bisect import bisect_right
+from itertools import accumulate
 from typing import Annotated
 
 from pydantic import Field
 
-from llmserver.office_mcp import tool
+from llmserver.office_mcp import OfficeError, tool
+from llmserver.word_text import FALLBACK, Numbers, all_paragraphs, paragraph_text, pieces
 from ._mcp_archive import archive
 from ._mcp_files import FileId
 from ._mcp_reports import Body, blocks, save_word, word
 from ._mcp_tables import require, table
 
 Short = Annotated[str, Field(min_length=1, max_length=500)]
+FIELD = re.compile(r"\{\{([^{}]+)\}\}")
 
 
 def paragraphs(doc):
@@ -29,36 +33,46 @@ def paragraphs(doc):
 
 
 def rewrite(paragraph, pattern, replacement, budget):
-    """Edit matches back to front so text outside the matched runs retains its style."""
-    runs = paragraph.runs
-    original = "".join(run.text for run in runs)
-    changes = list(pattern.finditer(original))
-    if not changes:
-        return 0
-    require(original == paragraph.text and not paragraph._p.xpath(".//w:drawing|.//w:fldChar"),
-            "Use plain text paragraphs without embedded objects, links or fields.")
+    """Edit the matches in a paragraph element back to front. The rest stays as it is: styles, links and pictures."""
+    found = list(pieces(paragraph, []))
+    texts = [text for _, text in found]
+    changes = list(pattern.finditer("".join(texts)))
     budget[0] -= len(changes)
     require(budget[0] >= 0, "Too many replacements.")
-    offsets = []
-    start = 0
-    for run in runs:
-        offsets.append(start)
-        start += len(run.text)
-    from bisect import bisect_right
+    ends, touched = [0, *accumulate(map(len, texts))], set()
     for m in reversed(changes):
         a, b = m.span()
         text = replacement(m)
         budget[1] -= len(text)
         require(budget[1] >= 0, "Replacement output too large.")
-        i, j = bisect_right(offsets, a)-1, bisect_right(offsets, b-1)-1
-        left = runs[i].text[:a-offsets[i]]
-        right = runs[j].text[b-offsets[j]:]
-        runs[i].text = left + text + (right if i == j else "")
-        if i != j:
-            for run in runs[i+1:j]:
-                run.text = ""
-            runs[j].text = right
+        i, j = bisect_right(ends, a) - 1, bisect_right(ends, b - 1) - 1
+        right = texts[j][b - ends[j]:]
+        texts[i:j + 1] = [texts[i][:a - ends[i]] + text] + [""] * (j - i)
+        texts[j] += right
+        touched.update(range(i, j + 1))
+    for i in touched:
+        put(found[i][0], texts[i])
     return len(changes)
+
+
+def put(node, text):
+    """Write text in the place of a w:t, a tab or a line break."""
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    new = []
+    for part in filter(None, re.split(r"([\n\t])", text)):
+        new.append(OxmlElement({"\n": "w:br", "\t": "w:tab"}.get(part, "w:t")))
+        if part not in "\n\t":
+            new[-1].text = part
+            new[-1].set(qn("xml:space"), "preserve")
+    run = node.getparent()
+    at = run.index(node)
+    run[at:at + 1] = new
+
+
+def fields(doc):
+    """The names in its {{name}} fields, in their order."""
+    return list(dict.fromkeys(key for p in all_paragraphs(doc) for key in FIELD.findall(paragraph_text(p))))
 
 
 def body_paragraph(doc, index):
@@ -74,8 +88,9 @@ def word_edit(store, file_id: FileId, text: Body, paragraph: int = 0, section: s
     doc = word(store, file_id)
     require(bool(paragraph) != bool(section), "Choose either paragraph or section.")
     if section:
-        items = doc.paragraphs
-        headings = [i for i, p in enumerate(items) if p.style.name.startswith("Heading") and p.text == section]
+        items, numbers = doc.paragraphs, Numbers(doc)
+        headings = [i for i, p in enumerate(items) if section in (p.text, numbers(p._p) + p.text)
+                    and p.style.name.startswith("Heading")]
         require(len(headings) == 1, "Specify a unique, exact heading.")
         targets = []
         for p in items[headings[0]+1:]:
@@ -101,7 +116,7 @@ def word_edit(store, file_id: FileId, text: Body, paragraph: int = 0, section: s
 def word_compare(store, file_id: FileId, other_file_id: FileId):
     """Compare DOCX body and table text from original to revision. Returns a bounded unified diff."""
     def lines(fid):
-        rows = [p.text for p in paragraphs(word(store, fid))]
+        rows = [paragraph_text(p._p) for p in paragraphs(word(store, fid))]
         require(len(rows) <= 5000 and sum(map(len, rows)) <= 500000, "Compare shorter documents.")
         return rows
 
@@ -112,11 +127,13 @@ def word_compare(store, file_id: FileId, other_file_id: FileId):
 
 @tool(writes=True)
 def word_find_replace(store, file_id: FileId, find: Short, replacement: str, filename: str = "Replaced.docx"):
-    """Replace all literal occurrences across runs, body paragraphs and tables in a Word copy."""
+    """Replace all literal occurrences in a Word copy, also in tables, text boxes, headers and footers."""
     doc = word(store, file_id)
     pattern = re.compile(re.escape(find))
     budget = [10000, 500000]
-    count = sum(rewrite(p, pattern, lambda _: replacement, budget) for p in paragraphs(doc))
+    # Word keeps a second copy of a text box for its old versions.
+    count = sum(rewrite(p, pattern, lambda _: replacement, budget) * (next(p.iterancestors(FALLBACK), None) is None)
+                for p in all_paragraphs(doc))
     require(count, "No matching text found.")
     return {**save_word(store, doc, filename), "replacements": count}
 
@@ -132,15 +149,29 @@ def word_add_comments(store, file_id: FileId, paragraph: int, comment: Body, fil
 
 
 @tool(writes=True)
+def word_apply_template(store, file_id: FileId, replacements: dict[str, str], filename: str = "Filled.docx"):
+    """Fill {{name}} fields in a DOCX, also in its header and footer. Pass replacements like {"name":"Ana"}. Saves a copy."""
+    doc = word(store, file_id)
+    found = fields(doc)
+    missing = [key for key in found if key not in replacements]
+    if missing:
+        raise OfficeError("MISSING_FIELD", f"Supply a value for {', '.join(missing[:20])}.")
+    require(found and set(found) == set(replacements), "Match every replacement key to a {{field}} in the template.")
+    budget = [10000, 500000]
+    for p in all_paragraphs(doc):
+        rewrite(p, FIELD, lambda m: replacements[m[1]], budget)
+    return save_word(store, doc, filename)
+
+
+@tool(writes=True)
 def word_mail_merge(store, file_id: FileId, data_file_id: FileId, sheet: str = "", filename: str = "Letters.zip"):
     """Fill DOCX {{column}} placeholders from 1–100 XLSX or CSV rows. Return one ZIP of numbered letters."""
     from docx import Document
     headers, rows = table(store, data_file_id, sheet)
     require(1 <= len(rows) <= 100, "Use 1–100 nonempty records.")
     template = word(store, file_id)
-    pattern = re.compile(r"\{\{([^{}]+)\}\}")
-    fields = {key for p in paragraphs(template) for key in pattern.findall(p.text)}
-    require(fields and fields <= set(headers), "Match every {{field}} to an exact table header.")
+    found = fields(template)
+    require(found and set(found) <= set(headers), "Match every {{field}} to an exact table header.")
     buf = io.BytesIO()
     template.save(buf)
     require(len(buf.getvalue()) * len(rows) <= 60_000_000, "Use a smaller template or fewer records.")
@@ -149,11 +180,10 @@ def word_mail_merge(store, file_id: FileId, data_file_id: FileId, sheet: str = "
         for n, row in enumerate(rows, 1):
             doc = Document(io.BytesIO(buf.getvalue()))
             record = dict(zip(headers, row))
-            require(all(record[k] not in (None, "") for k in fields), f"Missing a merge value in record {n}.")
+            require(all(record[k] not in (None, "") for k in found), f"Missing a merge value in record {n}.")
             budget = [10000, 500000]
-            for p in paragraphs(doc):
-                rewrite(p, pattern, lambda m: str(record[m[1]]), budget)
-                require(not pattern.search(p.text), "A template field was not filled.")
+            for p in all_paragraphs(doc):
+                rewrite(p, FIELD, lambda m: str(record[m[1]]), budget)
             out = io.BytesIO()
             doc.save(out)
             yield f"Letter-{n:03}.docx", out.getvalue()

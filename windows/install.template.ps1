@@ -208,10 +208,10 @@ function Set-Acl2 {
 # Don't use "/grant:r ...(OI)(CI)... /T" for this: on files, icacls drops (OI)(CI) grants after
 # removing inheritance, which leaves the files with an empty access list (nobody can read them).
 function Set-PrivateFolder {
-    param([string]$Path, [string[]]$Grants)
+    param([string]$Path, [string[]]$Grants, [string]$Inside = "*")
     Set-Acl2 $Path (@("/inheritance:r", "/grant:r") + $Grants)
-    if (Get-ChildItem -LiteralPath $Path -Force | Select-Object -First 1) {
-        Set-Acl2 (Join-Path $Path "*") @("/reset", "/T", "/C")
+    if (Get-ChildItem -LiteralPath $Path -Force | Where-Object { $_.Name -like $Inside } | Select-Object -First 1) {
+        Set-Acl2 (Join-Path $Path $Inside) @("/reset", "/T", "/C")
     }
 }
 
@@ -574,9 +574,11 @@ function Install-ServerParts {
     # Caddy's certificates: also its service account (added on the folder, inherited by what's inside)
     Set-Acl2 $caddyData @("/grant", "NT SERVICE\LLMCaddy:(OI)(CI)M")
     $cfgObj = Get-Content (Join-Path $DataDir "config.json") -Raw | ConvertFrom-Json
-    if ($cfgObj.backup_dir -and -not ([string]$cfgObj.backup_dir).StartsWith($DataDir, [StringComparison]::OrdinalIgnoreCase)) {
-        Set-PrivateFolder ([string]$cfgObj.backup_dir) @("${admins}:(OI)(CI)F", "${system}:(OI)(CI)F",
-            "NT SERVICE\LLMServer:(OI)(CI)M")
+    $backups = [string]$cfgObj.backup_dir
+    if ($backups -and -not ($backups + "\").StartsWith($DataDir.TrimEnd("\") + "\", [StringComparison]::OrdinalIgnoreCase)) {
+        # It may hold other files too: only the permissions of ours are set again.
+        Set-PrivateFolder $backups @("${admins}:(OI)(CI)F", "${system}:(OI)(CI)F",
+            "NT SERVICE\LLMServer:(OI)(CI)M") "llm-backup-*"
     }
 
     # --- Start: the server first, the rest of the setup doesn't hold it up ---
@@ -640,6 +642,8 @@ function Install-LLMServer {
     }
     if ($ServerMode -and -not $Domain -and $earlier -and $earlier.domain) { $script:Domain = [string]$earlier.domain }
     if ($ServerMode -and -not $AcmeEmail -and $earlier -and $earlier.acme_email) { $script:AcmeEmail = [string]$earlier.acme_email }
+    if ($ServerMode -and -not $Given.ContainsKey("ProxyPort") -and $earlier -and $earlier.proxy_port) { $script:ProxyPort = [int]$earlier.proxy_port }
+    if ($Password -and $Password.Length -lt 12) { throw "-Password needs at least 12 characters." }
     if ($ServerMode) {
         Write-Host "Server mode: Windows services + HTTPS with Caddy at https://$Domain" -ForegroundColor Green
         if (-not (Test-Admin)) { throw "Server mode installs Windows services: run PowerShell as administrator." }
@@ -1014,10 +1018,13 @@ function Install-LLMServer {
         # Port, context and replies-at-once: keep what was chosen before (e.g. in Settings)
         # unless given on the command line now; a new install starts from the GPU's preset.
         if ($Given.ContainsKey("Port") -or -not $cfg.Contains("port")) { $cfg["port"] = $Port }
+        # So does one that moves from the processor to a GPU or back.
+        $before = "gpu"; if ($cfg["device"]) { $before = $cfg["device"] }
+        $moved = $before -ne $device
         if ($Given.ContainsKey("Ctx")) { $cfg["ctx"] = $Ctx }
-        elseif (-not $cfg.Contains("ctx")) { $cfg["ctx"] = [int]$rec.ctx }
+        elseif ($moved -or -not $cfg.Contains("ctx")) { $cfg["ctx"] = [int]$rec.ctx }
         if ($Given.ContainsKey("Parallel")) { $cfg["parallel"] = $Parallel }
-        elseif (-not $cfg.Contains("parallel")) { $cfg["parallel"] = [int]$rec.parallel }
+        elseif ($moved -or -not $cfg.Contains("parallel")) { $cfg["parallel"] = [int]$rec.parallel }
         $Port = [int]$cfg["port"]
         if (-not $cfg.Contains("max_tokens")) { $cfg["max_tokens"] = 4096 }
         $cfg["llama_server"] = $llamaServer
@@ -1048,7 +1055,6 @@ function Install-LLMServer {
         }
         $cfg | ConvertTo-Json -Depth 10 | Set-Content $cfgPath -Encoding UTF8
         if ($Password) {
-            if ($Password.Length -lt 12) { throw "-Password needs at least 12 characters." }
             $env:LLM_NEW_PASSWORD = $Password
             Invoke-Native $venvPy @((Join-Path $InstallDir "app\llm_server.py"), "set-password", "--config", $cfgPath)
             Remove-Item Env:\LLM_NEW_PASSWORD

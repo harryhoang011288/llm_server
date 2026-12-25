@@ -7,12 +7,13 @@ import uuid
 
 from fastapi import HTTPException
 
-from .backends import EchoBackend, text_only
+from .backends import ContextOverflow, EchoBackend, text_only
 from .stats import AccountingUnavailable
+from .tokens import count_tokens
 
 
 def prompt_cost(backend, messages, tools=None):
-    """Echo's exact counter, otherwise budget UTF-8 bytes and template overhead.
+    """Echo's exact counter, otherwise an estimate with some reserve and the template's overhead.
     Image data is encoded separately by the vision projector.
     """
     if isinstance(getattr(backend, "backend", backend), EchoBackend):
@@ -23,9 +24,9 @@ def prompt_cost(backend, messages, tools=None):
         if isinstance(content, list):
             size += 2048 * sum(p.get("type") == "image_url" for p in content)
             msg = text_only([msg])[0]
-        size += len(json.dumps(msg, ensure_ascii=False).encode()) + 8
+        size += count_tokens(json.dumps(msg, ensure_ascii=False)) * 5 // 4 + 8
     if tools:
-        size += len(json.dumps(tools, ensure_ascii=False).encode())
+        size += count_tokens(json.dumps(tools, ensure_ascii=False)) * 5 // 4
     return size
 
 
@@ -180,6 +181,9 @@ class Budget:
                 elif "tool_calls" in piece:
                     chars += len(json.dumps(piece["tool_calls"]))
                 yield piece
+        except ContextOverflow:  # nothing ran, so nothing counts
+            prompt, self.started = 0, self.prompt > 0
+            raise
         finally:
             self.prompt += int(usage.get("prompt_tokens", prompt))
             self.completion += int(usage.get("completion_tokens", min(opts["max_tokens"], (chars + 3) // 4)))

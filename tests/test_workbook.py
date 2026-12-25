@@ -26,7 +26,8 @@ def test_formula_status():
 def test_selected_region():
     raw = sample([["Region", "Units"], ["N", 2], ["Region", "Units"], ["S", 3], ["Grand Total", 5]])
     args = dict(operation="total", column="Units")
-    assert "INCOMPLETE" in at.run(args, Upload(raw))
+    out = at.run(args, Upload(raw))
+    assert "**5**" in out and 'left out the total row "Grand Total" (Units 5)' in out
     assert "**5**" in at.run(dict(**args, range="A1:B4"), Upload(raw))
     raw = sample([["Order", "Q1", None], ["ID", "Net", "Tax"], ["001", 15, 3]])
     assert "**15**" in at.run(dict(operation="total", column="Q1 / Net", range="A1:C3", header_rows=2), Upload(raw))

@@ -1,7 +1,7 @@
 """Source-labelled invoice extraction, reconciliation and a bounded Excel Gantt chart."""
 import re
 from collections import defaultdict
-from datetime import date, timedelta
+from datetime import timedelta
 from decimal import Decimal
 from typing import Annotated
 
@@ -13,7 +13,8 @@ from ._mcp_files import FileId
 from ._mcp_pdf import recognize_page
 from ._mcp_reports import pdf
 from ._mcp_review import sources
-from ._mcp_tables import create, noted, put, require, save_book, table
+from ._mcp_tables import create, details, noted, put, require, save_book, table, usual
+from .analyze_table import _date, _read_dates
 
 
 def amount(value, currency="", thousands=None):
@@ -76,28 +77,25 @@ def invoice_extract(store, file_ids: Annotated[list[FileId], Field(min_length=1,
 
 def ledger(store, fid):
     headers, records = table(store, fid)
-    columns = [h.casefold() for h in headers]
-
-    def column(options):
-        matches = [i for i, h in enumerate(columns) if h in options]
-        require(len(matches) == 1, "Use one Invoice or Receipt column and one Total or Amount column.")
-        return matches[0]
-
-    key = column({"invoice", "invoice number", "invoice id", "receipt", "receipt id", "reference"})
-    value = column({"total", "amount", "paid", "payment"})
+    records, left_out = details(headers, records)
+    keys, amounts, currencies = (usual(headers, k) for k in ("reference", "amount", "currency"))
+    require(len(keys) == len(amounts) == 1, "Use one Invoice or Receipt column (Số hóa đơn) and one Total or Amount "
+            f"column (Số tiền). {store.get(fid)['name']} has {', '.join(headers)}.")
+    key, value = keys[0], amounts[0]
+    review = next((i for i, h in enumerate(headers) if h.casefold() == "review"), None)
     require(0 < len(records) <= 5000, "Use 1–5000 rows.")
     thousands, unclear = _numbers.Dots(headers, records).column(value)
     grouped = defaultdict(list)
     for row in records:
         code = str(row[key]).strip()
         require(row[key] is not None and code, "Every row needs a reference.")
-        currency = str(row[columns.index("currency")] or "").strip().upper() if "currency" in columns else ""
-        note = row[columns.index("review")] if "review" in columns else ""
+        currency = str(row[currencies[0]] or "").strip().upper() if currencies else ""
+        note = row[review] if review is not None else ""
         cell, money = row[value], amount(row[value], currency, thousands)
         if isinstance(cell, str) and money is not None and str(money) != cell.strip().replace(",", ""):
             cell = int(money) if money == int(money) else float(money)  # 25.000 ₫ is saved as the number 25000
         grouped[code].append((cell, money, currency, note))
-    return grouped, unclear
+    return grouped, [unclear, left_out]
 
 
 @tool(writes=True)
@@ -126,7 +124,7 @@ def expense_reconcile(store, expense_file_id: FileId, payment_file_id: FileId, f
         rows.append([key, x, y, u, v, status, str(delta) if delta is not None else None])
     count = sum(row[5] != "Matched" for row in rows[1:])
     return {**create(store, rows, filename), "summary": f"Checked {len(rows)-1} references. Flagged {count} for review.",
-            **noted(unclear, unclear_too)}
+            **noted(*unclear, *unclear_too)}
 
 
 @tool(writes=True)
@@ -136,18 +134,20 @@ def project_timeline(store, file_id: FileId, filename: str = "Timeline.xlsx"):
     from openpyxl.styles import PatternFill, Font
     from openpyxl.utils import get_column_letter
     headers, records = table(store, file_id)
-    names = [h.casefold() for h in headers]
-    require({"task", "start", "end"} <= set(names) and 1 <= len(records) <= 300,
-            "Provide Task, Start, End and optionally Owner for 1–300 tasks.")
+    where = [usual(headers, k) for k in ("task", "owner", "start", "end")]
+    require([len(w) for w in where] in ([1, 0, 1, 1], [1, 1, 1, 1]) and 1 <= len(records) <= 300,
+            "Provide Task, Start, End and optionally Owner (Công việc, Bắt đầu, Kết thúc, Người phụ trách) for 1–300 tasks. "
+            f"The file has {', '.join(headers)}.")
+    records = [list(row) for row in records]
+    unclear = [note for _, note in _read_dates(headers, records).values()]
     tasks = []
-    for i, values in enumerate(records, 2):
-        row = dict(zip(names, values))
-        try:
-            start, end = (date.fromisoformat(str(row[k]).split(" ")[0]) for k in ("start", "end"))
-        except ValueError:
-            require(False, f"Use YYYY-MM-DD dates on row {i}.")
-        require(row["task"] and start <= end, f"Check task or date order on row {i}.")
-        tasks.append([row["task"], row.get("owner"), start, end, (end-start).days+1])
+    for i, row in enumerate(records, 2):
+        name, owner, start, end = (row[w[0]] if w else None for w in where)
+        start, end = _date(start), _date(end)
+        require(start and end, f"Use dates such as 2026-08-15 or 15/08/2026 on row {i}.")
+        start, end = start.date(), end.date()
+        require(name and start <= end, f"Check task or date order on row {i}.")
+        tasks.append([name, owner, start, end, (end-start).days+1])
     first, last = min(t[2] for t in tasks), max(t[3] for t in tasks)
     monday = first-timedelta(days=first.weekday())
     weeks = (last-monday).days//7+1
@@ -167,4 +167,4 @@ def project_timeline(store, file_id: FileId, filename: str = "Timeline.xlsx"):
             cell.fill = PatternFill("solid", fgColor="ECB640" if a == b else "16857B")
             if a == b:
                 cell.value = "Milestone"
-    return {**save_book(store, book, filename), "summary": f"{len(tasks)} tasks over {weeks} weeks."}
+    return {**save_book(store, book, filename), "summary": f"{len(tasks)} tasks over {weeks} weeks.", **noted(*unclear)}

@@ -22,11 +22,14 @@ const Chats = {
     setChatFolders(result.folders || []);
     return result.chats;
   },
-  async get(id) { return await api("/app/v1/conversations/" + encodeURIComponent(id)); },
+  async get(id) {
+    const c = await api("/app/v1/conversations/" + encodeURIComponent(id));
+    c.messages = c.messages || [];
+    stored(c, c.revision);
+    return c;
+  },
   put(c) {  // saves in order, even when several saves overlap
-    c._saving = (c._saving || Promise.resolve()).catch(() => {}).then(() =>
-      api("/app/v1/conversations/" + encodeURIComponent(c.id), { method: "PUT", body: serialize(c) })
-        .then(result => { c.revision = result.revision; return result; }));
+    c._saving = (c._saving || Promise.resolve()).catch(() => {}).then(() => storeChat(c));
     const pending = c._saving;
     c._dirty = true;
     return pending.then(result => {
@@ -36,6 +39,45 @@ const Chats = {
   },
   async del(id) { await api("/app/v1/conversations/" + encodeURIComponent(id), { method: "DELETE" }); },
 };
+
+// What the server has of a chat. Everything else in it is new on this page.
+function stored(c, revision, messages = c.messages) {
+  c.revision = revision;
+  c._stored = { title: c.title, assistantId: c.assistantId, messages: (messages || []).slice() };
+}
+
+async function storeChat(c, again = true) {
+  const messages = c.messages?.slice();
+  try {
+    const result = await api("/app/v1/conversations/" + encodeURIComponent(c.id), { method: "PUT", body: serialize(c) });
+    stored(c, result.revision, messages);
+    keepUnsent(c.id);
+    return result;
+  } catch (e) {
+    if (e.status !== 409 || !again) throw e;
+    try { await catchUp(c); }
+    catch (e) {
+      if (e.status !== 404) throw e;
+      delete c.revision;  // deleted on another device, but still in use here
+    }
+    return storeChat(c, false);
+  }
+}
+
+// Another device went on with this chat: go on from there, with what is new on this page at the end.
+async function catchUp(c) {
+  const was = c._stored || { messages: [] }, mine = {};
+  const theirs = await api("/app/v1/conversations/" + encodeURIComponent(c.id) + "?known=" + (c.revision || ""));
+  if (!theirs.messages) return;  // nothing changed
+  stored(theirs, theirs.revision);
+  const same = (a, b) => a.role === b.role && (a.createdAt === b.createdAt || (a.messageId && a.messageId === b.messageId));
+  const added = (c.messages || []).filter(m => !was.messages.includes(m) && !theirs.messages.some(x => same(m, x)));
+  for (const k of ["title", "assistantId"]) if (k in was && c[k] !== was[k]) mine[k] = c[k];
+  delete c.memory;
+  Object.assign(c, theirs, mine, { updated: Math.max(c.updated || 0, theirs.updated || 0),
+                                   messages: [...theirs.messages, ...added] });
+  if (c === current) { showAssistant(); renderMessages(); followLatest(); }
+}
 
 // Chats from before accounts lived in this browser: move them into this account once.
 async function importBrowserChats() {
@@ -61,6 +103,11 @@ async function importBrowserChats() {
 }
 
 let chats = [];          // this account's chats: {id, title, updated, assistantId}
+async function listChats() {
+  const found = await Chats.list();
+  const unsaved = c => c.id === current?.id || loadedChats.get(c.id)?._dirty;
+  chats = [...chats.filter(c => unsaved(c) && !found.some(f => f.id === c.id)), ...found];
+}
 const loadedChats = new Map();
 function trimChats() {
   // Keep the most recently used full chats. Failed writes stay recoverable.
@@ -298,7 +345,7 @@ async function api(path, opts = {}) {
   const r = await fetch(path, { ...opts, headers: headers() });
   needSignIn(r);
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.detail || r.statusText);
+  if (!r.ok) throw Object.assign(new Error(j.detail || r.statusText), { status: r.status });
   return j;
 }
 

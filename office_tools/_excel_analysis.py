@@ -10,7 +10,7 @@ import re
 from statistics import median
 
 from . import _numbers
-from ._mcp_tables import MAX_CELLS, create, index, noted, number, require, table, workbook, worksheet
+from ._mcp_tables import MAX_CELLS, create, details, index, noted, number, require, table, workbook, worksheet
 from ._mcp_tables import values as cell_values
 
 _STATS = ("sum", "mean", "min", "max", "median", "count", "distinct")
@@ -280,7 +280,9 @@ def _source(store, file_id, sheet, q, prefix=""):
         options["arithmetic"] = True
     headers, rows = table(store, file_id, sheet, **options)
     _check_cells(rows, headers)
+    rows, left_out = details(headers, rows, *(c.get("value") for c in q.get("filters", ())))
     columns = _Columns(headers, rows, q.get("locale", ""))
+    columns.notes.append(left_out)
     if "filters" in q:
         rules = [(index(headers, c["column"]), _condition(c, q.get("locale"), columns)) for c in q["filters"]]
         match = any if q.get("match") == "any" else all
@@ -335,7 +337,7 @@ def _group(headers, rows, q, op, columns):
     styles = _styles(q, op, columns)
     groups = defaultdict(lambda: defaultdict(list))
     labels = {}
-    default_label = f"{op.title()} of {q['column']}"
+    default_label = f"{op.title()} of {headers[value]}"
     for row in rows:
         key = tuple(_identity(row[i]) for i in positions)
         label = row[pivot] if pivot is not None else default_label
@@ -357,7 +359,7 @@ def _group(headers, rows, q, op, columns):
             else:
                 result.append(None)
         out.append(result)
-    return [*keys, *labels], out
+    return [*(headers[i] for i in positions), *labels], out
 
 
 def _preview(columns, rows):
@@ -458,7 +460,7 @@ def _scenario(store, file_id, sheet, q):
         costs = read(q["cost_column"]) if "cost_column" in q else None
         notes = columns.notes
         labels = list(range(1, len(rows)+1))
-        source = {k: q[k] for k in ("column", "cost_column") if k in q}
+        source = {k: headers[index(headers, q[k])] for k in ("column", "cost_column") if k in q}
     require(amounts, "Select at least one value.")
     factor = 1 + number(q["percent"])/100
     current = projected = 0
@@ -507,19 +509,19 @@ def _analysis(headers, rows, columns, q):
             stats = [_plain(n) for n in (min(nums), max(nums), sum(nums)/len(nums), median(nums))] if nums else [None]*4
             report.append([headers[i], len(rows)-len(values), len(nums), len(set(map(_identity, values))), *stats])
         return {**result, **_preview(["Column", "Missing", "Numeric", "Distinct", "Min", "Max", "Mean", "Median"], report)}
-    result["column"] = q["column"]
+    result["column"] = headers[col]
     if "group_by" in q:
         return {**result, **_preview(*_group(headers, rows, q, kind, columns))}
     values = [r[col] for r in rows]
     if kind == "lookup":
-        preview = _preview([q["column"]], values)
+        preview = _preview([headers[col]], values)
         return {**result, "values": preview["rows"], "preview_truncated": preview["preview_truncated"]}
     if kind == "unique":
-        data = _preview([q["column"]], _unique(values))
+        data = _preview([headers[col]], _unique(values))
         require(not data["preview_truncated"], "Too many unique values. Choose a smaller range.")
         return {**result, **data}
     if kind == "duplicates":
-        return {**result, **_preview([q["column"], "Frequency"], _duplicates(values))}
+        return {**result, **_preview([headers[col], "Frequency"], _duplicates(values))}
     totals = None
     if kind == "percentage":
         denominator = index(headers, q["total_column"])
@@ -562,7 +564,7 @@ def _combine(left, right, q):
 
     left_rows = _keyed(rows, key)
     if kind == "compare":
-        names = [h for h in headers if h != q["key"]]
+        names = [h for i, h in enumerate(headers) if i != key]
         require(set(names) == {h for i, h in enumerate(other) if i != foreign}, "Compare requires matching columns.")
         pairs = [(h, headers.index(h), other.index(h)) for h in names]
         columns = ["Key", "Status", "Column", "Before", "After"]

@@ -8,7 +8,8 @@ import time
 from contextlib import closing
 from decimal import Decimal, Inexact, localcontext
 
-from office_tools import analyze_table as analysis, _numbers
+from llmserver.extract import _decode_text
+from office_tools import analyze_table as analysis, _details, _numbers
 
 MAX_ROWS = 100_000
 MAX_CELLS = 500_000
@@ -62,7 +63,7 @@ def excel_rows(data, sheet):
 
 
 def csv_rows(data, ext, delimiter):
-    text = data.decode("utf-8-sig")
+    text = _decode_text(data)
     if delimiter is None:
         delimiter = "\t" if ext == "tsv" else ","
         if ext == "csv":
@@ -130,6 +131,18 @@ def number(value, comma=False):
     if len(raw) > 100 or not _numbers.ENGLISH.fullmatch(english):
         raise ValueError("Expected a plain number. Check the decimal separator.")
     return Decimal(re.sub(r"[\s,]", "", english))
+
+
+def details(header, rows, comma):
+    """(the rows without the table's own totals, a sentence about those for the reply)"""
+    def read(_, value):
+        try:
+            return number(value, comma)
+        except ValueError:
+            return None
+
+    rows, totals = _details.split(rows, read)
+    return rows, " " + _details.note(totals, header) + "." if totals else ""
 
 
 def columns(header, names):

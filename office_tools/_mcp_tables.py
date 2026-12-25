@@ -8,6 +8,7 @@ from time import monotonic
 import io
 import math
 import re
+import unicodedata
 from collections import defaultdict
 from contextlib import contextmanager
 from functools import partial
@@ -18,7 +19,7 @@ from pydantic import Field
 
 from llmserver.extract import _decode_text
 from llmserver.office_mcp import OfficeError, tool
-from office_tools import _numbers, _xlsx
+from office_tools import _details, _numbers, _xlsx
 from office_tools._mcp_files import FileId
 
 Rows = Annotated[list[Annotated[list[str | int | float | bool | None], Field(min_length=1, max_length=100)]],
@@ -114,13 +115,24 @@ def put(ws, rows, start="A1"):
                 cell.data_type = "s"  # Including formulas supplied by the model or imported from CSV.
 
 
-def save_book(store, book, filename):
+def save_book(store, book, filename, results=None):
     buffer = io.BytesIO()
     book.save(buffer)
-    return store.save(filename, "xlsx", buffer.getvalue())
+    return store.save(filename, "xlsx", _xlsx.with_results(buffer.getvalue(), [results]) if results else buffer.getvalue())
 
 
-def create(store, rows, filename, sheet="Data"):
+def total_row(rows):
+    """(whether the first row holds data, what _details.sums finds) for the rows of a new workbook."""
+    def read(_, v):
+        return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+    # 2025 can be a header. A model sometimes leaves the headers out.
+    bare = any(read(0, v) is not None and not (isinstance(v, int) and 1900 <= v <= 2100) for v in rows[0])
+    header, body = ([], rows) if bare else (rows[0], rows[1:])
+    return bare, _details.sums(header, body, read, True)
+
+
+def create(store, rows, filename, sheet="Data", totals=False):
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill
     from openpyxl.utils import get_column_letter
@@ -130,19 +142,23 @@ def create(store, rows, filename, sheet="Data"):
     ws = book.active
     ws.title = sheet
     put(ws, rows)
-    ws.freeze_panes = "A2"
-    ws.auto_filter.ref = ws.dimensions
+    bare, total = total_row(rows) if totals else (False, None)
+    if not bare:
+        ws.freeze_panes = "A2"
+        ws.auto_filter.ref = f"A1:{get_column_letter(ws.max_column)}{total[0] + 1}" if total else ws.dimensions
     for i, cell in enumerate(ws[1], 1):
-        cell.fill = PatternFill("solid", fgColor="143858")
-        cell.font = Font(color="FFFFFF", bold=True)
+        if not bare:
+            cell.fill = PatternFill("solid", fgColor="143858")
+            cell.font = Font(color="FFFFFF", bold=True)
         ws.column_dimensions[get_column_letter(i)].width = min(42, max(16, len(str(cell.value))+4))
-    return save_book(store, book, filename)
+    results = _details.put_sums(ws, 1 if bare else 2, total) if total else {}
+    return save_book(store, book, filename, results)
 
 
 @tool(writes=True)
-def excel_create(store, rows: Rows, filename: str = "Workbook.xlsx", sheet: str = "Data"):
-    """Create XLSX from a matrix of literal values. Include column headers as the first row."""
-    return create(store, rows, filename, sheet)
+def excel_create(store, rows: Rows, filename: str = "Workbook.xlsx", sheet: str = "Data", totals: bool = False):
+    """Create XLSX from a matrix of literal values. Include column headers as the first row. totals adds a row with real sums."""
+    return create(store, rows, filename, sheet, totals)
 
 
 @tool(writes=True)
@@ -243,10 +259,64 @@ def _read_table(store, file_id, sheet, header_row=1, cell_range="", arithmetic=F
     return headers, [row for row in rows[1:] if any(v not in (None, "") for v in row)]
 
 
+def _plain(name):
+    return " ".join(unicodedata.normalize("NFC", str(name)).casefold().split())
+
+
+def _bare(name):
+    """'Doanh thu (VNĐ)' -> 'doanh thu'"""
+    return " ".join(re.sub(r"\(.*?\)|\[.*?\]", " ", _plain(name)).split())
+
+
+def _no_accents(name):
+    text = unicodedata.normalize("NFD", _bare(name)).replace("đ", "d")
+    return "".join(c for c in text if not unicodedata.combining(c))
+
+
 def index(headers, column):
-    if column not in headers:
-        raise OfficeError("COLUMN_NOT_FOUND", f"Choose an exact column from {headers}.")
-    return headers.index(column)
+    """The position of a column. The name may differ in case, spaces, a unit in brackets or accents if it fits only one."""
+    if column in headers:
+        return headers.index(column)
+    for same in (_plain, _bare, _no_accents):
+        hits = [i for i, name in enumerate(headers) if same(name) == same(column)]
+        if len(hits) == 1:
+            return hits[0]
+    raise OfficeError("COLUMN_NOT_FOUND", f"Choose an exact column from {headers}.")
+
+
+# The usual names of a column in English and Vietnamese, for steps that need a certain one.
+_USUAL = {
+    "task": "task, task name, activity, công việc, tên công việc, nội dung công việc, hạng mục, nhiệm vụ, đầu việc",
+    "start": "start, start date, begin, bắt đầu, ngày bắt đầu, từ ngày",
+    "end": "end, end date, finish, finish date, due, due date, deadline, kết thúc, ngày kết thúc, đến ngày, hạn, hạn chót, "
+           "hạn hoàn thành, hoàn thành, ngày hoàn thành",
+    "owner": "owner, assignee, assigned to, responsible, người phụ trách, phụ trách, người thực hiện, người chịu trách nhiệm",
+    "reference": "invoice, invoice number, invoice no, invoice id, receipt, receipt number, receipt id, reference, hóa đơn, "
+                 "số hóa đơn, mã hóa đơn, số chứng từ, mã chứng từ, chứng từ, số phiếu, biên lai, số biên lai, mã giao dịch",
+    "amount": "total, amount, paid, payment, số tiền, tổng tiền, thành tiền, tổng cộng, thanh toán, đã thanh toán, đã trả",
+    "currency": "currency, tiền tệ, loại tiền, đơn vị tiền tệ",
+}
+
+
+def usual(headers, meaning):
+    """The positions of the columns that have one of the usual names for this."""
+    names = {_no_accents(name) for name in _USUAL[meaning].split(", ")}
+    return [i for i, header in enumerate(headers) if _no_accents(header).rstrip(".:") in names]
+
+
+def details(headers, rows, *wanted):
+    """(the rows without the table's own totals, a note about those). `wanted`: filter values, which may ask for one."""
+    dots, thousands = _numbers.Dots(headers, rows), {}
+
+    def read(i, v):
+        if isinstance(v, str) and i not in thousands:
+            thousands[i] = dots.column(i)[0]
+        return None if type(v) is bool else number(v, thousands.get(i, False))
+
+    data, totals = _details.split(rows, read)
+    if any(_details.asked(v, totals) for v in wanted):
+        return rows, ""
+    return data, _details.note(totals, headers)
 
 
 def number(value, thousands=False):
@@ -268,7 +338,7 @@ def reader(headers, rows, column):
 
 
 def noted(*notes):
-    """The notes about unclear amounts, for the result of an operation."""
+    """The notes about unclear amounts and total rows, for the result of an operation."""
     notes = [n + "." for n in dict.fromkeys(notes) if n]
     return {"note": " ".join(notes)} if notes else {}
 
@@ -277,11 +347,13 @@ def noted(*notes):
 def data_profile(store, file_id: FileId, sheet: str = ""):
     """Profile an XLSX sheet or CSV/TSV with headers. Count missing and numeric values per column."""
     headers, rows = table(store, file_id, sheet)
+    rows, note = details(headers, rows)
     dots = _numbers.Dots(headers, rows)
     thousands = [dots.column(i)[0] for i in range(len(headers))]
     return {"rows": len(rows), "columns": [
         {"name": name, "missing": sum(r[i] in (None, "") for r in rows),
-         "numeric": sum(number(r[i], thousands[i]) is not None for r in rows)} for i, name in enumerate(headers)]}
+         "numeric": sum(number(r[i], thousands[i]) is not None for r in rows)} for i, name in enumerate(headers)],
+        **noted(note)}
 
 
 @tool(writes=True)
@@ -296,7 +368,8 @@ def data_filter(store, file_id: FileId, column: str = "",
         from ._excel_analysis import transform
         return transform(store, file_id, sheet, filename, query, other_file_id)
     headers, rows = table(store, file_id, sheet)
-    notes = []
+    rows, note = details(headers, rows, value)
+    notes = [note]
     if column or value is not None:
         require(column and value is not None, "Supply a filter column and value.")
         filtered, note = matching_rows(headers, rows, column, operation, value)
@@ -351,8 +424,10 @@ def data_aggregate(store, file_id: FileId, group_by: str, column: str,
                    order: Literal["desc", "asc"] = "desc", filename: str = "Summary.xlsx", filter: dict | None = None):
     """Group XLSX/CSV/TSV by one header and rank numeric results. Set limit=5 for top five. Pass returned file_id to chart_create and word_create."""
     headers, rows = table(store, file_id, sheet)
+    rows, left_out = details(headers, rows, (filter or {}).get("value"))
+    group_by, column = headers[index(headers, group_by)], headers[index(headers, column)]
     read, note = reader(headers, rows, column) if operation != "count" else (number, "")
-    notes = [note]
+    notes = [note, left_out]
     if filter:
         require(set(filter) == {"column", "operator", "value"} and isinstance(filter["column"], str)
                 and filter["operator"] in ("eq", "ne", "gt", "lt", "gte", "lte", "contains")
@@ -387,6 +462,7 @@ def chart_create(store, file_id: FileId, title: str, label_column: str = "", val
     from office_tools._mcp_reports import font_path
 
     headers, rows = table(store, file_id, sheet)
+    rows, left_out = details(headers, rows)
     require(len(headers) >= 2 and 1 <= len(rows) <= 20, "Use query_data for 1–20 rows.")
     x, y = index(headers, label_column or headers[0]), index(headers, value_column or headers[1])
     read, note = reader(headers, rows, headers[y])
@@ -417,4 +493,4 @@ def chart_create(store, file_id: FileId, title: str, label_column: str = "", val
         draw.text((1245, cy), amount, anchor="rm", font=font, fill="#143858")
     buf = io.BytesIO()
     image.save(buf, "PNG")
-    return {**store.save(filename, "png", buf.getvalue()), **noted(note)}
+    return {**store.save(filename, "png", buf.getvalue()), **noted(note, left_out)}

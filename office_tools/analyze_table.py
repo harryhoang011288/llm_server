@@ -19,7 +19,8 @@ import math
 import re
 import statistics
 
-from office_tools import _numbers
+from llmserver.extract import _decode_text
+from office_tools import _details, _numbers
 
 MAX_BYTES = 30_000_000
 MAX_UNZIPPED = 200 * 1024 * 1024  # an .xlsx is a zip: refuse ones that unpack to more (zip bombs)
@@ -37,6 +38,12 @@ class Table:
     def __init__(self, file, sheet, header, rows, note=""):
         self.file, self.sheet, self.header, self.rows, self.note = file, sheet, header, rows, note
         self.dots, self.eu = {}, False  # column -> (dots mark thousands, note), and the file's likely answer
+        self.every, self.totals = rows, []  # with the table's own total rows, and those rows
+
+
+class Broken(str):
+    """An Excel error, or a formula the file holds no result for."""
+    at = ""
 
 
 def _ext(name):
@@ -78,16 +85,6 @@ def _rows_from_csv(text):
     return list(csv.reader(lines, delimiter=delim)), delim == ";"
 
 
-def _decode(data):
-    # UTF-16 only with its marker: any even number of bytes "decodes" as UTF-16, into nonsense
-    for enc in ("utf-8-sig", "utf-16") if data[:2] in (b"\xff\xfe", b"\xfe\xff") else ("utf-8-sig",):
-        try:
-            return data.decode(enc)
-        except UnicodeDecodeError:
-            continue
-    return data.decode("cp1252", errors="replace")
-
-
 def _check_zip(name, data):
     """Refuses a workbook that would unpack to more than MAX_UNZIPPED (checked before unpacking)."""
     import zipfile
@@ -101,7 +98,7 @@ def _check_zip(name, data):
 
 
 # The note the server puts under the first rows of a big spreadsheet it kept for this tool.
-_PREVIEW_NOTE = re.compile(r"^\.\.\. \((at least )?[\d,]+ more rows not shown here")
+_PREVIEW_NOTE = re.compile(r"^\.\.\. \((?:(?:at least )?[\d,]+ more rows|more columns) not shown here")
 PREVIEW_ONLY = ("the original file is no longer kept and the chat holds only the first rows of this sheet, "
                 "so results cover those rows only; attach the file again for the whole sheet")
 
@@ -135,8 +132,7 @@ def _sheets(name, data, text, area=None, selected=None):
                         continue
                     flags=x.markers(wb._archive,ws._worksheet_path)
                     ws.reset_dimensions()
-                    rows,problems=[],[]
-                    gap=ambiguous=False
+                    rows,lines=[],[]
                     cached=0
                     for i,record in enumerate(ws.iter_rows(**bounds),1):
                         cells+=len(record)
@@ -147,29 +143,25 @@ def _sheets(name, data, text, area=None, selected=None):
                             coord=getattr(cell,"coordinate",None)
                             mark=flags.get(coord)
                             if mark and (mark!=x.CACHED or cell.value is None):
-                                problems.append(coord)
-                                row.append(mark if mark!=x.CACHED else x.UNKNOWN)
+                                row.append(Broken(mark if mark!=x.CACHED else x.UNKNOWN))
+                                row[-1].at=coord
                             else:
                                 cached+=bool(mark)
                                 row.append(x.displayed(cell))
                         if any(v is not None and str(v).strip() for v in row):
-                            if gap and len(rows)>1 and sum(v not in ("",None) for v in row)>=2:
-                                ambiguous=True
-                            gap=False
                             rows.append(row)
-                        elif rows:
-                            gap=True
+                            lines.append(i)
                     note="Saved formula values may be stale. Verify in Excel." if cached else ""
-                    if not area and ambiguous:
-                        note="INCOMPLETE: separated tables. Select one explicit range."
-                    if problems:
-                        note="INCOMPLETE: unavailable formula result or Excel error at "+", ".join(problems[:8])+". Recalculate in Excel or narrow the range."
+                    if not area:
+                        rows,found=_only_table(rows,lines)
+                        note=found if found.startswith("INCOMPLETE") else " ".join(filter(None,(note,found)))
                     out.append((ws.title,rows,note))
             finally:
                 wb.close()
             return out
-        rows, eu = _rows_from_csv(_decode(data))
-        return [("", rows, "eu" if eu else "")]
+        rows, eu = _rows_from_csv(_decode_text(data))
+        rows, note = _csv_table(rows)
+        return [("", rows, ";".join(filter(None, ("eu" if eu else "", note))))]
     # extracted text, as the web client attaches it
     if ext in ("xlsx", "xlsm") or text.startswith("## Sheet: "):
         out = []
@@ -188,23 +180,82 @@ def _sheets(name, data, text, area=None, selected=None):
                     note = PREVIEW_ONLY
                     continue
                 if line.strip():
-                    rows.append(line.split("\t"))
+                    rows.append([v.removesuffix(" [saved formula result]") for v in line.split("\t")])
             out.append((title.strip(), rows, note))
         return out
     lines = text.split("\n")
     preview = bool(lines) and _PREVIEW_NOTE.match(lines[-1])
     rows, eu = _rows_from_csv("\n".join(lines[:-1]) if preview else text)
-    return [("", rows, ";".join(x for x in ("eu" if eu else "", PREVIEW_ONLY if preview else "") if x))]
+    rows, note = _csv_table(rows)
+    return [("", rows, ";".join(filter(None, ("eu" if eu else "", PREVIEW_ONLY if preview else note))))]
+
+
+def _size(row):
+    return sum(v is not None and str(v).strip() != "" for v in row)
+
+
+def _is_number(v):
+    return _num(v) is not None or _num(v, True) is not None
+
+
+def _is_heading(v):
+    """Text, a year or a month, as in a header row."""
+    return isinstance(v, _dt.date) or isinstance(v, str) and not _is_number(v) or _num(v) in range(1990, 2101)
 
 
 def _header(rows):
-    """Index of the header row: the first row in the top 10 with mostly text cells."""
-    for i, row in enumerate(rows[:10]):
-        vals = [v for v in row if v is not None and str(v).strip() != ""]
-        if vals and sum(1 for v in vals if isinstance(v, str) and _num(v) is None) * 2 >= len(vals) \
-                and len(vals) >= max(1, len([v for v in (rows[i + 1] if i + 1 < len(rows) else []) if v not in (None, "")]) // 2):
-            return i
-    return 0
+    """Index of the header row: the first one with mostly text cells and about as many cells as the table has columns.
+    Titles above it have fewer."""
+    sizes = [_size(row) for row in rows[:50]]
+    usual = sorted(sizes)[len(sizes) * 3 // 4] if sizes else 0
+    wide = [i for i, n in enumerate(sizes[:20]) if n and n * 5 >= usual * 3]
+    return next((i for i in wide if sum(map(_is_heading, rows[i])) * 2 >= sizes[i]), wide[0] if wide else 0)
+
+
+def _only_table(rows, lines, first=False):
+    """(the rows of the sheet's table, a note). Blank rows separate it from titles above and signatures below, but they
+    may also separate groups of its rows. `lines`: each row's number in the sheet. `first`: of several tables take
+    the first one, for a file that has no ranges to choose from."""
+    starts = [k for k, line in enumerate(lines) if not k or line > lines[k - 1] + 1]
+    ends = starts[1:] + [len(rows)]
+    parts = [rows[a:b] for a, b in zip(starts, ends)]
+    if len(parts) < 2 or max(map(len, parts)) == 1:
+        return rows, ""
+    size = [max(map(_size, part)) for part in parts]
+    tables = [k for k, part in enumerate(parts) if len(part) > 1 and size[k] > 1]
+    tables = [k for k in tables if any(_is_number(v) for row in parts[k][1:] for v in row)] or tables or [0]
+    main = next(k for k in tables if size[k] > 2 or max(size[j] for j in tables) < 4)  # not "Rate | 25400" above it
+    keep, begin, end = list(parts[main]), main, main
+    amounts = [c for c in range(max(map(len, keep))) if sum(c < len(row) and _is_number(row[c]) for row in keep) * 2 >= len(keep)]
+
+    def cells(row):
+        return [row[c] for c in amounts if c < len(row) and _size([row[c]])]
+
+    def belongs(row):
+        numbers = [_is_number(v) for v in cells(row)]
+        return any(numbers) if _details.names_total(next(v for v in row if _size([v]))) else (
+            bool(numbers) and all(numbers) and _size(row) >= max(3, size[main] / 2))
+
+    if main and amounts and all(map(_is_number, cells(keep[0]))):  # a blank row below the column names
+        names = cells(parts[main - 1][-1])
+        if len(names) == len(amounts) and not any(map(_is_number, names)):
+            keep, begin = [parts[main - 1][-1]] + keep, main - 1
+    for k in range(main + 1, len(parts)):
+        if all(map(belongs, parts[k])):
+            keep, end = keep + parts[k], k
+        elif any(c < len(row) and _is_number(row[c]) for row in parts[k] for c in amounts) if amounts else size[k] > 1:
+            if first:
+                break
+            return rows, "INCOMPLETE: separated tables. Select one explicit range."
+    if len(keep) == len(rows):
+        return rows, ""
+    top = ends[begin] - 1 if begin < main else starts[main]
+    return keep, f"Only the table in rows {lines[top]}-{lines[ends[end] - 1]} was read"
+
+
+def _csv_table(rows):
+    lines = [i for i, row in enumerate(rows, 1) if _size(row)]
+    return _only_table([rows[i - 1] for i in lines], lines, first=True)
 
 
 def load_table(ctx, file=None, sheet=None, area=None, header_rows=1) -> Table:
@@ -268,12 +319,8 @@ def load_table(ctx, file=None, sheet=None, area=None, header_rows=1) -> Table:
         note="INCOMPLETE: possible adjacent tables. Select an explicit range. "+note
     if repeated:
         note+=f" Removed {len(repeated)} repeated headers."
-    if any(re.fullmatch(r"(?i)(?:grand total|subtotal|total|tổng cộng|tổng|cộng)",str(next((v for v in r if v not in (None,"")),"")).strip()) for r in data):
-        note="INCOMPLETE: possible total rows. Select a detail-only range. "+note
     if chosen[1] is None:
         note+=" Extracted text only. Formula status unverified."
-    if any(isinstance(v,str) and ("[formula result unavailable]" in v or "[Excel error]" in v) for r in data for v in r):
-        note="INCOMPLETE: missing calculation or Excel error. "+note
     if len([sh for sh in sheets if len(sh[1])>1])>1 and not sheet:
         raise ValueError("Multiple worksheets with data. Specify sheet.")
     dots, styles = _numbers.Dots(header, data, hint), {}
@@ -284,7 +331,7 @@ def load_table(ctx, file=None, sheet=None, area=None, header_rows=1) -> Table:
             continue
         if re.fullmatch(r"(?i)(id|code|phone|sku|mã|sđt|mst|tax id|.*[ _]id|mã .*)",header[i]) or any(re.fullmatch(r"0[0-9]+|[0-9]{16,}",v) for v in strs):
             for r in data:
-                if r[i] is not None:
+                if r[i] is not None and not isinstance(r[i], Broken):
                     r[i]=Identifier(str(r[i]))
             continue
         styles[i] = dots.column(i)
@@ -298,6 +345,8 @@ def load_table(ctx, file=None, sheet=None, area=None, header_rows=1) -> Table:
         note = (note + "; " if note else "") + "other sheets: " + ", ".join(x[0] for x in sheets[1:])
     t = Table(chosen[0], s[0], header, data, note)
     t.dots, t.eu = {i: style for i, style in styles.items() if style[1] is not None}, hint
+    t.dots.update(_read_dates(header, data))
+    t.rows, t.totals = _details.split(data, lambda i, v: _num(v))
     return t
 
 
@@ -349,6 +398,43 @@ def _date(v):
             except ValueError:
                 return None
     return None
+
+
+_DMY = re.compile(r"(\d{1,2})([/.-])(\d{1,2})\2(\d{4}|(?<=/)\d\d)(?:,? +(\d{1,2}):(\d\d)(?::(\d\d))?)?")
+
+
+def _read_dates(header, rows):
+    """Turns text like 31/01/2026 into dates. Returns {column: (False, a note if 05/01/2026 could be 1 May)}, like dots."""
+    found, day_first = {}, {}
+    for i in range(len(header)):
+        if not any(type(row[i]) is str and _DMY.fullmatch(row[i].strip()) for row in rows[:1000]):
+            continue
+        cells = [(row, m) for row in rows if type(row[i]) is str and (m := _DMY.fullmatch(row[i].strip()))]
+        dates = sum(isinstance(row[i], _dt.date) for row in rows)
+        if (len(cells) + dates) * 10 >= sum(_size([row[i]]) for row in rows) * 8:
+            found[i] = cells
+            day, month = any(int(m[1]) > 12 for _, m in cells), any(int(m[3]) > 12 for _, m in cells)
+            if day != month:
+                day_first[i] = day
+    shown, notes = set(day_first.values()), {}
+    for i, cells in found.items():
+        first = day_first.get(i, shown == {True} or len(shown) != 1)
+        example = None
+        for row, m in cells:
+            day, month = (int(m[1]), int(m[3])) if first else (int(m[3]), int(m[1]))
+            if month > 12:
+                day, month = month, day
+            year = int(m[4]) + (2000 if len(m[4]) == 2 else 0)
+            text = row[i]
+            try:
+                row[i] = _dt.datetime(year, month, day, *(int(g or 0) for g in m.group(5, 6, 7)))
+            except ValueError:
+                continue
+            if example is None and day <= 12 and day != month:
+                example = f'"{text.strip()}" in {" ".join(header[i].split())[:60]} was read as {day} {row[i]:%B %Y}'
+        if example and i not in day_first and len(shown) != 1:
+            notes[i] = False, example + ". If the month comes first, the dates are wrong"
+    return notes
 
 
 def _text(v):
@@ -599,12 +685,27 @@ def md_table(header, rows):
 
 # ------------------------------------------------------------------ operations
 
+def _broken(rows, columns):
+    """Names the cells of these columns that hold an Excel error or no result, or "" if there are none."""
+    cells = [getattr(v, "at", "") for row in rows for c in columns - {None}
+             if isinstance(v := row[c], str) and ("[formula result unavailable]" in v or "[Excel error]" in v)]
+    if not cells:
+        return ""
+    at = " at " + ", ".join(cells[:8]) if cells[0] else ""
+    return f"INCOMPLETE: unavailable formula result or Excel error{at}."
+
+
 def analyze(args, ctx):
     op = str(args.get("operation") or "describe").lower().strip()
+    if op in ("total", "top") and args.get("by"):  # small models ask for a total "by" a column
+        op = "group"
     t = load_table(ctx, args.get("file"), args.get("sheet"),args.get("range"),int(args.get("header_rows",1)))
     if t.note.startswith("INCOMPLETE"):
         return t.note + " No complete result can be reported."
     conds = parse_where(t, args.get("where"))
+    if any(_details.asked(x, t.totals) for _, op_, v in conds if op_ in ("=", "in", "contains", "starts")
+           for x in (v.split(",") if op_ == "in" else [v])):
+        t.rows, t.totals = t.every, []
     rows = apply_where(t, conds)
     limit = max(1, min(int(args.get("limit") or (20 if op != "rows" else 30)), 100))
     desc = str(args.get("order") or "desc").lower() != "asc"
@@ -612,6 +713,7 @@ def analyze(args, ctx):
     head = f"{t.file}" + (f", sheet {t.sheet}" if t.sheet else "") + \
            f": {len(t.rows):,} rows" + (f", {len(rows):,} match{where_txt}" if conds else "")
     notes, read = [], [c for c, _, _ in conds]  # read: the columns this result comes from
+    sort = None
 
     if op == "describe":
         read += range(len(t.header))
@@ -657,6 +759,8 @@ def analyze(args, ctx):
         period = str(args.get("period") or "").lower() or None
         if period and period not in PERIODS:
             raise ValueError(f"period must be one of {', '.join(PERIODS)}")
+        if period and rows and not any(_date(r[by]) for r in rows):
+            raise ValueError(f"{t.header[by]} holds no dates, so it can't be grouped by {period}")
         col = find_col(t, args.get("column")) if args.get("column") else None
         if col is None and func not in ("count",):
             raise ValueError(f"column is missing: which column to {func}? Columns: {', '.join(t.header)}")
@@ -711,7 +815,7 @@ def analyze(args, ctx):
         cols = [find_col(t, c) for c in (args.get("columns") or [])] or list(range(len(t.header)))[:8]
         sel = rows
         if op == "top" or args.get("column"):
-            col = find_col(t, args.get("column"), "column to sort by")
+            col = sort = find_col(t, args.get("column"), "column to sort by")
             if col not in cols:
                 cols = [col] + cols[:7]
             ct = _col_type([r[col] for r in rows])
@@ -728,6 +832,14 @@ def analyze(args, ctx):
             notes.append("more columns: " + ", ".join(h for i, h in enumerate(t.header) if i not in cols))
     else:
         raise ValueError("operation must be describe, total, group, top or rows")
+    # A list shows such cells as they are, but a calculation can't leave them out quietly.
+    bad = _broken(t.rows, {c for c, _, _ in conds}) or _broken(rows, {sort} if op in ("top", "rows") else set(read))
+    if bad:
+        if op != "describe":
+            return bad + " Recalculate in Excel or narrow the range. No complete result can be reported."
+        notes.append(bad.rstrip("."))
+    if t.totals:
+        notes.append(_details.note(t.totals, t.header).replace("Left", "left", 1))
     unclear = list(dict.fromkeys(t.dots[c][1] for c in read if c in t.dots and t.dots[c][1]))
     if unclear:
         more = f"; {len(unclear) - 3} more columns are like this" if len(unclear) > 3 else ""
@@ -736,7 +848,7 @@ def analyze(args, ctx):
         text+="\nRange: "+args["range"]
     if t.note:
         text=t.note+"\n"+text
-    if not notes and (not t.note or t.note.startswith("other sheets:")):
+    if not notes and re.fullmatch(r"(?:Only the table in rows \S+ was read)?(?:; )?(?:other sheets: .*)?", t.note, re.S):
         text+="\nServer computed over the selected rows. Check exact scope before reporting."
     if notes:
         text += "\nNote: " + "; ".join(notes) + "."

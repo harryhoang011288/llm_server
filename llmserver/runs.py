@@ -34,7 +34,7 @@ class Journal:
         self.accounts = accounts
         self.metrics = DbMetrics()
         self.lock = threading.RLock()
-        self.db = sqlite3.connect(path, check_same_thread=False)
+        self.db = sqlite3.connect(path, check_same_thread=False, timeout=30)
         with self.db as db:
             # Rollback journals enable SQLite's atomic transactions across
             # attached databases. Event batches only lock the journal.

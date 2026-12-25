@@ -9,11 +9,12 @@ from xml.sax.saxutils import escape
 
 from pydantic import Field
 
-from llmserver.office_mcp import tool, OfficeError
+from llmserver.office_mcp import tool
+from llmserver.word_text import Numbers, parts, word_text
 from office_tools._mcp_files import FileId, Chars, Offset, page
 from office_tools._mcp_tables import table, require
 from office_tools._xlsx import package
-from office_tools.make_file import build_pptx, parse_markdown
+from office_tools.make_file import build_pptx, parse_markdown, plain, write_blocks
 
 Title = Annotated[str, Field(min_length=1, max_length=160)]
 Body = Annotated[str, Field(min_length=1, max_length=16000)]
@@ -54,14 +55,22 @@ def blocks(doc):
 def word_read(store, file_id: FileId, offset: Offset = 0, limit: Chars = 4000):
     """Read DOCX body paragraphs and table rows in document order, paged by character offset."""
     doc = word(store, file_id)
-    text = "\n".join(" | ".join(c.text for c in b) if isinstance(b, list) else b.text for b in blocks(doc))
-    return {**page(text, offset, limit), "inline_images": len(doc.inline_shapes)}
+    return {**page(word_text(doc), offset, limit), "inline_images": len(doc.inline_shapes)}
+
+
+def report_blocks(title, content):
+    """The blocks of a report below its title. Its headings start at level 1, whatever the model begins with."""
+    found = parse_markdown(content)
+    if title and found and found[0][0] == "heading" and plain(found[0][2]).strip().casefold() == title.strip().casefold():
+        found.pop(0)
+    top = min((b[1] for b in found if b[0] == "heading"), default=1) - 1
+    return [("heading", b[1] - top, b[2]) if b[0] == "heading" else b for b in found]
 
 
 @tool(writes=True)
 def word_create(store, title: Title, content: Body, data_file_id: str = "", chart_file_id: str = "",
                 filename: str = "Report.docx", include_heading: bool = True):
-    """Create a Word report. Write summary paragraphs in content. Embed exact results via data_file_id (summary XLSX) and chart_file_id (chart PNG)."""
+    """Create a Word report. Write summary paragraphs in content (Markdown). Embed exact results via data_file_id (summary XLSX) and chart_file_id (chart PNG)."""
     from docx import Document
     from docx.shared import Inches, Pt, RGBColor
 
@@ -74,12 +83,7 @@ def word_create(store, title: Title, content: Body, data_file_id: str = "", char
     doc.styles["Title"].font.color.rgb = RGBColor.from_string("143858")
     if include_heading:
         doc.add_heading(title, 0)
-    for line in content.splitlines():
-        if line.strip():
-            if line.startswith("## "):
-                doc.add_heading(line[3:], 1)
-            else:
-                doc.add_paragraph(line)
+    write_blocks(doc, report_blocks(title if include_heading else "", content))
     if data_file_id:
         headers, rows = table(store, data_file_id)
         require(len(rows) <= 100 and len(headers) <= 8, "Use a summary with up to 100 rows and 8 columns.")
@@ -91,32 +95,6 @@ def word_create(store, title: Title, content: Body, data_file_id: str = "", char
     if chart_file_id:
         raw = store.read(chart_file_id, {"png"})
         doc.add_picture(io.BytesIO(raw), width=Inches(6.4))
-    return save_word(store, doc, filename)
-
-
-@tool(writes=True)
-def word_apply_template(store, file_id: FileId, replacements: dict[str, str], filename: str = "Filled.docx"):
-    """Fill {{name}} fields in DOCX body paragraphs and tables. Pass replacements like {"name":"Ana"}. Saves a copy."""
-    doc = word(store, file_id)
-    used = set()
-    remaining = 500000
-
-    def replace(match):
-        nonlocal remaining
-        key = match[1]
-        if key not in replacements:
-            raise OfficeError("MISSING_FIELD", f"Supply a value for {key}.")
-        remaining -= len(replacements[key])
-        require(remaining >= 0, "Template expansion exceeds 500,000 characters.")
-        used.add(key)
-        return replacements[key]
-
-    for block in blocks(doc):
-        paragraphs = [p for cell in block for p in cell.paragraphs] if isinstance(block, list) else [block]
-        for paragraph in paragraphs:
-            if "{{" in paragraph.text:
-                paragraph.text = re.sub(r"\{\{([^{}]+)\}\}", replace, paragraph.text)
-    require(used and used == set(replacements), "Match every replacement key to a {{field}} in the template.")
     return save_word(store, doc, filename)
 
 
@@ -161,6 +139,7 @@ def pdf_merge(store, file_ids: Annotated[list[FileId], Field(min_length=2, max_l
 
 def render(doc):
     from docx.oxml.ns import qn
+    from docx.text.paragraph import Paragraph as WordParagraph
     from PIL import Image as Bitmap
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4
@@ -174,7 +153,7 @@ def render(doc):
     out = io.BytesIO()
     report = SimpleDocTemplate(out, pagesize=A4, title=doc.core_properties.title,
                                leftMargin=48, rightMargin=48, topMargin=48, bottomMargin=48)
-    story, rows = [], []
+    story = []
     ink = colors.HexColor("#143858")
 
     def paragraph(value, size=11, color=ink):
@@ -182,24 +161,21 @@ def render(doc):
                                leading=size*1.35, spaceAfter=8)
         return Paragraph(escape(value).replace("\n", "<br/>"), style)
 
-    def add_rows():
-        if rows:
-            grid = Table(rows, repeatRows=1, colWidths=[480/len(rows[0])]*len(rows[0]), spaceAfter=14)
-            grid.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), ink),
-                                      ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.whitesmoke, colors.white]),
-                                      ("VALIGN", (0, 0), (-1, -1), "TOP")]))
-            story.append(grid)
-
-    for b in blocks(doc):
-        if isinstance(b, list):
-            rows.append([paragraph(cell.text, 10, ink if rows else colors.white) for cell in b])
+    for element, text in parts(doc.element.body, Numbers(doc)):
+        if isinstance(text, list):
+            width = max(map(len, text), default=0)
+            if width:
+                grid = Table([[paragraph(cell, 10, ink if i else colors.white) for cell in row + [""] * (width-len(row))]
+                              for i, row in enumerate(text)], repeatRows=1, colWidths=[480/width]*width, spaceAfter=14)
+                grid.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), ink),
+                                          ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.whitesmoke, colors.white]),
+                                          ("VALIGN", (0, 0), (-1, -1), "TOP")]))
+                story.append(grid)
             continue
-        add_rows()
-        rows = []
-        if b.text:
-            size = {"Title": 23, "Heading 1": 16}.get(b.style.name, 11)
-            story.append(paragraph(b.text, size))
-        for blip in b._p.iter(qn("a:blip")):
+        if text:
+            size = {"Title": 23, "Heading 1": 16, "Heading 2": 14, "Heading 3": 12}.get(WordParagraph(element, doc._body).style.name, 11)
+            story.append(paragraph(text, size))
+        for blip in element.iter(qn("a:blip")):
             ref = blip.get(qn("r:embed"))
             if ref:
                 raw = io.BytesIO(doc.part.related_parts[ref].blob)
@@ -209,7 +185,6 @@ def render(doc):
                 raw.seek(0)
                 scale = min(480/w, 600/h)
                 story.append(Image(raw, width=w*scale, height=h*scale))
-    add_rows()
     require(story, "No report content to render.")
     report.build(story)
     return out.getvalue()
@@ -238,6 +213,6 @@ def ppt_create(store, title: Title, content: Body, filename: str = "Presentation
         if heading in {title.strip().casefold(), "title slide", "cover slide", "title page"}:
             # The renderer uses leading text as the cover subtitle.
             blocks.pop(0)
-    blob = build_pptx(title, blocks)
+    blob = build_pptx(title, blocks, dense=bool(expected_slide_count))
     count = len(Presentation(io.BytesIO(blob)).slides)
     return {**store.save(filename, "pptx", blob), "slide_count": count}
