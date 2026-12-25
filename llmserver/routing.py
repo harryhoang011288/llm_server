@@ -5,17 +5,19 @@ from urllib.parse import urlsplit
 from .generation import GenerationError
 
 from .backends import CompletionStream
+from .overflow import Extra
 from .scheduler import Scheduler
 
 
-class Peer(CompletionStream):
+class Peer(Extra, CompletionStream):
+    ctx = None  # it isn't known here
     vision = False
     cache_prompt = False
     draft_window = None
     first_token_timeout = 180
     idle_timeout = 60
 
-    def __init__(self, origin, model, key):
+    def __init__(self, origin, model, key, overflow=0):
         parsed = urlsplit(origin)
         if (not parsed.hostname or parsed.username is not None or parsed.password is not None
                 or parsed.query or parsed.fragment or parsed.path not in ("", "/")
@@ -25,9 +27,13 @@ class Peer(CompletionStream):
             raise ValueError("Peer requires an HTTPS origin, model name and key (HTTP only on loopback)")
         self.base = origin.rstrip("/")
         self.model = model
-        self.name = "remote/" + model
+        self.name = self.label = "remote/" + model
+        self.parallel = overflow  # replies at once that it takes from the local engine. 0: only what asks for it by name
         self.headers = {"Authorization": "Bearer " + key}
         self._ssl_context = ssl.create_default_context()
+
+    def takes(self, ticket):
+        return ticket.remote and not ticket.pictures
 
     async def _events(self, body):
         body.pop("cache_prompt", None)

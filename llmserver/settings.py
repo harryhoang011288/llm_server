@@ -39,6 +39,8 @@ SETTINGS = [
     Setting("max_queue", 64, "Max requests waiting before new ones get HTTP 503", int),
     Setting("device", "gpu", "cpu = no GPU: the engine runs on the processor (same as --gpu-layers 0)", choices=("gpu", "cpu")),
     Setting("gpu_layers", -1, "Model layers to put on the GPU (-1 = all)", int, engine=("chat", "embed")),
+    Setting("gpus", None, "One engine on each of these GPUs, by their numbers in nvidia-smi, e.g. 0,1. The model must fit "
+            "on each. The first gets the requests, the others what it has no room for", engine=("chat",)),
     Setting("threads", 0, "CPU threads for the engine (0 = automatic, respects Linux CPU limits)", int, engine=("chat", "embed")),
     Setting("kv_cache", DEFAULT_KV_CACHE, "KV cache type for the chat engine: q8_0 (default) takes about half the memory "
             "of f16, so the same memory holds about twice the context", choices=KV_CACHE_TYPES, engine=("chat",), page=True),

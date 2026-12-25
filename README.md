@@ -501,6 +501,7 @@ Each flag can also be set with an environment variable (`LLM_` plus the name in 
 | `--parallel` | 2 | Replies generated at once (1, 2, 3, 4, 6 or 8) |
 | `--batch-size`, `--ubatch-size` | Engine defaults | Optional llama.cpp prompt batch and physical microbatch sizes in tokens. Set both together, with 1 ≤ microbatch ≤ batch ≤ context. For example, try 512 and 128 on a memory-constrained GPU. |
 | `--gpu-layers` | -1 | Layers on the GPU (-1 = all) |
+| `--gpus` | all together | One engine on each of these GPUs, such as `0,1` ([a second GPU](#a-second-gpu-or-a-second-server)) |
 | `--device` | gpu | `cpu`: no GPU, the engine runs on the processor (`-ngl 0`); config.json `"device"` |
 | `--threads` | 0 | CPU threads for the engine (0 = automatic, respects Linux CPU limits), config.json `"threads"` |
 | `--kv-cache` | q8_0 | How the chat engine stores the conversation's memory (KV cache): `q8_0` takes about half the memory of `f16` for practically the same answers, `q4_0` less still; config.json `"kv_cache"` |
@@ -688,9 +689,15 @@ daily limit, the server can shorten a reply or refuse a request with HTTP 429.
 To narrow an existing key, create a scoped replacement, switch the client and revoke
 the old key. See [API and execution details](TECHNICAL.md#application-protocol).
 
-## Optional inference peer
+## A second GPU or a second server
 
-A single gateway can send plain text to one additional OpenAI-compatible streaming
+**Two GPUs in one computer.** By default llama.cpp spreads one model over all GPUs, which fits a bigger model but doesn't
+answer more people at once. If the model fits on each GPU by itself, let each have an engine of its own: add
+`"gpus": "0,1"` to `config.json` (the numbers that `nvidia-smi` shows) and restart the server. The first GPU gets the
+requests, and the second one takes those that would have to wait. **Replies at once** counts for each GPU, and the second
+engine follows the model and the settings of the first. If one of them stops, the other goes on.
+
+**A second server.** A single gateway can also send text to one additional OpenAI-compatible streaming
 server. Leave these environment variables unset for local-only operation. Configure
 them on the gateway before startup if you trust the peer with the submitted text.
 
@@ -699,12 +706,18 @@ them on the gateway before startup if you trust the peer with the submitted text
 | `LLM_INFERENCE_URL` | HTTPS origin such as `https://gpu.example.org` without `/v1`. Plain HTTP is accepted only on 127.0.0.1 or ::1. |
 | `LLM_INFERENCE_MODEL` | Model identifier expected by that server |
 | `LLM_INFERENCE_KEY` | Bearer token for that server. Use a dedicated generation key. |
+| `LLM_INFERENCE_OVERFLOW` | How many requests at once that server takes when there is no room here, such as `2`. Off by default. |
+
+With `LLM_INFERENCE_OVERFLOW` the second server should run the same model. It then gets whole chats, including text
+from attached files, the knowledge base and tools, but no pictures, and nothing from a scoped app key without
+`inference:remote`. If it can't be reached or refuses, the request is answered here. Without the setting nothing goes
+there by itself:
 
 Request `remote/<identifier>` explicitly on `/v1/chat/completions`. A scoped client key
 also needs `inference:remote`. The complete submitted text, including system instructions,
 goes to the peer. The peer has its own one-slot queue. Images, tool workflows and
 planning are unavailable on that route. Web Chat and Ollama continue using the local
-engine. There is no automatic fallback between machines.
+engine.
 
 ## Watchdog and start before login
 

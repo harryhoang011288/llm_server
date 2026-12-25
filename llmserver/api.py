@@ -168,7 +168,8 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
     args = getattr(backend, "args", None)
     use_gpu = bool(getattr(args, "llama_server", None) and args.model != "echo" and args.gpu_layers != 0)
     batches = EmbeddingBatcher(embedder, embed_batch_ms) if embedder else None
-    scheduler = Scheduler(backend, max_queue, parallel)  # needs Python 3.10+
+    others = [*getattr(backend, "others", ()), *([peer] if peer and peer.parallel else [])]
+    scheduler = Scheduler(backend, max_queue, parallel, others)  # needs Python 3.10+
     auth = auth or Auth(None, api_key, None)
     usage_db = stats or Stats(os.path.join(HERE, "..", "logs", "stats.db"))
     deps = SimpleNamespace(

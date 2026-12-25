@@ -388,6 +388,11 @@ class CompletionStream(Backend):
             yield stats  # usage + speed, sent to the client at the end
 
 
+def only_gpu(number):
+    """The environment for an engine that may use only one GPU. None: this server's own."""
+    return {**os.environ, "CUDA_DEVICE_ORDER": "PCI_BUS_ID", "CUDA_VISIBLE_DEVICES": number} if number else None
+
+
 class LlamaServerBackend(CompletionStream):
     """Runs the official llama.cpp server (llama-server) privately and streams from it.
 
@@ -420,7 +425,7 @@ class LlamaServerBackend(CompletionStream):
                  log_name: str = "llama-server.log", parallel: int = 1, threads: int = 0,
                  cache_ram_mb: Optional[int] = None, first_token_timeout=None, idle_timeout=None,
                  kv_cache: str = "f16", draft: Optional[str] = None,
-                 draft_depth: int = drafting.DRAFT_N_MAX):
+                 draft_depth: int = drafting.DRAFT_N_MAX, gpu: Optional[str] = None):
         import httpx
 
         self.parallel = max(1, int(parallel or 1))
@@ -470,7 +475,7 @@ class LlamaServerBackend(CompletionStream):
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
         print("Starting engine:", " ".join(cmd))
         self.proc = subprocess.Popen(cmd, stdout=self._log, stderr=subprocess.STDOUT,
-                                     creationflags=flags)
+                                     creationflags=flags, env=only_gpu(gpu))
         _tie_to_this_process(self.proc)
         _ENGINES.add(self)  # tracked even while still loading, so shutdown can stop it
         atexit.register(self.leave)
@@ -644,6 +649,7 @@ class ModelHolder(Backend):
         self.args = args
         self.backend: Optional[Backend] = ready  # still loaded from before an update (takeover.py)
         self.error: Optional[str] = None
+        self.others = []  # engines that are closed with this one (overflow.py)
         self.watch = {"restarts": 0, "last": None, "gave_up": False}
         self._closing = threading.Event()
         self.configuring = False
@@ -819,6 +825,8 @@ class ModelHolder(Backend):
 
     def close(self):
         self._closing.set()
+        for other in self.others:
+            other.close()
         if self.backend and hasattr(self.backend, "close"):
             getattr(self.backend, "leave", self.backend.close)()
 
@@ -919,7 +927,9 @@ def load_backend(args) -> Backend:
                                    threads=getattr(args, "threads", 0),
                                    first_token_timeout=getattr(args, "first_token_timeout", None),
                                    idle_timeout=getattr(args, "idle_timeout", None),
-                                   cache_ram_mb=cache_mb, kv_cache=kv_cache, draft=draft, draft_depth=depth)
+                                   cache_ram_mb=cache_mb, kv_cache=kv_cache, draft=draft, draft_depth=depth,
+                                   log_name=getattr(args, "log_name", "llama-server.log"),
+                                   gpu=(getattr(args, "gpus", None) or "").split(",")[0].strip())
             b.draft = dict(plan) if not draft else dict(plan, use=True)  # with its reason or note
             b.requested_kv_cache = getattr(args, "requested_kv_cache", kv)
             b.batch_size = batch

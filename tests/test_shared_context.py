@@ -69,7 +69,7 @@ def test_a_longer_reply_reserves_more_as_it_grows():
             sched._learn(10)
         assert sched.usual == GROWTH
 
-        ticket = SimpleNamespace(held=sched.capacity - 100, reply=300)
+        ticket = SimpleNamespace(held=sched.capacity - 100, reply=300, place=None)
         sched.reserved = ticket.held
         sched._grow(ticket)
         assert ticket.held == sched.reserved == sched.capacity

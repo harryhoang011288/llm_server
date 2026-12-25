@@ -4,6 +4,7 @@ import argparse
 import logging
 import math
 import os
+import re
 import sys
 import threading
 from typing import Optional
@@ -19,6 +20,7 @@ from .backups import Backups
 from .embeddings import EmbedHolder
 from .knowledge import KnowledgeBase
 from .models import ModelManager
+from .overflow import SecondEngine
 from .settings import add_options, env, options
 from .stats import Stats
 from .tool_files import FileStore
@@ -142,6 +144,8 @@ def parse(argv=None):
     args = p.parse_args(argv)
     if args.mode == "measure" and args.config:  # like the installed server: with the settings of config.json
         args = p.parse_args(options(read_json(args.config)) + (sys.argv[1:] if argv is None else argv))
+    if args.gpus and not re.fullmatch(r"\d+( *, *\d+)*", args.gpus):
+        p.error("--gpus takes numbers, e.g. 0,1")
     if args.batch_size is not None or args.ubatch_size is not None:
         if not (args.batch_size and args.ubatch_size and 1 <= args.ubatch_size <= args.batch_size <= args.ctx):
             p.error("Require 1 <= ubatch-size <= batch-size <= ctx")
@@ -208,11 +212,13 @@ def make_app(args, error):
         from .routing import Peer
         try:
             peer = Peer(env("INFERENCE_URL", ""), env("INFERENCE_MODEL", ""),
-                        os.environ.pop("LLM_INFERENCE_KEY", ""))
+                        os.environ.pop("LLM_INFERENCE_KEY", ""), max(0, int(env("INFERENCE_OVERFLOW", 0))))
         except ValueError as exc:
             error(str(exc))
     ready = takeover.take(args)  # engines an update has kept running
     backend = ModelHolder(args, ready.get("chat"))  # loads in the background
+    if args.llama_server and args.gpu_layers != 0:
+        backend.others = [SecondEngine(backend, gpu.strip()) for gpu in (args.gpus or "").split(",")[1:]]
     models_dir = args.models_dir or (os.path.dirname(os.path.abspath(args.model))
                                      if os.path.isfile(args.model) else os.path.join(HERE, "models"))
     manager = ModelManager(backend, models_dir, args.config)

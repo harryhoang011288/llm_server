@@ -6,6 +6,7 @@ import threading
 import time
 from collections import Counter, deque
 from contextlib import aclosing, asynccontextmanager, suppress
+from types import SimpleNamespace
 from typing import List
 
 from .admission import AGING_SECONDS, Rotation, Ticket, estimate_tokens, has_picture
@@ -13,6 +14,7 @@ from .ollama import ThinkSplitter
 from .backends import Backend
 from . import tuning
 from .monitoring import Measurements
+from .overflow import Place
 from .tool_contract import ToolProtocolError
 from .tool_loop import stream_with_tools
 
@@ -46,9 +48,10 @@ class _Rounds:
     including while Office or a web search owns the workflow. A release
     bypasses the output buffer so a slow reader cannot pin an idle model.
     """
-    def __init__(self, backend, send, held, quota=None, cost=None):
+    def __init__(self, backend, send, held, quota=None, cost=None, place=None):
         self.quota = quota
         self.cost = cost
+        self.place = place  # None: the first engine. Else it had no room, and this round goes to another one
         self.backend = backend
         self.send = send
         self.held = held
@@ -64,29 +67,53 @@ class _Rounds:
     def stream(self, messages, cancel, **opts):
         if self.quota:
             prompt = self.quota.prepare(self.backend, messages, opts)
-        if not self.held:
-            grant = threading.Event()
-            if not self.send((grant, *self.cost(messages, opts))):
-                return
-            while not grant.wait(0.05):
-                if cancel.is_set():
-                    return
-            self.held = True
+        if not self.held and not self._ask(messages, cancel, opts):
+            return
         try:
             if not cancel.is_set():
                 if self.quota:
-                    yield from self.quota.stream(self.backend, messages, cancel, prepared_prompt=prompt, **opts)
+                    yield from self.quota.stream(SimpleNamespace(stream=self._run), messages, cancel, prepared_prompt=prompt, **opts)
                 else:
-                    yield from self.backend.stream(messages, cancel, **opts)
+                    yield from self._run(messages, cancel, **opts)
         finally:
             self.release()
+
+    def _ask(self, messages, cancel, opts, first_only=False):
+        """Waits for a permit. False: the reply was stopped meanwhile."""
+        grant = threading.Event()
+        tokens, reply = self.cost(messages, opts)
+        if not self.send((grant, dict(tokens=tokens, reply=reply, pictures=has_picture(messages), first_only=first_only))):
+            return False
+        while not grant.wait(0.05):
+            if cancel.is_set():
+                return False
+        self.held, self.place = True, grant.place
+        return True
+
+    def _run(self, messages, cancel, **opts):
+        if self.place:
+            began = False
+            try:
+                for piece in self.place.engine.stream(messages, cancel, **opts):
+                    began = True
+                    yield piece
+                return
+            except Exception as exc:
+                if began or cancel.is_set():
+                    raise
+                self.place.engine.failed(exc)
+            self.release()
+            if not self._ask(messages, cancel, opts, first_only=True):
+                return
+        yield from self.backend.stream(messages, cancel, **opts)
 
 
 class Scheduler:
     """Lets requests take turns on the model, with a cap on how many may wait."""
 
-    def __init__(self, backend: Backend, max_queue: int, parallel: int = 1):
+    def __init__(self, backend: Backend, max_queue: int, parallel: int = 1, others=()):
         self.backend = backend
+        self.others = [Place(engine) for engine in others]  # they take what the first engine has no room for
         self.max_queue = max_queue
         self.active = 0
         self.parked = 0
@@ -129,11 +156,17 @@ class Scheduler:
     @property
     def seats(self):
         """Requests that may be at work, at the model or between two rounds. Each has a thread of its own."""
-        return self.parallel + EXTRA_SEATS
+        return self.parallel + self._more + EXTRA_SEATS
+
+    @property
+    def _more(self):
+        """Replies at once on the other engines."""
+        return sum(place.limit for place in self.others)
 
     @property
     def occupied(self):
-        return self.active - self.parked
+        """Replies at once on the first engine."""
+        return self.active - self.parked - sum(place.occupied for place in self.others)
 
     @property
     def capacity(self):
@@ -160,9 +193,10 @@ class Scheduler:
     def _grow(self, ticket):
         """The reply got longer than expected. Nobody else starts until the context has room again."""
         if ticket.held is not None:
-            more = min(GROWTH, self.capacity - ticket.held)
+            books = ticket.place or self
+            more = min(GROWTH, books.capacity - ticket.held)
             ticket.held += more
-            self.reserved += more
+            books.reserved += more
 
     def _held_back(self, ticket):
         """Waits although there is room, so that there is some for the others: background work leaves one place at
@@ -170,15 +204,26 @@ class Scheduler:
         if ticket.prepare:
             return (ticket.background and self._background_seats >= self.seats // 2
                     or ticket.owner != "" and self._seated[ticket.owner] > self.seats - self.active)
-        return ticket.background and self.limit > 1 and len(self._background) >= self.limit - 1
+        limit = self.limit + self._more
+        return ticket.background and limit > 1 and len(self._background) >= limit - 1
+
+    def _engine_for(self, ticket):
+        """Where a round can start now: `self` (the first engine), the Place of another one, or None."""
+        other = None if ticket.first_only else next((place for place in self.others if place.fits(ticket)), None)
+        if other and getattr(self.backend, "status", "ok") != "ok":
+            return other  # the first engine is starting again after a crash
+        if self.occupied < self.limit and (not self.capacity or
+                                           self.reserved + min(ticket.tokens, self.capacity) <= self.capacity):
+            return self
+        return other
 
     def _fits(self, ticket):
         if self._held_back(ticket):
             return False
         if ticket.prepare:
-            return self.active < self.seats and (self.max_queue > 0 or self.occupied < self.limit)
-        return self.occupied < self.limit and (not self.capacity or
-                self.reserved + min(ticket.tokens, self.capacity) <= self.capacity)
+            return self.active < self.seats and (self.max_queue > 0 or self.occupied < self.limit
+                                                 or any(place.occupied < place.limit for place in self.others))
+        return self._engine_for(ticket) is not None
 
     @property
     def busy(self):
@@ -206,11 +251,18 @@ class Scheduler:
         return candidates
 
     def _winner(self, order):
-        if not order or self.occupied >= self.limit and not order[0].prepare:
+        if not order:
             return None
         head = order[0]
         if self._fits(head):
             return head
+        if self.others and not head.prepare and not any(self._takes(place, head) for place in self.others):
+            # The first in line has to wait for the first engine. That is no reason to leave another one idle.
+            for ticket in order[1:]:
+                if not ticket.prepare and self._fits(ticket) and self._engine_for(ticket) is not self:
+                    return ticket
+        if self.occupied >= self.limit:
+            return None
         # Only fill a context gap with one small, ready model round. An
         # unprepared workflow has no reliable size. Aged requests drain first.
         if (self._protected is not None or head.prepare or self._held_back(head) or head.tokens > self.capacity
@@ -218,6 +270,10 @@ class Scheduler:
             return None
         budget = min(2048, self.capacity // 4, self.capacity - self.reserved)
         return next((t for t in order[1:] if not t.prepare and 0 < t.tokens <= budget and not self._held_back(t)), None)
+
+    @staticmethod
+    def _takes(place, ticket):
+        return place.limit and not ticket.first_only and place.engine.takes(ticket)
 
     @property
     def context_blocked_seconds(self):
@@ -259,13 +315,13 @@ class Scheduler:
         """Seconds until about half of the line has moved on, for a request that is turned away."""
         if not self._holds:
             return 1
-        return max(1, min(60, math.ceil(sum(self._holds) / len(self._holds) * self.waiting / 2 / self.limit)))
+        return max(1, min(60, math.ceil(sum(self._holds) / len(self._holds) * self.waiting / 2 / (self.limit + self._more))))
 
     def wait_for(self, position):
         """For a queue event: about how long the request at this position still has to wait, once it is known."""
         if not self._holds:
             return {}
-        return dict(wait_seconds=math.ceil(sum(self._holds) / len(self._holds) * position / self.limit))
+        return dict(wait_seconds=math.ceil(sum(self._holds) / len(self._holds) * position / (self.limit + self._more)))
 
     def check_capacity(self, ticket):
         if self._expired or getattr(self.backend, "configuring", False):
@@ -273,7 +329,7 @@ class Scheduler:
         available = self._fits(ticket) and not self._returning and self.active < self.seats
         must_wait = not available or self.waiting
         full = (must_wait and self.waiting >= self.max_queue
-                or self.active + self.waiting >= self.parallel + self.max_queue)
+                or self.active + self.waiting >= self.parallel + self._more + self.max_queue)
         # Nobody may have more places in the line than are still free. So one app that sends hundreds of
         # requests gets about half of them, a second one a quarter, and there is always room for the next person.
         own = (must_wait and not full and ticket.owner
@@ -296,8 +352,11 @@ class Scheduler:
         self._summaries.discard(ticket)
         self._background.discard(ticket)
         self._holds.append(time.monotonic() - ticket.granted)
-        self.reserved -= ticket.held
-        ticket.held = None
+        books = ticket.place or self
+        books.reserved -= ticket.held
+        if ticket.place:
+            ticket.place.occupied -= 1
+        ticket.held = ticket.place = None
 
     def _release(self, ticket):
         self._give_back(ticket)
@@ -316,7 +375,9 @@ class Scheduler:
                 ticket.ready.clear()
                 order = self._order()
                 winner = self._winner(order)
-                if winner is ticket:
+                # Another engine can stop being ready just now. Then the loop looks again.
+                engine = self._engine_for(ticket) if winner is ticket and not ticket.prepare else None
+                if winner is ticket and (engine or ticket.prepare):
                     if not returning:
                         if getattr(self.backend, "configuring", False):
                             raise QueueFull()
@@ -331,11 +392,16 @@ class Scheduler:
                             return
                     else:
                         self.parked -= 1
-                    if ticket is not order[0]:
-                        self._protected = order[0]
-                        self.context_bypasses += 1
-                    ticket.held = min(ticket.tokens, self.capacity)
-                    self.reserved += ticket.held
+                    if engine is self:
+                        if ticket is not order[0]:
+                            self._protected = order[0]
+                            self.context_bypasses += 1
+                    else:
+                        ticket.place = engine
+                        engine.occupied += 1
+                        engine.served += 1
+                    ticket.held = min(ticket.tokens, engine.capacity)
+                    engine.reserved += ticket.held
                     self.rotation.grant(ticket, self.busy)
                     ticket.granted = time.monotonic()
                     if ticket.workload == "summary":
@@ -442,7 +508,7 @@ class Scheduler:
         def worker():
             gen = None
             try:
-                rounds = _Rounds(self.backend, send, ticket.held is not None, opts.pop("quota", None), self.cost)
+                rounds = _Rounds(self.backend, send, ticket.held is not None, opts.pop("quota", None), self.cost, ticket.place)
                 if uses_tools:
                     gen = stream_with_tools(rounds, messages, cancel, **tool_opts, **opts)
                 else:
@@ -477,7 +543,9 @@ class Scheduler:
                 item = await q.get()
                 space.release()
                 if isinstance(item, tuple) and isinstance(item[0], threading.Event):
-                    grant, ticket.tokens, ticket.reply = item
+                    grant, round_ = item
+                    for name, value in round_.items():
+                        setattr(ticket, name, value)
                     written = 0
                     if ticket.prepare:
                         ticket.prepare = False
@@ -490,6 +558,7 @@ class Scheduler:
                         ticket.workload = "continuation"
                     await self._claim(ticket, returning=True, notify=ticket.notify)
                     ticket.notify = None
+                    grant.place = ticket.place
                     grant.set()
                     continue
                 if item is _END:

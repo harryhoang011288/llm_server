@@ -70,6 +70,10 @@ class Ticket:
     reply: float = math.inf  # tokens of `tokens` that are for the reply. If it gets longer, more context is reserved
     prepare: bool = False
     notify: object = None
+    pictures: bool = False
+    remote: bool = False      # the text may go to another server (routing.Peer)
+    first_only: bool = False  # another engine has just failed with it
+    place: object = None      # where it runs: overflow.Place, or None for the first engine
     size: int = 0  # bytes of the request that stay in memory while it waits
     background: bool = field(init=False)
     granted: float = 0.
@@ -85,7 +89,7 @@ class Ticket:
             "task_plan", "web", "kb_collections", "server_tools", "client_tools", "office"))
         if not prepare and options.get("quota"):
             options = {**options, "max_tokens": options["quota"].initial_output}
-        ticket = cls(owner, workload, prepare=prepare, size=request_size(messages))
+        ticket = cls(owner, workload, prepare=prepare, size=request_size(messages), pictures=has_picture(messages))
         if not prepare:
             ticket.tokens, ticket.reply = cost(messages, options) if cost else (estimate_tokens(messages, options), math.inf)
         return ticket
