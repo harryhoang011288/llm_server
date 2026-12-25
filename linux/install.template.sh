@@ -317,6 +317,7 @@ main() {
     VENV_PY="$INSTALL_DIR/venv/bin/python"
     mkdir -p "$INSTALL_DIR/engine" "$DATA_DIR/models" "$DATA_DIR/logs" "$DATA_DIR/knowledge"
     # Chats, passwords and keys are for nobody else on this machine. (Server mode sets the final permissions at the end.)
+    [ "$SERVER_MODE" = 1 ] || umask 077
     if [ "$SERVER_MODE" = 0 ] || [ ! -e "$cfg_path" ]; then
         chmod 700 "$DATA_DIR" 2>/dev/null || warn "$DATA_DIR belongs to another account: others on this machine may be able to read it."
     fi

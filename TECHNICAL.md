@@ -2857,8 +2857,8 @@ supervisor in this case.
 
 Install folder `~/.local/share/llm-server` (data in it unless `--data-dir`), a systemd **user** unit
 (`~/.config/systemd/user/llm-server.service`, same restart policy) when `systemctl --user` works,
-else a background supervisor. The data folder is open to its owner only (`700`), and the server's files too (`UMask=0077`,
-`umask 077` in `run.sh`), also backups in another folder. `--listen-all` binds 0.0.0.0 (no firewall change). No tray, no Tailscale
+else a background supervisor. The data folder is open to its owner only (`700`), and new files too (`umask 077` in
+`install.sh` and `run.sh`, `UMask=0077` in the unit), also backups in another folder. `--listen-all` binds 0.0.0.0 (no firewall change). No tray, no Tailscale
 helper.
 
 ### 23.4 Scripts
