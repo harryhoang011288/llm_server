@@ -5,7 +5,7 @@ host must ask for missing details before calling it, never write a cell instead.
 """
 import re
 
-from .office_excel_language import fold, read_clause, spoken_range
+from .office_excel_language import fold, intent_words, read_clause, spoken_range
 from .office_intent import mask_literals
 
 _ADDRESS = re.compile(r"(?<!\w)[a-z]{1,3}[1-9]\d{0,6}\b")
@@ -26,7 +26,7 @@ _STYLE = re.compile(
     r"colou?r|(?:green|red|blue|yellow|orange|pink) fill|highlight|freeze|frozen|pane[s]?|pin (?:row|column|the)|wrap(?:ping)?|"
     r"auto[ -]?fit|width|height|widen|resize|align(?:ment)?|cent(?:er|re)|borders?|outline|"
     r"number format|format(?:ting)?|currency|percentages?|decimal places?|rotate|text rotation|"
-    r"in dam|dam chu|in nghieng|gach chan|(?<!du lieu )mau|phong chu|co chu|font chu|nen (?:xanh|vang|do|trang)|"
+    r"in dam|boi dam|dam chu|in nghieng|chu nghieng|gach chan|(?<!du lieu )mau|phong chu|co chu|font chu|nen (?:xanh|vang|do|trang)|"
     r"to (?:do|vang|xanh|nen|dam|sang)|(?<!so )co dinh|ghim|dong bang|ngat dong|xuong dong|can (?:giua|trai|phai|le)|"
     r"canh (?:giua|trai|phai)|do rong|rong cot|chieu cao|duong vien|ke (?:vien|khung|bang)|dong khung|"
     r"dinh dang|kieu tien|chu so thap phan|xoay chu|to dam)\b")
@@ -67,7 +67,7 @@ _CALC = re.compile(r"\b(?:how many (?!rows?|columns?|sheets?|tabs?|records?)\w+ 
 _AUDIT = re.compile(r"\b(?:formulas?|formulae|cong thuc|broken references?|reversed subtraction|"
                     r"tham chieu|trace (?:its|the) inputs|lan nguoc|phep tru)\b")
 _PROJECT = re.compile(r"\b(?:if|hypothetically|what[- ]if|suppose|project(?:ed)?|projection|imagine|forecast|would|considering|du kien|dang tinh|"
-                      r"simulate|estimate|preview|gia su|gia dinh|du bao|neu|xem truoc|tinh thu|mo phong|uoc tinh)\b")
+                      r"simulate|model|estimate|preview|gia su|gia dinh|du bao|neu|xem truoc|tinh thu|mo phong|uoc tinh)\b")
 _PROJECTION = re.compile(r"\d+(?:[.,]\d+)? *(?:%|percent\b|phan tram\b)")
 _FILE = re.compile(r"\b(?:xlsx|new (?:workbook|spreadsheet|file)|separate (?:workbook|spreadsheet|file)|"
                    r"excel (?:file|workbook|extract|download|export)|file excel|bang excel|xuat ra excel|tep excel|tep rieng|file rieng|bang tinh moi|second workbook)\b")
@@ -111,6 +111,9 @@ def read_only(text):
         return "data_analyze"
     if not _ADDRESS.search(words):
         return
+    if (re.search(r"\b(?:raw|unformatted|original) (?:value|number|text)|\b(?:so|gia tri) (?:goc|tho)\b", words)
+            and re.search(r"\b(?:without|ignoring|ignore|bo qua|khong can)\b.{0,40}\b(?:format(?:ting)?|dinh dang)\b", words)):
+        return "excel_read"
     if (_READ.search(words) and re.search(
             r"\b(?:(?:include|including|keep|retain|giu|ke ca) .{0,40}(?:duplicates?|repeated|repeats|bi lap|trung lap)|"
             r"ghi (?:kem|ro) (?:ca )?(?:dia chi|ten o)|with (?:their|the) (?:cell )?addresses)\b", words)):
@@ -172,12 +175,22 @@ def classify(text, ordinary):
     """Prefer unambiguous task words over generic cell, chart, or new file cues."""
     if len(text) > 1800 or len(ordinary) > 1 and ordinary != [("excel_inspect",), ("data_aggregate",)]:
         return
-    words = fold(mask_literals(spoken_range(text)))
+    words = intent_words(mask_literals(spoken_range(text)))
     if _ADVICE.search(words) or re.search(r"\b(?:chart|bieu do|pivot|dashboard|docx|pptx|pdf|web|"
                                          r"rank|xep hang|summarize by|gop theo|top \d+|data profile)\b", words):
         return
     # Grouping language and a source ending in .xlsx are not output instructions.
     # An explicit ranked report, grouping command or save request keeps the existing workflow.
+    if (re.search(r"\b(?:xuat|luu|export|save)\b", words) and not _NO_OUTPUT.search(words)
+            and re.search(r"\b(?:nhung dong co|rows where|rows marked)\b", words)
+            and _FILE.search(words) and not re.search(r"\b(?:rank|sort|sap xep|xep hang|nhom|group)\b", words)):
+        return "data_filter"
+    if not _FILE_CHANGE.search(words):
+        if re.search(r"\b(?:list each once|each value once|moi gia tri .{0,12}mot lan)\b", words):
+            return "data_analyze"
+        if re.search(r"\b(?:sum|total|average|median|mean|minimum|maximum|tong(?! quan)|trung binh|trung vi|lon nhat|nho nhat)\b", words) and re.search(
+                r"\b(?:break out|broken down by|per order by|theo tung|trong tung|cho tung)\b", words):
+            return "data_analyze"
     if ordinary in ([("excel_create",)], [("excel_inspect",), ("data_aggregate",)]):
         from .office_intent import read_request
         if ((read_request(text) or re.search(r"\b(?:who|ai)\b", words)) and (_STAT.search(words) or _CALC.search(words))
@@ -248,7 +261,7 @@ def classify(text, ordinary):
     if _FORMULA.search(words) and cell and not _NO_OUTPUT.search(words) and not re.search(
             r"\b(?:as text|literal|exact text|verbatim|chuoi|van ban|nguyen van|did|has|if i|whether|if you)\b", words):
         if re.search(r"\b(?:add|set|make|enter|write|insert|put|use|place|need|apply|fill|"
-                     r"create|have|want|save|tao|nhap|chen|dat|dien|ghi|viet|luu|them|dung|cho|gan)\b", words):
+                     r"create|have|want|i[’\x27]d like|save|tao|nhap|chen|dat|dien|ghi|viet|luu|them|dung|cho|gan)\b", words):
             return "excel_batch"
     if re.search(r"\b(?:column|cot) [a-z]\b", words) and re.search(r"\b(?:distinct|different|khac nhau)\b", words):
         return "data_analyze"
@@ -332,7 +345,7 @@ def read_exception(text):
     """A trailing no-edit clause or conditional projection may be an explicit request to calculate."""
     if not text or len(text) > 1800:
         return False
-    words = fold(mask_literals(text))
+    words = intent_words(mask_literals(text))
     if unrelated_percentage(words) or _ADVICE.search(words) or re.search(
             r"\b(?:not now|ignore|cancel|never|do not (?!edit|save|apply|update|modify|change|fix)|"
             r"don['’]t (?!edit|update|save|apply|modify|change|fix|subtract|round)|without (?!edit|chang|sav|modif)|"
@@ -341,8 +354,8 @@ def read_exception(text):
             r"dung (?:tinh|xem|kiem tra|mo|phan tich|doc|dung)|khong lam|khoi (?:doc|mo|kiem tra|tinh))\b", words):
         return False
     if _PROJECTION.search(words) and _PROJECT.search(words) and not re.search(r"\b(?:chi dung|only use|just use|these numbers)\b", words):
-        return bool(re.search(r"\b(?:what|how|estimate|project|forecast|show|compare|preview|simulate|"
-                              r"tong|bao nhieu|may|nao|uoc tinh|du bao|tinh|xem|so sanh|du kien|du phong)\b", words))
+        return bool(re.search(r"\b(?:what|how|model|estimate|project|forecast|show|compare|preview|simulate|"
+                              r"tong|bao nhieu|may|nao|ra sao|thi sao|uoc tinh|du bao|tinh|xem|so sanh|du kien|du phong)\b", words))
     if _AUDIT.search(words) and _ADDRESS.search(words) and not _FORMULA.search(words):
         if re.search(r"\bcho (?:o )?[a-z]{1,3}\d+ la cong thuc\b", words):
             return False

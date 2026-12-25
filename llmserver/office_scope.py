@@ -212,7 +212,7 @@ _EDIT_CUES = {
     "data_aggregate": r"aggregate|rank|ranking|highest|lowest|top|bottom|group(?:ed)? by|sum|total|add up|average|count|"
                       r"nhóm theo|xếp hạng|cao nhất|thấp nhất|tổng|cộng|trung bình|đếm|"
                       r"(?:calculate|compute|export|save|tính|xuất|lưu) .{0,60}(?:mean|maximum|minimum|lớn nhất|nhỏ nhất)",
-    "data_filter": r"pull out .{1,80} (?:and )?save|"
+    "data_filter": r"send back a filtered copy|pull out .{1,80} (?:and )?save|"
                    r"pull (?:the )?rows|excel (?:extract|download|export)|export .{0,90} to (?:a |an )?(?:second|new|separate)|"
                    r"tách .{0,30}dòng|tải xuống bảng excel|xuất ra excel|xuat|luu|loc|chi gom|chi lay|i need a (?:new |separate )?\.?xlsx file with (?:only|just)|"
                    r"(?:tôi|mình) cần một tệp \.?xlsx (?:riêng |mới )?chỉ gồm|filter|sort|arrange .{0,80}alphabetically by|keep|only|just|lọc|sắp xếp|lưu riêng|"
@@ -246,7 +246,7 @@ _EDIT_CUES = {
                        r"dùng|tạo|soạn|thực hiện|mail merge (?!(?:was|worked|used|for|theory)\b)\w+|"
                        r"trộn thư (?!(?:là|có|được|cần)\b)\w+)",
     "word_apply_template": r"fill|populate|apply|điền|áp dụng|create|make|tạo",
-    "excel_batch": r"canh|thiet lap|làm|lam|ke khung|dong khung|xuong dong|bôi đậm|italicize|"
+    "excel_batch": r"i[’\x27]d like|thiet lap|làm|lam|ke khung|dong khung|xuong dong|bôi đậm|italicize|"
                    r"(?:allow|accept) only (?:numbers|dates)|chỉ cho phép (?:ngày|số)|enter|make|in đậm|apply|set|insert|put|place|add|format|create|build|append|replace|update|đặt|áp dụng|thêm|chèn|định dạng|"
                    r"tạo|cập nhật|thay|nhập|freeze|cố định|write|use|type|ghi|điền|viết|gán|đưa|gõ|"
                    r"have|want|save|bold|italic|italici[sz]e|highlight|shade|fill|colou?r|paint|cent(?:er|re)|align|auto[ -]?fit|resize|widen|wrap|"
@@ -266,7 +266,7 @@ _EDIT_CUES = {
     "pdf_redact": r"redact|mask|black out|che|bôi đen|ẩn",
     "ppt_edit_slide": r"put|reposition|bring|đưa|dời|kéo|dua|doi|keo|chuyen|"
                       r"edit|rename|retitle|set|change|update|make|use|give|sửa|đổi|move|chuyển",
-    "ppt_speaker_notes": r"leave|ghi|sửa|sua|"
+    "ppt_speaker_notes": r"use|dùng|leave|ghi|sửa|sua|"
                          r"add|set|write|update|replace|insert|put|change|thêm|chèn|viết|đặt|cập nhật|ghi vào|đổi|thay",
     "ppt_insert_chart": r"insert|add|place|put|chèn|thêm|đặt",
     "ppt_apply_template": r"apply|use|áp dụng|dùng",

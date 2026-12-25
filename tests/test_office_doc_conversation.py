@@ -15,6 +15,8 @@ def test_commitments(question):
 
 
 @pytest.mark.parametrize("question,target", [
+    ('In Board pack.docx, put “Đã duyệt” in the page footer, please.', "footer"),
+    ('Change the page header in Board pack.docx to “Đã duyệt”.', "header"),
     ('In Board pack.docx, could you change the footer to read “Đã duyệt” please?', "footer"),
     ('Đổi phần đầu trang của Board pack.docx thành “Đã duyệt” giúp mình nhé.', "header"),
     ('Please update table 3, row 4, column 1 in Board pack.docx to “Đã duyệt”.', "table:3,4,1"),
@@ -35,6 +37,10 @@ def test_global_replacement(question):
 
 
 @pytest.mark.parametrize("question,source,target", [
+    ("Move slide 4 to the very front of the presentation.", 4, 1),
+    ("Move the fifth slide into third place, please.", 5, 3),
+    ("Đưa slide 6 lên vị trí đầu tiên của bản trình chiếu nhé.", 6, 1),
+    ("Chuyen slide thu 8 len vi tri thu 5.", 8, 5),
     ("In Road map.pptx, could you move the sixth slide to the second position?", 6, 2),
     ('Move slide 5 in “Road map.pptx” to position 3.', 5, 3),
     ("Move slide 2 in Road map.pptx right before slide 6, please.", 2, 5),
@@ -47,6 +53,8 @@ def test_slide_order(question, source, target):
 
 
 @pytest.mark.parametrize("question", [
+    'For the sixth slide, use “See slide 4” as the speaker notes.',
+    'Ở slide thứ sáu, dùng câu “See slide 4” làm ghi chú.',
     'Could you put “See slide 4” in the notes for slide 6 in Workshop.pptx?',
     'Sửa ghi chú của slide 6 trong Workshop.pptx thành “See slide 4” nhé.',
 ])
@@ -94,6 +102,9 @@ def test_whole_document(question, file):
 @pytest.mark.parametrize("question,file", [
     ('In Draft.docx, replace “yes” with “no” in the footer only.', "Draft.docx"),
     ('Đổi chân trang thành “Mới” chỉ ở trang đầu tiên.', "Draft.docx"),
+    ('Set the page header to “A” on the first page only.', "Draft.docx"),
+    ('Use “Pause” as presenter notes for slide 5 if approved.', "Deck.pptx"),
+    ('Thay tat ca “A” thanh “B” tru vi du.', "Draft.docx"),
     ('Replace “A” with “B” and “C” with “D”.', "Draft.docx"),
     ('Replace “A” with “B” in paragraphs 1 and 2.', "Draft.docx"),
     ('Đổi mọi cụm “A” thành “B” trong bảng 2.', "Draft.docx"),
@@ -154,3 +165,24 @@ def test_ordinal_paragraph():
 def test_reverse_pdf_page_order(question):
     args = binding(plan(question, "Book.pdf"), "pdf_split")
     assert args["pages"] == [4, 2] and args["single_pdf"] is True
+
+
+@pytest.mark.parametrize("question", [
+    'Replace the whole fifth paragraph with “Chào bạn”.',
+    'Replace the 5th paragraph with “Chào bạn”.',
+    'Thay toàn bộ đoạn văn thứ năm bằng “Chào bạn”.',
+])
+def test_paragraph_as_replacement_target(question):
+    args = binding(plan(question, "Intro.docx"), "word_edit")
+    assert args["paragraph"] == 5 and args["text"] == "Chào bạn"
+
+
+@pytest.mark.parametrize("question,pages", [
+    ("Extract page 6 followed by page 2 as a single new PDF.", [6, 2]),
+    ("Tách trang 6 rồi đến trang 2 thành một PDF mới.", [6, 2]),
+    ("Save the first three pages as one PDF.", [1, 2, 3]),
+    ("Lưu ba trang đầu tiên ra một tệp PDF mới.", [1, 2, 3]),
+])
+def test_page_sequence(question, pages):
+    args = binding(plan(question, "Plan.pdf"), "pdf_split")
+    assert args["pages"] == pages and args["single_pdf"]

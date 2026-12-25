@@ -22,7 +22,7 @@ _SHEET = re.compile(
     rf"(?:^|\b(?:on|in|of|trong|tren|tai|o|cua|cho|vao) )(?:the )?(?:worksheet|sheet|tab|trang tinh|trang) (?!nha|nhe)"
     rf"({_LABEL})(?=\s|[,.:;?!]|$)|"
     rf"\b(?:on|in|of) (?:the )?(?!the\b)({_LABEL}) (?:worksheet|sheet|tab)\b|"
-    rf"\bon (?!(?:the|row|cell|range|column|all|top|sheet|this|a|screen|workbook)\b|{_CELL}\b)({_LABEL})(?= |[,.?!]|$)")
+    rf"(?<!turn )\bon (?!(?:the|row|cell|range|column|all|top|sheet|this|a|screen|workbook)\b|{_CELL}\b)({_LABEL})(?= |[,.?!]|$)")
 _HEADER = r"(?:(?:column )?headers?(?: row| cells?)?|headings?|(?:hang |dong |cac o |o )?tieu de(?: cot)?)"
 _COL = r"(?:columns?|cols?|cot)"
 _SPAN = rf"(?:{_COL} )?([a-z]{{1,2}}\s*:\s*[a-z]{{1,2}})|{_COL} (?:tu )?([a-z]{{1,2}} (?:to|through|den|toi) [a-z]{{1,2}})"
@@ -40,7 +40,7 @@ _TARGET = re.compile(
     rf"gia tri|{_CELL})\b){_NAME})(?= (?:as|theo|dang|kieu|thanh|in) ))\b")
 _STYLE_CUE = re.compile(
     r"\b(?:bold|boldface|italic\w*|underline\w*|fill|color|colour|highlight|background|font|shade|center\w*|"
-    r"centre\w*|align\w*|borders?|freeze|autofit|width|wide|wrap|currency|percentage|usd|vnd|decimals?|"
+    r"centre\w*|align\w*|borders?|freeze|autofit|width|wide|wrap(?:ping)?|currency|percentage|usd|vnd|decimals?|"
     r"freezing|dates?|ngay|tien viet|ngat|xuong|times new roman|calibri|pt|points?|line|"
     r"rotate|xoay|ghim|indent|height|cao|outline|format\w*|style|dam|nghieng|gach chan|mau|nen|can (?=trai|phai|giua|deu)|canh|vien|khung|co dinh|dong bang|"
     r"dinh dang|rong|co chu|phong|tien te|phan tram|thap phan|auto[ -]fit)\b")
@@ -97,6 +97,10 @@ def _selectors(raw, quoted):
         elif m["span"]:
             span = re.sub(rf"^{_COL} (?:tu )?", "", m[0])
             target = {"columns": re.sub(r"\s*:\s*| (?:to|through|den|toi) ", ":", span).upper()}
+        elif (m["header"] in ("headings", "headers", "tieu de") and len(targets) == 1
+              and re.fullmatch("[A-Z]+1:[A-Z]+1", targets[0].get("range", ""))):
+            # A subsequent reference to the headings keeps explicit row-one bounds.
+            target = targets[0]
         elif m["row"] or m["header"]:
             target = {"row": int(m["row"] or 1)}
         else:
@@ -144,7 +148,7 @@ _NEGATIVE = re.compile(
     r"(?:cac )?(?:(?:gia tri|so|o|khoan) )?am|(?:values?|numbers?) (?:below|less than) (?:zero|0)|"
     r"(?:gia tri|so) (?:duoi|nho hon) 0)\b")
 _FORMATS = [
-    ("usd", r"usd|us dollars?|dollars?|us currency"),
+    ("usd", r"usd|us dollars?|dollars?|us currency|do la my"),
     ("vnd", r"vnd|vietnamese dong|dong viet nam"),
     ("eur", r"eur|euros?"),
     ("currency", r"currency|tien te|tien"),
@@ -161,7 +165,7 @@ _OPTIONS = [
     ("italic", True, r"italics?|italici[zs]e|(?:in )?nghieng"),
     ("underline", True, r"underline(?:d)?|gach chan"),
     ("freeze", True, r"freeze|co dinh|dong bang|ghim"),
-    ("wrap", True, r"wrap(?:ping)?(?: text)?|ngat dong(?: tu dong)?|(?:tu )?xuong dong(?: tu dong)?"),
+    ("wrap", True, r"wrap(?:ping)?(?: text)?|(?:tu dong )?ngat dong(?: tu dong)?|(?:tu )?xuong dong(?: tu dong)?"),
     ("autofit", True, r"auto[ -]?fit|tu dong (?:dieu )?chinh (?:do )?rong|tu dong gian|vua noi dung"),
     ("borders", True, r"(?:thin |all |full )?borders?|(?:ke |tao |them )?(?:duong )?vien|ke khung"),
     ("bands", True, r"alternating row colors|banded rows|to mau xen ke"),
@@ -194,7 +198,8 @@ _LABELS = re.compile(
     r"\b(?:(?:product|driver|subject|customer|employee|student) names|"
     r"(?:order|product|customer|employee|student) (?:codes|ids)|"
     r"(?:fuel|fare|route|status) (?:fields|values|cells)|"
-    r"names|codes|ids|fields|notes|labels|ma (?:don|tuyen|lop|san pham)|ten (?:san pham|tai xe|mon)|"
+    r"names|codes|ids|fields|notes|labels|nhan|revenue|costs?|profits?|doanh thu|loi nhuan|chi phi|"
+    r"ma (?:don|tuyen|lop|san pham)|ten (?:san pham|tai xe|mon)|"
     r"trang thai|ghi chu|tien cuoc|nhien lieu|suc chua|departure|khoi hanh)\b")
 # A cell's content or existing appearance can be a predicate. Never
 # reinterpret that predicate as free text or a style to apply to every cell.
@@ -221,6 +226,17 @@ def _context(words):
     # Drop a reason for a display setting only if it contains no further targets
     # or actions. For example, a frozen header remains visible during scrolling.
     words = " ".join(_PRESERVE.sub("", words).split())
+    words = re.sub(r"^(?:(?:some |the |our |co (?:may |vai )?)?(?:[a-z]+ ){0,2}"
+                   r"(?:ids|codes|names|labels|notes|values|text|ma don|ma hang|ten|ghi chu|chu) "
+                   r"(?:are getting cut off|are cut off|bi khuat|bi cat)|"
+                   r"(?:i want (?:the )?|(?:minh|toi) muon (?:phan )?)"
+                   r"(?:margins?|totals?|profits?|headings?|labels?|prices?|costs?|lai|loi nhuan|doanh thu|gia|tong) "
+                   r"(?:to stand out|noi bat(?: hon)?))[.,] (?:ban |please )?"
+                   r"(?=(?:turn on|bat|wrap|make|boi|in dam|bold|highlight) )", "", words)
+    words = re.sub(r"[.?!,] (?:just (?:change|set) the currency format|"
+                   r"chi (?:doi|chinh) dinh dang tien te(?: thoi)?)$", "", words)
+    words = re.sub(r"^turn on (?:text wrapping|wrap text)\b", "wrap", words)
+    words = words.replace("so thap phan", "decimal") if not _PRECISION.search(words) else words
     words = re.sub(r"\b(?:show|display) (?=@\d+ as (?:dollars?|usd|vnd|percentages?|dates?)\b)", "format ", words)
     words = re.sub(r"\btu dong (?:dieu )?chinh (?:do )?rong\b", "autofit", words)
     words = re.sub(r" (?:for this [a-z]+ log|trong (?:tep|file|bang|trang|nhat ky)(?: [a-z]+)? nay)$", "", words)
@@ -592,8 +608,10 @@ _DEST = r"(?:(?:every|each|the) )?(?:(?:cells?|range) (?:in )?|(?:tung |cac )?(?
 _LIST = re.compile(rf"(?:(?:add|create|insert|set up|apply|put|tao|them|chen|dat) (?:a |mot )?{_DROPDOWN} "
                    rf"(?:to|in|for|on|vao|cho|o|trong) {_DEST}|"
                    rf"(?:make|give|turn) {_DEST} (?:into )?a {_DROPDOWN})")
-_CHOICES = re.compile(r"(?: (?:with|containing|gom|voi|bao gom)(?: (?:the )?(?:choices|options|values|"
-                      r"(?:cac )?(?:lua chon|gia tri)))?:? |: (?![a-z]{1,3}\d))")
+_CHOICES = re.compile(r"(?: (?:with|containing|gom|voi|bao gom)(?: (?:(?:the |cac )?"
+                      r"(?:(?P<count>two|three|four|hai|ba|bon|\d{1,2}) )?(?:choices|options|values|lua chon|gia tri)))?:? |"
+                      r" so (?:(?:staff|users|people|employees|they) )?can (?:pick|select|choose)(?: from)? |"
+                      r" de (?:(?:nhan vien|nguoi dung|moi nguoi) )?(?:co the )?chon |: (?![a-z]{1,3}\d))")
 _STOP = re.compile(r"(?:\. |,? (?:and |va )?)(?:block (?:anything else(?: from being typed in)?|other entries)|"
                    r"reject (?:other|invalid) (?:values|entries|input)|chan (?:luon )?(?:neu ai nhap )?gia tri khac|"
                    r"khong cho (?:phep )?nhap (?:gia tri )?khac)$")
@@ -614,6 +632,7 @@ def _dropdown(raw, quoted):
     words = _fold(raw)
     words = re.sub(r"(?:,? (?:nhe|nha|please|for me|giup minh|giup toi|duoc khong))+$", "", words.rstrip(" .!?"))
     words = _STOP.sub("", words)
+    words = re.sub(r" (?:as the only (?:choices|options|values)|thoi)$", "", words)
     if not (split := _CHOICES.search(words)):
         return
     prefix, options = raw[:split.start()], raw[split.end():len(words)]
@@ -635,6 +654,8 @@ def _dropdown(raw, quoted):
         return
     items = re.split(r",\s*(?:(?:and|or|và|va|hoặc|hoac) )?| (?:and|or|và|va|hoặc|hoac) ", options, flags=re.I)
     if not 2 <= len(items) <= 50:
+        return
+    if (count := split["count"]) and len(items) != (int(count) if count.isdigit() else _DIGITS[count]):
         return
     values = []
     for token in items:
@@ -686,6 +707,13 @@ def parse(text):
     words = _POLITE.sub("", words.strip(",.:!? "))
     words = re.sub(r"^dung ", "su dung ", words)
     words = _COURTESY.sub(" ", words).strip(",.:!? ")
+    if len(targets) == 1 and "range" in targets[0] and (off := re.fullmatch(
+            r"(?:take|remove|turn off|bo) (?:the )?(bold(?:face)?|italics?|underline|in dam|in nghieng|gach chan) "
+            r"(?:formatting )?(?:off |from |in |o |cho )?(?:range |vung |cells |cac o )?@0", words)):
+        key = {"in dam": "bold", "boldface": "bold", "in nghieng": "italic",
+               "italics": "italic", "gach chan": "underline"}.get(off[1], off[1])
+        change = dict(kind="style", **targets[0], **{key: False})
+        return "excel_batch", {"sheet": sheet, "changes": [change]}, ()
     if _FORBIDDEN.search(words) or re.fullmatch(
             r"(?:set|change|put|enter|doi|dat) (?:cell |o )?@\d+ (?:to|thanh|la|bang) [\w-]+", words):
         return

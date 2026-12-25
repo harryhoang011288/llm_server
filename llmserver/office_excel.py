@@ -424,7 +424,7 @@ _SOURCE = re.compile(
     rf"(?:(?:in|on|from|using|for|looking at|trong|tren|tu|voi|o|dung) (?:the )?(?:(?:file|tep|workbook) )?)?"
     rf"({_BOOK}(?= |[,:])|[\w-]+(?: [\w.-]+){{1,6}}\.xlsx(?=[,:]))[,:]? ")
 _INSIDE = re.compile(
-    rf" (?:in|from|of|using|trong|tren|tu|cua|o) (?:the )?(?:(?:file|tep|workbook) )?({_BOOK})(?=$|[, ]|[?.!]$)")
+    rf" (?:in|from|of|on|using|trong|tren|tu|cua|o) (?:the )?(?:(?:file|tep|workbook) )?({_BOOK})(?=$|[, ]|[?.!]$)")
 
 
 def _trim(text):

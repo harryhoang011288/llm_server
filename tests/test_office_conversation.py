@@ -89,3 +89,36 @@ def test_no_unrequested_audit(prompt):
 def test_assignment_keeps_its_destination():
     changes = bound("Cho ô D5 là công thức tính tổng D2:D4.", "excel_batch")["changes"]
     assert changes == [dict(kind="formula", cell="D5", formula="=SUM(D2:D4)", arithmetic=True)]
+
+
+@pytest.mark.parametrize("prompt", [
+    "For each Region, what's the lowest Cost?",
+    "Với mỗi nhóm Region thì Cost thấp nhất là bao nhiêu?",
+])
+def test_group_before_the_statistic(calculate, prompt):  # noqa: F811
+    assert dict(calculate(prompt)["rows"]) == {"East": 7, "West": 15}
+
+
+@pytest.mark.parametrize("prompt", [
+    "For rows where Region is East, what is the highest Sales?",
+    "Chỉ xét các đơn có Region là East thì Sales cao nhất là bao nhiêu?",
+])
+def test_filter_before_the_statistic(calculate, prompt):  # noqa: F811
+    assert calculate(prompt)["value"] == 20
+
+
+@pytest.mark.parametrize("prompt", [
+    "What if we cut Sales by 10% on every order in Report.xlsx?",
+    "Nếu cột Sales giảm 10% trong Report.xlsx thì sao?",
+])
+def test_scenario_target_is_the_changing_field(calculate, prompt):  # noqa: F811
+    result = calculate(prompt)
+    assert result["column"] == "Sales" and result["projected_total"] == 54
+
+
+@pytest.mark.parametrize("prompt", [
+    "Give me the raw number in C7 without currency formatting.",
+    "Cho minh so goc trong o C7, bo qua dinh dang tien te nhe.",
+])
+def test_raw_value_does_not_format(prompt):
+    assert bound(prompt, "excel_read")["cell_range"] == "C7"

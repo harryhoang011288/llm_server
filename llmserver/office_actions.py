@@ -28,7 +28,7 @@ _ORDINAL = "first second third fourth fifth sixth seventh eighth ninth tenth".sp
 _CARDINAL = "one two three four five six seven eight nine ten".split()
 _VI_NUMBER = "nhất hai ba tư năm sáu bảy tám chín mười".split()
 _NUMBERS = {word: n for words in (_ORDINAL, _CARDINAL, _VI_NUMBER) for n, word in enumerate(words, 1)}
-_NUMBERS.update({"đầu tiên": 1, "bốn": 4})
+_NUMBERS.update({"đầu tiên": 1, "đầu": 1, "một": 1, "bốn": 4})
 
 
 def positions(text, kind):
@@ -37,7 +37,7 @@ def positions(text, kind):
     pattern = (rf"\b(?:(\d{{1,6}})(?:st|nd|rd|th) {noun}|({'|'.join(_ORDINAL)}) {noun}|"
                rf"{noun}\s*(?:(?:#|no\.?|number|số|thứ)\s*)?(\d{{1,6}})|"
                rf"{noun} (?:number )?({'|'.join(_CARDINAL)})|"
-               rf"{noun} (?:thứ ({'|'.join(_VI_NUMBER)}|bốn)|(đầu tiên)))\b")
+               rf"{noun} (?:thứ ({'|'.join(_VI_NUMBER)}|bốn)|(đầu tiên|đầu)))\b")
     found = []
     for match in re.finditer(pattern, " ".join(text.casefold().split())):
         value = next(v for v in match.groups() if v)
@@ -49,7 +49,7 @@ def positions(text, kind):
 EXCLUSION = re.compile(
     r"\b(?:except|excluding|exclude|without|skip(?:ping)?|omit(?:ting)?|(?:leave|leaving|left) out|"
     r"(?:leave|leaving) .{1,50} out|apart from|other than|minus|remove|removing|"
-    r"trừ|bỏ qua|bỏ đi|loại bỏ|ngoại trừ|không (?:gồm|lấy|bao gồm|tính)|bo qua|ngoai tru)\b")
+    r"trừ|tru|bỏ qua|bỏ đi|loại bỏ|ngoại trừ|không (?:gồm|lấy|bao gồm|tính)|bo qua|ngoai tru)\b")
 
 
 def page_number(text, default=None):
@@ -65,6 +65,17 @@ def ordered_pages(instruction):
         raise ValueError("List only the pages to export.")
     instruction = re.sub(r"\b(?:one page (?:per (?:file|pdf)|each)|each page|mỗi trang (?:một|1) (?:tệp|file|pdf))\b",
                          " ", instruction)
+
+    # Convert a counted prefix to an inclusive range. A sequence marker such
+    # as "followed by" denotes the listed order, unlike an inclusive "to".
+    def prefix(match):
+        count = match[1] or match[2]
+        return "pages 1-" + (count if count.isdecimal() else str(_NUMBERS[count]))
+
+    instruction = re.sub(r"\b(?:first (\d{1,5}|" + "|".join(_CARDINAL) + r") pages|"
+                         r"(\d{1,5}|" + "|".join(_VI_NUMBER[1:]) + r"|bốn) trang đầu(?: tiên)?)\b", prefix, instruction)
+    instruction = re.sub(r"(?<=\d),? (?:followed by|then|rồi(?: đến)?|sau đó(?: là)?) (?=(?:page |trang )?\d)",
+                         ", ", instruction)
     explicit = positions(instruction, "page")
     if len(explicit) == 1 and not re.search(r"\d|\b(?:and|or|except|excluding|through|hoặc|và|đến|trừ)\b", instruction):
         return explicit
@@ -104,7 +115,7 @@ _MOVE_SLIDE = re.compile(
     r"(?:(?:position|slot|slide|vị trí|vi tri) )?([1-9]\d{0,2})")
 _STRUCTURE = re.compile(
     _REQUEST + r"(?:set|change|edit|update|replace|make|đặt|đổi|sửa|thay|cập nhật) (?:the )?(?:word )?"
-    r"(?:phần |nội dung )?(?:(header|footer|đầu trang|chân trang)(?: text)?|"
+    r"(?:page |phần |nội dung )?(?:(header|footer|đầu trang|chân trang)(?: text)?|"
     r"(?:table|bảng) ([1-9]\d{0,3}),? (?:row|hàng|dòng) ([1-9]\d{0,3}),? (?:column|cột) ([1-9]\d{0,3})) "
     r"(?:to(?: read| say)?|with|read|say|thành|là|bằng)")
 
@@ -119,17 +130,24 @@ def _edit_clause(text, suffix):
     text = re.sub(r"\b(?:in|of|trong|của) (?=(?:to|with|thành|bằng|đến|sang|về)\b)", "", text)
     text = re.sub(r"\b(?:giúp|giup|cho) (?:mình|tôi|minh|toi)\b", "", text)
     text = re.sub(r"(?:,? (?:for me|please|nhé|nhe|nha|được không)){1,3}[.!?]*$", "", text.strip())
-    text = re.sub(r"\b(?:number|số|thứ) (?=\d)|#(?=\d)", "", text)
-    return " ".join(text.strip(" .!?").split())
+    text = re.sub(r"\b(?:number|số|thứ|thu) (?=\d)|#(?=\d)", "", text)
+    text = " ".join(text.strip(" .!?").split())
+    if suffix == "docx":
+        # In the masked instruction the literal precedes the destination.
+        text = re.sub(r"\bput (?:in|into|as) (?:the )?(?:page )?(header|footer)$", r"set \1 to", text)
+    return text
 
 
 def _slide_move(text):
     clause = _edit_clause(text, "pptx").replace("trang chiếu", "slide")
+    clause = re.sub(r" (?:of (?:the |this )?(?:deck|presentation)|của (?:bài |bản )?(?:trình chiếu|thuyết trình))$",
+                    "", clause)
+    clause = re.sub(r"\bplace\b", "position", clause)
     clause = re.sub(r"\b(?:(" + "|".join(_ORDINAL) + r")|([1-9]\d{0,2})(?:st|nd|rd|th)) (slide|position)\b",
                     lambda m: m[3] + " " + (m[2] or str(_NUMBERS[m[1]])), clause)
     clause = re.sub(r"\b(slide|vị trí) (?:thứ )?(" + "|".join(_NUMBERS) + r")\b",
                     lambda m: m[1] + " " + str(_NUMBERS[m[2]]), clause)
-    clause = re.sub(r"\b(?:the front|the beginning|đầu tiên|đầu)\b", "position 1", clause)
+    clause = re.sub(r"\b(?:the (?:very )?(?:front|beginning|start)|đầu tiên|đầu)\b", "position 1", clause)
     if move := _MOVE_SLIDE.fullmatch(clause):
         source, relation, target = int(move[1]), move[2], int(move[3])
         # The original anchor shifts one place if the source preceded it.
@@ -173,13 +191,20 @@ def actions(text, extensions, *, literal=False):
                 extensions & TABLES and has(r"personalized invitations?|thư mời riêng")):
             steps.append("word_mail_merge")
         else:
-            if (has(r"replace|thay thế") or literal and has(
-                    r"(?:swap|change) (?:all|every|each)|(?:change|swap) .{0,40}(?:everywhere|throughout)|"
-                    r"(?:thay|đổi) (?:tất cả|toàn bộ|hết|mọi|cụm|từ)|đổi thành (?:ở )?(?:mọi|toàn)")) and not has(
-                        r"template|biểu mẫu|replace (?:the )?(?:paragraph|section)|(?:thay|đổi) (?:toàn bộ )?đoạn"):
+            # Replacing a whole paragraph sets that one target. Replacing a
+            # phrase inside it would require a scoped find operation instead.
+            paragraph = has(
+                r"replace (?:the )?(?:(?:entire|whole) )?(?:(?:" + "|".join(_ORDINAL)
+                + r"|\d+(?:st|nd|rd|th)) )?(?:paragraph|section)|(?:thay|đổi) (?:toàn bộ )?đoạn")
+            replace = has(r"replace|thay thế") or literal and has(
+                r"(?:swap|change) (?:all|every|each)|(?:change|swap) .{0,40}(?:everywhere|throughout)|"
+                r"(?:thay|đổi|doi) (?:tất cả|toàn bộ|hết|mọi|cụm|từ|tat ca|toan bo|het|moi)|"
+                r"đổi thành (?:ở )?(?:mọi|toàn)")
+            if replace and not paragraph and not has(r"template|biểu mẫu"):
                 steps.append("word_find_replace")
-            if not steps and has(r"edit|update|rewrite|change|set|replace|sửa|viết lại|đổi đoạn|thay (?:toàn bộ )?đoạn|cập nhật đoạn") and has(
-                    r"paragraph|section|đoạn|mục"):
+            if not steps and (paragraph or has(
+                    r"edit|update|rewrite|change|set|replace|sửa|viết lại|đổi đoạn|cập nhật đoạn") and has(
+                    r"paragraph|section|đoạn|mục")):
                 steps.append("word_edit")
             if has(r"add|insert|leave|attach|thêm|để lại") and has(r"comments?|nhận xét|bình luận"):
                 steps.append("word_add_comments")
@@ -239,7 +264,9 @@ def actions(text, extensions, *, literal=False):
                     and ("png" not in extensions or has(r"create|make|generate|tạo"))):
                 steps.append("chart_create")
             steps.append("ppt_insert_chart")
-        if has(r"add|set|write|update|replace|insert|put|change (?:the )?(?:speaker|presenter) notes?|"
+        literal_notes = literal and has(
+            r"use as (?:the )?(?:speaker|presenter) notes?|dùng (?:câu |đoạn |nội dung )?làm ghi chú")
+        if literal_notes or has(r"add|set|write|update|replace|insert|put|change (?:the )?(?:speaker|presenter) notes?|"
                r"(?:đổi|thay)(?: thế)? (?:toàn bộ )?(?:phần |nội dung )?ghi chú|"
                r"thêm|chèn|viết(?! gì)|đặt|cập nhật|ghi vào|ghi(?! chú)|sửa|leave") and has(
                 r"(?:speaker|presenter)(?:['’]s)? notes?|slide notes?|ghi chú|"
@@ -466,13 +493,15 @@ def bindings(chat, name):
                         "paragraph": 0, "section": "", "text": quoted[0]}
             if name == "word_edit" and re.search(r"\b(?:header|footer|đầu trang|chân trang|table|bảng)\b", instruction):
                 raise ValueError("Specify one Word target and one quoted text.")
-            indices = re.findall(r"(?:paragraph|đoạn)\s*(?:#|số)?\s*(\d{1,5})\b", instruction)
+            instruction = re.sub(r"\b(\d{1,5})(?:st|nd|rd|th) paragraph\b", r"paragraph \1", instruction)
+            indices = re.findall(r"(?:paragraph|đoạn(?: văn)?)\s*(?:#|số|thứ)?\s*(\d{1,5})\b", instruction)
             if name == "word_edit":
-                ordinals = re.findall(r"\b(?:(" + "|".join(_ORDINAL) + r") paragraph|đoạn thứ ("
+                ordinals = re.findall(r"\b(?:(" + "|".join(_ORDINAL) + r") paragraph|đoạn(?: văn)? thứ ("
                                       + "|".join(_VI_NUMBER) + r"|bốn))\b", instruction)
                 paired = ("word_add_comments",) in chat.stages
                 # A second literal can be the comment, never a second paragraph edit.
-                if (len(quoted) > (2 if paired else 1) or len(indices) + len(ordinals) > (2 if paired else 1)
+                if (EXCLUSION.search(instruction) or len(quoted) > (2 if paired else 1)
+                        or len(indices) + len(ordinals) > (2 if paired else 1)
                         or re.search(r"\b(?:paragraphs|các đoạn)\b|\d+\s*(?:[-–,]|and|or|và|hoặc)\s*\d+", instruction)):
                     raise ValueError("Edit one paragraph at a time.")
                 if ordinals:
@@ -492,7 +521,7 @@ def bindings(chat, name):
         bound["file_id"] = one({"pdf", "png", "jpg", "jpeg"} if name == "pdf_ocr" else {"pdf"})
         if name == "pdf_split":
             bound["single_pdf"] = bool(re.search(
-                r"\b(?:one (?:single )?pdf|a (?:single|new|separate) pdf|(?:as|to|into) a pdf|one (?:pdf )?file|"
+                r"\b(?:(?:one|a) (?:(?:single|new|separate) ){1,2}pdf|one pdf|(?:as|to|into) a pdf|one (?:pdf )?file|"
                 r"its own (?:file|pdf)|"
                 r"một (?:bản |tệp |file )?pdf|(?:bản |tệp |file )?pdf (?:mới|riêng)|chung một tệp)\b",
                 instruction))
@@ -547,6 +576,9 @@ def bindings(chat, name):
             if quoted:
                 raise ValueError("Move one slide without a separate text change.")
             return {**bound, "slide": move[0], "move_to": move[1], "title": "", "body": ""}
+        if (name == "ppt_speaker_notes" and re.search(r"\b(?:use as|dùng .{0,20}làm)\b", instruction)
+                and (not quoted or EXCLUSION.search(instruction))):
+            raise ValueError("Provide one quoted note.")
         if name in ("ppt_edit_slide", "ppt_speaker_notes") and re.search(
                 r"\b(?:move|reposition|di chuyển|dời|chuyển slide|chuyen slide)\b", instruction):
             raise ValueError("Specify a single slide move separately from text edits.")

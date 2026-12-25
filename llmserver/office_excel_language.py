@@ -33,7 +33,7 @@ _TAB = re.compile(rf"\b(?:on|from|in|of|at|trong|tren|cua|tai|o|vao) (?:the )?"
 _COL = re.compile(rf"\b(?:column|cot) ({_LABEL})")
 _BEFORE_COL = re.compile(rf"(?<!\w)({_LABEL}) column\b")
 _NO_VALUE = re.compile(r"^(?:the|each|a|my|this|is|la|co|bay|and|nay|cac|of|in|so|for|total|what|moi|ten|"
-                       r"be|would|new|was|are|our|of|in|the|their|these|on|my|its|value|values|trong|nay|nhat|cong|la|gia|so|tien|theo|them|"
+                       r"be|would|new|was|are|every|all|any|nhom|our|of|in|the|their|these|on|my|its|value|values|trong|nay|nhat|cong|la|gia|so|tien|theo|them|"
                        r"if|on|of|to|with|for|one|two|another|first|second|final|last|nhe|rows?|column|trong|tat|toan|nay|cua|sheet|here|cells?|gia|du|do|voi|only|used)$")
 _STATS = {
     "median": r"median|trung vi",
@@ -48,15 +48,15 @@ _STATS = {
 }
 _METRICS = {name: re.compile(r"\b(?:" + aliases + r")\b") for name, aliases in _STATS.items()}
 _FORMULA = re.compile(r"\b(?:formulas?|cong thuc)\b")
-_AUDIT = re.compile(r"\b(?:explain|what (?:do|does)|walk me through|break down|check|audit|review|"
+_AUDIT = re.compile(r"\b(?:explain|what (?:do|does)|how does|walk me through|break down|trace|check|audit|review|"
                     r"verify|look for|errors?|broken|references?|inspect|giai thich|kiem tra|ra soat|tham chieu|"
                     r"soat|nham|loi|tinh gi|lam gi|nghia la gi)\b")
 _PROJECTION = re.compile(r"(?<![\w.,+-])(\d{1,5}(?:[.,]\d{1,4})?) *(?:%|percent\b|phan tram\b)")
 _UP = re.compile(r"\b(?:rais(?:e|es|ed)|up|ris(?:e|es)|rose|increas(?:e|es|ed|ing)|higher|more|grow|grew|"
                  r"grows|jumped|improved|boost(?:ed)?|uplift|hike|tang|cao hon|cong them)\b")
-_DOWN = re.compile(r"\b(?:cut|trimmed|cutting|dip|cat|down|drop(?:s|ped)?|fall(?:s)?|fell|lose|lower(?:ed)?|decreas(?:e|ed|es|ing)|"
+_DOWN = re.compile(r"\b(?:cut|trimmed|cutting|dip|cat|down|drop(?:s|ped)?|fall(?:s|ing)?|fell|lose|lower(?:ed)?|decreas(?:e|ed|es|ing)|"
                    r"less|reduc(?:e|ed|tion)|discount|declin(?:e|es)|giam|bot|thap hon)\b")
-_READ_CONTEXT = re.compile(r"\b(?:if|preview|project(?:ion|ed)?|would|what[- ]if|simulate|hypothetical|"
+_READ_CONTEXT = re.compile(r"\b(?:if|preview|model|project(?:ion|ed)?|would|what[- ]if|simulate|hypothetical|"
                            r"scenario|imagine|hypothetically|suppose|in chat|without changing|what happens|neu|gia su|gia dinh|"
                            r"du kien|xem truoc|tinh thu|mo phong|se la|thi sao|khong (?:can )?sua)\b")
 _EXCLUSION = re.compile(
@@ -86,11 +86,11 @@ _GUIDE = re.compile(r"\b(?:how (?:do|would|should|can|could) (?:we|i|you)|how to
 _READ_NOTE = re.compile(
     r"(?:[,.;!?] *| +)(?:please )?(?:(?:do not|don['’]t|without|no need to) "
     r"(?:chang(?:e|ing)|modify|modifying|edit(?:ing)?|sav(?:e|ing)|writ(?:e|ing)|touch(?:ing)?|creat(?:e|ing)|export(?:ing)?)"
-    r"(?: (?:a|the|new|this|to|my|any|anything|file|copy|workbook|sheet|spreadsheet|excel|it|them|original|data|values)){0,6}|"
+    r"(?: (?:a|the|new|this|to|my|any|anything|file|copy|workbook|sheet|spreadsheet|excel|it|them|original|data|values|changes)){0,6}|"
     r"(?:don['’]t|do not) save anything,? i just need to know|"
     r"(?:leave|keep) (?:the |my )?(?:file|workbook|sheet|spreadsheet|original) (?:as is|as it is|unchanged|intact)|"
     r"(?:dung|khong|khong can) (?:chinh sua|sua|ghi|doi|thay doi|chinh|luu|tao|xuat)"
-    r"(?: (?:file|tep|excel|bang|tinh|ban|goc|gi|du|lieu|nhe|nha|moi|nao|ca)){0,6}|"
+    r"(?: (?:file|tep|excel|bang|tinh|ban|goc|gi|du|lieu|nhe|nha|moi|nao|ca|thay doi|vao)){0,6}|"
     r"(?:no (?:changes|edits|file needed|workbook changes)|leave (?:the )?(?:file|sheet|workbook|data) alone|"
     r"kh[oô]i (?:luu|gui|chinh|sua) (?:gi ca|bang nha|file)|giu nguyen (?:du lieu goc|bang nhe))|"
     r"(?:don['’]t|do not) (?:update|fix|apply|edit) (?:the log|it|anything)|"
@@ -109,10 +109,10 @@ def _name(text, match):
     return text[match.start(n):match.end(n)].strip("'“”\"")
 
 
+_CHANGE_HEADER = r"\b(?:increas(?:e|ed|ing)|decreas(?:e|ed|ing)|cut|raise|raised|reduce|reduced|tang|giam) (?:the )?"
 _HEADER_CUES = (
     r"\b(?:total|sum|average|mean|median|min|max|minimum|maximum|combined|lowest|highest|largest|"
     r"smallest|distinct|unique|tong(?: cong)?|trung binh|trung vi|cong) (?:of |for |in |cua )?",
-    r"\b(?:increas(?:e|ed|ing)|decreas(?:e|ed|ing)|cut|raise|raised|reduce|reduced|tang|giam) (?:the )?",
     r"\b(?:use|based on|according to|dua vao|trong|in|from|of|each|moi|tung|if|neu|gia su|cot|ma) ",
 )
 _AFTER_HEADER = re.compile(r" (?:values?|figures?|come to|goes|went|tang|giam|rose|fell|grows|cao nhat|thap nhat|"
@@ -124,7 +124,7 @@ def _header(text, body):
     # Prefer the explicitly changed quantity over a later description of the result.
     cues = _HEADER_CUES
     if _PROJECTION.search(body):
-        cues = (r"\b(?:each|tung(?: gia tri)?|moi) ", *cues)
+        cues = (_CHANGE_HEADER, r"\b(?:each|every|tung(?: gia tri)?|moi) ", *cues)
     for pattern in (*cues, r"\b"):
         found = []
         for m in re.finditer(pattern + r"([a-z][\w-]*)\b", body):
@@ -260,20 +260,25 @@ def spoken_range(text):
 
 
 _SUBSET = re.compile(
-    r",? (?:where |when |if |(?:only )?for (?:the )?(?:rows|orders|records) (?:where|with) |"
+    r",? (?:where |when |if |(?:only )?(?:for|on) (?:the )?(?:rows|orders|records) (?:where|with) |"
     r"(?:chi )?(?:tinh )?(?:(?:cho|voi|cua|trong) )?(?:cac |nhung )?(?:dong|hang|don hang|don) (?:ma |co )?|"
     r"khi |voi dieu kien |neu )(?P<condition>.+)$")
+_GROUP_FIRST = re.compile(
+    rf"(?:(?:for|in) each |(?:o |voi |cho |theo )?(?:tung|moi) (?:nhom )?)({_LABEL})(?: category)?(?:,| thi)? ")
+_FILTER_FIRST = re.compile(
+    r"(?:(?:only )?for (?:the )?(?:orders|rows|records) (?:where|with)|"
+    r"(?:neu )?(?:chi )?(?:tinh|xet|lay) (?:cac |nhung )?(?:dong|don|don hang|hang) co) (.+?)(?:,| thi) ")
 _GROUP_BY = re.compile(
-    rf",? (?:by|per|for each|broken down by|theo(?: tung)?|cho (?:tung|moi)|cua (?:tung|moi)) "
-    rf"(?:the |cot )?({_LABEL})(?: column)?$")
+    rf",? (?:by|per|for each|in each|broken down by|theo(?: tung)?|cho (?:tung|moi)|cua (?:tung|moi)) "
+    rf"(?:the |cot )?({_LABEL})(?: column| category)?$")
 _ASK = re.compile(
-    r"(?:(?:what(?: is| are|['’]s)|how much(?: is| was| does)?|what do we get for|give me|tell me|show me|i need|"
+    r"(?:(?:what(?: is| are| does|['’]s)|how much(?: is| was| does)?|what do we get for|give me|get me|tell me|show me|i need|just need|"
     r"figure out|work out|check|find|calculate|compute|cho (?:toi|minh) (?:biet|xem|xin)|"
     r"lay|tinh|xem|tim|dem) (?:(?:giup|ho|cho|gium) (?:minh|toi|em) )?){0,2}")
 _SUMMARY = re.compile(
     rf"(?:the |our |gia tri )?({'|'.join(_STATS[k] for k in ('sum','mean','median','max','min'))}) "
     r"(?:(?:giup|ho|cho|gium) (?:minh|toi|em) )?(?:of |for |in |across |cua |trong )?(?:the |our )?"
-    rf"(?:column |cot )?({_LABEL})(?: column)?")
+    rf"(?:column |cot )?({_LABEL})(?: column| figure| value)?")
 _POST_SUMMARY = re.compile(
     rf"(?:the |our |cot )?({_LABEL})(?: column)? (?:is |co gia tri |la )?"
     r"(total|totals|average|mean|median|adds? up to|trung binh|binh quan|trung vi|cao nhat|thap nhat|lon nhat|nho nhat)")
@@ -291,8 +296,20 @@ def _summary(text, words):
     """Bind one complete column calculation, including a group or a row condition."""
     from .office_excel_filters import predicates
     end = len(words.rstrip("?!., "))
-    ask = _ASK.match(words).end()
     options = {}
+    vi = bool(re.search(r"\b(?:dong|hang|cot|khi|voi|tinh|neu|don)\b", words))
+    start = 0
+    if group := _GROUP_FIRST.match(words):
+        if _NO_VALUE.fullmatch(group[1]):
+            return
+        options["group_by"] = [_name(text, group)]
+        start = group.end()
+    elif condition := _FILTER_FIRST.match(words):
+        if not (rules := predicates(text[slice(*condition.span(1))], vi)):
+            return
+        options.update(rules)
+        start = condition.end()
+    ask = _ASK.match(words, start).end()
     # Each suffix must consume an entire qualifier. Never leave an unmatched
     # comparison for the looser single-column grammar to silently ignore.
     for _ in range(4):
@@ -301,12 +318,12 @@ def _summary(text, words):
             end = ask + m.start()
         elif "group_by" not in options and (m := _GROUP_BY.search(body)):
             if _NO_VALUE.fullmatch(m[1]) or (m[0].startswith(" per ") and m[1] in (
-                    "unit", "day", "hour", "month", "year", "person")):
+                    "unit", "day", "hour", "month", "year", "person", "order", "record", "row")):
                 return
             options["group_by"] = [_name(text[ask:end], m)]
             end = ask + m.start()
         elif "filters" not in options and (m := _SUBSET.search(body)):
-            rule = predicates(text[ask+m.start("condition"):end], bool(re.search(r"\b(?:dong|hang|cot|khi|voi|tinh)\b", words)))
+            rule = predicates(text[ask+m.start("condition"):end], vi)
             if not rule:
                 return
             options.update(rule)
@@ -330,17 +347,24 @@ def _summary(text, words):
     return dict(kind=kind, column=col, arithmetic=True, **options)
 
 
+def intent_words(text):
+    # Khoản is a noun (amount or item), khoan can suspend an action.
+    # Preserve character offsets and literal header names for extraction.
+    return fold(re.sub(r"\bkhoản\b", "items", text, flags=re.I))
+
+
 def conversational(question):
     """A calculation or review must have a single explicit operand and preserve its qualifiers."""
     if len(question) > 1800:
         return
     text = spoken_range(read_clause(question.strip()))
-    words = fold(text)
+    words = intent_words(text)
     if exclusion(text):
         return
     if summary := _summary(text, words):
         return Request("data_analyze", "", dict(analysis=summary)).plan()
-    if re.search(r"\b(?:where|when(?! you add )|(?<!truoc )khi|voi dieu kien)\b", words) and not (
+    if (_GROUP_FIRST.match(words) or _FILTER_FIRST.match(words) or re.search(
+            r"\b(?:where|when(?! you add )|(?<!truoc )khi|voi dieu kien|cac don co|nhung don co)\b", words)) and not (
             _FORMULA.search(words) or _PROJECTION.search(words)):
         return
     # A bare multiword metric needs one complete operand; never
@@ -358,7 +382,7 @@ def conversational(question):
     if _PROJECTION.search(words):
         if re.search(r"\b(?:unchanged|stays?|held|fixed|constant|giu nguyen|khong doi|no change)\b", words):
             return
-        words = re.sub(r"\b(?:thay doi the nao|would we save|we['’]d save|without editing|do not apply it|don['’]t apply it|"
+        words = re.sub(r"\b(?:thay doi (?:the nao|ra sao)|would we save|we['’]d save|without editing|do not apply it|don['’]t apply it|"
                        r"don['’]t update the log|chua ap dung vao file|no export|dung cap nhat nhat ky)\b",
                        lambda m: ("would" if "save" in m[0] else "").ljust(len(m[0])), words)
     if _GUIDE.search(words) or re.search(r"\b(?:tong quan|conceptually|lesson|steps|can.t see)\b", words) or re.search(
@@ -543,13 +567,17 @@ def formula_edit(question):
                  r"ngan sach|so du|gia tri|ket qua)(?: (?:[a-z]+ )?(?:trung binh|cao nhat|thap nhat|lon nhat|nho nhat|re nhat))?|"
                  r"(?:ty le|phan tram)(?: [a-z]+ (?:da )?(?:co nguoi )?(?:dang ky|su dung|dat|mua))?|"
                  r"(?:so )?(?:km|lit|kg) (?:di duoc )?(?:moi|tren) (?:lit|km|kg))")
+    if "/" in expression:
+        metric = (rf"{metric}(?: (?:rate|ratio|percentage|per (?:unit|item|person|order|day|product)))?")
+        vi_metric = (rf"(?:ty (?:suat|le) )?{vi_metric}"
+                     r"(?: (?:tren )?moi (?:don vi|san pham|nguoi|ngay|don hang))?")
     description = rf"(?:{metric}|{vi_metric})"
     tail = (r"(?: (?:as|lam|duoi dang|giu duoi dang|and leave it as) (?:an? |the )?(?:working |excel )?"
             rf"(?:formula|cong thuc)(?: chay duoc| for a cross-check| theo doi {vi_metric})?|"
             r" so (?:the )?(?:[a-z]+ )?(?:total|result|balance|value|it) updates automatically|"
             r" de (?:tong(?: [a-z]+){0,2}|ket qua|so du|gia tri) tu cap nhat|"
             r" de o nay tu tinh tong|"
-            rf" (?:to show|to calculate|for|so i can see) {metric}"
+            rf" (?:to show|to calculate|to get|for|so i can see) {metric}"
             r"(?: at (?:full|maximum) capacity| on the first (?:order|trip|item))?|"
             rf" de (?:tinh|hien|theo doi|minh xem) {vi_metric}(?: cua (?:don|chuyen|muc) dau tien)?)?")
     if "+" in expression:
@@ -566,7 +594,7 @@ def formula_edit(question):
               rf"{target} (?:please |hay )?{_INSERT} {formula} EXPR")
     explicit = (rf"{_INSERT} (?:{value} {target}|{target} (?:to |as |bang |la |thanh )?{value})|"
                 rf"{target} (?:please |hay )?{_INSERT} {value}|"
-                rf"(?:make|cho|have) (?:cell |o )?DEST (?:calculate|track|tinh|dung) (?:{description} "
+                rf"(?:make|cho|have|i(?:['’]d| would) like|i want) (?:cell |o )?DEST (?:to )?(?:calculate|track|tinh|dung) (?:{description} "
                 rf"(?:with|using|bang|by entering) )?{value}(?: in that cell)?|"
                 rf"(?:add|make the sheet calculate|cho bang tu tinh) {description} {target} (?:using|bang) {value}|"
                 rf"(?:i want|i need) {target} to contain {value}")

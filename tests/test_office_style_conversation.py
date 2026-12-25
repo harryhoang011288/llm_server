@@ -145,3 +145,33 @@ def test_quoted_choice_is_data():
 def test_explicit_calculation_label(prompt, formula):
     assert parse(prompt) == ("excel_batch", dict(sheet="", changes=[
         dict(kind="formula", cell="C7", formula=formula, arithmetic=True)]), ())
+
+
+@pytest.mark.parametrize("prompt,change", [
+    ("Some product names are cut off. Turn on text wrapping for B3:B8.", dict(kind="style", range="B3:B8", wrap=True)),
+    ("Bỏ in nghiêng ở vùng F4:F9.", dict(kind="style", range="F4:F9", italic=False)),
+    ("Take the bold off B2:D2.", dict(kind="style", range="B2:D2", bold=False)),
+    ("Make A1:C1 bold and center the headings.", dict(kind="style", range="A1:C1", bold=True, alignment="center")),
+    ("Định dạng các ô chi phí G2:G30 theo tiền đô la Mỹ.", dict(kind="style", range="G2:G30", format="usd")),
+    ("Add a dropdown in C2:C4 so users can select West or East.",
+     dict(kind="validation", range="C2:C4", values=["West", "East"])),
+    ("Thêm danh sách chọn cho C2:C4 với ba lựa chọn A, B và C thôi.",
+     dict(kind="validation", range="C2:C4", values=["A", "B", "C"])),
+    ("I'd like D7 to calculate the cost per item with the formula =B7/C7.",
+     dict(kind="formula", cell="D7", formula="=B7/C7", arithmetic=True)),
+    ("Điền công thức =B7/C7 vào D7 để tính chi phí trên mỗi người.",
+     dict(kind="formula", cell="D7", formula="=B7/C7", arithmetic=True)),
+])
+def test_conversational_edits(prompt, change):
+    assert parse(prompt) == ("excel_batch", dict(sheet="", changes=[change]), ())
+
+
+@pytest.mark.parametrize("prompt", [
+    "Add a dropdown in C2:C4 with three options West and East.",
+    "Tạo danh sách chọn cho C2:C4 với hai lựa chọn A, B và C.",
+    "Remove bold from A1:B1 when approved.",
+    "Bỏ in đậm ở vùng A2:A5 và đổi tên trang.",
+    "Set D7 to =B7/C7 to get cost per item for confirmed orders.",
+])
+def test_partial_instructions_stay_unbound(prompt):
+    assert parse(prompt) is None

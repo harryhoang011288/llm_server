@@ -415,6 +415,8 @@ def action_text(text):
     # Counts already provided in the chat and paper exercises don't
     # authorize an attachment lookup. Check before dropping the context.
     plain = mask_literals(text)
+    if re.search(r"\b(?:general difference between|in general,? what|khác nhau thế nào về lý thuyết)\b", plain):
+        return ""
     if _PENDING_APPROVAL.search(plain) or re.search(
             r"\b(?:remind me to|(?:nhắc|nhac) (?:tôi|mình|toi|minh) (?:nhớ|nho|kiểm tra|kiem tra|làm|lam))\b", plain):
         return ""
