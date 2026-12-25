@@ -136,7 +136,7 @@ def test_routing_corpus():
 
 
 def test_every_public_tool_is_in_one_area():
-    assert sorted(name for names in AREAS.values() for name in names) == sorted(FAMILIES)
+    assert sorted(name for names in AREAS.values() for name in names) == sorted([*FAMILIES, "search_knowledge_base"])
 
 
 def test_schema_budget():

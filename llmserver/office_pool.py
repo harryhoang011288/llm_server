@@ -53,6 +53,7 @@ AREAS = {
     "web": ("web_research", "web_extract", "web_verify_claims", "web_export", "web_monitor_changes"),
     "work": ("process_meeting", "draft_email", "summarize_email", "extract_invoices", "reconcile_expenses",
              "create_project_timeline"),
+    "knowledge": ("search_knowledge_base",),  # not an Office tool: knowledge_mcp.py
 }
 PUBLIC = {op: name for name, modes in FAMILIES.items() for op in modes.values()}
 MODE = {op: mode for modes in FAMILIES.values() for mode, op in modes.items()}

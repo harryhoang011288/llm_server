@@ -83,6 +83,7 @@ llmserver/               The application, one module per area:
   selfcheck.py             The self-check's checks (engine, model, draft, embeddings, disk, backups, HTTPS)
   websearch.py             Brave/DuckDuckGo, safe_get + public_ip (SSRF guard), WEB_TOOL
   knowledge.py             KnowledgeBase, chunk_text, docs_tool
+  knowledge_mcp.py         search_knowledge_base, the document search offered on /mcp beside the Office tools
   grounding.py             bounded document ranking, local follow-ups, excerpt filtering and compact evidence
   tools.py                 Tool limits, Tool, ToolContext, AttachedFile
   tool_files.py            FileStore (files tools read and write)
@@ -174,6 +175,7 @@ tests/fakes/             fake_llama_server.py, fake_hf.py, fake_search.py, fake_
 tests/test_chat.py       Chat, files, queue/parallel, Ollama, embeddings, engine flags, settings
 tests/test_auth.py       PC-only default, sessions, lockout (slow), keys, members, limits, private chats
 tests/test_search_models_kb.py  Web search loop, model manager, knowledge base
+tests/test_knowledge_mcp.py  Document search on /mcp: what a real MCP client finds, and who may search what
 tests/test_ops.py        Watchdogs, supervisor, tray logic + engine updater, installer build, PowerShell parse
 tests/test_ui.py         Playwright smoke tests (marker: browser)
 tests/test_server_mode.py  Proxy port, password rules, lockout persistence, VRAM presets, backups/restore, service supervisor

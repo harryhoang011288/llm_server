@@ -12,9 +12,24 @@ from . import state as shared
 from .extract import MAX_FILE_BYTES, TEXT_EXTS
 
 
+async def find_passages(deps, request, query, collections, k, floor=None):
+    """One search for an app, within its limits and recorded as usage. The caller has checked `collections`."""
+    cost = len(query) // 4 + 1
+    await deps.enforce(request)
+    await deps.reserve(request, cost=cost, endpoint="kb search")
+    t0 = time.time()
+    try:
+        found = await asyncio.to_thread(shared.KB.search, query, collections, k, floor)
+    except BaseException:
+        await deps.rec(request, "knowledge base", "kb search", ok=False)
+        raise
+    await deps.rec(request, "knowledge base", "kb search", cost, 0, int((time.time() - t0) * 1000))
+    return found
+
+
 def register(app, deps):
     """Adds these endpoints to app; deps holds the shared objects and helpers (see api.build_app)."""
-    embedder, user_of, rec, enforce = deps.embedder, deps.user_of, deps.rec, deps.enforce
+    embedder, user_of = deps.embedder, deps.user_of
     allowed_collections, owner_only = deps.allowed_collections, deps.owner_only
 
     # ---------------------------------------------------------- knowledge base
@@ -126,14 +141,4 @@ def register(app, deps):
         colls = [c for c in colls if c in allowed] if isinstance(colls, list) else allowed
         if not colls:
             return {"query": q, "results": []}
-        await enforce(request)
-        await deps.reserve(request, cost=len(q) // 4 + 1, endpoint="kb search")
-        t0 = time.time()
-        try:
-            res = await asyncio.to_thread(kb().search, q, colls, k, floor)
-        except BaseException:
-            await rec(request, "knowledge base", "kb search", ok=False)
-            raise
-        await rec(request, "knowledge base", "kb search", len(q) // 4 + 1, 0,
-                        int((time.time() - t0) * 1000))
-        return {"query": q, "results": res}
+        return {"query": q, "results": await find_passages(deps, request, q, colls, k, floor)}

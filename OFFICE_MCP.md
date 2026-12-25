@@ -18,9 +18,43 @@ names from the [tool catalog](#tool-catalog), or both.
 http://127.0.0.1:8000/mcp?tools=files,data,create_report
 ```
 
-The areas are `files`, `data`, `documents`, `pdf`, `slides`, `web` and `work`. Discovery lists
-only those tools and a call to any other one is refused. This never adds permissions. An unknown
-name returns HTTP 400.
+The areas are `files`, `data`, `documents`, `pdf`, `slides`, `web`, `work` and `knowledge`.
+Discovery lists only those tools and a call to any other one is refused. This never adds
+permissions. An unknown name returns HTTP 400.
+
+## Search the knowledge base
+
+`search_knowledge_base` finds passages in the [knowledge base](README.md#knowledge-base), the
+collections of documents an admin adds under **Settings > Knowledge base…**. Use `/mcp?tools=knowledge`
+for an app that needs nothing else.
+
+```json
+{"name":"search_knowledge_base","arguments":{"query":"nghỉ phép bao nhiêu ngày","collection":"Company","max_results":3}}
+```
+
+| Field | Meaning |
+|---|---|
+| `query` | What to look for, up to 1,000 characters. English or Vietnamese. Words also match without their accents, except those with `đ`. |
+| `collection` | Optional. Search only this one. Offered when the account can search more than one. |
+| `max_results` | Optional, 1 to 10 passages (default 5). |
+
+Each passage has its `document`, `collection`, `text` and, for a PDF, `page`. An exact code in the
+query, such as `E731`, must appear in the passage or the document's name, as in web chat. With no match
+the list is empty and a note says so. For scores and document IDs use
+[`POST /v1/kb/search`](TECHNICAL.md#7-http-api-reference).
+
+An account finds only what it can search in web chat:
+
+- The tool is listed only when the account has a collection to search. Members need **Docs** in their
+  limits and see only their own collections, by name too.
+- It needs neither uploads nor the Office tools, so a member without those can still search.
+- A key with chosen permissions needs `mcp:invoke` and `knowledge:search`. These two alone give an app
+  document search and no Office tools. Older keys without chosen permissions can search too.
+- A search counts toward the account's and the key's token and request limits. Over a limit it returns
+  `QUOTA_EXCEEDED` or `RATE_LIMITED`.
+
+`search_content` is a different tool. It looks for an exact phrase in files that were uploaded for a
+task, by their file IDs.
 
 ## Call limit and log
 
@@ -28,8 +62,9 @@ Each account can make 120 tool calls a minute through `/mcp`. A call over the li
 `RATE_LIMITED` with the seconds to wait. Set `mcp_calls_per_minute` in `config.json` to change
 the limit, or to `0` to turn it off. Web chat is not counted.
 
-The server prints one line for each Office tool call, from web chat or `/mcp`, with the account
-ID, the operation and whether it succeeded. Arguments and file contents are not logged.
+The server prints one line for each Office tool call, from web chat or `/mcp`, and each document
+search on `/mcp`, with the account ID, the operation and whether it succeeded. Arguments and file
+contents are not logged.
 
 ## Use the tools in web chat
 
@@ -366,8 +401,9 @@ model once more for missing text or changed numbers before saving a document.
 
 ## Tool catalog
 
-Discovery lists **35 public tools** for an unrestricted account. There are 62 operations
-across the catalog, including 16 tools with multiple modes. Parentheses in a table indicate a separate
+Discovery lists **35 public Office tools** for an unrestricted account, and
+[`search_knowledge_base`](#search-the-knowledge-base) once there are documents to search. There are 62 operations
+across the Office catalog, including 16 tools with multiple modes. Parentheses in a table indicate a separate
 `mode` value. For example, call `edit_word` with `"mode":"comment"`, a file ID,
 a 1-based paragraph and a comment. Send only the fields for that mode.
 The MCP discovery schema is one flat list of fields, because several clients and model

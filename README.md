@@ -667,6 +667,8 @@ Under **Settings → Connect an app → App permissions**, select only the featu
 app needs. New keys created on the page start with model listing, chat generation and
 embeddings. Enable Web search for research. For Office MCP, select `mcp:invoke`,
 `tools:office`, `files:read` and `files:write`. Enable `tools:web` for its web operations.
+For [document search over MCP](OFFICE_MCP.md#search-the-knowledge-base), select `mcp:invoke` and
+`knowledge:search`.
 For server tools in a chat completion, grant `tools:server` and both file scopes.
 Account permissions and limits still apply. Existing keys retain legacy access.
 
@@ -874,6 +876,7 @@ The server owner keeps a knowledge base in the chat page under **Settings > Know
 - Include exact identifiers such as `E731` or `v3.1.4` in the question. The server favors literal matches. If the document tool cannot find the requested identifier, try a broader description. Short follow-ups can reuse a single technical subject from the previous user turn or a labeled chat note. This automatic expansion only applies to document searches.
 - A long passage may appear as an excerpt. After streaming, the chat marks unknown source numbers as **unverified**. A valid number opens the returned source. Check that the passage supports the claim, especially when two sources disagree.
 - **API:** add `"knowledge_base": true` (all collections) or `"knowledge_base": ["Work"]` to a chat request, or call `POST /v1/kb/search {"query", "collections"?, "k"?}` to get matching passages with their file, page and collection. App keys can search but can't upload or delete.
+- **MCP apps:** connect to `/mcp` and use [`search_knowledge_base`](OFFICE_MCP.md#search-the-knowledge-base). Each account finds only the collections it may use.
 - Management endpoints, for the owner only:
   - `GET /api/kb`
   - `POST /api/kb/collections`
