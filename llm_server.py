@@ -50,6 +50,9 @@ if __name__ == "__main__":  # the installers' questions need neither the app's p
     from llmserver import setup_info
     if sys.argv[1:2] and sys.argv[1] in setup_info.MODES:
         sys.exit(setup_info.main(sys.argv[1:]))
+    if sys.argv[1:2] == ["write-settings"]:
+        from llmserver import install_settings
+        sys.exit(install_settings.main())
     if sys.argv[1:2] == ["restore"]:    # also works if the packages are broken
         from llmserver import backups
         sys.exit(backups.main(sys.argv[2:]))

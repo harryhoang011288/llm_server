@@ -630,6 +630,14 @@ function Read-EarlierConfig([string]$path) {
     return $c
 }
 
+# Writes config.json. What an update keeps and what it sets again is decided in llmserver\install_settings.py, the
+# same as on Linux. In the environment a key is in no list of processes, and no path needs quotes.
+function Write-Settings([string]$VenvPy, [hashtable]$New) {
+    foreach ($k in $New.Keys) { [Environment]::SetEnvironmentVariable("LLM_SET_$k", [string]$New[$k]) }
+    try { Invoke-Native $VenvPy @((Join-Path $InstallDir "app\llm_server.py"), "write-settings") }
+    finally { foreach ($k in $New.Keys) { [Environment]::SetEnvironmentVariable("LLM_SET_$k", $null) } }
+}
+
 function Install-LLMServer {
     Write-Host "LLM Server installer" -ForegroundColor Green
     $earlier = $null
@@ -995,65 +1003,24 @@ function Install-LLMServer {
 
         # --- 5. Config ---------------------------------------------------------
         Step "Writing settings"
-        $bindHost = "127.0.0.1"
-        if ($ListenAll) {
-            $bindHost = "0.0.0.0"
-            # Other devices never get in without signing in (a password) or an app key: only this PC has free access.
-            if (-not $ApiKey) { Info "-ListenAll: other devices on your network can reach the server once you set a password or create an app key." }
+        # Other devices never get in without signing in (a password) or an app key: only this PC has free access.
+        if ($ListenAll -and -not $ApiKey) { Info "-ListenAll: other devices on your network can reach the server once you set a password or create an app key." }
+        $values = @{
+            DATA_DIR = $DataDir; SERVER_MODE = [int][bool]$ServerMode; LISTEN_ALL = [int][bool]$ListenAll
+            DEVICE = $device; PRESET_CTX = $rec.ctx; PRESET_PARALLEL = $rec.parallel
+            LLAMA_SERVER = $llamaServer; MODEL = $modelPath; MMPROJ = $mmprojPath; KEEP_MODEL = [int]($keepOld -and -not $NoModel)
+            NO_VISION = [int][bool]$NoVision; DRAFT_MODEL = $draftPath
+            EMBED_MODEL = $embedPath; EMBED_CHOSEN = [int]$Given.ContainsKey("EmbedUrl")
+            API_KEY = $ApiKey; API_KEY_SET = [int][bool]$ApiKey; BACKUP_DIR = $BackupDir
+            DOMAIN = $Domain; PROXY_PORT = $ProxyPort; ACME_EMAIL = $AcmeEmail
         }
-        # Keep everything from an earlier install (password, app keys, search key, chosen
-        # model, home-network setting...) and only update what the installer manages.
-        # Read again: Settings may have been changed while the files above were downloading.
-        if (Test-Path $cfgPath) {
-            $old = Read-EarlierConfig $cfgPath
-            if ($keepOld -and $old.model -and ([string]$old.model -ne $modelPath) -and (Test-Path ([string]$old.model))) {
-                $modelPath = [string]$old.model; $mmprojPath = ""
-                if (-not $NoVision -and $old.mmproj -and (Test-Path ([string]$old.mmproj))) { $mmprojPath = [string]$old.mmproj }
-            }
-            Copy-Item $cfgPath "$cfgPath.before-update" -Force
-        }
-        $cfg = [ordered]@{}
-        if ($old) { foreach ($p in $old.PSObject.Properties) { $cfg[$p.Name] = $p.Value } }
-        if (-not $ListenAll -and $old -and $old.host) { $bindHost = $old.host }
-        if ($ServerMode) { $bindHost = "127.0.0.1" }   # behind Caddy the server is never reachable directly
-        $cfg["host"] = $bindHost
-        # Port, context and replies-at-once: keep what was chosen before (e.g. in Settings)
-        # unless given on the command line now; a new install starts from the GPU's preset.
-        if ($Given.ContainsKey("Port") -or -not $cfg.Contains("port")) { $cfg["port"] = $Port }
-        if ($Given.ContainsKey("Ctx")) { $cfg["ctx"] = $Ctx }
-        elseif (-not $cfg.Contains("ctx")) { $cfg["ctx"] = [int]$rec.ctx }
-        if ($Given.ContainsKey("Parallel")) { $cfg["parallel"] = $Parallel }
-        elseif (-not $cfg.Contains("parallel")) { $cfg["parallel"] = [int]$rec.parallel }
-        $Port = [int]$cfg["port"]
-        if (-not $cfg.Contains("max_tokens")) { $cfg["max_tokens"] = 4096 }
-        $cfg["llama_server"] = $llamaServer
-        $cfg["device"] = $device
-        if ($Given.ContainsKey("Threads")) { $cfg["threads"] = $Threads }
-        $cfg["model"] = $modelPath; $cfg["mmproj"] = $mmprojPath; $cfg["embed_model"] = $embedPath
-        if ($Given.ContainsKey("EmbedUrl")) { $cfg["embed_chosen"] = $true }   # updates never replace it
-        if ($draftPath) { $cfg["draft_model"] = $draftPath }
-        if ($ApiKey -or -not $cfg.Contains("api_key")) { $cfg["api_key"] = $ApiKey }
-        # Daily backups are on unless turned off ("" in the settings). An update keeps the folder chosen before.
-        if ($BackupDir -eq "off") { $cfg["backup_dir"] = "" }
-        elseif ($BackupDir -or -not $cfg.Contains("backup_dir")) {
-            if (-not $BackupDir) { $BackupDir = Join-Path $DataDir "backups" }
-            $cfg["backup_dir"] = $BackupDir
-        }
-        if ($cfg["backup_dir"]) { New-Item -ItemType Directory -Force ([string]$cfg["backup_dir"]) | Out-Null }
-        if ($Given.ContainsKey("BackupKeep")) { $cfg["backup_keep"] = $BackupKeep }
-        elseif (-not $cfg.Contains("backup_keep")) { $cfg["backup_keep"] = $(if ($ServerMode) { 14 } else { 7 }) }
-        if (-not $cfg.Contains("backup_hour")) { $cfg["backup_hour"] = 3 }
-        if ($ServerMode) {
-            $cfg["server_mode"] = $true
-            $cfg["proxy_port"] = $ProxyPort
-            $cfg["public_url"] = "https://$Domain"
-            $cfg["domain"] = $Domain
-            $cfg["start_at_boot"] = $true
-            if ($AcmeEmail) { $cfg["acme_email"] = $AcmeEmail }
-        } else {
-            foreach ($k in "server_mode", "proxy_port", "public_url", "domain", "acme_email") { if ($cfg.Contains($k)) { $cfg.Remove($k) } }
-        }
-        $cfg | ConvertTo-Json -Depth 10 | Set-Content $cfgPath -Encoding UTF8
+        if ($Given.ContainsKey("Port")) { $values.PORT = $Port }
+        if ($Given.ContainsKey("Ctx")) { $values.CTX = $Ctx }
+        if ($Given.ContainsKey("Parallel")) { $values.PARALLEL = $Parallel }
+        if ($Given.ContainsKey("Threads")) { $values.THREADS = $Threads }
+        if ($Given.ContainsKey("BackupKeep")) { $values.BACKUP_KEEP = $BackupKeep }
+        Write-Settings $venvPy $values
+        $Port = [int](Read-EarlierConfig $cfgPath).port
         if ($Password) {
             if ($Password.Length -lt 12) { throw "-Password needs at least 12 characters." }
             $env:LLM_NEW_PASSWORD = $Password

@@ -145,6 +145,7 @@ llmserver/               The application, one module per area:
   state.py                 objects set at start (KB, TOOLS, FILES, SETTINGS, READ_URL_ANY):
                            always `from . import state as shared` and `shared.KB`, never `from .state import KB`
   setup_info.py            engine-pick, recommend, hardware, vision for the installers (standard library only)
+  install_settings.py      config.json as both installers write it: what an update keeps is decided only here
   paths.py                 HERE = the app folder (static/, office_tools/, default data paths)
 office_tools/*.py        Bundled server tools in plugin format, loaded as built-ins (make_file, analyze_table, spreadsheets, reports, workbook, dashboard, inspection, preserve, audit, insights, charts, convert)
                          _numbers.py: whether a dot marks thousands (25.000 in Vietnamese) and what separates the cells of a CSV file;
@@ -206,6 +207,7 @@ tests/test_workbook.py      XLSX tool regression checks. Generated cases live in
 tests/test_office_tools.py  Office tools (files read back), FileStore, downloads owner-only end to end
 tests/test_number_styles.py  Amounts like 25.000 in every tool, Office step and the calculator
 tests/test_vision_file.py  Which vision file belongs to a model (server and both installers)
+tests/test_install_settings.py  What an update keeps in config.json: the rules and each installer's own step
 tests/test_office_split.py  Which chat requests run Office steps and which ones normal chat answers (page-like requests)
 tests/test_draft_selfcheck.py  Draft model (when/why not, flags, Settings, fallback) and every self-check
 tests/test_takeover.py   Engines passed on to the next server, loaded again when something changed, never left behind

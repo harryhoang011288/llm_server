@@ -15,14 +15,15 @@ def now_code(secret, shift=0):
 
 
 def turn_on(client, password=PW):
-    """Returns the secret and the recovery codes. Uses up the current code."""
+    """Returns the secret, the code it used up and the recovery codes."""
     offer = client.post("/api/me/second-step/new").json()
-    r = client.post("/api/me/second-step", json={"secret": offer["secret"], "code": now_code(offer["secret"]), "current": password})
+    used = now_code(offer["secret"])
+    r = client.post("/api/me/second-step", json={"secret": offer["secret"], "code": used, "current": password})
     assert r.status_code == 200, r.text
     if token := r.cookies.get("llm_session"):   # Secure, so httpx won't send it over http by itself
         client.cookies.clear()
         client.cookies.set("llm_session", token)
-    return offer["secret"], r.json()["recovery"]
+    return offer["secret"], used, r.json()["recovery"]
 
 
 def sign_in(server, code=None, user="admin", password=PW):
@@ -73,7 +74,7 @@ def test_signing_in_with_the_second_step(make_server):
     for wrong in ({"current": "no"}, {"code": "000000"}, {"code": ""}, {"secret": "short"}, {"secret": "1" * 32}, {"secret": None}):
         assert first.post("/api/me/second-step", json=good | wrong).status_code == 400
     assert sign_in(s).status_code == 200
-    secret, recovery = turn_on(first)
+    secret, used, recovery = turn_on(first)
     assert first.get("/api/me").json()["user"]["second_step"] is True      # this device stays signed in
     assert second.get("/api/me").status_code == 401                        # the others don't
     assert s.get("/api/me").json()["user"]["second_step"] is True and secret not in s.get("/api/users").text
@@ -82,10 +83,11 @@ def test_signing_in_with_the_second_step(make_server):
     assert asked.status_code == 401 and asked.json()["second_step"] is True and not asked.cookies
     wrong_password = sign_in(s, now_code(secret, 1), password="nope")
     assert wrong_password.status_code == 401 and "second_step" not in wrong_password.json()
-    assert sign_in(s, now_code(secret)).status_code == 401                 # used when it was turned on
-    ok = sign_in(s, now_code(secret, 1))
+    assert sign_in(s, used).status_code == 401                             # when it was turned on
+    fresh = now_code(secret, 1)             # kept, not worked out again: the next half minute may start at any line here
+    ok = sign_in(s, fresh)
     assert ok.status_code == 200 and ok.cookies.get("llm_session")
-    assert sign_in(s, now_code(secret, 1)).status_code == 401
+    assert sign_in(s, fresh).status_code == 401
     assert sign_in(s, recovery[0]).status_code == 200 and sign_in(s, recovery[0]).status_code == 401
 
     assert first.request("DELETE", "/api/me/second-step", json={"current": "no"}).status_code == 400
