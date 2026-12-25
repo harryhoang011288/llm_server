@@ -74,9 +74,19 @@ def long_document(backend, tokens):
     return dict(reading=read / seconds, silence=silence)
 
 
+def room(backend):
+    """The longest chat in tokens. The model's own limit can be below the shared context."""
+    try:
+        found = backend.client.get(backend.base + "/props", timeout=10).json()["default_generation_settings"]["n_ctx"]
+    except Exception:
+        return backend.ctx
+    return min(backend.ctx, found or backend.ctx)
+
+
 def at_once(backend, count, tokens=160):
     """`count` replies that begin together."""
-    replies = [Reply(backend, text(200, 10 + i) + f"\nWrite a long story about these words, number {i}.", tokens)
+    most = room(backend)
+    replies = [Reply(backend, text(min(200, most // 8), 10 + i) + f"\nWrite a long story about these words, number {i}.", min(tokens, most // 4))
                for i in range(count)]
     speeds = [r.result().speed for r in replies]
     return dict(count=count, each=min(speeds), together=sum(speeds),
@@ -119,7 +129,7 @@ def run(args, out=print):
             engine = load(parallel=2, batch_size=batch, ubatch_size=micro)
             try:
                 at_once(engine, 1, 20)  # the first reply after a start is slower
-                row = long_document(engine, min(1500 if cpu else 6000, ctx // 2))
+                row = long_document(engine, min(1500 if cpu else 6000, room(engine) // 3))
             finally:
                 engine.close()
             rows.append(dict(row, batch=batch, micro=micro))
