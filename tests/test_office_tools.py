@@ -376,7 +376,7 @@ def test_convert_units(cv):
         assert u(amount, source, target).startswith(f"{amount} {source} = {result}"), source
 
 
-@pytest.mark.parametrize("unit", ["m^2^2", "m^12", "3^3", "3·m··3", "(m^2)^2 (m^2)^2", "m squared cubed", "m squared2 squared",
+@pytest.mark.parametrize("unit", ["m^2^2", "m^12", "3^3", "3··3", "(m^2)^2 (m^2)^2", "m squared cubed", "m squared2 squared",
                                   "° cubed2²", "square m^2", "3*,*3", "m" * 101])
 def test_convert_units_takes_only_the_powers_of_units(cv, unit):
     with pytest.raises(ValueError, match="unclear unit"):

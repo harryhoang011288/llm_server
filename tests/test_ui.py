@@ -29,7 +29,9 @@ def browser():
             pytest.skip(f"Chromium not available: {e}")
         # Answers replaced with route() are missed when the service worker takes over the page at that moment.
         # test_installable_as_an_app covers the worker, in a browser of its own.
-        b.new_context = functools.partial(b.new_context, service_workers="block")
+        # wait_for_function() runs text as a script, which the page's policy forbids. test_page_works_with_its_own_policy
+        # opens the page without this exception.
+        b.new_context = functools.partial(b.new_context, service_workers="block", bypass_csp=True)
         yield b
         b.close()
 
@@ -242,16 +244,39 @@ a<sub>1</sub> <kbd>K</kbd> [link](https://example.com "title")
 
 ~~~python
 print(1)
-~~~`);
+~~~`, true);
       if ($("input") !== own) throw Error("the reply stands in for the message box");
       return el.innerHTML;
     }""")
     for gone in ("id=", "name=", "style", "scrim", "menu", "data-view", "role=", "<form", "<button", "<dialog", 'value="2"'):
         assert gone not in html, gone
     for kept in ("one", "two", "three", "four", '<input checked="" disabled="" type="checkbox">', "<sub>1</sub>", "<kbd>K</kbd>",
-                 'href="https://example.com" title="title"', '<td align="right">1</td>', 'class="language-python hljs"'):
+                 'href="https://example.com" title="title"', '<td align="right">1</td>', 'class="language-python"'):
         assert kept in html, kept
     assert pg.errors == []
+
+
+def test_page_works_with_its_own_policy(browser, make_server):
+    """The policy lets only the server's own files run as scripts, and the page needs nothing else."""
+    s = make_server("--model", "echo")
+    ctx = browser.new_context(viewport={"width": 1100, "height": 800}, bypass_csp=False)
+    ctx.add_init_script("window.refused = []; addEventListener('securitypolicyviolation', e => refused.push(e.violatedDirective));")
+    pg = page(browser, s, ctx=ctx)
+    pg.wait_for_selector('#serverStatus[data-status="ok"]', timeout=20000)
+    pg.fill("#input", "```python\nprint('hi')\n```")
+    pg.keyboard.press("Enter")
+    pg.wait_for_selector(".msg.assistant pre code.hljs", timeout=30000)
+    for name in ("general", "answers", "voice", "performance", "about"):
+        setting(pg, name)
+    assert pg.evaluate("refused") == [] and pg.errors == []
+    ran, refused = pg.evaluate("""() => new Promise(done => {
+      const script = document.createElement("script");
+      script.textContent = "window.ran = true";
+      document.body.append(script);
+      setTimeout(() => done([!!window.ran, refused.length]), 300);
+    })""")
+    assert not ran and refused == 1
+    ctx.close()
 
 
 def test_member_sees_limited_page(browser, make_server):
@@ -689,7 +714,7 @@ def test_installable_as_an_app(browser, make_server, tmp_path, request):
     s = make_server("--model", "echo")
     # Private contexts cannot install web apps in Edge.
     ctx = browser.browser_type.launch_persistent_context(
-        tmp_path / "profile", executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM") or None)
+        tmp_path / "profile", executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM") or None, bypass_csp=True)
     request.addfinalizer(ctx.close)
     pg = page(browser, s, ctx=ctx)
     ready(pg)
