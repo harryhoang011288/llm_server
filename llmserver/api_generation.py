@@ -20,13 +20,19 @@ from .tool_contract import ToolProtocolError
 from .workers import cancellable
 
 
+def way_in(request, adapter):
+    """How an account asks. Its page and each of its apps take turns with the others apart from each other."""
+    key = getattr(request.state, "key_id", None)
+    return f"key {key}" if key else "page" if adapter == "web" else "app"
+
+
 async def prepare(deps, req, request, adapter, background=False):
     summary = adapter != "responses" and request.headers.get("x-purpose") == "summary"
     context = GenerationContext(
         adapter, request.state.scopes, summary, background,
         partial(deps.check_member, request), partial(deps.allowed_collections, request),
         partial(deps.server_tools_for, request), partial(deps.reserve, request),
-        partial(deps.usage_recorder, request))
+        partial(deps.usage_recorder, request), way_in(request, adapter))
     try:
         return await deps.generation.prepare(req, context)
     except GenerationError as exc:
@@ -85,8 +91,8 @@ async def prepare_input(request, fn, *args):
     return value
 
 
-def queue_busy():
-    return AdmissionError(503, "Server busy, try again shortly", "queue_full", retry_after=1)
+def queue_busy(full: QueueFull):
+    return AdmissionError(503, full.detail, "queue_full", retry_after=full.retry_after)
 
 
 class GenerationResponse(StreamingResponse):
@@ -131,7 +137,7 @@ class GenerationResponse(StreamingResponse):
 
         try:
             await until_disconnect(receive, run)
-        except QueueFull:
+        except QueueFull as full:
             if started:  # the shutdown deadline expired while queued
                 error = {"error": {"message": "Server shutting down"}}
                 if self.app_run_id:
@@ -141,7 +147,7 @@ class GenerationResponse(StreamingResponse):
                 await send({"type": "http.response.body",
                             "body": (self.encode(error) + "data: [DONE]\n\n").encode()})
             else:
-                raise queue_busy()
+                raise queue_busy(full)
         if self.background is not None:
             await self.background()
 
@@ -153,8 +159,8 @@ async def collect(request, generation: Generation, checker=None):
 
     try:
         result = await until_disconnect(request.receive, run)
-    except QueueFull:
-        raise queue_busy()
+    except QueueFull as full:
+        raise queue_busy(full)
     if result is None:
         raise HTTPException(status_code=499, detail="Client disconnected")
     return result

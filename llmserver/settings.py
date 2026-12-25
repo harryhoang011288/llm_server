@@ -35,7 +35,7 @@ SETTINGS = [
     Setting("host", "127.0.0.1", None),
     Setting("port", 8000, None, int),
     Setting("max_tokens", 1024, "Default reply length limit", int),
-    Setting("max_queue", 16, "Max requests waiting before new ones get HTTP 503", int),
+    Setting("max_queue", 64, "Max requests waiting before new ones get HTTP 503", int),
     Setting("device", "gpu", "cpu = no GPU: the engine runs on the processor (same as --gpu-layers 0)", choices=("gpu", "cpu")),
     Setting("gpu_layers", -1, "Model layers to put on the GPU (-1 = all)", int, engine=("chat", "embed")),
     Setting("threads", 0, "CPU threads for the engine (0 = automatic, respects Linux CPU limits)", int, engine=("chat", "embed")),

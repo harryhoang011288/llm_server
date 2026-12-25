@@ -11,7 +11,7 @@ import time
 
 import pytest
 
-from conftest import REMOTE, set_password
+from conftest import FAKE_ENGINE, REMOTE, set_password
 from llmserver import second_step
 from test_search_models_kb import wait_indexed
 
@@ -436,7 +436,6 @@ def test_tools_available_by_default_and_big_sheets_send_first_rows(browser, make
 
 
 def test_answer_comparison_and_profile_controls(browser, make_server):
-    from conftest import FAKE_ENGINE
     pg = page(browser, make_server("--model", "echo"))
     ready(pg)
     send(pg, "apple")
@@ -1188,6 +1187,23 @@ def test_message_sent_during_a_restart_waits_for_the_server(browser, make_server
     assert not pg.errors
 
 
+def test_message_waits_while_the_line_is_full(browser, make_server):
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", "--parallel", 1, "--max-queue", 0)
+    pg = page(browser, s)
+    ready(pg)
+    body = {"messages": [{"role": "user", "content": "stall after token"}], "stream": True}
+    with s.client.stream("POST", "/v1/chat/completions", json=body) as busy:
+        assert "assistant" in next(lines := busy.iter_lines())
+        pg.fill("#input", "hello there")
+        pg.keyboard.press("Enter")
+        pg.wait_for_selector("text=The server is busy")
+        lines.close()
+    pg.wait_for_function("document.querySelector('#send').textContent==='Send'", timeout=30000)
+    assert "hello there" in pg.text_content("#messages") and "Server busy" not in pg.text_content("#messages")
+    assert pg.evaluate("current.messages.length") == 2
+    assert pg.errors == []
+
+
 def test_message_sent_before_the_page_has_opened_a_chat(browser, make_server):
     s = make_server("--model", "echo")
     pg = browser.new_context().new_page()
@@ -1229,7 +1245,6 @@ def test_message_sent_before_the_page_knows_who_you_are(browser, make_server):
 
 
 def test_message_sent_while_the_model_loads_keeps_your_choices(browser, make_server, tmp_path):
-    from conftest import FAKE_ENGINE
     loading = tmp_path / "loading"
     loading.touch()
     s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", env={"FAKE_LOADING_WHILE": str(loading)},
@@ -1285,7 +1300,6 @@ def test_page_says_why_a_held_message_takes_long(browser, make_server):
 
 
 def test_automatic_web_search(browser, make_server, fake_search):
-    from conftest import FAKE_ENGINE
     s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf",
                     env={"BRAVE_ENDPOINT": fake_search.url + "/brave", "DDG_ENDPOINT": fake_search.url + "/ddg",
                          "LLM_FETCH_ALLOW_PRIVATE": f"127.0.0.1:{fake_search.port}"})
@@ -1482,7 +1496,6 @@ def test_live_step_progress(browser, make_server):
 
 
 def test_plan_editor_approval_and_modes(browser, make_server):
-    from conftest import FAKE_ENGINE
     server = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
     pg = page(browser, server, width=390)
     ready(pg)
@@ -1681,7 +1694,6 @@ def test_completed_review_with_limited_evidence(browser, make_server):
 
 
 def test_format_check_visible_on_collapsed_plan(browser, make_server):
-    from conftest import FAKE_ENGINE
     s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
     pg = page(browser, s, width=375)
     ready(pg)
@@ -1699,7 +1711,6 @@ def test_format_check_visible_on_collapsed_plan(browser, make_server):
 
 
 def test_pause_cancel_step_and_resume_after_reload(browser, make_server, fake_search):
-    from conftest import FAKE_ENGINE
     s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf",
                     env={"BRAVE_ENDPOINT": fake_search.url + "/brave", "DDG_ENDPOINT": fake_search.url + "/ddg",
                          "LLM_FETCH_ALLOW_PRIVATE": f"127.0.0.1:{fake_search.port}"})
@@ -1761,7 +1772,6 @@ def test_pause_cancel_step_and_resume_after_reload(browser, make_server, fake_se
 
 def test_office_chat(browser, make_server, tmp_path):
     """Optionally run unmarked natural-language prompts against a local GGUF instead of the fake."""
-    from conftest import FAKE_ENGINE
     from test_office_chat import REPORT, SCRIPT, verify_files
     from test_office_mcp import sales
 
@@ -1814,7 +1824,6 @@ def test_office_chat(browser, make_server, tmp_path):
 
 def test_office_steps_leave_questions_to_normal_chat(browser, make_server, tmp_path):
     """The page decides which options and files each request carries, so check the split with its real requests."""
-    from conftest import FAKE_ENGINE
     from test_office_mcp import sales
 
     server = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
@@ -1849,7 +1858,6 @@ def test_office_extended_browser(browser, make_server, tmp_path):
     """Same prompts and artifact checks as the live catalog, with deterministic inference."""
     import json
     import shutil
-    from conftest import FAKE_ENGINE
     from office_next_live import exercise_catalog
     from test_office_mcp import NEW_NAMES
 
@@ -1863,7 +1871,6 @@ def test_office_extended_browser(browser, make_server, tmp_path):
 
 
 def test_specialist_roles_and_opt_out(browser, make_server):
-    from conftest import FAKE_ENGINE
     s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
     pg = page(browser, s, width=375)
     ready(pg)
@@ -1893,7 +1900,6 @@ def test_specialist_roles_and_opt_out(browser, make_server):
 def test_office_workflows_browser(browser, make_server, tmp_path):
     """Use the same public-source fixtures and file checks as the two explicit live runs."""
     import json
-    from conftest import FAKE_ENGINE
     from office_workflows_live import exercise
     from test_office_mcp import WORKFLOWS
     from workflow_examples import corpus

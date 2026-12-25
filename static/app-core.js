@@ -279,20 +279,31 @@ async function sayIfHeld(work, signal, status) {
   }
 }
 
-// Sends a chat request; if the server is restarting or loading, sends it once more when it's ready.
+// Sends a chat request; if the server is restarting or loading, sends it once more when it's ready. While too many
+// others wait, it sends it again every few seconds, for at most ten minutes.
 // Safe to repeat: a turn the server already saved is refused by its revision or idempotency key.
 async function sendWhenReady(send, signal, status) {
-  let reply, failure;
-  try {
-    reply = await sayIfHeld(send(), signal, status);
-    if (![502, 503].includes(reply.status)) return reply;
-  } catch (e) {
-    if (!(e instanceof TypeError)) throw e;
-    failure = e;
+  const end = Date.now() + 600000;
+  while (true) {
+    let reply, failure;
+    try {
+      reply = await sayIfHeld(send(), signal, status);
+      if (![502, 503].includes(reply.status)) return reply;
+    } catch (e) {
+      if (!(e instanceof TypeError)) throw e;
+      failure = e;
+    }
+    if (await waitForServer(signal, status)) return send();
+    if (failure) throw failure;
+    const seconds = Math.min(10, Number(reply.headers.get("retry-after")));  // only a full line says when
+    if (!seconds || Date.now() > end) return reply;
+    status("The server is busy. Trying again in a moment…");
+    await new Promise(resolve => {
+      const timer = setTimeout(resolve, seconds * 1000);
+      signal.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
+    });
+    signal.throwIfAborted();
   }
-  if (await waitForServer(signal, status)) return send();
-  if (failure) throw failure;
-  return reply;
 }
 
 function needSignIn(r) {

@@ -160,14 +160,6 @@ def test_extract_text_refuses_zip_bombs(mod):
     assert mod.extract_text("ok.xlsx", ok).startswith("## Sheet:")
 
 
-def test_chunk_text_keeps_pages_and_size(mod):
-    text = "[Page 1]\n" + "\n\n".join(f"Sentence number {i} is here." for i in range(80)) + "\n[Page 2]\nShort tail paragraph."
-    chunks = mod.chunk_text(text, size=300, overlap=50)
-    assert {p for p, _ in chunks} == {1, 2}
-    assert all(len(t) <= 300 for _, t in chunks)
-    assert chunks[-1] == (2, "Short tail paragraph.")
-
-
 # ---------------------------------------------------------------- web search parsing
 
 def test_search_ddg_parses_results(mod, monkeypatch):
@@ -558,17 +550,6 @@ def test_calculator_refuses_unclear_commas(expr):
     from llmserver.builtin_tools import calculate
     with pytest.raises(ValueError, match="space after the comma"):
         calculate(expr)
-
-
-def test_chunks_keep_every_word():
-    from llmserver.knowledge import chunk_text
-    assert chunk_text("Door PIN: 4821") == [(None, "Door PIN: 4821")]
-    assert chunk_text("4821") == [(None, "4821")]
-    assert chunk_text("[Page 1]\nAnnex B\n\n[Page 2]\n17")[0] == (1, "Annex B") and chunk_text(" \n ") == []
-    for n in range(150, 700):
-        words = [f"w{i}" for i in range(n)]
-        chunks = [t for _, t in chunk_text(" ".join(words))]
-        assert " ".join(chunks).split() == words and max(map(len, chunks)) <= 900
 
 
 @pytest.mark.parametrize("data,text", [

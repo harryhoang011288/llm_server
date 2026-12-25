@@ -1,4 +1,4 @@
-"""Knowledge base: collections, chunking, embeddings + full-text search."""
+"""Knowledge base: collections, indexing, embeddings + full-text search. passages.py splits the documents."""
 
 import os
 import re
@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, List, Optional
 
 from .grounding import normalize, rerank
 from .extract import FileError, MAX_FILE_BYTES, TEXT_EXTS
+from .passages import LAYOUT
 from .workers import WorkerBusy, document
 
 if TYPE_CHECKING:  # only named in a quoted type hint
@@ -38,38 +39,6 @@ def _top_indices(scores, limit=20):
     return chosen[np.argsort(-scores[chosen], kind="stable")]
 
 
-def chunk_text(text: str, size: int = 900, overlap: int = 150):
-    """Splits text into overlapping passages, keeping PDF page numbers: [(page, text)]."""
-    parts = re.split(r"\[Page (\d+)\]\n", text)
-    segments = [(None, parts[0])] + [(int(parts[i]), parts[i + 1]) for i in range(1, len(parts) - 1, 2)]
-    out = []
-    for page, seg in segments:
-        cur = ""
-        for para in re.split(r"\n\s*\n", seg):
-            para = para.strip()
-            if not para:
-                continue
-            while len(para) > size:  # very long paragraph: cut at a sentence or space
-                limit = min(size, len(para) - overlap)  # never leave a few words behind on their own
-                cut = max(para.rfind(". ", 0, limit), para.rfind(" ", 0, limit))
-                cut = cut + 1 if cut > size // 2 else limit
-                piece, para = para[:cut].strip(), para[cut:].strip()
-                if cur:
-                    out.append((page, cur))
-                    cur = ""
-                out.append((page, piece))
-            if cur and len(cur) + len(para) + 2 > size:
-                out.append((page, cur))
-                tail = cur[-overlap:]
-                cur = tail[tail.find(" ") + 1:] + "\n\n" + para if " " in tail else para
-            else:
-                cur = (cur + "\n\n" + para) if cur else para
-        if cur.strip():
-            out.append((page, cur.strip()))
-    # Skip bare page numbers and lines of dashes, unless the document has nothing else ("PIN: 4821" is kept).
-    return [(p, t) for p, t in out if len(t) >= 20 or re.search(r"[^\W\d_]", t)] or out
-
-
 class KnowledgeBase:
     """Documents uploaded by the owner, split into passages and searched by meaning
     (embeddings, if an embedding model runs) and by keywords (SQLite full-text search)."""
@@ -94,10 +63,19 @@ class KnowledgeBase:
                 CREATE INDEX IF NOT EXISTS idx_chunks_doc ON chunks(doc_id);
                 CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(text, content='chunks',
                     content_rowid='id', tokenize='unicode61 remove_diacritics 2');
-                CREATE TRIGGER IF NOT EXISTS chunks_ai AFTER INSERT ON chunks BEGIN
-                    INSERT INTO chunks_fts(rowid, text) VALUES (new.id, new.text); END;
-                CREATE TRIGGER IF NOT EXISTS chunks_ad AFTER DELETE ON chunks BEGIN
-                    INSERT INTO chunks_fts(chunks_fts, rowid, text) VALUES ('delete', old.id, old.text); END;
+            """)
+            # heading: the file's name, then the headings above the passage on a second line. NULL: indexed by an older version.
+            for table, column in (("chunks", "heading TEXT"), ("docs", "layout INTEGER")):
+                if column.split()[0] not in {r[1] for r in self.db.execute(f"PRAGMA table_info({table})")}:
+                    self.db.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
+            words = "ifnull({0}.heading || char(10), '') || {0}.text"
+            self.db.executescript(f"""
+                DROP TRIGGER IF EXISTS chunks_ai;
+                DROP TRIGGER IF EXISTS chunks_ad;
+                CREATE TRIGGER chunks_ai AFTER INSERT ON chunks BEGIN
+                    INSERT INTO chunks_fts(rowid, text) VALUES (new.id, {words.format("new")}); END;
+                CREATE TRIGGER chunks_ad AFTER DELETE ON chunks BEGIN
+                    INSERT INTO chunks_fts(chunks_fts, rowid, text) VALUES ('delete', old.id, {words.format("old")}); END;
             """)
             self.db.commit()
         self.queue = queue.Queue()
@@ -110,7 +88,7 @@ class KnowledgeBase:
         for did in pending:
             self.queue.put(did)
         threading.Thread(target=self._worker, daemon=True).start()
-        threading.Thread(target=self._upgrade_embeddings, daemon=True).start()
+        threading.Thread(target=self._upgrade, daemon=True).start()
 
     # ---- embeddings
     def _embed_ready(self, wait: float = 0) -> bool:
@@ -124,16 +102,19 @@ class KnowledgeBase:
         name = (self.embedder.name if self.embedder else "").lower()
         return {"doc": "search_document: ", "query": "search_query: "}[kind] if "nomic" in name else ""
 
-    def _upgrade_embeddings(self):
-        """Re-indexes documents made without (or with a different) embedding model."""
-        while not self._embed_ready(wait=900):
-            if not self.embedder or self.embedder.status == "off" or getattr(self.embedder, "gave_up", False):
-                return
+    def _upgrade(self):
+        """Indexes documents again that were split by an older version, or indexed without this embedding model."""
+        while self.embedder and not self._embed_ready(wait=900):
+            if self.embedder.status == "off" or getattr(self.embedder, "gave_up", False):
+                break
             time.sleep(5)  # its watchdog is retrying a failed load
+        # Without the model, only those that have no vectors to lose.
+        model = self.embedder.name if self._embed_ready() else None
         with self.lock:
             stale = [r[0] for r in self.db.execute(
-                "SELECT id FROM docs WHERE status = 'ready' AND IFNULL(embed_model, '') != ?",
-                (self.embedder.name,))]
+                "SELECT id FROM docs WHERE status = 'ready' AND " + (
+                    "(ifnull(layout, 0) != ? OR ifnull(embed_model, '') != ?)" if model else
+                    "ifnull(layout, 0) != ? AND embed_model IS NULL"), (LAYOUT, model) if model else (LAYOUT,))]
             for did in stale:
                 self.db.execute("UPDATE docs SET status = 'queued' WHERE id = ?", (did,))
             self.db.commit()
@@ -195,9 +176,9 @@ class KnowledgeBase:
     def add_file(self, collection: str, filename: str, data: bytes) -> str:
         filename = (filename or "").replace("\\", "/").rsplit("/", 1)[-1].strip() or "file"
         ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
-        if ext not in TEXT_EXTS | {"pdf", "docx", "xlsx", "xlsm", "png", "jpg", "jpeg"}:
+        if ext not in TEXT_EXTS | {"pdf", "docx", "pptx", "xlsx", "xlsm", "png", "jpg", "jpeg"}:
             raise ValueError(f"{filename}: .{ext or '?'} files aren't supported "
-                             "(use PDF, Word .docx, Excel .xlsx, or text/Markdown/CSV/code files)")
+                             "(use PDF, Word .docx, PowerPoint .pptx, Excel .xlsx, or text/Markdown/CSV/code files)")
         if len(data) > MAX_FILE_BYTES:
             raise ValueError(f"{filename} is larger than {MAX_FILE_BYTES // (1024 * 1024)} MB")
         # At most one searchable version and one candidate per logical file.
@@ -346,6 +327,8 @@ class KnowledgeBase:
             del data
             if not pieces:
                 raise FileError("No text found in this file")
+            stem = name.rsplit(".", 1)[0] if "." in name else name
+            pieces = [(page, f"{stem}\n{above}" if above else stem, text) for page, above, text in pieces]
             self.progress[did] = [0, len(pieces)]
             use_emb = self._embed_ready(wait=600)
             embs = []
@@ -353,18 +336,18 @@ class KnowledgeBase:
             if use_emb:
                 with self.lock:
                     prior = dict(self.db.execute(
-                        "SELECT c.text,c.emb FROM chunks c JOIN docs d ON d.id=c.doc_id "
-                        "WHERE c.doc_id=? AND d.embed_model=? AND c.emb IS NOT NULL LIMIT 2048",
+                        "SELECT c.heading || char(10) || c.text, c.emb FROM chunks c JOIN docs d ON d.id=c.doc_id "
+                        "WHERE c.doc_id=? AND d.embed_model=? AND c.heading IS NOT NULL AND c.emb IS NOT NULL LIMIT 2048",
                         (did, self.embedder.name)))
             for i in range(0, len(pieces), 16):
-                batch = pieces[i:i + 16]
+                batch = [f"{heading}\n{text}" for _, heading, text in pieces[i:i + 16]]
                 if use_emb:
-                    fresh = list(dict.fromkeys(t for _, t in batch if t not in prior))
+                    fresh = list(dict.fromkeys(t for t in batch if t not in prior))
                     if fresh:
                         vecs = self.embedder.embed([self._prefix("doc") + t[:2000] for t in fresh])
                         for t, v in zip(fresh, vecs, strict=True):
                             prior[t] = np.asarray(v, dtype=np.float32).tobytes()
-                    embs.extend(prior[t] for _, t in batch)
+                    embs.extend(prior[t] for t in batch)
                 else:
                     embs += [None] * len(batch)
                 self.progress[did] = [min(i + 16, len(pieces)), len(pieces)]
@@ -380,10 +363,10 @@ class KnowledgeBase:
                     self.db.execute("DELETE FROM docs WHERE id=?", (old,))
                 self.db.execute("DELETE FROM chunks WHERE doc_id = ?", (did,))
                 self.db.executemany(
-                    "INSERT INTO chunks (doc_id, collection, page, text, emb) VALUES (?, ?, ?, ?, ?)",
-                    [(did, coll, p, t, e) for (p, t), e in zip(pieces, embs)])
-                self.db.execute("UPDATE docs SET status = 'ready', chunks = ?, embed_model = ? WHERE id = ?",
-                                (len(pieces), self.embedder.name if use_emb else None, did))
+                    "INSERT INTO chunks (doc_id, collection, page, heading, text, emb) VALUES (?, ?, ?, ?, ?, ?)",
+                    [(did, coll, *piece, e) for piece, e in zip(pieces, embs)])
+                self.db.execute("UPDATE docs SET status = 'ready', chunks = ?, embed_model = ?, layout = ? WHERE id = ?",
+                                (len(pieces), self.embedder.name if use_emb else None, LAYOUT, did))
                 self.db.commit()
                 self._invalidate(coll)
                 for _, old_path in retired:
@@ -460,9 +443,10 @@ class KnowledgeBase:
             return []
         with self.lock:
             rows = self.db.execute(
-                f"SELECT c.id, c.doc_id, d.name, c.collection, c.page, c.text FROM chunks c "
+                f"SELECT c.id, c.doc_id, d.name, c.collection, c.page, c.text, c.heading FROM chunks c "
                 f"JOIN docs d ON d.id = c.doc_id WHERE c.id IN ({','.join('?' * len(best))})", best).fetchall()
-        rerank(query, words, rows, ranks)
+        above = {r[0]: (r[6] or "").partition("\n")[2] for r in rows}  # the headings, without the file's name
+        rerank(query, words, [(*r[:2], f"{r[2]} {above[r[0]]}", *r[3:6]) for r in rows], ranks)
         best.sort(key=ranks.get, reverse=True)
         by_id = {r[0]: r for r in rows}
         if re.search(r"\b(compare|versus|vs|differences?|so sánh|đối chiếu|khác nhau)\b", query, re.I):
@@ -479,7 +463,7 @@ class KnowledgeBase:
         for cid in best:
             if cid not in by_id:
                 continue
-            text = " ".join(by_id[cid][5].split())
+            text = " ".join(f"{above[cid]} {by_id[cid][5]}".split())  # the same words can stand under two headings
             if any(text == prev or (len(text) >= 100 and text in prev) for prev in seen):
                 continue
             seen.append(text)
@@ -487,7 +471,7 @@ class KnowledgeBase:
             if len(unique) >= k:
                 break
         return [{"doc_id": by_id[c][1], "name": by_id[c][2], "collection": by_id[c][3],
-                 "page": by_id[c][4], "text": by_id[c][5], "score": round(ranks[c], 4)}
+                 "page": by_id[c][4], "heading": above[c], "text": by_id[c][5], "score": round(ranks[c], 4)}
                 for c in unique]
 
 
