@@ -127,7 +127,8 @@ def register(app, deps):
                 yield json.dumps({"error": str(e)}) + "\n"
 
         if req.stream:
-            return GenerationResponse(generation, gen, media_type="application/x-ndjson")
+            return GenerationResponse(generation, gen, media_type="application/x-ndjson",
+                                      alive=lambda: json.dumps(make_chunk("", "")) + "\n")
         try:
             result = await collect(request, generation)
         except HTTPException:

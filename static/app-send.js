@@ -222,7 +222,8 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
             throw new Error(failed || "Background run " + j.status);
         }
         if (Array.isArray(j.verification)) m.verification = j.verification;
-        if (controller === active && j.queue_position) replyStatus("Queue position " + j.queue_position);
+        if (controller === active && j.queue_position) replyStatus("Queue position " + j.queue_position
+          + (j.wait_seconds > 1 ? ", about " + (j.wait_seconds < 100 ? j.wait_seconds + " s" : Math.round(j.wait_seconds / 60) + " min") : ""));
         if (controller === active && (j.role || j.choices?.[0]?.delta?.role)) replyStatus(cont ? "Continuing…" : "Starting…");
         if (j.planning_mode) {
           m.planningMode = j.planning_mode;

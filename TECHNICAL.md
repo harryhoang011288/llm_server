@@ -259,8 +259,9 @@ Key properties:
   event; the worker stops reading and closes the engine connection, which makes llama-server
   stop generating.
 - **Thread bridge**: backends are blocking iterators run in a worker thread; pieces are passed to
-  the event loop with `loop.call_soon_threadsafe`. A semaphore limits each stream to 64 pending
-  pieces, including callbacks waiting to run. Closing a stream wakes a blocked worker.
+  the event loop with `loop.call_soon_threadsafe`. A semaphore limits each stream to 32,768
+  pending pieces, including callbacks waiting to run. So the model writes a reply to its end and is free for the next
+  one even if the app reads slowly or not at all. Closing a stream wakes a blocked worker.
 - **Metadata**: backends yield `dict`s alongside text: `usage`, `tokens_per_second`,
   `finish_reason`, `tool_calls`, `search`.
 - **Reasoning normalization**: llama-server's `reasoning_content` deltas are wrapped as
@@ -268,10 +269,22 @@ Key properties:
 
 ---
 
+### Long waits
+
+Apps and proxies often give up on a connection that stays silent for a minute. A streaming request therefore gets a sign
+of life when nothing else was sent for ten seconds (`LLM_ALIVE_SECONDS`): in the queue, while a long prompt is read, during a tool
+or while its reply is paused. It is an SSE comment (`: waiting`), which clients skip, or in the Ollama API a chunk with
+empty text. The first one sends the headers, so an error after that arrives in the stream. A request without `stream`
+gets nothing until its answer is complete: apps that may wait long should stream or allow for it in their timeout.
+
+An app that takes no data for five minutes (`READER_SECONDS`) is disconnected, which frees its seat and the memory of
+its reply.
+
 ### Optional chat queue events
 
 For streaming `POST /v1/chat/completions`, set `queue_updates` to `true` to receive
-`data: {"queue_position":2}` and subsequent position changes on the same stream.
+`data: {"queue_position":2,"wait_seconds":40}` and subsequent position changes on the same stream.
+`wait_seconds` is a rough estimate from how long the last 32 rounds held the model, and is missing until there is one.
 Positions start at one and exclude active requests. Immediate admission skips these
 events. A full queue still returns HTTP 503. After a position event has started
 the response, shutdown expiry sends a stream error and `[DONE]`. Omitting the
@@ -1815,7 +1828,7 @@ workflows prepare the first call without holding context. Each actual call uses
 the selected schemas, final messages and quota-adjusted output cap. Plain calls
 can reserve at admission. A worker releases its permit as the backend ends,
 independently of usage commits and buffered delivery. Office-only operations can
-finish without a model permit. A full output buffer still limits production.
+finish without a model permit. A full output buffer (32,768 pieces) still limits production.
 The rotation gives four turns to interactive work, three to internal tool continuations,
 two to background runs and one to summaries. When queued and returning requests
 total at least `max(4, 2 × effective slot limit)`, one background turn moves to
@@ -2385,6 +2398,7 @@ for non-interactive use), `chat --model …` (terminal chat), `backup --config <
 | `BRAVE_API_KEY`, `BRAVE_ENDPOINT`, `DDG_ENDPOINT` | server | Search provider and endpoints |
 | `LLM_TAILSCALE` | server | Path to the `tailscale` CLI (tests use a fake) |
 | `LLM_FETCH_ALLOW_PRIVATE` | server | Tests only: `ip:port` pairs web search may fetch although not public (§5.7) |
+| `LLM_ALIVE_SECONDS` | server | Seconds of silence after which a streaming app gets a sign of life (default 10) |
 | `LLM_WATCHDOG_INTERVAL`, `LLM_WATCHDOG_MISSES`, `LLM_WATCHDOG_BACKOFF` | server, supervisor | Watchdog timing (defaults 10 s, 6, `5,15,30,60,120`) |
 | `LLM_SERVER_CHECK_INTERVAL`, `LLM_SERVER_CHECK_MISSES` | supervise.py | How often it asks the server, and after how many misses it restarts it (defaults 30 s, 6) |
 | `LLM_FILES_DIR` | server | Folder for files for tools (default `files` next to `config.json`, §9.4) |

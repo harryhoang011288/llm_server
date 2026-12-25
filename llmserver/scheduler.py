@@ -19,7 +19,7 @@ from .tool_loop import stream_with_tools
 
 _END = object()
 _RELEASE = object()
-_BUFFER_SIZE = 64
+_BUFFER_SIZE = 32768  # pieces of a reply that may wait for a slow reader. The model is free again when it has written them
 
 
 WAITING_BYTES = 256 << 20  # all waiting requests together
@@ -261,6 +261,12 @@ class Scheduler:
         if not self._holds:
             return 1
         return max(1, min(60, math.ceil(sum(self._holds) / len(self._holds) * self.waiting / 2 / self.limit)))
+
+    def wait_for(self, position):
+        """For a queue event: about how long the request at this position still has to wait, once it is known."""
+        if not self._holds:
+            return {}
+        return dict(wait_seconds=math.ceil(sum(self._holds) / len(self._holds) * position / self.limit))
 
     def check_capacity(self, ticket):
         if self._expired or getattr(self.backend, "configuring", False):
