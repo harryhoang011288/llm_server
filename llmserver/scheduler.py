@@ -8,7 +8,7 @@ from collections import Counter, deque
 from contextlib import aclosing, asynccontextmanager, suppress
 from typing import List
 
-from .admission import AGING_SECONDS, Rotation, Ticket, estimate_tokens
+from .admission import AGING_SECONDS, Rotation, Ticket, estimate_tokens, has_picture
 from .ollama import ThinkSplitter
 from .backends import Backend
 from . import tuning
@@ -23,6 +23,8 @@ _BUFFER_SIZE = 64
 
 
 WAITING_BYTES = 256 << 20  # all waiting requests together
+USUAL_REPLY = 1024  # tokens to reserve for a reply until enough have been written to know better
+GROWTH = 256  # tokens reserved at a time when a reply gets longer than that
 EXTRA_SEATS = 16  # chats that may work on a file, a search or another step while others use the model
 
 
@@ -44,8 +46,9 @@ class _Rounds:
     including while Office or a web search owns the workflow. A release
     bypasses the output buffer so a slow reader cannot pin an idle model.
     """
-    def __init__(self, backend, send, held, quota=None):
+    def __init__(self, backend, send, held, quota=None, cost=None):
         self.quota = quota
+        self.cost = cost
         self.backend = backend
         self.send = send
         self.held = held
@@ -63,7 +66,7 @@ class _Rounds:
             prompt = self.quota.prepare(self.backend, messages, opts)
         if not self.held:
             grant = threading.Event()
-            if not self.send((grant, estimate_tokens(messages, opts))):
+            if not self.send((grant, *self.cost(messages, opts))):
                 return
             while not grant.wait(0.05):
                 if cancel.is_set():
@@ -105,6 +108,8 @@ class Scheduler:
         self._background_seats = 0  # background work that was let in, also between two rounds
         self._seated = Counter()    # who asked -> their requests that were let in
         self._holds = deque(maxlen=32)  # seconds for which the last permits were held
+        self._lengths = deque(maxlen=64)  # tokens of the last replies
+        self.usual = USUAL_REPLY
         self.on_idle = self._idle_timer = None
         self.resize(parallel)
 
@@ -133,6 +138,32 @@ class Scheduler:
     @property
     def capacity(self):
         return getattr(self.backend, "ctx", None) or 0
+
+    def cost(self, messages, options):
+        """The context to reserve for a model round, and how much of it is for the reply.
+
+        An engine that pauses a reply when the context runs out (LlamaServerBackend.pauses) gets as many at once as
+        are likely to fit: with the usual length, not the longest one that they may have. Pictures can't be read
+        again after a pause, so those rounds keep all they may need."""
+        if not getattr(self.backend, "pauses", False) or has_picture(messages):
+            return estimate_tokens(messages, options), math.inf
+        reply = min(max(0, options.get("max_tokens") or 0), self.usual)
+        return estimate_tokens(messages, {**options, "max_tokens": reply}), reply
+
+    def _learn(self, tokens):
+        """Three of four recent replies were not longer than the usual length."""
+        if tokens:
+            self._lengths.append(tokens)
+            if len(self._lengths) >= 8:
+                self.usual = max(GROWTH, sorted(self._lengths)[len(self._lengths) * 3 // 4])
+
+    def _grow(self, ticket):
+        """The reply got longer than expected. Nobody else starts until the context has room again."""
+        ticket.reply += GROWTH
+        if ticket.held is not None:
+            more = min(GROWTH, self.capacity - ticket.held)
+            ticket.held += more
+            self.reserved += more
 
     def _held_back(self, ticket):
         """Waits although there is room, so that there is some for the others: background work leaves one place at
@@ -250,7 +281,7 @@ class Scheduler:
 
     async def stream(self, messages: List[dict], **opts):
         """Async generator of text pieces; waits for its turn first."""
-        ticket = Ticket.for_request(messages, opts)
+        ticket = Ticket.for_request(messages, opts, cost=self.cost)
         async with self.slot(ticket=ticket), aclosing(self.generate(messages, opts, ticket.since, ticket)) as pieces:
             async for piece in pieces:
                 yield piece
@@ -400,7 +431,7 @@ class Scheduler:
         def worker():
             gen = None
             try:
-                rounds = _Rounds(self.backend, send, ticket.held is not None, opts.pop("quota", None))
+                rounds = _Rounds(self.backend, send, ticket.held is not None, opts.pop("quota", None), self.cost)
                 if uses_tools:
                     gen = stream_with_tools(rounds, messages, cancel, **tool_opts, **opts)
                 else:
@@ -424,6 +455,7 @@ class Scheduler:
         t = threading.Thread(target=worker, daemon=True)
         started = time.monotonic()
         first = True
+        written = 0  # tokens of this round's reply, estimated
         outcome = "cancelled"
         t.start()
         visible = ThinkSplitter()
@@ -434,7 +466,8 @@ class Scheduler:
                 item = await q.get()
                 space.release()
                 if isinstance(item, tuple) and isinstance(item[0], threading.Event):
-                    grant, ticket.tokens = item
+                    grant, ticket.tokens, ticket.reply = item
+                    written = 0
                     if ticket.prepare:
                         ticket.prepare = False
                         if self.max_queue == 0 and not self._fits(ticket):
@@ -455,8 +488,13 @@ class Scheduler:
                     if not self._expired:
                         outcome = "timed_out" if isinstance(item, TimeoutError) else "failed"
                     raise item
+                if isinstance(item, str):
+                    written += len(item) // 4 or 1
+                    if written > ticket.reply:
+                        self._grow(ticket)
                 if isinstance(item, dict):
                     self.metrics.output(item, ticket.workload)
+                    self._learn((item.get("usage") or {}).get("completion_tokens"))
                     if "_engine_ms" in item:
                         item = {k: v for k, v in item.items() if k != "_engine_ms"}
                         if not item:
