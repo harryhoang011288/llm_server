@@ -77,6 +77,7 @@ automatic scrolling. Press the arrow above the message box to follow the reply a
 **Esc** cancels a waiting request or stops a reply. Use **Continue** to resume
 from a partial answer.
 
+- The page works in browsers from mid-2024 on: Chrome and Edge 123, Firefox 125 and Safari 17.5 (iOS 17.5), or newer.
 - Press **/** outside a text field to focus the composer, **Ctrl+K** to search
   chats, **Ctrl+Shift+O** to start a chat or **Ctrl+,** for Settings. On Mac, use **Cmd** for
   **Ctrl**. **Settings → General** lists them all, and you can change some.
