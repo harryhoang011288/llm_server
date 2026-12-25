@@ -2552,6 +2552,7 @@ each with its own temporary folder, and replace external systems with fakes:
 |---|---|
 | `test_chat.py` | Streaming, usage, continue (`length`), queue 503, parallel overlap, file extraction, CORS, embeddings, engine flags, vision routing, Ollama API, settings apply |
 | `test_auth.py` | PC-only default, password migration, sessions/sign-out, lockout (slow), keys, cross-site/DNS-rebinding refusal and key apps under CORS, member permissions and limits, collection filtering, private chats, disable/password change |
+| `test_access.py` | Which addresses are for everybody; every other one must refuse members and apps' keys |
 | `test_second_step.py` | Authenticator codes against RFC 6238, codes and recovery codes that work once, sign-in with them, lockout, ways back in; the admin log: every admin endpoint has a name in it, what it says and what it must never hold |
 | `test_chat_search.py` | Words kept with every change, chats from older versions, pictures not searched, a slow search that holds nobody up |
 | `test_search_models_kb.py` | Web search (DDG, Brave, fallback), private-address blocking (direct, redirect, DNS, pinning), model manager flow, resume, chunking, knowledge base, embedding upgrade |
@@ -2578,7 +2579,7 @@ each with its own temporary folder, and replace external systems with fakes:
 | `test_performance.py`, `test_peak_load.py`, `test_peak_storage.py`, `test_quality.py`, `test_workflow_benchmark.py` | Speed limits with the test engine, the load driver, storage under load, and the benchmarks' own scoring |
 
 Commands: `python tools/check.py` is the one check (ruff, PowerShell rules, both installer builds, `bash -n` + shellcheck,
-page script order, and the tests side by side with pytest-xdist, ≈1.5 min); `--fast` skips slow tests, `--all` adds the
+page script order, and the tests side by side with pytest-xdist, about 6 min on GitHub, ending with the 30 slowest); `--fast` skips slow tests, `--all` adds the
 browser tests, `--serial` runs tests one at a time; `tests/test_units.py` alone takes about a second.
 On GitHub, `.github/workflows/check.yml` runs the check (with shellcheck and the PowerShell parser) and the browser tests
 on every push and pull request; `install-tests.yml` installs server mode for real on Ubuntu 24.04 (systemd) and
