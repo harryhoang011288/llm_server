@@ -1,5 +1,6 @@
 """Bounded slide reading, editing and master/layout transfer."""
 import io
+import re
 from pathlib import PurePosixPath
 
 from llmserver.office_mcp import tool
@@ -74,50 +75,125 @@ def overwrite(frame, value):
         p.clear()
 
 
+def body_placeholder(page):
+    from pptx.enum.shapes import PP_PLACEHOLDER as PH
+    targets = [s for s in page.placeholders if s.has_text_frame
+               and s.placeholder_format.type in (PH.BODY, PH.OBJECT, PH.SUBTITLE)]
+    require(len(targets) == 1, "Choose a slide with a single body placeholder.")
+    return targets[0]
+
+
 @tool(writes=True)
 def ppt_edit_slide(store, file_id: FileId, slide: int, title: str = "", body: str = "",
-                   filename: str = "Edited.pptx"):
-    """Change the title or main body text of a numbered slide, keeping the layout and other shapes."""
+                   filename: str = "Edited.pptx", notes: str = "", move_to: int = 0):
+    """Edit title or body, optionally notes, or move the slide to a 1-based final position."""
     deck = load(store, file_id)
     page = slide_at(deck, slide)
-    require(title.strip() or body.strip(), "Supply title or body text.")
+    require(title.strip() or body.strip() or move_to, "Supply a title, body or destination. Use notes mode for notes alone.")
+    require(all(not s or s.strip() for s in (title, body, notes)), "Use nonblank slide text.")
     if title:
         require(page.shapes.title is not None, "Slide has no title placeholder.")
         overwrite(page.shapes.title.text_frame, title)
     if body:
-        from pptx.enum.shapes import PP_PLACEHOLDER as PH
-        targets = [s for s in page.placeholders if s.has_text_frame
-                   and s.placeholder_format.type in (PH.BODY, PH.OBJECT, PH.SUBTITLE)]
-        require(len(targets) == 1, "Choose a slide with a single body placeholder.")
-        overwrite(targets[0].text_frame, body)
+        overwrite(body_placeholder(page).text_frame, body)
+    if notes:
+        set_notes(page, notes)
+    if move_to:
+        slide_at(deck, move_to)
+        # Keep slide IDs and relationships intact, including speaker notes and linked shapes.
+        require(not deck._element.xpath(".//*[local-name()='sectionLst']"), "Move slides in a deck without sections.")
+        order = deck.slides._sldIdLst
+        item = order[slide-1]
+        order.remove(item)
+        order.insert(move_to-1, item)
     return save(store, deck, filename)
+
+
+def set_notes(page, notes):
+    frame = page.notes_slide.notes_text_frame
+    require(frame is not None, "Slide has no notes placeholder.")
+    frame.text = notes
 
 
 @tool(writes=True)
 def ppt_speaker_notes(store, file_id: FileId, slide: int, notes: Body, filename: str = "Notes.pptx"):
     """Set the speaker notes of a 1-based slide in a PowerPoint copy."""
     deck = load(store, file_id)
-    frame = slide_at(deck, slide).notes_slide.notes_text_frame
-    require(frame is not None, "Slide has no notes placeholder.")
-    frame.text = notes
+    set_notes(slide_at(deck, slide), notes)
     return save(store, deck, filename)
+
+
+def chart_values(store, file_id):
+    """Keep only the two displayed fields. Never embed the original file or active content."""
+    from ._mcp_tables import reader, table
+    headers, rows = table(store, file_id)
+    require(len(headers) == 2 and 1 <= len(rows) <= 20, "Use one label and one value column with 1–20 data rows.")
+    labels = [str(row[0]) if row[0] is not None else "" for row in rows]
+    # python-pptx uses XlsxWriter's write(), which infers formulas and hyperlinks from strings.
+    require(all(v.strip() and len(v) <= 80 and not re.match(r"\s*(?:=|\{=|[a-z]+:)", v, re.I)
+                and not re.search(r"[\x00-\x1f]", v) for v in [headers[1], *labels]),
+            "Choose short plain-text labels without formulas or links.")
+    read, note = reader(headers, rows, headers[1])
+    values = [read(row[1]) for row in rows]
+    require(not note and all(v is not None and len(v.normalize().as_tuple().digits) <= 15 for v in values),
+            "Use unambiguous numeric amounts of at most 15 significant figures.")
+    return headers[1], labels, [float(v) for v in values]
+
+
+def verify_native_chart(shape, store, file_id):
+    """Check the chart cache and its independently editable workbook after serialization."""
+    from openpyxl import load_workbook
+    from llmserver.office_verify import check, equal
+    name, labels, values = chart_values(store, file_id)
+    chart = shape.chart
+    check(len(chart.series) == 1 and chart.series[0].name == name and
+          [c.label for c in chart.plots[0].categories] == labels and
+          len(chart.series[0].values) == len(values) and
+          all(equal(v, n) for v, n in zip(values, chart.series[0].values)), "native chart data")
+    data = chart.part.chart_workbook.xlsx_part.blob
+    parts = package(data)
+    check(not any(b"External" in part for key, part in parts.items() if key.endswith(".rels")), "chart links")
+    book = load_workbook(io.BytesIO(data), read_only=True, keep_links=False)
+    try:
+        sheet = book.active
+        check(len(book.worksheets) == 1 and sheet.max_column == 2 and sheet.max_row == len(labels)+1,
+              "embedded data dimensions")
+        expected = [(None, name), *zip(labels, values)]
+        check(all(equal(value, cell.value) and cell.data_type != "f" for row, pair in zip(sheet.rows, expected, strict=True)
+                  for cell, value in zip(row, pair)), "embedded chart data")
+    finally:
+        book.close()
 
 
 @tool(writes=True)
 def ppt_insert_chart(store, file_id: FileId, chart_file_id: FileId, slide: int, filename: str = "Chart.pptx"):
-    """Place a PNG from chart_create below the title on a blank or title-only slide."""
+    """Add a PNG, or a native column chart from a two-column table, to a blank or title-only slide."""
     from PIL import Image
     deck = load(store, file_id)
     page = slide_at(deck, slide)
+    title = page.shapes.title
+    top = title.top + title.height if title is not None else 0
+    require(0 <= top < deck.slide_height and all(
+        s == title or (s.is_placeholder and s.has_text_frame and not s.text.strip()) for s in page.shapes),
+        "Use a blank or title-only slide to avoid obscuring content.")
+    if PurePosixPath(store.get(chart_file_id)["name"]).suffix.lower() in {".csv", ".tsv", ".xlsx"}:
+        from pptx.chart.data import CategoryChartData
+        from pptx.enum.chart import XL_CHART_TYPE
+        name, labels, values = chart_values(store, chart_file_id)
+        data = CategoryChartData()
+        data.categories = labels
+        data.add_series(name, values)
+        margin = deck.slide_width // 25
+        height = deck.slide_height - top - 2*margin
+        require(height > margin, "Slide has no room for a chart.")
+        page.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, margin, top+margin, deck.slide_width - 2*margin,
+                              height, data)
+        return save(store, deck, filename)
     raw = store.read(chart_file_id, {"png"})
     with Image.open(io.BytesIO(raw)) as image:
         require(image.format == "PNG" and image.width * image.height <= 12000000, "Choose a small PNG chart.")
         w, h = image.size
         image.verify()
-    title = page.shapes.title
-    top = title.top + title.height if title is not None else 0
-    require(all(s == title or (s.is_placeholder and s.has_text_frame and not s.text.strip()) for s in page.shapes),
-            "Use a blank or title-only slide to avoid obscuring content.")
     scale = .92 * min(deck.slide_width/w, (deck.slide_height-top)/h)
     require(scale > 0, "Slide has no room for a chart.")
     width, height = int(w*scale), int(h*scale)

@@ -211,7 +211,8 @@ _EDIT_CUES = {
     "data_aggregate": r"aggregate|rank|ranking|highest|lowest|top|bottom|group(?:ed)? by|sum|total|add up|average|count|"
                       r"nhóm theo|xếp hạng|cao nhất|thấp nhất|tổng|cộng|trung bình|đếm|"
                       r"(?:calculate|compute|export|save|tính|xuất|lưu) .{0,60}(?:mean|maximum|minimum|lớn nhất|nhỏ nhất)",
-    "data_filter": r"xuat|luu|loc|chi gom|chi lay|i need a (?:new |separate )?\.?xlsx file with (?:only|just)|"
+    "data_filter": r"pull (?:the )?rows|excel (?:extract|download|export)|export .{0,90} to (?:a |an )?(?:second|new|separate)|"
+                   r"tách .{0,30}dòng|tải xuống bảng excel|xuất ra excel|xuat|luu|loc|chi gom|chi lay|i need a (?:new |separate )?\.?xlsx file with (?:only|just)|"
                    r"(?:tôi|mình) cần một tệp \.?xlsx (?:riêng |mới )?chỉ gồm|filter|sort|arrange .{0,80}alphabetically by|keep|only|just|lọc|sắp xếp|lưu riêng|"
                    r"chỉ giữ|chỉ gồm|chỉ chứa|chỉ lấy|giữ lại|"
                    r"(?:save|export|put) .{0,60}(?:rows|records|entries|orders|items)|"
@@ -229,7 +230,7 @@ _EDIT_CUES = {
     "web_extract_table": r"extract|export|download|save|copy|trích|xuất|lưu",
     "web_monitor_changes": r"monitor|watch|snapshot|check|changed|theo dõi|thay đổi",
     "web_save_sources": r"save|archive|export|spreadsheet of|lưu|xuất|ghi lại",
-    "word_edit": r"edit|update|rewrite|change|set|replace|sửa|viết lại|đổi|cập nhật",
+    "word_edit": r"edit|update|rewrite|change|set|replace|sửa|viết lại|đổi|đặt|cập nhật",
     "word_add_comments": r"add|insert|leave|attach|thêm|để lại|chèn",
     "word_find_replace": r"replace|swap|change|thay",
     # A merge can execute without any model call. Require a directive, not a
@@ -240,7 +241,7 @@ _EDIT_CUES = {
                        r"dùng|tạo|soạn|thực hiện|mail merge (?!(?:was|worked|used|for|theory)\b)\w+|"
                        r"trộn thư (?!(?:là|có|được|cần)\b)\w+)",
     "word_apply_template": r"fill|populate|apply|điền|áp dụng|create|make|tạo",
-    "excel_batch": r"enter|make|in đậm|apply|set|insert|put|place|add|format|create|build|append|replace|update|đặt|áp dụng|thêm|chèn|định dạng|"
+    "excel_batch": r"(?:allow|accept) only (?:numbers|dates)|chỉ cho phép (?:ngày|số)|enter|make|in đậm|apply|set|insert|put|place|add|format|create|build|append|replace|update|đặt|áp dụng|thêm|chèn|định dạng|"
                    r"tạo|cập nhật|thay|nhập|freeze|cố định|write|use|type|ghi|điền|viết|gán|đưa|gõ|"
                    r"have|want|save|bold|italic|italici[sz]e|highlight|shade|fill|colou?r|paint|cent(?:er|re)|align|auto[ -]?fit|resize|widen|wrap|"
                    r"can giua|can trai|can phai|chuyển|chuyen|draw|lock|pin|outline|mark|rotate|turn|display|"
@@ -254,9 +255,9 @@ _EDIT_CUES = {
                    r"điền|nhập|gõ|ghi|dán|sửa|đổi|cập nhật|đặt",
     "pdf_fill_form": r"fill|complete|populate|set|điền",
     "pdf_merge": r"merge|combine|join|concatenate|gộp|ghép|nối",
-    "pdf_split": r"split|separate|extract|tách",
+    "pdf_split": r"split|separate|extract|tách|pull pages?|trích (?:các )?trang",
     "pdf_redact": r"redact|mask|black out|che|bôi đen|ẩn",
-    "ppt_edit_slide": r"edit|rename|retitle|set|change|update|make|use|give|sửa|đổi",
+    "ppt_edit_slide": r"edit|rename|retitle|set|change|update|make|use|give|sửa|đổi|move|chuyển",
     "ppt_speaker_notes": r"add|set|write|update|replace|insert|put|change|thêm|chèn|viết|đặt|cập nhật|ghi vào|đổi|thay",
     "ppt_insert_chart": r"insert|add|place|put|chèn|thêm|đặt",
     "ppt_apply_template": r"apply|use|áp dụng|dùng",

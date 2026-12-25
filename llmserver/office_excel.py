@@ -40,8 +40,8 @@ _FORMATS = {"percentage": "percent", "percent": "percent", "phần trăm": "perc
             "ngày": "date", "currency": "currency", "tiền tệ": "currency", "vnd": "vnd", "usd": "usd", "decimal": "decimal",
             "số nguyên": "integer", "integer": "integer"}
 _START = re.compile(r"^(?:calculate|compute|find|show|list|give|tell|what|how|explain|check|audit|inspect|"
-                    r"tính|tìm|xem|cho|liệt|kiểm|giải|tổng|trung|đếm|cột|cộng|nhập|freeze|cố định|set|put|insert|place|add|create|build|"
-                    r"format|apply|append|preview|filter|export|save|join|compare|consolidate|reconcile|replace|"
+                    r"hiển thị|tính|tìm|xem|cho|liệt|kiểm|giải|tổng|trung|đếm|cột|cộng|nhập|freeze|cố định|set|put|insert|place|add|create|build|"
+                    r"highlight|tô|allow|accept|chỉ cho phép|format|apply|append|preview|filter|export|save|join|compare|consolidate|reconcile|replace|"
                     r"i need|tôi cần|mình cần|đặt|thêm|chèn|tạo|định|áp|lọc|xuất|lưu|ghép|so|gộp|đối|thay|median|average|sum|growth)\b", re.I)
 
 
@@ -92,6 +92,15 @@ def analysis(text):
     text = re.sub(r"^(list|show|find|liệt kê|tìm) (?:here|ngay ở đây) ", r"\1 ", text, flags=re.I)
     text = re.sub(rf"(?<!\w)(?:the )?({_NAME}) column$", r"column \1", text, flags=re.I)
     text = re.sub(r"^(?:add up (?:the )?values in|cộng (?:các )?giá trị trong) ", "sum ", text, flags=re.I)
+    if m := re.fullmatch(rf"(?:how many (?:blank|missing) (?:values|cells) (?:are there )?in (?:column )?|"
+                         rf"đếm (?:số )?ô trống (?:trong |ở )?(?:cột )?)({_NAME})(?: (?:where|khi|với) (.+))?", text, re.I):
+        condition = _conditions(m[2]) if m[2] else {}
+        if condition is not None:
+            return dict(kind="profile", column=unquote(m[1]), **condition)
+    if m := re.fullmatch(r"(?:show (?:me )?(?:the )?(?:matching )?rows (?:here |in chat )?where|"
+                         r"(?:hiển thị|cho (?:tôi|mình) xem) (?:các )?dòng (?:trong chat )?(?:có|khi)) (.+)", text, re.I):
+        if condition := _conditions(m[1]):
+            return dict(kind="rows", **condition)
     if m := re.fullmatch(rf"(?:how many (?:distinct|unique) values (?:are there )?in column ({_NAME})|"
                          rf"cột ({_NAME}) có (?:bao nhiêu|mấy) giá trị (?:khác nhau|riêng biệt))", text, re.I):
         return dict(kind="distinct", column=unquote(m[1] or m[2]))
@@ -123,7 +132,28 @@ def analysis(text):
     return result
 
 
+def _entry_rule(text):
+    # An explicit list prevents sentence fragments from becoming dropdown items.
+    if m := re.fullmatch(rf"(?:(?:add|create|apply|insert) (?:a )?drop[ -]?down(?: list)? (?:to|in|for)|"
+                         rf"(?:thêm|tạo|chèn) danh sách (?:thả xuống|chọn) (?:cho|vào|ở)) (?:vùng )?({_AREA})"
+                         rf"(?: (?:with|containing|gồm|với))?:? ({_QUOTED}(?:, *{_QUOTED})+)", text, re.I):
+        return dict(kind="validation", range=m[1].upper(), values=[unquote(v) for v in re.findall(_QUOTED, m[2])])
+    if m := re.fullmatch(rf"(?:(?:allow|accept) only (numbers|dates) in|chỉ cho phép (số|ngày) (?:trong|ở)) "
+                         rf"(?:vùng )?({_AREA}) (?:between|từ) ({_NUMBER}|\d{{4}}-\d\d-\d\d) (?:and|đến) "
+                         rf"({_NUMBER}|\d{{4}}-\d\d-\d\d)", text, re.I):
+        kind = "date" if (m[1] or m[2]).casefold() in ("dates", "ngày") else "number"
+        return dict(kind="validation", type=kind, range=m[3].upper(), min=m[4], max=m[5])
+    if m := re.fullmatch(r"(?:highlight (?:the |entire |whole )?rows (?:in )?(red|yellow|green|blue) (?:where|when)|"
+                         r"tô (?:màu )?(đỏ|vàng|xanh lá|xanh dương) (?:cả |các )?(?:dòng|hàng) (?:có|khi)) (.+)", text, re.I):
+        if condition := _conditions(m[3]):
+            color = (m[1] or m[2]).casefold()
+            names = {"đỏ": "red", "vàng": "yellow", "xanh lá": "green", "xanh dương": "blue"}
+            return dict(kind="highlight_rows", color=names.get(color, color), **condition)
+
+
 def _batch(text):
+    if rule := _entry_rule(text):
+        return [rule]
     if changes := _fill_down(text):
         return changes
     if m := re.fullmatch(rf"(?:make (?:the )?headers in ({_AREA}) bold with (?:a )?light blue fill|"
@@ -382,6 +412,20 @@ def _strict(question):
 
 def parse(question, *, xlsx=True):
     """Keep explicit MCP forms first, then recognize complete conversational requests."""
+    # Keep an explicit source separate from sheet names and data. Bind
+    # that name to a single owned attachment, including when others exist.
+    if xlsx and len(question) <= 1800 and (source := re.fullmatch(
+            r'(?:in|from|trong|từ) (?:the |file |tệp )?("[^"]+\.xlsx"|[\w-]+\.xlsx),\s+(.+)', question, re.I)):
+        if re.search(r"\.(?:xlsx|csv|tsv)\b", source[2], re.I):
+            return
+        plan = _parse_action(source[2], xlsx=True)
+        if plan and not plan[2]:
+            return plan[0], plan[1], (unquote(source[1]),)
+        return
+    return _parse_action(question, xlsx=xlsx)
+
+
+def _parse_action(question, *, xlsx):
     from . import office_excel_language as language
     if plan := _strict(question):
         return plan
@@ -412,8 +456,11 @@ def bind(plan, files):
         for requested in names:
             hits = [f for f in sources if f["name"].casefold() == requested.casefold()]
             if len(hits) != 1 or hits[0] in ordered:
-                raise ValueError("Attach two distinct, uniquely named tables.")
+                raise ValueError("Attach the uniquely named workbook." if len(names) == 1
+                                 else "Attach two distinct, uniquely named tables.")
             ordered.append(hits[0])
+        if len(ordered) == 1:
+            return dict(options, file_id=ordered[0]["id"])
         return dict(options, file_id=ordered[0]["id"], other_file_id=ordered[1]["id"])
     if len(sources) != 1:
         raise ValueError("Please specify one workbook.")

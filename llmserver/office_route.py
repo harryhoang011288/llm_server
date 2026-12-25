@@ -311,6 +311,10 @@ def basic_actions(extensions, has, quoted_types, *, inserting=False):
     # When the requested output is a new report, conversion consumes that report,
     # even if there is an unrelated Word attachment.
     report = table and (rank or has(r"filter|lọc")) and has(r"report|báo cáo")
+    if (extensions in ({"xlsx"}, {"pptx"}) and pdf and convert and not report and not chart and not rank
+            and not has(r"filter|selected|selection|only|range|sheet [\w-]+|slides? \d+|lọc|chỉ|vùng|trang chiếu \d+")
+            and has(r"(?:as|to|into|sang|thành|ra) (?:a |một |file |tệp )?pdf|pdf (?:copy|version) of|bản pdf của")):
+        return [("file_convert",)]
     if convert and not report and (("docx" in extensions and pdf) or
                                    (extensions & {"docx", "pdf"} and has(r"txt|plain text|văn bản thuần"))):
         return [("file_convert",)]

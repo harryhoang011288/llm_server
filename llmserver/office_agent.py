@@ -303,6 +303,8 @@ async def run(url, prompt, *, key="", upload=None, names=None, trace=None, max_r
                 args = arguments(fn["arguments"], schemas[name])
                 if name == "write_excel" and args.get("mode") == "batch":
                     raise ValueError("Batch edits need an explicit plan with user-supplied changes.")
+                if name == "query_data" and isinstance(args.get("query"), dict) and "file_ids" in args["query"]:
+                    raise ValueError("Multi-file stacking needs explicit input IDs from a native client.")
                 validate_call(name, args, schemas[name])
             except ValueError as exc:
                 if correcting:

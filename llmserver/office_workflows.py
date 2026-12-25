@@ -96,7 +96,7 @@ def actions(text, extensions, *, urls, local=False):
         # A task list can be the input to a schedule. Require a separate
         # extraction request before producing an intermediate workbook.
         timeline = has(r"gantt|project timeline|project schedule|tiến độ dự án")
-        if (has(r"action items?|action list|task list|list of assigned tasks|đầu việc|việc cần làm")
+        if (has(r"action items?|action list|task list|assigned tasks|đầu việc|việc cần làm|nhiệm vụ|công việc được giao")
                 and (not timeline or has(r"extract|identify|trích|liệt kê")) and has(
                 r"identify|list|extract|export|create|find|pull|make|trích(?! nguyên văn)|lọc ra|liệt kê|xuất|"
                 r"lập bảng tính|danh sách|turn .{1,90} into|chuyển .{1,90} thành")):
@@ -107,7 +107,7 @@ def actions(text, extensions, *, urls, local=False):
             if has(r"sections?|headings?|placeholders?|đề mục"):
                 steps.append("office_check_document")
             steps.append("contract_review")
-        if has(r"invoices?|hóa đơn") and "pdf" in extensions and (
+        if has(r"invoices?|hóa đơn") and extensions & {"pdf", "jpg", "png", "jpeg"} and (
                 has(r"extract|capture|pull (?:the )?invoice details|trích(?! nguyên văn)|lấy thông tin hóa đơn")
                 or has(r"read") and has(r"into (?:a |an )?(?:spreadsheet|excel)")):
             steps.append("invoice_extract")
@@ -234,7 +234,7 @@ def bindings(chat, name):
             return {"body": f"Hello,\n\nI’m writing to confirm that {fact}.\n\nBest regards"}
         return {}
     if name == "invoice_extract":
-        return {"file_ids": [f["id"] for f in files({"pdf"})]}
+        return {"file_ids": [f["id"] for f in files({"pdf", "png", "jpg", "jpeg"})]}
     if name == "expense_reconcile":
         sheets = files(TABLES)
         if "invoice_extract" in chat.results and len(sheets) == 1:
@@ -245,7 +245,9 @@ def bindings(chat, name):
             left, right = (s["id"] for s in sheets)
         else:
             raise ValueError("Attach an expense table and a payment table, or extract invoices first.")
-        return {"expense_file_id": left, "payment_file_id": right}
+        split = bool(re.search(r"\b(?:combine (?:the )?(?:split|partial) payments|allow split payments|"
+                               r"gộp (?:các )?(?:khoản|lần) thanh toán)\b", request, re.I))
+        return {"expense_file_id": left, "payment_file_id": right, "split_payments": split}
     formats = {"project_timeline": TABLES, "document_translate": {"pptx", "docx"}}.get(name, DOCUMENTS-TABLES)
     selected = files(formats)
     if len(selected) != 1:

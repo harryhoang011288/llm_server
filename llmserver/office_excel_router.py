@@ -5,7 +5,7 @@ host must ask for missing details before calling it, never write a cell instead.
 """
 import re
 
-from .office_excel_language import fold, read_clause
+from .office_excel_language import fold, read_clause, spoken_range
 from .office_intent import mask_literals
 
 _ADDRESS = re.compile(r"(?<!\w)[a-z]{1,3}[1-9]\d{0,6}\b")
@@ -30,8 +30,24 @@ _STYLE = re.compile(
     r"to (?:do|vang|xanh|nen|dam|sang)|(?<!so )co dinh|ghim|dong bang|ngat dong|xuong dong|can (?:giua|trai|phai|le)|"
     r"canh (?:giua|trai|phai)|do rong|rong cot|chieu cao|duong vien|ke (?:vien|khung|bang)|dong khung|"
     r"dinh dang|kieu tien|chu so thap phan|xoay chu|to dam)\b")
+# Require an action and target for styling. "Show negatives in red" may
+# qualify an earlier formatting instruction; "show me the red cells" is a read.
+_FORMAT_ACTION = re.compile(
+    r"\b(?:format(?! (?:of|in the answer))|apply|widen|resize|right-align|center|centre|align|bold|wrap|"
+    r"shade|highlight|freeze|change the (?:width|height)|make .{1,45} (?:wide|bold)|use thousands separators|"
+    r"dinh dang|can (?:trai|phai|giua)|chinh do rong|dat do rong|in dam|to mau|ke vien|xuong dong)\b")
+_CALC_QUESTION = re.compile(
+    r"\b(?:standard deviation|percentile|variance|shortfall|how (?:big|wide) is the gap|"
+    r"how much (?:did|do|have|are|was|were|would|will|went)|how many of .{1,25} (?:are|have) missing|"
+    r"(?:ngay|thang|nam|nhom|nguoi) nao .{1,35} nhat|nhieu (?:tien|don hang|giao dich|chuyen) nhat|tinh chung ca bang|"
+    r"(?:what|which|who) .{0,32}(?:most|least|highest|lowest)|"
+    r"how many .{1,42}(?:above|below|over|under|more than|exceed|negative|positive)|"
+    r"share of|percentage (?:change|increase|decrease)|what percent|more than once|"
+    r"phan vi|do lech chuan|phuong sai|chenh lech|(?:doanh thu|chi phi|loi nhuan) .{0,36}bao nhieu|"
+    r"bao nhieu .{1,32}(?:cao hon|thap hon|vuot|duoi|tren|am|duong)|"
+    r"tang truong|xuat hien nhieu lan|tong cong|phan tram (?:tang|giam))\b")
 _FORMAT_TARGET = re.compile(
-    r"\b(?:column|row|headers?|heading|cell[s]?|range|cot|hang|dong|tieu de|gia tri am|negative values|vung)\b")
+    r"\b(?:columns?|rows?|headers?|heading|cell[s]?|range|cot|hang|dong|tieu de|gia tri am|negative values|vung)\b")
 _STAT = re.compile(
     r"\b(?:sum|subtotal|total(?:s)?|average|median|mean|mean value|add (?:up|together)|combined|altogether|"
     r"min(?:imum)?|max(?:imum)?|highest|lowest|largest|smallest|shortest|longest|biggest|how far|"
@@ -50,14 +66,14 @@ _CALC = re.compile(r"\b(?:how many (?!rows?|columns?|sheets?|tabs?|records?)\w+ 
                    r"bao nhieu phan tram|moi .{1,30} co may|nhieu (?:lop|don|lan) nhat|trung du)\b")
 _AUDIT = re.compile(r"\b(?:formulas?|formulae|cong thuc|broken references?|reversed subtraction|"
                     r"tham chieu|trace (?:its|the) inputs|lan nguoc|phep tru)\b")
-_PROJECT = re.compile(r"\b(?:if|hypothetically|what[- ]if|suppose|project(?:ed)?|projection|imagine|forecast|would|"
+_PROJECT = re.compile(r"\b(?:if|hypothetically|what[- ]if|suppose|project(?:ed)?|projection|imagine|forecast|would|considering|du kien|dang tinh|"
                       r"simulate|estimate|preview|gia su|gia dinh|du bao|neu|xem truoc|tinh thu|mo phong|uoc tinh)\b")
 _PROJECTION = re.compile(r"\d+(?:[.,]\d+)? *(?:%|percent\b|phan tram\b)")
 _FILE = re.compile(r"\b(?:xlsx|new (?:workbook|spreadsheet|file)|separate (?:workbook|spreadsheet|file)|"
-                   r"excel (?:file|workbook)|file excel|tep excel|tep rieng|file rieng|bang tinh moi)\b")
-_EXPORT = re.compile(r"\b(?:save|export|extract|make|create|give me|i (?:need|want)|i['’]d like|copy|"
-                     r"giu lai|xuat|luu|tach|trich|loc|tao|cho (?:toi|minh)|lay|(?:toi|minh) can)\b")
-_CONDITION = re.compile(r"[<>]|\b(?:where|with (?:only|just)|only|matching|between|above|below|filter|equal|"
+                   r"excel (?:file|workbook|extract|download|export)|file excel|bang excel|xuat ra excel|tep excel|tep rieng|file rieng|bang tinh moi|second workbook)\b")
+_EXPORT = re.compile(r"\b(?:save|export|extract|make|create|give me|pull|send me|i (?:need|want)|i['’]d like|copy|"
+                     r"giu lai|(?<!san )xuat|luu|tach|trich|loc|tao|cho (?:toi|minh)|lay|(?:toi|minh) can)\b")
+_CONDITION = re.compile(r"[<>]|\b(?:where|with (?:only|just)|only|matching|between|above|below|filter|equal|dated .{1,45} through|"
                         r"at (?:most|least)|whose|greater|less|over|under|trong khoang|loc|chi (?:gom|lay|giu)|"
                         r"lon hon|nho hon|tren|duoi|it nhat|toi da|cac (?:dong|hang)|bang|vuot|tu .{1,40} den)\b")
 _INSPECT = re.compile(r"\b(?:used (?:area|range)|dimensions|last used (?:row|column)|"
@@ -105,7 +121,7 @@ def classify(text, ordinary):
     """Prefer unambiguous task words over generic cell, chart, or new file cues."""
     if len(text) > 1800 or len(ordinary) > 1 and ordinary != [("excel_inspect",), ("data_aggregate",)]:
         return
-    words = fold(mask_literals(text))
+    words = fold(mask_literals(spoken_range(text)))
     if _ADVICE.search(words) or re.search(r"\b(?:chart|bieu do|pivot|dashboard|docx|pptx|pdf|web|"
                                          r"rank|xep hang|summarize by|gop theo|top \d+|data profile)\b", words):
         return
@@ -120,6 +136,22 @@ def classify(text, ordinary):
                                   r"bang tong hop|bao cao|(?:tep|file|bang tinh) moi)\b", words)):
             return "data_analyze"
     cell = _ADDRESS.search(words)
+    if not _NO_OUTPUT.search(words) and not re.search(
+            r"\b(?:what|which|how|why|did|does|is there|can i|(?<!to )read|show me|quote|verbatim|exactly|"
+            r"nguyen van|trong cau tra loi|doc|xem|nhu the nao|co phai|giu nguyen dinh dang)\b", words):
+        rule = re.search(r"\b(?:drop[ -]?down|data validation|danh sach (?:chon|tha xuong)|xac thuc du lieu)\b", words)
+        if (cell or _FORMAT_TARGET.search(words)) and (
+                rule and re.search(r"\b(?:add|insert|create|apply|set|tao|chen|them|dat)\b", words)
+                or _FORMAT_ACTION.search(words) and re.search(
+                    r"\b(?:number format|decimal places?|width|height|wrapping|borders?|thousands separators|"
+                    r"(?:navy|blue|yellow|pink|green|red) fill|do rong|chieu cao|hang nghin|dinh dang co dieu kien|"
+                    r"can (?:trai|phai|giua)|duong vien|ngat dong)\b", words)):
+            return "excel_batch"
+        if cell and _AUDIT.search(words) and re.search(
+                r"\b(?:insert|enter|place|write|put|set|add|chen|nhap|viet|dat|dien|ghi) "
+                r"(?:.{0,32} )?(?:formulas?|cong thuc)\b", words) and not re.search(
+                    r"\b(?:check|audit|review|inspect|verify|explain|as text|literal|kiem tra|giai thich|chuoi)\b", words):
+            return "excel_batch"
     if cell and ordinary and ordinary[0][0] in ("excel_read", "excel_write") and (
             re.search(r"\b(?:chinh xac|exactly|as written|verbatim|as is|nguyen van)\b", words)
             or re.search(r"\b(?:nhap|enter|replace|update|set|ghi chu|cap nhat)\b", words)
@@ -130,6 +162,15 @@ def classify(text, ordinary):
         return
     if re.search(r"\b(?:chi dung|only use|just use|these numbers|how many days does|just these)\b", words):
         return
+    if not re.search(r"\b(?:save|export|write|set|insert|enter|replace|(?<!did we )make|create|rank|sort|filter|"
+                     r"luu|xuat (?!hien)|chen|ghi vao|tao|thay|sua|loc|sap xep|xep hang|copy|paste|verbatim|"
+                     r"nguyen van|exactly|no calculation|do not calculate|khong tinh|column names|ten cot|used range|"
+                     r"(?:worksheet|sheet|tab)s? (?:has|contains|are)|(?:may|bao nhieu) (?:tab|sheet|trang tinh)s?)\b", words):
+        if _CALC_QUESTION.search(words) and not re.search(r"\b(?:price of|in cell|in [a-z]{1,3}\d+\b(?!:)|gia tri o)\b", words):
+            return "data_analyze"
+        if _AUDIT.search(words) and (cell or _FORMAT_TARGET.search(words)) and re.search(
+                r"\b(?:broken references?|investigate|audit|mistakes?|errors?|trace|ra soat|nham|sai dong|de len|tham chieu loi)\b", words):
+            return "data_analyze"
     if ordinary == [("data_profile",)] and not re.search(r"\b(?:distinct|unique|khac nhau|subtract|tru tong)\b", words):
         return
     if not cell and re.search(r"\b(?:vung da su dung|may hang va cot|each numeric column|how many tabs|tong so trang tinh|co may the|tung cot|"
@@ -159,6 +200,9 @@ def classify(text, ordinary):
         return "data_analyze"
     if cell and span and re.search(r"\b(?:count|dem)\b.{0,48}\b(?:zero|bang 0|equal to 0)\b", words):
         return "data_analyze"
+    if cell and re.search(r"\b(?:ghi ten gi|ngay ghi tai|ghi gi vay)\b", words) and not re.search(
+            r"\b(?:sua|doi|thay|luu|xuat|ghi vao|cap nhat)\b", words):
+        return "excel_read"
     if re.search(r"\b(?:answer|reply|show|read|tell me|give me|what|i see|cho minh xem|xem|tra loi|hien thi)\b", words) and (
             ordinary and ordinary[0][0] in ("excel_read", "excel_inspect", "data_profile")):
         if not _STAT.search(words) and not _AUDIT.search(words) and not _PROJECTION.search(words):
@@ -225,7 +269,7 @@ def classify(text, ordinary):
 def unrelated_percentage(words):
     # Self-contained arithmetic in a chat with unrelated attachments needs no file access.
     return (_PROJECTION.search(words) and re.search(r"\d", _PROJECTION.sub("", words))
-            and not (_ADDRESS.search(words) or re.search(r"\b(?:column|cot|range|sheet|file|workbook|vung)\b", words)))
+            and not (_ADDRESS.search(words) or re.search(r"\b(?:column|cot|range|sheet|file|workbook|vung|attached|xlsx|bang tinh|du lieu|dinh kem)\b", words)))
 
 
 def read_exception(text):

@@ -114,7 +114,7 @@ ACTIONS = {
     "join_pdfs": Action("join several PDFs into one", frozenset({"pdf"}), "pdf_merge"),
     "take_out_pages": Action("save some pages of the PDF as a new file", frozenset({"pdf"}), "pdf_split"),
     "black_out_text": Action("black out (hide) names, numbers or words in the PDF", frozenset({"pdf"}), "pdf_redact"),
-    "read_scanned_page": Action("read the text in a scanned page or picture", frozenset({"pdf"}), "pdf_ocr"),
+    "read_scanned_page": Action("read the text in a scanned page or picture", frozenset({"pdf", "png", "jpg", "jpeg"}), "pdf_ocr"),
     "table_to_excel": Action("copy a table from the PDF into Excel", frozenset({"pdf"}), "pdf_extract_tables"),
     "fill_form": Action("fill in the fields of the PDF form", frozenset({"pdf"}), "pdf_fill_form"),
     "edit_slide": Action("change the title or text of a slide", frozenset({"pptx"}), "ppt_edit_slide"),

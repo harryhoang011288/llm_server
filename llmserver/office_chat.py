@@ -290,7 +290,13 @@ class OfficeChat:
                     return [self.results[prior]]
         formats = INPUTS.get(name)
         if name == "file_convert" and not re.search(r"\b(txt|plain text|văn bản thuần)\b", self.question, re.I):
-            formats = {"docx"}
+            formats = {"docx", "xlsx", "pptx"}
+            if not named_files(self.question.casefold(), self.files):
+                cues = {"xlsx": r"\b(xlsx|excel|workbook|spreadsheet|bảng tính|sổ tính)\b",
+                        "pptx": r"\b(pptx|powerpoint|presentation|deck|trình chiếu|thuyết trình)\b",
+                        "docx": r"\b(docx|word)\b"}
+                text = mask_literals(self.question)
+                formats = {suffix for suffix, pattern in cues.items() if re.search(pattern, text, re.I)} or formats
         files = [f for f in self.files if not formats or ext(f) in formats]
         question = (office_cells.source_text(self.question) if name == "excel_write" else self.question).casefold()
         named = named_files(question, files)
@@ -743,6 +749,8 @@ class OfficeChat:
             if saved:
                 used = {f["id"] for f in self.files} | {d.get("file_id") for d in self.results.values()}
                 target = args.get("target")
+                if name == "pdf_split" and args.get("single_pdf"):
+                    target = "pdf"
                 if name == "document_translate":
                     target = next(ext(f) for f in self.files if f["id"] == args["file_id"])
                 if not office_plan.valid_output(name, result, used, target):

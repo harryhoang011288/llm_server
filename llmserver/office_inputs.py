@@ -177,6 +177,16 @@ def spec(chat, name):
         need_earlier_output(chat, name)
     step = Step(chat, name)
     step.bind_files()
+    # Only explicitly requested structural edits are allowed. Speaker notes are a separate step with their own grant.
+    if name == "ppt_edit_slide":
+        step.fields.pop("notes", None)
+        step.fields.pop("move_to", None)
+    if name == "word_edit":
+        step.fields.pop("target", None)
+    if name == "pdf_split":
+        step.fields.pop("rotate", None)
+    if name == "pdf_extract_tables":
+        step.fields.pop("end_page", None)
     # An empty worksheet is resolved by the MCP reader only for single-sheet
     # workbooks. For multiple sheets it returns the names for clarification.
     if "sheet" in step.fields and name != "excel_create" and not step.names_sheet:
@@ -326,6 +336,11 @@ def _chart_create(step):
 
 def _file_convert(step):
     step.bound["target"] = "txt" if re.search(r"\b(txt|plain text|văn bản thuần)\b", step.question, re.I) else "pdf"
+    step.fields.pop("layout", None)
+    if step.bound["target"] == "pdf" and step.says(
+            r"\b(?:(?:keep|preserve|retain|match) (?:the |original )*(?:layout|pagination|formatting)|"
+            r"giữ (?:nguyên )?(?:bố cục|định dạng|ngắt trang))\b"):
+        step.bound["layout"] = True
 
 
 def _data_filter(step):

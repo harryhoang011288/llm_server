@@ -184,6 +184,9 @@ tests/test_tools.py      App tools pass-through (OpenAI, Ollama, OpenAI SDK), se
 tests/test_spreadsheets.py  Retained file transforms, reconciliation, safety and API tests
 tools/benchmark_requests.py  Everyday Office requests (tests/office_requests.py) from start to finish with a real model
 tools/benchmark_mcp.py   How often a real model picks the right /mcp tool and fields (tests/mcp_requests.py), new or --classic
+tests/test_office_constraints.py  Bilingual requests, source binding, field conflicts, grants and MCP round trips
+tests/test_excel_quality.py, tests/test_excel_validation.py  Data quality, preservation and live Excel rules
+tests/test_office_bilingual_files.py, tests/test_office_documents34.py  OCR, reconciliation, document edits and isolated PDF export
 tests/test_office_catalog.py  The /mcp tools: one working call per request, near misses, older names, limited members
 tools/benchmark_office.py  Deterministic exports and optional bilingual tool selection
 tests/test_workbook.py      XLSX tool regression checks. Generated cases live in tools/workbook_cases.py

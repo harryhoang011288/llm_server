@@ -60,6 +60,16 @@ def export_requested(text):
         r"(?:as|to|sang|thành) (?:a |an )?(?:pdf|plain text|txt|văn bản thuần)|pdf copy)\b", text))
 
 
+_REQUEST = r"^(?:please |could you |can you |hãy |vui lòng )?"
+_MOVE_SLIDE = re.compile(
+    _REQUEST + r"(?:move|di chuyển|chuyển) (?:slide|trang chiếu) (?:số )?([1-9]\d{0,2}) "
+    r"(?:to|đến|sang|tới) (?:(?:position|slide|vị trí|trang chiếu) )?(?:số )?([1-9]\d{0,2})[.!?]?\s*$")
+_STRUCTURE = re.compile(
+    _REQUEST + r"(?:set|change|edit|update|đặt|đổi|sửa|cập nhật) (?:the )?(?:word )?"
+    r"(?:(header|footer|đầu trang|chân trang)|(?:table|bảng) ([1-9]\d{0,3}),? (?:row|hàng|dòng) "
+    r"([1-9]\d{0,3}),? (?:column|cột) ([1-9]\d{0,3})) (?:to|thành|là)\b")
+
+
 def actions(text, extensions, *, literal=False):
     """Select operations from the unquoted instruction supplied by route()."""
 
@@ -78,6 +88,8 @@ def actions(text, extensions, *, literal=False):
             r"placeholders?|formatting|headings?|sections?|định dạng|đề mục|giữ chỗ|cấp tiêu đề"):
         return [("office_check_document",)]
     if "docx" in extensions:
+        if literal and _STRUCTURE.match(text):
+            return [("word_edit",)]
         if (has(r"compare|diff|so sánh|differences between|what .{0,30}changed between|điểm khác nhau|"
                 r"how did .{0,70}change from|thay đổi.{0,50}so với") and has(
                 r"word|documents?|versions?|docx|tài liệu|differences between them|điểm khác nhau giữa|bản gốc")
@@ -100,6 +112,9 @@ def actions(text, extensions, *, literal=False):
                 steps.append("word_add_comments")
             if steps and export_requested(text):
                 steps.append("file_convert")
+    if extensions & {"png", "jpg", "jpeg"} and "pdf" not in extensions and has(
+            r"ocr|recognize text|read (?:the )?text|nhận dạng|nhận diện chữ|đọc chữ"):
+        steps.append("pdf_ocr")
     if "pdf" in extensions:
         if has(r"ocr|recognize|text recognition|nhận dạng|nhận diện chữ") or has(
                 r"scanned|bản quét|đã quét") and has(r"read|extract|đọc"):
@@ -114,7 +129,7 @@ def actions(text, extensions, *, literal=False):
                 has(r"che|bôi đen|ẩn") and not has(r"(?<!bản )đã|chưa|còn|xem|kiểm tra") and
                 has(r"cụm|nội dung|dòng chữ|vị trí|thông tin|mã|để (?:che|xóa)|mọi chỗ|tất cả"))):
             steps.append("pdf_redact")
-        if has(r"split|separate|tách|extract pages?") and has(r"pages?|pdf|trang"):
+        if has(r"split|separate|tách|extract pages?|pull pages? .{0,50} out|trích (?:các )?trang") and has(r"pages?|pdf|trang"):
             steps.append("pdf_split")
         if has(r"extract|export|convert|pull|take (?:the )?(?:first |second |third )?table|extracted into|"
                r"trích(?! nguyên văn)|xuất|lấy") and has(
@@ -124,6 +139,8 @@ def actions(text, extensions, *, literal=False):
            r"lấy ra|(?:lấy|xin) (?:giá trị|thông tin)") and has(r"fields?|labels?|labelled|labeled|trường|nhãn|giá trị sau"):
         steps.append("office_extract_fields")
     if "pptx" in extensions:
+        if _MOVE_SLIDE.fullmatch(text):
+            return [("ppt_edit_slide",)]
         if has(r"apply|use|áp dụng|dùng") and (has(r"template|theme|master|mẫu") or text.count(".pptx") == 2):
             steps.append("ppt_apply_template")
         if has(r"rename slide \d+|give (?:the )?slide \d+ .{0,80}new title") or has(
@@ -131,7 +148,8 @@ def actions(text, extensions, *, literal=False):
                     r"title|body|heading|tiêu đề|phần nội dung"):
             steps.append("ppt_edit_slide")
         if has(r"insert|add|place|put|chèn|thêm|đặt") and has(r"chart|graph|biểu đồ"):
-            if extensions & TABLES and ("png" not in extensions or has(r"create|make|generate|tạo")):
+            if (extensions & TABLES and not has(r"editable chart|native chart|biểu đồ (?:có thể )?chỉnh sửa được")
+                    and ("png" not in extensions or has(r"create|make|generate|tạo"))):
                 steps.append("chart_create")
             steps.append("ppt_insert_chart")
         if has(r"add|set|write|update|replace|insert|put|change (?:the )?(?:speaker|presenter) notes?|"
@@ -339,6 +357,12 @@ def bindings(chat, name):
         if name == "word_find_replace" and len(quoted) >= 2:
             bound.update(find=quoted[0], replacement=quoted[1])
         if name in ("word_edit", "word_add_comments"):
+            if name == "word_edit" and (struct := _STRUCTURE.match(instruction)):
+                if len(quoted) != 1 or instruction[struct.end():].strip(" .!?"):
+                    raise ValueError("Specify one Word target and one quoted text.")
+                target = {"đầu trang": "header", "chân trang": "footer"}.get(struct[1], struct[1])
+                return {**bound, "target": target or "table:" + ",".join(struct.groups()[1:]),
+                        "paragraph": 0, "section": "", "text": quoted[0]}
             indices = re.findall(r"(?:paragraph|đoạn)\s*(?:#|số)?\s*(\d{1,5})\b", instruction)
             index = int(indices[-1 if name == "word_add_comments" else 0]) if indices else None
             if index is not None:
@@ -350,10 +374,27 @@ def bindings(chat, name):
             if name == "word_edit" and quoted and index is not None:
                 bound["text"] = quoted[0]
     elif name.startswith("pdf_"):
-        bound["file_id"] = one({"pdf"})
-        if name in ("pdf_ocr", "pdf_extract_tables"):
+        bound["file_id"] = one({"pdf", "png", "jpg", "jpeg"} if name == "pdf_ocr" else {"pdf"})
+        if name == "pdf_split":
+            bound["single_pdf"] = bool(re.search(
+                r"\b(?:one (?:single )?pdf|a (?:single|new) pdf|one (?:pdf )?file|một (?:tệp |file )?pdf|chung một tệp)\b",
+                instruction))
+            rotation = re.search(r"\b(?:rotate|xoay)(?: them| các trang)?(?: by)? (90|180|270)\b(?:°| degrees| độ)?", instruction)
+            if re.search(r"\b(?:rotate|xoay)\b", instruction):
+                if (not rotation or len(re.findall(r"\b(?:rotate|xoay)\b", instruction)) != 1
+                        or re.search(r"\b(?:counter|anti|left|ngược|trái)", instruction)):
+                    raise ValueError("Specify a clockwise rotation of 90, 180 or 270 degrees.")
+                bound["rotate"] = int(rotation[1])
+        if name == "pdf_ocr":
             bound["page_number"] = page_number(instruction, 1)
         if name == "pdf_extract_tables":
+            pages = re.search(r"\b(?:pages?|trang) (\d{1,5})\s*(?:to|through|đến|[-–])\s*(\d{1,5})\b", instruction)
+            if pages:
+                if re.search(r"\d|\b(?:pages?|trang)\b", instruction[pages.end():]):
+                    raise ValueError("Specify a single page range.")
+                bound.update(page_number=int(pages[1]), end_page=int(pages[2]))
+            else:
+                bound["page_number"] = page_number(instruction, 1)
             bound["table_number"] = number(r"(?:table|bảng)", 1)
             ordinals = [("first", "nhất"), ("second", "hai"), ("third", "ba"), ("fourth", "tư"), ("fifth", "năm")]
             for index, (en, vi) in enumerate(ordinals, 1):
@@ -371,6 +412,8 @@ def bindings(chat, name):
                 bound["fields"] = {quoted[1]: quoted[0]}
     elif name.startswith("ppt_"):
         bound["file_id"] = one({"pptx"})
+        if name == "ppt_edit_slide" and (move := _MOVE_SLIDE.fullmatch(instruction)):
+            return {**bound, "slide": int(move[1]), "move_to": int(move[2]), "title": "", "body": ""}
         indices = positions(instruction, "slide")
         paired = ("ppt_edit_slide",) in chat.stages and ("ppt_speaker_notes",) in chat.stages
         if paired and name in ("ppt_edit_slide", "ppt_speaker_notes"):
@@ -400,8 +443,13 @@ def bindings(chat, name):
                 # A request about one slide must not return the adjacent slides' notes.
                 bound["count"] = 1
         if name == "ppt_insert_chart":
-            chart = chat.results.get("chart_create")
-            bound["chart_file_id"] = chart["file_id"] if chart else one({"png"})
+            if re.search(r"\b(?:editable chart|native chart|biểu đồ (?:có thể )?chỉnh sửa được)\b", instruction):
+                if not index or len(indices) != 1 or re.search(r"\b(?:filter|sort|top|lọc|xếp hạng|tổng)\b", instruction):
+                    raise ValueError("Provide one precomputed two-column table and one slide number.")
+                bound["chart_file_id"] = one(TABLES)
+            else:
+                chart = chat.results.get("chart_create")
+                bound["chart_file_id"] = chart["file_id"] if chart else one({"png"})
         if name == "ppt_edit_slide" and quoted:
             if re.search(r"\b(title|heading|rename|tiêu đề)\b", instruction):
                 bound.update(title=quoted[0], body="")

@@ -322,7 +322,19 @@ requires both analysis and filter grants, including for direct MCP calls.
 The worker keeps previews and projections read-only. Its XLSX table cache separates strict
 reads from opt-in arithmetic reads. The worker reopens saved copies to verify data, styles,
 dimensions, freeze panes and conditional formatting before publication.
-See [Excel modes and limits](OFFICE_MCP.md#navigate-an-excel-workbook).
+For read-only analysis, `_excel_headers.py` resolves unique folded names or curated
+translations and records any substitution in the result. Exports and edits bypass that
+fallback. `_excel_quality.py` checks, cleans or stacks explicitly selected tables.
+`_excel_rules.py` constructs bounded validation and conditional rules. For compatible
+edits, `_excel_preserve.py` checks the original chart and table relationships and
+retains their package parts. See [Excel modes and limits](OFFICE_MCP.md#navigate-an-excel-workbook).
+
+The optional [print renderer](OFFICE_MCP.md#optional-office-pdf-renderer) runs inside
+a private Linux mount and network namespace. `_office_print.py` validates Open XML
+parts and relationships, starts LibreOffice with a fresh profile, bounds resources
+and validates the resulting PDF. The default DOCX reflow path is unchanged. The gateway
+requires read grants for XLSX and PPTX conversion, a chart grant for editable charts
+from tables, and the notes grant for combined slide edits.
 
 **Server mode (behind Caddy).** The gateway listens on two loopback ports: the normal port
 (default 8000, for the VM itself) and the **proxy port** (`--proxy-port`, default 8001), which only

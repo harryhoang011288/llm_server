@@ -43,7 +43,7 @@ _STATS = {
     "distinct": r"unique|distinct|different (?:values|names|items|entries)|khac nhau|rieng biet|duy nhat|khong trung",
     "duplicates": r"duplicates?|repeated|reused|recur|repeats?|more than once|twice|bi lap|(?<!khong )trung lap|bi trung|lap lai|nhieu lan",
     "sum": r"subtotal|total(?:s|led|ed)?|sum|add (?:those [a-z]+ together|[a-z]+[0-9]+)|add(?: it| them| these| those)? up|altogether|combined|in all|tong(?: cong)?|"
-           r"cong (?:ca|cot|don|lai|het|tat ca|giup|ho|cho|cac|tu|vung)",
+           r"cong (?:ca|cot|don|lai|het|tat ca|giup|ho|cho|cac|tu|vung|rieng)",
     "count": r"non[ -]?blank|non[ -]?empty|filled cells|o co (?:du lieu|gia tri)|khong trong",
 }
 _METRICS = {name: re.compile(r"\b(?:" + aliases + r")\b") for name, aliases in _STATS.items()}
@@ -144,7 +144,7 @@ def _target(text, words):
                 return
             sheet = text[ref.start(1):ref.end(1)].strip("'“”\"")
         body = words[:ref.start()] + " "*len(ref[0]) + words[ref.end():]
-        if not sheet and (short := re.match(rf"\s+on ({_LABEL})(?=[?,.!]|$)", words[ref.end():])):
+        if not sheet and (short := re.match(rf"\s+on ({_LABEL})(?=[?,.!]| (?:please|add up|come to|amount to)|$)", words[ref.end():])):
             sheet = text[ref.end()+short.start(1):ref.end()+short.end(1)].strip("'“”\"")
             body = body[:ref.end()] + " "*len(short[0]) + body[ref.end()+short.end():]
     if tabs:
@@ -226,12 +226,35 @@ def _grouped(text, words):
     return Request("data_analyze", "", dict(analysis=analysis)).plan()
 
 
+_SPOKEN_RANGE = re.compile(
+    r"(?<![\w:])([a-z]{1,3})([1-9]\d{0,6}) (?:through|to|den(?: het)?)(?: cell| o)? \1([1-9]\d{0,6})(?![\w:])")
+
+
+def spoken_range(text):
+    words = fold(text)
+    if match := _SPOKEN_RANGE.search(words):
+        if int(match[2]) > int(match[3]) or mask_literals(text)[match.start():match.end()] != text[match.start():match.end()]:
+            return text
+        return text[:match.start()] + f"{match[1]}{match[2]}:{match[1]}{match[3]}" + text[match.end():]
+    return text
+
+
 def conversational(question):
     """A calculation or review must have a single explicit operand and preserve its qualifiers."""
     if len(question) > 1800:
         return
-    text = read_clause(question.strip())
+    text = spoken_range(read_clause(question.strip()))
     words = fold(text)
+    # A bare multiword metric needs one complete operand; never
+    # strip additional words which could be a condition or a second metric.
+    if m := re.fullmatch(
+            r"(?:(?:please |can you |could you )?(?:what is |calculate |show me |tell me |tinh |cho (?:toi|minh) biet )?)"
+            r"(?:the )?(sum|total|mean|average|median|tong(?: cong)?|trung binh|trung vi) "
+            r"(?:of |cua )?(?:the )?(?:column |cot )?"
+            r"(doanh thu|chi phi|so luong|loi nhuan|don gia|so tien|unit price)"
+            r"(?: la bao nhieu| bang bao nhieu| trong bang nay| in this workbook)?[.?!]?", words):
+        kind = next(name for name, pattern in _METRICS.items() if pattern.fullmatch(m[1]))
+        return Request("data_analyze", "", dict(analysis=dict(kind=kind, column=text[slice(*m.span(2))], arithmetic=True))).plan()
     if not (_FORMULA.search(words) or _PROJECTION.search(words) or _GROUP.search(words) or any(p.search(words) for p in _METRICS.values())):
         return
     if _PROJECTION.search(words):
@@ -250,6 +273,20 @@ def conversational(question):
                 r"\b(?:column|cot|sheet|trang|tab|trang tinh) $", words[:literal.start()]) or
                 re.match(r" (?:column|sheet|tab)\b", words[literal.end():])):
             return
+    if _PROJECTION.search(words) and _GROUP.search(words):
+        # Require an explicit percentage, direction, column and grouping header.
+        match = re.fullmatch(r"(?:show (?:me )?|what is (?:the )?|tinh |cho (?:toi|minh) biet )?"
+                             r"(?:sum|total|tong) (?:of |cot )?([\w-]+) (?:by|per|theo) ([\w-]+) "
+                             r"(?:after (?:an? )?|sau khi )(?:(tang|giam) )?(\d{1,4}(?:[.,]\d{1,4})?) *%"
+                             r"(?: (increase|decrease))?(?: in chat| trong chat)?[.?!]?", words)
+        if match and bool(match[3]) != bool(match[5]):
+            amount = float(match[4].replace(",", "."))
+            if (match[3] or match[5]) in ("decrease", "giam"):
+                amount *= -1
+            analysis = dict(kind="sum", column=text[slice(*match.span(1))], group_by=[text[slice(*match.span(2))]],
+                            percent_change=amount, arithmetic=True)
+            return Request("data_analyze", "", dict(analysis=analysis)).plan()
+        return
     if grouped := _grouped(text, words):
         return grouped
     target = _target(text, words)

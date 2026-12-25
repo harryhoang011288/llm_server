@@ -1,4 +1,4 @@
-"""Word reports, PDF export and slide decks. No shell commands or external resource loading."""
+"""Word reports, PDF export and slide decks."""
 
 import io
 import os
@@ -97,25 +97,23 @@ def word_create(store, title: Title, content: Body, data_file_id: str = "", char
 @tool(writes=True)
 def word_apply_template(store, file_id: FileId, replacements: dict[str, str], filename: str = "Filled.docx"):
     """Fill {{name}} fields in DOCX body paragraphs and tables. Pass replacements like {"name":"Ana"}. Saves a copy."""
+    from ._mcp_word import paragraphs, rewrite
     doc = word(store, file_id)
     used = set()
-    remaining = 500000
+    budget = [10000, 500000]
 
     def replace(match):
-        nonlocal remaining
         key = match[1]
         if key not in replacements:
             raise OfficeError("MISSING_FIELD", f"Supply a value for {key}.")
-        remaining -= len(replacements[key])
-        require(remaining >= 0, "Template expansion exceeds 500,000 characters.")
         used.add(key)
         return replacements[key]
 
-    for block in blocks(doc):
-        paragraphs = [p for cell in block for p in cell.paragraphs] if isinstance(block, list) else [block]
-        for paragraph in paragraphs:
-            if "{{" in paragraph.text:
-                paragraph.text = re.sub(r"\{\{([^{}]+)\}\}", replace, paragraph.text)
+    pattern = re.compile(r"\{\{([^{}]+)\}\}")
+    for paragraph in paragraphs(doc):
+        if "{{" in paragraph.text:
+            require("".join(r.text for r in paragraph.runs) == paragraph.text, "Use plain placeholder text.")
+            rewrite(paragraph, pattern, replace, budget)
     require(used and used == set(replacements), "Match every replacement key to a {{field}} in the template.")
     return save_word(store, doc, filename)
 
@@ -216,10 +214,17 @@ def render(doc):
 
 
 @tool(writes=True)
-def file_convert(store, file_id: FileId, target: Literal["pdf", "txt"] = "pdf", filename: str = ""):
-    """Export a DOCX report to PDF (reflows paragraphs, tables and inline images) or extract DOCX/PDF text to TXT."""
-    name = filename or Path(store.get(file_id)["name"]).stem
+def file_convert(store, file_id: FileId, target: Literal["pdf", "txt"] = "pdf", filename: str = "", layout: bool = False):
+    """Export DOCX to PDF or DOCX/PDF to TXT. XLSX, PPTX and layout-preserving DOCX PDF require isolated LibreOffice."""
+    source = Path(store.get(file_id)["name"])
+    name = filename or source.stem
+    require(not layout or target == "pdf", "Choose PDF for layout-preserving export.")
     if target == "pdf":
+        if layout or source.suffix.lower() in (".xlsx", ".pptx"):
+            from ._office_print import print_pdf
+            raw = store.read(file_id, {"xlsx", "docx", "pptx"})
+            output = print_pdf(raw, source.suffix.lower()[1:])
+            return {**store.save(name, target, output), "renderer": "LibreOffice"}
         return store.save(name, target, render(word(store, file_id)))
     from llmserver.extract import extract_text
     raw = store.read(file_id, {"docx", "pdf"})

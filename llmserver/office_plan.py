@@ -48,7 +48,10 @@ def valid_output(op, result, used, target=None):
             or type(data.get("size")) is not int or data["size"] <= 0 or not isinstance(data.get("name"), str)):
         return False
     stem, _, suffix = data["name"].rpartition(".")
-    if not stem or suffix.casefold() != (target if op in {"file_convert", "document_translate"} else FORMAT[op]):
+    expected = target if op in {"file_convert", "document_translate"} else FORMAT[op]
+    if op == "pdf_split" and target == "pdf":
+        expected = "pdf"
+    if not stem or suffix.casefold() != expected:
         return False
     if op == "data_filter":
         # The report uses these counts and the chart can bind saved headers.
