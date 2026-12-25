@@ -9,7 +9,7 @@ from PIL import Image, ImageDraw, ImageFont
 from pypdf import PdfReader
 from reportlab.pdfgen.canvas import Canvas
 
-from llmserver.office_mcp import OfficeError, validate_operation
+from llmserver.office_mcp import OfficeError, operations, validate_operation
 from office_tools import _mcp_pdf
 from office_tools._mcp_business import tasks
 from office_tools._mcp_finance import invoice_fields
@@ -113,10 +113,10 @@ def test_language_detection_and_word_confidence(monkeypatch):
 def test_read_image_and_flag_invoice_for_review(ext):
     name = "Receipt." + ext.lower()
     source = Files({name: invoice_image(ext)})
-    result = _mcp_pdf.pdf_ocr.func({"file_id": name, "language": "en"}, source)
+    result = operations()["pdf_ocr"].func({"file_id": name, "language": "en"}, source)
     assert "7532" in result["text"] and 0 <= result["mean_word_confidence"] <= 100
     with pytest.raises(OfficeError):
-        _mcp_pdf.pdf_ocr.func({"file_id": name, "page_number": 2}, source)
+        operations()["pdf_ocr"].func({"file_id": name, "page_number": 2}, source)
     _, rows = step(source, "invoice_extract", file_ids=[name])
     assert rows[1][0] == "7532" and rows[1][5] == name and "Verify OCR" in rows[1][6]
 

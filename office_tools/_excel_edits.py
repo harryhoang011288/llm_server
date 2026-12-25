@@ -9,7 +9,7 @@ import json
 import math
 import re
 
-from llmserver.office_mcp import OfficeError
+from llmserver.office_base import OfficeError, check
 from . import _excel_layout as layout, _excel_rows as rows_, _xlsx, preserve, workbook as w
 from . import _excel_preserve as keep, _excel_rules as rules
 from ._excel_formulas import formula
@@ -293,7 +293,6 @@ def _apply(book, sheet, changes, previewing, retained):
 
 
 def _calculations(ws, changes):
-    from llmserver.office_verify import check
 
     values = {}
     for item in changes:
@@ -396,7 +395,6 @@ def edit(store, file_id, sheet, filename, changes):
 
 def verify_edit(raw, args, result):
     from openpyxl import load_workbook
-    from llmserver.office_verify import check
 
     retained = result.pop("_retained", None)
     if retained:

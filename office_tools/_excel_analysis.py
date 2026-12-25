@@ -9,6 +9,7 @@ import operator
 import re
 from statistics import median
 
+from llmserver.office_base import check, equal
 from . import _excel_headers, _excel_quality, _numbers
 from ._mcp_tables import MAX_CELLS, create, index, noted, number, require, table, workbook, worksheet
 from ._mcp_tables import values as cell_values
@@ -711,7 +712,6 @@ def transform(store, file_id, sheet, filename, query, other_file_id=""):
 def verify_transform(raw, store, args, result):
     """Replay the query against the scoped source IDs and check the actual saved cells."""
     from openpyxl import load_workbook
-    from llmserver.office_verify import check, equal
 
     rows, metadata = _export_rows(store, args["file_id"], args.get("sheet", ""), args["query"],
                                   args.get("other_file_id", ""))

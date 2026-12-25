@@ -6,7 +6,7 @@ from typing import Annotated
 from pydantic import Field
 
 from llmserver.extract import TEXT_EXTS, _decode_text
-from llmserver.office_mcp import OfficeError, tool
+from llmserver.office_base import OfficeError, tool
 from llmserver.tool_files import FileStore
 
 FileId = Annotated[str, Field(min_length=8, max_length=64, description="Exact file_id from a tool or upload")]

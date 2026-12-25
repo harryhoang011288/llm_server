@@ -9,7 +9,7 @@ from xml.sax.saxutils import escape
 
 from pydantic import Field
 
-from llmserver.office_mcp import tool, OfficeError
+from llmserver.office_base import tool, OfficeError
 from office_tools._mcp_files import FileId, Chars, Offset, page
 from office_tools._mcp_tables import table, require
 from office_tools._xlsx import package

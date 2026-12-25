@@ -8,13 +8,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from zipfile import ZipFile
 
-from .office_mcp import OfficeError
+from .office_base import OfficeError, check, equal
 from .office_plan import FORMAT
-
-
-def check(ok, detail):
-    if not ok:
-        raise OfficeError("VERIFICATION_FAILED", "Output did not pass verification: " + detail)
 
 
 class Pending:
@@ -31,12 +26,6 @@ class Pending:
         check(self.output is None, "multiple outputs")
         self.output = (filename, ext, data)
         return {}
-
-
-def equal(a, b):
-    if isinstance(a, (float, int)) and isinstance(b, (float, int, Decimal)):
-        return math.isclose(a, b, rel_tol=1e-14)
-    return a == b or (a is None and b == "")
 
 
 def ranking(store, args):

@@ -165,7 +165,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
     from .api_guard import add_guard
     from .api_usage import Usage
     from .chat_service import GenerationService
-    from .office_mcp import OfficeEndpoint
+    from .office_endpoint import OfficeEndpoint
 
     args = getattr(backend, "args", None)
     use_gpu = bool(getattr(args, "llama_server", None) and args.model != "echo" and args.gpu_layers != 0)

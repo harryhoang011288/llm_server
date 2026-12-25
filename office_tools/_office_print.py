@@ -11,7 +11,7 @@ from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile
 
 from llmserver.extract import MAX_FILE_BYTES
-from llmserver.office_mcp import OfficeError
+from llmserver.office_base import OfficeError
 from ._mcp_tables import require
 from ._xlsx import package, xml
 

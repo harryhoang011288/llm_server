@@ -4,7 +4,7 @@ import re
 import unicodedata
 
 from .office_intent import LITERAL, action_text, mask_literals
-from .office_mcp import artifact_path
+from .office_base import artifact_path
 from .office_pool import MODE, PUBLIC
 
 OUTPUTS = {

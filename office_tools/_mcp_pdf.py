@@ -8,7 +8,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field
 
-from llmserver.office_mcp import tool, OfficeError
+from llmserver.office_base import tool, OfficeError
 from ._mcp_archive import archive
 from ._mcp_files import FileId
 from ._mcp_reports import pdf
