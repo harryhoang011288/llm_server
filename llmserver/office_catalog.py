@@ -8,6 +8,7 @@ from difflib import get_close_matches
 from functools import lru_cache
 from typing import Callable, NamedTuple
 
+from . import office_comparisons
 from .office_base import OfficeError
 from .office_pool import AREAS, FAMILIES
 from .tool_contract import validate
@@ -28,9 +29,13 @@ FORMATS = {"number": "integer", "decimal": "decimal", "percent": "percent", "dat
            "eur": "eur", "vnd": "vnd"}
 COLORS = ("red", "orange", "yellow", "green", "blue", "purple", "pink", "gray")
 CHARTS = ("bar", "column", "line", "pie")
-_COMPARE = ((" is not blank", "nonblank"), (" is not empty", "nonblank"), (" is blank", "blank"), (" is empty", "blank"),
-            (">=", "gte"), ("<=", "lte"), ("≥", "gte"), ("≤", "lte"), ("!=", "ne"), ("<>", "ne"), ("==", "eq"), ("=", "eq"),
-            (">", "gt"), ("<", "lt"), (" contains ", "contains"), (" is not ", "ne"), (" is ", "eq"))
+# A sign wins over a word: "Over time > 5". Small models also repeat the words of the request, "Units is at least 20".
+_SIGN = re.compile(r"(?P<nonblank>\bis not (?:blank|empty)\b)|(?P<blank>\bis (?:blank|empty)\b)|"
+                   r"(?P<contains>(?<=\S)\s+contains(?=\s|$))|" + office_comparisons.groups(
+    {op: rf"(?:\bis +)?(?:{sign})" for op, sign in office_comparisons.SIGNS.items()}), re.I)
+_WORD = re.compile(r"(?<=\S)\s+(?:" + office_comparisons.groups(
+    {op: words + (r"(?=\s+[+-]?\d[\d.,-]*$)" if op in ("gte", "lte", "gt", "lt") else r"(?=\s|$)")
+     for op, words in office_comparisons.patterns().items()}) + ")", re.I)
 
 
 def fail(message):
@@ -39,18 +44,18 @@ def fail(message):
 
 # ---------------------------------------------------------- reading what the model wrote
 
+def comparison(text):
+    return _SIGN.search(text) or _WORD.search(text.strip())
+
+
 def condition(text):
     """'Units > 20' as a filter. Quotes around the header or the value are dropped."""
-    low, found = f" {text.casefold()} ", []
-    for sign, operator in _COMPARE:
-        at = low.find(sign)
-        if at > 0:
-            found.append((at, -len(sign), sign, operator))
+    text = text.strip()
+    found = comparison(text)
     if not found:
         fail(f"Write each condition like Units > 20 or Status = Paid, not {text[:80]!r}.")
-    at, _, sign, operator = min(found)
-    column = text[:max(0, at - 1)].strip(" '\"`[]")
-    value = text[at - 1 + len(sign):].strip(" '\"`")
+    operator = next(op for op, part in found.groupdict().items() if part)
+    column, value = text[:found.start()].strip(" '\"`[]"), text[found.end():].strip(" '\"`")
     if not column:
         fail(f"Name the column in the condition {text[:80]!r}.")
     if operator in ("blank", "nonblank"):
@@ -71,11 +76,11 @@ def condition(text):
 def conditions(where):
     """The filters of 'Region = North and Units > 20', as the table operations take them. Words inside double
     quotes stay together, and so does a value such as Research and Development."""
-    parts = re.split(r'(?i)\s+(and|or|và|hoặc)\s+(?=(?:[^"]*"[^"]*")*[^"]*$)', where.strip())
+    parts = re.split(r'(?i)\s+(and|or|và|hoặc)\s+(?!(?:equal to|bằng|above|below) )(?=(?:[^"]*"[^"]*")*[^"]*$)', where.strip())
     clauses, words = [parts[0]], set()
     for word, part in zip(parts[1::2], parts[2::2]):
         joint = {"và": "and", "hoặc": "or"}.get(word.casefold(), word.casefold())
-        if joint == "and" and not any(sign in f" {part.casefold()} " for sign, _ in _COMPARE):
+        if joint == "and" and not comparison(part):
             clauses[-1] += f" {word} {part}"
         else:
             clauses.append(part)
