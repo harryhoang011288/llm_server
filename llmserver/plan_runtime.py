@@ -6,7 +6,7 @@ import statistics
 import threading
 import time
 
-from .plan_execution import COMPUTE, LOOKUPS
+from .chat_tools import COMPUTE, LOOKUPS, about
 
 
 def task_type(text):
@@ -61,7 +61,7 @@ class Strategies:
 
     def cached(self, key, name, args, run, cancel, refresh=False):
         """Cache only deterministic built-ins. No web, clock, plugin or document entries."""
-        if name not in COMPUTE:
+        if about(name).stage != COMPUTE:
             return run(), False
         identity = (key, name, json.dumps(args, sort_keys=True, ensure_ascii=False))
         if len(identity[2]) > 1024:

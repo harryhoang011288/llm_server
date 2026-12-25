@@ -175,15 +175,17 @@ working for tests and scripts.
 | Module | Key classes / functions | Responsibility |
 |---|---|---|
 | `backends.py` | `Backend`, `EchoBackend`, `LlamaServerBackend`, `_ENGINES`, `ModelHolder` | Turn a chat into a stream of text pieces + metadata dicts (`Echo` fakes everything for development); track every llama-server process; background loading, status, switch, engine watchdog. |
-| `websearch.py` | `web_search()`, `plan_queries()`, `search_brave()`, `search_ddg()`, `read_pages()`, `safe_get()`, `WEB_TOOL` | Search providers, query planning (1–2 queries, dates for news), page reading behind the private-address guard. |
+| `websearch.py` | `web_search()`, `plan_queries()`, `search_brave()`, `search_ddg()`, `read_pages()`, `safe_get()` | Search providers, query planning (1–2 queries, dates for news), page reading behind the private-address guard. |
 | `grounding.py` | `rerank()`, `local_query()`, `select_evidence()` | Bounded evidence handling for document tools. |
-| `knowledge.py` | `KnowledgeBase`, `docs_tool()` | Collections, upload, background indexing, hybrid search. |
+| `knowledge.py` | `KnowledgeBase` | Collections, upload, background indexing, hybrid search. |
 | `scans.py` | `ScanReader` | Has the chat model read scanned pages for the knowledge base, in the background. |
 | `library.py` | `Library` | Whole documents and exact figures from the knowledge base for a chat: `read_document`, `analyze_table`. |
 | `folders.py` | `FolderWatch`, `check()` | Keeps a collection in step with a folder on the server's machine. |
 | `passages.py` | `blocks()`, `split()`, `passages()` | What a document is made of (headings, text, tables) and the passages the knowledge base searches. |
 | `knowledge_mcp.py` | `search()`, `schema()` | Document search as a tool on `/mcp`. |
 | `tools.py`, `tool_files.py`, `builtin_tools.py`, `tool_registry.py` | `Tool`, `ToolContext`, `AttachedFile`, `FileStore`, `ToolRegistry` | Tool limits and context, files tools read and write, calculator / get_datetime / read_url, plugin loading (data folder + `office_tools/`). |
+| `chat_tools.py` | `TOOLS`, `about()`, `LOOKUPS` | What plans, checks, retries, saved plans and the registry know about each chat tool, one row a tool. |
+| `lookups.py` | `WebSearch`, `SearchDocuments`, `ReadDocument` | The server's tools that find sources: definition, call, what the model reads, numbered sources, errors. |
 | `tool_loop.py` | `stream_with_tools()` | Dispatches permitted server tools across rounds and returns app calls as `tool_calls`. |
 | `scheduler.py` | `Scheduler`, `QueueFull` | Weighted admission, shared context, adaptive limit, thread bridge, cancellation. |
 | `extract.py` | `extract_text()`, `table_preview()`, `check_zip_size()`, `FileError` | PDF (pypdf), DOCX (python-docx), XLSX (openpyxl), text/code; first rows of big sheets; zip-bomb guard. Never trust the size a sheet gives (`<dimension>`): it is optional, and some programs always write `A1`. |
@@ -1492,8 +1494,8 @@ request with `office_tools`. `None` means that `stream_with_tools()` answers it 
 - `prompt()` sends the conversation when the model writes content (`conversation()` fits it into the
   context). Other steps get the request, the facts before it and 4,000 characters of data.
 - `allow_writers()` hides tools with `office_file` (they save files) when the user refuses a file, asks how
-  to do something or only looks something up. Add a bundled tool that never saves to `READ_ONLY`
-  in `tool_registry.py`.
+  to do something or only looks something up. `saves` in `chat_tools.py` says which
+  bundled tools those are.
 - Web search is off for a question about this chat's files. Without files, "Node.js" is only a name.
 - The remote client (`office_agent.py`) shares `route()` but not this choice. Requests without a step
   use its own tool loop, limited by `protect_fallback()`.

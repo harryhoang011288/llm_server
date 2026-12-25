@@ -33,7 +33,7 @@ def test_checkpoint_resume_after_restart_repeats_only_expired_work(tmp_path, mon
     def search(plan):
         seen.append(plan[0]["q"])
         return [dict(title="Report", url="https://example.org", snippet="Some price")]
-    monkeypatch.setattr("llmserver.tool_loop.web_search", search)
+    monkeypatch.setattr("llmserver.lookups.web_search", search)
     cp = session(tmp_path)
     backend = Script('["[web_search] Find apples","[web_search] Find pears","[answer] Compare"]',
                      call("web_search", query="apples"), call("web_search", query="pears"), "Prices [1] [2].")

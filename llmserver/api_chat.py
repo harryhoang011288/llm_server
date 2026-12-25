@@ -15,7 +15,7 @@ from .api_generation import GenerationResponse, collect, generation_error_respon
 from .backends import IncompleteGeneration
 from .chat_service import ChatRequest
 from .generation import Kind
-from .plan_execution import lookup_name
+from .chat_tools import lookup_name
 from .plan_metrics import PlanMetrics, Sample
 from .planning import plan_frame
 from .app_events import sse

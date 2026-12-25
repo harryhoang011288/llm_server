@@ -694,17 +694,3 @@ class KnowledgeBase:
                  "page": by_id[c][4], "heading": above[c], "text": by_id[c][5], "scan": by_id[c][7] is not None,
                  "score": round(ranks[c], 4)}
                 for c in unique]
-
-
-def docs_tool(collections: List[str]) -> dict:
-    return {"type": "function", "function": {
-        "name": "search_documents",
-        "description": ("Search the user's own documents (knowledge base). Use it whenever the question "
-                        "might be answered by their files: policies, manuals, notes, contracts, reports, "
-                        "anything about their work or organization. Available collections: "
-                        + ", ".join(collections) + "."),
-        "parameters": {"type": "object", "properties": {
-            "query": {"type": "string", "description": "What to look for, in a few words"},
-            "collection": {"type": "string", "enum": collections,
-                           "description": "Optional: search only this collection"}},
-            "required": ["query"]}}}

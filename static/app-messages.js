@@ -414,19 +414,10 @@ function assistantBubble(m, i) {
     srch.innerHTML = "";
     for (const x of m.searches || []) {
       const d = document.createElement("div");
-      const where = x.kind === "docs" ? "your documents" : "the web";
-      const q = x.query ? `: ${x.query}` : "";
+      const words = toolWords(x);
       const line = document.createElement("span");
-      if (x.kind === "tool")
-        line.textContent = x.status === "searching" ? `Using ${x.tool}${q}…`
-          : x.status === "error" ? `${x.tool} failed${q}: ${x.error}` : `Used ${x.tool}${q}`;
-      else if (x.tool === "read_document")
-        line.textContent = x.status === "searching" ? `Reading ${x.query}${x.part ? `, part ${x.part}` : ""}…`
-          : x.status === "error" ? `Could not read ${x.query}: ${x.error}` : `Read ${x.query}`;
-      else
-        line.textContent = x.status === "searching" ? `Searching ${where}: ${x.query}…`
-          : x.status === "error" ? `Search failed (${x.query}): ${x.error}` : `Searched ${where}: ${x.query}`;
-      d.append(icon(x.status === "error" ? "warn" : x.kind === "docs" ? "book" : x.kind === "tool" ? "tool" : "globe"), line);
+      line.textContent = (x.status === "searching" ? words.running : x.status === "error" ? words.failed : words.done)(x);
+      d.append(icon(x.status === "error" ? "warn" : words.icon), line);
       srch.appendChild(d);
     }
     srch.hidden = !srch.childElementCount || !!m.progress?.some(row => row.result !== undefined);

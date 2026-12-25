@@ -12,7 +12,8 @@ from .workers import apart, run_job
 from .office_pool import FAMILIES, PUBLIC
 from .accounts import read_json, update_json
 from .builtin_tools import builtin_tools
-from .tools import RESERVED_TOOLS, TOOL_OUTPUT, TOOL_TIMEOUT, Tool, ToolContext
+from .chat_tools import LOOKUPS, about
+from .tools import TOOL_OUTPUT, TOOL_TIMEOUT, Tool, ToolContext
 
 
 # ---------------------------------------------------------- plugin folder
@@ -112,11 +113,6 @@ def run_plugin(tool, args, ctx, cancel):
     return run_job("plugin", job, tool.timeout, cancel, ctx=ctx)
 
 
-# Bundled tools that never save a file.
-READ_ONLY = {"convert_units", "convert_currency", "analyze_table", "audit_formulas", "table_insights",
-             "inspect_workbook"}
-
-
 class ToolRegistry:
     """The server's tools: built-in ones plus plugin files, each switched on or off by the admin
     (config.json tool_settings). Members get the ones their limits allow (limits.tools)."""
@@ -146,7 +142,7 @@ class ToolRegistry:
                 try:
                     for t in load_plugin(os.path.join(bundled, fn)):
                         t.source = "built-in"
-                        t.office_file = t.name not in READ_ONLY
+                        t.office_file = about(t.name).saves
                         tools.setdefault(t.name, t)
                 except BaseException as e:
                     problems.append({"file": "office_tools/" + fn, "error": f"{type(e).__name__}: {e}"[:500]})
@@ -170,7 +166,7 @@ class ToolRegistry:
                     problems.append({"file": fn, "error": f"{type(e).__name__}: {e}"[:500]})
                     continue
                 for t in found:
-                    if t.name in RESERVED_TOOLS or t.name in tools or t.name in mcp_tools or t.name in PUBLIC:
+                    if t.name in LOOKUPS or t.name in tools or t.name in mcp_tools or t.name in PUBLIC:
                         problems.append({"file": fn, "error": f"the name {t.name} is already taken"})
                         continue
                     tools[t.name] = t

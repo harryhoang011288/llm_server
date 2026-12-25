@@ -14,27 +14,6 @@ from .grounding import identifiers, normalize, patterns
 BRAVE_ENDPOINT = os.environ.get("BRAVE_ENDPOINT", "https://api.search.brave.com/res/v1/web/search")
 DDG_ENDPOINT = os.environ.get("DDG_ENDPOINT", "https://html.duckduckgo.com/html/")
 
-WEB_TOOL = {
-    "type": "function",
-    "function": {
-        "name": "web_search",
-        "description": (
-            "Search the web. Use it when the question needs current or specific facts you may "
-            "not know or that may have changed: news, prices, versions, releases, events, people, "
-            "opening hours, sports results. Don't use it for general knowledge, math, coding, "
-            "writing or chit-chat."),
-        "parameters": {
-            "type": "object",
-            "properties": {"queries": {
-                "type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 2,
-                "description": ("1 or 2 short search queries: keywords as typed into a search engine, not the "
-                                "user's whole message. Name the exact thing (full names, places, versions). "
-                                "For news or recent events add the month and year. Give a 2nd query only "
-                                "for a 2nd part of the question or another good wording.")}},
-            "required": ["queries"],
-        },
-    },
-}
 MAX_QUERIES = 2       # searches per web_search call
 MAX_RESULTS = 6       # results given to the model per call (both queries together)
 READ_PAGES = 3        # how many of them come with text from their page

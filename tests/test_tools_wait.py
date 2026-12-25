@@ -53,7 +53,7 @@ def test_twelve_searches_at_once_all_get_an_answer(monkeypatch):
         time.sleep(.05)
         return [dict(title="News", url="https://example.org/a", snippet="Rain today", text="Rain today")]
 
-    monkeypatch.setattr("llmserver.tool_loop.web_search", search)
+    monkeypatch.setattr("llmserver.lookups.web_search", search)
 
     async def run():
         sched = Scheduler(Searcher(), 64, 4)
@@ -74,7 +74,7 @@ def test_a_stopped_chat_does_not_wait_for_its_search(monkeypatch):
         ended.set()
         return []
 
-    monkeypatch.setattr("llmserver.tool_loop.web_search", search)
+    monkeypatch.setattr("llmserver.lookups.web_search", search)
 
     async def run():
         sched = Scheduler(Searcher(), 4, 1)

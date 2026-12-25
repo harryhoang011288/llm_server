@@ -7,11 +7,11 @@ import pytest
 from openpyxl import Workbook
 
 from conftest import FAKE_ENGINE
-from llmserver import library, state, tool_loop
+from llmserver import library, lookups, state
 from llmserver.grounding import evidence_budget
 from llmserver.knowledge import KnowledgeBase
 from llmserver.library import Library, flowing, portions
-from llmserver.plan_execution import lookup_name
+from llmserver.chat_tools import lookup_name
 from llmserver.tool_loop import stream_with_tools
 from llmserver.tool_registry import ToolRegistry
 from llmserver.tools import ToolContext
@@ -123,7 +123,7 @@ def test_a_document_longer_than_the_context(kb, monkeypatch):
     model.ends = "length"
     assert "- one\n(These notes end here. There is more in this part.)" in ask(kb, monkeypatch, model)[0][0]
     # When the time is up, the reply says how far it came, and the model can go on from there.
-    monkeypatch.setattr(tool_loop, "READ_SECONDS", 0)
+    monkeypatch.setattr(lookups, "READ_SECONDS", 0)
     model = Model(("read_document", {"document": "Hợp đồng 128.txt"}), ("read_document", {"document": "Hợp đồng 128.txt", "from_part": 2}), ctx=3000)
     results, _, _ = ask(kb, monkeypatch, model)
     assert "notes from parts 1 to 1 of" in results[0] and "from_part=2" in results[0] and "notes from parts 2 to 2 of" in results[1]

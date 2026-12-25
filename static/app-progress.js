@@ -23,8 +23,7 @@ const taskProgress = (() => {
   const running = row => row.state === "active" || row.state === "retrying";
   const available = row => running(row) || row.state === "pending";
   const local = tool => ["answer", "prepare", "verify"].includes(tool);
-  const human = tool => ({web_search:"Search web", search_documents:"Search documents", read_document:"Read a document",
-    answer:"Answer", verify:"Check", prepare:"Prepare"}[tool] || tool.replaceAll("_", " "));
+  const human = tool => lookupWords[tool]?.name || {answer:"Answer", verify:"Check", prepare:"Prepare"}[tool] || tool.replaceAll("_", " ");
 
   function review(preview, signal) {
     const dialog = $("planEditor"), rows = $("planRows"), add = $("addAction");
@@ -130,7 +129,7 @@ const taskProgress = (() => {
     const rows = m.progress;
     if (!rows) return;
     prepared(rows);
-    const name = event.kind === "web" ? "web_search" : event.tool || "search_documents";
+    const name = toolName(event);
     let step = (event.reused && rows.find(row => row.id === event.step_id))
       || rows.find(row => available(row) && row.tool === name && row.result === index)
       || rows.find(row => available(row) && row.result == null && event.step_id && row.id === event.step_id)
@@ -139,8 +138,7 @@ const taskProgress = (() => {
       step = rows.find(row => available(row) && !row.tool);
       if (step) step.tool = name;
       else {
-        const label = event.kind === "web" ? "Search the web" : event.kind === "docs" ?
-          human(name) : "Run " + name.replaceAll("_", " ");
+        const label = lookupWords[name]?.step || "Run " + name.replaceAll("_", " ");
         step = {label, tool: name, state: "pending"};
         const at = rows.findIndex(available);
         rows.splice(at < 0 ? rows.length : at, 0, step);
