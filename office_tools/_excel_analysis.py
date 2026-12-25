@@ -11,7 +11,7 @@ from . import _excel_quality
 from ._excel_arithmetic import read_rectangle
 from ._excel_columns import BLANK, MAX_TEXT, Columns, check_cells, condition, load_source, numeric, plain, typed
 from ._numbers import number
-from ._tables import MAX_CELLS, create, index, noted, table, table_bounds, workbook, worksheet
+from ._tables import MAX_CELLS, create, index, noted, table_bounds, workbook, worksheet
 from ._xlsx import values as cell_values
 
 _STATS = ("sum", "mean", "min", "max", "median", "count", "distinct")
