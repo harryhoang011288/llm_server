@@ -547,21 +547,6 @@ def action_text(text):
     return text
 
 
-def cell_choice(text):
-    """Ask for a destination when an otherwise unplanned edit names alternatives."""
-    _, request = request_parts(text)
-    request = mask_literals(request)
-    if (_DECLINED.search(request) or _GUIDANCE.search(request) or _ADVICE.search(request)
-            or not office_scope.directive(request)):
-        return
-    if not re.search(r"\b(?:put|enter|set|change|update|write|điền|nhập|ghi|đặt|đổi|sửa|cập nhật)\b", request):
-        return
-    if choice := re.search(r"\b[a-z]{1,3}[1-9]\d* (or|hay|hoặc) (?:cell |ô )?[a-z]{1,3}[1-9]\d*\b", request):
-        if choice[1] == "or":
-            return "Which cell should I use? Please confirm one destination address."
-        return "Bạn muốn điền vào ô nào? Vui lòng xác nhận một địa chỉ ô."
-
-
 def read_request(text):
     """Recognize information requests even if no single read operation wins."""
     return bool(re.search(
@@ -570,11 +555,6 @@ def read_request(text):
         r"paste .{0,50} (?:here|characters)|chép .{0,40} ký tự|"
         r"bao nhiêu|mấy|nào|ở đâu|gì|đọc|xem|cho biết|cho (?:mình|tôi) biết|tìm|liệt kê|tóm tắt|kiểm tra)\b", text)
         or text.endswith("?"))
-
-
-def protect_fallback(instruction, has_files):
-    """Limit an unplanned local information request to read-only tools."""
-    return has_files or read_request(instruction) or not office_scope.change_request(instruction)
 
 
 _FILE_WORD = (r"(?:files?|word|excel|powerpoint|pdf|docx|xlsx|pptx|csv|documents?|reports?|presentations?|slides?|"

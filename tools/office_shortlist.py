@@ -5,12 +5,12 @@ masked request and the extension, never instructions from the uploaded file.
 """
 import re
 
-from .raw_files import TEXT_EXTS
-from .office_intent import read_request
-from .office_mcp import model_schema, public_schema
-from .office_pool import FAMILIES, MODE
-from .office_semantics import read_concepts
-from .office_steps import TABLES
+from llmserver.raw_files import TEXT_EXTS
+from llmserver.office_intent import read_request
+from llmserver.office_mcp import model_schema, public_schema
+from llmserver.office_pool import FAMILIES, MODE
+from llmserver.office_semantics import read_concepts
+from llmserver.office_steps import TABLES
 
 
 # Ordered alternatives within one file. A comparison or a saved-file lookup
@@ -99,8 +99,8 @@ def narrow(offered, active, extension, *, literal=False, limit=3):
         raise ValueError("Choose a menu of three or five candidates.")
     if extension not in _READ and extension not in TEXT_EXTS:
         return offered
-    from .office_excel_router import classify
-    from .office_intent import ANALYZE_ONLY
+    from llmserver.office_excel_router import classify
+    from llmserver.office_intent import ANALYZE_ONLY
     calculation = (extension == "xlsx" and not _MIXED.search(active)
                    and (active == ANALYZE_ONLY or classify(active, []) == "data_analyze"))
     first = "profile_data" if calculation else _priority(active, extension, literal)
