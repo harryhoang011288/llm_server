@@ -8,6 +8,7 @@
 - Edit simple Word headers, footers and table cells, move PowerPoint slides, insert editable charts and export ordered PDF pages. An optional isolated Linux renderer handles print layouts.
 - Read PNG and JPEG invoices with local OCR, recognize Vietnamese task assignments and reconcile explicitly identified split payments.
 - **Changed:** a script of your own that uses names of `llm_server.py`, such as `llm_server.Scheduler`, has to import them from their module now: `from llmserver.scheduler import Scheduler`. That file no longer passes on names that nothing in the project uses.
+- Answer a question about an attached workbook or PDF when one of the Office tools is switched off, for everybody or for a member. Some of these questions failed with an error.
 - Read a web page before calculating with what it says, when an answer has a plan. The calculator came first, so the page could only be opened after a calculation without its figures. Exchange rates had to wait for it too, and a file could be made before either.
 - Count an answer from a whole document as complete. When the question said “my documents”, the plan also asked for a search that nobody needed, and the page then showed the answer as unfinished.
 - Get exact figures from a spreadsheet in the knowledge base with an approved plan that has no other document step. The tool failed. An approved plan that only reads a document now cites it too.

@@ -94,7 +94,7 @@ class OfficeChat:
     @classmethod
     def by_menu(cls, user, messages, files, tools, rule):
         """Let the model choose when the user asks for a change and the rules found none."""
-        if rule and (rule.blocked or rule.clarify or rule.advanced or any(tools[n].writes for n in rule.requested)):
+        if rule and (rule.blocked or rule.clarify or rule.advanced or any(operations()[n].writes for n in rule.requested)):
             return None
         text = _latest(messages)
         attached = "</file>" in str(messages[-1].get("content", ""))
