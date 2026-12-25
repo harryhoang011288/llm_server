@@ -32,3 +32,49 @@ def patterns(more=()):
 def groups(found):
     """One pattern for all of them, with a group for each operator."""
     return "|".join(f"(?P<{op}>{pattern})" for op, pattern in found.items())
+
+
+# Rows to leave out: "filter out the rows where", "everything except", "lọc bỏ các dòng có", "trừ". Several of these words
+# mean something else elsewhere ("Loại" is also a column), so they count only in front of rows or behind them.
+_ROW = r"(?:rows?|records?|orders?|entries|lines?|items?|transactions?|sales|trips?|products?|customers?)"
+_ROW_VI = r"(?:dòng|hàng|đơn hàng|đơn|bản ghi|giao dịch|sản phẩm|khách hàng|chuyến)"
+_ANY, _ANY_VI = r"(?:(?:all|any|every|the|those|these|of) ){0,3}", r"(?:(?:hết|đi|ra|tất cả|mọi|các|những) ){0,3}"
+_DROP = r"(?:filter|leave|take|weed) out|exclude|remove|delete|drop|skip|omit|discard|get rid of"
+_DROP_VI = (r"(?:lọc và )?(?:(?:lọc|loại|gạt|xo[áa]|xóa) bỏ|loại trừ|loại|bỏ (?:qua|đi|ra)|bỏ|xóa|xoá)|ngoại trừ|trừ|"
+            r"không (?:lấy|gồm|bao gồm|tính|kể)")
+_BUT = (r"(?:but|except|excluding|leaving out|omitting|skipping|without(?! \w+ing\b)|other than|apart from|not including|minus)"
+        r"(?: for)?")
+_BUT_VI = r"(?:ngoại trừ|loại trừ|trừ(?: ra)?|không (?:lấy|gồm|bao gồm|tính|kể)|bỏ qua|loại bỏ|loại|bỏ|ngoài)"
+_THAT, _THAT_VI = r"(?:where|with|whose|that have|having|in which|for which|for)", r"(?:có|với|mà|của)"
+_POLITE = r"(?:(?:please|can you|could you|hãy|vui lòng|giúp (?:mình|tôi)|nhờ bạn|bạn) ){0,2}"
+_ALL = rf"(?:{_ROW}|everything|all),? {_BUT}"
+_LEAVE_OUT = (
+    (re.compile(rf"^(\s*{_POLITE})(?:{_DROP}) {_ANY}{_ROW} ({_THAT}) ", re.I), r"\1Filter the rows \2 "),
+    (re.compile(rf"^(\s*{_POLITE})(?:{_DROP_VI}) {_ANY_VI}{_ROW_VI} (?:{_THAT_VI} )?", re.I), r"\1Lọc các dòng có "),
+    (re.compile(rf"\b{_ANY}{_ALL} (?:{_ANY}(?:{_ROW}|ones) )?({_THAT}) ", re.I), r"the rows \1 "),
+    (re.compile(rf"\b{_ANY}{_ALL} (?={_ANY})", re.I), "the rows for "),
+    (re.compile(rf"\b(?:{_ANY_VI}(?:{_ROW_VI}|dữ liệu)|tất cả),? {_BUT_VI} (?:{_ANY_VI}{_ROW_VI} )?(?:{_THAT_VI} )?", re.I), "các dòng có "),
+)
+_REST = re.compile(r"\b(?:save|export|lưu|xuất|ghi)( (?:the (?:rest|others|remaining(?: rows)?)|everything else|"
+                   r"(?:phần|các dòng|những dòng|số) còn lại))\b", re.I)
+LEAVES_OUT = rf"(?:{_DROP}) {_ANY}{_ROW}|(?:{_DROP_VI}) {_ANY_VI}{_ROW_VI}|{_ALL}|(?:{_ROW_VI}|dữ liệu|tất cả),? {_BUT_VI}"
+# The same right in front of a condition, where a few words are clear without rows.
+_BEFORE = re.compile(rf"(?<!\w)(?:{LEAVES_OUT}|(?:filter(?:ing)?|leav(?:e|ing)) out|exclud(?:e|es|ing)|discard(?:ing)?|omitting|except(?: for)?|"
+                     r"(?:lọc|loại) bỏ|(?:loại|ngoại) trừ|không (?:lấy|gồm|bao gồm|tính|kể))"
+                     r"(?: (?!(?:then|and|rồi|và|sau)\b)[\w·-]+){0,5}\s*$", re.I)
+
+
+def leave_out(question, masked):
+    """The question asked the other way round, "" if it doesn't ask to leave rows out: "Exclude the rows where Zone is North
+    and save the rest" as "Filter the rows where Zone is North and save". `masked`: the question without its quoted text."""
+    for pattern, kept in _LEAVE_OUT:
+        if m := pattern.search(masked):
+            rest = _REST.search(masked, m.end())
+            end = question[m.end():rest.start(1)] + question[rest.end(1):] if rest else question[m.end():]
+            return question[:m.start()] + m.expand(kept) + end
+    return ""
+
+
+def leaves_out(before):
+    """Whether the condition behind these words names the rows that go."""
+    return bool(_BEFORE.search(before))

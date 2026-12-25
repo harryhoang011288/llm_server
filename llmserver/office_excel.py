@@ -416,12 +416,17 @@ _OPENING = re.compile(
 _CLOSING = re.compile(
     r"(?:,? (?:please|thanks|thank you|for me|for us|(?:giup|gium|ho|cho) (?:minh|toi|em)|"
     r"voi|nhe|nha|duoc khong)){1,3}$")
-_BOOK = r"""(?:"[^"]+\.xlsx"|“[^”]+\.xlsx”|[\w-]+\.xlsx)"""
-_SOURCE = re.compile(
-    rf"(?:(?:in|on|from|using|for|looking at|trong|tren|tu|voi|o|dung) (?:the )?(?:(?:file|tep|workbook) )?)?"
-    rf"({_BOOK}(?= |[,:])|[\w-]+(?: [\w.-]+){{1,6}}\.xlsx(?=[,:]))[,:]? ")
-_INSIDE = re.compile(
-    rf" (?:in|from|of|on|using|trong|tren|tu|cua|o) (?:the )?(?:(?:file|tep|workbook) )?({_BOOK})(?=$|[, ]|[?.!]$)")
+
+
+def _named_source(kinds):
+    """(a file name in front of the request, a file name in it) for these kinds of file."""
+    book = rf"""(?:"[^"]+\.{kinds}"|“[^”]+\.{kinds}”|[\w-]+\.{kinds})"""
+    return (re.compile(rf"(?:(?:in|on|from|using|for|looking at|trong|tren|tu|voi|o|dung) (?:the )?(?:(?:file|tep|workbook) )?)?"
+                       rf"({book}(?= |[,:])|[\w-]+(?: [\w.-]+){{1,6}}\.{kinds}(?=[,:]))[,:]? "),
+            re.compile(rf" (?:in|from|of|on|using|trong|tren|tu|cua|o) (?:the )?(?:(?:file|tep|workbook) )?({book})(?=$|[, ]|[?.!]$)"))
+
+
+_BOOK, _TEXT_TABLE = _named_source("xlsx"), _named_source("(?:csv|tsv)")
 
 
 def _trim(text):
@@ -435,18 +440,19 @@ def _trim(text):
 
 def parse(question, *, xlsx=True):
     """Keep each explicit source separate from sheet names, output names and data."""
-    if not xlsx or len(question) > 1800:
+    if len(question) > 1800:
         return _parse_action(question, xlsx=xlsx)
     from .office_excel_language import fold
-    text = _trim(question)
-    if re.search(r"\.xlsx\b", text, re.I):
+    text = _trim(question) if xlsx else question
+    front, inside = _BOOK if xlsx else _TEXT_TABLE
+    if re.search(r"\.xlsx\b" if xlsx else r"\.[ct]sv\b", text, re.I):
         if len(re.findall(r"\.(?:xlsx|csv|tsv)\b", text, re.I)) > 1:
             # Explicit two-table queries keep both sources in mention order.
             return _strict(text)
         if re.search(r"\.(?:docx?|pptx?|pdf|txt|md)\b", text, re.I):
             return
         words = fold(text)
-        if source := _SOURCE.match(words) or _INSIDE.search(words):
+        if source := front.match(words) or inside.search(words):
             # Do not reinterpret a filename in quoted data as an attachment.
             if source.start() and mask_literals(text)[source.start()+1] == " ":
                 return
@@ -457,15 +463,15 @@ def parse(question, *, xlsx=True):
             if re.search(r"\b(?:show (?:me )?|read |doc |cho (?:toi|minh) xem )(?:the )?(?:formula|cong thuc)\b",
                          fold(rest)) and not re.search(r"\b(?:check|explain|verify|kiem tra|giai thich)\b", fold(rest)):
                 return
-            plan = _parse_action(_trim(rest), xlsx=True)
+            plan = _parse_action(_trim(rest), xlsx=xlsx)
             if plan and not plan[2]:
                 return plan[0], plan[1], (name,)
             return
-    return _parse_action(text, xlsx=True)
+    return _parse_action(text, xlsx=xlsx)
 
 
 def _parse_action(question, *, xlsx):
-    from . import office_excel_language as language
+    from . import office_excel_filters, office_excel_language as language, office_excel_styles
     # An explicit formula assignment can mention totals and ranges too.
     if xlsx and len(question) <= 1800 and language.mentions_formula(question):
         if formula := language.formula_edit(question):
@@ -478,13 +484,14 @@ def _parse_action(question, *, xlsx):
             if analysis["kind"] in ("sum", "mean", "median", "min", "max", "distinct", "range"):
                 analysis["arithmetic"] = True
         return plan
-    if not xlsx or len(question) > 1800:
+    if len(question) > 1800:
         return
+    if not xlsx:  # a CSV file has no formulas or styles, but its rows are filtered like a workbook's
+        return office_excel_filters.parse(question)
     if plan := language.conversational(question):
         return plan
     preview = re.match(r"(?:preview(?: only)?|xem truoc)(?: *: *| +)", language.fold(question))
     text = question[preview.end():] if preview else question
-    from . import office_excel_filters, office_excel_styles
     plan = language.formula_edit(text) or office_excel_styles.parse(text)
     if not plan and not preview:
         export = office_excel_filters.parse(question)
