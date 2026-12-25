@@ -1707,6 +1707,9 @@ next to a running reply:
 | 256/256 | 11.0 s | 12 | 1.5 s |
 | 128/128 | 10.8 s | 22 | 0.8 s |
 
+The engine reads prompts one after the other. A new question that arrives while a long document is read is therefore
+read after it, and only replies that are already being written go on meanwhile.
+
 The best numbers depend on the GPU and the model, so `llm_server.py measure --config <file> [--save]` tries them there.
 `measure.ps1` and `measure.sh` stop the server for it and start it again. It loads the configured model with three step
 sizes and lets a long document arrive next to a running reply. It takes the size with the shortest silence that reads at
