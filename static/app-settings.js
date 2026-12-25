@@ -7,23 +7,25 @@ function openPane(name, enter = true) {
   if (!row || row.hidden) name = "general";
   showView("settings", name);
   $("settings").classList.toggle("inPane", enter);
+  watchPage(enter && narrow.matches ? () => $("settingsBack").click() : null);
   for (const other of $("settings").querySelectorAll("[data-pane]"))
     other.toggleAttribute("aria-current", other.dataset.pane === name);
   store.set("llm_settings_pane", name);
 }
 function openSettings(pane = "") {
-  openPane(pane || store.get("llm_settings_pane", "general"), !!pane);
   openSheet("settings");
+  openPane(pane || store.get("llm_settings_pane", "general"), !!pane);
   loadMe().then(() => { applyPermissions(); renderAccount(); loadPhone(); if (isAdmin()) loadSearchSettings(); });
 }
 // Opens another sheet from Settings. Only one shows at a time; Back on it returns to Settings as it was.
 function fromSettings(open) {
   closeSheet("settings");
-  cameFrom = () => openSheet("settings");
+  const { _view: pane, classList } = $("settings"), inPane = classList.contains("inPane");
+  cameFrom = () => { openSheet("settings"); openPane(pane, inPane); };
   try { return open(); } finally { cameFrom = null; }
 }
 $("toggleSettings").onclick = () => openSettings();
-$("settingsBack").onclick = () => $("settings").classList.remove("inPane");
+$("settingsBack").onclick = () => { $("settings").classList.remove("inPane"); watchPage(null); };
 for (const row of $("settings").querySelectorAll("[data-pane]")) row.onclick = () => openPane(row.dataset.pane);
 
 async function loadPhone() {

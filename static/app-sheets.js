@@ -32,9 +32,18 @@ function openSheet(id) {
 }
 function closeSheet(id) { $(id).close(); }
 
+// Esc and Back on Android leave a page inside a sheet before they close the sheet. A browser lets a dialog refuse
+// to close only a few times, so the page gets a watcher of its own. Without one, "cancel" below does it.
+let pageWatcher = null;
+function watchPage(leave) {
+  pageWatcher?.destroy();
+  pageWatcher = null;
+  if (leave) try { pageWatcher = new CloseWatcher(); pageWatcher.onclose = leave; } catch {}
+}
+
 // The pages inside a sheet are its [data-view] parts. The first one is where it opens.
 function showView(id, name, title) {
-  const sheet = $(id);
+  const sheet = $(id), first = sheet.querySelector("[data-view]").dataset.view;
   for (const view of sheet.querySelectorAll("[data-view]")) {
     view.hidden = view.dataset.view !== name;
     if (view.hidden) continue;
@@ -43,6 +52,7 @@ function showView(id, name, title) {
   }
   sheet._view = name;
   sheetHead(sheet);
+  if (id !== "settings") watchPage(name === first ? null : () => showView(id, first));
 }
 // Close comes first on a sheet of its own. Beside Back it moves to the other end.
 function sheetHead(sheet) {
@@ -66,6 +76,7 @@ for (const sheet of document.querySelectorAll("dialog.sheet")) {
   const close = sheet.querySelector(".close"), panel = sheet.querySelector(".panel");
   for (const button of sheet.querySelectorAll(".close")) button.onclick = () => sheet.close();
   sheet.addEventListener("click", e => { if (e.target === sheet) close.click(); });
+  sheet.addEventListener("close", () => { if (!document.querySelector("dialog.sheet[open]")) watchPage(null); });
   sheet.addEventListener("cancel", e => {
     if (e.target !== sheet) return;                          // a file picker inside it was cancelled
     e.preventDefault();
