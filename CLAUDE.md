@@ -82,7 +82,9 @@ llmserver/               The application, one module per area:
   draft.py                 Draft model: GGUF header reading, plan() (use it or why not), engine flags
   selfcheck.py             The self-check's checks (engine, model, draft, embeddings, disk, backups, HTTPS)
   websearch.py             Brave/DuckDuckGo, safe_get + public_ip (SSRF guard), WEB_TOOL
-  knowledge.py             KnowledgeBase, chunk_text, docs_tool
+  knowledge.py             KnowledgeBase, docs_tool
+  passages.py              splits a document for the knowledge base: headings and column names stay with each passage (raise LAYOUT
+                           when that changes)
   knowledge_mcp.py         search_knowledge_base, the document search offered on /mcp beside the Office tools
   grounding.py             bounded document ranking, local follow-ups, excerpt filtering and compact evidence
   tools.py                 Tool limits, Tool, ToolContext, AttachedFile
@@ -176,6 +178,7 @@ tests/fakes/             fake_llama_server.py, fake_hf.py, fake_search.py, fake_
 tests/test_chat.py       Chat, files, queue/parallel, Ollama, embeddings, engine flags, settings
 tests/test_auth.py       PC-only default, sessions, lockout (slow), keys, members, limits, private chats
 tests/test_search_models_kb.py  Web search loop, model manager, knowledge base
+tests/test_passages.py   How documents are split: headings, tables, PDF pages, index upgrade
 tests/test_knowledge_mcp.py  Document search on /mcp: what a real MCP client finds, and who may search what
 tests/test_ops.py        Watchdogs, supervisor, tray logic + engine updater, installer build, PowerShell parse
 tests/test_ui.py         Playwright smoke tests (marker: browser)

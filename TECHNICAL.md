@@ -162,7 +162,8 @@ working for tests and scripts.
 | `backends.py` | `Backend`, `EchoBackend`, `LlamaServerBackend`, `_ENGINES`, `ModelHolder` | Turn a chat into a stream of text pieces + metadata dicts (`Echo` fakes everything for development); track every llama-server process; background loading, status, switch, engine watchdog. |
 | `websearch.py` | `web_search()`, `plan_queries()`, `search_brave()`, `search_ddg()`, `read_pages()`, `safe_get()`, `WEB_TOOL` | Search providers, query planning (1–2 queries, dates for news), page reading behind the private-address guard. |
 | `grounding.py` | `rerank()`, `local_query()`, `select_evidence()` | Bounded evidence handling for document tools. |
-| `knowledge.py` | `KnowledgeBase`, `chunk_text()`, `docs_tool()` | Collections, upload, background indexing, hybrid search. |
+| `knowledge.py` | `KnowledgeBase`, `docs_tool()` | Collections, upload, background indexing, hybrid search. |
+| `passages.py` | `blocks()`, `split()`, `passages()` | What a document is made of (headings, text, tables) and the passages the knowledge base searches. |
 | `knowledge_mcp.py` | `search()`, `schema()` | Document search as a tool on `/mcp`. |
 | `tools.py`, `tool_files.py`, `builtin_tools.py`, `tool_registry.py` | `Tool`, `ToolContext`, `AttachedFile`, `FileStore`, `ToolRegistry` | Tool limits and context, files tools read and write, calculator / get_datetime / read_url, plugin loading (data folder + `office_tools/`). |
 | `tool_loop.py` | `stream_with_tools()` | Dispatches permitted server tools across rounds and returns app calls as `tool_calls`. |
@@ -660,18 +661,20 @@ CREATE TABLE docs (
   id TEXT PRIMARY KEY, collection TEXT, name TEXT, path TEXT, size INTEGER, added REAL,
   status TEXT,          -- queued | indexing | ready | error
   error TEXT, chunks INTEGER DEFAULT 0,
-  embed_model TEXT      -- NULL = keyword-only index
+  embed_model TEXT,     -- NULL = keyword-only index
+  layout INTEGER        -- passages.LAYOUT when it was split; NULL = by an older version
 );
 CREATE TABLE chunks (
   id INTEGER PRIMARY KEY AUTOINCREMENT, doc_id TEXT, collection TEXT,
-  page INTEGER,         -- PDF page, else NULL
+  page INTEGER,         -- PDF page or slide, else NULL
+  heading TEXT,         -- the file's name, then the headings above the passage on a second line
   text TEXT,
   emb BLOB              -- float32 vector, NULL without embeddings
 );
 CREATE INDEX idx_chunks_doc ON chunks(doc_id);
 CREATE VIRTUAL TABLE chunks_fts USING fts5(text, content='chunks', content_rowid='id',
                                            tokenize='unicode61 remove_diacritics 2');
--- triggers chunks_ai / chunks_ad keep chunks_fts in sync
+-- triggers chunks_ai / chunks_ad keep chunks_fts in sync; they index heading and text together
 ```
 
 ### 6.4 `stats.db`
@@ -808,7 +811,7 @@ a tool may already have changed a file. Inspect the result before replaying a ca
 | GET | `/v1/responses/{id}/input_items` | List the saved input with stable item IDs and cursor pagination. |
 | POST | `/v1/embeddings` | `{"input": str \| [str]}` → OpenAI embedding list + usage. `501` if no embedding model. |
 | POST | `/v1/files/extract` | Multipart `file` (+ optional `keep=true`) → `{name, text, chars, tokens_estimate, truncated}` (+ `id` when kept, for `file_ids`; `keep_error` if it couldn't be kept; for a kept spreadsheet longer than 50 rows a sheet also `preview` + `preview_tokens`: the first rows of each sheet with a note that `analyze_table` reads the whole file). Max 30 MiB, text capped at 1,000,000 chars; Word/Excel files that unpack to more than 200 MB (or hold a non-sheet part over 50 MB) are refused with `400`. |
-| POST | `/v1/kb/search` | `{query, collections?, k?=5 (max 20), min_similarity?}` → `{query, results:[{doc_id, name, collection, page, text, score}]}`. |
+| POST | `/v1/kb/search` | `{query, collections?, k?=5 (max 20), min_similarity?}` → `{query, results:[{doc_id, name, collection, page, heading, text, score}]}`. `heading`: the headings above the passage, `A > B`, or `""`. |
 
 Both model endpoints require `models:read` on scoped keys. Each entry has `id`,
 `object` (`model`), `owned_by` (`local` or `remote`) and `created` (0 when the
@@ -1432,7 +1435,7 @@ request with `office_tools`. `None` means that `stream_with_tools()` answers it 
 | Tool | Parameters | Result content given to the model |
 |---|---|---|
 | `web_search` | `queries` (1–2 short keyword queries; `query` still accepted) | `[n] Title\nURL: …\nsnippet\npage text (≤1500 chars)`; both queries run in parallel, results interleaved, at most 6, month and year added to news queries |
-| `search_documents` | `query`, optional `collection` (enum of allowed) | `[n] file (collection, page p)\npassage` |
+| `search_documents` | `query`, optional `collection` (enum of allowed) | `[n] file (collection, page p)\nheadings\npassage` |
 
 **Web search details**: Brave API (`count=5`, header `X-Subscription-Token`) when a key is set;
 otherwise or on Brave failure, DuckDuckGo HTML (`POST html.duckduckgo.com/html/`, redirect links
@@ -1480,8 +1483,8 @@ flowchart LR
   V -- no --> X[reject]
   V -- yes --> Q[save file, docs row 'queued']
   Q --> W[worker thread]
-  W --> T[extract_text]
-  T --> C[chunk_text<br/>~900 chars, 150 overlap, pages kept]
+  W --> T[passages.blocks<br/>headings, text, tables, pages]
+  T --> C[passages.split<br/>up to 900 chars, headings and column names kept]
   C --> EM{embedding model ready?}
   EM -- yes --> E[embed in batches of 16<br/>prefix 'search_document: ' for nomic]
   EM -- no --> K[keyword only]
@@ -1497,9 +1500,25 @@ old document in one transaction, then retires the old bytes. A failed
 candidate is visible for diagnosis. A newer upload supersedes it, and
 deleting the current version cancels its pending replacement.
 
-- **Chunking**: split on blank lines; paragraphs accumulate up to 900 chars; oversized paragraphs
-  cut at a sentence/space; next chunk starts with up to 150 chars of overlap; bare numbers < 20 chars
-  dropped; `[Page n]` markers from PDF extraction become the chunk's page.
+- **Passages** (`passages.py`, in the document worker): `blocks()` lists what a file is made of in reading
+  order (page, heading, text, table) and `split()` turns that into passages of at most 900 characters. Each has a
+  `heading`: the file's name and the headings above it. It is embedded and indexed together with the text and
+  given to the model, so a passage from the middle of a section still says what it is about.
+  - *Headings*: Word styles; without them, short bold lines and lines such as "Điều 5. …", "Chương II", "2.1 …"
+    or capitals (`label()`). In a PDF, lines printed larger or bolder than the text. `#` in Markdown, `<h1>` to
+    `<h6>`, slide titles and sheet names.
+  - *Tables* stay in their place and are cut between rows, and every part starts with the column names. In a
+    sheet, a row with one cell is a title, and two rows of names are joined ("Quarter 1 Plan"). If the names and
+    one row don't fit in a passage, each cell gets a line `name: value`. PDF tables need drawn lines (pdfplumber,
+    at most `RULED_SECONDS` = 20 s per file); others are plain text.
+  - *Text*: paragraphs are put together up to 900 characters. A longer one is cut after a line or a sentence, else
+    between words, and the next passage repeats up to 150 characters. Short sections on the same page share a
+    passage of up to 400 characters, with their headings in the text. Page headers and footers of a PDF are kept once.
+  - Raise `LAYOUT` when passages change: documents split by an older version (`docs.layout`) are indexed again at
+    start, one after another, and stay searchable meanwhile.
+  - Measured on 2026-12-25 with 13 office files made for it (handbooks, price lists, contracts; English and
+    Vietnamese) and 177 questions, nomic-embed v1.5: the right passage was among the five for 122 questions with
+    the older splitting and for all 177 now. As PDFs: 161 and 172. 1,200 questions on Wikipedia articles: 78% and 81%.
 - **Search** (`KnowledgeBase.search`): vector top-20 per collection (cosine on L2-normalized
   float32 matrices, cached per collection) merged to a global top-20; FTS5 `MATCH` on up to 12
   query words (OR), `ORDER BY bm25` top-20; fused with **reciprocal rank fusion** (k = 60);
@@ -1508,12 +1527,12 @@ deleting the current version cancels its pending replacement.
   The cosine threshold is applied before rank fusion. By default only positive vector
   scores qualify. A keyword match can independently qualify, including an exact error
   code. Common English/Vietnamese question words are dropped when other terms remain.
-  The final score boosts term coverage, matches in the title and opening text,
+  The final score boosts term coverage, matches in the title, headings and opening text,
   whole query phrases and exact identifiers. It is not a calibrated probability.
 - **Document tool**: a short ambiguous query may reuse a single technical name from
   the preceding user turn or a labeled note. Web query planning does not use this
-  expansion. A single detected identifier requires a literal match in the passage
-  or file name. Direct KB search still returns ranked alternatives. An estimated
+  expansion. A single detected identifier requires a literal match in the passage,
+  its headings or the file name. Direct KB search still returns ranked alternatives. An estimated
   character budget accounts for context, prior messages and requested response
   length. The target ranges from 320 to 4,500 characters. Long passages are clipped
   near a query term, with space reserved for another source. This heuristic cannot
@@ -1540,8 +1559,8 @@ deleting the current version cancels its pending replacement.
   or zero correct answers. Invalid reference counts cannot increase over baseline.
   This benchmark does not exercise live web providers or a vector model.
 - **Upgrade**: on startup, once the embedding model is ready, documents indexed without (or with a
-  different) embedding model are re-queued automatically.
-- Supported types: PDF, DOCX, XLSX/XLSM (≤5,000 rows per sheet), and text-like extensions
+  different) embedding model, or split by an older version, are re-queued automatically.
+- Supported types: PDF, DOCX, PPTX, XLSX/XLSM (≤5,000 rows per sheet), and text-like extensions
   (txt, md, csv, json, html, code, …).
 
 ---
