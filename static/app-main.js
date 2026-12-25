@@ -3,6 +3,8 @@
 "use strict";
 // Lets a phone add the page to its home screen as an app (sw.js caches nothing). HTTPS or localhost only.
 if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("/sw.js").catch(() => {});
+if (!("popover" in HTMLElement.prototype) || !CSS.supports("color", "light-dark(#000, #fff)"))
+  say("The page may look wrong, and its menus won't open. Update the browser, or use another one.", "This browser is too old");
 (async () => {
   showDocs();
   const model = loadInfo();

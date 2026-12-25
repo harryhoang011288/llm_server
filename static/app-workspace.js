@@ -89,6 +89,7 @@ function canvasTable(panel, text) {
 function openCanvas(i) {
   const chat = current, answer = chat.messages[i];
   if (!answer || controller) return;
+  closeMenu();
   const dialog = $("canvas"), editor = $("canvasText"), mode = $("canvasMode");
   const source = $("canvasSource"), panel = $("canvasPreview"), status = $("canvasStatus");
   const files = chat.messages.slice(0, i+1).flatMap(m => m.files || []).filter(f => f.text || f.preview);
@@ -124,10 +125,10 @@ function openCanvas(i) {
     status.textContent = dirty ? "Changes pending" : "Saved";
   };
   $("canvasExport").onclick = () => downloadText("canvas." + mode.value, editor.value, "text/plain;charset=utf-8");
-  $("canvasClose").onclick = () => {
-    if (!dirty || confirm("Discard unsaved canvas changes?")) dialog.close();
+  $("canvasClose").onclick = async () => {
+    if (!dirty || await ask({ title: "Discard your changes?", message: "They aren't saved in the chat yet.", action: "Discard",
+                              cancel: "Keep editing", danger: true })) dialog.close();
   };
-  dialog.oncancel = e => { e.preventDefault(); $("canvasClose").click(); };
   dialog.onclose = () => { clearTimeout(timer); editor.value = ""; panel.replaceChildren(); source.replaceChildren(); };
   preview(); dialog.showModal();
 }
