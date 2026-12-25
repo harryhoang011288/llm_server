@@ -10,13 +10,13 @@ from .table_scope import sheet_mentions, resolve
 
 def _metadata(file, current="", prior=""):
     """Only inspect small originals. Never expand a whole workbook for a hint."""
-    from office_tools import analyze_table as table
+    from office_tools import _xlsx, analyze_table as table
 
     data = file.read()
     if file.name.lower().endswith((".xlsx", ".xlsm")):
         import openpyxl
 
-        table._check_zip(file.name, data)
+        _xlsx.check_zip(file.name, data)
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             if sum(i.file_size for i in archive.infolist()) > 4_000_000:
                 return [], [], []
@@ -79,43 +79,6 @@ def _operation(text):
     return None
 
 
-def _inspection_spec(spec, text, files):
-    """Keep a later step's sheet name out of a whole-workbook inspection."""
-    parts = re.split(r"\b(?:then|rồi|sau đó)\b", text, maxsplit=1)
-    if len(parts) != 2 or not parts[1].strip():
-        return spec
-    first = parts[0].strip(" ,;.")
-    for file in files:
-        if not file.name.lower().endswith(".xlsx"):
-            continue
-        name = re.escape(" ".join(file.name.casefold().split()))
-        # Match the whole clause. A sheet qualifier or an unclear request
-        # leaves both fields available to the model.
-        if re.fullmatch(r"(?:(?:first )?inspect (?:the workbook )?|xem cấu trúc (?:tệp )?)"
-                        rf'["\x27]?{name}["\x27]?(?: trước)?', first):
-            fn = spec["function"]
-            schema = fn["parameters"] = deepcopy(fn["parameters"])
-            schema["properties"].pop("sheet", None)
-            fn["description"] = "Inspect the entire XLSX workbook. Return the structure of all sheets."
-            break
-    return spec
-
-
-def _template_spec(spec):
-    fn = spec["function"]
-    schema = fn["parameters"] = deepcopy(fn["parameters"])
-    props = schema.get("properties", {})
-    if "language" not in props:
-        return spec
-    props["language"]["description"] = (
-        "Language of the workbook labels. Use the requested output language, even if the user "
-        "writes in another language. Otherwise match the request (English=en, tiếng Việt=vi)."
-    )
-    if "format" in props:
-        props["format"]["description"] = "Number format. Omit unless the user specifies one."
-    return spec
-
-
 def _calculator_spec(spec, text):
     fn = spec["function"]
     schema = fn["parameters"] = deepcopy(fn["parameters"])
@@ -167,12 +130,8 @@ def server_spec(tool, messages, ctx, scope=None):
     spec = tool.spec()
     if tool.source != "built-in":
         return spec
-    if tool.name == "excel_template":
-        return _template_spec(spec)
     if tool.name == "calculator":
         return _calculator_spec(spec, _latest(messages))
-    if tool.name == "inspect_workbook":
-        return _inspection_spec(spec, _latest(messages), getattr(ctx, "files", ()))
     if tool.name != "analyze_table":
         return spec
     files = _files(ctx)

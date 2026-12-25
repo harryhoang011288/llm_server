@@ -76,7 +76,6 @@ def test_duplicate_and_second_failure():
     ("analyze_table", "built-in", TimeoutError("still running")),
     ("analyze_table", "built-in", ValueError("ambiguous column")),
     ("analyze_table", "custom.py", ValueError("bad")),
-    ("edit_workbook", "built-in", ValueError("bad")),
     ("read_url", "built-in", ValueError("bad")),
     ("convert_currency", "built-in", ValueError("bad")),
 ])

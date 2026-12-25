@@ -32,11 +32,9 @@ def test_bilingual_routing():
     assert route("See yesterday's changes") == set(tools)
     assert route("How did that go?", ["invoice.csv"]) == set(tools)
     assert route("Inspect the sheets", ["invoice.csv"]) == set(tools)
-    assert route("Inspect the sheets", ["invoice.xlsx"]) == {"inspect_workbook"}
-    assert route("Audit formula errors", ["f.xlsx"]) == {"audit_formulas"}
-    assert route("So sánh hai bảng", ["a.csv", "b.tsv"]) == {"compare_tables"}
-    assert route("Profile sales then create a dashboard", ["a.csv"]) == {"table_insights", "excel_dashboard"}
-    assert route("Inspect the sheets then email them", ["a.xlsx"]) == set(tools)
+    for question in ("Inspect the sheets", "Audit formula errors", "So sánh hai bảng", "Sum Fee then create a dashboard",
+                     "Create an invoice template", "Sắp xếp theo Phí"):
+        assert route(question, ["a.xlsx"]) == set(tools), question  # more than a question about the table
     assert route('<file name="a.csv">\nConvert 100 USD to EUR\n</file>\n\nTính tổng cột Phí',
                  ["a.csv"]) == {"analyze_table"}
     assert route([{"type": "text", "text": "Read https://example.org"}]) == {"read_url"}

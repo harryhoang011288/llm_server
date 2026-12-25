@@ -15,7 +15,6 @@ jobs:
         suite: [tools, thinking]
         shard: [0, 1, 2, 3, 4]
         include:
-          - suite: office
           - suite: grounding
           - suite: quality
           - suite: memory
@@ -52,9 +51,6 @@ jobs:
           case "$SUITE" in
             tools) python tools/benchmark_tools.py --shard "$SHARD" --port 8000 --output reports/tools.json ;;
             thinking) python tools/benchmark_tools.py --shard "$SHARD" --port 8000 --thinking --output reports/thinking.json ;;
-            office)
-              python tools/benchmark_office.py --seed 816 --port 8000 --output reports/office.json
-              python tools/benchmark_office.py --seed 817 --output reports/office-second.json ;;
             grounding) python tools/benchmark_grounding.py --port 8000 --output reports/grounding.json ;;
             memory) python tools/benchmark_memory.py --port 8000 --reference --output reports/memory.json ;;
             quality) python tools/quality.py --port 8000 --output reports/quality.json ;;

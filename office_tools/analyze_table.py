@@ -19,11 +19,9 @@ import math
 import re
 import statistics
 
-from office_tools import _numbers
+from office_tools import _numbers, _xlsx
 
 MAX_BYTES = 30_000_000
-MAX_UNZIPPED = 200 * 1024 * 1024  # an .xlsx is a zip: refuse ones that unpack to more (zip bombs)
-MAX_XML_PART = 50 * 1024 * 1024   # parts openpyxl reads whole (shared strings, styles); sheets are streamed
 MAX_ROWS = 500_000
 MAX_CELLS = 5_000_000
 TABLE_EXTS = ("xlsx", "xlsm", "csv", "tsv", "txt")
@@ -88,18 +86,6 @@ def _decode(data):
     return data.decode("cp1252", errors="replace")
 
 
-def _check_zip(name, data):
-    """Refuses a workbook that would unpack to more than MAX_UNZIPPED (checked before unpacking)."""
-    import zipfile
-    try:
-        infos = zipfile.ZipFile(io.BytesIO(data)).infolist()
-    except (zipfile.BadZipFile, ValueError) as e:
-        raise ValueError(f"Could not read {name}: {e}")
-    if (len(infos) > 10_000 or sum(i.file_size for i in infos) > MAX_UNZIPPED
-            or any(i.file_size > MAX_XML_PART and not i.filename.startswith("xl/worksheets/") for i in infos)):
-        raise ValueError(f"{name} unpacks to more than {MAX_UNZIPPED // 1048576} MB; it can't be analyzed here")
-
-
 # The note the server puts under the first rows of a big spreadsheet it kept for this tool.
 _PREVIEW_NOTE = re.compile(r"^\.\.\. \((at least )?[\d,]+ more rows not shown here")
 PREVIEW_ONLY = ("the original file is no longer kept and the chat holds only the first rows of this sheet, "
@@ -114,8 +100,7 @@ def _sheets(name, data, text, area=None, selected=None):
             raise ValueError(f"{name} is larger than 30 MB")
         if ext in ("xlsx", "xlsm"):
             import openpyxl
-            _check_zip(name, data)
-            from office_tools import _xlsx as x
+            _xlsx.check_zip(name, data)
             from openpyxl.utils import range_boundaries
             bounds = {}
             if area:
@@ -133,7 +118,7 @@ def _sheets(name, data, text, area=None, selected=None):
                 for ws in wb.worksheets:
                     if selected and ws.title!=selected:
                         continue
-                    flags=x.markers(wb._archive,ws._worksheet_path)
+                    flags=_xlsx.markers(wb._archive,ws._worksheet_path)
                     ws.reset_dimensions()
                     rows,problems=[],[]
                     gap=ambiguous=False
@@ -146,12 +131,12 @@ def _sheets(name, data, text, area=None, selected=None):
                         for cell in record:
                             coord=getattr(cell,"coordinate",None)
                             mark=flags.get(coord)
-                            if mark and (mark!=x.CACHED or cell.value is None):
+                            if mark and (mark!=_xlsx.CACHED or cell.value is None):
                                 problems.append(coord)
-                                row.append(mark if mark!=x.CACHED else x.UNKNOWN)
+                                row.append(mark if mark!=_xlsx.CACHED else _xlsx.UNKNOWN)
                             else:
                                 cached+=bool(mark)
-                                row.append(x.displayed(cell))
+                                row.append(_xlsx.displayed(cell))
                         if any(v is not None and str(v).strip() for v in row):
                             if gap and len(rows)>1 and sum(v not in ("",None) for v in row)>=2:
                                 ambiguous=True

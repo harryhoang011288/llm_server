@@ -10,7 +10,7 @@ import math
 import re
 
 from llmserver.office_base import OfficeError, check
-from . import _excel_layout as layout, _excel_rows as rows_, _xlsx, preserve, workbook as w
+from . import _excel_layout as layout, _excel_rows as rows_, _xlsx
 from . import _excel_preserve as keep, _excel_rules as rules
 from ._excel_formulas import formula
 from ._mcp_tables import put, require, save_book, worksheet
@@ -44,7 +44,7 @@ def _literal(value):
 def _address(ref, single=False):
     require(isinstance(ref, str), "Use a local A1 address.")
     try:
-        return w.address(ref, single)
+        return _xlsx.address(ref, single)
     except ValueError as e:
         raise OfficeError("INVALID_ARGUMENT", str(e)) from e
 
@@ -150,7 +150,7 @@ def _load(data, parts, changes):
                 if tag == "mergeCell":
                     _, (x, y, u, v) = _address(node.get("ref"))
                     count += (u-x+1)*(v-y+1)
-                require(count <= w.MAX_CELLS, "Edit at most 100,000 populated and merged cells.")
+                require(count <= _xlsx.MAX_CELLS, "Edit at most 100,000 populated and merged cells.")
     require(validations + conditions <= 2000, "Use at most 2,000 validation and formatting rules.")
     book = load_workbook(BytesIO(data), keep_links=False)
     # openpyxl can otherwise warn and silently discard unsupported conditional rules.
@@ -261,7 +261,7 @@ def _apply(book, sheet, changes, previewing, retained):
         info["cells"] = len(seen)-before
     # Resolve all targets before any formatting can expand the worksheet.
     styles = []
-    budget = w.MAX_CELLS
+    budget = _xlsx.MAX_CELLS
     for item, info in zip(changes, records):
         if item["kind"] in rules.KINDS:
             info.update(rules.apply(ws, item))
@@ -365,7 +365,7 @@ def _prepare(store, file_id, sheet, changes, filename=None):
     validate_changes(changes)
     try:
         data = store.read(file_id, {"xlsx"})
-        parts = preserve.safe_parts(data)
+        parts = keep.safe_parts(data)
         retained = keep.inspect(parts, changes)
         with closing(_load(data, parts, changes)) as book:
             result = _apply(book, sheet, changes, filename is None, retained)
@@ -410,7 +410,7 @@ def verify_edit(raw, args, result):
 def audit(store, file_id, sheet, cell_range=""):
     """Run the existing static reviewer without executing user-authored expressions."""
     from openpyxl import load_workbook
-    from .audit import MAX_TARGETS, review
+    from ._excel_audit import MAX_TARGETS, review
 
     if cell_range:
         _, (left, top, right, bottom) = _address(cell_range)

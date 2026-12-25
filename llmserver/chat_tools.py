@@ -14,8 +14,7 @@ class About(NamedTuple):
     parallel: bool = False     # calls of one round may run side by side
     summary: bool = False      # the plan shows its result
     reuse: float = inf         # seconds for which a paused plan may use a result again
-    saves: bool = False        # it saves a file: only offered when somebody asks for one
-    export: bool = False       # a call that brings no file has failed, and it doesn't run a second time
+    saves: bool = False        # it saves a file: only offered when somebody asks for one, and a call without one has failed
 
 
 OTHER = About()                # plugins from the tools folder, and the tools of an app
@@ -28,22 +27,8 @@ TOOLS = {
     "calculator": About(COMPUTE, "Produce a numeric result for the requested expression.", parallel=True, summary=True),
     "convert_units": About(COMPUTE, "Match the requested quantity and target unit.", parallel=True, summary=True),
     "convert_currency": About(COMPUTE, reuse=300),
-    "make_file": About(goal="Verify a downloadable file in the requested format.", saves=True, export=True),
-    # attached spreadsheets
+    "make_file": About(goal="Verify a downloadable file in the requested format.", saves=True),
     "analyze_table": About(LOOK, summary=True),
-    "audit_formulas": About(LOOK),
-    "inspect_workbook": About(LOOK),
-    "table_insights": About(LOOK),
-    "compare_tables": About(saves=True),
-    "merge_tables": About(saves=True),
-    "pivot_table": About(saves=True),
-    "transform_table": About(saves=True),
-    "validate_table": About(saves=True),
-    "edit_workbook": About(saves=True, export=True),
-    "excel_dashboard": About(saves=True, export=True),
-    "excel_template": About(saves=True, export=True),
-    "preserve_workbook": About(saves=True, export=True),
-    "workbook_charts": About(saves=True, export=True),
 }
 LOOKUPS = frozenset(name for name, row in TOOLS.items() if row.kind != "tool")
 

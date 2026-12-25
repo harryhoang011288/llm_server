@@ -40,15 +40,7 @@ server: `accounts.db` lives next to it.
   `<data>/tools/*.py`), admin on/off + per-member; **app tools** (OpenAI `tools`, Ollama `tools`) pass
   through and come back as `tool_calls`. **Office tools** bundled in `office_tools/`: `make_file`
   (docx/xlsx/pptx from Markdown, download button), `analyze_table` (exact sums/group/pivot over an
-  attached xlsx/csv), opt-in `transform_table` and `compare_tables` (full file exports),
-  opt-in `merge_tables`, `pivot_table` and `validate_table` (Excel reports),
-  opt-in `edit_workbook` (XLSX copies, safe templates and formatting),
-  opt-in `excel_dashboard` and `excel_template` (business reports and blank templates),
-  opt-in `inspect_workbook` (8J),
-  opt-in `preserve_workbook` (8K),
-  opt-in `audit_formulas` (8L),
-  opt-in `table_insights` (8M),
-  opt-in `workbook_charts` (8N),
+  attached xlsx/csv),
   `convert_units` (pint), `convert_currency` (free rates feed, needs web).
 - **Web search** (Brave with a key, else DuckDuckGo) and **knowledge base** (embeddings + FTS5, RRF),
   both as tools the model chooses to call; cited as [n].
@@ -84,7 +76,7 @@ a change there (names in `llmserver/` stand without the folder):
 | Accounts and limits | `accounts.py`, `second_step.py`, `scopes.py`, `quota.py`, `audit.py`, `stats.py` | `test_auth.py`, `test_second_step.py`, `test_key_usage.py`, `test_quota.py` |
 | One reply and saved chats | `chat_service.py`, `generation.py`, `runs.py`, `turns.py`, `conversations.py`, `chat_*.py`, `verification.py`, `quality.py` | `test_chat*.py`, `test_generation*.py`, `test_app_runs.py`, `test_durability.py` |
 | The line for the model | `scheduler.py`, `admission.py`, `overflow.py`, `routing.py`, `workers.py`, `worker_job.py` | `test_load_policy.py`, `test_fair_line.py`, `test_shared_context.py`, `test_overflow.py`, `test_long_waits.py` |
-| Chat tools | `chat_tools.py`, `lookups.py`, `tool_*.py`, `tools.py`, `builtin_tools.py`, `table_scope.py`, `office_tools/*.py` | `test_chat_tools.py`, `test_tool*.py`, `test_spreadsheets.py`, `test_office_tools.py`, `test_number_styles.py` |
+| Chat tools | `chat_tools.py`, `lookups.py`, `tool_*.py`, `tools.py`, `builtin_tools.py`, `table_scope.py`, `office_tools/*.py` | `test_chat_tools.py`, `test_tool*.py`, `test_office_tools.py`, `test_number_styles.py` |
 | Answer plans | `planning.py`, `plan_*.py` | `test_plan_*.py`, `test_adaptive_plans.py`, `test_task_plan.py`, `test_verification.py` |
 | Web search, knowledge base | `websearch.py`, `knowledge.py`, `knowledge_mcp.py`, `library.py`, `passages.py`, `grounding.py`, `folders.py`, `scans.py`, `windows_ocr.py`, `extract.py`, `embeddings.py` | `test_search_models_kb.py`, `test_library.py`, `test_passages.py`, `test_folders.py`, `test_scans.py`, `test_knowledge_mcp.py`, `test_throughput.py`, `test_robustness.py` |
 | Office steps and `/mcp` | `office_*.py`, `office_tools/_*.py` | `test_office_*.py`, `test_excel_*.py`, `test_workbook.py` |

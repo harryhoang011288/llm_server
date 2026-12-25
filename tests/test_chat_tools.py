@@ -13,7 +13,6 @@ from llmserver.planning import PlanOptions
 from llmserver.plan_store import Checkpoint, PlanStore
 from llmserver.tool_loop import stream_with_tools
 from llmserver.tool_registry import ToolRegistry
-from llmserver.tool_routing import _BOOK_RULES, _TABLE_RULES
 from test_adaptive_plans import Script, call
 from test_library import sheet
 
@@ -34,11 +33,8 @@ def test_no_tool_is_only_half_described():
     assert set(words) == LOOKUPS, "every lookup has its words in static/app-tools.js"
     for name, text in words.items():
         assert set(re.findall(r"\b(icon|name|step|running|done|failed):", text)) == {"icon", "name", "step", "running", "done", "failed"}, name
-    named = set(re.findall(r'"(\w+)"', page.partition("const tableExports = [")[2].partition("]")[0])) | {name for _, name in _TABLE_RULES + _BOOK_RULES}
-    assert named <= set(TOOLS)
     assert set(CALLS) == LOOKUPS, "every lookup is tried below"
     for name, row in TOOLS.items():
-        assert row.saves or not row.export, name
         assert row.saves == (row.stage == ACT), f"{name}: a plan runs what saves a file last, and nothing else"
         web = name in LOOKUPS or registry.tools[name].requires
         assert row.reuse <= 3600 or not web, f"{name}: what a source says can change"
@@ -155,9 +151,6 @@ def test_a_plan_reads_before_it_calculates(reply, monkeypatch, planned, called):
 
 
 def test_a_plan_makes_one_file():
-    """A tool that saves a file itself doesn't get a second step that makes one."""
     ask = "Merge both tables and export an Excel file"
-    saving = [name for name, row in TOOLS.items() if row.saves and name != "make_file"]
-    for name in saving:
-        assert "make_file" not in str(PlanOptions("standard").normalize([f"[{name}] Prepare the tables"], [name, "make_file"], ask)), name
-    assert "[make_file]" in str(PlanOptions("standard").normalize(["[inspect_workbook] Inspect the tables"], ["inspect_workbook", "make_file"], ask))
+    for step in "[make_file] Save the merged table", "[analyze_table] Read the tables":
+        assert str(PlanOptions("standard").normalize([step], ["analyze_table", "make_file"], ask)).count("[make_file]") == 1, step

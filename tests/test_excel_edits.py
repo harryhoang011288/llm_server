@@ -363,7 +363,7 @@ def test_light_blue_header_changes_only_requested_cells(book):
 
 
 def test_range_audit_handles_late_matches_and_absent_cells_with_one_review(book, monkeypatch):
-    from office_tools import audit
+    from office_tools import _excel_audit as audit
 
     for i in range(1, 41):
         book.active[f"D{i}"] = "=B2-B3"

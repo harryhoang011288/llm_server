@@ -55,7 +55,7 @@ def contains(text, value):
 def server_prompt(chat, model):
     """The messages the server gives the model for this chat."""
     request = SimpleNamespace(conversation_id="benchmark", revision="1", continuation=False, system=chat["system"],
-                              use_previews=False, table_tools=[], max_tokens=ANSWER, max_completion_tokens=None)
+                              use_previews=False, max_tokens=ANSWER, max_completion_tokens=None)
     return transcript(SimpleNamespace(get_chat=lambda *_: {**chat, "revision": "1"}), None, request,
                       SimpleNamespace(ctx=CTX, name=model, vision=False), ANSWER)
 

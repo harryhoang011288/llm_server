@@ -4,9 +4,11 @@ from hashlib import sha256
 from io import BytesIO
 import posixpath
 import re
+import zipfile
 
-from . import _xlsx, preserve, workbook
+from . import _xlsx
 from ._mcp_tables import require
+from .analyze_table import MAX_BYTES
 
 RID = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
 PART = re.compile(r"xl/(?:drawings/(?:drawing\d+\.xml|_rels/drawing\d+\.xml\.rels)|"
@@ -68,7 +70,7 @@ def inspect(parts, changes):
         if name.startswith("xl/drawings/drawing"):
             _targets(parts, name, ("chart",))
         if name.startswith("xl/tables/"):
-            workbook.address(_xlsx.xml(raw).get("ref", ""))
+            _xlsx.address(_xlsx.xml(raw).get("ref", ""))
         if name.endswith(".xml"):
             require(not any(n.tag.rsplit("}", 1)[-1] in {
                 "externalData", "alternateContent", "AlternateContent", "pic", "sp", "grpSp", "cxnSp",
@@ -85,7 +87,7 @@ def restore(book, source, expected):
     require(_links(parts) == expected[0] and _objects(parts).keys() == expected[1].keys(),
             "The drawing or table layout changed. Use a simpler workbook.")
     parts.update(_objects(source))
-    return preserve.pack(parts)
+    return pack(parts)
 
 
 def guard_tables(ws, changes):
@@ -96,9 +98,56 @@ def guard_tables(ws, changes):
             "Do not append or change filters on a sheet with a table.")
     protected = []
     for table in ws.tables.values():
-        _, (left, top, right, bottom) = workbook.address(table.ref)
+        _, (left, top, right, bottom) = _xlsx.address(table.ref)
         if table.headerRowCount:
             protected.append((left, top, right, top + table.headerRowCount - 1))
         if table.totalsRowCount or table.totalsRowShown:
             protected.append((left, bottom - (table.totalsRowCount or 1) + 1, right, bottom))
     return protected
+
+
+def safe_parts(data):
+    parts = _xlsx.package(data)
+    for path, raw in parts.items():
+        if re.search(
+            r"vba|externalLinks|macrosheet|activeX|embeddings|signature|connections|queryTable|calcChain|pivotCache|customUI|\.bin$|\.\.|\\",
+            path,
+            re.I,
+        ):
+            raise ValueError("Unsupported active, signed, cached or linked package")
+        if path.endswith(".rels"):
+            for r in _xlsx.xml(raw):
+                if (
+                    r.get("TargetMode", "Internal") != "Internal"
+                    or ":" in r.get("Target", "")
+                    or r.get("Target", "").startswith("//")
+                ):
+                    raise ValueError("External relationships unsupported")
+        if path.endswith(".xml"):
+            if raw.count(b"<") > 300000 or len(raw) > 8_000_000:
+                raise ValueError("Part too large to edit")
+            for n in _xlsx.xml(raw).iter():
+                tag = n.tag.split("}")[-1]
+                if tag in ("sheetProtection", "externalReferences", "oleObjects", "controls") or (
+                    tag == "workbookProtection" and n.attrib
+                ):
+                    raise ValueError("Protected or linked workbook")
+                if tag in ("f", "definedName", "formula", "formula1", "formula2") and re.search(
+                    r"[|]|(?:WEBSERVICE|DDE|RTD|HYPERLINK|CALL|REGISTER|EXEC|IMAGE|STOCKHISTORY)\s*\(",
+                    n.text or "",
+                    re.I,
+                ):
+                    raise ValueError("Active formula unsupported")
+    if b"macroenabled" in parts["[Content_Types].xml"].lower():
+        raise ValueError("Macro workbook unsupported")
+    return parts
+
+
+def pack(parts):
+    out = BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for path, raw in parts.items():
+            z.writestr(path, raw)
+    if out.tell() > MAX_BYTES:
+        raise ValueError("Output too large")
+    return out.getvalue()

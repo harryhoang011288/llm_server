@@ -15,7 +15,6 @@ CIRCLES = [
     # What a request about a workbook means.
     {"llmserver.office_excel", "llmserver.office_excel_filters", "llmserver.office_excel_language",
      "llmserver.office_excel_router", "llmserver.office_excel_styles", "llmserver.office_intent"},
-    {"office_tools._xlsx", "office_tools.analyze_table", "office_tools.spreadsheets"},
     {"llmserver.office_catalog", "llmserver.office_mcp"},
 ]
 

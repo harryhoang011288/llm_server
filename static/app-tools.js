@@ -30,10 +30,7 @@ function toolWords(event) {
 let myTools = [];   // [{name, description}] the server lets this account use
 
 function userZone() { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || null; } catch { return null; } }
-const tableExports = ["transform_table", "compare_tables", "merge_tables", "pivot_table", "validate_table", "edit_workbook", "excel_dashboard", "workbook_charts", "table_insights", "audit_formulas", "preserve_workbook", "inspect_workbook"];
-function tableToolOn() {
-  return myTools.some(t => t.name === "analyze_table" || tableExports.includes(t.name));
-}
+function tableToolOn() { return myTools.some(t => t.name === "analyze_table"); }
 async function loadTools() {
   try { myTools = (await api("/api/tools")).tools.filter(t => t.available !== false && (t.enabled !== false)); }
   catch { myTools = []; }

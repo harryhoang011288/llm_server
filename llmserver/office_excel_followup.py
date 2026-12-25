@@ -92,7 +92,7 @@ def _previous(message, source):
 
 
 def _highlight(sheet, area, rows):
-    from office_tools.workbook import address
+    from office_tools._xlsx import address
     _, (_, top, _, bottom) = address(area)
     if rows and bottom - top >= 50:
         return False
