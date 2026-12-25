@@ -1,3 +1,4 @@
+"""The copy of the old settings holds no secrets, and an update that fails goes back."""
 from pathlib import Path
 
 import pytest

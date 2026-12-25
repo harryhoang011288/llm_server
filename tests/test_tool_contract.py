@@ -1,3 +1,4 @@
+"""Tool calls are checked before they run or go to an app: names, arguments, tool_choice, limits per reply."""
 import json
 import threading
 from unittest.mock import Mock

@@ -1,3 +1,4 @@
+"""Which file, sheet, columns and range a spreadsheet question means, and when the server asks instead of guessing."""
 import json
 import threading
 

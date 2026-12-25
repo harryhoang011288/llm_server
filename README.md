@@ -1084,7 +1084,7 @@ model like Qwen3.5 35B-A3B. If the engine can't start with it, the server starts
 
 Without a GPU it works too, but the installer doesn't add it there: on a 4-core processor it made the
 9B model 28% faster on average (code and lists up to twice as fast, plain prose about 5-15% slower) and
-the 4B model about as fast as without. Measurements: TECHNICAL.md §31.
+the 4B model about as fast as without. Measurements: TECHNICAL.md §26.
 
 ## Self-check
 
@@ -1208,8 +1208,8 @@ When llama-server is started with `--mmproj <vision file>`, the API accepts Open
 `{"role":"user","content":[{"type":"text","text":"What is this?"},{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,..."}}]}`.
 In the web page, use the **+ Image** button, or paste or drop images. Pictures are shrunk to at most 1280 px before sending.
 
-Chats are saved in your browser's storage (IndexedDB), so each browser keeps its own history.
+Chats are saved on the server, each account's own, so you find them on every device where you sign in.
 
 ## What's next
 
-See "What's left to do" in `CLAUDE.md`. The first priority is verifying everything on a real Windows PC with the GPU. The `/verify-windows` command in Claude Code walks through it.
+[Known limitations](TECHNICAL.md#20-known-limitations) says what hasn't been tried on real hardware yet, and [ideas](TECHNICAL.md#272-ideas-not-built) what could come next. The first priority is verifying everything on a real Windows PC with the GPU. The `/verify-windows` command in Claude Code walks through it.

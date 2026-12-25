@@ -1,3 +1,4 @@
+"""Text read from pictures with the OCR of Windows, documents added to a collection in use, sums in the formula check."""
 import io
 import os
 from pathlib import Path

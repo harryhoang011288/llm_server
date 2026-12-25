@@ -1,3 +1,4 @@
+// The sidebar: folders, selecting, moving and searching chats, and finding text in the open one.
 // Sidebar actions use metadata only. Folder names exist while they contain chats.
 "use strict";
 const selectedChats = new Set();

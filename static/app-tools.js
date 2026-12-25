@@ -1,3 +1,4 @@
+// The Tools panel, and the words that the page shows for a tool.
 // The server enforces tool permissions. The chat uses the list for attachment previews.
 "use strict";
 // The words for the server's tools that find sources, the same ones as in llmserver/lookups.py. "step" is for a call

@@ -1,3 +1,4 @@
+"""A tool call with wrong arguments may be corrected once, and which failures are not tried again."""
 import json
 import threading
 from types import SimpleNamespace
