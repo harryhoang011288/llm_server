@@ -11,6 +11,7 @@ from llmserver import library, state, tool_loop
 from llmserver.grounding import evidence_budget
 from llmserver.knowledge import KnowledgeBase
 from llmserver.library import Library, flowing, portions
+from llmserver.plan_execution import lookup_name
 from llmserver.tool_loop import stream_with_tools
 from llmserver.tool_registry import ToolRegistry
 from llmserver.tools import ToolContext
@@ -139,6 +140,15 @@ def test_figures_from_a_spreadsheet(kb, monkeypatch):
     assert results[0].count("Mã hàng | Giá đại lý | Kho") == 1 and "SP200 | 200000 | Huế" in results[0]
     results, _, _ = ask(kb, monkeypatch, Model(("read_document", {"document": "Bảng giá"}), ctx=3000))
     assert "a table of about 20" in results[0] and "Use analyze_table" in results[0] and "SP200" not in results[0]
+
+
+def test_reading_does_not_count_as_a_search(kb, monkeypatch):
+    calls = (("read_document", {"document": "Nội quy.md"}), ("search_documents", {"query": "nghỉ phép"}),
+             ("analyze_table", {"file": "Bảng giá.xlsx", "operation": "describe"}))
+    _, events, _ = ask(kb, monkeypatch, Model(*calls))
+    done = [e for e in events if e["status"] == "done"]
+    assert [lookup_name(e) for e in done] == ["read_document", "search_documents", None]   # what the plan statistics learn from
+    assert lookup_name({"kind": "web"}) == "web_search"
 
 
 def test_documents_are_found_by_name(kb):

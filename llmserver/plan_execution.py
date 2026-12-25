@@ -11,6 +11,11 @@ COMPUTE = {"calculator", "convert_units"}
 LOCAL = {"prepare", "answer", "verify"}
 
 
+def lookup_name(event):
+    """The lookup that a search event is about, or None for another tool. Two of them read documents."""
+    return {"web": "web_search", "docs": event.get("tool") or "search_documents"}.get(event["kind"])
+
+
 def level(name):
     if name in INPUTS:
         return 1
