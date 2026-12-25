@@ -45,4 +45,4 @@ jobs:
           cache-dependency-path: constraints.txt
       - run: pip install -r requirements.txt -r requirements-dev.txt -c constraints.txt
       - run: python -m playwright install --with-deps chromium
-      - run: python -m pytest -m browser -q
+      - run: python -m pytest -m browser -q -n auto --durations=15
