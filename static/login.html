@@ -7,63 +7,101 @@
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/static/icon-192.png" type="image/png">
 <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
-<meta name="theme-color" content="#f7f7f5" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#161615" media="(prefers-color-scheme: dark)">
+<meta id="bar" name="theme-color" content="#000000">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="LLM Chat">
 <style>
-  :root { --bg: #f7f7f5; --panel: #fff; --text: #1d1d1b; --muted: #6b6b66; --border: #e3e3de;
-          --accent: #2f6f5e; --err: #a33; }
-  @media (prefers-color-scheme: dark) {
-    :root { --bg: #161615; --panel: #1f1f1d; --text: #ececea; --muted: #9a9a94; --border: #33332f;
-            --accent: #6fb7a1; --err: #e77; } }
+  :root { color-scheme: dark; --bg: light-dark(#f2f2f7, #000); --cell: light-dark(#fff, #1c1c1e); --text: light-dark(#1d1d1f, #f5f5f7);
+          --muted: light-dark(#67676c, #a1a1a6); --line: light-dark(rgb(60 60 67 / .18), rgb(235 235 245 / .15));
+          --accent: light-dark(#0066cc, #409cff); --tint: #0071e3; --err: light-dark(#d70015, #ff6961); }
+  :root[data-theme="light"] { color-scheme: light; }
+  :root[data-theme="system"] { color-scheme: light dark; }
   * { box-sizing: border-box; }
-  body { margin: 0; min-height: 100dvh; display: flex; align-items: center; justify-content: center;
-         font: 16px/1.5 system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); padding: 16px; }
-  form { width: min(360px, 100%); background: var(--panel); border: 1px solid var(--border);
-         border-radius: 14px; padding: 26px 24px; display: flex; flex-direction: column; gap: 14px; }
-  h1 { font-size: 20px; margin: 0; }
-  p { margin: 0; color: var(--muted); font-size: 14px; }
-  input { font: inherit; padding: 11px 12px; border-radius: 10px; border: 1px solid var(--border);
-          background: var(--bg); color: var(--text); }
-  button { font: inherit; padding: 11px; border-radius: 10px; border: none; background: var(--accent);
-           color: #fff; cursor: pointer; }
-  button:disabled { opacity: .6; }
-  #step { display: flex; flex-direction: column; gap: 8px; }
-  #step[hidden] { display: none; }
-  #err { color: var(--err); font-size: 14px; min-height: 1.2em; }
+  [hidden] { display: none !important; }
+  body { margin: 0; min-height: 100dvh; display: grid; place-items: center; padding: 24px 16px; background: var(--bg); color: var(--text);
+         font: 1.0625rem/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased; }
+  form { width: min(360px, 100%); display: flex; flex-direction: column; }
+  .mark { width: 60px; height: 62px; margin: 0 auto 18px; fill: light-dark(#2f6f5e, #5fae97); }
+  h1 { margin: 0; font-size: 1.75rem; font-weight: 700; letter-spacing: -.02em; line-height: 1.25; text-align: center; }
+  p { margin: 6px 12px 0; color: var(--muted); font-size: .9375rem; text-align: center; }
+  .cells { margin-top: 24px; border-radius: 18px; background: var(--cell); overflow: hidden; }
+  .field { position: relative; display: flex; align-items: center; min-height: 58px; }
+  .field + .field { border-top: 1px solid var(--line); }
+  .field label { flex: 1; min-width: 0; padding: 8px 18px; color: var(--muted); font-size: .8125rem; cursor: text; }
+  input { display: block; width: 100%; padding: 0; border: 0; background: none; color: var(--text); font: inherit; font-size: 1.0625rem; line-height: 1.5; outline: none; }
+  input::placeholder { color: var(--muted); }
+  .field:focus-within { box-shadow: inset 0 0 0 2px var(--accent); }
+  .field:first-child:focus-within { border-radius: 18px 18px 0 0; }
+  .field:last-child:focus-within { border-radius: 0 0 18px 18px; }
+  .field:only-child:focus-within { border-radius: 18px; }
+  button { font: inherit; border: 0; cursor: pointer; }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .show { min-width: 60px; min-height: 44px; margin-right: 6px; border-radius: 12px; background: none; color: var(--accent); font-size: .9375rem; }
+  .show:focus-visible { outline-offset: -4px; }
+  [type="submit"] { min-height: 50px; margin-top: 20px; border-radius: 99px; background: var(--tint); color: #fff; font-weight: 600; transition: opacity .15s; }
+  [type="submit"]:active { opacity: .7; }
+  button:disabled { opacity: .5; }
+  #step p { margin-top: 20px; }
+  #step .cells { margin-top: 10px; }
+  #err, #cerr { min-height: 1.5em; margin-top: 14px; color: var(--err); font-size: .9375rem; text-align: center; }
+  @media (prefers-contrast: more) { :root { --muted: light-dark(#4a4a4f, #d1d1d6); --line: light-dark(rgb(0 0 0 / .5), rgb(255 255 255 / .55)); --tint: #0058b0; } }
 </style>
 </head>
 <body>
 <form id="f">
+  <svg class="mark" aria-hidden="true" viewBox="0 0 46 48"><path fill-rule="evenodd" d="M12 5h22a12 12 0 0 1 12 12v9a12 12 0 0 1-12 12H20L8 48l2-10A12 12 0 0 1 0 26v-9A12 12 0 0 1 12 5ZM9 21.5a3.5 3.5 0 1 0 7 0 3.5 3.5 0 1 0-7 0M19.5 21.5a3.5 3.5 0 1 0 7 0 3.5 3.5 0 1 0-7 0M30 21.5a3.5 3.5 0 1 0 7 0 3.5 3.5 0 1 0-7 0"/></svg>
   <h1>LLM Chat</h1>
   <p>Sign in with the username and password you were given.</p>
-  <input id="user" autocomplete="username" placeholder="Username" autocapitalize="none" autocorrect="off" spellcheck="false" autofocus>
-  <input id="pw" type="password" autocomplete="current-password" placeholder="Password" required>
+  <div class="cells">
+    <div class="field"><label>Username
+      <input id="user" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" autofocus></label></div>
+    <div class="field"><label>Password
+      <input id="pw" type="password" autocomplete="current-password" required></label>
+      <button class="show" type="button" aria-label="Show password">Show</button></div>
+  </div>
   <div id="step" hidden>
     <p>Enter the code from your authenticator app, or one of your recovery codes.</p>
-    <input id="code" autocomplete="one-time-code" placeholder="6-digit code" autocapitalize="none" autocorrect="off" spellcheck="false">
+    <div class="cells"><div class="field"><label>6-digit code
+      <input id="code" autocomplete="one-time-code" autocapitalize="none" autocorrect="off" spellcheck="false"></label></div></div>
   </div>
   <button id="go" type="submit">Sign in</button>
   <div id="err" role="alert"></div>
 </form>
 <form id="c" hidden>
+  <svg class="mark" aria-hidden="true" viewBox="0 0 46 48"><path fill-rule="evenodd" d="M12 5h22a12 12 0 0 1 12 12v9a12 12 0 0 1-12 12H20L8 48l2-10A12 12 0 0 1 0 26v-9A12 12 0 0 1 12 5ZM9 21.5a3.5 3.5 0 1 0 7 0 3.5 3.5 0 1 0-7 0M19.5 21.5a3.5 3.5 0 1 0 7 0 3.5 3.5 0 1 0-7 0M30 21.5a3.5 3.5 0 1 0 7 0 3.5 3.5 0 1 0-7 0"/></svg>
   <h1>Choose a new password</h1>
   <p>This server is on the internet, so passwords need at least 12 characters. Please choose a new one.</p>
-  <input id="cur" type="password" autocomplete="current-password" placeholder="Current password" required>
-  <input id="new1" type="password" autocomplete="new-password" placeholder="New password (12+ characters)" minlength="12" required>
-  <input id="new2" type="password" autocomplete="new-password" placeholder="New password again" minlength="12" required>
+  <div class="cells">
+    <div class="field"><label>Current password
+      <input id="cur" type="password" autocomplete="current-password" required></label></div>
+    <div class="field"><label>New password
+      <input id="new1" type="password" autocomplete="new-password" placeholder="12 or more characters" minlength="12" required></label></div>
+    <div class="field"><label>New password again
+      <input id="new2" type="password" autocomplete="new-password" minlength="12" required></label></div>
+  </div>
   <button id="cgo" type="submit">Save and continue</button>
   <div id="cerr" role="alert"></div>
 </form>
 <script>
 const $ = id => document.getElementById(id);
+// The same colors as the chat page: the theme chosen in its Settings, dark until then.
+let theme = "dark";
+try { theme = localStorage.getItem("llm_theme") || theme; } catch {}
+document.documentElement.dataset.theme = theme;
+$("bar").content = getComputedStyle(document.body).backgroundColor;
+document.querySelector(".show").onclick = e => {
+  const show = $("pw").type === "password";
+  $("pw").type = show ? "text" : "password";
+  e.target.textContent = show ? "Hide" : "Show";
+  e.target.setAttribute("aria-label", e.target.textContent + " password");
+  $("pw").focus();
+};
 // Lets a phone add the page to its home screen as an app (sw.js caches nothing). HTTPS or localhost only.
 if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("/sw.js").catch(() => {});
 function showChange(current) {
   $("f").hidden = true; $("c").hidden = false;
-  if (current) { $("cur").value = current; $("cur").hidden = true; $("new1").focus(); } else { $("cur").focus(); }
+  if (current) { $("cur").value = current; $("cur").closest(".field").hidden = true; $("new1").focus(); } else { $("cur").focus(); }
 }
 if (new URLSearchParams(location.search).get("change") === "1") showChange("");
 $("c").addEventListener("submit", async e => {
@@ -86,6 +124,7 @@ document.getElementById("f").addEventListener("submit", async e => {
   e.preventDefault();
   const go = document.getElementById("go"), err = document.getElementById("err");
   go.disabled = true; err.textContent = "";
+  if ($("pw").type === "text") document.querySelector(".show").click();     // so the browser offers to save it
   try {
     const r = await fetch("/login", { method: "POST", headers: { "Content-Type": "application/json" },
                                       body: JSON.stringify({ username: document.getElementById("user").value.trim(),
