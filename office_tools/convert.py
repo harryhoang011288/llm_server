@@ -58,6 +58,26 @@ _BIT_UNITS = {
 }
 
 
+# pint works out every power in a unit's text, however big, and the whole server stands still until it is done.
+# So only the powers that units have get there: a small one for a name, and one for a group such as (m/s)^2.
+_SUPERSCRIPT = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻", "0123456789-")
+_NAME = r"(?!(?:square|sq|squared|cubic|cubed)\b)[^\W\d]\w*"
+_WORDS = re.compile(rf"\b(?:(square|sq)|cubic)\s+({_NAME})|({_NAME})\s+(?:(squared)|cubed)\b", re.I)
+_POWER = r"\s*\*\*\s*(?:[+-]?\d(?:\.\d{1,2})?|\(\s*[+-]?\d(?:\s*/\s*\d)?\s*\))(?![\w.])"
+_LEFT_OVER = re.compile(r"\s(?:squared|cubed)|(?:square|cubic|sq)\s", re.I)   # words that pint would read as powers
+
+
+def _plain_powers(raw: str) -> str:
+    """The unit with its powers written as **, or an error if one of them isn't a unit's."""
+    text = re.sub("[⁰¹²³⁴⁵⁶⁷⁸⁹⁻]+", lambda m: "**" + m[0].translate(_SUPERSCRIPT), raw[:101].replace(",", ""))
+    text = re.sub("[·⋅]", "*", text).replace("^", "**")
+    text = _WORDS.sub(lambda m: f"{m[2] or m[3]}**{2 if m[1] or m[4] else 3}", text)
+    rest = re.sub(rf"\){_POWER}", ")", re.sub(_NAME + _POWER, "u", text), count=1)
+    if len(raw) > 100 or "**" in rest or _LEFT_OVER.search(text):
+        raise ValueError(f"unclear unit {raw[:100]!r}: write it like m/s^2 or kg*m^2")
+    return text
+
+
 def _registry():
     global _ureg
     with _ureg_lock:
@@ -76,7 +96,7 @@ def _unit(text: str):
     if not raw:
         raise ValueError("a unit is missing")
     key = raw.lower().replace("degrees ", "degrees ").strip()
-    name = _BIT_UNITS.get(raw) or _UNIT_ALIASES.get(key, raw)
+    name = _BIT_UNITS.get(raw) or _UNIT_ALIASES.get(key) or _plain_powers(raw)
     try:
         return ureg.parse_units(name)
     except Exception:

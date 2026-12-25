@@ -309,6 +309,7 @@ def test_page_blocks_images_from_other_sites(make_server):
     for path in ("/", "/login"):
         policy = s.get(path).headers["content-security-policy"]
         assert "img-src 'self' data: blob:;" in policy and "form-action 'self'" in policy
+        assert ("script-src 'self'" in policy) == (path == "/")     # the page that shows replies
 
 
 def test_knowledge_search_refuses_a_bad_count(make_server):

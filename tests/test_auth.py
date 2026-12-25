@@ -124,6 +124,39 @@ def test_parallel_sign_ins_cannot_pass_the_lockout(tmp_path):
     assert db.start_attempt("10.0.0.1")
 
 
+def test_a_sign_in_forgets_only_its_own_wrong_passwords(make_server):
+    """People behind one address share the count. Whoever gets in takes back their own typing errors, not the others'."""
+    from concurrent.futures import ThreadPoolExecutor
+    s = make_server("--model", "echo")
+    set_password(s, "admin-pass-12")
+    s.post("/api/users", json={"username": "maria", "password": "maria-pass-12"})
+
+    def sign_in(name, password):
+        return s.remote(headers={"X-Forwarded-For": "10.9.9.7"}).post(
+            "/login", json={"username": name, "password": password}).status_code
+
+    with ThreadPoolExecutor(5) as pool:         # each wrong one takes a second
+        assert set(pool.map(lambda name: sign_in(name, "wrong"), ["maria"] * 5 + ["admin"] * 4)) == {401}
+    assert sign_in("Maria", "maria-pass-12") == 200
+    with ThreadPoolExecutor(6) as pool:
+        assert set(pool.map(lambda _: sign_in("admin", "wrong"), range(6))) == {401}
+    assert sign_in("maria", "maria-pass-12") == 429
+
+
+def test_the_count_of_an_older_version_goes_on(tmp_path):
+    import sqlite3
+    import time
+    from llmserver.accounts import Accounts
+    old = sqlite3.connect(tmp_path / "accounts.db")
+    old.execute("CREATE TABLE login_failures (ip TEXT, t REAL)")
+    old.executemany("INSERT INTO login_failures VALUES ('10.0.0.1', ?)", [(time.time(),)] * 9)
+    old.commit()
+    old.close()
+    db = Accounts(tmp_path / "accounts.db")
+    assert [db.start_attempt("10.0.0.1", "some-id") for _ in range(2)] == [True, False]
+    db.close()
+
+
 def test_sign_in_burst_checks_two_passwords_at_a_time(tmp_path, monkeypatch):
     import asyncio
     import threading

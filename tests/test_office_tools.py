@@ -370,6 +370,17 @@ def test_convert_units(cv):
         u(5, "km", "kg")
     with pytest.raises(ValueError, match="unknown unit"):
         u(5, "blorp", "kg")
+    for amount, source, target, result in ((3, "kg·m²/s²", "J", "3"), (9, "square foot", "sq ft", "9"), (1, "km^2", "m²", "1,000,000"),
+                                           (1, "(km/h)^2", "(m/h)^2", "1,000,000"), (1, "meters cubed", "L", "1,000"),
+                                           (4, "1/s", "s^-1", "4"), (2, "V/Hz^(1/2)", "mV/Hz**0.5", "2,000")):
+        assert u(amount, source, target).startswith(f"{amount} {source} = {result}"), source
+
+
+@pytest.mark.parametrize("unit", ["m^2^2", "m^12", "3^3", "3·m··3", "(m^2)^2 (m^2)^2", "m squared cubed", "m squared2 squared",
+                                  "° cubed2²", "square m^2", "3*,*3", "m" * 101])
+def test_convert_units_takes_only_the_powers_of_units(cv, unit):
+    with pytest.raises(ValueError, match="unclear unit"):
+        cv.convert_units({"value": 1, "from_unit": unit, "to_unit": "m"}, None)
 
 
 def test_convert_currency_cached(cv):

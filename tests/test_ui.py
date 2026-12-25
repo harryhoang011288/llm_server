@@ -220,6 +220,40 @@ def test_chat_page_renders_markdown_and_reasoning(browser, make_server):
     assert pg.errors == []
 
 
+def test_reply_html_only_formats_text(browser, make_server):
+    """A reply can repeat HTML from a web page or a document. It must not replace or cover parts of the page."""
+    s = make_server("--model", "echo")
+    pg = page(browser, s)
+    ready(pg)
+    html = pg.evaluate("""() => {
+      const own = $("input"), el = document.createElement("div");
+      document.querySelector("#messages").append(el);
+      renderMarkdown(el, `<div id="input" name="x" class="scrim open" style="position:fixed" data-view="a" role="dialog">one</div>
+<form><input id="input" value="2"><button>two</button></form><style>*{}</style><dialog open>three</dialog>
+<code class="language-js menu">four</code>
+
+- [x] done
+
+a<sub>1</sub> <kbd>K</kbd> [link](https://example.com "title")
+
+| a |
+|--:|
+| 1 |
+
+~~~python
+print(1)
+~~~`);
+      if ($("input") !== own) throw Error("the reply stands in for the message box");
+      return el.innerHTML;
+    }""")
+    for gone in ("id=", "name=", "style", "scrim", "menu", "data-view", "role=", "<form", "<button", "<dialog", 'value="2"'):
+        assert gone not in html, gone
+    for kept in ("one", "two", "three", "four", '<input checked="" disabled="" type="checkbox">', "<sub>1</sub>", "<kbd>K</kbd>",
+                 'href="https://example.com" title="title"', '<td align="right">1</td>', 'class="language-python hljs"'):
+        assert kept in html, kept
+    assert pg.errors == []
+
+
 def test_member_sees_limited_page(browser, make_server):
     s = make_server("--model", "echo")
     set_password(s, "admin-pass-1")
