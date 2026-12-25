@@ -17,7 +17,7 @@ from ._mcp_tables import put, require, save_book, worksheet
 _FIELDS = {
     "set": ({"cell"}, {"value", "rows"}),
     "append": ({"rows"}, set()),
-    "replace": ({"range", "old", "new"}, set()),
+    "replace": ({"old", "new"}, {"range"}),    # without a range: the whole sheet
     "update_by_key": ({"key", "value", "values"}, set()),
     "formula": ({"cell", "formula"}, {"arithmetic"}),
     "style": (set(), layout.TARGETS | layout.FIELDS),
@@ -212,6 +212,8 @@ def _apply(book, sheet, changes, previewing):
         records, changes = [{"kind": changes[0]["kind"], **info}], []
     else:
         result = {}
+    changes = [dict(item, range=ws.dimensions) if item["kind"] == "replace" and "range" not in item else item
+               for item in changes]
     # Apply data first. A formula or chart referencing a later edit must use the final values.
     for item in changes:
         kind = item["kind"]

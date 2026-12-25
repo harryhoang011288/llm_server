@@ -29,7 +29,7 @@ def test_workflow_catalog(make_server):
 
                 tools = (await s.list_tools()).tools
                 assert {t.name for t in tools if t.annotations.open_world_hint} == {
-                    "web_research", "web_extract", "web_verify_claims", "web_export", "web_monitor_changes"}
+                    "web_research", "check_web_pages", "save_web_pages"}
                 evidence = await run("web_research", query="Atlas shipping")
                 assert len(evidence["queries"]) == 2 and len(evidence["sources"]) == 3
                 result = await run("web_search_advanced", query="Atlas", domain="127.0.0.1", country="us", language="en")
@@ -103,7 +103,7 @@ def test_web_controls(make_server):
 
         async def check():
             async with connect(server, {"Authorization": "Bearer "+key}) as s:
-                assert {t.name for t in (await s.list_tools()).tools} == {"draft_email"}
+                assert {t.name for t in (await s.list_tools()).tools} == {"create_file"}
                 await call(s, "web_research", "PERMISSION_DENIED", query="Atlas")
         asyncio.run(check())
         prompt = 'Research "Atlas" on the web. tool:web_research {}'
