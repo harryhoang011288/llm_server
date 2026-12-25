@@ -525,7 +525,8 @@ or `--tag bNNNN`).
 
 ## Use from code
 
-Any OpenAI client works:
+Use the OpenAI Python SDK for streaming chat. The final usage chunk has an empty
+`choices` list, so check it before reading a text delta.
 
 ```python
 from openai import OpenAI
@@ -533,8 +534,12 @@ client = OpenAI(base_url="http://localhost:8000/v1", api_key="your-key-or-anythi
 for chunk in client.chat.completions.create(
         model="local", stream=True,
         messages=[{"role": "user", "content": "Hello!"}]):
-    print(chunk.choices[0].delta.content or "", end="")
+    if chunk.choices:
+        print(chunk.choices[0].delta.content or "", end="")
 ```
+
+To skip the final usage chunk, pass `stream_options={"include_usage": False}`.
+The server still counts tokens toward usage and limits.
 
 ## Security
 
@@ -556,15 +561,67 @@ See `CLAUDE.md` for the architecture: the request path, the engine lifecycle, th
 
 | Kind | Address | Notes |
 |---|---|---|
-| OpenAI-compatible | `http://<pc>:8000/v1` | `/chat/completions` (streaming, images, `tools`, `web_search`, `server_tools`), `/models`, `/embeddings` |
+| OpenAI-compatible | `http://<pc>:8000/v1` | `/chat/completions` (streaming, images, `tools`, `web_search`, `server_tools`), [`/responses`](#openai-responses), `/models`, `/models/{id}`, `/embeddings` |
 | Ollama-compatible | `http://<pc>:8000` | `/api/chat` (with `tools`), `/api/generate` (both with `format` for JSON), `/api/tags`, `/api/show`, `/api/ps`, `/api/embed`, `/api/embeddings`, `/api/version` |
 
+- For structured output on Ollama `/api/chat` and `/api/generate`, set `"format": "json"` or pass a JSON Schema object as `format`. The engine applies the constraint to the answer.
+- With the OpenAI SDK, use `client.models.list()` to find a model ID and `client.models.retrieve(id)` to look it up. Scoped keys need `models:read` for both calls.
+- OpenAI embeddings default to float arrays over HTTP. Set `"encoding_format": "base64"` for compact float32 vectors. The OpenAI Python SDK handles decoding automatically when you leave the format unset.
+- On HTTP errors, read `error.message` for OpenAI or the `error` string for Ollama. The [API reference](TECHNICAL.md#7-http-api-reference) covers status codes and streaming errors.
+- Save the response's `X-Request-ID` for troubleshooting. If a 429 or 503 response includes `Retry-After`, wait that many seconds before trying again. Stop automatic retries on `X-Should-Retry: false`. After partial output or a lost connection, check whether tools already ran before resubmitting.
 - Apps on the PC itself need no key (browser apps from other websites do, see below).
 - Apps on other devices need a key, sent as `Authorization: Bearer <key>` or `X-API-Key`. Create a key for each app in the chat page under **Settings > Connect an app**, which also shows ready-to-copy settings and examples. Keys are stored only as hashes and can be revoked. A key can't be used to create other keys.
 - Until a password or key exists, only the PC itself can use the server.
 - Browser apps on other sites can call the API with a key (CORS is on and cookies are never sent). Turn this off with `--no-cors`. This holds on the PC too: a web page or app from another site never gets the PC's no-login admin access, so it needs a key.
 - **Embeddings** are served by a second, small llama-server running `nomic-embed-text-v1.5` (Q8, about 140 MB) from `models/embeddings/`. Nomic models work best with the prefixes `search_document: ` and `search_query: `.
 - **Home network:** Start menu > LLM Server > **Allow home network access**. This sets the server to listen on all addresses, adds a Windows Firewall rule for private networks, and makes sure a password is set. **Turn off home network access** undoes it.
+
+### OpenAI Responses
+
+Use a key with `generation:create` and an OpenAI SDK that supports Responses.
+The server keeps no response history by default. To retrieve a reply later,
+set `store=True` and use `client.responses.retrieve(result.id)` with the same
+credential. Remove it with `client.responses.delete(result.id)`. Saved replies
+expire from memory within 30 minutes and can disappear sooner under load or
+on restart.
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8000/v1", api_key="local")
+result = client.responses.create(
+    model="local", instructions="Answer in one sentence.",
+    input="What is a context window?", max_output_tokens=128, store=False,
+)
+print(result.output_text)
+if result.status == "incomplete":
+    print(result.incomplete_details.reason)
+```
+
+To send only the new message on a follow-up, save the first turn explicitly.
+Each turn has its own storage setting. Reused history counts toward token usage.
+
+```python
+first = client.responses.create(model="local", input="Explain caching.", store=True)
+if first.store:
+    follow_up = client.responses.create(
+        model="local", previous_response_id=first.id, input="Give me an example."
+    )
+    print(follow_up.output_text)
+    for item in client.responses.input_items.list(first.id, order="asc"):
+        print(item.id, item.type)
+    client.responses.delete(first.id)
+```
+
+The [saved Responses guide](TECHNICAL.md#saved-responses) covers retention
+and pagination. A saved follow-up contains its own copy of the history.
+Delete each saved turn to remove all copies.
+
+Pass `stream=True` to read `response.output_text.delta` events. For client
+functions, validate and execute each requested call in your app, then send the
+original messages, returned output and matching function results in `input`.
+The [Responses API guide](TECHNICAL.md#stateless-responses) covers structured
+output, streaming, function calls and limitations.
 
 ## Web Chat and background work
 
@@ -596,6 +653,11 @@ interrupts active runs. Reopen the chat to inspect the last recorded progress an
 use an available plan checkpoint to recover. The server never automatically retries
 an interrupted write.
 
+Apps following a background run can reconnect to `GET /app/v1/runs/{id}/events`
+with the last received event ID. Browsers using `EventSource` send it automatically.
+Close the connection on `[DONE]`. [Replay details](TECHNICAL.md#application-protocol)
+cover manual clients and the `after` query parameter.
+
 Each tab saves against the conversation revision it opened. If another tab has
 updated the chat, copy any unsaved text before reloading to pick up the latest version.
 
@@ -607,8 +669,13 @@ embeddings. Enable Web search for research. For Office MCP, select `mcp:invoke`,
 `tools:office`, `files:read` and `files:write`. Enable `tools:web` for its web operations.
 For server tools in a chat completion, grant `tools:server` and both file scopes.
 Account permissions and limits still apply. Existing keys retain legacy access.
-The key creation API also accepts optional daily token, concurrency, rate and
-expiration limits. A member and their keys share the member's daily allowance.
+
+Open **Key limits and expiration** before creating a key to set daily tokens,
+requests per minute, simultaneous requests or an expiration in your local time.
+Leave any field blank to skip that restriction. The key list shows the limits,
+last recorded use and today's requests and tokens. A replacement key starts
+with its own counts, even if it has the same name. A member and their keys
+still share the member's daily allowance.
 Requests reserve prompt and output credit before entering the queue. Near the
 daily limit, the server can shorten a reply or refuse a request with HTTP 429.
 To narrow an existing key, create a scoped replacement, switch the client and revoke

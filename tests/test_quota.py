@@ -1,9 +1,13 @@
 """Daily tokens are shared across adapters, ongoing runs and model rounds."""
+import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import time
+from types import SimpleNamespace
 
 import pytest
 
+from llmserver import quota
+from llmserver.api_errors import AdmissionError
 from llmserver.backends import EchoBackend
 from llmserver.quota import Budget, QuotaExceeded, Reservations
 from llmserver.stats import Stats
@@ -47,16 +51,56 @@ def test_key_limits_apply_to_admin_and_background(make_server):
         key = s.post("/api/keys", json={"name": name, "limits": limits}).json()["key"]
         with s.remote(headers={"X-API-Key": key}) as c:
             assert s.chat(client=c).is_success
-            assert s.chat(client=c).status_code == 429
+            refusal = s.chat(client=c)
+            assert refusal.status_code == 429
+            if name == "daily":
+                assert refusal.json()["error"]["code"] == "insufficient_quota"
+                assert refusal.headers["x-should-retry"] == "false" and "retry-after" not in refusal.headers
+            else:
+                assert refusal.json()["error"]["code"] == "rate_limit_exceeded"
+                assert 1 <= int(refusal.headers["retry-after"]) <= 60
     with member(s, 10000, concurrent=1) as client:
         rid = client.post("/app/v1/runs", json={"messages": [{"role": "user", "content": "test " * 80}]}).json()["run_id"]
-        assert s.chat(client=client).status_code == 429
+        refusal = s.chat(client=client)
+        assert refusal.status_code == 429 and refusal.headers["retry-after"] == "1"
+        assert refusal.json()["error"]["code"] == "concurrency_limit_exceeded"
         assert client.post("/app/v1/runs/" + rid + "/cancel").is_success
         assert s.chat(client=client).is_success
 
 
+def test_rate_wait_follows_oldest_request_without_extending_the_window(monkeypatch):
+    now = 100.0
+    monkeypatch.setattr(quota, "time", SimpleNamespace(monotonic=lambda: now, strftime=time.strftime))
+
+    async def run():
+        nonlocal now
+        book = Reservations(SimpleNamespace(degraded=False))
+        limits = {"requests_per_minute": 2}
+        user = {"id": "u", "role": "admin"}
+        lock = asyncio.Lock()
+
+        async def request():
+            state = SimpleNamespace(key_id="k", key_limits=limits)
+            await book.reserve(SimpleNamespace(state=state), lock, user, cost=1)
+            book.release(vars(state))
+
+        await request()
+        now += 12.25
+        await request()
+        for elapsed, wait in ((0, 48), (47.5, 1)):
+            now += elapsed
+            with pytest.raises(AdmissionError) as caught:
+                await request()
+            assert int(caught.value.headers["Retry-After"]) == wait
+        now = 160
+        await request()
+        assert list(book.recent["k"]) == [112.25, 160]
+        assert not book.active
+
+    asyncio.run(run())
+
+
 def test_rounds_share_budget(tmp_path):
-    import asyncio
     stats = Stats(str(tmp_path / "stats.db"))
 
     async def run():

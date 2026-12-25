@@ -2,11 +2,13 @@
 import asyncio
 from collections import Counter, deque
 import json
+import math
 import time
 import uuid
 
 from fastapi import HTTPException
 
+from .api_errors import AdmissionError
 from .backends import EchoBackend, text_only
 from .stats import AccountingUnavailable
 
@@ -54,7 +56,7 @@ class Reservations:
         amount = opts.get("max_tokens", 0)
         if backend and (daily or limits) and amount <= 0:
             raise HTTPException(400, "A positive generation limit is required")
-        budget = Budget(self, user["id"], daily, key, limits, lock)
+        budget = Budget(self, user["id"], daily, key, limits, lock, getattr(request.state, "api_request_id", None))
         budget.endpoint = endpoint or ("chat" if backend else "embeddings")
         budget.durable = bool(budget.accounts or messages_limited)
         async with lock:
@@ -66,14 +68,19 @@ class Reservations:
                 rate = limits.get("requests_per_minute")
                 cap = limits.get("concurrent")
                 if cap and self.active[key] >= cap:
-                    raise HTTPException(429, "API key concurrency limit reached")
+                    raise AdmissionError(429, "API key concurrency limit reached", "concurrency_limit_exceeded",
+                                         retry_after=1)
                 if rate:
                     now = time.monotonic()
                     recent = self.recent.setdefault(key, deque())
                     while recent and recent[0] <= now - 60:
                         recent.popleft()
+                    request.state.request_rate = (rate, max(0, rate - len(recent) - 1))
                     if len(recent) >= rate:
-                        raise HTTPException(429, "API key request rate exceeded")
+                        # A config reload can lower the cap below the current count.
+                        wait = max(1, math.ceil(recent[-rate] + 60 - now))
+                        raise AdmissionError(429, "API key request rate exceeded", "rate_limit_exceeded",
+                                             retry_after=wait)
                     recent.append(now)
                 self.active[key] += 1
             budget.hold()
@@ -98,7 +105,7 @@ class Reservations:
 class Budget:
     """One request, including planner, tools and verification. The worker only
     asks the event loop for more space when a round exceeds the existing hold."""
-    def __init__(self, book, uid, daily, key, limits, lock):
+    def __init__(self, book, uid, daily, key, limits, lock, operation=None):
         self.book, self.uid, self.key, self.limits = book, uid, key, limits
         self.lock = lock
         self.loop = asyncio.get_running_loop()
@@ -110,7 +117,7 @@ class Budget:
             self.accounts[("key", key, self.day)] = limits["tokens_per_day"]
         self.held = self.target = self.prompt = self.completion = 0
         self.closed = False
-        self.operation = uuid.uuid4().hex
+        self.operation = operation or uuid.uuid4().hex
         self.endpoint = "chat"
         self.durable = bool(self.accounts)
         self.persisted = None
@@ -143,7 +150,7 @@ class Budget:
             used = await asyncio.to_thread(self.book.stats.tokens, *account)
             target = min(target, allowance - used - self.book.pending[account] + self.held)
         if target < minimum + bool(output):
-            raise HTTPException(429, "Insufficient daily tokens for this request")
+            raise AdmissionError(429, "Insufficient daily tokens for this request", "insufficient_quota")
         self.target = target
 
     async def extend(self, prompt, output):

@@ -37,7 +37,7 @@ def test_commit_during_read_and_heartbeat(tmp_path, monkeypatch):
             assert await asyncio.to_thread(fetched.wait, 2)
             await runs._append(rid, "running", [(rid, 1, '{"sequence":1}')])
             resume.set()
-            assert await asyncio.wait_for(first, 2) == 'data: {"sequence":1}\n\n'
+            assert await asyncio.wait_for(first, 2) == 'id: 1\ndata: {"sequence":1}\n\n'
             assert delivery and delivery[0] >= 0
             assert await asyncio.wait_for(anext(stream), 2) == ": heartbeat\n\n"
         finally:
@@ -67,12 +67,15 @@ def test_idle_followers_resume_and_disconnect(tmp_path):
                 await requests[-1]
             assert len(runs._followers[rid]) == 2
             await runs._append(rid, "running", [(rid, 1, '{"sequence":1}')])
-            assert await asyncio.wait_for(asyncio.gather(*requests[:2]), 2) == ['data: {"sequence":1}\n\n'] * 2
+            assert await asyncio.wait_for(asyncio.gather(*requests[:2]), 2) == ['id: 1\ndata: {"sequence":1}\n\n'] * 2
             await runs._append(rid, "completed", [(rid, i, json.dumps({"sequence": i})) for i in range(2, 132)])
             for stream in (*streams[:2], runs.stream("u", rid, after=1).body_iterator):
                 frames = [v async for v in stream]
                 assert frames[-1] == "data: [DONE]\n\n"
-                assert [json.loads(v[6:])["sequence"] for v in frames[:-1]] == list(range(2, 133))
+                assert len(frames) == 132
+                for seq, frame in enumerate(frames[:-1], 2):
+                    event_id, data = frame.split("\n", 1)
+                    assert event_id == f"id: {seq}" and json.loads(data[6:])["sequence"] == seq
             assert not runs._followers
         finally:
             await runs.close()

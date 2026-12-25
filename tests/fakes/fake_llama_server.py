@@ -215,6 +215,8 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(b"data: [DONE]\n\n")
 
         try:
+            if content == "unsolicited call":
+                return tool_calls([("calculator", {"expression": "6*7"})])
             if content in ("stall before token", "stall after token"):
                 if content == "stall after token":
                     send({"content": "started"})
@@ -264,6 +266,8 @@ class Handler(BaseHTTPRequestHandler):
                     send({"reasoning_content": w})
                 n = body.get("max_tokens") or 99
                 words = ["Hello ", "from ", "the ", "engine."][:n]
+                if content == "structured city" and body.get("response_format", {}).get("type") == "json_schema":
+                    words = ['{"city":', '"Rome"}'][:n]
                 for w in words:
                     send({"content": w})
             send(finish="length" if (body.get("max_tokens") or 99) < 4 else "stop")

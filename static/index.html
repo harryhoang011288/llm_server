@@ -343,10 +343,22 @@
       <p class="hint">Choose what this key can use. Account limits still apply. Server tools need file read and write access. MCP also needs Office tools.</p>
       <div id="cScopes"></div>
     </details>
-    <form class="msearch" id="cKeyForm" style="margin-top:6px">
-      <input id="cKeyName" placeholder="App name, e.g. VS Code" maxlength="40">
-      <select id="cKeyUser" title="Whose account the app uses (its limits and stats)"></select>
-      <button type="submit" class="primary">Create key</button></form>
+    <form id="cKeyForm">
+      <details id="cLimits"><summary>Key limits and expiration</summary>
+        <p class="hint">Leave fields blank to skip extra restrictions. Account limits still apply.</p>
+        <div class="aform">
+          <label>Tokens per day <input type="number" name="tokens_per_day" min="1" max="1000000000000"></label>
+          <label>Requests per minute <input type="number" name="requests_per_minute" min="1" max="1000000000000"></label>
+          <label>Concurrent requests <input type="number" name="concurrent" min="1" max="1000000000000"></label>
+          <label>Expires (your local time) <input type="datetime-local" id="cExpires"></label>
+        </div>
+      </details>
+      <div class="msearch">
+        <input id="cKeyName" aria-label="App name" placeholder="App name, e.g. VS Code" maxlength="40" required>
+        <select id="cKeyUser" title="Whose account the app uses (its limits and stats)"></select>
+        <button type="submit" class="primary">Create key</button>
+      </div>
+    </form>
     <h3>Examples</h3>
     <div class="tabs" id="cTabs"></div>
     <code class="codebox" id="cCode"></code>

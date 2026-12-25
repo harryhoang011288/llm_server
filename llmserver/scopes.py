@@ -8,7 +8,7 @@ SCOPES = (
 )
 ROUTES = {
     "models:read": {"/api/ps", "/api/version", "/api/show", "/api/tags", "/v1/models", "/app/v1/models"},
-    "generation:create": {"/api/chat", "/api/generate", "/v1/chat/completions"},
+    "generation:create": {"/api/chat", "/api/generate", "/v1/chat/completions", "/v1/responses"},
     "embeddings:create": {"/api/embed", "/api/embeddings", "/v1/embeddings"},
     "knowledge:search": {"/v1/kb/search"},
     "files:write": {"/v1/files/extract", "/app/v1/files/extract"},
@@ -29,6 +29,13 @@ def allowed(request):
     if scopes is None:
         return True
     path = request.scope["path"].rstrip("/")
+    if request.method == "GET" and path.startswith("/v1/models/"):
+        return "models:read" in scopes
+    if path.startswith("/v1/responses/"):
+        if path.count("/") == 3 and request.method in ("GET", "DELETE"):
+            return "generation:create" in scopes
+        if path.count("/") == 4 and path.endswith("/input_items") and request.method == "GET":
+            return "generation:create" in scopes
     if path.startswith("/app/v1/conversations/") and path.count("/") == 5 and path.endswith("/runs"):
         return False
     if path == "/mcp":

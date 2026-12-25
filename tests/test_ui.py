@@ -258,6 +258,57 @@ def test_second_sign_in_step_and_activity(browser, make_server):
     assert s.get("/api/me").json()["user"]["second_step"] is False and pg.errors == []
 
 
+def test_key_limits_and_usage_on_phone(browser, make_server):
+    s = make_server("--model", "echo")
+    member = s.post("/api/users", json={"username": "reader", "password": "reader-test-123"}).json()
+    ctx = browser.new_context(viewport={"width": 360, "height": 800}, timezone_id="Asia/Ho_Chi_Minh")
+    pg = page(browser, s, ctx=ctx)
+    ready(pg)
+    pg.click("#toggleSettings")
+    pg.click("#connectBtn")
+    pg.select_option("#cKeyUser", member["id"])
+    pg.fill("#cKeyName", "Phone")
+    pg.click("#cLimits summary")
+    limits = {"tokens_per_day": 500, "requests_per_minute": 12, "concurrent": 2}
+    for field, value in limits.items():
+        pg.fill(f"#cLimits input[name={field}]", str(value))
+    pg.fill("#cExpires", "2000-01-01T00:00")
+    with pg.expect_event("dialog") as warning:
+        pg.click("#cKeyForm button")
+    assert "future" in warning.value.message
+    pg.fill("#cExpires", "2099-01-02T09:00")
+    panel = pg.locator("#connect .panel")
+    assert panel.evaluate("el => el.scrollWidth <= el.clientWidth")
+    pg.click("#cKeyForm button")
+    pg.wait_for_selector("#cKeys .mrow:has-text('0 requests')")
+    key, = s.get("/api/keys").json()["keys"]
+    assert key["limits"] == limits
+    assert key["expires_at"] == pg.evaluate("Date.parse('2099-01-02T02:00:00Z') / 1000")
+    assert set(key["scopes"]) == {"models:read", "generation:create", "embeddings:create"}
+    assert pg.input_value("#cKeyUser") == member["id"]
+    assert pg.locator("#cLimits input").evaluate_all("fields => fields.every(f => !f.value)")
+    assert panel.evaluate("el => el.scrollWidth <= el.clientWidth")
+    secret = pg.text_content("#cNewKey code")
+    with s.remote(headers={"X-API-Key": secret}) as client:
+        assert s.chat(client=client).is_success
+    pg.click("#connectClose")
+    assert secret not in panel.text_content()
+    pg.click("#toggleSettings")
+    pg.click("#connectBtn")
+    pg.wait_for_selector("#cKeys .mrow:has-text('1 request · 4 tokens')")
+    row = pg.inner_text("#cKeys .mrow")
+    assert "reader" in row and "500 tokens/day · 12 requests/min · 2 at once" in row
+    assert "Expires" in row and "2099" in row
+    assert secret not in panel.text_content()
+    assert panel.evaluate("el => el.scrollWidth <= el.clientWidth")
+    pg.fill("#cKeyName", "Default")
+    with pg.expect_request("**/api/keys") as creation:
+        pg.click("#cKeyForm button")
+    assert not {"limits", "expires_at"}.intersection(creation.value.post_data_json)
+    pg.wait_for_selector("#cKeys .mrow:has-text('Default')")
+    assert not pg.errors
+
+
 def test_switching_collections_while_files_load(browser, make_server):
     """A slow answer for the first collection must not add its files to the second one's list."""
     s = make_server("--model", "echo")

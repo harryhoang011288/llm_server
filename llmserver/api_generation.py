@@ -8,6 +8,7 @@ from contextlib import aclosing
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from .api_errors import AdmissionError, openai_error
 from .backends import EngineError, IncompleteGeneration
 from .chat_service import GenerationContext
 from .generation import Generation, GenerationError
@@ -15,12 +16,14 @@ from .app_events import event_frame, sse
 from .scheduler import QueueFull
 from .quota import QuotaExceeded
 from .stats import AccountingUnavailable
+from .tool_contract import ToolProtocolError
 from .workers import cancellable
 
 
 async def prepare(deps, req, request, adapter, background=False):
+    summary = adapter != "responses" and request.headers.get("x-purpose") == "summary"
     context = GenerationContext(
-        adapter, request.state.scopes, request.headers.get("x-purpose") == "summary", background,
+        adapter, request.state.scopes, summary, background,
         partial(deps.check_member, request), partial(deps.allowed_collections, request),
         partial(deps.server_tools_for, request), partial(deps.reserve, request),
         partial(deps.usage_recorder, request))
@@ -39,11 +42,17 @@ def generation_error_status(exc):
         return 503
     if isinstance(exc, QuotaExceeded):
         return 429
-    if isinstance(exc, IncompleteGeneration):
+    if isinstance(exc, (IncompleteGeneration, ToolProtocolError)):
         return 502
     if isinstance(exc, EngineError) and (400 <= exc.status < 500 or any(x in str(exc) for x in REQUEST_FAULTS)):
         return 400  # the engine refused this request (bad image, too long for the context, a schema it can't use, ...)
     return 504 if isinstance(exc, TimeoutError) else 500
+
+
+def generation_error_response(exc, error):
+    # A later tool round can exhaust the budget after work has already run.
+    headers = {"X-Should-Retry": "false"} if isinstance(exc, QuotaExceeded) else None
+    return JSONResponse({"error": error}, status_code=generation_error_status(exc), headers=headers)
 
 
 async def until_disconnect(receive, generate):
@@ -74,6 +83,10 @@ async def prepare_input(request, fn, *args):
     if value is None:
         raise HTTPException(499, "Client disconnected")
     return value
+
+
+def queue_busy():
+    return AdmissionError(503, "Server busy, try again shortly", "queue_full", retry_after=1)
 
 
 class GenerationResponse(StreamingResponse):
@@ -123,11 +136,12 @@ class GenerationResponse(StreamingResponse):
                 error = {"error": {"message": "Server shutting down"}}
                 if self.app_run_id:
                     error["type"] = "run.failed"
+                else:
+                    error["error"] = openai_error(503, "Server shutting down")
                 await send({"type": "http.response.body",
                             "body": (self.encode(error) + "data: [DONE]\n\n").encode()})
             else:
-                busy = JSONResponse({"detail": "Server busy, try again shortly"}, status_code=503)
-                await busy(scope, receive, send)
+                raise queue_busy()
         if self.background is not None:
             await self.background()
 
@@ -140,7 +154,7 @@ async def collect(request, generation: Generation, checker=None):
     try:
         result = await until_disconnect(request.receive, run)
     except QueueFull:
-        raise HTTPException(status_code=503, detail="Server busy, try again shortly")
+        raise queue_busy()
     if result is None:
         raise HTTPException(status_code=499, detail="Client disconnected")
     return result

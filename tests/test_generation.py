@@ -60,6 +60,14 @@ def test_overload_before_headers_and_disconnect_releases_slot(make_server):
             for stream in (True, False):
                 r = s.post(path, json={**body, "stream": stream}, timeout=3)
                 assert r.status_code == 503, r.text
+                assert r.headers["retry-after"] == "1" and r.headers["x-request-id"] != response.headers["x-request-id"]
+                failure = r.json()
+                if path.startswith("/v1/"):
+                    assert failure["error"]["type"] == "server_error"
+                    assert failure["error"]["code"] == "queue_full"
+                    assert failure["error"]["message"] == failure["detail"]
+                else:
+                    assert failure["error"] == failure["detail"]
     deadline = time.monotonic() + 3
     while s.get("/health").json()["active"]:
         assert time.monotonic() < deadline

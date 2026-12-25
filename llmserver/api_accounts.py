@@ -186,8 +186,9 @@ def register(app, deps):
             await asyncio.to_thread(auth.accounts.delete, uid)
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
-        # The chats are gone. So are the replies in progress, their journal, saved plans and files.
+        # Also remove replies in progress, their journal, stored responses, saved plans and files.
         await app.state.runs.forget(uid)
+        app.state.responses.forget(uid)
         await asyncio.to_thread(app.state.plans.forget, uid)
         if shared.FILES:
             await asyncio.to_thread(shared.FILES.forget, uid)
@@ -197,15 +198,17 @@ def register(app, deps):
     @app.get("/api/keys")
     def list_keys(request: Request):
         owner_only(request)
-        used = usage_db.last_used()
-        names = {x["id"]: x["username"] for x in auth.accounts.all()}
+        keys = auth.keys
+        usage = usage_db.key_usage([k["id"] for k in keys])
+        users = auth.accounts.all()
+        names = {x["id"]: x["username"] for x in users}
         admin = auth.accounts.admin()
         return {"scopes": SCOPES, "keys": [{"scopes": k.get("scopes"), "limits": k.get("limits", {}),
                           "expires_at": k.get("expires_at"), "id": k["id"], "name": k["name"], "prefix": k.get("prefix", ""),
-                          "created": k.get("created"), "last_used": used.get(k["name"]),
+                          "created": k.get("created"), **usage[k["id"]],
                           "user": names.get(k["user"], "(deleted account)") if k.get("user") else admin["username"]}
-                         for k in auth.keys],
-                "users": [{"id": x["id"], "username": x["username"]} for x in auth.accounts.all() if not x["disabled"]]}
+                         for k in keys],
+                "users": [{"id": x["id"], "username": x["username"]} for x in users if not x["disabled"]]}
 
     @app.post("/api/keys")
     def create_key(body: dict, request: Request):
