@@ -5,7 +5,7 @@
 | **Source** | Current main after [v1.0.0](CHANGELOG.md). Both report `VERSION` 1.0.0. Main uses `DATA_FORMAT` 2 and the tag uses 1. See [upgrade and recovery](INSTALL.md#updates-and-recovery). |
 | **Target** | Main: Windows Server cloud GPU VM at a public HTTPS address (server mode). Also: Windows 10/11 PC with an NVIDIA GPU (PC mode, tuned for an 8 GB RTX 3070); Linux (Ubuntu 22.04/24.04) server or desktop; CPU-only machines on both systems |
 | **Language** | Python 3.10+, vanilla JavaScript, Windows PowerShell 5.1, bash 5 |
-| **Verification** | Sections 24–25 record Linux CPU, Caddy and Qwen3.5 4B tests. For current platform coverage see the [README](README.md) and workflows under `.github/workflows/`. |
+| **Verification** | [Section 20](#20-known-limitations) says what hasn't been tried on real hardware. Sections 22 and 24–26 hold measurements. The workflows under `.github/workflows/` install both systems for real. |
 
 Related documents: `README.md` (user guide), `CLAUDE.md` (developer/agent summary). This file lives in the
 repository root next to them (github.com/harryhoang011288/llm_server); the installers don't include it.
@@ -37,14 +37,10 @@ repository root next to them (github.com/harryhoang011288/llm_server); the insta
 21. [Server mode: cloud VM setup guide](#21-server-mode-cloud-vm-setup-guide)
 22. [CPU mode](#22-cpu-mode)
 23. [Linux integration](#23-linux-integration)
-24. [Verification log: Linux and CPU (2026-12-20)](#24-verification-log-linux-and-cpu-2026-12-20)
-25. [Verification log: tools with the real Qwen3.5 4B (2026-12-20)](#25-verification-log-tools-with-the-real-qwen35-4b-2026-12-20)
-26. [Code cleanup (2026-12-20)](#26-code-cleanup-2026-12-20)
-27. [Status, open work and history (moved from CLAUDE.md)](#27-status-open-work-and-history-moved-from-claudemd)
-28. [Office tools and files for tools (2026-12-20)](#28-office-tools-and-files-for-tools-2026-12-20)
-29. [GitHub repository, splits and review fixes (2026-12-20)](#29-github-repository-splits-and-review-fixes-2026-12-20)
-30. [Faster replies, no leftover engines, home-screen app (2026-12-21)](#30-faster-replies-no-leftover-engines-home-screen-app-2026-12-21)
-31. [Draft model, self-check, voice input and chat export (2026-12-21)](#31-draft-model-self-check-voice-input-and-chat-export-2026-12-21)
+24. [Measured: tool calls with the real Qwen3.5 4B](#24-measured-tool-calls-with-the-real-qwen35-4b)
+25. [Measured: the 8-bit KV cache](#25-measured-the-8-bit-kv-cache)
+26. [Draft model, self-check, voice input and engine tuning](#26-draft-model-self-check-voice-input-and-engine-tuning)
+27. [Key decisions and ideas](#27-key-decisions-and-ideas)
 
 ---
 
@@ -1117,8 +1113,8 @@ An omitted, null or empty-string `format` leaves output unconstrained.
 | GET | `/api/connect` | admin | Public (server mode), local, LAN and Tailscale URLs, model, embeddings status. |
 | GET/POST | `/api/backups` | admin | List backups and the last result / make one now (`?complete=true`: with the documents in the zip; `400` when backups are off). |
 | GET | `/api/remote` | admin | Tailscale installed/serving status and URL. |
-| GET/POST | `/api/settings` | admin | `brave_api_key`, `parallel` (1/2/3/4/6/8), `ctx` (2K–128K), `draft` (on/off), `draft_model` (path in the models folder, `""` = none); applying parallel/ctx/draft restarts the engine (`409` while busy). GET also returns `draft`: `{use, model, reason, enabled, drafted, accepted}` (§31). |
-| GET | `/api/selfcheck` | admin (not key) | Runs the self-check (§31) → `{checks: [{id, name, status: ok/warn/fail/off, detail, fix, action?}], summary, time}`. |
+| GET/POST | `/api/settings` | admin | `brave_api_key`, `parallel` (1/2/3/4/6/8), `ctx` (2K–128K), `draft` (on/off), `draft_model` (path in the models folder, `""` = none); applying parallel/ctx/draft restarts the engine (`409` while busy). GET also returns `draft`: `{use, model, reason, enabled, drafted, accepted}` (§26). |
+| GET | `/api/selfcheck` | admin (not key) | Runs the self-check (§26) → `{checks: [{id, name, status: ok/warn/fail/off, detail, fix, action?}], summary, time}`. |
 | GET | `/api/stats?days=30` | user | Totals, by day/model/client/endpoint/user; members get only their own (`mine: true`). |
 | GET | `/api/tools` | user | The server tools this account may use (`name`, `description`, `source`). The admin (not with a key) gets every tool with `enabled`, `available`, `requires`, `parameters`, `timeout`, plus `problems` (files that failed to load) and `folder`; `can_edit` says which. |
 | POST | `/api/tools/reload` | admin | Reads the tools folder again → `{tools, problems}`. |
@@ -1330,7 +1326,7 @@ flowchart TD
   until `max_tokens`), so a forced choice also adds one system line: "Reply by calling the X tool
   now, without writing an answer first." With thinking **on**, `required` isn't sent to the engine at
   all (with it the 4B looped for 1,000–3,000 tokens twice out of two); the line alone does it. Result
-  in §25: 15/15 forced calls.
+  in §24: 15/15 forced calls.
 - Ollama `/api/chat`: same, converted by `ollama_messages()` / `ollama_tool_calls()` (§7.2).
 
 ### 9.2 Server tools: built-ins and the plugin folder
@@ -1709,7 +1705,7 @@ llama-server -m <model.gguf> -c <ctx> -ngl <999|layers|0 on CPU> --host 127.0.0.
              [-md <draft.gguf> --spec-type draft-simple -ngld <99|0 on CPU> [-ctkd <kv> -ctvd <kv>] --spec-draft-n-max 16 --spec-draft-p-min 0.75]
              [extra args]
 ```
-The draft options (§31) are added only when `draft.plan()` says the draft can help; if the engine
+The draft options (§26) are added only when `draft.plan()` says the draft can help; if the engine
 doesn't start with them (an older build, no memory left), it is started again without them and the
 reason is shown in Settings and the self-check.
 **KV cache** (`--kv-cache`, config `kv_cache`: `q8_0` default, `f16`, `q4_0`): the conversation's
@@ -1731,7 +1727,7 @@ Embedding engine:
 ```
 llama-server -m <embed.gguf> -c 2048 -ngl <999|0> --host 127.0.0.1 --port <free> [-t <threads>] --embeddings -b 2048 -ub 2048
 ```
-All of these flags were accepted by the real b13528 Linux CPU build (section 24).
+All of these flags were accepted by the real b13528 Linux CPU build.
 Readiness: poll `GET /health` until `200` (503 while loading), up to 15 minutes; fail fast if the
 process exits (last 25 log lines reported).
 
@@ -2078,14 +2074,14 @@ model and its context/parallel settings.
 | 11 GB | RTX 3060/4070 12 GB | Qwen3.5-9B Q4_K_M | 65,536 | 2 |
 | below | RTX 3070 8 GB | Qwen3.5-9B Q4_K_M | 16,384 | 2 |
 
-Contexts doubled on 2026-12-21 with the 8-bit KV cache (§30): KV memory per token from the GGUF
+Contexts doubled on 2026-12-21 with the 8-bit KV cache (§25): KV memory per token from the GGUF
 headers (f16: 8 full-attention layers × 4 KV heads × 256 × K+V × 2 bytes = 32 KiB for the 9B; 64 KiB for
 the 27B; 20 KiB for the 35B-A3B), so e.g. the 27B at 64K in q8_0 takes 2.1 GiB, what 32K took in f16.
 The 8 GB preset keeps 16K (it was already tight with the vision file); q8_0 frees about 240 MB there.
 Not yet measured on a GPU.
 
 The 11, 15 and 22 GB presets also get the **draft model** `unsloth/Qwen3.5-0.8B-GGUF`
-`Qwen3.5-0.8B-Q8_0.gguf` (0.81 GB; `draft_url` in the `recommend` output; §31). Not the 8 GB one
+`Qwen3.5-0.8B-Q8_0.gguf` (0.81 GB; `draft_url` in the `recommend` output; §26). Not the 8 GB one
 (the 9B model and its vision file nearly fill it) or the 35B-A3B MoE one (no gain expected).
 
 Vision files come from the same repo (`mmproj-BF16.gguf`, then `mmproj-F16.gguf`). The installers ask
@@ -2312,7 +2308,7 @@ notes and the recent unsummarized turns are unchanged.
 - **The service worker caches nothing.** Only page loads (`mode: "navigate"`) go through it: it fetches
   them from the network as usual, and if the network fails it answers with a small built-in
   "Can't reach the server" page (503, `no-store`). Scripts, CSS, API calls and downloads never touch it.
-  So an update can never serve yesterday's `app.js`/`app.css` (they stay `no-cache`, §29), and no chat,
+  So an update can never serve yesterday's `app.js`/`app.css` (they stay `no-cache`), and no chat,
   file or reply is stored on the device by it. It calls `skipWaiting()` and `clients.claim()`, so a new
   `sw.js` takes over at once.
 - `/manifest.webmanifest` and `/sw.js` are explicit routes (fixed media types: Windows' registry can map
@@ -2488,7 +2484,7 @@ each has the option's name with underscores (`--max-queue` is `max_queue`).
 | `--llama-server` | — | Path to `llama-server(.exe)` (or a `.py` fake) |
 | `--llama-args` | — | Extra engine arguments |
 | `--mmproj` | — | Vision projector |
-| `--draft-model` | — | Draft model for speculative decoding (§31); used only when it fits the model |
+| `--draft-model` | — | Draft model for speculative decoding (§26); used only when it fits the model |
 | `--no-draft` | — | Don't use the draft model |
 | `--embed-model` | — | Embedding GGUF (or `echo`) |
 | `--no-read-scans` | — | Don't let the chat model read scanned pages of the knowledge base (`read_scans`, on by default, §10) |
@@ -2558,7 +2554,7 @@ for non-interactive use), `chat --model …` (terminal chat), `backup --config <
 | `read_url_any_link` | you | `true` lets `read_url` open any public link, not only ones the user wrote (§5.7) |
 | `mcp_calls_per_minute` | you | Tool calls per account a minute on `/mcp` (default 120; 0 = no limit) |
 | `files_keep_days`, `files_quota_mb` | you | Files for tools (§9.4): days kept (default 7) and space per account (default 200 MB) |
-| `draft_model` | installer (12 GB+ GPU presets), Models (Use as draft) | Draft model path (§31); `""` = none (the installer then never adds one again) |
+| `draft_model` | installer (12 GB+ GPU presets), Models (Use as draft) | Draft model path (§26); `""` = none (the installer then never adds one again) |
 | `draft` | Settings | `false` = keep the draft model set up but don't use it (`--no-draft`) |
 
 ### 16.3 Environment variables
@@ -2607,6 +2603,8 @@ each with its own temporary folder, and replace external systems with fakes:
 | `test_ops.py` | Engine watchdog (crash, chats that wait for the restart, crash loop, freeze — POSIX/slow), no orphan engines, supervisor, tray notifications, engine update + rollback, installer build, PowerShell checks (real parser on Windows) |
 | `test_ui.py` | Playwright: rendering, member view + limit, document citations, phone header, voice input (stand-in recognizer), Markdown/PDF export, self-check panel |
 | `test_number_styles.py` | What a dot marks (`25.000`) in the table tools, `make_file`, Office steps, filters, cell edits and the calculator; phone numbers, IDs and IP addresses stay text |
+| `test_install_settings.py` | What an update keeps in `config.json`: the rules, and each installer's own step |
+| `test_docs.py` | The areas in CLAUDE.md, sections and links in the documents, and that every file says what it is |
 | `test_vision_file.py` | Which vision file belongs to a model, switching to a text-only model, and what both installers do with it on an update |
 | `test_draft_selfcheck.py` | GGUF header reading, when the draft is used and why not, engine flags, Settings on/off and another draft, engine that refuses the draft, each self-check (engine, draft, disk, backups, HTTPS with a local TLS server), `/api/selfcheck` admin-only |
 | `test_backups.py` | One copy of each document for all backups, restoring, damaged and missing copies, space, the backup before an update |
@@ -2618,11 +2616,11 @@ each with its own temporary folder, and replace external systems with fakes:
 | `test_office_*.py` | Office steps in the chat and tools on `/mcp`: which request means which action, permissions, file scope, the private workers, results opened again |
 | `test_excel_*.py`, `test_workbook.py`, `test_spreadsheets.py`, `test_table_scope.py` | Reading, filtering and changing workbooks, in English and Vietnamese, with the saved copy checked |
 | `test_plan_*.py`, `test_adaptive_plans.py`, `test_task_plan.py`, `test_verification.py` | Answer plans: order of steps, drafts, checks and corrections, recovery after a stop, roles |
-| `test_tool_*.py`, `test_tools_wait.py` | Choosing, checking and repairing tool calls; many tools at once wait their turn; the tool benchmark |
+| `test_chat_tools.py`, `test_tool_*.py`, `test_tools_wait.py` | What the server knows about each tool, choosing, checking and repairing tool calls; many tools at once wait their turn; the tool benchmark |
 | `test_response*.py` | `/v1/responses`: streams, saved responses, history and function calls |
 | `test_generation*.py`, `test_fair_line.py`, `test_inference_permits.py`, `test_shared_context.py`, `test_slot_capacity.py`, `test_load_policy.py`, `test_workflow_capacity.py`, `test_scheduler_backups.py` | The line for the model: turns, permits per round, shared context, cancelling, slow readers |
 | `test_long_waits.py`, `test_reading_steps.py`, `test_overflow.py`, `test_tuning.py`, `test_cache_controls.py`, `test_monitoring.py` | Signs of life while waiting, long documents beside other replies and `measure`, a second GPU or server, engine settings, live numbers |
-| `test_passages.py`, `test_folders.py`, `test_scans.py`, `test_local_ocr.py`, `test_knowledge_mcp.py`, `test_grounding.py`, `test_comparisons.py`, `test_document_queue.py` | Knowledge base: passages, watched folders and sharing, scanned pages, search on `/mcp`, evidence for the model, the queue for reading documents |
+| `test_library.py`, `test_passages.py`, `test_folders.py`, `test_scans.py`, `test_local_ocr.py`, `test_knowledge_mcp.py`, `test_grounding.py`, `test_comparisons.py`, `test_document_queue.py` | Knowledge base: whole documents in a chat, passages, watched folders and sharing, scanned pages, search on `/mcp`, evidence for the model, the queue for reading documents |
 | `test_api_*.py`, `test_app_runs.py`, `test_key_usage.py`, `test_quota.py`, `test_usage_batch.py`, `test_settings.py` | What apps and the page send and get, background runs, keys, daily limits and their accounting, the table of settings |
 | `test_durability.py`, `test_reliability.py`, `test_robustness.py`, `test_handover.py`, `test_takeover.py`, `test_releases.py` | Faults, restarts and hostile pages; updates that keep the port open and the model loaded, and go back when they fail |
 | `test_performance.py`, `test_peak_load.py`, `test_peak_storage.py`, `test_quality.py`, `test_workflow_benchmark.py` | Speed limits with the test engine, the load driver, storage under load, and the benchmarks' own scoring |
@@ -2691,9 +2689,9 @@ with `$LASTEXITCODE` checks, `ConvertTo-Json -Depth 10`, nested JSON edited via 
 ## 20. Known limitations
 
 - **Unverified on target**: the PC mode installer, tray, boot task (S4U + CUDA in a non-interactive session)
-  and Tailscale/firewall flows have only been exercised against fakes.
+  and Tailscale/firewall flows, and a real Brave key, have only been exercised against fakes.
 - **Model-dependent**: per-request `enable_thinking`, tool-calling quality of a 9B model, and VRAM
-  fit with vision + 16K + 2 slots are unmeasured (the 4B's tool use is measured, §25).
+  fit with vision + 16K + 2 slots are unmeasured (the 4B's tool use is measured, §24).
 - Plugin workers inherit the server account's privileges. In a round where the model calls both a
   server tool and an app tool, only the app's call is returned and the server call is dropped; the
   app never sees the server tool rounds. llama-server (b13528) doesn't strictly enforce
@@ -2891,453 +2889,58 @@ was killed (kill -9, OOM) can't keep holding RAM or GPU memory. Locking uses `fc
 `msvcrt.locking`). Signals: SIGTERM/SIGINT ask the supervisor to stop; the server gets SIGTERM and runs
 its lifespan shutdown, which stops all engines.
 
-## 24. Verification log: Linux and CPU (2026-12-20)
+## 24. Measured: tool calls with the real Qwen3.5 4B
 
-Environment: Ubuntu 24.04 container, 4 vCPU Xeon 2.3 GHz, 16 GB RAM, no GPU, no systemd (PID 1 is not
-systemd), root. Hugging Face, DuckDuckGo, Brave and Playwright's downloads were blocked by the network
-policy; GitHub releases and PyPI were reachable.
-
-**Real components:** llama.cpp **b13528** Linux CPU build, Caddy **v2.11.9** (SHA-512 checked), the
-system Python 3.13, `install.sh` in server mode with `--tls-internal` and domain `llm.test` (hosts file).
-Models: first random-weight GGUFs built with llama.cpp's own `gguf-py` (Qwen3.5 tokenizer and chat
-template) while Hugging Face was blocked; then, once it was allowed, a fresh install downloaded the
-real CPU preset: **Qwen3.5-4B-Q4_K_M + mmproj-BF16 + nomic-embed-text-v1.5 Q8_0**.
-
-| Check | Result |
-|---|---|
-| Install as root, CPU detected, engine + Caddy downloaded, users, permissions (0711/0700/0600, Caddy CapEff = net_bind_service only) | pass |
-| Units: `systemd-analyze verify` | pass (systemd itself not running) |
-| HTTPS: certificate from Caddy's local CA verifies, http → 308 https, HSTS/nosniff/referrer headers, `/v1/models` without key 401 | pass |
-| Admin sign-in over HTTPS, Secure cookie, `local: false` through Caddy; 127.0.0.1:8000 admin without password | pass |
-| Streaming through Caddy with gzip: 400 events spread over 16 s (no buffering) | pass |
-| Usage + tokens/s at the end; thinking on → `<think>`, off → none (real Qwen3.5 template) | pass |
-| `/v1/embeddings`, Ollama `/api/embed` with a key; keys can't manage keys | pass |
-| Knowledge base upload, indexing with the real embedding engine, `/v1/kb/search`, chat with the Docs tool offered to the real engine | pass |
-| Member 12+ chars, 11 refused, 1 message/day enforced (429), member can't open admin pages | pass |
-| 10 wrong passwords lock the client address (X-Forwarded-For), the VM itself not locked | pass |
-| Backup (API and CLI as `llmserver`), damage (delete user + document), restore per README, data back, search works | pass (CLI fixed, see below) |
-| Model switch through `/api/models/activate` to the 4B stand-in; speed 9.8 tok/s (1), 6.5 each (2 at once) | pass |
-| Kill engine → watchdog restart in 14 s; kill -9 server → supervisor restart in 9 s | pass (orphan engines fixed, see below) |
-| Update (re-run with only `--server-mode`): model, embeddings, password, settings kept | pass (fixed) |
-| GPU path with a fake `nvidia-smi` (T4, driver 575): CUDA 12.8 build + cudart installed, `ldd` resolves all but the driver's `libcuda.so.1`, engine falls back to CPU and serves; 16 GB preset chosen | pass |
-| Uninstall: units, program and processes gone, data and users kept | pass |
-| All download names (Linux CPU, CUDA 12.8/13.5 + cudart; Windows CPU, CUDA 12.4/13.5 + cudart) exist in release b13528 | pass |
-| PowerShell parser (pwsh 7.7) on every `.ps1` and `dist/install.ps1` | pass |
-
-**With the real Qwen3.5 4B** (fresh `install.sh --server-mode`, all files downloaded by the installer):
-
-| Check | Result |
-|---|---|
-| All 17 preset URLs (GPU 8–40 GB, CPU, vision, embeddings) resolve on Hugging Face | pass |
-| HTTPS checks above repeated (streaming, sign-in, keys, limits, lockout, backup) | pass |
-| Thinking on → reasoning in `<think>`; off → direct answer | pass |
-| Docs: the model called `search_documents` itself, got the handbook, answered "25 days" | pass |
-| Docs + Web offered together: it chose `search_documents`, answered "three days" | pass |
-| Web: it called `web_search`; DuckDuckGo/Brave are blocked here, so the search failed | before the fix it retried 3 times and then made up "news"; after it, one try and an honest "couldn't search" |
-| Image (vision file): "A large blue circle sits in the center of a red square." | pass |
-| Embeddings: 768 dimensions; knowledge base indexed and searched with the real model | pass |
-| Speed: see §22 | 8.5 tok/s one reply, 5.4 each with two |
-
-**Extra tests (same day, after Harry allowed html.duckduckgo.com):**
-
-| Check | Result |
-|---|---|
-| Burst of 24 users at once through Caddy (2 slots, queue 16) | 18 answered, 6 got 503 at once; peak 2 active + 16 waiting; first text after 0.4 s (min), 8.8 s (median), 18.5 s (max); all done in 20 s |
-| Client closes a stream mid-reply | slot freed at once (0 active), next request answered in 0.5 s |
-| Long-chat summary request (6,545-token prompt) | 200, a sensible 114-token summary, 99 s |
-| 12 min, 4 users, mixed chat / docs chat / embeddings | 157 requests, 0 errors, 0 503; server process flat at 85 MB; **engine 9.0 → 12.0 GB** (prompt cache) |
-| Same for 10 min with the prompt-cache cap | 136 requests, 0 errors; engine levels off at 8.7 GB and stays flat |
-| Live DuckDuckGo (4B): latest llama.cpp release; latest F1 champion | searched, cited [n], both right per the results (b13526; Kimi Antonelli, 2026) |
-| 9B: docs tool, live web search, thinking | all work; cites [1]; 4.5 tok/s |
-| Browser tests | not run: this workspace sets `PLAYWRIGHT_DOWNLOAD_HOST` to a dead address and has no browser installed |
-
-Note on page fetching: the server fetches result pages directly (no proxy, pinned to the checked IP);
-this sandbox has no direct internet, so only DuckDuckGo's snippets were used here. To run live search
-in this sandbox the server was started once with the sandbox's proxy in its environment; installs on a
-normal VM need nothing of the kind.
-
-**Found and fixed:** llama-server's 8 GB default prompt cache made the engine's RAM grow under load
-(now capped by RAM); an update without `--tls-internal` rewrote the Caddyfile for Let's Encrypt (now
-`tls_internal` and `acme_email` are kept in config.json, and the Windows installer keeps `-AcmeEmail`
-too); a failed web search left the web tool offered, and the 4B model retried and
-then invented current facts (now the tool result says the search is down and the web tool is dropped
-for the next round); an empty model folder was left behind when a download failed; a server killed with SIGKILL left its llama-server engines running (now killed
-through the process group); `run.sh` kept the installer's output pipe open (now `setsid -f` with all
-output redirected); `stop.sh` matched any process whose command line mentioned the app path (now exact
-arguments); an update without `--embed-file` dropped a custom embedding model (now kept, also on
-Windows); the `backup` CLI looked for `logs`/`knowledge` next to the app instead of the data folder
-(now next to `config.json`); `set-password` CLI still said 8 characters (now 12).
-
-**Not tested here:** systemd running the units (restart timing, boot, `KillMode=mixed`), a real GPU and
-CUDA under `llmserver` with the sandbox options, Let's Encrypt issuance, the 27B/35B-A3B models
-running (only their file names), Brave (no key), fetching result pages, the 5 Playwright browser tests,
-anything on Windows. Small models can still state guesses after a failed search (the 4B once wrote a
-made-up answer with a citation when the search failed), so answers without sources deserve care.
-
----
-
-## 25. Verification log: tools with the real Qwen3.5 4B (2026-12-20)
-
-Setup: the container from §24 (4 vCPU, 16 GB RAM, no GPU), llama.cpp b13528 CPU build,
-`Qwen3.5-4B-Q4_K_M.gguf` (no vision projector), `--ctx 16384 --parallel 2`, temperature 0.7.
-Clients: the OpenAI Python SDK (`openai` 2.x), the `ollama` Python client, raw HTTP. `read_url`
-was pointed at a local test page (`LLM_FETCH_ALLOW_PRIVATE`), since this sandbox has no direct
-internet for page fetches. Script: 25 checks, run with thinking off and on.
+Measured on 2026-12-20 on a processor (4 vCPU, 16 GB RAM, llama.cpp b13528) with `Qwen3.5-4B-Q4_K_M.gguf`,
+a context of 16,384 and temperature 0.7. The prompts and the list of tools have changed since, so take the times
+and token counts as an order of size. Speed without tools: §22.
 
 | Check | Thinking off | Thinking on |
 |---|---|---|
-| App tool round trip (get_weather Hanoi → result → answer uses it) | 2/2 | 2/2 |
-| Right tool out of 6 app tools (light, stock, calendar with ISO date, email with body, contacts, weather) | 6/6 | 6/6 |
-| No call when none is needed (poem, capital of France), 6 app tools offered | 2/2 | 2/2 |
-| Server tools: 48,213 × 3,917; compound interest; time in Tokyo; "what time is it?" | 4/4 | 4/4 |
-| Server tools: "17% of 2,450" | answered 416.5 correctly without the calculator | same |
-| No server tool for "Hi", a haiku, Pride and Prejudice | 3/3 | 3/3 |
-| `read_url` on a pasted link (summary, question) | 2/2 | 2/2 |
-| Server + app tools in one request ("15% tip on 86.40, email it to ana@…"): calculator ran here, `send_email` came back with "$12.96" | 1/1 | 1/1 |
-| `tool_choice: "none"` | 1/1 | 1/1 |
-| `tool_choice` named (`get_weather` for "hello") | 0/1 before the fix, then 9/9 (`required` + named, 3 prompts × 3) and 3/3 | 0/1 (looped to max_tokens) before the fix, 3/3 after |
-| Ollama client: call with object arguments, result back without ids → answer | 2/2 | 2/2 |
+| App tool round trip (weather in Hanoi → result → the answer uses it) | 2/2 | 2/2 |
+| The right one of 6 app tools, with its arguments (light, stock, calendar, email, contacts, weather) | 6/6 | 6/6 |
+| No call when none is needed (a greeting, a haiku, the capital of France), app or server tools offered | 5/5 | 5/5 |
+| Calculator and clock: a product, compound interest, two times of day | 4/4 | 4/4 |
+| `read_url` on a pasted link | 2/2 | 2/2 |
+| Server and app tools in one request (15% tip, then an email with it) | 1/1 | 1/1 |
+| Forced call (`tool_choice` required or named) with the added system line | 12/12 | 3/3 |
+| Ollama client: call and result without ids | 2/2 | 2/2 |
+| `make_file`: a Word memo, an Excel table with a total row, three slides, each read back | 3/3 | 3/3 |
+| `analyze_table` on 240 rows: exact totals, by month, best day | 4/4 | 4/4 |
+| `convert_units` | 2/2 | 2/2 |
 
-Time per step: a tool call 3–9 s with thinking off, 10–25 s with thinking on (≈8.5 tok/s);
-a server-tool answer (two rounds) 7–14 s off, 20–45 s on.
-
-Prompt cost: the three built-in tools plus the system note add ≈610 prompt tokens per request
-("hi": 13 → 626 tokens). They come first in the prompt, so llama-server's prompt cache reuses them
-(`cached_tokens: 613` on the next request); the first request of a day pays ≈6 s on this CPU. They
-do count toward a member's `tokens_per_day`.
-
-Observations:
-- The 4B picks well from 6 tools and doesn't call tools for small talk. It sometimes does easy
-  arithmetic itself (17 % of 2,450, correct).
-- When forced to call a tool it can't fill (weather for "hello"), it invents an argument
-  (New York, London). That's what `required` asks for; apps should force only when it makes sense.
-- With thinking on, `<think>…</think>` stays inline in `content` (also next to app tool calls), as
-  for plain chats.
-- Fixed during this run: forced tool choice (system line; `required` not sent with thinking on);
-  legacy GGUF/HF backends now accept (and ignore) the new tool arguments.
-
-Tests: 88 pass and 1 skipped (PowerShell parser: no pwsh), +5 browser tests deselected (no browser in this workspace); 13 of them in
-`tests/test_tools.py`.
+- **Time per step:** a tool call took 3–9 s, with thinking 10–25 s. A question about the spreadsheet took 2–5 minutes,
+  mostly for reading its text. Long sheets are now sent as their first rows (§14.4).
+- **Prompt cost:** three tools added about 610 tokens to a request, seven about 1,720. llama-server reuses them from its
+  prompt cache after the first request.
+- **Failed lookups:** when a web search or the exchange rates failed, the 4B retried and then made up news or a rate. The
+  result now says that the lookup is down, tells it not to guess, and the web tool is taken away for the next round. It can
+  still guess, so an answer without sources deserves care.
+- **Forced calls:** a model that must call a tool it can't fill invents an argument (New York for "hello"). Apps should
+  force a call only when it makes sense. Easy arithmetic it sometimes does itself, correctly.
 
 ---
 
-## 26. Code cleanup (2026-12-20)
+## 25. Measured: the 8-bit KV cache
 
-Built on the tool-support build (§25). Pure refactors: same API, same stream bytes, same config.
+Measured on 2026-12-21 (real llama.cpp `6a72ead` CPU build, Qwen3.5-4B Q4_K_M, 4 vCPU, llama-bench). How it is used: §11.1.
 
-| Item | What changed |
-|---|---|
-| 1. Tidy-ups | Removed the no-op `check_key()` (11 calls) and the unused `authorization` header parameters it took; unused `httpx` import in the watchdog, duplicate `import sqlite3`, unused `Auth.password_hash` property and `Auth.token_ok()`; module docstring and CLAUDE.md/README figures brought up to date. |
-| 2. Legacy engines | Removed `GGUFBackend` (llama-cpp-python), `HFBackend` (transformers), `--gguf-file` and `--4bit`. `load_backend()` now only knows `echo` and `--llama-server`; any other `--model` fails to load with a message that says to pass `--llama-server` (the server still starts and `/health` shows the error, as before when those packages were missing). |
-| 4. Shared chat path | `/v1/chat/completions` and the Ollama `/api/chat` + `/api/generate` share `check_member()` (daily limits + image permission), `require_model()`, `reserve_queue()` and `usage_recorder()` (token estimate when the engine reports none). OpenAI SSE frames come from one `frame()` builder; output is byte-for-byte the same. Only change visible to clients: the Ollama endpoints now give the same 503 texts as the OpenAI one (`Model failed to load: …` instead of `Model is still loading` when loading failed; `Server busy, try again shortly` instead of `Server busy`). |
-| 6. Unit tests | `tests/test_units.py`: 31 tests that import `llm_server.py` directly, no server processes, ~1 s: `ThinkSplitter` under any chunking, `text_only`, `ollama_messages`, `extract_text` (encodings, refusals, size cap, DOCX/XLSX/PDF), `chunk_text`, DuckDuckGo result parsing, `split_host_port`, `is_loopback_name`, `Auth.cross_site_reason`/`from_this_pc`/`client_ip`/`is_https` (normal and proxy port), session tokens, password hashing, `load_backend` refusing a model without the engine. |
-
-Tests: 119 passed, 1 skipped (PowerShell not installed), 5 browser tests deselected (no browser in this workspace).
-The tool build alone gave 87 passed, 2 skipped here (one of them needs the OpenAI SDK, installed for the cleanup run).
-
-Not done yet (planned after the real Windows test): 3. split `llm_server.py` into a package,
-5. split `static/index.html` into HTML, CSS and JS files.
-
-**Developer tooling (2026-12-20, second round):** `python tools/check.py` runs ruff (`ruff.toml`: pyflakes + syntax errors), the PowerShell 5.1 rules, both installer builds, `bash -n` + shellcheck (when installed) and the tests, and prints one summary (`--fast`, `--all`, `--no-tests`, extra pytest arguments after `--`). CLAUDE.md was cut to the map and the rules (27 KB → 17 KB, read by every Claude session); everything it lost is in §27 word for word.
-
----
-
-## 27. Status, open work and history (moved from CLAUDE.md)
-
-This snapshot records the project as of 2026-12-20. Its task list and descriptions
-of the UI, storage and test coverage are historical. For current behavior see
-[developer notes](CLAUDE.md), [answer plans](ANSWER_PLANS.md), [Office MCP](OFFICE_MCP.md)
-and the [changelog](CHANGELOG.md).
-
-### 27.1 Status and verification history
-
-> **Status: feature-complete, never run on real Windows, Windows Server or a real GPU.** Tested against
-> fakes (`tests/fakes/`). The Linux installer (server mode, as root, in a container without systemd)
-> was run end to end with the real llama.cpp CPU engine (b13528), real Caddy 2.11.9 with `tls internal`,
-> and the real CPU preset (Qwen3.5-4B Q4_K_M + mmproj-BF16 + nomic-embed Q8): docs/web tool calls,
-> thinking, images, embeddings/KB all work; ~8 tok/s on 4 vCPUs. All 17 preset file names exist on HF. Expect first-run
-> issues in the PowerShell scripts, tray app, scheduled task, systemd itself and anything
-> model-specific. Start with `/verify-windows` (see "What's left to do").
-
-### 27.2 What it does (full list)
-
-- **Chat web app** (`/`): streaming chat, Markdown/code highlighting, reasoning panel
-  (`<think>`), model-managed reasoning, image input (vision), file attachments (PDF/DOCX/XLSX/text →
-  text in context), edit/retry/copy/continue, read-aloud (browser voices), long-chat memory
-  (summarizes old messages at ~75 % of context), assistants (saved presets), usage meter.
-- **Tools** (Tools toggle, off until switched on since §29; `server_tools` in the API): server tools run in-process:
-  built-in `calculator` (AST, no eval), `get_datetime` (user's time zone from the browser),
-  `read_url` (only links the user wrote; SSRF-safe `safe_get`), plus plugins = `*.py` files in
-  `<data>/tools` (NAME/DESCRIPTION/PARAMETERS/run(args, ctx)); admin switches each on/off
-  (`tool_settings`), members get `limits.tools`. **App tools**: OpenAI `tools`/`tool_choice` (and
-  Ollama `/api/chat` `tools`) pass through to llama-server; calls go back with
-  `finish_reason: "tool_calls"`.
-- **Web search** is available automatically to permitted accounts. The model decides when to call `web_search`. Brave API if a key is set,
-  else DuckDuckGo HTML scraping; top pages fetched; cited as [n] with sources.
-- **Knowledge base** (Docs toggle): admin uploads files into collections; chunked (~900 chars,
-  PDF pages kept), indexed by embeddings (numpy cosine) + SQLite FTS5, fused with RRF; model
-  calls `search_documents`; citations link to the file/page.
-- **Accounts**: one admin (the PC itself is always admin, no login) + members with
-  username/password, private server-side chat history, per-member limits (messages/day,
-  tokens/day, Web, Docs + allowed collections, uploads, Thinking).
-- **API for apps**: OpenAI-compatible `/v1/*` (chat, models, embeddings, `web_search` and
-  `knowledge_base` extensions, `/v1/kb/search`); Ollama-compatible `/api/chat|generate|tags|
-  show|ps|embed|embeddings|version`. Per-app keys owned by a user; CORS on.
-- **Server mode** (`install.ps1 -ServerMode -Domain x`): LLMServer + LLMCaddy Windows services
-  (WinSW wrappers, virtual accounts `NT SERVICE\<id>`), Caddy HTTPS with automatic certificates,
-  server on 127.0.0.1 only with a second **proxy port** (8001) for Caddy, Python/VC++ runtime from
-  official installers (no winget), model/ctx/slots from VRAM (`recommend`), separate data folder
-  (`-DataDir`, `data-dir.txt`), daily zip backups (`Backups`), 12-char passwords, lockouts in SQLite.
-- **Linux** (`dist/install.sh`): server mode = systemd units `llm-server` (user `llmserver`, runs
-  `supervise.py` with `LLM_SERVICE=1`) + `llm-caddy` (user `llmcaddy`, only CAP_NET_BIND_SERVICE),
-  `/opt/llm-server` + `/var/lib/llm-server` (or `--data-dir`); desktop mode = systemd user unit or
-  `run.sh`. Same config.json, presets, backups, passwords. No tray.
-- **CPU mode**: no `nvidia-smi` (or `-Cpu`/`--cpu`) -> llama.cpp CPU build, config `device: "cpu"`
-  (-> `--device cpu` = `-ngl 0`), optional `threads`; presets from RAM + physical cores (`CPU_PRESETS`).
-- **Ops**: model manager (search Hugging Face, VRAM fit labels, resumable downloads,
-  switch/delete), parallel replies (default 2 slots, 16K unified KV), usage stats (SQLite),
-  watchdog (engine + server process), start-before-login scheduled task, tray icon
-  (status, GPU memory, notifications, engine updater), Tailscale phone access, home-network
-  access with firewall rule.
-
-### 27.3 Tech stack (full)
-
-- **Python 3.10+**: FastAPI + uvicorn, httpx, sqlite3 (FTS5), numpy; pypdf, python-docx,
-  openpyxl; pystray + Pillow (tray). Tests: pytest + Playwright.
-- **Engine**: official llama.cpp `llama-server(.exe)` (CUDA or CPU build from GitHub releases; Linux:
-  `llama-<tag>-bin-ubuntu-cuda-<12.8|13.5>-x64.tar.gz` + `cudart-...` next to it via `$ORIGIN`, or
-  `...-bin-ubuntu-x64.tar.gz`; names in `engine_asset_names`, verified against b13528), child
-  process on a free localhost port, spoken to via its OpenAI API. A second instance with
-  `--embeddings` runs bekko-embedding-v1-a25m (Q8). `.py` engine paths are run with Python
-  (used by the test fake).
-- **Default model**: `unsloth/Qwen3.5-9B-GGUF` → `Qwen3.5-9B-Q4_K_M.gguf` + `mmproj-BF16.gguf`
-  (fallback `mmproj-F16.gguf`). Qwen3.5 small models default to thinking **off**.
-- **Frontend**: vanilla JS, no build step: `static/index.html` + `app.css` + `app-*.js`, `static/login.html`; vendored
-  offline libs in `static/vendor/` (marked, DOMPurify, highlight.js, qrcode-generator).
-- **Windows glue**: PowerShell 5.1, Task Scheduler (S4U), WScript.Shell shortcuts, winget /
-  python.org for Python, curl.exe downloads.
-- **Linux glue**: bash, systemd, setpriv (no-systemd fallback), the system Python 3.10+ + venv, curl.
-- Only the llama.cpp engine (plus `echo` for tests) is supported. The old llama-cpp-python and
-  transformers backends were removed in the Dec 2026 cleanup; `--model x.gguf` without
-  `--llama-server` now fails to load with a message that says so.
-
-### 27.4 Layout and config keys (summary; full: §6.1, §16, §23)
-
-**Installed layout**: program folder (`%LOCALAPPDATA%\LLMServer` PC, `C:\LLMServer` server) and data
-folder (`-DataDir`; same folder by default on a PC, `C:\LLMData` on a server; named in `data-dir.txt`
-when separate; `supervise.py`/`tray.py`/every `.ps1` read it). Program: `app\`, `venv\`, `engine\`,
-`caddy\` + `llmserver-service.exe/.xml` (server). Data: `models\`, `knowledge\`, `logs\`, `config.json`,
-`accounts.db`, `backups\`, `caddy\` (server). Original single-folder layout: `app\` (server, static, tray, supervise),
-`venv\`, `engine\` (+ `VERSION.txt`), `models\` (+ `<owner>__<repo>\`, `embeddings\`),
-`knowledge\` (`files\<collection>\`, `knowledge.db`), `logs\` (`stats.db`, `llama-server*.log`,
-`server.*.log`, `watchdog.log`, `watchdog-state.json`, `tray.log`), `config.json`,
-`accounts.db`, `*.ps1`.
-
-**config.json keys**: host, port, ctx, parallel, max_tokens, llama_server, model, mmproj,
-embed_model, api_key (legacy), api_keys[] (id, name, prefix, sha256 hash, user, created),
-password_hash (mirror of the admin's, read by setup scripts), session_secret, brave_api_key,
-start_at_boot; server mode: server_mode, domain, public_url, proxy_port; backup_dir, backup_keep,
-backup_hour; device (gpu | cpu), threads, gpu_layers (optional); tool_settings {name: {enabled}},
-read_url_any_link, mcp_calls_per_minute.
-
-**Linux layout**: server `/opt/llm-server` (root-owned: `app/`, `venv/`, `engine/`, `caddy/caddy` +
-`Caddyfile`, `*.sh`, `server-mode` marker, `data-dir.txt`), data `/var/lib/llm-server` (0711, llmserver;
-everything inside 0700/0600; `caddy/` owned by llmcaddy), units in `/etc/systemd/system/`. Desktop:
-`~/.local/share/llm-server` (data in the same folder unless `--data-dir`), unit in `~/.config/systemd/user/`.
-
-### 27.5 Key decisions with details
-
-- **Wrap the official llama-server binary** instead of llama-cpp-python: prebuilt CUDA wheels
-  lag new architectures (Qwen3.5); no compiler or CUDA toolkit on the user's PC.
-- **One-file installer, no admin rights** (boot task and firewall rule self-elevate once).
-  Re-running = update: it merges all existing config keys and only overrides port/ctx/parallel
-  when passed explicitly.
-- **PC = admin without login**; other devices need a session or key; until a password or key
-  exists, only the PC can use the server. Web pages on the PC aren't "the PC": cross-site
-  requests and DNS rebinding never get admin trust (browser apps there use a key).
-- **Tailscale Serve for remote access** (PC): server stays on 127.0.0.1, HTTPS, no port forwarding.
-- **Server mode = Caddy + WinSW** (user chose a public address over Tailscale-only): Caddy for
-  automatic HTTPS; WinSW because NSSM is unmaintained and pywin32 services are fragile in venvs.
-  Each service runs as a virtual account; data folder ACL'd to it only. Cloud firewall is the
-  user's job (docs: 443/80 open, RDP from own IP only).
-- **Defaults from VRAM** (`VRAM_PRESETS`): 8 GB 9B Q4 16K×2, 12 GB 9B Q4 32K×2, 16 GB 9B Q8
-  32K×4, 24 GB 27B Q4 32K×4, 40 GB+ 35B-A3B Q4 64K×4. Installer options win; updates keep model.
-- **Model decides when to search** (Web and Docs) — user's choice; small models may under-use it.
-- **Tools (user chose items 1–3 of the proposal; MCP later)**: app tools pass through (agent apps,
-  n8n, Home Assistant, Open WebUI); server tools are Python plugins in the data folder, admin-only,
-  separate workers, on/off + per-member, starter tools calculator / get_datetime / read_url. Only enabled,
-  permitted tools are offered (small models get confused by long lists). `read_url` only opens
-  sites the user wrote (a page can't make the model exfiltrate the chat via a URL). Tools button
-  was on by default (with the real 4B, plain chats didn't trigger tool calls, §25); switched off by default in §29. The current chat requests all permitted tools automatically.
-- **Defaults: 2 parallel replies, 16K context, unified KV** (`-np 2 --kv-unified`) so one
-  conversation can still use the whole context. The queue rotates by workload and account.
-- **Limits enforced server-side**; hiding buttons in the UI is cosmetic.
-- **Knowledge base edits admin-only**; keys can search but never modify, nor manage keys/users.
-- **Chat history on the server per account** (privacy on shared browsers, PC↔phone sync).
-- **Offline-capable** (vendored JS; DuckDuckGo fallback needs no key).
-- Docker support was **removed** earlier; Linux is supported natively (install.sh), not via Docker.
-- **Linux CUDA route: official prebuilt `ubuntu-cuda` tarballs** from llama.cpp releases (CUDA 13.5 with
-  driver >= 580, else 12.8; driver >= 525 needed). No build from source, no Docker, no CUDA toolkit;
-  the release's `cudart-*` tarball supplies libcudart/libcublas next to llama-server.
-- **CPU presets favour small models** (2B/4B; 9B only with 12+ cores and 24 GB+): CPU speed is
-  roughly memory bandwidth / model size (real Qwen3.5-4B Q4_K_M: ~8 tok/s on 4 vCPUs; 9B ~4.5).
-- **Prompt cache capped** (`prompt_cache_mb`): llama-server's `--cache-ram` default (8 GB) grew the 4B
-  engine from 9 to 12 GB RAM in a 12-minute load test; now RAM/8 (max 2 GB) on CPU, RAM/4 (max 8 GB)
-  with a GPU, 0 for the embedding engine.
-- **A failed web search drops the web tool** for the next round and tells the model not to guess;
-  small models otherwise retried and invented "news". (They can still guess; see TECHNICAL §24.)
-
-### 27.6 What's left to do (full list)
-
-**Linux verification done here (2026-12-20, container, no systemd/GPU, Hugging Face blocked):** server-mode
-install as root with real llama.cpp CPU b13528 + Caddy v2.11.9 (`--tls-internal`), service users and
-permissions, HTTPS streaming with gzip, sign-in, keys, embeddings, knowledge base, limits, lockout,
-backup CLI + restore, engine/server crash recovery, update keeps model/embeddings, uninstall keeps data;
-the CUDA 12.8 tarball path with a fake nvidia-smi (libs resolve except the driver's libcuda; CPU fallback).
-**Still to verify on Linux**: systemd itself (units pass `systemd-analyze verify`), a real GPU + CUDA under
-the `llmserver` user, Let's Encrypt certificates, Brave (no key), page fetching of search results
-(this sandbox has no direct internet; DuckDuckGo results themselves worked), the 5 browser tests
-(this workspace disables Playwright's browser download and has no browser).
-
-**0. Real-world verification of server mode on a Windows Server GPU VM** (not yet done): WinSW
-XML + stop path (Ctrl+C to supervisor, Ctrl+Break to server), `sc.exe config obj= "NT SERVICE\…"`,
-CUDA under a virtual account, icacls, Caddy cert issuance + streaming through Caddy, VC++ runtime
-install, all-users Python, 27B/35B-A3B GGUF file names and VRAM fit, WinSW SHA-256 to pin.
-
-**1. Real-world verification on the target PC — run `/verify-windows`**
-- Installer end-to-end on Windows 10/11 + RTX 3070; PowerShell has only been statically checked
-  (the real-parser test runs automatically on Windows).
-- File names/URLs from memory or inference: `mmproj-BF16.gguf`, `bekko-embedding-v1-a25m-Q8_0.gguf`,
-  llama.cpp release asset patterns, `--kv-unified`.
-- Qwen3.5 9B behaviour: per-request `enable_thinking`, tool-calling quality (Web/Docs), VRAM fit
-  with vision + 16K + 2 slots, real embeddings search quality (tests use hash vectors).
-- Tray on Windows, S4U boot task + CUDA in a non-interactive session, tray stop/restart of a
-  session-0 server, Tailscale Serve flow, firewall/UAC flows, live DuckDuckGo HTML, real HF API.
-
-**2. Known gaps / tech debt**
-- (Done 2026-12-20, §29: `llm_server.py` split into the `llmserver/` package, the page into `app.css` + `app-*.js`.)
-- Ollama-only apps on other devices must send a key header (many can't).
-- No UI for backups yet (API + CLI only).
-- Validate KB thresholds across multilingual embedding models.
-- Full chat reads assemble ordered messages, including embedded images.
-- (Done 2026-12-21, §30: a Windows server that is killed takes its engines with it, through a job object.)
-
-**Tools, later**: MCP client connections (admin-configured servers such as Home Assistant, GitHub,
-files; per-member permissions), `reasoning_content` as a separate field for API clients (today
-`<think>` is inline in `content`, also next to app tool calls), a tool-use count in Usage.
-
-**3. Suggested, not built** (user has seen these): restore command/UI, GPU guard
-(pause while gaming), keep-awake, self-check report, prompt library,
-compare models, share chat link, memory about you, code runner, scheduled prompts, folder
-watcher, webhooks. (Home-screen app: done, §14.5. Voice input, export chats, the self-check
-report and the draft model for speculative decoding: done, §31.)
-
-## 28. Office tools and files for tools (2026-12-20)
-
-Built on the cleanup + developer-tooling build. Reference: §9.4. Changes:
-
-- New `office_tools/` (`make_file.py`, `analyze_table.py`, `convert.py`), loaded by `ToolRegistry`
-  as built-ins and bundled by both installer builds; new packages `python-pptx>=1.0`, `pint>=0.24`
-  (requirements.txt).
-- `FileStore` + `AttachedFile`, `ToolContext(files=…)`, `ctx.save_file()`, `ctx.take_made()`; the tool
-  loop puts made files in the `done` event (`files`); `ChatRequest.file_ids`; `/v1/files/extract`
-  `keep`; `GET/DELETE /api/files…`; `files_keep_days`, `files_quota_mb`, `LLM_FILES_DIR`.
-- `_arg_summary` shows a made file's name instead of its whole content.
-- Web client: attachments are sent with `keep=true` and their ids go in `file_ids`; download buttons
-  under replies (`.downloads`).
-- Tests: `tests/test_office_tools.py` (11: files read back with python-docx/openpyxl/python-pptx,
-  formula-looking text stays text, number styles, filters/periods/pivots, unit and currency
-  conversion with fake feeds, FileStore expiry/quota/ownership, end to end through the server with
-  owner-only downloads). `python tools/check.py`: ALL CHECKS PASSED (129 passed, 3 skipped: no
-  PowerShell, no openai SDK, no Playwright; shellcheck not installed).
-
-### 28.1 Verification with the real Qwen3.5 4B
-
-Setup as §25 (container, 4 vCPU, 16 GB, llama.cpp b13528 CPU, `Qwen3.5-4B-Q4_K_M.gguf`,
-`--ctx 16384 --parallel 1`), all 7 server tools offered (`server_tools: true`). 13 questions as the
-web client sends them (a 240-row sales workbook attached with `keep=true`, its text in the message
-and its id in `file_ids`); checked against values computed independently.
-
-| Check | Thinking off | Thinking on | Time off / on |
+| Setting | Generation, empty | Generation after 4,096 tokens | Prompt reading after 4,096 |
 |---|---|---|---|
-| Word memo, Excel table with total row, 3-slide PowerPoint (`make_file`, file downloaded and read back) | 3/3 | 3/3 (Excel: also used the calculator) | 25–61 s / 58–102 s |
-| Spreadsheet: North total, South units, totals by month, best day (`analyze_table`, exact numbers in the answer) | 4/4 | 4/4 | 121–191 s / 162–311 s |
-| 42 km in miles, 100 °F in °C (`convert_units`) | 2/2 | 2/2 | 10–11 s / 22–33 s |
-| 250 USD in VND (`convert_currency`; no internet here, so the feed fails) | tool called; see below | 1/1 (said it couldn't get the rate) | 21 s / 28 s |
-| No tool for a haiku or the capital of Australia | 2/2 | 2/2 | 4 s / 20–48 s |
-| Time in Tokyo (`get_datetime`) | 1/1 | 1/1 | 10 s / 26 s |
+| f16, flash attention off | 7.4–8.1 tok/s | 4.3 tok/s | 61 tok/s |
+| f16, flash attention on | 7.0–7.3 tok/s | 5.9 tok/s | 66 tok/s |
+| q8_0, flash attention on | 6.7–7.4 tok/s | 6.0 tok/s | 68 tok/s |
 
-- Found and fixed: when the rates feed failed, the 4B gave a made-up rate ("approximately 7,250,000
-  VND"). The error now tells the model not to give a rate from memory; after the fix it answered
-  "I couldn't fetch today's exchange rates…" in 2 of 2 tries, and 1 of 1 in the thinking-on run.
-- Found and fixed: the 4B titles slides "Slide 1: …"; the prefix is dropped.
-- "Totals by month": the model's first call used `total` with `by`; it then called `group` itself.
-- Spreadsheet questions are slow on CPU mainly because the web client also puts the sheet's text
-  in the message (240 rows ≈ 8,000 prompt tokens). A later option: for kept spreadsheets, send only
-  the first rows and let `analyze_table` do the rest.
-- Prompt cost: 7 tools ≈ 1,720 prompt tokens per request ("hi": 13 → 1,732), against ≈ 626 with the
-  3 starter tools. Cached by llama-server after the first request (1,719 cached), but counted in
-  members' `tokens_per_day`.
-- Not tried here: the live currency feeds (DNS for open.er-api.com and cdn.jsdelivr.net is blocked in
-  this sandbox), download buttons in a real browser (no browser here), Windows.
+Flash attention is about 40 % faster once a chat is a few thousand tokens long and a few percent slower
+on an empty one (within this machine's noise); the 8-bit cache costs no speed. Through the server with
+`--ctx 32768 --parallel 2`, the engine used 6,518 MB with f16 and 6,036 MB with q8_0 (482 MB less, as
+computed: 32 KiB → 17 KiB per token × 32,768). Answers looked the same. Not measured on a GPU yet.
 
-## 29. GitHub repository, splits and review fixes (2026-12-20)
+---
 
-The code moved to a private GitHub repository (github.com/harryhoang011288/llm_server) on 2026-12-20; work is
-done on branches and merged into `main` by pull request. What landed that day, in order:
+## 26. Draft model, self-check, voice input and engine tuning
 
-- **#1** office tools (§28). **#2/#3** faster tests (pytest-xdist in `tools/check.py`) and the GitHub check
-  (check + browser jobs); `openai` in `requirements-dev.txt`; the page re-enabled Send only after the final render.
-- **#4/#5** `llm_server.py` → entry point + `llmserver/` package; `index.html` → markup + `static/app.css` +
-  script; `/static/` page files served with `Cache-Control: no-cache`.
-- **#6** install tests on GitHub (`install-tests.yml`, `tools/smoke_test.py`): real server-mode installs on Ubuntu
-  and Windows Server. Fixed on the way: llama.cpp releases are all marked prerelease (only drafts are skipped now);
-  `icacls /T` left `config.json` with an empty ACL; the installer said Done with Caddy stopped.
-- **#7** `config.json` could be wiped (write in place + a reader seeing an empty file): `write_json` writes a
-  temporary file and renames it; `update_json` changes settings under a lock and refuses an unreadable file.
-- **#8** a deleted user's API key fell back to the admin; `/api/kb/file` served `.html` inline; unbounded
-  `POST /login` body; a non-ASCII cookie gave `500`.
-- **#9–#11** `api.py` split into `api_*.py` (`register(app, deps)`), `app.js` into `app-*.js`, small cleanups
-  (Ollama non-stream error status, the last enabled admin can't be deleted, engine log handle closed, dead code).
-- **#12** llama.cpp tag fallback when the GitHub API is rate-limited (newest `bNNNN` from the releases page).
-- **#13** better web search: the model writes 1–2 short queries, dates added to news queries, DuckDuckGo
-  bot-check pages and connect failures retried once.
-- **Review leftovers** (this round): extras (tool results, summaries) capped at 8 per message sent today + 2, and
-  summary requests always plain (§5.3, §7); Word/Excel uploads checked for their unpacked size before opening
-  (200 MB total, 50 MB per non-sheet part), also in `analyze_table`; the tray's engine updater writes
-  `config.json` in one step and stops before changing anything if the file can't be read; the installers'
-  `--listen-all` / `-ListenAll` note now says other devices need a password or key; big kept spreadsheets
-  reach the model as their first 50 rows per sheet while `analyze_table` is on (§14.4), and `analyze_table`
-  says so when only such a preview is left (original expired); the chat page's Tools button starts off;
-  this file moved into the repository.
-
-## 30. Faster replies, no leftover engines, home-screen app (2026-12-21)
-
-- **8-bit KV cache** (§11.1): `--kv-cache` / `"kv_cache"`, default `q8_0`, with an `f16` retry for an engine
-  that won't start with it. Flash attention stays on llama.cpp's `-fa auto`, which turns it on (checked: the
-  CPU build's graph uses `FLASH_ATTN_EXT` with no flag). GPU presets above 8 GB got twice the context (§12.1).
-- **Measured here** (real llama.cpp `6a72ead` CPU build, Qwen3.5-4B Q4_K_M, 4 vCPU, llama-bench):
-
-  | Setting | Generation, empty | Generation after 4,096 tokens | Prompt reading after 4,096 |
-  |---|---|---|---|
-  | f16, flash attention off | 7.4–8.1 tok/s | 4.3 tok/s | 61 tok/s |
-  | f16, flash attention on | 7.0–7.3 tok/s | 5.9 tok/s | 66 tok/s |
-  | q8_0, flash attention on | 6.7–7.4 tok/s | 6.0 tok/s | 68 tok/s |
-
-  Flash attention is about 40 % faster once a chat is a few thousand tokens long and a few percent slower
-  on an empty one (within this machine's noise); the 8-bit cache costs no speed. Through the server with
-  `--ctx 32768 --parallel 2`, the engine used 6,518 MB with f16 and 6,036 MB with q8_0 (482 MB less, as
-  computed: 32 KiB → 17 KiB per token × 32,768). Answers looked the same. Not measured on a GPU yet.
-- **Windows job object** (§11.1): engines end with a killed server. Checked by a Windows-only test and by the
-  Windows install test on GitHub (kills the server process hard, both engines must be gone, the supervisor
-  starts it again); that workflow now also runs when `llmserver/backends.py` changes.
-- **Home-screen app** (§14.5): manifest, icons, a service worker that caches nothing; the browser test checks
-  Chromium's installability report, that the worker controls the page, that no cache exists and the offline page.
-  The Context size choice in Settings now also offers 64K and 128K.
-
-## 31. Draft model, self-check, voice input and chat export (2026-12-21)
-
-### 31.1 Draft model (speculative decoding)
+### 26.1 Draft model (speculative decoding)
 
 A small model of the main model's family guesses up to 16 next tokens; the main model checks them in
 one batch and keeps the run up to the first wrong guess, plus its own next token. The text is what the
@@ -3357,7 +2960,7 @@ main model alone would write (llama.cpp verifies by rejection sampling at temper
   (0 on CPU) `--spec-draft-n-max 16 --spec-draft-p-min 0.75`, plus `-ctkd/-ctvd` = the main model's
   `kv_cache` when it isn't f16. `--spec-type` is required: with `-md` alone the type stays `none`. The
   old `--draft-max/--draft-min` names were removed upstream. An engine that exits while loading with
-  these flags is started again without them (then the 8-bit KV fallback of §30 still applies).
+  these flags is started again without them (then the 8-bit KV fallback of §11.1 still applies).
 - **Counts:** llama-server's last chunk carries `timings.draft_n` / `draft_n_accepted`; the backend adds
   them up (not sent to clients); Settings and the self-check show the share kept. The self-check warns
   below 35 % after 300 guesses.
@@ -3386,11 +2989,11 @@ checking 16 tokens costs about as much as one, so the gain should be larger than
 the prose penalty smaller; **not measured on a GPU yet.** Also checked with the real engine: 9B + vision
 file + draft + 2 slots + q8_0 cache read an image correctly, two replies at once worked, 79 % of guesses kept.
 
-### 31.2 Self-check (`selfcheck.py`, `GET /api/selfcheck`, Settings > Self-check)
+### 26.2 Self-check (`selfcheck.py`, `GET /api/selfcheck`, Settings > Self-check)
 
 One row per check, `ok` / `warn` / `fail` / `off` (not set up), with `detail` and `fix` in plain words:
 engine (status, process alive, `/health` answer time, a watchdog restart in the last 24 h), model (file,
-size, context, slots, vision file present), draft (§31.1), embedding engine, disk space (one line per disk
+size, context, slots, vision file present), draft (§26.1), embedding engine, disk space (one line per disk
 of the data, models and backups folders; warn below 10 GB, fail below 2 GB), backups (off; failed; none
 yet; unreadable or failed ZIP integrity check; newest older than 26 h; the row offers **Back up now**), HTTPS certificate on a public server (Caddy on
 `127.0.0.1:443` asked for the public name: not answering, expired, untrusted, `tls internal`, under 14
@@ -3401,7 +3004,7 @@ Server performance (added in pull request 18); the self-check points there. The 
 own `ssl._ssl._test_decode_cert` (no extra package). Tests use a local TLS server with an openssl-made
 certificate (`LLM_SELFCHECK_TLS_PORT` / `selfcheck.TLS_PORT`).
 
-### 31.3 Voice input and saving a chat
+### 26.3 Voice input and saving a chat
 
 See §14.4. Voice input uses the browser's `SpeechRecognition` only (no server part, no model); it needs
 a secure context, so on a home network it shows over Tailscale HTTPS or on the PC itself. The PDF is the
@@ -3410,7 +3013,7 @@ browser's print-to-PDF of a print-only layout, so no PDF library ships; the brow
 Reasoning requires explicit consent for each export. Chat changes abort speech recognition
 and discard late results.
 
-### 31.4 Engine settings
+### 26.4 Engine settings
 
 A combined `POST /api/settings` validates the entire request before initiating one restart.
 A successful POST acknowledges the request. Wait for loading to finish and check
@@ -3419,7 +3022,7 @@ During a change, competing settings requests return 409. Compare `requested_kv_c
 with `kv_cache` in health responses to see whether cache fallback occurred.
 
 
-### 31.5 Optional engine tuning and performance measurements
+### 26.5 Optional engine tuning and performance measurements
 
 The chat engine starts with up to 16 draft tokens. Each loaded engine owns a window
 of the last 32 reported draft rounds. At least eight rounds and 512 guesses are needed.
@@ -3439,3 +3042,60 @@ generation-only `first_output_seconds`. Both start measuring before output and c
 the first non-empty text chunk, including reasoning. Cache counters count only measured
 requests with a positive prompt size and valid cached-token counts. Tool rounds are
 combined before calculating reuse. Draft measurements reset when the engine reloads.
+
+---
+
+## 27. Key decisions and ideas
+
+### 27.1 Key decisions with details
+
+CLAUDE.md has the short version.
+
+- **Wrap the official llama-server binary** instead of llama-cpp-python: prebuilt CUDA wheels
+  lag new architectures (Qwen3.5); no compiler or CUDA toolkit on the user's PC. The llama-cpp-python and
+  transformers engines were removed in December 2026: a `--model x.gguf` without `--llama-server` fails to load with
+  a message that says so.
+- **One-file installer, no admin rights** (boot task and firewall rule self-elevate once).
+  Re-running = update: what it keeps is decided in `llmserver/install_settings.py`, and only options given
+  explicitly override it.
+- **PC = admin without login**; other devices need a session or key; until a password or key
+  exists, only the PC can use the server. Web pages on the PC aren't "the PC": cross-site
+  requests and DNS rebinding never get admin trust (browser apps there use a key).
+- **Tailscale Serve for remote access** (PC): server stays on 127.0.0.1, HTTPS, no port forwarding.
+- **Server mode = Caddy + WinSW** (user chose a public address over Tailscale-only): Caddy for
+  automatic HTTPS; WinSW because NSSM is unmaintained and pywin32 services are fragile in venvs.
+  Each service runs as a virtual account; data folder ACL'd to it only. Cloud firewall is the
+  user's job (docs: 443/80 open, RDP from own IP only).
+- **Defaults from GPU memory** (§12.1): installer options win; updates keep the model.
+- **Model decides when to search** (Web and Docs): user's choice; small models may under-use it.
+- **Tools**: app tools pass through (agent apps, n8n, Home Assistant, Open WebUI); server tools are
+  Python plugins in the data folder, admin-only, separate workers, on/off + per-member. Only enabled,
+  permitted tools are offered (small models get confused by long lists). `read_url` only opens
+  sites the user wrote (a page can't make the model exfiltrate the chat via a URL).
+- **Defaults: 2 parallel replies, 16K context, unified KV** (`-np 2 --kv-unified`) so one
+  conversation can still use the whole context. The queue rotates by workload and account.
+- **Limits enforced server-side**; hiding buttons in the UI is cosmetic.
+- **Knowledge base edits admin-only**; keys can search but never modify, nor manage keys/users.
+- **Chat history on the server per account** (privacy on shared browsers, PC↔phone sync).
+- **Offline-capable** (vendored JS; DuckDuckGo fallback needs no key).
+- Docker support was **removed** earlier; Linux is supported natively (install.sh), not via Docker.
+- **Linux CUDA route: official prebuilt `ubuntu-cuda` tarballs** from llama.cpp releases (CUDA 13.5 with
+  driver >= 580, else 12.8; driver >= 525 needed). No build from source, no Docker, no CUDA toolkit;
+  the release's `cudart-*` tarball supplies libcudart/libcublas next to llama-server.
+- **CPU presets favour small models** (2B/4B; 9B only with 12+ cores and 24 GB+): CPU speed is
+  roughly memory bandwidth / model size (measurements: §22).
+- **Prompt cache capped** (`prompt_cache_mb`): with llama-server's own default of 8 GB the engine's memory
+  kept growing under load (§22).
+- **A failed web search drops the web tool** for the next round and tells the model not to guess;
+  small models otherwise retried and invented "news" (§24).
+
+### 27.2 Ideas, not built
+
+The user has seen these. Offer one when it fits, and build nothing without a yes.
+
+- **For the model:** connecting to other MCP servers that the admin sets up (Home Assistant, GitHub, files), with
+  permissions per member; a code runner; memory across chats.
+- **For the page:** a prompt library, comparing models side by side, a link that shares a chat, scheduled prompts,
+  restoring a backup from the page (`llm_server.py restore` does it now), a count of tool calls in Usage.
+- **For apps:** webhooks; `reasoning_content` as a field of its own (`<think>` is part of `content` today).
+- **For the PC:** giving the graphics card free while a game runs, keeping the PC awake.

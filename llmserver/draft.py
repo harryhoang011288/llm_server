@@ -11,7 +11,7 @@ import threading
 from typing import Optional
 
 # Draft settings for llama-server (b8xxx+ flag names). n_max: words guessed per step; p_min: stop
-# guessing once the draft is less sure than this. Chosen from measurements (TECHNICAL.md §31).
+# guessing once the draft is less sure than this. Chosen from measurements (TECHNICAL.md §26).
 DRAFT_N_MAX = 16
 DRAFT_P_MIN = 0.75
 SIZE_RATIO = 4          # the draft must be at most a quarter of the main model's file size
@@ -132,7 +132,7 @@ def plan(model: str, draft: Optional[str], device: str, enabled: bool = True) ->
     if m["experts"]:
         return off(f"{main} is a mixture-of-experts model: it already reads only a small part of "
                    "itself for each word, so a draft model doesn't make it faster.")
-    if device == "cpu":  # measured: 9B +28% on average, 4B about even; plain prose gets slower (§31)
+    if device == "cpu":  # measured: 9B +28% on average, 4B about even; plain prose gets slower (§26)
         return {"use": True, "model": name, "reason": "", "note": "On the processor a draft speeds up code, "
                 "lists and tables but slows plain prose a little; compare the speed shown under replies."}
     return {"use": True, "model": name, "reason": ""}

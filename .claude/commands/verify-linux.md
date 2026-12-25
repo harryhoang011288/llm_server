@@ -10,7 +10,7 @@ and have the user re-run the installer.
 1. **Preflight**: `nvidia-smi` (driver >= 525; >= 580 gets the CUDA 13 build), `getent hosts <domain>`
    shows the VM's IP, ports 80/443 open, the data disk mounted.
 2. **Install**: `sudo bash install.sh --server-mode --domain <domain> --data-dir /srv/llm-data`.
-   Watch: the CUDA build + cudart, the preset model file names (Qwen3.5 2B/4B/27B/35B-A3B unverified),
+   Watch: the CUDA build + cudart, the preset model file names (they exist on Hugging Face; 27B and 35B-A3B haven't run here yet),
    Caddy checksum, `systemd-analyze verify`, ufw.
 3. **Services**: `systemctl status llm-server llm-caddy`; `ps -o user,cmd -C llama-server` shows llmserver;
    the model loads on the GPU (`nvidia-smi` shows llama-server) despite ProtectSystem/ProtectHome.
