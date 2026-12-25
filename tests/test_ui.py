@@ -987,13 +987,6 @@ def test_memory_rounds_and_reload(browser, make_server):
     ready(pg)
     pg.wait_for_selector("details.memory")
     assert pg.evaluate("current.memory") == second
-    pg.evaluate("document.querySelector('#system').value = 'Custom prompt'")
-    msgs = pg.evaluate("apiMessages()")
-    assert msgs[0] == {"role": "system", "content": "Custom prompt"}
-    assert msgs[1]["role"] == "user" and "9327" in msgs[1]["content"]
-    assert "7211" not in str(msgs) and "PRIVATE_THINK" not in str(msgs)
-    pg.click("#newChat")
-    assert "9327" not in str(pg.evaluate("apiMessages()"))
     assert not pg.errors
 
 
@@ -1007,7 +1000,6 @@ def test_memory_failure_abort_and_legacy(browser, make_server):
         {role:'user',text:'Port: 4010'}, {role:'assistant',answer:'trace '.repeat(4000)},
         {role:'user',text:'step two'}, {role:'assistant',answer:'ok'}, {role:'user',text:'next'}];
     }""")
-    assert "Legacy topic" in pg.evaluate("apiMessages()[0].content")
     pg.evaluate("""async () => {
       const abort = new AbortController(), original = window.fetch;
       window.fetch = async () => {
@@ -1038,10 +1030,11 @@ def test_memory_priority_and_bounds(browser, make_server):
           files:[{name:'a',text:'Port: 5555'}]},
         {role:'user',text:'Compiler: zephyr'}]};
       const {records} = memoryRecords(sample,0,sample.messages.length);
-      return [records, memoryText({records, version:2},'Which compiler?',35)];
+      return [records, memoryText(records, '', 80)];
     }""")
     records, note = result
-    assert len(records) == 32 and "zephyr" in note and len(note) <= 35
+    assert len(records) == 32
+    assert note == "Corrections · Port is now 8800\nGoals and constraints · Goal: protect data"      # the rest has no room
     assert "8800" in str(records) and "protect data" in str(records)
     assert all(x not in str(records) for x in ("0000", "3333", "5555", "7777", "Private"))
     assert not pg.errors
@@ -1064,26 +1057,6 @@ def test_citation_validation_after_stream(browser, make_server):
     assert "arr[2]" in pg.locator(".md code").first.text_content()
     assert "a[9]" in pg.locator(".md pre code").first.text_content()
     assert not pg.errors
-
-
-def test_small_model_single_field_memory(browser, make_server):
-    pg = page(browser, make_server("--model", "echo"))
-    ready(pg)
-    pg.wait_for_function("!!current")
-    answers = pg.evaluate("""() => {
-      info.model = "Tiny-0.5B.gguf";
-      const mem = {version:2, records:[
-        {kind:"technical", key:"tệp cấu hình", text:"Tệp cấu hình: /opt/test.cfg"},
-        {kind:"correction", key:"port", text:"Port: 4111"}]};
-      const single = memoryText(mem, "Tệp cấu hình là gì? Chỉ ghi giá trị.");
-      const mixed = memoryText(mem, "Port and tệp cấu hình? Return only the value.");
-      const general = memoryText(mem, "Explain port changes");
-      mem.records.push({kind:"goal", key:"", text:"Stay offline"});
-      return [single,mixed,general,memoryText(mem,"What is the port? Just the number.")];
-    }""")
-    assert answers[0] == "Tệp cấu hình: /opt/test.cfg"
-    assert all("4111" in v and "/opt/test.cfg" in v for v in answers[1:])
-    assert "Stay offline" in answers[-1]
 
 
 def test_chat_starters_and_sidebar(browser, make_server):

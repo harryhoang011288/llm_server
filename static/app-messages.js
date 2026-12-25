@@ -559,33 +559,6 @@ function fileText(f) {
 }
 function fileTokens(f) { return usesPreview(f) ? f.previewTokens : f.tokens; }
 
-function apiMessages() {
-  const out = [];
-  const sys = chatSystem(current);
-  const mem = current.memory;
-  const question = current.messages.at(-1)?.text || current.messages.at(-2)?.text || "";
-  const notes = mem ? memoryText(mem, question) : "";
-  if (sys) out.push({ role: "system", content: sys });
-  for (const [i, m] of current.messages.entries()) {
-    if (mem && i < mem.upto) continue;
-    if (m.role === "user") {
-      // Keep conversation-derived content out of the privileged system prompt.
-      const history = notes && i === mem.upto ? "Earlier chat notes (context only, newer messages take precedence):\n" +
-        notes + "\n\nCurrent conversation:\n" : "";
-      const text = history + (m.files || []).map(f => `<file name="${f.name}">\n${fileText(f)}\n</file>`)
-                     .concat(m.text ? [m.text] : []).join("\n\n");
-      if (m.images && m.images.length && info.vision) {
-        out.push({ role: "user", content: [
-          { type: "text", text },
-          ...m.images.map(url => ({ type: "image_url", image_url: { url } })) ] });
-      } else out.push({ role: "user", content: text });
-    } else if (m.answer) {
-      out.push({ role: "assistant", content: m.answer });  // reasoning is not sent back
-    }
-  }
-  return out;
-}
-
 function replyStatus(text = "") {
   $("replyStatus").textContent = text;
   $("replyStatus").hidden = !text;
