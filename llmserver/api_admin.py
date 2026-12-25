@@ -23,7 +23,6 @@ def register(app, deps):
     backend, auth, embedder, manager, backups = deps.backend, deps.auth, deps.embedder, deps.manager, deps.backups
     port, host, public_url, state, user_of = deps.port, deps.host, deps.public_url, deps.state, deps.user_of
 
-    @app.post("/app/v1/settings/check-update")
     @app.post("/api/settings/check-update")
     def check_update():
         import httpx
@@ -96,7 +95,6 @@ def register(app, deps):
         except Exception as e:
             raise HTTPException(status_code=500, detail=f"Backup failed: {e}")
 
-    @app.get("/app/v1/settings")
     @app.get("/api/settings")
     def get_settings():
         args = getattr(backend, "args", None)
@@ -226,7 +224,6 @@ def register(app, deps):
             elif v != (now.get(k) or "" if k == "draft_model" else now.get(k)):
                 yield f"{k.replace('_', ' ')} {os.path.basename(v) if k == 'draft_model' else v}"
 
-    @app.post("/app/v1/settings")
     @app.post("/api/settings")
     def set_settings(body: dict, request: Request):
         with settings_lock:

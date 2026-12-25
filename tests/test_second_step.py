@@ -139,8 +139,8 @@ def test_every_change_an_admin_can_make_has_a_name(make_server):
     """A new endpoint must say what the log calls it, or that it changes nothing."""
     from llmserver.api_guard import ADMIN_PATHS
     paths = make_server("--model", "echo").get("/openapi.json").json()["paths"]
-    changing = {(m.upper(), p.replace("/app/v1/", "/api/", 1)) for p, methods in paths.items() for m in methods if m != "get"
-                and p.replace("/app/v1/", "/api/", 1).startswith((*ADMIN_PATHS, "/api/kb", "/api/me/"))}
+    changing = {(m.upper(), p) for p, methods in paths.items() for m in methods if m != "get"
+                and p.startswith((*ADMIN_PATHS, "/api/kb", "/api/me/"))}
     assert len(changing) > 15
     assert changing - set(audit.ACTIONS) == audit.READS
     assert set(audit.ACTIONS) - changing == {("POST", "/login")}

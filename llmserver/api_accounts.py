@@ -123,7 +123,6 @@ def register(app, deps):
         auth.accounts.delete_chat(user_of(request)["id"], cid)
         return {"ok": True}
 
-    @app.get("/app/v1/users")
     @app.get("/api/users")
     def list_users():
         out = []
@@ -138,7 +137,6 @@ def register(app, deps):
                 "tools": [t["name"] for t in shared.TOOLS.listing()] if shared.TOOLS else [],
                 "office_modes": FAMILIES if shared.TOOLS and shared.TOOLS.mcp_tools else {}}
 
-    @app.post("/app/v1/users")
     @app.post("/api/users")
     def create_user(body: dict, request: Request):
         try:
@@ -149,7 +147,6 @@ def register(app, deps):
         request.state.about = f"{u['username']} ({u['role']})"
         return Accounts.public(u)
 
-    @app.patch("/app/v1/users/{uid}")
     @app.patch("/api/users/{uid}")
     def update_user(uid: str, body: dict, request: Request):
         old = auth.accounts.get(uid)
@@ -177,7 +174,6 @@ def register(app, deps):
         """What admins changed, newest first. For older lines, send the n of the last one as `before`."""
         return {"entries": auth.accounts.admin_log(before)}
 
-    @app.delete("/app/v1/users/{uid}")
     @app.delete("/api/users/{uid}")
     async def delete_user(uid: str, request: Request):
         if uid == user_of(request)["id"]:

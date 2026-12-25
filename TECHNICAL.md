@@ -831,10 +831,10 @@ whole backup folder), since a backup on the same VM doesn't survive losing the V
 
 Base URL: `http://127.0.0.1:8000` (or the LAN / Tailscale address). Auth per
 [section 5](#5-security-model). JSON unless noted. Common errors: `400` invalid input,
-`401` not signed in, `403` not allowed, `404` not found, `409` busy, `413` request over 64 MiB (`MAX_BODY`, except `/api/kb/upload` and `/app/v1/kb/upload`), `429` limit/lockout,
+`401` not signed in, `403` not allowed, `404` not found, `409` busy, `413` request over 64 MiB (`MAX_BODY`, except `/api/kb/upload`), `429` limit/lockout,
 `503` queue full, model failed or still loading after 120 s (apps' requests wait for a loading model, `api.LOADING_WAIT`; the chat page gets 503 at once and shows it).
 
-Both knowledge upload routes enforce a 30 MiB limit per file. Check the `added`
+The knowledge upload enforces a 30 MiB limit per file. Check the `added`
 and `errors` arrays even after HTTP 200. A batch can succeed for some files only.
 
 For HTTP errors, OpenAI clients can read `error.message` and `error.type` under
@@ -1841,10 +1841,10 @@ Ollama stays local and rejects explicit peer names.
 
 ### Application protocol
 
-The Web Chat routes for files, KB management, settings, users and monitoring
-use the same handlers and access checks as their original `/api` counterparts.
-Use the prefix `/app/v1` with `/files`, `/kb`, `/settings`, `/users` or `/monitor`.
-The upload route is `/app/v1/files/extract`. Existing client URLs remain supported.
+Web Chat writes `/app/v1/kb` for `/api/kb`, and the same for files, settings, users and monitoring.
+Both are one address: the first thing the server does with a request (`one_address()` in `api_guard.py`)
+is to read `/app/v1/…` as `/api/…`, before any check. So an endpoint is registered once, and `/openapi.json`
+lists it once. Only the addresses in the table below, and the upload `/app/v1/files/extract`, are Web Chat's own.
 
 Keep one gateway process per data folder. It owns the live scheduler, quota
 reservations, Office worker and run tasks. The configured inference peer can run on

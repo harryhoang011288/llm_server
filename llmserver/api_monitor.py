@@ -20,7 +20,6 @@ def register(app, deps):
                 "run_followers": app.state.runs.follower_count,
                 "storage": {**app.state.runs.storage(), **usage_db.storage()}}
 
-    @app.get("/app/v1/monitor")
     @app.get("/api/monitor")
     async def live_metrics():
         peer_scheduler = app.state.router.remote
