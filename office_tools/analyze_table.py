@@ -19,10 +19,9 @@ import math
 import re
 import statistics
 
-from llmserver.raw_files import check_zip, decode_text
+from llmserver.raw_files import MAX_FILE_BYTES, MAX_FILE_MB, check_zip, decode_text
 from office_tools import _dates, _numbers, _xlsx
 
-MAX_BYTES = 30_000_000
 MAX_ROWS = 500_000
 MAX_CELLS = 5_000_000
 TABLE_EXTS = ("xlsx", "xlsm", "csv", "tsv", "txt")
@@ -88,8 +87,8 @@ def _sheets(name, data, text, area=None, selected=None):
     """[(sheet name, rows, note)] from a file's bytes or its extracted text."""
     ext = _ext(name)
     if data is not None:
-        if len(data) > MAX_BYTES:
-            raise ValueError(f"{name} is larger than 30 MB")
+        if len(data) > MAX_FILE_BYTES:
+            raise ValueError(f"{name} is larger than {MAX_FILE_MB} MB")
         if ext in ("xlsx", "xlsm"):
             import openpyxl
             check_zip(name, data)
@@ -299,10 +298,9 @@ class Written(_dt.datetime):
 
 def _written_dates(rows, i, texts, days):
     """Turn a column of dates like 5/1/2026 into real ones. Returns how it writes them, None if it holds something else."""
-    if not any("/" in v or "." in v or "-" in v for v in texts[:50]):
-        return None
-    if sum(_dates.read(v) is not None or _dates.read(v, False) is not None for v in texts) * 10 < len(texts) * 8:
-        return None
+    for some in texts[:50], texts:  # most columns hold something else, which a few cells show
+        if sum(_dates.read(v) is not None or _dates.read(v, False) is not None for v in some) * 10 < len(some) * (8 if some is texts else 5):
+            return None
     day_first, note = days.column(i)
     if day_first is None:
         return None

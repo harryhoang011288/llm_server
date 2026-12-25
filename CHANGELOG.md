@@ -8,6 +8,13 @@
 - Edit simple Word headers, footers and table cells, move PowerPoint slides, insert editable charts and export ordered PDF pages. An optional isolated Linux renderer handles print layouts.
 - Read PNG and JPEG invoices with local OCR, recognize Vietnamese task assignments and reconcile explicitly identified split payments.
 - Keep the right rows for every way to say a condition, in English and Vietnamese. “Qty not more than 5” and “Qty không nhỏ hơn 5” could keep the opposite rows of a workbook, and “Qty is up to 5” could save an empty file. A condition with a “not” that the server doesn't know is asked back.
+- Read dates that a table holds as text, such as 5/1/2026 in a CSV file, as dates. They were compared as text, so a total “since 1 January”, a group by month or an order by date could be wrong without a warning. The answer says so when the day and the month could be swapped.
+- Sort, filter and add up amounts like 1,200, $900 or 12% in the Office steps. They were sorted as text, with 900 above 15,000, and a filter or ranking refused them.
+- Keep the order that a request asks for. “Largest first”, “newest first” and “từ lớn đến nhỏ” saved the smallest first, and “lấy 2 dòng đầu” kept every row.
+- Leave rows out when a request says so. “Lọc bỏ các dòng có Zone là North” kept only those rows.
+- Filter a CSV file by several conditions, a range or a date, as an Excel file.
+- Find rows in the chat with a list in brackets, such as `Zone in (North, South)`. It matched nothing.
+- Show every kind of file that the server reads in the page's file pickers, such as .kt, .swift and .conf. A table between 28.6 and 30 MB can be read as well as uploaded.
 - Take “a report of up to 200 words” for the length of the text, not for a condition on the rows of the table.
 - Use HTML in a reply only to format text. Forms, buttons, styles and drawings in it are left out, so text that the model repeats from a web page or a document can't change the chat page.
 - Refuse a unit with a power that no unit has in **convert_units**, instead of working it out.

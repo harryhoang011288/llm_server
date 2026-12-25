@@ -8,7 +8,7 @@ import time
 from typing import List, Optional
 
 from .accounts import read_json, write_json
-from .raw_files import MAX_FILE_BYTES
+from .raw_files import MAX_FILE_BYTES, MAX_FILE_MB
 
 
 # ---------------------------------------------------------- files for tools (in and out)
@@ -107,7 +107,7 @@ class FileStore:
         if not isinstance(data, (bytes, bytearray)):
             raise ValueError("a file must be bytes")
         if len(data) > MAX_FILE_BYTES:
-            raise ValueError("files can be at most 30 MB")
+            raise ValueError(f"files can be at most {MAX_FILE_MB} MB")
         if len(data) > self.quota:
             raise ValueError("the file is larger than this account's file space")
         folder = self._dir(user_id)

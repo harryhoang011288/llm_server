@@ -75,7 +75,7 @@ def order(text, choosing=False, time=False):
 
 def follows(text):
     """Whether this text begins with an order: " high to low and save it"."""
-    text = folded(text)
+    text = re.sub(r"^(?:from|in|tu|theo) (?:the )?", "", folded(text))
     return any(pattern.match(text) for level in _ORDER for pattern in level)
 
 

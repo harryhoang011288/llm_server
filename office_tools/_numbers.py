@@ -36,7 +36,9 @@ def dong(text):
 
 def currency_of(value):
     """The sign of the currency that an amount is written with, "" if it has none."""
-    m = _PRICED.fullmatch(value.strip()) if isinstance(value, str) else None
+    if not isinstance(value, str) or value[:1].isdigit() and value[-1:].isdigit():
+        return ""  # nothing but a number, as most cells
+    m = _PRICED.fullmatch(value.strip())
     mark = (m[1] or m[2] or "").casefold() if m else ""
     return "₫" if mark and dong(mark) else "$" if mark == "usd" else mark
 
