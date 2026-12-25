@@ -516,7 +516,7 @@ downloads and the knowledge base. It also records admins signing in, addresses l
 password and second-step changes by every account. The middleware writes one line after a request that worked, with the
 time, the account, the address, the action from `ACTIONS` and what it was about, such as a name. It never records request
 bodies, passwords, keys or other secrets. Lines are kept for a year, 20,000 at most. Admins read them under
-Settings > Users… > Activity. An admin of the PC itself can still edit the database file.
+Settings > Users > Activity. An admin of the PC itself can still edit the database file.
 
 ---
 
@@ -2084,9 +2084,34 @@ give-up.
 
 ### 14.1 Structure
 
-`index.html` (markup), `app.css` and the `app-*.js` scripts (§3.2). Panels: sidebar (chats, search), chat controls (assistant, Docs, answer planning), Settings (instructions, temperature, max tokens,
-reasoning display, read-aloud, performance, account, phone access), modals (Models, Knowledge
-base, Tools, Users, Connect an app, Usage, Assistants).
+`index.html` (markup), `app.css` and the `app-*.js` scripts (§3.2). Beside or over the chat: the
+sidebar (chats, search). Under it: the message box with its controls (attach, Docs, assistant, voice).
+Everything else opens in a *sheet*: Settings, Models, Knowledge base, Tools, Users, Connect an app,
+Usage, Self-check, Assistants, the second sign-in step, the password, the plan editor and Canvas.
+
+**Look and behaviour** follow Apple's Human Interface Guidelines, with this project's own name, logo and
+icons. Nothing of Apple's is included: no San Francisco font (`system-ui` picks each device's own), no
+SF Symbols. The rules that keep new parts in line:
+
+- **Colors and sizes** are variables at the top of `app.css`. `light-dark()` picks by `color-scheme`, which
+  the Theme setting sets, so a rule is written once. Text keeps a contrast of 4.5:1.
+- **Pressable things** are at least `--hit` high: 32 px with a mouse, 44 px with a finger
+  (`pointer: coarse`). Text sizes are in `rem` and follow the browser's setting.
+- **Translucent glass** (`.glass`) is only for what floats over the chat: the header's buttons, the message
+  box, menus and questions. The messages scroll under these bars; `app-experience.js` measures them into
+  `--head` and `--foot`.
+- **Icons** are `<symbol>`s at the top of `index.html`, used with `icon("name")` in scripts. An icon alone on
+  a button needs a label (`iconBtn`).
+- **Sheets** (`app-sheets.js`) are `<dialog class="sheet">`: a window on a computer, from the bottom edge on
+  a phone, where a pull down on the title closes them. One shows at a time: a row in Settings closes
+  Settings and opens the other sheet with a Back button (`fromSettings`). Pages inside a sheet are its
+  `[data-view]` parts (`showView`). Esc, or Back on Android, goes one step back.
+- **Lists** in sheets are `.cells` with `.row`s, or `listRow()` for a name with details and buttons. What isn't
+  needed often is in the row's `⋯` menu (`moreBtn`).
+- **Questions** use `ask()` and `say()`, never the browser's `alert`, `confirm` or `prompt`. The button names
+  the action, and something that deletes never has the focus.
+- Motion, transparency, contrast and Windows' contrast themes follow the device's settings (the end of
+  `app.css`).
 
 ### 14.2 State and persistence
 
@@ -2147,28 +2172,31 @@ notes and the recent unsummarized turns are unchanged.
 - Images resized to ≤1280 px JPEG (q 0.85) before upload; max 4 per message.
 - Reasoning shown collapsed/expanded/hidden; history sent back to the model contains answers only.
 - Read aloud: Markdown stripped, split into ≤220-character chunks for `speechSynthesis`.
-- **Voice input** (`app-voice.js`): a 🎤 button beside Send when the browser has `SpeechRecognition`
+- **Voice input** (`app-voice.js`): a microphone button beside Send when the browser has `SpeechRecognition`
   (Chrome, Edge, Safari; not Firefox) and the page is a secure context (HTTPS or this PC; plain http on
   a LAN address hides it). Interim results fill the message box (appended to what was typed); press
-  again to stop; Send stops it and ignores late results. Language: Settings > Voice input language
+  again to stop; Send stops it and ignores late results. Language: Settings > Voice > Voice input language
   (`llm_voiceLang`, default the device's). Chrome and Edge send the audio to Google's / Microsoft's
   speech service; nothing goes through this server.
-- **Save a chat** (`app-export.js`, ⤓ next to a chat in the list): **Markdown** builds a `.md` file in the
+- **Chat menu** (`chatMenu()` in `app-messages.js`): favorite, rename, move, save and delete, from `⋯` beside a
+  chat in the list, a right click or long press on it, or the chat's name in the header.
+- **Save a chat** (`app-export.js`, in that menu): **Markdown** builds a `.md` file in the
   browser (You/Assistant headings, attachments named, images noted not embedded, reasoning in a
-  collapsed `<details>` unless Reasoning is set to Hidden, sources as a numbered list). **PDF** lays the
+  collapsed `<details>` if you choose to include it, sources as a numbered list). **PDF** lays the
   chat out in `#printView` (print CSS shows only it) and opens the print dialog: "Save as PDF" on
   desktop, Android and iOS. No PDF library; the suggested file name is the chat title.
-- **Self-check** (Settings > Self-check…, admin): runs `GET /api/selfcheck` and lists each check with
+- **Self-check** (Settings > Self-check, admin): runs `GET /api/selfcheck` and lists each check with
   what to do; the Backups row has **Back up now**.
 - Permissions: admin-only controls and disallowed features are hidden for members (cosmetic;
   the server enforces).
-- Mobile (< 800 px): two-row header, sidebar as overlay, Models button moves into Settings.
+- Phone and narrow windows (800 px or less): the sidebar lies over the chat, sheets come from the bottom
+  edge, and Settings shows its list or one page. Below 480 px the theme button gives way to Settings > General.
 - **Automatic tools**. For ordinary replies, `app-send.js` requests server tools and
   supplies the browser’s time zone. Web search depends on account access. **Docs**
   controls collection search. Continue skips automatic server tools and web search.
   Ordinary replies leave reasoning to the model when permitted. Continue and accounts
   without thinking permission explicitly disable it. Display settings control visibility.
-  The admin's **Manage tools…** (also Settings > Tools…) switches tools on/off, shows load problems
+  The admin's Settings > Tools switches tools on/off, shows load problems
   and the folder, and reloads it. The Users form has "Tools this person may use".
 - **Big spreadsheets**: when the server kept an attached xlsx/csv and returned a `preview`, the model
   gets only the first rows of each sheet while `analyze_table` is on (it reads the whole file); with
@@ -2535,7 +2563,7 @@ with `$LASTEXITCODE` checks, `ConvertTo-Json -Depth 10`, nested JSON edited via 
 | Engine restarted by itself | `logs\llama-server.log.1` | What the engine said before it crashed or hung; Self-check names the reason. |
 | "Model failed to load" | `logs\llama-server.log` | Out of VRAM (lower context, 1 slot, `-NoVision`), unsupported architecture (update engine), wrong file. |
 | Stuck on "loading model" | `logs\llama-server.log` | Large model still loading; engine may have stalled — watchdog restarts after ~2 min. |
-| Phone can't connect | Settings > phone section | Tailscale not signed in on phone/PC, HTTPS not enabled for the tailnet, PC asleep. |
+| Phone can't connect | Settings > Phone access | Tailscale not signed in on phone/PC, HTTPS not enabled for the tailnet, PC asleep. |
 | LAN device can't connect | Windows network profile | Network set to Public; firewall rule missing; IP changed (reserve it in the router). |
 | "Only this PC can use the server" | — | No password or key yet: Start menu > Set password, or create a key. |
 | `403` "Requests from other websites don't get this PC's admin access" | — | A browser/Electron app on the PC sent a foreign `Origin`, or the page was opened by a name other than `127.0.0.1`/`localhost` (§5.6) → open it at `http://127.0.0.1:<port>`, or give the app an API key. |
@@ -3248,7 +3276,7 @@ checking 16 tokens costs about as much as one, so the gain should be larger than
 the prose penalty smaller; **not measured on a GPU yet.** Also checked with the real engine: 9B + vision
 file + draft + 2 slots + q8_0 cache read an image correctly, two replies at once worked, 79 % of guesses kept.
 
-### 31.2 Self-check (`selfcheck.py`, `GET /api/selfcheck`, Settings > Self-check…)
+### 31.2 Self-check (`selfcheck.py`, `GET /api/selfcheck`, Settings > Self-check)
 
 One row per check, `ok` / `warn` / `fail` / `off` (not set up), with `detail` and `fix` in plain words:
 engine (status, process alive, `/health` answer time, a watchdog restart in the last 24 h), model (file,

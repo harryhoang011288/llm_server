@@ -1,9 +1,18 @@
 // The chat list in the sidebar, showing messages, reading replies aloud.
 // The chat page loads these scripts in order (see index.html); they share one global scope.
 "use strict";
+// The heading a chat goes under: Today, Yesterday, the last 7 and 30 days, then its month.
+const monthName = new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric" });
+function chatAge(time) {
+  const now = new Date(), midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const days = Math.round((midnight - new Date(new Date(time).setHours(0, 0, 0, 0))) / 86400000);
+  return days <= 0 ? "Today" : days === 1 ? "Yesterday" : days <= 7 ? "Previous 7 days"
+    : days <= 30 ? "Previous 30 days" : monthName.format(time);
+}
 function renderSidebar() {
   const q = $("search").value.trim();
   const list = $("chatList");
+  showTitle();
   list.innerHTML = "";
   const shown = (searchHits || chats).slice().sort((a, b) => b.updated - a.updated).slice(0, 500);
   if (!shown.length) {
@@ -11,12 +20,16 @@ function renderSidebar() {
     d.className = "no-chats"; d.textContent = q || searchHits ? "No matching chats." : "No saved chats yet.";
     list.appendChild(d); return;
   }
+  let age = "";
   for (const c of shown) {
+    if (chatAge(c.updated) !== age) {
+      age = chatAge(c.updated);
+      list.appendChild(Object.assign(document.createElement("h2"), { textContent: age }));
+    }
     const row = document.createElement("div");
     row.className = "chat-item" + (current && c.id === current.id ? " active" : "");
-    const t = document.createElement("span");
-    t.className = "t"; t.textContent = c.title; t.title = c.title;
     if (!$("bulkChats").hidden) {
+      const t = Object.assign(document.createElement("span"), { className: "t", textContent: c.title, title: c.title });
       const check = document.createElement("input");
       check.type = "checkbox"; check.checked = selectedChats.has(c.id);
       check.setAttribute("aria-label", "Select " + c.title);
@@ -29,22 +42,47 @@ function renderSidebar() {
       list.appendChild(row);
       continue;
     }
-    const exp = btn("⤓", b => exportMenu(c, b), "Save as Markdown or PDF");
-    exp.classList.add("export-btn");
-    const star = btn(c.favorite ? "★" : "☆", () => organize([c.id], {favorite: !c.favorite}), "Favorite");
-    star.className = "star";
-    star.setAttribute("aria-label", "Favorite " + c.title);
-    star.setAttribute("aria-pressed", String(!!c.favorite));
-    if (c.folder) t.title += " · " + c.folder;
-    row.append(star, t,
-      exp,
-      btn("✎", () => renameChat(c), "Rename"),
-      btn("✕", () => deleteChat(c), "Delete"));
-    row.onclick = e => { if (e.target.tagName !== "BUTTON") openChat(c); };
+    const t = Object.assign(document.createElement("button"), { type: "button", className: "t", textContent: c.title,
+      title: c.title + (c.folder ? " · " + c.folder : "") });
+    if (current && c.id === current.id) t.setAttribute("aria-current", "true");
+    row.append(t);
+    if (c.favorite) {
+      const star = iconBtn("star-on", "Favorite " + c.title, () => organize([c.id], {favorite: false}), "Remove from favorites");
+      star.className = "star";
+      star.setAttribute("aria-pressed", "true");
+      row.append(star);
+    }
+    const more = iconBtn("more", "More about " + c.title, b => chatMenu(c, b), "Rename, move, save or delete");
+    more.className = "chat-more";
+    more.setAttribute("aria-haspopup", "menu");
+    row.append(more);
+    row.onclick = e => { if (!e.target.closest(".star, .chat-more")) openChat(c); };
+    // A right click, or a long press on a phone.
+    row.oncontextmenu = e => { e.preventDefault(); chatMenu(c, more, { x: e.clientX, y: e.clientY }); };
     list.appendChild(row);
   }
 }
-function closeSidebar() { $("sidebar").classList.remove("open"); $("scrim").classList.remove("open"); }
+function chatMenu(c, anchor, at) {
+  openMenu(anchor, [
+    { label: c.favorite ? "Remove from favorites" : "Favorite", icon: c.favorite ? "star-on" : "star",
+      run: () => organize([c.id], {favorite: !c.favorite}) },
+    { label: "Rename…", icon: "pen", run: () => renameChat(c) },
+    { label: "Move to folder…", icon: "folder", run: () => moveChat(c) },
+    null,
+    { label: "Save as Markdown", icon: "download", run: () => exportChat(c, exportMarkdown), title: "A text file with the whole chat" },
+    { label: "Save as PDF…", icon: "file", run: () => exportChat(c, exportPdf), title: "Opens the print dialog: choose Save as PDF" },
+    null,
+    { label: "Delete…", icon: "trash", danger: true, run: () => deleteChat(c) }], at);
+}
+// The open chat's name at the top. Once the chat is saved, it opens the same menu as in the list.
+function showTitle() {
+  $("titleText").textContent = current?.title || "New chat";
+  $("chatTitle").disabled = !current?.messages.length;
+}
+$("chatTitle").onclick = () => {
+  const saved = [...chats, ...(searchHits || [])].find(c => c.id === current?.id);
+  if (saved) chatMenu(saved, $("chatTitle"));
+};
 
 async function save(chat = current) {
   if (!chat || chat._deleted || !chat.messages.length) return;
@@ -109,10 +147,10 @@ async function openChat(meta) {
 }
 
 async function renameChat(meta) {
-  const t = prompt("Rename chat", meta.title);
-  if (!t || !t.trim()) return;
+  const t = await ask({title: "Rename chat", action: "Rename", field: {value: meta.title, max: 80}});
+  if (!t) return;
   const c = loadedChats.get(meta.id) || await Chats.get(meta.id);
-  c.title = meta.title = shorten(t.trim(), 80);
+  c.title = meta.title = shorten(t, 80);
   c._dirty = true; rememberChat(c);
   const m = chats.find(x => x.id === c.id); if (m) m.title = c.title;
   try { await Chats.put(c); } catch (e) { organizationError(e.message); }
@@ -120,7 +158,7 @@ async function renameChat(meta) {
 }
 
 async function deleteChat(meta) {
-  if (!confirm(`Delete "${meta.title}"?`)) return;
+  if (!await ask({title: `Delete “${shorten(meta.title, 60)}”?`, message: "This can't be undone.", action: "Delete", danger: true})) return;
   const deleting = current?.id === meta.id;
   if (deleting) newChat();
   const old = loadedChats.get(meta.id);
@@ -179,9 +217,9 @@ function userBubble(m, i) {
   const acts = document.createElement("div");
   acts.className = "actions";
   addTime(acts, m);
-  acts.appendChild(btn("Copy", el => copyText(m.text, el)));
-  if (!controller && i === lastIndex("user")) acts.appendChild(btn("Edit", editLast, "Edit and resend"));
-  if (!controller && i === current.messages.length - 1) acts.appendChild(btn("Retry", retry));
+  acts.appendChild(iconBtn("copy", "Copy", el => copyText(m.text, el)));
+  if (!controller && i === lastIndex("user")) acts.appendChild(iconBtn("pen", "Edit", editLast, "Edit and resend"));
+  if (!controller && i === current.messages.length - 1) acts.appendChild(iconBtn("retry", "Retry", retry));
   wrap.append(b, acts);
   return wrap;
 }
@@ -192,20 +230,23 @@ function passageLink(link, source) {
   link.addEventListener("click", e => {
     if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
     e.preventDefault();
-    const dialog = document.createElement("dialog"), close = document.createElement("button");
-    dialog.style.cssText = "max-width:min(42rem,90vw);white-space:pre-wrap;overflow-wrap:anywhere";
-    close.textContent = "Close"; close.onclick = () => dialog.close();
+    const dialog = document.createElement("dialog"), text = document.createElement("blockquote");
+    dialog.className = "passage";
     dialog.onclose = () => dialog.remove();
+    dialog.onclick = event => { if (event.target === dialog) dialog.close(); };
     const original = link.cloneNode(false);
+    original.className = "";
     original.textContent = source.title || "Open document";
-    dialog.append(close, "  ", original, "\n\n");
+    const bar = Object.assign(document.createElement("div"), { className: "bar" });
+    bar.append(original, btn("Close", () => dialog.close()));
+    dialog.append(bar, text);
     const flat = text => text.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "").replace(/đ/g, "d");
     const terms = new Set(flat(source.query || "").match(/[\p{L}\p{N}]{2,}/gu));
     for (const word of source.passage.split(/([\p{L}\p{N}]+)/gu)) {
-      if (!terms.has(flat(word))) dialog.append(word);
+      if (!terms.has(flat(word))) text.append(word);
       else {
         const mark = document.createElement("mark");
-        mark.textContent = word; dialog.append(mark);
+        mark.textContent = word; text.append(mark);
       }
     }
     document.body.append(dialog); dialog.showModal();
@@ -274,8 +315,12 @@ function compareAnswers(i) {
   const chat = current;
   select.onchange = () => cols.replaceChildren(panel(chat.messages[+select.value]), panel(chat.messages[i]));
   select.onchange();
-  dlg.append(select, btn("Close", () => dlg.close()), cols);
+  const bar = Object.assign(document.createElement("div"), { className: "bar" });
+  select.className = "pop";
+  bar.append(select, btn("Close", () => dlg.close()));
+  dlg.append(bar, cols);
   dlg.onclose = () => dlg.remove();
+  dlg.onclick = e => { if (e.target === dlg) dlg.close(); };
   document.body.append(dlg);
   dlg.showModal();
 }
@@ -316,16 +361,23 @@ function assistantBubble(m, i) {
   acts.className = "actions";
   const stats = document.createElement("span");
   stats.className = "stats";
-  addTime(acts, m);
-  acts.append(stats,
-    btn("Copy", el => copyText(m.answer, el)));
-  if (!controller && m.answer) acts.append(
-    btn("Canvas", () => openCanvas(i), "Edit a copy and preview files"),
-    btn("Branch", () => branchChat(i), "Start a new chat through this answer"));
-  if (window.speechSynthesis) acts.appendChild(btn(speakingMsg === m ? "Stop" : "Read", () => toggleRead(m), "Read aloud"));
-  if (!controller && i === current.messages.length - 1) {
-    if (current.messages.slice(0, i).some(x => x.role === "assistant" && x.answer))
-      acts.appendChild(btn("Compare", () => compareAnswers(i), "Compare with an earlier answer in this chat"));
+  acts.append(iconBtn("copy", "Copy", el => copyText(m.answer, el)));
+  if (window.speechSynthesis) acts.appendChild(speakingMsg === m ? iconBtn("stop", "Stop", () => toggleRead(m), "Stop reading")
+    : iconBtn("speaker", "Read", () => toggleRead(m), "Read aloud"));
+  const last = !controller && i === current.messages.length - 1;
+  if (last && (!m.runId || !["paused","interrupted","failed","waiting_approval"].includes(m.status)))
+    acts.appendChild(iconBtn("retry", "Retry", retry, "Generate a new answer"));
+  if (!controller && m.answer) {
+    const more = [
+      { label: "Open in Canvas", icon: "canvas", run: () => openCanvas(i), title: "Edit a copy and preview files" },
+      { label: "Branch into a new chat", icon: "branch", run: () => branchChat(i), title: "Start a new chat through this answer" }];
+    if (last && current.messages.slice(0, i).some(x => x.role === "assistant" && x.answer))
+      more.push({ label: "Compare with an earlier answer", icon: "compare", run: () => compareAnswers(i) });
+    const button = iconBtn("more", "More", b => openMenu(b, more), "Canvas, branch and compare");
+    button.setAttribute("aria-haspopup", "menu");
+    acts.append(button);
+  }
+  if (last) {
     if (m.runId && ["paused","interrupted","failed","waiting_approval"].includes(m.status)) {
       const action = m.status === "waiting_approval" ? "approve" : m.status === "failed" ? "retry" : "resume";
       const label = {approve:"Approve run", resume:"Resume run", retry:"Retry run"}[action];
@@ -334,11 +386,15 @@ function assistantBubble(m, i) {
       acts.appendChild(btn("Resume plan", () => changePlan(m, "resume"), "Reuse completed work"));
     } else if (m.finish === "length" || m.finish === "stopped")
       acts.appendChild(btn("Continue", () => continueLast(m), "Continue this reply"));
-    if (!m.runId || !["paused","interrupted","failed","waiting_approval"].includes(m.status))
-      acts.appendChild(btn("Retry", retry, "Generate a new answer"));
   }
+  const foot = document.createElement("div");
+  foot.className = "foot";
+  addTime(foot, m);
+  foot.append(stats);
+  acts.append(foot);
   wrap.append(b, acts);
   wrap._update = (streaming, isThinking) => {
+    wrap.classList.toggle("live", streaming);
     taskProgress.update(plan, m, streaming);
     const mode = $("reasoning").value;
     det.hidden = !(m.reasoning && mode !== "hide");
@@ -356,14 +412,16 @@ function assistantBubble(m, i) {
     srch.innerHTML = "";
     for (const x of m.searches || []) {
       const d = document.createElement("div");
-      const icon = x.kind === "docs" ? "📄" : "🔎", where = x.kind === "docs" ? "your documents" : "the web";
+      const where = x.kind === "docs" ? "your documents" : "the web";
       const q = x.query ? `: ${x.query}` : "";
+      const line = document.createElement("span");
       if (x.kind === "tool")
-        d.textContent = x.status === "searching" ? `🛠 Using ${x.tool}${q}…`
-          : x.status === "error" ? `⚠ ${x.tool} failed${q}: ${x.error}` : `🛠 Used ${x.tool}${q}`;
+        line.textContent = x.status === "searching" ? `Using ${x.tool}${q}…`
+          : x.status === "error" ? `${x.tool} failed${q}: ${x.error}` : `Used ${x.tool}${q}`;
       else
-        d.textContent = x.status === "searching" ? `${icon} Searching ${where}: ${x.query}…`
-          : x.status === "error" ? `⚠ Search failed (${x.query}): ${x.error}` : `${icon} Searched ${where}: ${x.query}`;
+        line.textContent = x.status === "searching" ? `Searching ${where}: ${x.query}…`
+          : x.status === "error" ? `Search failed (${x.query}): ${x.error}` : `Searched ${where}: ${x.query}`;
+      d.append(icon(x.status === "error" ? "warn" : x.kind === "docs" ? "book" : x.kind === "tool" ? "tool" : "globe"), line);
       srch.appendChild(d);
     }
     srch.hidden = !srch.childElementCount || !!m.progress?.some(row => row.result !== undefined);
@@ -372,7 +430,9 @@ function assistantBubble(m, i) {
     for (const f of made) {  // generated files and explicit search results
       const a = document.createElement("a");
       a.href = f.url; a.download = f.name; a.className = "dl";
-      a.textContent = `⬇ ${f.name}`; a.title = `Download ${f.name} (${fmtBytes(f.size)})`;
+      a.title = `Download ${f.name}`;
+      a.append(icon("file"), Object.assign(document.createElement("span"), { textContent: f.name }),
+        Object.assign(document.createElement("small"), { textContent: fmtBytes(f.size) }), icon("download"));
       dls.appendChild(a);
     }
     srcs.innerHTML = ""; srcs.hidden = !found.length || streaming;
@@ -394,7 +454,10 @@ function assistantBubble(m, i) {
         else formatted.set(m, { node: ans, text: linked });
       }
     }
-    else ans.textContent = streaming ? (isThinking ? (mode === "hide" ? "Thinking…" : "") : "…") : "";
+    else {
+      ans.textContent = streaming && isThinking && mode === "hide" ? "Thinking…" : "";
+      if (streaming && !isThinking) ans.innerHTML = '<span class="typing" aria-hidden="true"><i></i><i></i><i></i></span>';
+    }
     stats.textContent = streaming ? (m._draft ? "Draft, still being checked" : "") : statsText(m.stats) +
       (!streaming && Array.isArray(m.verification) && m.verification.length ? " · " + m.verification.join(" · ") : "") +
       (Number.isFinite(m.stats?.elapsedMs) ? " · " + (m.stats.elapsedMs / 1000).toFixed(1) + " s total" : "") +
@@ -432,7 +495,7 @@ function officeFileIds(chat) {
 function memoryNote(mem) {
   const d = document.createElement("details");
   d.className = "memory";
-  d.innerHTML = "<summary>Earlier messages were summarized for the model (context was getting full) ▸</summary><div></div>";
+  d.innerHTML = "<summary>Earlier messages were summarized for the model (context was getting full)</summary><div></div>";
   d.querySelector("div").textContent = mem.text;
   if (mem.fallback) d.querySelector("summary").textContent = "Summary unavailable · using earlier notes and excerpts";
   return d;
@@ -462,7 +525,8 @@ function promptBudget(ctx) {
 function showError(text, canRetry) {
   const d = document.createElement("div");
   d.className = "error";
-  d.textContent = "Error: " + text;
+  d.setAttribute("role", "alert");
+  d.append(icon("warn"), Object.assign(document.createElement("span"), { textContent: text }));
   if (canRetry) d.appendChild(btn("Retry", () => { d.remove(); generate(); }));
   $("messages").querySelector(".empty")?.remove();
   $("messages").appendChild(d); scrollDown();
