@@ -1,4 +1,5 @@
 """Text from uploaded files (PDF, Word, Excel, text)."""
+import io
 import math
 import re
 
