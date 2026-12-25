@@ -1,3 +1,4 @@
+// The steps of a plan above a reply, while it is written and afterwards.
 // Step changes follow the chat stream. A revision replaces only future work.
 "use strict";
 const taskProgress = (() => {

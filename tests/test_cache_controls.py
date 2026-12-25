@@ -1,3 +1,4 @@
+"""Settings of the engine's prompt cache: checked before they are saved, and kept."""
 import json
 
 from conftest import FAKE_ENGINE, wait_http

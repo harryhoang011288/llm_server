@@ -1,4 +1,4 @@
-// Chat preferences and transient composer state. Drafts never leave this tab.
+// Light and dark, following the newest words, unsent drafts, times and code buttons. Drafts never leave this tab.
 "use strict";
 const theme = $("theme");
 theme.value = store.get("llm_theme", "dark");

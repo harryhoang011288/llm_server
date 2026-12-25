@@ -1,3 +1,4 @@
+"""The queue for reading documents: first come, first served, a full queue, cancelling, time limits, room beside OCR."""
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 import threading

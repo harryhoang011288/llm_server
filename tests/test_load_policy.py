@@ -1,3 +1,4 @@
+"""Who gets the model under load: turns, summaries that wait, prompt batches, saved notes that fit, cache and engine timings."""
 from collections import Counter
 from types import SimpleNamespace
 import time
