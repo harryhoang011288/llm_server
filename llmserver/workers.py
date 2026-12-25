@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 import threading
 import time
 
-from .extract import FileError, MAX_FILE_BYTES, NoPdfText
+from .extract import FileError, MAX_FILE_BYTES, NoImageText, NoPdfText
 from .paths import HERE
 
 MEMORY = 1536 * 1024 * 1024
@@ -197,7 +197,7 @@ def run_job(name, request, timeout, cancel=None, data=None, ctx=None):
             raise ValueError("Worker result too large")
         reply = json.loads(result.read_bytes())
         if "error" in reply:
-            error = NoPdfText if reply.get("ocr") else ValueError
+            error = NoPdfText if reply.get("ocr") else NoImageText if reply.get("image_ocr") else ValueError
             raise error(reply["error"])
         if cancel is not None and cancel.is_set():
             raise Cancelled("Worker cancelled")

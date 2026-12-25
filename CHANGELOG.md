@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Recognize more conversational Office requests in English and Vietnamese. Keep named files, row conditions, cell ranges, slide destinations and ordered PDF pages with the requested action. Ask for clarification when a calculation would drop a condition.
+- Preview filtered spreadsheet rows, calculate grouped projections and match unambiguous English and Vietnamese headers in read-only answers. Conflicting tool arguments are rejected before saving.
+- Add Excel dropdowns and live row highlights, check or clean selected fields, stack up to 20 tables and preserve supported charts and tables on compatible edits.
+- Edit simple Word headers, footers and table cells, move PowerPoint slides, insert editable charts and export ordered PDF pages. An optional isolated Linux renderer handles print layouts.
+- Read PNG and JPEG invoices with local OCR, recognize Vietnamese task assignments and reconcile explicitly identified split payments.
 - **Changed:** a script of your own that uses names of `llm_server.py`, such as `llm_server.Scheduler`, has to import them from their module now: `from llmserver.scheduler import Scheduler`. That file no longer passes on names that nothing in the project uses.
 - Read a web page before calculating with what it says, when an answer has a plan. The calculator came first, so the page could only be opened after a calculation without its figures. Exchange rates had to wait for it too, and a file could be made before either.
 - Count an answer from a whole document as complete. When the question said “my documents”, the plan also asked for a search that nobody needed, and the page then showed the answer as unfinished.

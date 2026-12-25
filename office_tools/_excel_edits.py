@@ -11,6 +11,7 @@ import re
 
 from llmserver.office_mcp import OfficeError
 from . import _excel_layout as layout, _excel_rows as rows_, _xlsx, preserve, workbook as w
+from . import _excel_preserve as keep, _excel_rules as rules
 from ._excel_formulas import formula
 from ._mcp_tables import put, require, save_book, worksheet
 
@@ -24,6 +25,7 @@ _FIELDS = {
     "chart": ({"range"}, {"type", "title", "anchor", "headers"}),
     "dashboard": ({"range"}, {"type", "title", "headers"}),
     **rows_.KINDS,
+    **rules.KINDS,
 }
 
 
@@ -103,6 +105,8 @@ def validate_changes(changes):
                 raise OfficeError("INVALID_ARGUMENT", str(e)) from e
         if kind == "style":
             layout.validate_style(item)
+        if kind in rules.KINDS:
+            rules.validate(item)
         if kind in ("chart", "dashboard"):
             require(item.get("type", "bar") in ("bar", "column", "line", "pie") and
                     isinstance(item.get("title", ""), str), "Choose bar, column, line or pie with a text title.")
@@ -114,22 +118,30 @@ def validate_changes(changes):
         require(touched <= 2000 and work <= 100000, "Limit writes to 2,000 cells and ranges to 100,000 cells.")
 
 
-def _load(data):
+def _load(data, parts, changes):
     """Reject features openpyxl cannot reliably preserve on a round trip."""
     from openpyxl import load_workbook
 
-    parts = preserve.safe_parts(data)
-    count = 0
+    count = validations = conditions = 0
     for path, content in parts.items():
+        if keep.PART.fullmatch(path) or keep.SHEET_RELS.fullmatch(path):
+            continue
         require(re.fullmatch(r"(?:\[Content_Types\]\.xml|_rels/\.rels|docProps/(app|core)\.xml|"
                              r"xl/(?:workbook\.xml|_rels/workbook\.xml\.rels|styles\.xml|sharedStrings\.xml|"
                              r"theme/theme\d+\.xml|worksheets/sheet\d+\.xml))", path),
-                "Use a simple XLSX without links, drawings, tables or embedded objects.")
+                "Use an XLSX without links, images or embedded objects.")
         if path.startswith(("xl/worksheets/", "xl/workbook.", "xl/sharedStrings.")):
             root = _xlsx.xml(content)
             for node in root.iter():
                 tag = node.tag.split("}")[-1]
-                require(tag not in {"extLst", "customSheetViews", "r", "dataValidations", "conditionalFormatting"}
+                if tag == "dataValidation":
+                    validations += 1
+                if tag == "cfRule":
+                    conditions += 1
+                if tag in ("dataValidations", "conditionalFormatting"):
+                    require(changes[0]["kind"] not in ("sort_rows", "remove_rows", "rename_sheet"),
+                            "Do not move rows or rename sheets containing validation or conditional rules.")
+                require(tag not in {"extLst", "customSheetViews", "r"}
                         and not (tag == "f" and node.get("t", "normal") != "normal")
                         and not (tag == "definedName" and node.get("name") != "_xlnm._FilterDatabase"),
                         "Unsupported custom, styled text, named, shared or array content.")
@@ -139,7 +151,13 @@ def _load(data):
                     _, (x, y, u, v) = _address(node.get("ref"))
                     count += (u-x+1)*(v-y+1)
                 require(count <= w.MAX_CELLS, "Edit at most 100,000 populated and merged cells.")
-    return load_workbook(BytesIO(data), keep_links=False)
+    require(validations + conditions <= 2000, "Use at most 2,000 validation and formatting rules.")
+    book = load_workbook(BytesIO(data), keep_links=False)
+    # openpyxl can otherwise warn and silently discard unsupported conditional rules.
+    require(validations == sum(len(s.data_validations.dataValidation) for s in book)
+            and conditions == sum(len(cf.rules) for s in book for cf in s.conditional_formatting),
+            "An existing validation or conditional rule could not be retained.")
+    return book
 
 
 def _key_targets(ws, item):
@@ -196,13 +214,14 @@ def _value(value):
     return str(value)[:100]
 
 
-def _apply(book, sheet, changes, previewing):
+def _apply(book, sheet, changes, previewing, retained):
     from openpyxl.workbook.properties import CalcProperties
 
     ws = worksheet(book, sheet)
     require(ws.sheet_state == "visible" and ws.max_row <= 100000 and ws.max_column <= 256,
             "Choose a visible sheet within 100,000 rows and 256 columns.")
     require(len(ws.merged_cells.ranges) <= 500, "Too many merged cells.")
+    protected = keep.guard_tables(ws, changes)
     seen = set()
     records = []
     samples = []
@@ -219,7 +238,7 @@ def _apply(book, sheet, changes, previewing):
         kind = item["kind"]
         info = {"kind": kind}
         records.append(info)
-        if kind in ("style", "chart", "dashboard"):
+        if kind in rules.KINDS or kind in ("style", "chart", "dashboard"):
             if "range" in item:
                 info["range"] = item["range"]
             continue
@@ -229,6 +248,8 @@ def _apply(book, sheet, changes, previewing):
             require(len(seen) < 2000 and ref not in seen, "Repeated destination or more than 2,000 updates.")
             require(ref not in ws.merged_cells and cell.data_type != "f",
                     "Cannot overwrite an existing formula or merged cell.")
+            require(not any(l <= cell.column <= r and t <= cell.row <= b for l, t, r, b in protected),
+                    "Keep table headings and totals unchanged.")
             seen.add(ref)
             if previewing and len(samples) < 10:
                 samples.append({"cell": ref, "before": _value(cell.value), "after": _value(value)})
@@ -242,6 +263,8 @@ def _apply(book, sheet, changes, previewing):
     styles = []
     budget = w.MAX_CELLS
     for item, info in zip(changes, records):
+        if item["kind"] in rules.KINDS:
+            info.update(rules.apply(ws, item))
         if item["kind"] == "style":
             area = layout.target(ws, item)
             info["range"] = area
@@ -265,7 +288,7 @@ def _apply(book, sheet, changes, previewing):
         result.update(preview=samples, truncated=len(seen) > len(samples),
                       calculated={key: _value(val) for key, val in list(calculated.items())[:10]})
     else:
-        result["_expected"] = _fingerprint(book, calculated)
+        result["_expected"] = _fingerprint(book, calculated, retained)
     return result
 
 
@@ -282,7 +305,7 @@ def _calculations(ws, changes):
     return values
 
 
-def _fingerprint(book, calculated):
+def _fingerprint(book, calculated, retained):
     """Compare the reopened values, formulas, styling and layout against in-memory intent."""
     from openpyxl.utils.cell import coordinate_to_tuple
     from openpyxl.utils.datetime import to_excel
@@ -299,10 +322,12 @@ def _fingerprint(book, calculated):
     add({k: float(v) if type(v) in (int, float) else v for k, v in calculated.items()})
     for ws in book:
         add(ws.title, ws.sheet_state, ws.freeze_panes, ws.auto_filter.ref, sorted(map(str, ws.merged_cells.ranges)))
+        for dv in ws.data_validations.dataValidation:
+            add(dict(dv), dv.formula1, dv.formula2)
         for cf in ws.conditional_formatting:
             for rule in cf.rules:
                 dxf = rule.dxf
-                add(str(cf.sqref), rule.type, rule.operator, rule.formula,
+                add(str(cf.sqref), rule.type, rule.operator, rule.formula, rule.priority, rule.stopIfTrue,
                     color(dxf.fill.fgColor) if dxf and dxf.fill else None,
                     color(dxf.font.color) if dxf and dxf.font else None)
         for key, col in sorted(ws.column_dimensions.items()):
@@ -326,6 +351,8 @@ def _fingerprint(book, calculated):
                 cell.alignment.text_rotation, cell.alignment.indent,
                 [(side.style, color(side.color)) if side else None for side in (
                     cell.border.top, cell.border.bottom, cell.border.left, cell.border.right)])
+        if retained:   # the complete chart XML is checked separately, including unnamed or multi-series charts
+            continue
         for graph in ws._charts:
             anchor = graph.anchor
             position = coordinate_to_tuple(anchor) if isinstance(anchor, str) else (
@@ -338,9 +365,19 @@ def _fingerprint(book, calculated):
 def _prepare(store, file_id, sheet, changes, filename=None):
     validate_changes(changes)
     try:
-        with closing(_load(store.read(file_id, {"xlsx"}))) as book:
-            result = _apply(book, sheet, changes, filename is None)
-            if filename is not None:
+        data = store.read(file_id, {"xlsx"})
+        parts = preserve.safe_parts(data)
+        retained = keep.inspect(parts, changes)
+        with closing(_load(data, parts, changes)) as book:
+            result = _apply(book, sheet, changes, filename is None, retained)
+            if retained:
+                raw = keep.restore(book, parts, retained)
+                note = "Existing charts and tables retain their ranges. Refresh chart data in Excel."
+                result["note"] = (result.get("note", "") + " " + note).strip()
+                if filename is not None:
+                    result["_retained"] = retained
+                    result.update(store.save(filename, "xlsx", raw))
+            elif filename is not None:
                 result.update(save_book(store, book, filename))
             return result
     except OfficeError:
@@ -361,11 +398,14 @@ def verify_edit(raw, args, result):
     from openpyxl import load_workbook
     from llmserver.office_verify import check
 
+    retained = result.pop("_retained", None)
+    if retained:
+        check(keep.signature(_xlsx.package(raw)) == retained, "original charts, drawings and tables")
     with closing(load_workbook(BytesIO(raw), keep_links=False)) as book:
         # A renamed sheet has its new name in the saved file.
         ws = worksheet(book, result["sheet"])
         calculated = _calculations(ws, args["changes"])
-        check(_fingerprint(book, calculated) == result.pop("_expected"), "saved values and layout")
+        check(_fingerprint(book, calculated, retained) == result.pop("_expected"), "saved values and layout")
     return "Saved workbook values, layout, chart references and local formulas"
 
 

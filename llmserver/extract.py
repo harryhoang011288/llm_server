@@ -1,4 +1,5 @@
 """Text from uploaded files (PDF, Word, Excel, text)."""
+import io
 import math
 import re
 from typing import Optional
@@ -31,6 +32,10 @@ class FileError(Exception):
 
 class NoPdfText(FileError):
     """A valid PDF that needs explicit scan processing."""
+
+
+class NoImageText(FileError):
+    """A decoded single image that can be kept for explicit Office OCR."""
 
 
 def _decode_text(data: bytes) -> str:
@@ -202,9 +207,21 @@ def extract_text(filename: str, data: bytes) -> str:
         try:
             text = recognize(data)[0].strip()
         except ValueError as exc:
-            raise FileError(str(exc)) from exc
+            text, reason = "", str(exc)
+        else:
+            reason = "No text detected in this image."
         if not text:
-            raise FileError("No text detected in this image.")
+            # Only a fully decoded image may enter the keep-for-OCR path.
+            # Decode here in the resource-limited document worker.
+            from PIL import Image
+            try:
+                with Image.open(io.BytesIO(data), formats=["PNG" if ext == "png" else "JPEG"]) as image:
+                    if image.width * image.height > 12_000_000 or getattr(image, "n_frames", 1) != 1:
+                        raise FileError("Use a single image up to 12 megapixels.")
+                    image.load()
+            except (OSError, ValueError, Image.DecompressionBombError) as exc:
+                raise FileError("Use a readable PNG or JPEG.") from exc
+            raise NoImageText(reason)
         return "[OCR · check against original]\n" + text
     if ext == "pdf":
         return "\n\n".join(f"[Page {i}]\n{t}" for i, t in enumerate(pdf_pages(data), 1) if t)

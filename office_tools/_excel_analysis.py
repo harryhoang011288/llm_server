@@ -9,7 +9,7 @@ import operator
 import re
 from statistics import median
 
-from . import _numbers
+from . import _excel_headers, _excel_quality, _numbers
 from ._mcp_tables import MAX_CELLS, create, index, noted, number, require, table, workbook, worksheet
 from ._mcp_tables import values as cell_values
 
@@ -140,6 +140,12 @@ def _validate(q, kinds):
             require(isinstance(keys, list) and 1 <= len(keys) <= 4 and
                     all(isinstance(k, str) and k.strip() for k in keys) and len(keys) == len(set(keys)),
                     "Use one to four distinct grouping headers.")
+        if "percent_change" in q:
+            change = q["percent_change"]
+            require("group_by" in q and (kind == "sum" or kind == "aggregate" and q.get("operation", "sum") == "sum")
+                    and type(change) in (int, float) and -100 <= change <= 10000,
+                    "Use a grouped sum and a percentage between -100 and 10000.")
+            fields.add("percent_change")
     for prefix in ("", "other_"):
         header = q.get(prefix + "header_row", 1)
         area = q.get(prefix + "cell_range", "")
@@ -197,6 +203,9 @@ def _scenario_options(q):
 
 def validate_analysis(analysis):
     q = analysis
+    if isinstance(q, dict) and q.get("kind") == "rows":
+        validate_query({**q, "kind": "filter"})
+        return
     if isinstance(q, dict) and q.get("kind") == "scenario":
         _scenario_options(q)
         return
@@ -226,8 +235,12 @@ def validate_query(query, other_file_id=""):
         validate_analysis(analysis)
         require(not set(analysis.get("statistics", [])) & {"duplicates", "unique"}, "Choose scalar statistics.")
         return
-    fields = _validate(q, ("filter", "aggregate", "pivot", *_BINARY))
+    fields = _validate(q, ("filter", "aggregate", "pivot", "validate", "clean", *_BINARY))
     kind = q["kind"]
+    if kind in ("validate", "clean") or kind == "consolidate" and "file_ids" in q:
+        require(not other_file_id, "Use other_file_id only for two-source operations.")
+        _excel_quality.validate(q)
+        return
     required = set()
     if kind in _BINARY:
         fields.update(("other_sheet", "other_header_row", "other_cell_range"))
@@ -275,17 +288,23 @@ def _check_cells(rows, headers=()):
 
 
 def _source(store, file_id, sheet, q, prefix=""):
+    return _load_source(store, file_id, sheet, q, prefix)[:3]
+
+
+def _load_source(store, file_id, sheet, q, prefix="", *, resolve_headers=False):
     options = {key: q[prefix + key] for key in ("header_row", "cell_range") if prefix + key in q}
     if q.get("arithmetic"):
         options["arithmetic"] = True
     headers, rows = table(store, file_id, sheet, **options)
     _check_cells(rows, headers)
     columns = _Columns(headers, rows, q.get("locale", ""))
+    if resolve_headers:
+        q = _excel_headers.resolve(headers, q, columns.notes)
     if "filters" in q:
         rules = [(index(headers, c["column"]), _condition(c, q.get("locale"), columns)) for c in q["filters"]]
         match = any if q.get("match") == "any" else all
         rows = [r for r in rows if match(test(r[pos]) for pos, test in rules)]
-    return headers, rows, columns
+    return headers, rows, columns, q
 
 
 def _plain(n):
@@ -305,7 +324,7 @@ def _styles(q, op, columns):
     return columns.style(q["column"]), columns.style(q["total_column"]) if "total_column" in q else ""
 
 
-def _stat(values, op, styles, totals=None):
+def _stat(values, op, styles, totals=None, change=None):
     present = [v for v in values if v not in _BLANK]
     if op == "count":
         return len(present)
@@ -313,6 +332,8 @@ def _stat(values, op, styles, totals=None):
         return len(set(map(_identity, present)))
     require(present, "No nonblank values to analyze.")
     numbers = [_typed(v, "number", styles[0]) for v in present]
+    if change is not None:
+        return _plain(sum(numbers) * (1 + number(change) / 100))
     if op in ("growth", "percentage"):
         if op == "growth":
             require(len(numbers) >= 2, "Growth requires at least two values.")
@@ -336,6 +357,8 @@ def _group(headers, rows, q, op, columns):
     groups = defaultdict(lambda: defaultdict(list))
     labels = {}
     default_label = f"{op.title()} of {q['column']}"
+    if "percent_change" in q:
+        default_label = f"Projected sum of {q['column']} ({q['percent_change']:+}%)"
     for row in rows:
         key = tuple(_identity(row[i]) for i in positions)
         label = row[pivot] if pivot is not None else default_label
@@ -353,7 +376,8 @@ def _group(headers, rows, q, op, columns):
             members = buckets.get(label)
             if members:
                 result.append(_stat([r[value] for r in members], op, styles,
-                                    [r[total] for r in members] if total is not None else None))
+                                    [r[total] for r in members] if total is not None else None,
+                                    q.get("percent_change")))
             else:
                 result.append(None)
         out.append(result)
@@ -434,7 +458,7 @@ def _range_analysis(store, file_id, sheet, q):
             "units": {name: _RANGE_UNITS.get(name, "source cell values") for name in statistics}, **noted(*notes)}
 
 
-def _scenario(store, file_id, sheet, q):
+def _scenario(store, file_id, sheet, q, resolve_headers):
     from openpyxl.utils import get_column_letter
 
     bounds = _scenario_options(q)
@@ -448,7 +472,7 @@ def _scenario(store, file_id, sheet, q):
         costs = None
         source = {"sheet": title, "range": q["range"]}
     else:
-        headers, rows, columns = _source(store, file_id, sheet, q)
+        headers, rows, columns, q = _load_source(store, file_id, sheet, q, resolve_headers=resolve_headers)
 
         def read(name):
             pos, style = index(headers, name), columns.style(name)
@@ -481,15 +505,20 @@ def _scenario(store, file_id, sheet, q):
             "preview_truncated": len(preview["rows"]) < len(amounts), **noted(*notes)}
 
 
-def analyze(store, file_id, sheet, analysis):
+def analyze(store, file_id, sheet, analysis, *, resolve_headers=True):
     """Read only. Never calls save, even when the result is a grouped table."""
     q = analysis
+    if isinstance(q, dict) and q.get("kind") == "rows":
+        # Use the same validated limits and ordering as an export, without publishing a file.
+        rows, meta = _export_rows(store, file_id, sheet, {**q, "kind": "filter"}, "", resolve_headers=resolve_headers)
+        return {"kind": "rows", "matched_rows": meta["matched_rows"], **_preview(rows[0], rows[1:]),
+                **({"note": meta["note"]} if "note" in meta else {})}
     if isinstance(q, dict) and q.get("kind") == "scenario":
-        return _scenario(store, file_id, sheet, q)
+        return _scenario(store, file_id, sheet, q, resolve_headers)
     if isinstance(q, dict) and q.get("kind") == "range":
         return _range_analysis(store, file_id, sheet, q)
     validate_analysis(q)
-    headers, rows, columns = _source(store, file_id, sheet, q)
+    headers, rows, columns, q = _load_source(store, file_id, sheet, q, resolve_headers=resolve_headers)
     result = _analysis(headers, rows, columns, q)
     return {**result, **noted(*columns.notes)}
 
@@ -509,7 +538,8 @@ def _analysis(headers, rows, columns, q):
         return {**result, **_preview(["Column", "Missing", "Numeric", "Distinct", "Min", "Max", "Mean", "Median"], report)}
     result["column"] = q["column"]
     if "group_by" in q:
-        return {**result, **_preview(*_group(headers, rows, q, kind, columns))}
+        return {**result, **_preview(*_group(headers, rows, q, kind, columns)),
+                **({"percent_change": q["percent_change"]} if "percent_change" in q else {})}
     values = [r[col] for r in rows]
     if kind == "lookup":
         preview = _preview([q["column"]], values)
@@ -607,7 +637,7 @@ def _distinct_sources(store, file_id, sheet, q):
 
 def _export_result(store, file_id, sheet, analysis):
     """Recompute from the owned source. Never export assistant prose or truncated row previews."""
-    data = analyze(store, file_id, sheet, analysis)
+    data = analyze(store, file_id, sheet, analysis, resolve_headers=False)
     notes = [data.get("note", "").removesuffix(".")]
     if data["kind"] == "scenario":
         keys = ["percent", "count", "current_total", "projected_total", "change", "projected_mean",
@@ -618,17 +648,24 @@ def _export_result(store, file_id, sheet, analysis):
     return ["Column", data["kind"]], [[data["column"], data["value"]]], notes
 
 
-def _export_rows(store, file_id, sheet, query, other_file_id):
+def _export_rows(store, file_id, sheet, query, other_file_id, *, resolve_headers=False):
     validate_query(query, other_file_id)
     q = query
-    if q["kind"] in _BINARY and (not other_file_id or file_id == other_file_id):
+    multiple = q["kind"] == "consolidate" and "file_ids" in q
+    if q["kind"] in _BINARY and not multiple and (not other_file_id or file_id == other_file_id):
         _distinct_sources(store, file_id, sheet, q)
-    if q["kind"] == "result":
+    if multiple:
+        headers, rows = _excel_quality.consolidate(store, file_id, sheet, q)
+        notes = []
+    elif q["kind"] == "result":
         headers, rows, notes = _export_result(store, file_id, sheet, q["analysis"])
     else:
-        headers, rows, columns = _source(store, file_id, sheet, q)
+        headers, rows, columns, q = _load_source(store, file_id, sheet, q, resolve_headers=resolve_headers)
         notes = columns.notes
-    if q["kind"] in _BINARY:
+    if q["kind"] in ("clean", "validate"):
+        export = _excel_quality.clean if q["kind"] == "clean" else _excel_quality.issues
+        headers, rows = export(headers, rows, columns, q)
+    elif q["kind"] in _BINARY and not multiple:
         other = _source(store, other_file_id or file_id, q.get("other_sheet", ""), q, "other_")
         headers, rows = _combine((headers, rows, columns), other, q)
         notes = notes + other[2].notes

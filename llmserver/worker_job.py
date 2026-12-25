@@ -6,7 +6,7 @@ from pathlib import Path
 import secrets
 import sys
 
-from .extract import extract_text, page_picture, MAX_FILE_BYTES, MAX_FILE_CHARS, NoPdfText
+from .extract import extract_text, page_picture, MAX_FILE_BYTES, MAX_FILE_CHARS, NoImageText, NoPdfText
 from .workers import MEMORY
 
 
@@ -61,5 +61,6 @@ if __name__ == "__main__":
     try:
         response = run(folder, json.loads((folder / "request").read_bytes()))
     except BaseException as exc:
-        response = {"error": str(exc)[:500] or type(exc).__name__, "ocr": isinstance(exc, NoPdfText)}
+        response = {"error": str(exc)[:500] or type(exc).__name__, "ocr": isinstance(exc, NoPdfText),
+                    "image_ocr": isinstance(exc, NoImageText)}
     (folder / "response").write_text(json.dumps(response, ensure_ascii=False), encoding="utf-8")

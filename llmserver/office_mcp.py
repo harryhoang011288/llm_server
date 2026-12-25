@@ -162,6 +162,8 @@ def public_schema(name, allowed):
                 needed = {"file_id", "group_by", "metric"}
         if op == "pdf_ocr":
             props["page_number"]["minimum"] = 1
+        if op == "ppt_edit_slide" and "ppt_speaker_notes" not in allowed:
+            props.pop("notes", None)
         variants[op] = props, needed
     if "data_filter" in variants and "data_aggregate" in variants:
         variants["data_aggregate"][0]["filter"] = variants["data_filter"][0]["filter"]
@@ -403,6 +405,17 @@ def invoke(user, name, arguments, store, selection=office_catalog.CLASSIC):
                 and arguments["query"].get("kind") == "result" and "data_analyze" not in allowed):
             raise OfficeError("PERMISSION_DENIED", "Analysis unavailable.")
         validate_operation(op, arguments)
+        if op == "ppt_edit_slide" and arguments.get("notes") and "ppt_speaker_notes" not in allowed:
+            raise OfficeError("PERMISSION_DENIED", "Slide notes unavailable.")
+        if op in ("ppt_insert_chart", "file_convert"):
+            key = "chart_file_id" if op == "ppt_insert_chart" else "file_id"
+            ext = office_catalog.extension(store, arguments[key])
+            need = ({"xlsx": "excel_read", "pptx": "ppt_read"}.get(ext) if op == "file_convert"
+                    else "chart_create" if ext in ("csv", "tsv", "xlsx") else None)
+            # These are source permissions. A restricted tool list can still expose
+            # the converter without advertising a standalone reader.
+            if need and need not in shared.TOOLS.office_operations(user):
+                raise OfficeError("PERMISSION_DENIED", "Source operation unavailable.")
         if not shared.OFFICE_WORKER:
             raise OfficeError("WORKER_UNAVAILABLE", "Office worker unavailable.")
         prepared = getattr(store, "prepared", None)

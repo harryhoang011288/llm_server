@@ -154,8 +154,14 @@ class OfficeChat:
             # An unbound, read-only whole-table question may still be answerable with analyze_table.
             # Keep previews, explicit targets, declined grants and ambiguous file scopes in the planner.
             if instance.requested == {"data_analyze"}:
-                if (not instance.blocked and not instance.advanced and len(files) == 1
-                        and "analyze_table" in helper_names and not allow_writers(_latest(messages))
+                # A plain "total by category" is also available in normal
+                # chat. Qualified groups and named sources stay with MCP.
+                analysis = instance.advanced[1]["analysis"] if instance.advanced else {}
+                simple_group = (analysis.get("group_by") and analysis.keys() <= {"kind", "column", "group_by", "arithmetic"}
+                                and not instance.advanced[2] and not instance.advanced[1].get("sheet")
+                                and analysis["kind"] in ("sum", "mean"))
+                if (not instance.blocked and (not instance.advanced or simple_group) and len(files) == 1
+                        and "analyze_table" in helper_names and (simple_group or not allow_writers(_latest(messages)))
                         and not office_scope.PREVIEW.search(_latest(messages))
                         and not office_cells.ranges(mask_literals(instance.question))
                         and instance.chat_can(messages, helper_names, {f["id"] for f in uploads})):
@@ -274,6 +280,16 @@ class OfficeChat:
         instance.attached = "</file>" in str(messages[-1].get("content", ""))
         instance.body = messages[-1].get("content", "")
         instance.results = {}
+        # Check compound grants before a preceding step can publish a partial
+        # workflow. The MCP gateway repeats the checks using the actual IDs.
+        if "ppt_insert_chart" in instance.requested and office_actions.NATIVE_CHART.search(mask_literals(instance.question)):
+            instance.blocked |= "chart_create" not in tools
+        if "file_convert" in instance.requested and not instance.requested & (
+                office_actions.WRITERS["docx"] | {"meeting_minutes", "document_translate", "executive_report"}):
+            for source in instance.sources("file_convert"):
+                need = {"xlsx": "excel_read", "pptx": "ppt_read"}.get(ext(source))
+                if need and need not in tools:
+                    instance.blocked = True
         return instance
 
     def sources(self, name):
@@ -290,7 +306,13 @@ class OfficeChat:
                     return [self.results[prior]]
         formats = INPUTS.get(name)
         if name == "file_convert" and not re.search(r"\b(txt|plain text|văn bản thuần)\b", self.question, re.I):
-            formats = {"docx"}
+            formats = {"docx", "xlsx", "pptx"}
+            if not named_files(self.question.casefold(), self.files):
+                cues = {"xlsx": r"\b(xlsx|excel|workbook|spreadsheet|bảng tính|sổ tính)\b",
+                        "pptx": r"\b(pptx|powerpoint|presentation|deck|trình chiếu|thuyết trình)\b",
+                        "docx": r"\b(docx|word)\b"}
+                text = mask_literals(self.question)
+                formats = {suffix for suffix, pattern in cues.items() if re.search(pattern, text, re.I)} or formats
         files = [f for f in self.files if not formats or ext(f) in formats]
         question = (office_cells.source_text(self.question) if name == "excel_write" else self.question).casefold()
         named = named_files(question, files)
@@ -745,6 +767,8 @@ class OfficeChat:
             if saved:
                 used = {f["id"] for f in self.files} | {d.get("file_id") for d in self.results.values()}
                 target = args.get("target")
+                if name == "pdf_split" and args.get("single_pdf"):
+                    target = "pdf"
                 if name == "document_translate":
                     target = next(ext(f) for f in self.files if f["id"] == args["file_id"])
                 if not office_plan.valid_output(name, result, used, target):

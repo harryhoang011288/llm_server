@@ -8,7 +8,7 @@ from fastapi.responses import FileResponse
 from . import state as shared
 from .api_generation import prepare_input
 from .workers import document
-from .extract import MAX_FILE_BYTES, FileError, NoPdfText, MAX_FILE_CHARS, table_preview
+from .extract import MAX_FILE_BYTES, FileError, NoImageText, NoPdfText, MAX_FILE_CHARS, table_preview
 from .tool_files import FileStore
 
 
@@ -29,9 +29,11 @@ def register(app, deps):
         try:
             text = await prepare_input(request, document, file.filename or "file", data)
         except FileError as e:
-            if (keep and shared.FILES and shared.TOOLS and isinstance(e, NoPdfText)
-                    and "pdf_ocr" in shared.TOOLS.office_operations(user)):
+            operations = shared.TOOLS.office_operations(user) if keep and shared.FILES and shared.TOOLS else {}
+            if isinstance(e, NoPdfText) and "pdf_ocr" in operations:
                 text = "[PDF without selectable text. Use PDF OCR to read scanned pages.]"
+            elif isinstance(e, NoImageText) and ("pdf_ocr" in operations or "invoice_extract" in operations):
+                text = "[Image without extracted text. Request OCR or invoice extraction to read it.]"
             else:
                 raise HTTPException(status_code=400, detail=str(e))
         truncated = len(text) > MAX_FILE_CHARS

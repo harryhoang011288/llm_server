@@ -22,11 +22,11 @@ _FILE = (r"(?:(?:a|an|one|the|mot|their own) )?(?:(?:new|separate|different|anot
          r"(?:(?:excel |\.?xlsx )?(?:file|workbook|spreadsheet|copy)|(?:tep|file|ban sao|ban|so tinh|bang tinh)"
          r"(?: (?:excel|\.?xlsx))?|excel|\.?xlsx|@)(?: \(\.?xlsx\)| in xlsx format)?(?: (?:moi|rieng|khac|thu hai)){0,2}"
          r"(?:(?: (?:called|named|as|ten|co ten la)|,)? @)?")
-_CUE = re.compile(r"\b(?:export|save|write|put|extract|give|get|filter|keep|copy|select|split|pull|create|make|generate|"
+_CUE = re.compile(r"\b(?:export|save|send back|write|put|extract|give|get|filter|keep|copy|select|split|pull|create|make|generate|"
                   r"need|want|like|xuat|luu|loc|tach|trich|cho|chon|tao|lay|can|muon|xin|chep)\b")
 _START = re.compile(
     r"(?:(?:please|can you|could you|would you|please help me|ban|hay|vui long|co the|nho ban|only|chi) ){0,3}"
-    r"(export|save|write|put|extract|copy|select|split out|pull|filter(?: and (?:save|export))?|keep|create|generate|"
+    r"(export|save|write|put|extract|copy|select|split out|pull|send back|filter(?: and (?:save|export))?|keep|create|generate|"
     r"make|give me|get me|(?:can|could) i (?:get|have)|(?:i|we) (?:need|want|would like)|i['’]d like|"
     r"xuat|luu|loc|tach|trich(?: xuat)?|tao|lay|chep|chon|cho (?:toi|minh)(?: xin)?|(?:toi|minh) (?:muon|can|xin)) "
     r"(?:(?:me|for me|giup (?:toi|minh)|cho (?:toi|minh)|rieng|ra|thanh|sang|them|het|co|dung) ){0,3}")
@@ -34,7 +34,7 @@ _FILE_FIRST = re.compile(rf"{_FILE} (?:with|containing|that contains|that includ
                          r"(?:chi )?(?:gom|co|chua|lay|giu lai|bao gom|cho|liet ke|tu ket qua loc)) ")
 _FILE_LAST = re.compile(
     r"[,.;]? (?:(?:and then |then |and |roi |va |sau do )?(?:save|export|copy|put|xuat|luu|ghi|tach|tao|gop) "
-    r"(?:(?:(?:the |those )?(?:matches|matching (?:rows|records)|filtered rows|rows|results?|it|them)|"
+    r"(?:(?:cho (?:minh|toi)|(?:the |those )?(?:matches|matching (?:rows|records)|filtered rows|rows|results?|it|them)|"
     r"(?:cac |nhung )?(?:dong|hang|ket qua|ban ghi|chuyen|don|lop)(?: (?:do|phu hop|nay|dat ca hai dieu kien))?) )?"
     r"(?:(?:separately|rieng) )?)?"
     rf"(?:(?:in|as|to|into|sang|thanh|vao|ra|ra thanh) |(?:use|roi cho (?:minh|toi)) ){_FILE}$")
@@ -46,7 +46,7 @@ _SHEET = re.compile(
     rf"(?:(?:sheet|worksheet|tab|trang tinh|trang) ({_LABEL})|({_LABEL}) (?:sheet|worksheet|tab))")
 _SHORT_TAB = re.compile(rf"\b(?:on|in|from|tu|ben) ({_LABEL})(?= (?:where|with|whose|co|ma|khi|loc)\b|, )")
 _ROWS = re.compile(
-    r"(?:(?:only|just|all|the|matching|filtered|chi|giu|lay|cac|nhung|tat ca) ){0,5}"
+    r"(?:(?:only|just|all|the|matching|filtered|chi|giu|lay|cac|nhung|tat ca|toan bo) ){0,5}"
     r"(?:upcoming )?"
     rf"(?:({_LABEL}) (?=rows |records |entries ))?"
     r"(?:(?:rows?|records?|entries|items|orders|trips|classes|products|transactions|sales|"
@@ -60,7 +60,7 @@ _OPS = {
            r"lon hon hoac bang|it nhat(?: la)?|khong duoi|tu ngay",
     "lte": r"<=|≤|(?:is )?(?:less than or equal to|at most|no more than|on or before|no later than)|"
            r"muon nhat(?: la)?|nho hon hoac bang|toi da(?: la)?|khong qua|den het ngay",
-    "gt": r">|(?:is )?(?:above|over|greater than|more than|higher than|(?:strictly )?after)|exceeds|lon hon|cao hon|tren|hon|sau(?: ngay)?",
+    "gt": r">|(?:is )?(?:above|over|greater than|more than|higher than|(?:strictly )?after)|exceeds|vuot(?: qua)?|lon hon|cao hon|tren|hon|sau(?: ngay)?",
     "lt": r"<|(?:is )?(?:below|under|less than|lower than|before)|precedes|nho hon|thap hon|duoi|truoc(?: ngay)?",
     "ne": r"!=|<>|is not|does not equal|khong bang|khac(?: voi)?",
     "eq": r"==|=|(?:is )?equal to|equals|is|(?:co gia tri )?la|bang|vao ngay",
@@ -151,6 +151,16 @@ def _clause(text, words, vi, pos, implicit, alternative):
     column = _original(text, match, 1)
     return match.end(), [_predicate(column, op, _original(text, match, group), match[group], vi)
                          for op, group in pairs]
+
+
+def predicates(text, vi):
+    """Reuse the same complete, typed comparison grammar for inline calculations."""
+    if "·" in text:
+        return
+    words = fold(LITERAL.sub(lambda m: "·"*len(m[0]), text))
+    if query := _conditions(text, words, vi, ""):
+        query.pop("kind")
+        return query
 
 
 def _conditions(text, words, vi, intro):

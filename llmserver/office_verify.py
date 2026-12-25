@@ -137,12 +137,23 @@ def spreadsheet(buf, op, args, result, store):
         book.close()
 
 
+def _selected_pages(store, args, pages):
+    from office_tools._mcp_reports import pdf as original
+    source = original(store, args["file_id"])
+    for page, n in zip(pages, args["pages"], strict=True):
+        before = source.pages[n-1]
+        check(page.rotation % 360 == (before.rotation + args.get("rotate", 0)) % 360 and
+              page.extract_text() == before.extract_text(), "selected page content and rotation")
+
+
 def artifact(store, op, args, result, ext, raw):
     from .extract import MAX_FILE_BYTES
     check(0 < len(raw) <= MAX_FILE_BYTES, "file size")
     expected = FORMAT[op]
     if op == "file_convert":
         expected = args["target"]
+    if op == "pdf_split" and args.get("single_pdf"):
+        expected = "pdf"
     if op == "document_translate":
         expected = Path(store.get(args["file_id"])["name"]).suffix.lower()[1:]
     check(ext == expected, "requested format")
@@ -173,6 +184,14 @@ def artifact(store, op, args, result, ext, raw):
                 check(actual == [["" if v is None else str(v) for v in row] for row in [cols, *rows]], "report values")
         if op == "word_edit" and args["paragraph"]:
             check(doc.paragraphs[args["paragraph"]-1].text == args["text"], "edited paragraph")
+        if op == "word_edit" and args.get("target"):
+            from office_tools._mcp_reports import word
+            from office_tools._mcp_word import paragraphs, structural_target
+            check(structural_target(doc, args["target"]).text == args["text"], "edited Word target")
+            source = word(store, args["file_id"])
+            target = structural_target(source, args["target"])
+            expected = [args["text"] if p._p is target._p else p.text for p in paragraphs(source)]
+            check([p.text for p in paragraphs(doc)] == expected, "preserved document and table text")
         if op in ("word_find_replace", "document_translate"):
             from office_tools._mcp_word import paragraphs
             saved = [p.text for p in paragraphs(doc)]
@@ -211,28 +230,50 @@ def artifact(store, op, args, result, ext, raw):
             saved = [p.text for s in slides for p in slide_paragraphs(s.shapes) if p.text.strip()]
             check(saved == args["translations"], "translated slide text")
         if "slide" in args:
-            slide = slides[args["slide"]-1]
-            if args.get("title"):
-                check(slide.shapes.title.text.rstrip("\n") == args["title"].rstrip("\n"), "edited title")
-            if args.get("body"):
-                check(any(p.has_text_frame and p.text.rstrip("\n") == args["body"].rstrip("\n")
-                          for p in slide.placeholders), "edited body")
-            if op in ("ppt_speaker_notes", "ppt_insert_chart"):
-                from office_tools._mcp_ppt import load, slide_data
-                source = load(store, args["file_id"]).slides
+            position = args.get("move_to") or args["slide"]
+            slide = slides[position-1]
+            if op in ("ppt_speaker_notes", "ppt_insert_chart", "ppt_edit_slide"):
+                from office_tools._mcp_ppt import body_placeholder, load, shape_text, slide_data
+                source = list(load(store, args["file_id"]).slides)
                 check(len(source) == len(slides), "preserved slide count")
+                if args.get("move_to"):
+                    source.insert(position-1, source.pop(args["slide"]-1))
                 for number, (before, after) in enumerate(zip(source, slides), 1):
+                    check(before.slide_id == after.slide_id, "slide order")
                     expected = slide_data(before)
-                    if op == "ppt_speaker_notes" and number == args["slide"]:
+                    if args.get("notes") and number == position:
                         expected["notes"] = args["notes"]
-                    check(slide_data(after) == expected, "slide content and speaker notes")
+                    actual = slide_data(after)
+                    if op == "ppt_edit_slide" and number == position:
+                        check(actual["notes"] == expected["notes"], "slide notes")
+                        changes = {}
+                        if args.get("title"):
+                            changes[before.shapes.title.shape_id] = args["title"]
+                        if args.get("body"):
+                            changes[body_placeholder(before).shape_id] = args["body"]
+                        check(len(before.shapes) == len(after.shapes), "preserved slide shapes")
+                        for old, new in zip(before.shapes, after.shapes):
+                            check(old.shape_id == new.shape_id, "slide shape order")
+                            if old.shape_id in changes:
+                                check(new.text.rstrip("\n") == changes[old.shape_id].rstrip("\n"), "edited placeholder")
+                            else:
+                                check(list(shape_text([old])) == list(shape_text([new])), "other slide content")
+                        continue
+                    check(actual == expected, "slide content and speaker notes")
             if op == "ppt_insert_chart":
-                check(slide.shapes[-1].image.blob == store.read(args["chart_file_id"], {"png"}), "chart bytes")
+                if Path(store.get(args["chart_file_id"])["name"]).suffix.lower() == ".png":
+                    check(slide.shapes[-1].image.blob == store.read(args["chart_file_id"], {"png"}), "chart bytes")
+                else:
+                    from office_tools._mcp_ppt import verify_native_chart
+                    verify_native_chart(slide.shapes[-1], store, args["chart_file_id"])
         return f"{len(slides)} slides and requested elements"
     if ext == "pdf":
         from pypdf import PdfReader
         pdf = PdfReader(buf)
         check(not pdf.is_encrypted and len(pdf.pages), "readable pages")
+        if op == "pdf_split":
+            check(len(pdf.pages) == len(args["pages"]), "selected page count")
+            _selected_pages(store, args, pdf.pages)
         if op == "pdf_merge":
             from office_tools._mcp_reports import pdf as original
             check(len(pdf.pages) == sum(len(original(store, fid).pages) for fid in args["file_ids"]), "merged pages")
@@ -271,8 +312,15 @@ def artifact(store, op, args, result, ext, raw):
                   "archive integrity")
             if op == "pdf_split":
                 from pypdf import PdfReader
-                check(names == [f"Page-{n:03}.pdf" for n in args["pages"]] and all(
-                    len(PdfReader(BytesIO(package.read(n))).pages) == 1 for n in names), "split PDF pages")
+                check(names == [f"Page-{n:03}.pdf" for n in args["pages"]], "split PDF pages")
+
+                def selected():
+                    for name in names:
+                        pages = PdfReader(BytesIO(package.read(name))).pages
+                        check(len(pages) == 1, "individual PDF page count")
+                        yield pages[0]
+
+                _selected_pages(store, args, selected())
             if op == "office_package_files":
                 check(len(names) == len(args["file_ids"]), "archive members")
                 for name, fid in zip(names, args["file_ids"]):

@@ -4,7 +4,7 @@ import os
 import shutil
 import subprocess
 import threading
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import Field
 
@@ -21,39 +21,62 @@ Terms = Annotated[list[Annotated[str, Field(min_length=1, max_length=150)]], Fie
 
 
 @tool(writes=True)
-def pdf_split(store, file_id: FileId, pages: Pages, filename: str = "Pages.zip"):
-    """Extract selected 1-based pages to individual PDFs in one ZIP. Supply up to 50 distinct pages."""
+def pdf_split(store, file_id: FileId, pages: Pages, filename: str = "Pages.zip", single_pdf: bool = False,
+              rotate: Annotated[int, Field(ge=0, le=270, multiple_of=90)] = 0):
+    """Export up to 50 distinct 1-based pages in order as a ZIP or one PDF. Rotate clockwise by quarter turns."""
     from pypdf import PdfWriter
     reader = pdf(store, file_id)
     require(len(set(pages)) == len(pages) and all(1 <= n <= len(reader.pages) for n in pages),
             f"Choose distinct pages from 1 to {len(reader.pages)}.")
 
-    def entries():
-        for n in pages:
-            writer = PdfWriter()
-            writer.add_page(reader.pages[n-1])
-            out = io.BytesIO()
-            writer.write(out)
-            yield f"Page-{n:03}.pdf", out.getvalue()
-    return archive(store, filename, entries())
+    def extract(numbers):
+        writer = PdfWriter()
+        for n in numbers:
+            page = writer.add_page(reader.pages[n-1])
+            if rotate:
+                page.rotate(rotate)
+        out = io.BytesIO()
+        writer.write(out)
+        return out.getvalue()
+
+    if single_pdf:
+        name = "Pages.pdf" if filename == "Pages.zip" else filename
+        return {**store.save(name, "pdf", extract(pages)), "count": len(pages)}
+    return archive(store, filename, ((f"Page-{n:03}.pdf", extract([n])) for n in pages))
 
 
 @tool(writes=True)
 def pdf_extract_tables(store, file_id: FileId, page_number: int = 1, table_number: int = 1,
-                       filename: str = "Table.xlsx"):
-    """Extract a ruled, selectable-text PDF table to Excel. Page and table numbers start at 1."""
+                       filename: str = "Table.xlsx", end_page: int | None = None):
+    """Export a ruled text table to Excel. For up to 20 consecutive pages, require matching repeated headers."""
     import pdfplumber
     raw = store.read(file_id, {"pdf"})
-    require(1 <= page_number <= len(pdf(store, file_id).pages), "Choose an existing page.")
-    with pdfplumber.open(io.BytesIO(raw), pages=[page_number]) as doc:
-        page = doc.pages[0]
-        require(len(page.edges) < 3000, "Page has too many lines to analyze.")
-        tables = page.extract_tables()
-        require(1 <= table_number <= len(tables), f"Found {len(tables)} ruled tables on page {page_number}.")
-        rows = tables[table_number-1]
-        require(rows and len(rows) <= 2000 and max(map(len, rows)) <= 100 and any(any(r) for r in rows),
-                "Choose a text table up to 2000 rows and 100 columns.")
-        return {**create(store, rows, filename), "row_count": len(rows)}
+    last = page_number if end_page is None else end_page
+    require(1 <= page_number <= last <= len(pdf(store, file_id).pages) and last-page_number < 20,
+            "Choose 1–20 existing consecutive pages in ascending order.")
+    rows = []
+    with pdfplumber.open(io.BytesIO(raw), pages=list(range(page_number, last+1))) as doc:
+        require(len(doc.pages) == last-page_number+1, "Could not read every requested page.")
+        for n, page in enumerate(doc.pages, page_number):
+            require(len(page.edges) < 3000, "Page has too many lines to analyze.")
+            tables = page.extract_tables()
+            require(1 <= table_number <= len(tables), f"Found {len(tables)} ruled tables on page {n}.")
+            data = tables[table_number-1]
+            require(data and len(data) <= 2000 and max(map(len, data)) <= 100 and any(any(r) for r in data),
+                    "Choose a text table up to 2000 rows and 100 columns.")
+            if last == page_number:
+                rows = data
+            else:
+                header = [" ".join((v or "").split()) for v in data[0]]
+                require(all(header) and len(header) < 100 and len(set(header + ["Source page"])) == len(header)+1
+                        and len(data) > 1 and all(len(r) == len(header) for r in data),
+                        f"Use a complete table with unique headers and up to 99 columns on page {n}.")
+                if not rows:
+                    rows.append([*header, "Source page"])
+                require(rows[0][:-1] == header, f"Table headers differ on page {n}. Export this page separately.")
+                require(len(rows)+len(data)-1 <= 2000, "Extract up to 2000 rows including the header.")
+                rows.extend([*r, n] for r in data[1:])
+    return {**create(store, rows, filename), "row_count": len(rows)}
 
 
 def render(page):
@@ -67,35 +90,74 @@ def render(page):
 
 
 @tool
-def pdf_ocr(store, file_id: FileId, page_number: int = 1):
-    """Recognize text on a scanned PDF page locally. Pages start at 1. Check against the image."""
-    return recognize_page(store, file_id, page_number)
+def pdf_ocr(store, file_id: FileId, page_number: int = 1, language: Literal["auto", "en", "vi", "en+vi"] = "auto"):
+    """Read one scanned PDF page, PNG or JPEG locally. Auto uses available language packs. Check against the image."""
+    return recognize_page(store, file_id, page_number, language)
 
 
-def recognize_page(store, file_id, page_number):
-    raw = store.read(file_id, {"pdf"})
-    require(1 <= page_number <= len(pdf(store, file_id).pages), "Choose an existing page.")
-    if os.name == "nt":
+def _ocr_image(raw):
+    from PIL import Image, ImageOps
+    buf = io.BytesIO()
+    with Image.open(io.BytesIO(raw), formats=["PNG", "JPEG"]) as image:
+        require(image.width * image.height <= 12_000_000 and getattr(image, "n_frames", 1) == 1,
+                "Use a single PNG or JPEG of up to 12 megapixels.")
+        ImageOps.exif_transpose(image).convert("RGB").save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _tesseract(png, language):
+    executable = shutil.which("tesseract")
+    if not executable:
+        raise OfficeError("OCR_UNAVAILABLE", "Install Tesseract and the requested English or Vietnamese data.")
+    try:
+        packs = subprocess.run([executable, "--list-langs"], capture_output=True, timeout=5, check=True)
+        available = set(packs.stdout.decode("utf-8", "replace").splitlines())
+        langs = {"en": "eng", "vi": "vie"}
+        wanted = [k for k in langs if langs[k] in available] if language == "auto" else language.split("+")
+        if not wanted or any(langs[k] not in available for k in wanted):
+            raise OfficeError("OCR_UNAVAILABLE", "Check installed Tesseract language data for English (eng) and Vietnamese (vie).")
+        process = subprocess.run([executable, "stdin", "stdout", "-l", "+".join(langs[k] for k in wanted),
+                                  "-c", "tessedit_create_tsv=1"], input=png, capture_output=True, timeout=30, check=True)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise OfficeError("OCR_UNAVAILABLE", "Local OCR failed or timed out. Check the language packs.") from exc
+    # Use word records only. Keep line breaks for labelled invoice fields.
+    lines, scores = {}, []
+    for line in process.stdout.decode("utf-8", "replace").splitlines():
+        fields = line.split("\t", 11)
+        if len(fields) == 12 and fields[0] == "5" and fields[11].strip():
+            lines.setdefault(tuple(fields[1:5]), []).append(fields[11].strip())
+            scores.append(float(fields[10]))
+    confidence = round(sum(scores)/len(scores), 1) if scores else None
+    return "\n".join(" ".join(words) for words in lines.values()), "+".join(wanted), confidence
+
+
+def recognize_page(store, file_id, page_number, language="auto"):
+    is_pdf = store.get(file_id)["name"].lower().endswith(".pdf")
+    if is_pdf:
+        raw = store.read(file_id, {"pdf"})
+        require(1 <= page_number <= len(pdf(store, file_id).pages), "Choose an existing page.")
+    else:
+        require(page_number == 1, "Use page 1 for a single image.")
+        raw = _ocr_image(store.read(file_id, {"png", "jpg", "jpeg"}))
+    if os.name == "nt" and language == "auto":
         from llmserver.windows_ocr import recognize
         try:
-            text = recognize(raw, [page_number-1])[page_number-1]
+            text = recognize(raw, [page_number-1] if is_pdf else None)[page_number-1]
         except ValueError as exc:
             raise OfficeError("OCR_UNAVAILABLE", str(exc)) from exc
+        language, confidence = "Windows profile", None
     else:
-        import pypdfium2 as pdfium
-        executable = shutil.which("tesseract")
-        if not executable:
-            raise OfficeError("OCR_UNAVAILABLE", "Install Tesseract with English language data on the server.")
-        buf = io.BytesIO()
-        with _pdfium, pdfium.PdfDocument(raw) as doc:
-            render(doc[page_number-1]).save(buf, format="PNG")
-        process = subprocess.run([executable, "stdin", "stdout", "-l", "eng"], input=buf.getvalue(),
-                                 capture_output=True, timeout=30)
-        require(process.returncode == 0, "Check Tesseract English language data.")
-        text = process.stdout.decode("utf-8", "replace")
+        if is_pdf:
+            import pypdfium2 as pdfium
+            buf = io.BytesIO()
+            with _pdfium, pdfium.PdfDocument(raw) as doc:
+                render(doc[page_number-1]).save(buf, format="PNG")
+            raw = buf.getvalue()
+        text, language, confidence = _tesseract(raw, language)
     text = text.strip()
     require(text, "No text recognized on this page.")
-    return {"text": text[:6000], "page": page_number, "truncated": len(text) > 6000}
+    return {"text": text[:6000], "page": page_number, "truncated": len(text) > 6000,
+            "language": language, "mean_word_confidence": confidence}
 
 
 @tool(writes=True)

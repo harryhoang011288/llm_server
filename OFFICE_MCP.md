@@ -132,7 +132,15 @@ filter and aggregate permissions are needed to group a subset. The host
 checks available headers and asks for clarification on ambiguous comparisons.
 Keep numeric thresholds unscaled and use a decimal point. Both query modes
 create files, so a reply-only constraint can leave the request unanswered.
-Profiling counts missing and numeric entries per column.
+Profiling counts missing and numeric entries per column. For a read-only answer,
+try “Show rows here where Units > 5” or “Cho mình xem các dòng có Units > 5”.
+“Show total Units by Region after a 12% increase” and “Tổng Units theo Region sau khi
+tăng 12%” return projected group totals. These questions leave the attachment unchanged.
+
+For a dropdown, give a range and quote each item, as in “Add a dropdown to C2:C20
+with "New", "Done".” or “Tạo danh sách thả xuống cho C2:C20 gồm "Mới", "Xong".”
+Use “Highlight rows in red where Units > 5” or “Tô vàng cả dòng khi Units > 20”.
+If an edit needs more details, specify the missing range, values or criteria before retrying.
 
 A chart or report can reuse a filtered or grouped result. An archive of a
 workbook edit uses the saved copy. Each subsequent writer needs permission,
@@ -211,6 +219,25 @@ request only a summary. To create a draft as well, explicitly ask for it.
 Asking what mail merge does or asking to leave the files closed should not
 generate letters. Use “Run a mail merge with Letter.docx and Names.csv” to
 request the merge.
+
+With a single workbook you can ask for a grouped answer with a condition.
+“Can you give me the total Sales by Region where Cost > 8?” and “Tính giúp
+mình tổng cột Sales theo từng Region với điều kiện Cost trên 8 nhé.” both
+return a sum for each region in chat. To export the matching rows, ask
+for a new file. Quote names that contain spaces, as in “In "Monthly
+ledger.xlsx", calculate the average Sales where City is Hue.” Use the
+exact spelling of the attachment and its column names.
+
+For a dropdown, give the range and every choice, for example “Make
+Sales!D2:D20 a dropdown with "To do", "In progress" and "Done".” For a
+formula, name the destination separately from its inputs. “Cho ô D5 là
+công thức tính tổng D2:D4” puts the formula `=SUM(D2:D4)` in D5 on a copy.
+A request to calculate the sum alone gives an answer in chat.
+
+The planner also recognizes a header or footer with replacement text,
+a slide move relative to another slide, and ordered PDF page selections.
+Say whether to combine pages into one PDF or save them separately. Whole-file
+conversion cannot omit an appendix, selected pages or particular slides.
 
 For an exact lookup, specify a single page, slide, cell or contiguous range.
 The planner recognizes page and slide numbers in digits and common ordinal
@@ -417,7 +444,7 @@ operation runs. For example, `edit_word` with `find` and `replace_with` replaces
 | `read_file` | Read a file: text, Word, a PDF page, slides or Excel cells. For Excel without cells it lists the sheets and column headers. | `read_file`, `inspect_file` |
 | `search_content` | Find a word or phrase inside files. | `search_content` |
 | `extract_fields` | Get named values, such as Total or City, from files. Or put the details of invoices into one Excel list. | `extract_fields`, `extract_invoices` |
-| `query_table` | Answer questions about an Excel or CSV table: totals, averages, counts, groups, repeated values, what-if changes, matching rows and sorting. Matching or sorted rows are saved as a new Excel file. | `profile_data`, `query_data` |
+| `query_table` | Answer questions about an Excel or CSV table: totals, averages, counts, groups, repeated values, what-if changes, matching rows and sorting. Use `calculate=rows` to preview matching rows. Omit `calculate` to export them. | `profile_data`, `query_data` |
 | `write_cells` | Add rows to the end of an Excel sheet, or write a value or a formula into a cell. Saves a copy. | `write_excel` (batch, update) |
 | `edit_sheet` | Change the rows, columns or look of an Excel sheet. Saves a copy. | `write_excel` (batch) |
 | `create_chart` | Draw a chart from an Excel or CSV table: a bar chart picture, or a Gantt chart of tasks in Excel. | `create_chart`, `create_project_timeline` |
@@ -425,10 +452,10 @@ operation runs. For example, `edit_word` with `find` and `replace_with` replaces
 | `fill_template` | Fill in a PDF form or the {{fields}} of a Word template, or make one letter for each person in a table. | `fill_word_template`, `fill_pdf_form` |
 | `edit_word` | Change a Word document: replace words everywhere, rewrite one paragraph or add a comment. Saves a copy. | `edit_word` |
 | `edit_slides` | Change a PowerPoint: a slide's title, text or notes, a chart picture, or the design. Saves a copy. | `edit_slides`, `apply_slide_template` |
-| `edit_pdf` | Save some pages of a PDF as a new PDF, or hide (black out) names, numbers and other words in it. | `organize_pdf` (split), `redact_pdf` |
-| `convert_file` | Save a Word file as PDF, a Word or PDF file as plain text, or a table on a PDF page as Excel. | `convert_file`, `extract_pdf_tables` |
+| `edit_pdf` | Export selected pages to a ZIP or a single PDF, or redact searchable terms. | `organize_pdf` (split), `redact_pdf` |
+| `convert_file` | Save Word, Excel or PowerPoint as PDF, Word or PDF as plain text, or a PDF table as Excel. | `convert_file`, `extract_pdf_tables` |
 | `translate_document` | Translate a Word or PowerPoint file. The first call returns its text, the second one saves the translations. | `translate_document` |
-| `combine_files` | Put files together: PDFs into one PDF, any files into one compressed ZIP, or two tables into one Excel table. | `organize_pdf` (merge), `package_files`, `query_data` (filter) |
+| `combine_files` | Put files together: PDFs into one PDF, any files into one compressed ZIP, stack 2–20 tables or join two tables by key. | `organize_pdf` (merge), `package_files`, `query_data` (filter) |
 | `compare_files` | Show the differences between two Word files or two tables, or check the figures of a text against a table. | `compare_documents`, `review_document` (numbers), `reconcile_expenses`, `query_data` (filter) |
 | `review_document` | Check a document for risky contract terms or for unfinished parts. | `review_document` (contract, structure) |
 | `summarize_files` | Turn notes into meeting minutes or an Excel list of action items (to-dos), sum up an email thread, or write a briefing from several files. | `process_meeting`, `summarize_email`, `create_report` (executive) |
@@ -450,13 +477,28 @@ operation runs. For example, `edit_word` with `find` and `replace_with` replaces
   and a header typed as `revenue` as `Revenue` if no other header fits. A file ID with a slip in it, or the file's
   exact name, finds the account's file if only one fits. A wrong field or choice is refused with
   the ones that exist.
-- **Results.** `query_table` returns a number or up to ten rows, and saves matching, sorted or limited rows as a new
-  Excel file. Every edit makes a copy, so pass its `file_id` to the next edit.
+- **Read or save** — Choose `calculate=rows` to read matches with optional sorting and a limit.
+  With `where` or `sort_by` and no calculation, the tool exports the rows to Excel.
+  For a filtered count of blanks, use `calculate=missing`, `column` and `where`.
+  With just `column`, the existing blank-row export still applies when permitted.
+  Every edit creates a copy. Pass its `file_id` to the next edit.
+- **Calculations** — `locale` can be `vi` or `en`. Use `percentage` with a `total_column`,
+  `growth` for first-to-last change, or `lookup` with a condition. A grouped `sum` accepts
+  `percent_change` in percent units. For example, 12 means an increase of 12%.
+  Read-only analysis accepts a unique accent-insensitive match or an unambiguous
+  translation of common headers such as Doanh thu and Revenue. The result reports the match.
+  For exports, joins and edits, use the actual headers.
+- **Edits** — Use `edit_sheet` with `action=dropdown`, `range` and `choices`, or
+  `action=highlight_rows`, `where` and `color` for a live rule. Use `edit_pdf` with
+  `keep_pages` and `single_pdf=true` for one ordered PDF. The default is a ZIP of individual
+  pages. A PDF output filename also selects a single PDF unless explicitly overridden.
+  Incompatible options fail before saving. Supply both `find` and `replace_with` for Word
+  replacements. To delete matching text, use classic replace with an empty replacement.
 - **Permissions** stay with the [older names](#tool-catalog) in Settings → Tools and in member limits. A tool shows
   only the fields and choices that the account may use.
 
-Some rarely used options are not in this list: several changes in one call, previews, a header below row 1, `locale`,
-percentages, growth, and nested styles. Use the older tools for them.
+Use the classic tools for several changes in one call, previews of edits, a header below row 1,
+nested styles, quality checks, PDF rotation and explicit OCR languages.
 
 **Older names.** Apps that already call the tools below, or the operation names before them, keep working at the same
 address. Only discovery changed. An app that picks tools from discovery by name can add `?tools=classic`.
@@ -528,13 +570,32 @@ is unavailable, chat stops the workflow before writing any files.
 |---|---|
 | `find_files (list)`, `find_files (search)`, `inspect_file (metadata)`, `read_file (text)` | Newest files first, case-insensitive filename search, metadata and character paging with `next_offset`. |
 | `inspect_file (excel)`, `read_file (excel)` | Sheet names, dimensions, first headers and A1 ranges up to 100 rows by 30 columns. Formulas are shown as text. |
-| `write_excel (create)`, `write_excel (update)`, `write_excel (batch)` | For a batch, use the verified edits described below. For create and update, supply a two-dimensional `rows` array. Strings stay literal. Edits produce a copy for simple worksheets. Advanced workbook features may be lost. |
+| `write_excel (create)`, `write_excel (update)`, `write_excel (batch)` | For a batch, use the verified edits described below. For create and update, supply a two-dimensional `rows` array. Strings stay literal. Batch edits verify the changed copy. See the preservation limits below. |
 | `profile_data (profile)`, `profile_data (analyze)`, `query_data (filter)`, `query_data (aggregate)` | XLSX, CSV or TSV with up to 100 columns and 250,000 cells. The cells of a CSV file can be separated by `,`, `;`, a tab or a vertical bar. Numeric analysis rejects errors and, by default, formulas. Filter and aggregate save reusable XLSX files. Rank by sum, mean, min, max or count of nonblank values in one column per group. |
 | `create_chart` | PNG horizontal bar chart of 1–20 rows. Pass the aggregation's file ID and a title. |
 | `read_file (word)`, `create_report (word)`, `fill_word_template (fill)` | Read paragraphs and tables, generate reports with an optional table and PNG, or fill `{{field}}` placeholders in body paragraphs and tables. Replacement resets inline formatting in changed paragraphs. |
-| `convert_file` | Reflow DOCX body text, basic tables and inline PNG/JPEG images into PDF. Complex layouts, headers, footers and exact pagination are unsupported. Also extracts DOCX or PDF to TXT. |
+| `convert_file` | Reflow DOCX body text, basic tables and inline PNG/JPEG images into PDF by default. Use the optional print renderer for Excel, PowerPoint and Word page layout. Also extracts DOCX or PDF to TXT. |
 | `inspect_file (pdf)`, `read_file (pdf)`, `organize_pdf (merge)` | Check page count, read a 1-based page with character offsets, or concatenate 2–10 unencrypted PDFs in order. |
 | `create_slides` | Produce a PPTX from Markdown with `##` slide headings. |
+
+### Optional Office PDF renderer
+
+On Linux, install LibreOffice, bubblewrap with `--disable-userns` support, and `prlimit`.
+Set `LLM_OFFICE_LIBREOFFICE` to the absolute installation directory containing
+`program/soffice`, `program/soffice.bin` and `share`, then restart the server. The service
+must be able to create isolated user namespaces. Verify the result with the fonts installed on that host.
+
+Use `convert_file` with `to=pdf` for XLSX or PPTX, with read permission on the source.
+For DOCX page layout use the classic call below or explicitly ask chat to keep the layout.
+
+```json
+{"name":"convert_file","arguments":{"file_id":"sample_id","target":"pdf","layout":true}}
+```
+
+The print worker rejects macros, linked content and embedded objects, including a chart with
+an embedded workbook. It runs without network access or the user's home directory and
+stops if isolation is unavailable. Check fonts, page breaks and print areas before sharing.
+The built-in DOCX reflow path remains available without LibreOffice.
 
 ### Navigate an Excel workbook
 
@@ -637,6 +698,28 @@ leading zeros. Specify the year for a calendar month and use ISO dates to avoid 
 {"file_id":"sample_id","other_file_id":"other_id","query":{"kind":"reconcile","key":"Invoice","column":"Amount","other_column":"Paid","locale":"vi"}}
 ```
 
+### Check and clean tables
+
+Use classic `query_data` in filter mode. Each request exports a separate workbook.
+The following example lists missing IDs, duplicate keys, invalid dates and line totals
+that differ from the sum of their parts. Record numbers count nonblank data rows after the header.
+
+```json
+{"file_id":"sample_id","mode":"filter","query":{"kind":"validate","required":["ID"],"keys":["ID"],"dates":["Date"],"total":{"column":"Total","parts":["Net","Tax"]},"locale":"vi"}}
+```
+
+For `kind=clean`, choose fields to trim, optionally split a text column, normalize numbers
+and dates, then keep the first occurrence per `unique_by` key. Use exact headers.
+Review the issue report before removing duplicates. Invalid conversions stop the export.
+
+```json
+{"file_id":"sample_id","mode":"filter","query":{"kind":"clean","trim":["Code"],"split":{"column":"Code","separator":"-","names":["Branch","ID"]},"dates":["Date"],"numbers":["Total"],"unique_by":["Branch","ID"],"locale":"vi"}}
+```
+
+To stack files, use `kind=consolidate` with `file_ids` containing 1–19 additional distinct
+files. Every table must have the same headers. The first table determines column order.
+An optional `source_column` identifies the source of each record.
+
 ### Preview and save a batch of Excel changes
 
 Use `profile_data` in mode `analyze` with an `analysis` of kind `preview`. The preview validates the whole batch in memory and returns up to ten example cells and ten calculated values without saving a file.
@@ -651,7 +734,15 @@ After reviewing it, send the same `changes` to `write_excel` with explicit mode 
 {"mode":"batch","file_id":"sample_id","sheet":"Sales","filename":"Updated.xlsx","changes":[{"kind":"set","cell":"B2","value":125},{"kind":"formula","cell":"D2","formula":"=SUM(B2:B6)"}]}
 ```
 
-Use 1–50 changes on one visible worksheet of a simple XLSX. Select `sheet` explicitly if there are several. Use local A1 references up to column IV and row 100,000. The limits are 100,000 populated and merged input cells, 2,000 cell writes and 100,000 cells across formatting, chart and replacement ranges. The batch stops on ambiguous keys, repeated write destinations, existing formula or merged-cell targets, unsupported workbook features or failed verification. Use a simple copy without external links, protection, drawings, tables, named expressions, existing conditional formatting, validation rules or shared/array formulas. Existing formulas may need recalculation when the file opens.
+Use 1–50 changes on one visible worksheet of a simple XLSX. Select `sheet` explicitly if there are several. Use local A1 references up to column IV and row 100,000. The limits are 100,000 populated and merged input cells, 2,000 cell writes and 100,000 cells across formatting, chart and replacement ranges. The batch stops on ambiguous keys, repeated write destinations, existing formula or merged-cell targets, unsupported workbook features or failed verification. Keep external links, protection, embedded objects, named expressions and shared or array formulas out of the workbook. Compatible existing charts, tables, validation and conditional formatting can survive nonstructural edits. The worker checks the retained chart and table parts before saving. Existing ranges stay fixed. Row movement, sheet renaming and edits that would invalidate those objects are refused. Excel may need to refresh charts or recalculate formulas when the file opens.
+
+Use `validation` for an explicit list, numeric bounds or ISO date bounds. Use
+`highlight_rows` for a live condition on whole data rows. Combine up to eight tests
+with `match` set to `all` or `any`. For example, pass these changes to `write_excel`.
+
+```json
+{"file_id":"sample_id","mode":"batch","changes":[{"kind":"validation","range":"C2:C20","values":["New","Done"]},{"kind":"validation","range":"D2:D20","type":"number","min":0,"max":100},{"kind":"highlight_rows","filters":[{"column":"Units","operator":"gt","value":20}],"color":"yellow"}]}
+```
 
 | Change kind | Fields and behavior |
 |---|---|
@@ -703,14 +794,14 @@ For read-only formula diagnostics use `profile_data` with `"mode":"analyze"` and
 
 | Tools | Behavior |
 |---|---|
-| `edit_word (edit)`, `edit_word (replace)` | Replace a 1-based body paragraph, update the paragraphs under a unique named heading (one line per existing paragraph), or replace literal text across body runs and tables. The copy keeps paragraph formatting and uses the first affected run's style for the new text. Embedded objects and fields are unsupported edit targets. |
+| `edit_word (edit)`, `edit_word (replace)` | Replace a 1-based body paragraph, update the paragraphs under a unique named heading (one line per existing paragraph), or replace literal text across body runs and tables. Alternatively, select one simple `target` with `text`, such as `header`, `footer` (single section) or `table:1,2,3` (table, row, column from 1). Tracked changes are unsupported. The copy keeps paragraph formatting and uses the first affected run's style for the new text. Embedded objects and fields are unsupported edit targets. |
 | `compare_documents`, `edit_word (comment)` | Compare body and table text as a unified diff or add a native review comment to a nonempty numbered paragraph. Paragraph numbers include headings and exclude table cells. |
 | `fill_word_template (mail_merge)` | Merge 1–100 CSV, TSV or XLSX records into a DOCX template. Match `{{Name}}` and similar body/table fields to exact column names. The ZIP contains a numbered letter for each row. Nothing is sent. |
-| `organize_pdf (split)`, `extract_pdf_tables` | Export up to 50 selected pages as separate PDFs in one ZIP, or convert a ruled, selectable-text table on a specified page into an XLSX. Page and table numbers start at 1. |
-| `read_file (ocr)`, `fill_pdf_form` | Recognize one scanned page locally, or fill editable PDF text fields by their exact AcroForm names. Forms stay editable. |
+| `organize_pdf (split)`, `extract_pdf_tables` | Export up to 50 distinct pages in order as a ZIP or with `single_pdf=true` as one PDF. Optional clockwise `rotate` takes 90, 180 or 270. For ruled, selectable-text tables set `page_number` and inclusive `end_page` for up to 20 consecutive pages with identical headers. Page and table numbers start at 1. |
+| `read_file (ocr)`, `fill_pdf_form` | Recognize a PDF page, PNG or JPEG locally, or fill editable PDF text fields by their exact AcroForm names. Forms stay editable. |
 | `redact_pdf` | Remove literal, searchable phrases by covering matched characters and rendering all pages to a fresh image-only PDF. Up to 20 unrotated pages with selectable text and no interactive fields. All requested phrases must match. |
-| `read_file (slides)`, `edit_slides (edit)`, `edit_slides (notes)` | Read slide text, tables and notes, change a title or single body placeholder, or set notes on a numbered slide. Slide numbers start at 1. |
-| `apply_slide_template`, `edit_slides (chart)` | Attach a PPTX master, theme and matching named layouts from a same-size, single-master template or place a chart PNG on a blank or title-only slide. Explicit styling on individual shapes can override the theme. |
+| `read_file (slides)`, `edit_slides (edit)`, `edit_slides (notes)` | Read slide text, tables and notes, edit a title, a single body placeholder and notes together, or set `move_to` to the final slide number. Notes require notes permission. Slide numbers start at 1. |
+| `apply_slide_template`, `edit_slides (chart)` | Attach a PPTX master, theme and matching named layouts from a same-size, single-master template or place a chart PNG on a blank or title-only slide. A two-column CSV, TSV or XLSX with 1–20 data rows creates a native editable chart and requires chart permission. Explicit styling on individual shapes can override the theme. |
 | `search_content`, `extract_fields` | Search selected documents for a literal phrase with source locations, or extract labelled lines such as `City: Dublin` or `City = Dublin` and named PDF form values. Missing fields are null. |
 | `review_document (numbers)` | Compare up to 50 labelled report rows against a spreadsheet with unique labels in column one. Put each label and its numbers on one line or Word table row in spreadsheet order. Only matched rows are verified. Figures can be written as `1,234.50` or `1.234,50`. |
 | `review_document (structure)` | Flag unresolved `{{fields}}`, missing requested headings, skipped Word heading levels and inconsistent direct heading styles. |
@@ -731,10 +822,17 @@ Each edit makes a copy. In a chained request, subsequent actions use the most re
 The ZIP contains final edited copies and separate workflow artifacts such as invoice and reconciliation sheets. Separate download links remain
 available for intermediate files. For a standalone ZIP, attach the desired files or name them.
 
-**OCR setup.** Windows uses its installed OCR language pack. Other hosts need the local
-Tesseract executable with English language data on the server path (on Debian/Ubuntu,
-`sudo apt-get install tesseract-ocr tesseract-ocr-eng`). OCR results can be inaccurate.
-An uploaded scan without selectable text stays available to authorized users for explicit OCR.
+**OCR setup** — Windows uses its installed OCR profile in auto mode. Other hosts and
+explicit language choices use the Tesseract executable on the server path. On Debian or
+Ubuntu install `tesseract-ocr tesseract-ocr-eng tesseract-ocr-vie` for both languages.
+Classic `read_file` in OCR mode accepts `auto`, `en`, `vi` or `en+vi` in `language`.
+Auto uses the available English and Vietnamese packs. The mean word confidence is
+an engine estimate. Check recognized numbers, names and accents against the original.
+For PNG or JPEG uploads, select the local OCR option in chat or use the upload API with
+`keep=true`. On Linux the upload returns a file ID and a placeholder for accounts with
+OCR or invoice permission. Ask for OCR or extract the invoice to read the image.
+Use single-frame images up to 12 megapixels. A PDF without selectable text stays
+available to authorized users for explicit OCR.
 
 **Redaction limits.** Review every output page before sharing. Matching reads the document's
 text layer. Repeated text in pictures, vector outlines or scans can remain visible. Keep
@@ -785,12 +883,12 @@ Review publication dates, excerpts and conflicting figures before relying on an 
 | Tool | Inputs and output |
 |---|---|
 | `process_meeting (minutes)` | Group transcript or note lines into discussion, decisions, actions and open questions in a Word draft. |
-| `process_meeting (actions)` | Export explicit actions to Excel. For best results use lines such as “Action: Mia will call by Friday, priority High”. Check missing owners or dates. |
+| `process_meeting (actions)` | Export explicit actions to Excel. For best results use lines such as “Action: Mia will call by Friday, priority High”. Vietnamese assignments such as “Lan sẽ gửi báo cáo trước thứ Sáu, ưu tiên cao” retain the original names and date text. Check missing owners or dates. |
 | `summarize_email` | Extract headers, highlights, decisions and questions from a saved conversation, such as a TXT file. |
 | `draft_email` | Create an unsent TXT draft with subject and body. Chat can use the preceding thread summary. Nothing connects to a mailbox. |
 | `review_document (contract)` | Flag common obligations, payment terms, penalties and related keywords with locations and quoted text. Have counsel review the complete contract. |
-| `extract_invoices` | Process 1–10 PDFs with one invoice per file. Use labelled Invoice, Vendor, Date and Total fields. Textless pages use local OCR, up to five per batch. Review all flagged rows. |
-| `reconcile_expenses` | Match two CSV, TSV or XLSX tables by Invoice or Receipt and Total or Amount. Currency values must agree. Flag duplicate, missing, ambiguous or mismatched entries. Use decimal points. |
+| `extract_invoices` | Process 1–10 PDFs, PNGs or JPEGs with one invoice per file and English or Vietnamese labels. Use labelled Invoice, Vendor, Date and Total fields. Textless pages use local OCR, up to five per batch. Review all flagged rows. |
+| `reconcile_expenses` | Match two CSV, TSV or XLSX tables by Invoice or Receipt and Total or Amount. Currency values must agree. Flag duplicate, missing, ambiguous or mismatched entries. Use `split_payments=true` only with unique Payment ID or Transaction ID values. The default treats duplicate payments as ambiguous. |
 | `translate_document` | Translate short DOCX body paragraphs and table cells or PPTX slide text and table cells. Retain layout and the first run’s styling. Excludes notes, headers and images. Check translation quality and overflow. |
 | `create_project_timeline` | Create a weekly Excel Gantt chart from Task, Start, End and optional Owner. Use ISO dates. Equal start and end dates mark milestones. Limit 300 rows and 104 weeks. |
 | `create_report (executive)` | Combine up to eight documents or tables and five research excerpts into a Word briefing. Check the short previews and numeric totals. Use a single currency per input. |
