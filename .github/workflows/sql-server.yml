@@ -4,8 +4,6 @@ name: sql server
 
 on:
   workflow_dispatch:
-  push:
-    branches: [claude/sql-server]
   pull_request:
     paths:
       - "llmserver/sql_*.py"

@@ -11,7 +11,7 @@ import time
 
 import pytest
 
-from conftest import FAKE_ENGINE, REMOTE, set_password
+from conftest import FAKE_ENGINE, FAKES, REMOTE, set_password
 from llmserver import second_step
 from test_search_models_kb import wait_indexed
 
@@ -305,6 +305,61 @@ def test_member_sees_limited_page(browser, make_server):
     send(pg, "second")
     assert "limit of 1 messages" in pg.locator("#messages .error").last.inner_text()
     assert pg.errors == []
+
+
+def test_connecting_a_sql_server(browser, make_server):
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", env={"PYTHONPATH": str(FAKES / "driver")})
+    set_password(s, "admin-pass-1")
+    s.post("/api/users", json={"username": "maria", "password": "maria-pass-1"}).raise_for_status()
+    pg = page(browser, s, width=390)
+    ready(pg)
+
+    def member(shown):
+        setting(pg, "#usersBtn")
+        pg.click("#usersList .mrow:has-text('maria')")
+        switch = pg.locator("#usersPanel .sql")
+        assert switch.is_visible() == shown
+        return switch.locator("input")
+    member(False)
+    pg.keyboard.press("Escape")
+    pg.keyboard.press("Escape")
+    close_settings(pg)
+    setting(pg, "database")
+    pg.wait_for_selector("#dbRemove", state="hidden")
+    pg.fill("#dbServer", "shop.local")
+    pg.fill("#dbName", "Shop")
+    pg.fill("#dbUser", "reader")
+    pg.fill("#dbPassword", "not the password")
+    pg.click("#dbConnect")
+    pg.wait_for_selector("#dbState:has-text('Login failed')")
+    assert pg.is_hidden("#dbPick")
+    pg.fill("#dbPassword", "Reader-for-tests-1")
+    pg.click("#dbConnect")
+    pg.wait_for_selector("#dbPick")
+    assert pg.locator("#dbTables label").all_inner_texts() == ["dbo.Customers", "dbo.Orders"] and "as reader" in pg.inner_text("#dbState")
+    pg.check("#dbTables input[value='dbo.Orders']")
+    pg.click("#dbSave")
+    pg.wait_for_selector("#dbState:has-text('In use: dbo.Orders.')")
+    assert pg.input_value("#dbPassword") == "" and "Saved" in pg.get_attribute("#dbPassword", "placeholder")
+    pg.click("#dbConnect")                       # with the saved password
+    pg.wait_for_selector("#dbPick")
+    assert pg.is_checked("#dbTables input[value='dbo.Orders']") and not pg.is_checked("#dbTables input[value='dbo.Customers']")
+    pg.keyboard.press("Escape")
+    switch = member(True)
+    assert not switch.is_checked()
+    switch.check()
+    with pg.expect_response(lambda r: "/api/users/" in r.url and r.request.method == "PATCH") as saved:
+        pg.locator("#usersPanel button:visible:text-is('Save')").first.click()
+    assert saved.value.ok and saved.value.request.post_data_json["limits"]["database"] is True
+    pg.keyboard.press("Escape")
+    pg.keyboard.press("Escape")
+    close_settings(pg)
+    setting(pg, "database")
+    pg.click("#dbRemove")
+    answer_question(pg, "Remove")
+    pg.wait_for_selector("#dbRemove", state="hidden")
+    assert not s.get("/api/database").json()["set_up"] and pg.input_value("#dbServer") == ""
+    assert not pg.errors
 
 
 def test_second_sign_in_step_and_activity(browser, make_server):
