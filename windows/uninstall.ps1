@@ -88,8 +88,8 @@ if (Test-Path $backups) {
     $keepBackups = -not ($ans -match '^[yY]')
     if (-not $keepBackups) {   # only our own files: -BackupDir may be a folder that holds other things too
         Get-ChildItem -LiteralPath $backups -Force -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -like "llm-backup-*.zip" -or $_.Name -like "llm-backup-*.zip.part" } |
-            Remove-Item -Force -ErrorAction SilentlyContinue
+            Where-Object { $_.Name -like "llm-backup-*.zip" -or $_.Name -like "llm-backup-*.zip.part" -or $_.Name -eq "llm-backup-documents" } |
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
         if (-not (Get-ChildItem -LiteralPath $backups -Force -ErrorAction SilentlyContinue)) { Remove-Item -LiteralPath $backups -Force -ErrorAction SilentlyContinue }
     }
 }

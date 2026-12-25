@@ -276,6 +276,8 @@ def test_linux_uninstall_deletes_only_its_own_files(tmp_path, shared):
     (data / "config.json").write_text(json.dumps({"backup_dir": str(backups)}))
     (data / "accounts.db").write_text("x")
     (backups / "llm-backup-20260101-030000.zip").write_text("x")
+    (backups / "llm-backup-documents/ab").mkdir(parents=True)
+    (backups / "llm-backup-documents/ab/abc").write_text("x")
     if shared:
         (data / "thesis.docx").write_text("mine")
         (data / "files" / "photo.jpg").write_text("mine")

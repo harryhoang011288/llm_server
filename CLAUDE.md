@@ -194,6 +194,7 @@ tests/test_passages.py   How documents are split: headings, tables, PDF pages, i
 tests/test_knowledge_mcp.py  Document search on /mcp: what a real MCP client finds, and who may search what
 tests/test_ops.py        Watchdogs, supervisor, tray logic + engine updater, installer build, PowerShell parse
 tests/test_ui.py         Playwright smoke tests (marker: browser)
+tests/test_backups.py    Documents shared by all backups, restore, damage, space
 tests/test_server_mode.py  Proxy port, password rules, lockout persistence, VRAM presets, backups/restore, service supervisor
 tests/test_tools.py      App tools pass-through (OpenAI, Ollama, OpenAI SDK), server tools, plugins, permissions, calculator, read_url
 tests/test_spreadsheets.py  Retained file transforms, reconciliation, safety and API tests
@@ -289,8 +290,8 @@ README.md                User-facing docs for every feature
   on a public server, sign-in sets `users.must_change` and the guard allows only `/api/me`,
   `/api/me/password`, `/health` (403 + `X-Password-Change: 1`; `/` → `/login?change=1`).
   Lockout counts live in `accounts.db` `login_failures`.
-- **Backups** (`Backups`): zip per run (`config.json`, `accounts.db`, `stats.db`, knowledge db +
-  files), SQLite online backup API, daily at `backup_hour`, catch-up at start if >26 h old,
+- **Backups** (`Backups`): zip per run (`config.json`, `accounts.db`, `stats.db`, knowledge db). The documents are stored
+  once for all zips in `llm-backup-documents/` beside them (`documents.json` in the zip lists them; `--complete` puts them in). SQLite online backup API, daily at `backup_hour`, catch-up at start if >26 h old,
   keep newest N by mtime. On by default (config `backup_dir`; `""` = turned off). CLI `backup`, `GET/POST /api/backups`. KB paths stored absolute but
   `KnowledgeBase._locate` re-finds files after a move/restore.
 - **Service** (`LLM_SERVICE=1`): supervisor stops the server cleanly on SIGINT/SIGTERM/SIGBREAK
