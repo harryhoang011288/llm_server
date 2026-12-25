@@ -63,8 +63,8 @@ def install(request, tmp_path):
     def windows(device, keep, options):
         source = (ROOT / "windows" / "install.template.ps1").read_text(encoding="ascii")
         step = source[source.index("        # --- 5. Config"):source.index("        if ($Password) {\n")]
-        functions = [re.search(rf"^function {name}\b.*?^}}", source, re.S | re.M).group()
-                     for name in ("Invoke-Native", "Read-EarlierConfig", "Write-Settings")]
+        functions = [re.search(rf"^(?:function|filter) {name}\b.*?^}}", source, re.S | re.M).group()
+                     for name in ("Write-Log", "Add-ToLog", "Invoke-Native", "Read-EarlierConfig", "Write-Settings")]
         given = {k: "$true" if v is True else v if isinstance(v, int) else f"'{v}'" for k, v in options.items()}
         script = tmp_path / "step.ps1"
         script.write_text("\n".join([

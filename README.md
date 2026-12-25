@@ -296,7 +296,8 @@ Linux installer options: `--install-dir`, `--data-dir`, `--port`, `--ctx`, `--pa
 `--listen-all` (desktop), `--no-service` (desktop), `--backup-dir`, `--backup-keep`,
 `--engine-tag bNNNN`, `--engine-file <llama.cpp .tar.gz>`; server mode: `--server-mode`, `--domain`,
 `--acme-email`, `--tls-internal` (Caddy's own certificate authority, for testing or a private network),
-`--proxy-port`, `--caddy-version`, `--caddy-file`, `--no-systemd`. `bash ./llm-server-v1.0.0.sh --help` lists them.
+`--proxy-port`, `--caddy-version`, `--caddy-file`, `--no-systemd`. `--check-only` only checks the machine (disk space,
+ports, downloads, folders) and changes nothing; every other run keeps a log in `<data>/logs/install.log`. `bash ./llm-server-v1.0.0.sh --help` lists them.
 The installers use a tested llama.cpp release and check its download. `--engine-tag` (Windows:
 `-EngineTag`) chooses another release, which is not checked; an engine that is already newer is kept.
 Caddy's latest release comes from GitHub's API or, if that is rate limited, the "latest release"
@@ -331,6 +332,7 @@ Installer options:
 - `-InstallDir <path>`
 - `-DataDir <path>`: keep settings, accounts, models, the knowledge base and logs in another folder or disk
 - `-BackupDir <path>`, `-BackupKeep 7`: the folder for daily backups and how many are kept. `-BackupDir off` turns them off
+- `-CheckOnly`: only checks the machine (disk space, ports, downloads, folders) and changes nothing. Every other run keeps a log in `logs\install.log` in the data folder
 - Server mode: `-ServerMode`, `-Domain <name>`, `-AcmeEmail <email>`, `-ProxyPort 8001`, `-WinSWSha256 <hash>`
 
 Running the installer again updates the server and the engine and keeps your model and settings. Only the context and the number of replies at once start again from the recommended values if the engine moves from the graphics card to the processor or back. Downloads happen first, so the server is only away while files are swapped and the model loads. On a Windows PC the model even stays loaded, unless the update changes the model, the engine or their settings. Requests that arrive meanwhile, also from apps, wait and are answered by the new version, so set an app's timeout to a minute or more. Running replies get up to 60 seconds to finish, the chat page shows "Restarting…" and sends a waiting message by itself, and the new version is first tried out next to the running one. If it still doesn't work after the switch, the previous one is started again with your settings and data. Settings are stored in `%LOCALAPPDATA%\LLMServer\config.json`, and logs in the `logs` folder next to it. The Start menu has **LLM Chat**, **Stop LLM Server** and **Uninstall LLM Server**.

@@ -77,12 +77,21 @@ jobs:
           curl -fsI "$LOCAL_MODEL"
       - name: build the installer
         run: python3 linux/build.py
+      - name: the checks alone change nothing
+        run: |
+          sudo bash dist/install.sh --check-only --server-mode --domain llm.localhost --tls-internal --cpu \
+            --model-url "$LOCAL_MODEL" --embed-url "$LOCAL_EMBED" --no-vision --password "$TEST_PASSWORD"
+          [ ! -e /opt/llm-server ] && [ ! -e /var/lib/llm-server ]
       - name: install (server mode, CPU)
         run: |
           sudo bash dist/install.sh --server-mode --domain llm.localhost --tls-internal --cpu \
             --model-url "$LOCAL_MODEL" --embed-url "$LOCAL_EMBED" --no-vision --password "$TEST_PASSWORD"
       - name: services are running under systemd
         run: systemctl is-active llm-server llm-caddy
+      - name: the installer kept a log without the password
+        run: |
+          sudo grep "Done! Chat at" /var/lib/llm-server/logs/install.log
+          ! sudo grep -F "$TEST_PASSWORD" /var/lib/llm-server/logs/install.log
       - name: smoke test (this machine + public HTTPS)
         run: python3 tools/smoke_test.py --public https://llm.localhost --password "$TEST_PASSWORD" --insecure --embeddings
       - name: measure.sh tries the real engine, saves the best settings and starts the server again
@@ -175,6 +184,13 @@ jobs:
           $mine >> $env:GITHUB_PATH
       - name: build the installer
         run: python windows/build.py
+      - name: the checks alone change nothing (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File dist\install.ps1 -CheckOnly -ServerMode -Domain llm.localhost -Cpu `
+            -ModelUrl $env:LOCAL_MODEL -EmbedUrl $env:LOCAL_EMBED -NoVision -Password $env:TEST_PASSWORD -NoPause
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Test-Path C:\LLMServer) -or (Test-Path C:\LLMData)) { "something was installed"; exit 1 }
       - name: install (server mode, CPU) with Windows PowerShell 5.1
         shell: powershell
         run: |
@@ -185,6 +201,11 @@ jobs:
         run: |
           Get-Service LLMServer, LLMCaddy | Format-Table Name, Status, StartType
           if ((Get-Service LLMServer).Status -ne "Running" -or (Get-Service LLMCaddy).Status -ne "Running") { exit 1 }
+      - name: the installer kept a log without the password
+        run: |
+          $log = Get-Content C:\LLMData\logs\install.log -Raw
+          $log
+          if ($log -notmatch "Installing Python packages" -or $log.Contains($env:TEST_PASSWORD)) { exit 1 }
       - name: smoke test (this machine + public HTTPS)
         run: python tools/smoke_test.py --public https://llm.localhost --password $env:TEST_PASSWORD --insecure --embeddings
       - name: measure.ps1 tries the real engine, saves the best settings and starts the server again

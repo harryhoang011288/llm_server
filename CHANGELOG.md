@@ -22,6 +22,10 @@
 - Get exact figures from a spreadsheet in the knowledge base with an approved plan that has no other document step. The tool failed. An approved plan that only reads a document now cites it too.
 - Size the context and the replies at once for the processor when a Windows update no longer finds the graphics card, and the other way round, as on Linux. It kept the sizes of the graphics card. On an ordinary update your own values stay, and both installers now write the settings with the same code.
 - Use the newest model file in the models folder with `-NoModel` on Windows, as on Linux. An update went back to the model before.
+- Find out in the first seconds what would stop an installation. Both installers now check the password, folders, ports, disk space and model downloads before they download or change anything, and list every problem at once. A short password or a full disk used to stop them after gigabytes of downloads. Server mode also asks for the admin password at the start. `-CheckOnly` / `--check-only` runs only the checks.
+- Stop the installation when another program, such as IIS or nginx, uses a port that the server needs. The installers used to go on and only warn about ports 80 and 443 at the end.
+- Keep a log of the last four installations in `logs/install.log` in the data folder, without the password and the API key.
+- Clean up after Ctrl+C in the Linux installer. It left its files behind, and during the switch to a new version it did not go back to the old one.
 - Keep other replies going while a long document is read. The engine read it in big steps and the others stood still: in a test on a CPU for up to 7 seconds, now for less than 1.
 - Answer long chats side by side. Each chat reserved context for the longest possible reply, so two chats of 20,000 letters took turns although both fit: eight of them now take half the time. If replies get longer than usual and the context runs out, the newest one pauses and goes on by itself.
 - Send streaming apps a sign of life every ten seconds while they wait, so that they and proxies in between don't give up. The page shows about how long the wait is.
