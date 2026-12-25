@@ -165,6 +165,7 @@ class GenerationContext:
     server_tools_for: Callable
     reserve: Callable
     usage_recorder: Callable
+    way_in: str  # the page, an app key or an app without one
 
 
 class GenerationService:
@@ -315,7 +316,7 @@ class GenerationService:
             opts["quota"].endpoint = endpoint
         record = context.usage_recorder(endpoint, msgs, backend.name)
         workload = "summary" if summary else "background" if context.background else "interactive"
-        generation = Generation(route, msgs, opts, str(user["id"]), workload, record, req.plan_preview)
+        generation = Generation(route, msgs, opts, f"{user['id']} {context.way_in}", workload, record, req.plan_preview)
         if receipt:
             await record({}, len(receipt))
         return Prepared(generation, endpoint, checker, mode, estimate, key, receipt)

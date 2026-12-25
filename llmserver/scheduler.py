@@ -1,6 +1,7 @@
 """Scheduler: parallel reply slots and the waiting queue."""
 
 import asyncio
+import math
 import threading
 import time
 from collections import deque
@@ -21,8 +22,18 @@ _RELEASE = object()
 _BUFFER_SIZE = 64
 
 
+WAITING_BYTES = 256 << 20  # all waiting requests together
+SEATS_KEPT = 2  # of the replies at work, for requests that aren't background work
+
+
 class QueueFull(Exception):
-    pass
+    """Nothing was started. `retry_after`: seconds in which about half of the line will have moved on."""
+
+    def __init__(self, retry_after=1, own=False):
+        super().__init__()
+        self.retry_after = retry_after
+        self.detail = ("Server busy with your other requests, try again shortly" if own
+                       else "Server busy, try again shortly")
 
 
 class _Rounds:
@@ -90,6 +101,9 @@ class Scheduler:
         self._protected = None
         self.context_bypasses = 0
         self._summaries = set()
+        self._background = set()    # background work that holds a permit
+        self._background_seats = 0  # background work that was let in, also between two rounds
+        self._holds = deque(maxlen=32)  # seconds for which the last permits were held
         self.on_idle = self._idle_timer = None
         self.resize(parallel)
 
@@ -114,7 +128,17 @@ class Scheduler:
     def capacity(self):
         return getattr(self.backend, "ctx", None) or 0
 
+    def _held_back(self, ticket):
+        """Background work leaves one place at the model to everybody else, if there are two or more."""
+        if not ticket.background:
+            return False
+        if ticket.prepare:
+            return self._background_seats >= self.parallel + 4 - SEATS_KEPT
+        return self.limit > 1 and len(self._background) >= self.limit - 1
+
     def _fits(self, ticket):
+        if self._held_back(ticket):
+            return False
         if ticket.prepare:
             return self.active < self.parallel + 4 and (self.max_queue > 0 or self.occupied < self.limit)
         return self.occupied < self.limit and (not self.capacity or
@@ -142,6 +166,7 @@ class Scheduler:
         if self._protected in candidates:
             candidates.remove(self._protected)
             candidates.insert(0, self._protected)
+        candidates.sort(key=self._held_back)
         return candidates
 
     def _winner(self, order):
@@ -152,11 +177,11 @@ class Scheduler:
             return head
         # Only fill a context gap with one small, ready model round. An
         # unprepared workflow has no reliable size. Aged requests drain first.
-        if (self._protected is not None or head.prepare or head.tokens > self.capacity
+        if (self._protected is not None or head.prepare or self._held_back(head) or head.tokens > self.capacity
                 or time.monotonic() - head.since >= AGING_SECONDS):
             return None
         budget = min(2048, self.capacity // 4, self.capacity - self.reserved)
-        return next((t for t in order[1:] if not t.prepare and 0 < t.tokens <= budget), None)
+        return next((t for t in order[1:] if not t.prepare and 0 < t.tokens <= budget and not self._held_back(t)), None)
 
     @property
     def context_blocked_seconds(self):
@@ -164,7 +189,7 @@ class Scheduler:
 
     def _wake(self):
         order = self._order()
-        if order and self.occupied < self.limit and not self._fits(order[0]):
+        if order and self.occupied < self.limit and not self._fits(order[0]) and not self._held_back(order[0]):
             if self._blocked_at is None:
                 self._blocked_at = time.monotonic()
         elif self._blocked_at is not None:
@@ -194,14 +219,28 @@ class Scheduler:
         for q in self._streams:
             q.put_nowait(RuntimeError("Server shutting down"))
 
+    def retry_after(self):
+        """Seconds until about half of the line has moved on, for a request that is turned away."""
+        if not self._holds:
+            return 1
+        return max(1, min(60, math.ceil(sum(self._holds) / len(self._holds) * self.waiting / 2 / self.limit)))
+
     def check_capacity(self, ticket):
         if self._expired or getattr(self.backend, "configuring", False):
             raise QueueFull()
         available = self._fits(ticket) and not self._returning and self.active < self.parallel + 4
-        if ((not available or self.waiting) and self.waiting >= self.max_queue
-                or self.active + self.waiting >= self.parallel + self.max_queue):
+        must_wait = not available or self.waiting
+        full = (must_wait and self.waiting >= self.max_queue
+                or self.active + self.waiting >= self.parallel + self.max_queue)
+        # Nobody may have more places in the line than are still free. So one app that sends hundreds of
+        # requests gets about half of them, a second one a quarter, and there is always room for the next person.
+        own = (must_wait and not full and ticket.owner
+               and sum(t.owner == ticket.owner for t in self._queue) > self.max_queue - self.waiting)
+        if not full and must_wait and self.waiting:
+            full = sum(t.size for t in self._queue) + ticket.size > WAITING_BYTES
+        if full or own:
             self.metrics.counts["rejected"] += 1
-            raise QueueFull()
+            raise QueueFull(self.retry_after(), bool(own))
 
     async def stream(self, messages: List[dict], **opts):
         """Async generator of text pieces; waits for its turn first."""
@@ -210,10 +249,16 @@ class Scheduler:
             async for piece in pieces:
                 yield piece
 
-    def _release(self, ticket):
+    def _give_back(self, ticket):
+        """The permit of a round, and the context it had reserved."""
         self._summaries.discard(ticket)
+        self._background.discard(ticket)
+        self._holds.append(time.monotonic() - ticket.granted)
         self.reserved -= ticket.held
         ticket.held = None
+
+    def _release(self, ticket):
+        self._give_back(ticket)
         self.parked += 1
         self._wake()
 
@@ -231,10 +276,10 @@ class Scheduler:
                 winner = self._winner(order)
                 if winner is ticket:
                     if not returning:
-                        self.active += 1
                         if getattr(self.backend, "configuring", False):
-                            self.active -= 1
                             raise QueueFull()
+                        self.active += 1
+                        self._background_seats += ticket.background
                         if ticket.prepare:
                             # Workflow capacity is bounded separately. This ticket
                             # competes in rotation only when its prompt is ready.
@@ -249,8 +294,11 @@ class Scheduler:
                     ticket.held = min(ticket.tokens, self.capacity)
                     self.reserved += ticket.held
                     self.rotation.grant(ticket, self.busy)
+                    ticket.granted = time.monotonic()
                     if ticket.workload == "summary":
                         self._summaries.add(ticket)
+                    if ticket.background:
+                        self._background.add(ticket)
                     elapsed = time.monotonic() - ticket.since
                     self.metrics.samples[ticket.workload + "_queue_seconds"].append(elapsed)
                     if not returning or ticket.workload != "continuation":
@@ -289,13 +337,12 @@ class Scheduler:
         try:
             yield
         finally:
-            self._summaries.discard(ticket)
             if ticket.held is None:
                 self.parked -= 1
             else:
-                self.reserved -= ticket.held
-                ticket.held = None
+                self._give_back(ticket)
             self.active -= 1
+            self._background_seats -= ticket.background
             self.served += 1
             self._wake()
             if (self.on_idle and not self.active and not self.waiting and not self._expired

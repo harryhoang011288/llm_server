@@ -504,7 +504,7 @@ Each flag can also be set with an environment variable (`LLM_` plus the name in 
 | `--config` | | Settings file. `accounts.db` is stored next to it |
 | `--kb-dir`, `--models-dir`, `--log-dir`, `--stats-db` | | Data folders |
 | `--api-key` | none | Legacy shared key (prefer per-app keys) |
-| `--max-queue` | 16 | Waiting requests before HTTP 503 (0 allows only immediate starts) |
+| `--max-queue` | 64 | Waiting requests before HTTP 503 (0 allows only immediate starts) |
 | `--auto-ctx` | off | Cap context at startup using free GPU memory and retry smaller sizes on allocation failures. |
 | `--adaptive-draft` | off | Tune the draft token count through idle engine reloads. |
 | `--adaptive-gpu` | off | Adjust the admission limit in response to GPU memory pressure. |
@@ -723,9 +723,12 @@ and requested reply would exceed the shared context. The scheduler may let one s
 context while a larger one waits. The larger request then keeps priority. Estimates
 can differ from the engine’s actual token count.
 
-By default, **2 replies are generated at once** with a **16K** shared context. That's the recommended setting for an 8 GB GPU like the RTX 3070. Further requests wait in a queue (up to 16, then "Server busy"). In the chat page, the admin can set **Settings > Replies at once** to 1, 2, 3 or 4, and change the **Context size**. The command-line equivalents are `--parallel` and `--ctx`, stored in `config.json` as `parallel` and `ctx`.
+By default, **2 replies are generated at once** with a **16K** shared context. That's the recommended setting for an 8 GB GPU like the RTX 3070. Further requests wait in a queue (up to 64, then "Server busy"). In the chat page, the admin can set **Settings > Replies at once** to 1, 2, 3 or 4, and change the **Context size**. The command-line equivalents are `--parallel` and `--ctx`, stored in `config.json` as `parallel` and `ctx`.
 
 - With more than one, llama-server runs that many slots with a **unified KV cache** (`-np N --kv-unified`). The context becomes one shared pool: a single conversation can still use all of it, but several long conversations at the same time can run out.
+- Everybody gets a turn: each account in the page and each app key counts on its own. An app that sends many
+  requests takes turns with everybody else, and can't fill the queue. A refused app is told in `Retry-After` when to come back, and the chat page tries again by itself.
+- With two or more replies at once, background work leaves one of them free for chats.
 - Concurrent replies can stream more slowly. A free slot still needs enough context for the next request.
 - Raising the context uses more GPU memory. If the model fails to load afterwards, pick a lower value.
 - The context is kept at 8 bits (`--kv-cache q8_0`, the default), which takes about half the memory of

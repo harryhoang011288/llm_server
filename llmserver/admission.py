@@ -33,9 +33,22 @@ def estimate_tokens(messages, options):
     return size + max(0, options.get("max_tokens") or 0)
 
 
+def request_size(messages):
+    """About how many bytes a request takes while it waits. Pictures make up nearly all of a big one."""
+    size = 0
+    for message in messages:
+        content = message.get("content") if isinstance(message, dict) else None
+        for part in content if isinstance(content, list) else [content]:
+            if isinstance(part, dict):
+                image = part.get("image_url")
+                part = image.get("url") if isinstance(image, dict) else part.get("text")
+            size += len(part) if isinstance(part, str) else 0
+    return size
+
+
 @dataclass(eq=False)
 class Ticket:
-    owner: str = ""
+    owner: str = ""  # who asked: an account in the page, or one of its apps ("" = nobody in particular)
     workload: str = "interactive"
     tokens: int = 0
     since: float = field(default_factory=time.monotonic)
@@ -43,6 +56,12 @@ class Ticket:
     held: int | None = None
     prepare: bool = False
     notify: object = None
+    size: int = 0  # bytes of the request that stay in memory while it waits
+    background: bool = field(init=False)
+    granted: float = 0.
+
+    def __post_init__(self):
+        self.background = self.workload == "background"  # also in its later rounds, which are continuations
 
     @classmethod
     def for_request(cls, messages, options, owner="", workload="interactive"):
@@ -52,26 +71,31 @@ class Ticket:
             "task_plan", "web", "kb_collections", "server_tools", "client_tools", "office"))
         if not prepare and options.get("quota"):
             options = {**options, "max_tokens": options["quota"].initial_output}
-        return cls(owner, workload, 0 if prepare else estimate_tokens(messages, options), prepare=prepare)
+        return cls(owner, workload, 0 if prepare else estimate_tokens(messages, options), prepare=prepare,
+                   size=request_size(messages))
 
 
 class Rotation:
     def __init__(self):
         self.cursor = self.turn = 0
-        self.served = OrderedDict()
+        self.served = OrderedDict()  # who asked -> number and time of their last turn
 
     def rank(self, ticket, now, busy=False):
-        if now - ticket.since >= AGING_SECONDS:
-            return -1, 0, ticket.since
+        turn, at = self.served.get(ticket.owner, (0, 0))
+        # Age counts from the last turn of whoever asked. Else every request of an app that sent many would
+        # soon be old, and the app would go before everybody who asks now.
+        start = max(ticket.since, at)
+        if now - start >= AGING_SECONDS:
+            return -1, 0, start, ticket.since
         cycle = BUSY if busy else ROTATION
         distance = (cycle * 2).index(ticket.workload, self.cursor) - self.cursor
-        return distance, self.served.get(ticket.owner, 0), ticket.since
+        return distance, turn, ticket.since, 0
 
     def grant(self, ticket, busy=False):
         cycle = BUSY if busy else ROTATION
         self.cursor = ((cycle * 2).index(ticket.workload, self.cursor) + 1) % len(ROTATION)
         self.turn += 1
-        self.served[ticket.owner] = self.turn
+        self.served[ticket.owner] = self.turn, time.monotonic()
         self.served.move_to_end(ticket.owner)
         if len(self.served) > 1024:
             self.served.popitem(last=False)
