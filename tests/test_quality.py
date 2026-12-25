@@ -54,7 +54,7 @@ def test_cosine_floor_keywords_and_duplicates(tmp_path):
         ("A", "Maintenance windows last 30 minutes.", [0.6, 0.8]),
         ("B", "Restricted policy and identifier ERR404", [1, 0]),
     ]):
-        kb.db.execute("INSERT INTO docs(id,collection,name,status) VALUES (?, ?, ?, 'ready')", (str(i), coll, str(i)))
+        kb.db.execute("INSERT INTO docs(id,collection,name,status,embed_model) VALUES (?, ?, ?, 'ready', 'test')", (str(i), coll, str(i)))
         kb.db.execute("INSERT INTO chunks(doc_id,collection,text,emb) VALUES (?, ?, ?, ?)",
                       (str(i), coll, text, np.asarray(emb, dtype=np.float32).tobytes()))
     kb.db.commit()

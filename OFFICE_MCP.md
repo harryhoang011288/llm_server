@@ -36,7 +36,7 @@ for an app that needs nothing else.
 
 | Field | Meaning |
 |---|---|
-| `query` | What to look for, up to 1,000 characters. English or Vietnamese. Words also match without their accents, except those with `đ`. |
+| `query` | What to look for, up to 1,000 characters. English or Vietnamese. Words also match without their accents: `dieu kien` finds `điều kiện`. |
 | `max_results` | Optional, 1 to 10 passages (default 5). |
 
 It searches every collection the account may use. Each passage has its `document`, `collection` and

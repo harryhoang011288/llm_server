@@ -112,7 +112,7 @@ def test_ollama_stream_keeps_bounded_memory_and_counts_output(tmp_path):
         usage_recorder=lambda *args: record, usage_db=SimpleNamespace(path=str(tmp_path / "usage.db")),
         server_tools_for=lambda *_: [], allowed_collections=lambda *_: [], reserve=reserve,
         has_images=lambda _: False, user_text=lambda m: m[-1]["content"])
-    deps.generation = GenerationService(Router(SimpleNamespace(generate=generate, backend=backend)), deps)
+    deps.generation = GenerationService(Router(SimpleNamespace(cost=lambda *_: (0, float("inf")), generate=generate, backend=backend)), deps)
     api_ollama.register(app, deps)
     endpoint = next(route.endpoint for route in app.routes if route.path == "/api/generate")
 

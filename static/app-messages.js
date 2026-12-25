@@ -199,9 +199,10 @@ function passageLink(link, source) {
     const original = link.cloneNode(false);
     original.textContent = source.title || "Open document";
     dialog.append(close, "  ", original, "\n\n");
-    const terms = new Set((source.query || "").toLowerCase().match(/[\p{L}\p{N}]{2,}/gu));
+    const flat = text => text.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "").replace(/đ/g, "d");
+    const terms = new Set(flat(source.query || "").match(/[\p{L}\p{N}]{2,}/gu));
     for (const word of source.passage.split(/([\p{L}\p{N}]+)/gu)) {
-      if (!terms.has(word.toLowerCase())) dialog.append(word);
+      if (!terms.has(flat(word))) dialog.append(word);
       else {
         const mark = document.createElement("mark");
         mark.textContent = word; dialog.append(mark);

@@ -8,7 +8,8 @@ import time
 import uuid
 from typing import TYPE_CHECKING, List, Optional
 
-from .grounding import normalize, rerank
+from .embeddings import prefixes
+from .grounding import normalize, rerank, unaccented
 from .extract import FileError, MAX_FILE_BYTES, TEXT_EXTS
 from .passages import LAYOUT
 from .workers import WorkerBusy, document
@@ -21,6 +22,9 @@ _QUESTION_WORDS = frozenset(
     "the a an what when where who how which is are does do did of to in for and "
     "là gì nào ở của có và trong cho bao nhiêu".split()
 )
+# The Vietnamese ones typed without accents. They count only in a query without any: "la" can be "là" or "lá".
+_PLAIN_QUESTION_WORDS = frozenset(unaccented(w) for w in _QUESTION_WORDS)
+WORDS = 1  # raise it when the words index changes: it is built again at start
 
 
 # Names Windows can't store: some characters (a ":" even hides the text in an invisible stream), device names.
@@ -37,6 +41,17 @@ def _top_indices(scores, limit=20):
     tied = np.flatnonzero(scores == cutoff)[:limit - len(better)]
     chosen = np.concatenate((better, tied))
     return chosen[np.argsort(-scores[chosen], kind="stable")]
+
+
+def _word_weight(words, hits):
+    """How much the hits by words count beside those by meaning (1). `hits`: the texts of the best ones."""
+    flat = {unaccented(w) for w in words}
+    found = [set(re.findall(r"\w+", normalize(hit))) for hit in hits]
+    same = max((len(set(words) & f) for f in found), default=0) / max(len(set(words)), 1)
+    loose = max((len(flat & {unaccented(w) for w in f}) for f in found), default=0) / max(len(flat), 1)
+    if flat == set(words) and loose - same > .25:
+        return 3.0   # typed without accents: the embedding model sees other words than the document's
+    return min(max(1.5 * loose, .3), 1.5)   # few of the words found, as in a question in another language
 
 
 class KnowledgeBase:
@@ -68,14 +83,22 @@ class KnowledgeBase:
             for table, column in (("chunks", "heading TEXT"), ("docs", "layout INTEGER")):
                 if column.split()[0] not in {r[1] for r in self.db.execute(f"PRAGMA table_info({table})")}:
                     self.db.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
-            words = "ifnull({0}.heading || char(10), '') || {0}.text"
+            # The words index has d for đ; its tokenizer takes off the other accents. An older version can use it too.
+            words = "replace(replace(ifnull({0}.heading || char(10), '') || {0}.text, 'đ', 'd'), 'Đ', 'D')"
+            old = self.db.execute("PRAGMA user_version").fetchone()[0] < WORDS
             self.db.executescript(f"""
+                BEGIN;
                 DROP TRIGGER IF EXISTS chunks_ai;
                 DROP TRIGGER IF EXISTS chunks_ad;
                 CREATE TRIGGER chunks_ai AFTER INSERT ON chunks BEGIN
                     INSERT INTO chunks_fts(rowid, text) VALUES (new.id, {words.format("new")}); END;
                 CREATE TRIGGER chunks_ad AFTER DELETE ON chunks BEGIN
                     INSERT INTO chunks_fts(chunks_fts, rowid, text) VALUES ('delete', old.id, {words.format("old")}); END;
+                """ + (f"""
+                INSERT INTO chunks_fts(chunks_fts) VALUES ('delete-all');
+                INSERT INTO chunks_fts(rowid, text) SELECT id, {words.format("chunks")} FROM chunks;
+                PRAGMA user_version = {WORDS};""" if old else "") + """
+                COMMIT;
             """)
             self.db.commit()
         self.queue = queue.Queue()
@@ -97,10 +120,6 @@ class KnowledgeBase:
         while self.embedder and self.embedder.status == "loading" and time.time() < end:
             time.sleep(1)
         return bool(self.embedder and self.embedder.status == "ok")
-
-    def _prefix(self, kind: str) -> str:  # nomic models are trained with these
-        name = (self.embedder.name if self.embedder else "").lower()
-        return {"doc": "search_document: ", "query": "search_query: "}[kind] if "nomic" in name else ""
 
     def _upgrade(self):
         """Indexes documents again that were split by an older version, or indexed without this embedding model."""
@@ -339,12 +358,13 @@ class KnowledgeBase:
                         "SELECT c.heading || char(10) || c.text, c.emb FROM chunks c JOIN docs d ON d.id=c.doc_id "
                         "WHERE c.doc_id=? AND d.embed_model=? AND c.heading IS NOT NULL AND c.emb IS NOT NULL LIMIT 2048",
                         (did, self.embedder.name)))
+            before = prefixes(self.embedder.name)[1] if use_emb else ""
             for i in range(0, len(pieces), 16):
                 batch = [f"{heading}\n{text}" for _, heading, text in pieces[i:i + 16]]
                 if use_emb:
                     fresh = list(dict.fromkeys(t for t in batch if t not in prior))
                     if fresh:
-                        vecs = self.embedder.embed([self._prefix("doc") + t[:2000] for t in fresh])
+                        vecs = self.embedder.embed([before + t[:2000] for t in fresh])
                         for t, v in zip(fresh, vecs, strict=True):
                             prior[t] = np.asarray(v, dtype=np.float32).tobytes()
                     embs.extend(prior[t] for t in batch)
@@ -386,8 +406,10 @@ class KnowledgeBase:
                 if coll in self._vectors:
                     return self._vectors[coll]
                 revision = self._revision
-                rows = self.db.execute("SELECT id, emb FROM chunks WHERE collection = ? AND emb IS NOT NULL",
-                                       (coll,)).fetchall()
+                # Documents still waiting to be indexed with a new model are found by their words meanwhile.
+                rows = self.db.execute("SELECT c.id, c.emb FROM chunks c JOIN docs d ON d.id = c.doc_id "
+                                       "WHERE c.collection = ? AND d.embed_model = ? AND c.emb IS NOT NULL",
+                                       (coll, self.embedder.name)).fetchall()
             mat = None
             if rows:
                 mat = np.vstack([np.frombuffer(e, dtype=np.float32) for _, e in rows])
@@ -407,10 +429,10 @@ class KnowledgeBase:
         # Apply a cosine floor before rank fusion. Keyword-only hits remain
         # eligible even when an identifier embeds poorly. No universal cutoff.
         floor = 0.0 if min_similarity is None else min_similarity
-        ranks = {}  # chunk id -> fused score (reciprocal rank fusion)
+        near, named = [], []  # the best chunk ids by meaning and by words
         if self._embed_ready():
             try:
-                q = np.asarray(self.embedder.embed([self._prefix("query") + query])[0], dtype=np.float32)
+                q = np.asarray(self.embedder.embed([prefixes(self.embedder.name)[0] + query])[0], dtype=np.float32)
                 q /= np.linalg.norm(q) + 1e-9
                 scored = []
                 for c in colls:
@@ -419,26 +441,24 @@ class KnowledgeBase:
                         sims = mat @ q
                         top = _top_indices(sims)
                         scored += [(float(sims[i]), ids[i]) for i in top if sims[i] >= floor and sims[i] != 0]
-                for rank, (_, cid) in enumerate(sorted(scored, reverse=True)[:20]):
-                    ranks[cid] = ranks.get(cid, 0) + 1 / (60 + rank)
+                near = [cid for _, cid in sorted(scored, reverse=True)[:20]]
             except Exception as e:
                 print("vector search failed:", e)
-        words = [w for w in re.findall(r"\w+", normalize(query[:512])) if len(w) > 1][:24]
+        words = [w for w in re.findall(r"\w+", normalize(query[:512])) if len(w) > 1]
         # Common question words alone should not admit unrelated passages.
+        common = _QUESTION_WORDS if any(w != unaccented(w) for w in words) else _QUESTION_WORDS | _PLAIN_QUESTION_WORDS
         if len(words) > 1:
-            words = [w for w in words if w not in _QUESTION_WORDS] or words
-        words = list(dict.fromkeys(words))[:12]
+            words = [w for w in words if w not in common] or words
+        words = list(dict.fromkeys(words))[:32]
         if words:
-            fts = " OR ".join(f'"{w}"' for w in words)
+            fts = " OR ".join(f'"{unaccented(w)}"' for w in words)
             marks = ",".join("?" * len(colls))
             with self.lock:
-                rows = self.db.execute(
+                named = [r[0] for r in self.db.execute(
                     f"SELECT c.id FROM chunks_fts f JOIN chunks c ON c.id = f.rowid "
                     f"WHERE chunks_fts MATCH ? AND c.collection IN ({marks}) ORDER BY bm25(chunks_fts) LIMIT 20",
-                    (fts, *colls)).fetchall()
-            for rank, (cid,) in enumerate(rows):
-                ranks[cid] = ranks.get(cid, 0) + 1 / (60 + rank)
-        best = sorted(ranks, key=ranks.get, reverse=True)
+                    (fts, *colls))]
+        best = list(dict.fromkeys(near + named))
         if not best:
             return []
         with self.lock:
@@ -446,9 +466,15 @@ class KnowledgeBase:
                 f"SELECT c.id, c.doc_id, d.name, c.collection, c.page, c.text, c.heading FROM chunks c "
                 f"JOIN docs d ON d.id = c.doc_id WHERE c.id IN ({','.join('?' * len(best))})", best).fetchall()
         above = {r[0]: (r[6] or "").partition("\n")[2] for r in rows}  # the headings, without the file's name
+        by_id = {r[0]: r for r in rows}
+        # Reciprocal rank fusion. A document may have been deleted since the lookup.
+        weight = _word_weight(words, [f"{by_id[c][2]} {above[c]} {by_id[c][5]}" for c in named[:3] if c in by_id])
+        ranks = dict.fromkeys(best, 0.0)  # chunk id -> score
+        for hits, share in ((near, 1.0), (named, weight)):
+            for rank, cid in enumerate(hits):
+                ranks[cid] += share / (20 + rank)
         rerank(query, words, [(*r[:2], f"{r[2]} {above[r[0]]}", *r[3:6]) for r in rows], ranks)
         best.sort(key=ranks.get, reverse=True)
-        by_id = {r[0]: r for r in rows}
         if re.search(r"\b(compare|versus|vs|differences?|so sánh|đối chiếu|khác nhau)\b", query, re.I):
             # Prefer a second relevant document over more hits from the first.
             docs = set()
