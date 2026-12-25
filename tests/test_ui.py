@@ -337,6 +337,7 @@ def test_key_limits_and_usage_on_phone(browser, make_server):
     with s.remote(headers={"X-API-Key": secret}) as client:
         assert s.chat(client=client).is_success
     pg.click("#connectClose")
+    pg.wait_for_selector("#connect", state="hidden")
     assert secret not in panel.text_content()
     setting(pg, "#connectBtn")
     pg.wait_for_selector("#cKeys .mrow:has-text('1 request · 4 tokens')")
