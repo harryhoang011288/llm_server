@@ -504,7 +504,7 @@ Each flag can also be set with an environment variable (`LLM_` plus the name in 
 | `--config` | | Settings file. `accounts.db` is stored next to it |
 | `--kb-dir`, `--models-dir`, `--log-dir`, `--stats-db` | | Data folders |
 | `--api-key` | none | Legacy shared key (prefer per-app keys) |
-| `--max-queue` | 16 | Waiting requests before HTTP 503 (0 allows only immediate starts) |
+| `--max-queue` | 64 | Waiting requests before HTTP 503 (0 allows only immediate starts) |
 | `--auto-ctx` | off | Cap context at startup using free GPU memory and retry smaller sizes on allocation failures. |
 | `--adaptive-draft` | off | Tune the draft token count through idle engine reloads. |
 | `--adaptive-gpu` | off | Adjust the admission limit in response to GPU memory pressure. |
@@ -723,9 +723,12 @@ and requested reply would exceed the shared context. The scheduler may let one s
 context while a larger one waits. The larger request then keeps priority. Estimates
 can differ from the engine’s actual token count.
 
-By default, **2 replies are generated at once** with a **16K** shared context. That's the recommended setting for an 8 GB GPU like the RTX 3070. Further requests wait in a queue (up to 16, then "Server busy"). In the chat page, the admin can set **Settings > Replies at once** to 1, 2, 3 or 4, and change the **Context size**. The command-line equivalents are `--parallel` and `--ctx`, stored in `config.json` as `parallel` and `ctx`.
+By default, **2 replies are generated at once** with a **16K** shared context. That's the recommended setting for an 8 GB GPU like the RTX 3070. Further requests wait in a queue (up to 64, then "Server busy"). In the chat page, the admin can set **Settings > Replies at once** to 1, 2, 3 or 4, and change the **Context size**. The command-line equivalents are `--parallel` and `--ctx`, stored in `config.json` as `parallel` and `ctx`.
 
 - With more than one, llama-server runs that many slots with a **unified KV cache** (`-np N --kv-unified`). The context becomes one shared pool: a single conversation can still use all of it, but several long conversations at the same time can run out.
+- Everybody gets a turn: each account in the page and each app key counts on its own. An app that sends many
+  requests takes turns with everybody else, and can't fill the queue. A refused app is told in `Retry-After` when to come back, and the chat page tries again by itself.
+- With two or more replies at once, background work leaves one of them free for chats.
 - Concurrent replies can stream more slowly. A free slot still needs enough context for the next request.
 - Raising the context uses more GPU memory. If the model fails to load afterwards, pick a lower value.
 - The context is kept at 8 bits (`--kv-cache q8_0`, the default), which takes about half the memory of
@@ -870,12 +873,12 @@ runs first and repeat in pairs to reduce bias from cached prompts and variable r
 
 The server owner keeps a knowledge base in the chat page under **Settings > Knowledge base…**. The owner is anyone on the PC itself, or signed in with the password.
 
-- Create **collections** (for example "Work" or "Manuals") and drop files into them: PDF, Word (.docx), Excel (.xlsx), text, Markdown, CSV or code, up to 30 MiB each. Files and their index are stored on the server in `knowledge/`.
-- Each file is split into passages of about 900 characters, keeping PDF page numbers. Passages are indexed by meaning, using the embedding model, and by keywords, using SQLite's full-text search. Search combines both. Without an embedding model it uses keywords only, and documents are upgraded automatically once one is available.
+- Create **collections** (for example "Work" or "Manuals") and drop files into them: PDF, Word (.docx), PowerPoint (.pptx), Excel (.xlsx), text, Markdown, CSV or code, up to 30 MiB each. Files and their index are stored on the server in `knowledge/`.
+- Each file is split into passages of up to 900 characters. A passage keeps its page, the headings above it and, in a table, the column names. Headings are recognized by Word's heading styles, or by how they look and begin ("Điều 5. …", "2.1 …"). Tables in a PDF need drawn lines. Passages are indexed by meaning, using the embedding model, and by keywords, using SQLite's full-text search. Search combines both. Without an embedding model it uses keywords only, and documents are upgraded automatically once one is available.
 - In a chat, turn on **Docs** and pick the collections to use. The model calls `search_documents` when a question needs your files, and its answer cites them as [1], [2]. The citation links open the file at the right page. Docs works alongside automatic web search.
 - Include exact identifiers such as `E731` or `v3.1.4` in the question. The server favors literal matches. If the document tool cannot find the requested identifier, try a broader description. Short follow-ups can reuse a single technical subject from the previous user turn or a labeled chat note. This automatic expansion only applies to document searches.
 - A long passage may appear as an excerpt. After streaming, the chat marks unknown source numbers as **unverified**. A valid number opens the returned source. Check that the passage supports the claim, especially when two sources disagree.
-- **API:** add `"knowledge_base": true` (all collections) or `"knowledge_base": ["Work"]` to a chat request, or call `POST /v1/kb/search {"query", "collections"?, "k"?}` to get matching passages with their file, page and collection. App keys can search but can't upload or delete.
+- **API:** add `"knowledge_base": true` (all collections) or `"knowledge_base": ["Work"]` to a chat request, or call `POST /v1/kb/search {"query", "collections"?, "k"?}` to get matching passages with their file, page, headings and collection. App keys can search but can't upload or delete.
 - **MCP apps:** connect to `/mcp` and use [`search_knowledge_base`](OFFICE_MCP.md#search-the-knowledge-base). Each account finds only the collections it may use.
 - Management endpoints, for the owner only:
   - `GET /api/kb`

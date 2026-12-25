@@ -366,8 +366,8 @@ class Runs:
             status = "incomplete"
         except asyncio.CancelledError:
             status = self.stops.get(rid, "interrupted")
-        except QueueFull:
-            await write(dict(type="run.failed", error={"message": "Server busy, try again shortly"}))
+        except QueueFull as full:
+            await write(dict(type="run.failed", error={"message": full.detail}))
         except Exception:
             log.exception("Run %s failed", rid)
         finally:

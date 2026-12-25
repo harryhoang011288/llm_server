@@ -2,11 +2,13 @@
 
 ## Unreleased
 
+- Recognize more conversational Office requests in English and Vietnamese. Keep named files, row conditions, cell ranges, slide destinations and ordered PDF pages with the requested action. Ask for clarification when a calculation would drop a condition.
 - Preview filtered spreadsheet rows, calculate grouped projections and match unambiguous English and Vietnamese headers in read-only answers. Conflicting tool arguments are rejected before saving.
 - Add Excel dropdowns and live row highlights, check or clean selected fields, stack up to 20 tables and preserve supported charts and tables on compatible edits.
 - Edit simple Word headers, footers and table cells, move PowerPoint slides, insert editable charts and export ordered PDF pages. An optional isolated Linux renderer handles print layouts.
 - Read PNG and JPEG invoices with local OCR, recognize Vietnamese task assignments and reconcile explicitly identified split payments.
-
+- Keep headings and column names with every passage of the knowledge base. A passage from the middle of a section or a price list no longer loses what it is about: in a test with 177 questions about office files, the right passage reached the model for all of them instead of 122. Tables in Word files stay in their place and are cut between rows. Your documents are indexed again by themselves after the update and can be searched meanwhile.
+- Accept PowerPoint files in the knowledge base. The page offered them, and the upload refused them. Web pages (.html) are indexed without their code and menus.
 - Give apps on `/mcp` 22 simple tools instead of 35. Each does one job with a few plain fields, such as `where="Units > 20 and City = Hue"`, and has no modes. Calls with the older names still work, and `/mcp?tools=classic` lists them.
 - Restart an engine that hangs without ending. It still answered health checks, so chats timed out one after another until someone restarted the server. The server itself is now restarted too when it stops answering for about three minutes.
 - Keep the engine's last three logs as `llama-server.log.1` to `.3`. A restart after a crash used to overwrite what the engine said.
@@ -32,6 +34,10 @@
 - `/mcp` allows each account 120 tool calls a minute (`mcp_calls_per_minute` changes it).
 - The server now prints one line for each Office tool call, without arguments or file contents.
 - The MCP library moves to version 2, which adds MCP 2026-07-28. Older MCP clients keep working.
+
+- Give everybody a turn when many ask at once. Each person in the page and each app now takes turns with the others. Before, an app that sent 15 requests was answered first, and the next person waited for all of them: over two minutes in a test with 20-second replies, now at most until the next reply ends.
+- Let up to 64 requests wait instead of 16, and never let one app take all the places. The chat page now waits by itself when the line is full, and apps are told a realistic time to try again instead of always one second.
+- Keep one reply free for chats while background work runs, if two or more run at once.
 
 **Upgrade from v1.0.0** — Back up the data directory before starting the new server. The first write to each legacy chat converts it to data format 2. [Recovery instructions](INSTALL.md#updates-and-recovery) cover reverting to format 1.
 

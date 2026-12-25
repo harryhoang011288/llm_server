@@ -11,11 +11,11 @@ from .workers import MEMORY
 
 def run(folder, request):
     if "filename" in request:
-        text = extract_text(request["filename"], (folder / "input").read_bytes())
+        data = (folder / "input").read_bytes()
         if request["index"]:
-            from .knowledge import chunk_text
-            return {"value": chunk_text(text)}
-        return {"value": text[:MAX_FILE_CHARS + 1]}
+            from .passages import passages
+            return {"value": passages(request["filename"], data)}
+        return {"value": extract_text(request["filename"], data)[:MAX_FILE_CHARS + 1]}
 
     from .tool_registry import load_plugin, format_result
     from .tools import ToolContext

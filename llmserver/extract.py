@@ -1,6 +1,6 @@
 """Text from uploaded files (PDF, Word, Excel, text)."""
-
-
+import math
+import re
 
 TEXT_EXTS = {
     "txt", "md", "markdown", "csv", "tsv", "json", "jsonl", "xml", "html", "htm", "yaml",
@@ -17,6 +17,7 @@ MAX_XML_PART_BYTES = 50 * 1024 * 1024  # parts parsed whole into memory (sheets 
 MAX_ZIP_ENTRIES = 10_000
 
 
+MAX_ROWS = 5000    # rows read of each sheet
 PREVIEW_ROWS = 50  # rows per sheet the model sees of a spreadsheet kept for analyze_table
 TABLE_EXTS = ("xlsx", "xlsm", "csv", "tsv")
 
@@ -58,9 +59,100 @@ def check_zip_size(data: bytes, what: str = "file"):
                         "(or has a part too big to read); it can't be read here")
 
 
+def pdf_pages(data: bytes, look=None) -> list:
+    """The text of each page. A page without a text layer is read by OCR where the system has it.
+    look(page, text, size, bold) gets every piece of text as it is printed."""
+    import io
+    try:
+        from pypdf import PdfReader
+    except ImportError:
+        raise FileError("PDF support needs: pip install pypdf")
+    try:
+        reader = PdfReader(io.BytesIO(data))
+        def visitor(page):
+            def seen(text, cm, tm, font, size):
+                look(page, text, size * math.hypot(tm[2], tm[3]) * math.hypot(cm[2], cm[3]),
+                     bool(re.search("bold|black|heavy", str((font or {}).get("/BaseFont")), re.I)))
+            return seen if look else None
+        pages = [(p.extract_text(visitor_text=visitor(i)) or "").strip() for i, p in enumerate(reader.pages)]
+    except Exception as e:
+        raise FileError(f"Could not read PDF: {e}")
+    missing = [i for i, text in enumerate(pages) if not text]
+    if missing:
+        from .windows_ocr import recognize
+        try:
+            for i, text in recognize(data, missing).items():
+                if text.strip():
+                    pages[i] = "[OCR · check against original]\n" + text
+        except ValueError as exc:
+            if not any(pages):
+                raise NoPdfText(f"PDF has no text layer. {exc}") from exc
+            for i in missing:
+                pages[i] = "[No text layer. OCR unavailable.]"
+    if not any(pages):
+        raise NoPdfText("This PDF has no text layer (it may be a scan); it can't be read as text")
+    return pages
+
+
+def open_word(data: bytes):
+    """The Word file as a python-docx document."""
+    import io
+    try:
+        import docx
+    except ImportError:
+        raise FileError("Word support needs: pip install python-docx")
+    check_zip_size(data, "Word file")
+    try:
+        return docx.Document(io.BytesIO(data))
+    except Exception as e:
+        raise FileError(f"Could not read Word file: {e}")
+
+
+def sheet_rows(data: bytes) -> list:
+    """[(sheet name, its rows as lists of text, whether rows were left out)]. An empty row is []."""
+    import io
+    try:
+        import openpyxl
+    except ImportError:
+        raise FileError("Excel support needs: pip install openpyxl")
+    check_zip_size(data, "Excel file")
+    try:
+        wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+    except Exception as e:
+        raise FileError(f"Could not read Excel file: {e}")
+    from office_tools import _xlsx as x
+    out = []
+    try:
+        for ws in wb.worksheets:
+            flags = x.markers(wb._archive, ws._worksheet_path)
+            ws.reset_dimensions()       # the size written in the file is optional and sometimes wrong
+            rows, cut = [], False
+            for i, record in enumerate(ws.iter_rows()):
+                row = []
+                for cell in record:
+                    marker = flags.get(getattr(cell, "coordinate", None))
+                    value = x.displayed(cell)
+                    if marker == x.CACHED:
+                        value = f"{value} {marker}" if value is not None else x.UNKNOWN
+                    elif marker:
+                        value = marker
+                    row.append(value)
+                if i >= MAX_ROWS:
+                    cut = True
+                    break
+                rows.append(["" if v is None else str(v) for v in row] if any(v is not None for v in row) else [])
+            out.append((ws.title, rows, cut))
+    except Exception as e:
+        raise FileError(f"Could not inspect Excel data: {e}") from e
+    finally:
+        wb.close()
+    if not any(any(rows) for _, rows, _ in out):
+        raise FileError("The workbook is empty")
+    return out
+
+
 def extract_text(filename: str, data: bytes) -> str:
     """Turns an uploaded document into plain text for the model to read."""
-    import io
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
     if len(data) > MAX_FILE_BYTES:
         raise FileError("File is larger than 30 MB")
@@ -87,30 +179,7 @@ def extract_text(filename: str, data: bytes) -> str:
             raise NoImageText(reason)
         return "[OCR · check against original]\n" + text
     if ext == "pdf":
-        try:
-            from pypdf import PdfReader
-        except ImportError:
-            raise FileError("PDF support needs: pip install pypdf")
-        try:
-            reader = PdfReader(io.BytesIO(data))
-            pages = [(p.extract_text() or "").strip() for p in reader.pages]
-        except Exception as e:
-            raise FileError(f"Could not read PDF: {e}")
-        missing = [i for i, text in enumerate(pages) if not text]
-        if missing:
-            from .windows_ocr import recognize
-            try:
-                for i, text in recognize(data, missing).items():
-                    if text.strip():
-                        pages[i] = "[OCR · check against original]\n" + text
-            except ValueError as exc:
-                if not any(pages):
-                    raise NoPdfText(f"PDF has no text layer. {exc}") from exc
-                for i in missing:
-                    pages[i] = "[No text layer. OCR unavailable.]"
-        if not any(pages):
-            raise NoPdfText("This PDF has no text layer (it may be a scan); it can't be read as text")
-        return "\n\n".join(f"[Page {i + 1}]\n{t}" for i, t in enumerate(pages) if t)
+        return "\n\n".join(f"[Page {i}]\n{t}" for i, t in enumerate(pdf_pages(data), 1) if t)
 
     if ext == "pptx":
         from office_tools._mcp_ppt import presentation, slide_data
@@ -121,15 +190,7 @@ def extract_text(filename: str, data: bytes) -> str:
         except Exception as exc:
             raise FileError("Could not read PowerPoint presentation.") from exc
     if ext == "docx":
-        try:
-            import docx
-        except ImportError:
-            raise FileError("Word support needs: pip install python-docx")
-        check_zip_size(data, "Word file")
-        try:
-            d = docx.Document(io.BytesIO(data))
-        except Exception as e:
-            raise FileError(f"Could not read Word file: {e}")
+        d = open_word(data)
         parts = [p.text for p in d.paragraphs if p.text.strip()]
         for t in d.tables:
             rows = [" | ".join(c.text.strip() for c in r.cells) for r in t.rows]
@@ -137,46 +198,8 @@ def extract_text(filename: str, data: bytes) -> str:
         return "\n\n".join(parts)
 
     if ext in ("xlsx", "xlsm"):
-        try:
-            import openpyxl
-        except ImportError:
-            raise FileError("Excel support needs: pip install openpyxl")
-        check_zip_size(data, "Excel file")
-        try:
-            wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
-        except Exception as e:
-            raise FileError(f"Could not read Excel file: {e}")
-        from office_tools import _xlsx as x
-        out = []
-        try:
-            for ws in wb.worksheets:
-                flags=x.markers(wb._archive, ws._worksheet_path)
-                ws.reset_dimensions()       # the size written in the file is optional and sometimes wrong
-                rows = []
-                for i, record in enumerate(ws.iter_rows()):
-                    row=[]
-                    for cell in record:
-                        marker=flags.get(getattr(cell,"coordinate",None))
-                        value=x.displayed(cell)
-                        if marker==x.CACHED:
-                            value=f"{value} {marker}" if value is not None else x.UNKNOWN
-                        elif marker:
-                            value=marker
-                        row.append(value)
-                    if i >= 5000:
-                        rows.append("... (more rows not included)")
-                        break
-                    if any(v is not None for v in row):
-                        rows.append("\t".join("" if v is None else str(v) for v in row))
-                if rows:
-                    out.append(f"## Sheet: {ws.title}\n" + "\n".join(rows))
-        except Exception as e:
-            raise FileError(f"Could not inspect Excel data: {e}") from e
-        finally:
-            wb.close()
-        if not out:
-            raise FileError("The workbook is empty")
-        return "\n\n".join(out)
+        return "\n\n".join(f"## Sheet: {title}\n" + "\n".join(["\t".join(r) for r in rows if r] + ["... (more rows not included)"] * cut)
+                           for title, rows, cut in sheet_rows(data) if any(rows))
 
     if ext in ("doc", "xls", "ppt", "zip", "exe", "dll", "png", "jpg", "jpeg", "gif"):
         raise FileError(f".{ext} files aren't supported; try PDF, Word (.docx), Excel (.xlsx) or text")

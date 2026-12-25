@@ -39,9 +39,9 @@ for an app that needs nothing else.
 | `query` | What to look for, up to 1,000 characters. English or Vietnamese. Words also match without their accents, except those with `đ`. |
 | `max_results` | Optional, 1 to 10 passages (default 5). |
 
-It searches every collection the account may use. Each passage has its `document`, `collection`, `text`
-and, for a PDF, `page`. An exact code in the query, such as `E731`, must appear in the passage or the
-document's name, as in web chat. With no match the list is empty and a note says so. To search one
+It searches every collection the account may use. Each passage has its `document`, `collection` and
+`text`, the `heading` it stands under if there is one and, for a PDF or slides, `page`. An exact code in the
+query, such as `E731`, must appear in the passage, its heading or the document's name, as in web chat. With no match the list is empty and a note says so. To search one
 collection, or for scores and document IDs, use [`POST /v1/kb/search`](TECHNICAL.md#7-http-api-reference).
 
 An account finds only what it can search in web chat:
