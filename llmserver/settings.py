@@ -9,6 +9,7 @@ from typing import NamedTuple, Optional
 
 DEFAULT_KV_CACHE = "q8_0"
 KV_CACHE_TYPES = ("f16", "q8_0", "q4_0")
+REPLIES = (1, 2, 3, 4, 6, 8)  # at the same time
 
 
 class Setting(NamedTuple):
@@ -31,13 +32,15 @@ SETTINGS = [
     Setting("model", "echo", "Path to a .gguf file (with --llama-server), or 'echo' for testing"),
     Setting("ctx", 16384, "Context length", int, engine=("chat",), page=True),
     Setting("parallel", 2, "Replies generated at the same time (llama-server engine; context becomes a shared pool)", int,
-            choices=(1, 2, 3, 4), engine=("chat",), page=True),
+            choices=REPLIES, engine=("chat",), page=True),
     Setting("host", "127.0.0.1", None),
     Setting("port", 8000, None, int),
     Setting("max_tokens", 1024, "Default reply length limit", int),
     Setting("max_queue", 64, "Max requests waiting before new ones get HTTP 503", int),
     Setting("device", "gpu", "cpu = no GPU: the engine runs on the processor (same as --gpu-layers 0)", choices=("gpu", "cpu")),
     Setting("gpu_layers", -1, "Model layers to put on the GPU (-1 = all)", int, engine=("chat", "embed")),
+    Setting("gpus", None, "One engine on each of these GPUs, by their numbers in nvidia-smi, e.g. 0,1. The model must fit "
+            "on each. The first gets the requests, the others what it has no room for", engine=("chat",)),
     Setting("threads", 0, "CPU threads for the engine (0 = automatic, respects Linux CPU limits)", int, engine=("chat", "embed")),
     Setting("kv_cache", DEFAULT_KV_CACHE, "KV cache type for the chat engine: q8_0 (default) takes about half the memory "
             "of f16, so the same memory holds about twice the context", choices=KV_CACHE_TYPES, engine=("chat",), page=True),
@@ -63,6 +66,7 @@ SETTINGS = [
     Setting("draft", True, "Use the draft model (--no-draft leaves it set up; Settings can turn it on)", bool,
             engine=("chat",), page=True),
     Setting("embed_model", None, "Embedding .gguf for /v1/embeddings (runs a second, small llama-server)", file=True),
+    Setting("read_scans", True, "Let the chat model read scanned pages of the knowledge base when it has time", bool),
     Setting("api_key", None, None),
     Setting("proxy_port", 0, "Also listen on 127.0.0.1:<port> for an HTTPS reverse proxy (Caddy). Requests there "
             "never get this PC's admin trust; their address comes from X-Forwarded-For", int),

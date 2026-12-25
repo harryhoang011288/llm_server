@@ -1,0 +1,251 @@
+"""The server's own tools that find sources: a web search, passages of documents, whole documents. One class a tool, with
+all that a reply does with it. Its row is in chat_tools.py, the words that the page shows in static/app-tools.js."""
+from time import monotonic
+from typing import Tuple
+
+from . import state as shared
+from .admission import estimate_tokens
+from .chat_tools import about
+from .grounding import (MUCH_CONTEXT, compact_passage, compact_sources, evidence_budget, focused_sources, local_query,
+                        missing_evidence, select_evidence, source_excerpt)
+from .library import NAMED, NOTES, PART, READ_SECONDS, flowing, is_table, pages, portions
+from .planning import NO_WEB, request_text
+from .verification import visible_answer
+from .websearch import PAGES_TEXT, plan_queries, web_search
+from .workers import apart
+
+
+class Lookup:
+    """A tool in one reply (tool_loop.Reply). Its calls run in a worker, the rest on the reply's own thread."""
+    name = ""
+    whole = False    # it takes a document by its name and reads all of it
+
+    def __init__(self, reply):
+        self.reply = reply
+        self.kind = about(self.name).kind
+
+    @staticmethod
+    def offered(reply) -> bool:
+        raise NotImplementedError
+
+    def definition(self) -> dict:
+        """The parameters and the description that the engine gets."""
+        raise NotImplementedError
+
+    def note(self) -> str:
+        """A line for the system message on when to use it."""
+        return ""
+
+    def call(self, args) -> Tuple[str, tuple]:
+        """What the page shows about a call, and the function that runs it with its arguments."""
+        raise NotImplementedError
+
+    def read(self, value, event, together):
+        """What the model reads of the result, and its sources for the page. `together` calls share the round."""
+        raise NotImplementedError
+
+    def failed(self, error) -> str:
+        """What the model reads after an error."""
+        self.reply.recovery.closed.add(self.name)
+        # Small models tend to fill a failed search with made-up "current" facts; say plainly what to do.
+        return (f"Search failed: {error}. The search isn't working right now, so don't search again. "
+                "Tell the user you couldn't search, and don't present guesses as current facts.")
+
+
+class WebSearch(Lookup):
+    name = "web_search"
+
+    @staticmethod
+    def offered(reply):
+        return bool(reply.web and not (reply.policy and not reply.approved and NO_WEB.search(reply.question_text)))
+
+    def definition(self):
+        return {"type": "function", "function": {
+            "name": self.name,
+            "description": (
+                "Search the web. Use it when the question needs current or specific facts you may "
+                "not know or that may have changed: news, prices, versions, releases, events, people, "
+                "opening hours, sports results. Don't use it for general knowledge, math, coding, "
+                "writing or chit-chat."),
+            "parameters": {
+                "type": "object",
+                "properties": {"queries": {
+                    "type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 2,
+                    "description": ("1 or 2 short search queries: keywords as typed into a search engine, not the "
+                                    "user's whole message. Name the exact thing (full names, places, versions). "
+                                    "For news or recent events add the month and year. Give a 2nd query only "
+                                    "for a 2nd part of the question or another good wording.")}},
+                "required": ["queries"]}}}
+
+    def note(self):
+        return "You can call web_search when a question needs current or specific facts from the internet."
+
+    def call(self, args):
+        queries = plan_queries(args, self.reply.ctx.now(), self.reply.ctx.user_text)
+        return (" · ".join(p["q"] for p in queries),
+                (apart, "lookup", self.reply.cancel, web_search, queries) if queries else (list,))
+
+    def read(self, value, event, together):
+        yield from ()
+        results, parts = [], []
+        for r in value:
+            body = source_excerpt(r["snippet"] + ("\n" + r["text"] if r.get("text") else ""))
+            if not body.strip():
+                continue
+            n = self.reply.number()
+            parts.append(f"[{n}] {r['title']}\nURL: {r['url']}\n{body}")
+            results.append({"n": n, "title": r["title"], "url": r["url"],
+                            **({"passage": body[:PAGES_TEXT + 300]} if self.reply.policy else {})})
+        return "\n\n".join(parts) or ("No results found. Say the search provided no evidence. "
+                                      "Do not invent a citation."), results
+
+
+class SearchDocuments(Lookup):
+    name = "search_documents"
+
+    @staticmethod
+    def offered(reply):
+        return bool(reply.kb_collections)
+
+    def definition(self):
+        collections = self.reply.kb_collections
+        return {"type": "function", "function": {
+            "name": self.name,
+            "description": ("Search the user's own documents (knowledge base). Use it whenever the question "
+                            "might be answered by their files: policies, manuals, notes, contracts, reports, "
+                            "anything about their work or organization. Available collections: "
+                            + ", ".join(collections) + "."),
+            "parameters": {"type": "object", "properties": {
+                "query": {"type": "string", "description": "What to look for, in a few words"},
+                "collection": {"type": "string", "enum": collections,
+                               "description": "Optional: search only this collection"}},
+                "required": ["query"]}}}
+
+    def note(self):
+        return ("You can call search_documents to look things up in the user's own documents "
+                f"(collections: {', '.join(self.reply.kb_collections)}). Prefer it for questions about their "
+                "files, work or organization.")
+
+    def call(self, args):
+        query = local_query(str(args.get("query", "")).strip(), self.reply.messages)
+        return query, (apart, "passages", self.reply.cancel, self.search, args, query)
+
+    def search(self, args, query):
+        colls, ctx = self.reply.kb_collections, getattr(self.reply.backend, "ctx", None)
+        if args.get("collection") in colls:
+            colls = [args["collection"]]
+        many = 10 if isinstance(ctx, int) and ctx >= MUCH_CONTEXT else 5
+        return shared.KB.search(query, colls, many, min_similarity=self.reply.kb_min_similarity) if shared.KB and query else []
+
+    def read(self, value, event, together):
+        yield from ()
+        reply, query = self.reply, event["query"]
+        found = select_evidence(value, query, evidence_budget(getattr(reply.backend, "ctx", None), reply.msgs,
+                                                              reply.opts.get("max_tokens")))
+        if reply.compact:
+            found = focused_sources(found, query)
+        include_title = any(word in query.casefold() for word in
+                            ("filename", "file name", "which file", "which document", "tên tệp", "tài liệu nào"))
+        results, parts = [], []
+        for r in found:
+            passage = source_excerpt(r["text"])
+            if not passage:
+                continue
+            n, page = reply.number(), (f", page {r['page']}" if r["page"] else "") + ", read from a scan" * bool(r.get("scan"))
+            above = source_excerpt(r.get("heading") or "")
+            if reply.compact and not include_title:
+                parts.append(f"{above}: {compact_passage(passage)} [{n}]" if above else f"{compact_passage(passage)} [{n}]")
+            else:
+                parts.append("\n".join(x for x in (f"[{n}] {r['name']} ({r['collection']}{page})", above, passage) if x))
+            results.append({"n": n, "title": r["name"] + (f" · p. {r['page']}" if r["page"] else ""),
+                            "url": f"/api/kb/file/{r['doc_id']}" + (f"#page={r['page']}" if r["page"] else ""),
+                            "collection": r["collection"], "query": query[:300], **({"scan": True} if r.get("scan") else {}),
+                            "passage": (f"{above}\n\n{passage}" if above else passage)[:1800]})
+        if reply.compact:
+            return compact_sources(parts) or missing_evidence(reply.messages), results
+        return "\n\n".join(parts) or ("No supporting passages found. Say that the documents do not establish the answer. "
+                                      "Do not invent a citation."), results
+
+
+class ReadDocument(Lookup):
+    name = "read_document"
+    whole = True
+
+    @staticmethod
+    def offered(reply):
+        return bool(reply.library)
+
+    def definition(self):
+        docs = self.reply.library.docs
+        return {"type": "function", "function": {
+            "name": self.name,
+            "description": ("Read one of the user's documents from start to end. Use it to summarize or explain a whole document, or to "
+                            "list everything in it. For a single fact use search_documents."),
+            "parameters": {"type": "object", "required": ["document"], "additionalProperties": False, "properties": {
+                "document": {"type": "string", "description": "Its name", **({"enum": list(docs)} if len(docs) <= NAMED else {})},
+                "from_part": {"type": "integer", "minimum": 1,
+                              "description": "Only to go on with a long document, from the part that the last result names"}}}}}
+
+    def note(self):
+        return ("To summarize a document or list everything in it, call read_document instead: a search finds only pieces."
+                if SearchDocuments.name in self.reply.lookups else "")
+
+    def call(self, args):
+        return str(args.get("document", "")).strip(), (apart, "passages", self.reply.cancel, self.reply.library.read, args)
+
+    def read(self, value, event, together):
+        """A document from start to end. One that is too long for the context is read in parts, and the model's
+        notes on each part take its place."""
+        reply, doc, flow = self.reply, value.doc, flowing(value.parts)
+        source = reply.source(doc, flow[0][1] if flow else "")
+        title, whole = f"[{source['n']}] {doc['name']} ({doc['collection']})", source_excerpt("\n\n".join(t for _, t in flow))
+        ctx = getattr(reply.backend, "ctx", None)
+        ctx = ctx if isinstance(ctx, int) and ctx > 0 else 16_384
+        room = ctx - min(reply.opts.get("max_tokens") or 512, ctx // 4) - estimate_tokens(reply.msgs, {"tools": reply.own + reply.client_tools})
+        room = max(room - 300, 400) // max(1, together)   # tokens for this result
+        if len(whole) <= room * 5 // 2 and value.start == 1:
+            return f"{title}, the whole document:\n{whole}", [source]
+        if is_table(doc):
+            lines = whole.split("\n")
+            top = "\n".join(lines[:30])[:room * 2]
+            return (f"{title}, a table of about {len(lines):,} lines. Its first ones:\n{top}\n\nUse analyze_table for figures about "
+                    "all rows, or for the rows that match something."), [source]
+        parts = portions(flow, min(PART, max(2000, (ctx - 1200) * 2)))
+        total, notes, end, n = len(parts), [], monotonic() + READ_SECONDS, value.start - 1
+        if n >= total:
+            return f"{title} has only {total} parts.", [source]
+        size = max(100, min(800, (room - 100) // (total - n)))   # tokens of notes on one part
+        request = request_text(reply.messages)[-1500:]
+        while n < total and (not notes or monotonic() < end) and size * (len(notes) + 1) <= room and not reply.cancel.is_set():
+            first, last, text = parts[n]
+            n += 1
+            yield {"search": {**event, "status": "searching", "part": f"{n} of {total}"}}
+            said = self.take_notes([{"role": "system", "content": NOTES.format(i=n, n=total, request=request)},
+                                    {"role": "user", "content": source_excerpt(text)}], size)
+            if said and said.strip(".* ") != "NOTHING":
+                notes.append(f"Part {n}{pages(first, last)}:\n{said}")
+            elif said:
+                notes.append(f"Part {n}{pages(first, last)}: nothing about the request.")
+        done = f"notes from all {total} parts" if n == total and value.start == 1 else f"notes from parts {value.start} to {n} of {total}"
+        more = (f"\n\nParts {n + 1} to {total} are not read yet. Say so in the answer. To go on, call read_document with from_part={n + 1}."
+                if n < total else "")
+        return f"{title}, {done}:\n" + "\n\n".join(notes) + more, [source]
+
+    def take_notes(self, messages, size):
+        """What the model writes about one part. If it is too long it ends after a whole line."""
+        said, cut = [], False
+        for piece in self.reply.backend.stream(messages, self.reply.cancel, max_tokens=size, temperature=0,
+                                               template_kwargs={"enable_thinking": False}):
+            if isinstance(piece, str):
+                said.append(piece)
+            else:
+                self.reply.charge(piece)
+                cut = piece.get("finish_reason") == "length"
+        text = visible_answer("".join(said)).strip()
+        return (text.rpartition("\n")[0] or text) + "\n(These notes end here. There is more in this part.)" if cut else text
+
+    def failed(self, error):
+        return str(error) if isinstance(error, ValueError) else super().failed(error)   # no such document: it names the ones there are
+
+
+LOOKUP_CLASSES = (WebSearch, SearchDocuments, ReadDocument)    # in the order in which the model gets them

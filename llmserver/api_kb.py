@@ -46,8 +46,10 @@ def register(app, deps):
         if collection and collection not in allowed:
             raise HTTPException(status_code=403, detail="You don't have access to that collection")
         docs = [d for d in k.docs(collection) if d["collection"] in allowed]
-        return {"collections": [c for c in k.collections() if c["name"] in allowed], "docs": docs,
-                "can_edit": user_of(request)["role"] == "admin" and request.state.via != "key",
+        can_edit = user_of(request)["role"] == "admin" and request.state.via != "key"
+        collections = [{**c, "folder": can_edit and c["folder"] and {"path": c["folder"], **k.folder_state.get(c["name"], {})} or None}
+                       for c in k.collections() if c["name"] in allowed]
+        return {"collections": collections, "docs": docs, "can_edit": can_edit, "can_watch": can_edit and request.state.via == "local",
                 "embeddings": embedder.status if embedder else "off"}
 
     @app.post("/app/v1/kb/collections")
@@ -55,10 +57,33 @@ def register(app, deps):
     def kb_create(body: dict, request: Request):
         owner_only(request)
         try:
-            request.state.about = kb().create_collection(body.get("name", ""))
+            request.state.about = kb().create_collection(body.get("name", ""), body.get("shared") is True)
             return {"name": request.state.about}
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
+
+    @app.patch("/app/v1/kb/collections/{name}")
+    @app.patch("/api/kb/collections/{name}")
+    def kb_change_collection(name: str, body: dict, request: Request):
+        """{shared?: whether members may search it, folder?: a path to keep it in step with, or null}"""
+        owner_only(request)
+        settings = {k: body[k] for k in ("shared", "folder") if k in body}
+        if type(settings.get("shared", True)) is not bool or not isinstance(settings.get("folder"), (str, type(None))):
+            raise HTTPException(status_code=400, detail="shared must be true or false, and folder a path or null")
+        if settings.get("folder") and request.state.via != "local":
+            # The server reads it with its own rights, so someone who only has the page's password must not choose it.
+            raise HTTPException(status_code=403, detail="Choose the folder on the server's own machine, at http://127.0.0.1")
+        try:
+            kb().change_collection(name, **settings)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        done = [name]
+        if "shared" in settings:
+            done.append("shared with members" if settings["shared"] else "hidden from members")
+        if "folder" in settings:
+            done.append(f"follows {settings['folder']}" if settings["folder"] else "follows no folder")
+        request.state.about = ": ".join(done)
+        return {"ok": True}
 
     @app.delete("/app/v1/kb/collections/{name}")
     @app.delete("/api/kb/collections/{name}")
@@ -107,10 +132,9 @@ def register(app, deps):
     @app.get("/api/kb/file/{did}")
     def kb_file(did: str, request: Request):
         try:
-            path, name = kb().doc_file(did)
+            name, coll, path = kb().find_doc(did)
         except ValueError as e:
             raise HTTPException(status_code=404, detail=str(e))
-        coll = next((d["collection"] for d in kb().docs() if d["id"] == did), None)
         if coll not in allowed_collections(request):
             raise HTTPException(status_code=403, detail="You don't have access to this document")
         # Opened from a chat's sources, on this site: a PDF opens in the browser, text files show as

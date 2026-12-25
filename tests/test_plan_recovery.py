@@ -33,7 +33,7 @@ def test_checkpoint_resume_after_restart_repeats_only_expired_work(tmp_path, mon
     def search(plan):
         seen.append(plan[0]["q"])
         return [dict(title="Report", url="https://example.org", snippet="Some price")]
-    monkeypatch.setattr("llmserver.tool_loop.web_search", search)
+    monkeypatch.setattr("llmserver.lookups.web_search", search)
     cp = session(tmp_path)
     backend = Script('["[web_search] Find apples","[web_search] Find pears","[answer] Compare"]',
                      call("web_search", query="apples"), call("web_search", query="pears"), "Prices [1] [2].")
@@ -129,7 +129,8 @@ def test_learning_keeps_modes_scope_and_limits():
         return strategies.cached(key, name, {"v": 2}, lambda: "4", cancel, refresh=refresh)
     assert cached("calculator") == ("4", False) and cached("calculator") == ("4", True)
     assert not cached("calculator", True)[1]
-    assert not cached("web_search")[1] and not cached("web_search")[1]
+    for name in ("web_search", "read_url", "convert_currency", "get_datetime"):     # it can be different the next time
+        assert not cached(name)[1] and not cached(name)[1]
     clock[0] += 301
     assert not cached("calculator")[1]
 

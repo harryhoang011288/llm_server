@@ -648,6 +648,8 @@ class OfficeChat:
 
     def stream(self, backend, messages, cancel, policy, opts, add_usage):
         """Run the steps. Return the tokens spent if normal chat should answer instead, otherwise None."""
+        if store := getattr(self, "store", None):  # none if there is only a question to ask
+            store.cancel = cancel  # a step that still waits for a free Office worker ends with the chat
         plan = policy if isinstance(policy, PlanOptions) else None
         cp = plan.checkpoint if plan else None
         if self.clarify:

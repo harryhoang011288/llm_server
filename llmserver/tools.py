@@ -10,7 +10,7 @@ from .websearch import UA, safe_get
 
 
 #
-# Server tools include web_search, search_documents and the plugin tools
+# Server tools are the ones that find sources (lookups.py) and the plugin tools
 # below (three built in, more from Python files in the data folder's tools\ folder). Client tools
 # are the OpenAI `tools` an app sends: the model's calls to them go back to the app.
 
@@ -20,7 +20,6 @@ TOOL_TIMEOUT = 15        # seconds per call (a plugin may set TIMEOUT, up to TOO
 TOOL_TIMEOUT_MAX = 120
 TOOL_OUTPUT = 6000       # characters of one result the model sees (plugin MAX_OUTPUT, up to TOOL_OUTPUT_MAX)
 TOOL_OUTPUT_MAX = 20000
-RESERVED_TOOLS = ("web_search", "search_documents")
 TOOL_NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
 
 

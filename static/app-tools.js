@@ -1,5 +1,32 @@
+// The Tools panel, and the words that the page shows for a tool.
 // The server enforces tool permissions. The chat uses the list for attachment previews.
 "use strict";
+// The words for the server's tools that find sources, the same ones as in llmserver/lookups.py. "step" is for a call
+// that wasn't in the plan. Other tools go by their own name.
+const searchFailed = x => `Search failed (${x.query}): ${x.error}`;
+const lookupWords = {
+  web_search: {
+    icon: "globe", name: "Search web", step: "Search the web",
+    running: x => `Searching the web: ${x.query}…`, done: x => `Searched the web: ${x.query}`, failed: searchFailed,
+  },
+  search_documents: {
+    icon: "book", name: "Search documents", step: "Search documents",
+    running: x => `Searching your documents: ${x.query}…`, done: x => `Searched your documents: ${x.query}`, failed: searchFailed,
+  },
+  read_document: {
+    icon: "book", name: "Read a document", step: "Read a document",
+    running: x => `Reading ${x.query}${x.part ? `, part ${x.part}` : ""}…`, done: x => `Read ${x.query}`,
+    failed: x => `Could not read ${x.query}: ${x.error}`,
+  },
+};
+// The two searches don't give their name in an event.
+const toolName = event => event.tool || (event.kind === "web" ? "web_search" : "search_documents");
+function toolWords(event) {
+  const q = event.query ? `: ${event.query}` : "";
+  return event.kind !== "tool" && lookupWords[toolName(event)] || {
+    icon: "tool", running: x => `Using ${x.tool}${q}…`, done: x => `Used ${x.tool}${q}`, failed: x => `${x.tool} failed${q}: ${x.error}`,
+  };
+}
 let myTools = [];   // [{name, description}] the server lets this account use
 
 function userZone() { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || null; } catch { return null; } }
@@ -12,7 +39,7 @@ async function loadTools() {
   catch { myTools = []; }
 }
 
-async function openToolsPanel() { $("toolsPanel").classList.add("open"); await renderToolsPanel(); }
+async function openToolsPanel() { openSheet("toolsPanel"); await renderToolsPanel(); }
 async function renderToolsPanel(j) {
   const box = $("toolsList");
   try { j = j || await api("/api/tools"); } catch (e) { box.textContent = e.message; return; }
@@ -20,15 +47,15 @@ async function renderToolsPanel(j) {
   box.innerHTML = "";
   for (const p of j.problems || []) {
     const d = document.createElement("div"); d.className = "hint st-error";
-    d.textContent = `⚠ ${p.file}: ${p.error}`; box.appendChild(d);
+    d.textContent = `${p.file}: ${p.error}`; box.appendChild(d);
   }
   for (const t of j.tools) {
-    const row = document.createElement("div"); row.className = "trow";
-    const x = document.createElement("input"); x.type = "checkbox"; x.checked = t.enabled;
+    const row = document.createElement("label"); row.className = "trow";
+    const x = document.createElement("input"); x.type = "checkbox"; x.className = "switch"; x.checked = t.enabled;
     x.title = "Switched on: offered to the model";
     x.onchange = async () => {
       try { await api("/api/tools/" + encodeURIComponent(t.name), { method: "PATCH", body: JSON.stringify({ enabled: x.checked }) }); }
-      catch (e) { alert(e.message); x.checked = !x.checked; }
+      catch (e) { say(e.message); x.checked = !x.checked; }
       loadTools();
     };
     const n = document.createElement("div"); n.className = "n";
@@ -36,14 +63,12 @@ async function renderToolsPanel(j) {
     const s = document.createElement("small");
     s.textContent = `${t.source}${t.requires === "web" ? " · only for people allowed web search" : ""} · ${t.description}`;
     n.append(b, s);
-    row.append(x, n); box.appendChild(row);
+    row.append(n, x); box.appendChild(row);
   }
 }
-$("toolsBtn").onclick = () => { $("settings").classList.remove("open"); openToolsPanel(); };
+$("toolsBtn").onclick = () => fromSettings(openToolsPanel);
 $("toolsReload").onclick = async () => {
   try { await renderToolsPanel(await api("/api/tools/reload", { method: "POST" }).then(() => api("/api/tools"))); }
-  catch (e) { alert(e.message); }
+  catch (e) { say(e.message); }
   loadTools();
 };
-$("toolsClose").onclick = () => $("toolsPanel").classList.remove("open");
-$("toolsPanel").onclick = e => { if (e.target.id === "toolsPanel") $("toolsPanel").classList.remove("open"); };

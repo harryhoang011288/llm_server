@@ -36,6 +36,21 @@ def pytest_configure(config):
                 subprocess.run([sys.executable, str(ROOT / folder / "build.py")], check=True, capture_output=True)
 
 
+def pytest_addoption(parser):
+    parser.addoption("--part", metavar="1/2", help="only one part of the test files: GitHub runs the parts side by side")
+
+
+def pytest_collection_modifyitems(config, items):
+    """Every second file is in the same part, so that a new file needs no list."""
+    if part := config.getoption("--part"):
+        number, parts = map(int, part.split("/"))
+        if not 1 <= number <= parts:
+            raise pytest.UsageError(f"--part {part}: there is no such part")
+        mine = set(sorted({item.path for item in items})[number - 1::parts])
+        config.hook.pytest_deselected(items=[item for item in items if item.path not in mine])
+        items[:] = [item for item in items if item.path in mine]
+
+
 def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))

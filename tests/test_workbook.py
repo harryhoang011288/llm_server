@@ -1,3 +1,4 @@
+"""Excel tools on real workbooks: formulas, regions, charts, templates, checks and copies."""
 import openpyxl
 import pytest
 from tools.workbook_cases import Upload, binary, modify

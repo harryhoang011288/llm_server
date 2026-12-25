@@ -217,14 +217,14 @@ def test_linux_installer_payload():
     members = payload_members()
     for need in ("app/llm_server.py", "app/supervise.py", "app/static/index.html", "app/static/vendor/marked.min.js",
                  "app/static/app.css", "app/static/app-core.js", "app/static/app-main.js",
-                 "run.sh", "stop.sh", "set-password.sh", "uninstall.sh", "README.md"):
+                 "run.sh", "stop.sh", "set-password.sh", "measure.sh", "uninstall.sh", "README.md"):
         assert need in members, need
     assert members["app/llm_server.py"][1] == SERVER.read_bytes().replace(b"\r\n", b"\n")
     for name in ("app/VERSION", "app/DATA_FORMAT", "rollback.py", "app/requirements.txt", "app/constraints.txt", "app/packages.py"):
         assert name in members
     for f in sorted((ROOT / "llmserver").glob("*.py")):              # the whole application package
         assert members[f"app/llmserver/{f.name}"][1] == f.read_bytes().replace(b"\r\n", b"\n"), f.name
-    for sh in ("run.sh", "stop.sh", "set-password.sh", "uninstall.sh"):
+    for sh in ("run.sh", "stop.sh", "set-password.sh", "measure.sh", "uninstall.sh"):
         assert members[sh][0].mode & stat.S_IXUSR and b"\r\n" not in members[sh][1]
     text = INSTALL_SH.read_text()
     assert "\r\n" not in text and text.startswith("#!/usr/bin/env bash")
@@ -232,7 +232,7 @@ def test_linux_installer_payload():
                  "CAP_NET_BIND_SERVICE", "KillMode=mixed", "StartLimitIntervalSec=0", "LLM_SERVICE=1",
                  "sha512sum", "engine-pick", "recommend --device cpu", "flush_interval -1",
                  "header_up X-Forwarded-For {remote_host}", "ProtectSystem=strict",
-                 'tls_internal=e["TLS_INTERNAL"]', 'json_get "$cfg_path" tls_internal'):
+                 'LLM_SET_TLS_INTERNAL="$TLS_INTERNAL"', 'json_get "$cfg_path" tls_internal'):
         assert need in text, need
 
 
@@ -276,6 +276,8 @@ def test_linux_uninstall_deletes_only_its_own_files(tmp_path, shared):
     (data / "config.json").write_text(json.dumps({"backup_dir": str(backups)}))
     (data / "accounts.db").write_text("x")
     (backups / "llm-backup-20260101-030000.zip").write_text("x")
+    (backups / "llm-backup-documents/ab").mkdir(parents=True)
+    (backups / "llm-backup-documents/ab/abc").write_text("x")
     if shared:
         (data / "thesis.docx").write_text("mine")
         (data / "files" / "photo.jpg").write_text("mine")
@@ -334,6 +336,10 @@ def test_linux_desktop_install_run_update_uninstall(tmp_path):
         assert cfg["backup_dir"] == str(data / "backups") and cfg["backup_keep"] == 7     # on by default
         cfg["ctx"] = 4096
         cfg["backup_dir"], cfg["backup_keep"] = str(tmp_path / "nas"), 3
+        # The default embedding model from before December 2026 is replaced, one that was asked for isn't.
+        assert cfg.pop("embed_chosen") and cfg["embed_model"] == str(data / "models" / "embeddings" / "e.gguf")
+        cfg["embed_model"], new_embed = (str(shutil.copy(tmp_path / "e.gguf", data / "models" / "embeddings" / name)) for name in (
+            "nomic-embed-text-v1.5.Q8_0.gguf", "bekko-embedding-v1-a25m-Q8_0.gguf"))
         (data / "config.json").write_text(json.dumps(cfg))
         env.pop("LLM_PASSWORD")  # no new password: the old one is kept
         refused, done = [], threading.Event()
@@ -360,13 +366,14 @@ def test_linux_desktop_install_run_update_uninstall(tmp_path):
         assert cfg2["backup_dir"] == str(tmp_path / "nas") and cfg2["backup_keep"] == 3
         assert cfg2["mmproj"] == "" and "image input stays off" in r.stdout
         assert cfg2["ctx"] == 4096 and cfg2["password_hash"] == cfg["password_hash"] and cfg2["threads"] == 2
-        assert cfg2["embed_model"] == str(data / "models" / "embeddings" / "e.gguf")   # kept, not re-downloaded
+        assert cfg2["embed_model"] == new_embed and "indexed again by themselves" in r.stdout
         wait_http(f"http://127.0.0.1:{port}/health", timeout=60)
         # A new engine that can't load the model: back to the version that worked, with its settings
         broken = ["--engine-file", str(make_fake_engine_tgz(tmp_path, "broken", works=False)), "--ctx", "2048"]
         r = subprocess.run(common + broken + ["--cpu"], env=env, capture_output=True, text=True, timeout=900)
         out = r.stdout[-3000:] + r.stderr[-3000:]
         assert r.returncode and "The previous version is running again" in r.stderr, out
+        assert "Keeping your current embedding model" in r.stdout, out
         assert httpx.get(f"http://127.0.0.1:{port}/health", timeout=5).json()["status"] == "ok"
         assert json.loads((data / "config.json").read_text()) == cfg2
         assert (inst / "engine" / "VERSION.txt").read_text().strip() == "file engine.tar.gz"

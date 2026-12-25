@@ -8,6 +8,16 @@ def normalize(text):
     return " ".join(unicodedata.normalize("NFC", text).casefold().split())
 
 
+# á, ế, ơ, đ ... -> a, e, o, d. One letter for one letter, so places in the text stay the same.
+_PLAIN = {n: unicodedata.normalize("NFD", chr(n))[0] for r in ((0xC0, 0x250), (0x1E00, 0x1F00)) for n in range(*r)}
+_PLAIN.update({ord("đ"): "d", ord("Đ"): "D"})
+
+
+def unaccented(text):
+    """As people type Vietnamese without its marks: "điều khoản" -> "dieu khoan"."""
+    return unicodedata.normalize("NFC", text).translate(_PLAIN)
+
+
 def identifiers(query):
     # Keep punctuation in paths, versions, error codes and dotted addresses.
     tokens = re.findall(r"[\w./\\-]+", query[:512])
@@ -22,18 +32,23 @@ def patterns(ids):
 
 
 def rerank(query, words, rows, scores):
-    """Refine fused scores in place, preserving order on ties and semantic-only matches."""
+    """Refine fused scores in place, preserving order on ties and semantic-only matches. Words match without
+    their accents; if the query has accents, the same ones count too."""
     q = normalize(query[:512]).strip(" ?")
     exact = patterns(identifiers(q))
-    terms = set(words)
+    terms, flat = set(words), {unaccented(w) for w in words}
+
+    def share(found):
+        """How much of the query is among these words, from 0 to 1."""
+        same = len(terms & found) / max(len(terms), 1)
+        loose = len(flat & {unaccented(w) for w in found}) / max(len(flat), 1)
+        return loose if terms == flat else (same + loose) / 2
+
     for cid, _, title, _, _, text in rows:
         text = normalize(text)
         title = normalize(title or "")
-        tokens = set(re.findall(r"\w+", text))
-        coverage = len(tokens & terms) / max(len(terms), 1)
-        heading = set(re.findall(r"\w+", title + " " + text[:80]))
-        boost = 0.2 * coverage + 0.1 * len(terms & heading) / max(len(terms), 1)
-        if len(q) >= 4 and q in text and " " in q:
+        boost = 0.2 * share(set(re.findall(r"\w+", text))) + 0.1 * share(set(re.findall(r"\w+", title + " " + text[:80])))
+        if len(q) >= 4 and " " in q and (q in text or terms == flat and q in unaccented(text)):
             boost += 0.45
         boost += 2 * sum(bool(p.search(text) or p.search(title)) for p in exact)
         scores[cid] *= 1 + boost
@@ -76,6 +91,9 @@ def local_query(query, messages):
     return query
 
 
+MUCH_CONTEXT = 32_768  # tokens from which a document search gives ten passages instead of five
+
+
 def evidence_budget(ctx, messages, max_tokens):
     if not isinstance(ctx, int) or ctx <= 0:
         return 4500
@@ -89,7 +107,7 @@ def evidence_budget(ctx, messages, max_tokens):
                         for p in content if isinstance(p, dict))
     # Approximate chars, leaving space for generation, templates and tools.
     available = (ctx - min(max_tokens or 512, ctx // 2) - 384) * 3 - used
-    return min(4500, max(320, min(ctx // 2, available)))
+    return min(9000 if ctx >= MUCH_CONTEXT else 4500, max(320, min(ctx // 2, available)))
 
 
 def excerpt(text, limit, terms):
@@ -97,8 +115,10 @@ def excerpt(text, limit, terms):
         return text
     # Anchor on the most distinctive term and keep text on both sides.
     start = 0
+    text = unicodedata.normalize("NFC", text)
+    plain = unaccented(text)
     for term in terms:
-        match = re.search(re.escape(term), text, re.I)
+        match = re.search(re.escape(term), text, re.I) or re.search(re.escape(unaccented(term)), plain, re.I)
         if match:
             start = max(0, min(match.start() - limit // 3, len(text) - limit + 2))
             break
@@ -173,12 +193,12 @@ def source_excerpt(text):
 
 def focused_sources(found, query):
     """For a narrow lookup keep competing passages that cover the subject together."""
-    words = set(re.findall(r"\w{2,}", normalize(query[:120])))
+    words = set(re.findall(r"\w{2,}", unaccented(normalize(query[:120]))))
     if len(query) > 120 or not 2 <= len(words) <= 5 or len(identifiers(query)) != 1:
         return found
     matched = []
     for row in found:
-        sentences = re.split(r"(?<=[.!?])\s+|\n+", normalize(row["text"]))
+        sentences = re.split(r"(?<=[.!?])\s+|\n+", unaccented(normalize(row["text"])))
         if any(words <= set(re.findall(r"\w+", sentence)) for sentence in sentences):
             matched.append(row)
     # Keep explicit corrections, exceptions and competing evidence from titled documents.

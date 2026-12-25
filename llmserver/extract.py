@@ -2,6 +2,7 @@
 import io
 import math
 import re
+from typing import Optional
 
 TEXT_EXTS = {
     "txt", "md", "markdown", "csv", "tsv", "json", "jsonl", "xml", "html", "htm", "yaml",
@@ -21,6 +22,8 @@ MAX_ZIP_ENTRIES = 10_000
 MAX_ROWS = 5000    # rows read of each sheet
 PREVIEW_ROWS = 50  # rows per sheet the model sees of a spreadsheet kept for analyze_table
 TABLE_EXTS = ("xlsx", "xlsm", "csv", "tsv")
+PICTURE_EXTS = {"png", "jpg", "jpeg"}
+PICTURE_SIDE = 1280   # pixels on the longer side of a page the chat model reads: about 1,300 tokens for A4
 
 
 class FileError(Exception):
@@ -60,9 +63,20 @@ def check_zip_size(data: bytes, what: str = "file"):
                         "(or has a part too big to read); it can't be read here")
 
 
-def pdf_pages(data: bytes, look=None) -> list:
-    """The text of each page. A page without a text layer is read by OCR where the system has it.
-    look(page, text, size, bold) gets every piece of text as it is printed."""
+def _mostly_picture(page, text: str) -> bool:
+    """A page without text, or a scan with only a stamp or a scanner app's line printed on it."""
+    if not text:
+        return True
+    try:
+        parts = [part.get_object() for part in page["/Resources"]["/XObject"].values()] if len(text) < 100 else []
+        return any(p.get("/Subtype") == "/Image" and p["/Width"] * p["/Height"] >= 500_000 for p in parts)
+    except Exception:   # no pictures, or a damaged list of them
+        return False
+
+
+def pdf_pages(data: bytes, look=None, scans: Optional[list] = None) -> list:
+    """The text of each page. look(page, text, size, bold) gets every piece of text as it is printed.
+    A page without a text layer is read by OCR where the system has it, or with `scans` only noted there."""
     import io
     try:
         from pypdf import PdfReader
@@ -75,9 +89,15 @@ def pdf_pages(data: bytes, look=None) -> list:
                 look(page, text, size * math.hypot(tm[2], tm[3]) * math.hypot(cm[2], cm[3]),
                      bool(re.search("bold|black|heavy", str((font or {}).get("/BaseFont")), re.I)))
             return seen if look else None
-        pages = [(p.extract_text(visitor_text=visitor(i)) or "").strip() for i, p in enumerate(reader.pages)]
+        pages = []
+        for i, p in enumerate(reader.pages):
+            pages.append((p.extract_text(visitor_text=visitor(i)) or "").strip())
+            if scans is not None and _mostly_picture(p, pages[-1]):
+                scans.append(i)
     except Exception as e:
         raise FileError(f"Could not read PDF: {e}")
+    if scans is not None:
+        return pages
     missing = [i for i, text in enumerate(pages) if not text]
     if missing:
         from .windows_ocr import recognize
@@ -93,6 +113,30 @@ def pdf_pages(data: bytes, look=None) -> list:
     if not any(pages):
         raise NoPdfText("This PDF has no text layer (it may be a scan); it can't be read as text")
     return pages
+
+
+def page_picture(filename: str, data: bytes, page: int) -> bytes:
+    """One page (counted from 1) of a scanned PDF, or a picture file, as a JPEG for the chat model. b"" for an empty page."""
+    import io
+    from PIL import Image, ImageOps
+    if filename.lower().endswith(".pdf"):
+        import pypdfium2
+        with pypdfium2.PdfDocument(data) as doc:
+            sheet = doc[page - 1]
+            image = sheet.render(scale=PICTURE_SIDE / max(*sheet.get_size(), 1)).to_pil()
+    else:
+        image = ImageOps.exif_transpose(Image.open(io.BytesIO(data)))
+    if image.mode in ("RGBA", "LA", "PA", "P"):
+        image = image.convert("RGBA")
+        image = Image.alpha_composite(Image.new("RGBA", image.size, "white"), image)
+    image = image.convert("RGB")
+    image.thumbnail((PICTURE_SIDE, PICTURE_SIDE))
+    dark, light = image.convert("L").getextrema()
+    if light - dark < 24:   # one color: nothing is written on it
+        return b""
+    out = io.BytesIO()
+    image.save(out, "JPEG", quality=88)
+    return out.getvalue()
 
 
 def open_word(data: bytes):

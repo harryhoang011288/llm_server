@@ -1,3 +1,4 @@
+"""Tool calls are checked before they run or go to an app: names, arguments, tool_choice, limits per reply."""
 import json
 import threading
 from unittest.mock import Mock
@@ -63,7 +64,7 @@ def test_client_output_is_atomic():
 
 
 def test_no_scope_expansion(monkeypatch):
-    kb = Mock()
+    kb = Mock(**{"readable.return_value": []})
     monkeypatch.setattr(tool_loop.shared, "KB", kb)
     pieces = run(Backend(call("search_documents", '{"query":"budget","collection":"Hrr"}')),
                  kb_collections=["HR", "IT"])

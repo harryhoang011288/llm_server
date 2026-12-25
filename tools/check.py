@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """One command for "is it done?": style check, script checks, both installer builds and the tests.
 
-    python tools/check.py            # everything except the browser tests (~1.5 min on 4 CPUs)
-    python tools/check.py --fast     # unit tests + fast API tests, no slow/browser (~1 min)
+    python tools/check.py            # everything except the browser tests (about 6 min on GitHub's 4 CPUs)
+    python tools/check.py --fast     # unit tests + fast API tests, no slow/browser
     python tools/check.py --all      # also the browser tests (needs Playwright + Chromium)
     python tools/check.py --serial   # tests one at a time (default: side by side with pytest-xdist)
     python tools/check.py -- -k ollama   # extra arguments after -- go to pytest
+    python tools/check.py -- --part 1/2  # half of the test files: GitHub runs both halves at once
 
 Run it from anywhere; it works in the folder above tools/. Exit code 0 only if every step passed.
 The builds write dist/install.ps1 and dist/install.sh. Git ignores that folder: GitHub builds the
@@ -79,7 +80,7 @@ def main() -> int:
             except ImportError:
                 print("\n(pytest-xdist not installed: tests run one at a time; pip install -r requirements-dev.txt)")
         run("tests (pytest " + " ".join(marker + workers or ["all"]) + ")",
-            [py, "-m", "pytest", "-q", *workers, *marker, *args.pytest_args], results)
+            [py, "-m", "pytest", "-q", "--durations=30", *workers, *marker, *args.pytest_args], results)
 
     print("\n" + "=" * 72)
     width = max(len(n) for n, _, _ in results)

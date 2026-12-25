@@ -6,7 +6,7 @@ import re
 from collections import Counter
 from itertools import groupby
 
-from .extract import FileError, TEXT_EXTS, _decode_text, extract_text, open_word, pdf_pages, sheet_rows
+from .extract import FileError, MAX_ROWS, PICTURE_EXTS, TEXT_EXTS, _decode_text, extract_text, open_word, pdf_pages, sheet_rows
 
 LAYOUT = 1       # raise it when passages change: documents split by an older version are indexed again at start
 SIZE = 900       # characters in a passage
@@ -201,9 +201,10 @@ def _standing_out(pieces):
     return {key: ranks[look] for key, look in found.items()}
 
 
-def _pdf(data):
-    pieces = []
-    pages = pdf_pages(data, lambda *piece: pieces.append(piece))
+def _pdf(data, read):
+    pieces, scans = [], []
+    pages = pdf_pages(data, lambda *piece: pieces.append(piece), scans)
+    pages = [read.get(number, text) for number, text in enumerate(pages, 1)]
     ranks = _standing_out(pieces)
     try:
         ruled = _ruled(data, pages)
@@ -220,6 +221,8 @@ def _pdf(data):
     often = Counter(place for text in pages for place in edges(text).items())
     repeated = {line for (_, line), n in often.items() if n >= 3 and n * 2 > len(pages)}
     for number, text in enumerate(pages, 1):
+        if number - 1 in scans and number not in read:
+            yield "scan", number
         if not text:
             continue
         yield "page", number
@@ -236,7 +239,10 @@ def _pdf(data):
                     lines[i] = ""
             if kept and number == 1:
                 yield "text", "\n".join(kept)
-            yield from _lines("\n".join(lines), lambda line: ranks.get((number - 1, "".join(line.split()))))
+            if number in read:
+                yield from _markdown("\n".join(lines))
+            else:
+                yield from _lines("\n".join(lines), lambda line: ranks.get((number - 1, "".join(line.split()))))
 
 
 def _slides(data):
@@ -322,16 +328,22 @@ def _csv(text):
 
 
 def _workbook(data):
-    for title, rows, _ in sheet_rows(data):
+    for title, rows, cut in sheet_rows(data):
+        if cut:
+            yield "note", f"Only the first {MAX_ROWS:,} rows of the sheet “{title}” can be found. Totals use all of them."
         if any(rows):
             yield "heading", (0, title)
             yield "table", rows
 
 
-def blocks(filename, data):
-    """The parts of a file in reading order: ("page", number), ("heading", (level, text)), ("text", text), ("table", rows)."""
+def blocks(filename, data, read=None):
+    """The parts of a file in reading order: ("page", number), ("heading", (level, text)), ("text", text), ("table", rows)
+    ("scan", number) for a page that is a picture, and ("note", text) for something that is left out. `read`: {page: its text in Markdown} for those already read."""
+    read = read or {}
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
-    readers = {"docx": _word, "pdf": _pdf, "xlsx": _workbook, "xlsm": _workbook, "pptx": _slides}
+    readers = {"docx": _word, "pdf": lambda data: _pdf(data, read), "xlsx": _workbook, "xlsm": _workbook, "pptx": _slides}
+    if ext in PICTURE_EXTS:
+        return list(_markdown(read[1])) if 1 in read else [("scan", 1)]
     if ext in readers:
         return list(readers[ext](data))
     if ext in ("html", "htm"):
@@ -536,9 +548,16 @@ def split(filename, parts, size=SIZE, overlap=OVERLAP):
     return [p for p in out if len(p[2]) >= 20 or re.search(r"[^\W\d_]", p[2])] or out
 
 
-def passages(filename, data):
+def passages(filename, data, read=None):
+    return index(filename, data, read)[0]
+
+
+def index(filename, data, read=None):
+    """(its passages, the numbers of the scanned pages that are not in `read`, what else is left out)"""
     try:
-        return split(filename, blocks(filename, data))
+        parts = blocks(filename, data, read)
+        return (split(filename, [p for p in parts if p[0] not in ("scan", "note")]), [number for kind, number in parts if kind == "scan"],
+                " ".join(text for kind, text in parts if kind == "note"))
     except FileError:
         raise
     except Exception as exc:

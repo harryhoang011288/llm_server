@@ -2,6 +2,8 @@
 Standard library only: the installers and "llm_server.py restore" use it without the app's packages."""
 
 import argparse
+import contextlib
+import hashlib
 import json
 import os
 import re
@@ -20,6 +22,8 @@ from typing import List, Optional
 from .paths import HERE
 
 SPARE = 1_000_000_000   # bytes the daily backup leaves free: with a full disk, chats couldn't be saved either
+DOCUMENTS = "llm-backup-documents"   # beside the zips: one copy of each document, for all backups together
+LIST = "documents.json"   # in a zip: which of them belong to it. Versions that don't know it refuse to restore the zip
 
 
 def data_format() -> int:
@@ -29,9 +33,40 @@ def data_format() -> int:
         return 0
 
 
+def digest(path, copy_to=None) -> Optional[str]:
+    """The file's SHA-256, or None if there is no such file. Can write a copy on the way."""
+    sha = hashlib.sha256()
+    try:
+        with open(path, "rb") as src, open(copy_to, "wb") if copy_to else contextlib.nullcontext() as dst:
+            while block := src.read(1 << 20):
+                sha.update(block)
+                if dst:
+                    dst.write(block)
+    except FileNotFoundError:
+        if copy_to:
+            raise
+        return None
+    return sha.hexdigest()
+
+
+def document_path(folder, sha: str) -> str:
+    return os.path.join(folder, DOCUMENTS, sha[:2], sha)
+
+
+def listed(archive) -> dict:
+    """{name in the data folder: {sha256, size, time}} of the documents that a backup keeps beside its zip."""
+    with zipfile.ZipFile(archive) as z:
+        found = json.loads(z.read(LIST)) if LIST in z.namelist() else {}
+    if not isinstance(found, dict) or not all(
+            isinstance(e, dict) and re.fullmatch("[0-9a-f]{64}", str(e.get("sha256"))) for e in found.values()):
+        raise ValueError(f"The list of documents in {os.path.basename(archive)} is damaged.")
+    return found
+
+
 class Backups:
     """Copies of the data that can't be downloaded again: settings, accounts and chats, usage
-    stats and the knowledge base (models are left out). Each backup is one zip file. SQLite files
+    stats and the knowledge base (models are left out). Each backup is one zip file. The documents of the
+    knowledge base stay outside of it, in a folder that all backups share, so each is copied once. SQLite files
     are copied with SQLite's own backup API, so a backup taken while the server runs is consistent.
     Runs once a day at `hour` (local time) and keeps the newest `keep` backups."""
 
@@ -96,18 +131,94 @@ class Backups:
                     out.append((full, "knowledge/" + rel, False))
         return [x for x in out if os.path.isfile(x[0])]
 
-    def check_space(self, spare: int):
+    def _own(self, *paths):
+        """As root on Linux (an update, or sudo): the service must be able to go on with these files."""
+        if os.name != "nt" and os.geteuid() == 0:
+            owner = os.stat(self.dest)
+            for path in paths:
+                os.chown(path, owner.st_uid, owner.st_gid)
+
+    def _keep_document(self, src: str, before: Optional[dict]) -> dict:
+        """Makes sure that the shared folder has this document. `before`: what the last list says about it.
+        The copy there is read each time: all backups depend on it, and a damaged one is made again."""
+        st = os.stat(src)
+        entry = {"size": st.st_size, "time": st.st_mtime_ns}
+        if before and before == {**entry, "sha256": before["sha256"]}:
+            kept = document_path(self.dest, before["sha256"])
+            if digest(kept) == before["sha256"]:
+                with contextlib.suppress(OSError):
+                    os.utime(kept)   # in use: see _prune_documents
+                return before
+        root = os.path.join(self.dest, DOCUMENTS)
+        part = os.path.join(root, f"{os.getpid()}.part")
+        os.makedirs(root, mode=0o700, exist_ok=True)
+        try:
+            sha = digest(src, part)
+            kept = document_path(self.dest, sha)
+            if digest(kept) == sha:   # the same file under another name
+                with contextlib.suppress(OSError):
+                    os.utime(kept)
+            else:
+                os.makedirs(os.path.dirname(kept), mode=0o700, exist_ok=True)
+                os.replace(part, kept)
+                self._own(root, os.path.dirname(kept), kept)
+                self.copied += 1
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(part)
+        return {**entry, "sha256": sha}
+
+    def _prune_documents(self):
+        """Deletes documents that no backup needs any more. Counts every zip in the folder, also one that was
+        renamed to keep it, and leaves the last day's documents to a backup that another process may be making."""
+        root, needed = Path(self.dest, DOCUMENTS), set()
+        if not root.is_dir():
+            return
+        for name in os.listdir(self.dest):
+            if name.endswith(".zip"):
+                try:
+                    needed.update(e["sha256"] for e in listed(os.path.join(self.dest, name)).values())
+                except (ValueError, KeyError, RuntimeError, zipfile.BadZipFile, zlib.error):
+                    if name.startswith(self.PREFIX):
+                        raise   # it may need any of them
+        for file in root.rglob("*"):
+            if file.is_file() and file.name not in needed and file.stat().st_mtime < time.time() - 86400:
+                file.unlink()
+
+    def check_space(self, spare: int, complete: bool = False):
         """Raises if a backup would leave less than `spare` bytes free on its disk."""
-        made = self.list()[:1]  # the next one is about as big; before the first one, the files themselves tell
-        need = made[0]["size"] if made else sum(os.path.getsize(path) for path, _, _ in self.sources())
+        documents, rest = {}, 0
+        for path, arc, _ in self.sources():
+            if arc.startswith("knowledge/files/"):
+                documents[arc] = os.path.getsize(path)
+            else:
+                rest += os.path.getsize(path)
+        made = self._lists()
+        # The next zip is about as big as the last one of its kind. Without one, the files themselves tell.
+        need = next((size for size, own in made if not documents or complete != bool(own)),
+                    rest + (sum(documents.values()) if complete else 0))
+        if not complete:
+            before = next((own for _, own in made if own), {})
+            need += sum(size for arc, size in documents.items() if before.get(arc, {}).get("size") != size or
+                        not os.path.exists(document_path(self.dest, before[arc]["sha256"])))
         free = shutil.disk_usage(self.dest).free
         if free - need < spare:
             raise OSError(f"not enough free disk space: a backup needs about {need / 1e9:.1f} GB "
                           f"and {spare / 1e9:.0f} GB must stay free, but {free / 1e9:.1f} GB are free")
 
-    def run(self, spare: int = 0) -> dict:
-        """Makes one backup now; returns {"ok", "file", "size"} or raises. `spare`: bytes that must stay free."""
+    def _lists(self) -> List[tuple]:
+        """(size, its documents beside the zip) of each backup that can be read, newest first."""
+        out = []
+        for made in self.list():
+            with contextlib.suppress(OSError, ValueError, KeyError, RuntimeError, zipfile.BadZipFile, zlib.error):
+                out.append((made["size"], listed(os.path.join(self.dest, made["file"]))))
+        return out
+
+    def run(self, spare: int = 0, complete: bool = False) -> dict:
+        """Makes one backup now; returns {"ok", "file", "size"} or raises. `spare`: bytes that must stay free.
+        `complete`: with the documents in the zip, so that it can be moved alone, and older versions can restore it."""
         with self.lock:
+            self.copied = 0
             part = None
             try:
                 os.makedirs(self.dest, exist_ok=True)
@@ -123,7 +234,8 @@ class Backups:
                         except OSError:
                             pass
                 if spare:
-                    self.check_space(spare)
+                    self.check_space(spare, complete)
+                before, documents = next((own for _, own in self._lists() if own), {}), {}
                 part = final + ".part"
                 with tempfile.TemporaryDirectory() as tmp, \
                         zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED) as z:
@@ -134,12 +246,22 @@ class Backups:
                             z.write(copy, arc)
                         else:
                             try:
-                                z.write(src, arc)
+                                if complete or not arc.startswith("knowledge/files/"):
+                                    z.write(src, arc)
+                                else:
+                                    documents[arc] = self._keep_document(src, before.get(arc))
                             except FileNotFoundError:
-                                pass  # deleted since the list was made, e.g. a knowledge-base document
+                                if os.path.exists(src):
+                                    raise   # the backup folder is gone
+                                # else deleted since the list was made, e.g. a knowledge-base document
+                    if documents:
+                        z.writestr(LIST, json.dumps(documents, ensure_ascii=False))
                     z.writestr("BACKUP.txt", "LLM Server backup made " + time.strftime("%Y-%m-%d %H:%M:%S") +
                                f".\nData format: {data_format()}\n"
-                               "To restore, stop the server and run: llm_server.py restore --file <this zip>\n")
+                               "To restore, stop the server and run: llm_server.py restore --file <this zip>\n" +
+                               (f"The documents of the knowledge base are in the folder {DOCUMENTS} beside this zip. "
+                                "Keep both together.\n" if documents else ""))
+                self._own(part)
                 os.replace(part, final)
             except Exception as e:
                 try:
@@ -153,7 +275,8 @@ class Backups:
             removed = self.prune()
             size = os.path.getsize(final)
             self.last = {"time": time.time(), "ok": True, "file": os.path.basename(final), "size": size}
-            self._log(f"backup written: {final} ({size // 1024} KB)" + (f"; removed {removed} old" if removed else ""))
+            self._log(f"backup written: {final} ({size // 1024} KB)" + (f"; {self.copied} new documents" if self.copied else "") +
+                      (f"; removed {removed} old" if removed else ""))
             return dict(self.last)
 
     def list(self) -> List[dict]:
@@ -171,7 +294,7 @@ class Backups:
         return sorted(out, key=lambda b: (b["time"], b["file"]), reverse=True)  # newest first
 
     def verify(self, name: str) -> bool:
-        """Stream every member through zipfile's CRC check, without extracting any data."""
+        """Reads all of a backup, with its documents in the shared folder, and compares the checksums."""
         path = os.path.join(self.dest, name)
         with self._verify_lock:
             try:
@@ -185,6 +308,9 @@ class Backups:
                         return False
                     if archive.testzip() is not None:
                         return False
+                shas = {e["sha256"] for e in listed(path).values()}
+                if any(digest(document_path(self.dest, sha)) != sha for sha in shas):
+                    return False
             except (OSError, EOFError, RuntimeError, ValueError, zipfile.BadZipFile, zlib.error):
                 return False
             self._verified = key
@@ -200,6 +326,10 @@ class Backups:
                 self._log(f"failed to remove old backup {b['file']}: {exc}")
             else:
                 removed += 1
+        try:
+            self._prune_documents()
+        except (OSError, ValueError, KeyError, RuntimeError, zipfile.BadZipFile, zlib.error) as exc:
+            self._log(f"kept all documents in {DOCUMENTS}: {exc}")
         return removed
 
     def seconds_until_next(self, now: Optional[float] = None) -> float:
@@ -249,14 +379,15 @@ def _target(name: str) -> str:
     raise ValueError(f"Unexpected file in the backup: {name!r}")
 
 
-def restore(archive, data) -> Path:
+def restore(archive, data, skip_missing: bool = False) -> Path:
     """Puts a backup's files into the data folder; stop the server first. What they replace is kept in
-    the folder this returns. If anything goes wrong, the data stays as it was."""
+    the folder this returns. If anything goes wrong, the data stays as it was. `skip_missing`: also without
+    documents that are no longer beside the zip."""
     data = Path(data).resolve()
     work = Path(tempfile.mkdtemp(prefix=".restore-", dir=data))     # same disk: renames below can't half-finish
     try:
         with zipfile.ZipFile(archive) as z:
-            members = {i: _target(i.filename) for i in z.infolist() if i.filename != "BACKUP.txt" and not i.is_dir()}
+            members = {i: _target(i.filename) for i in z.infolist() if i.filename not in ("BACKUP.txt", LIST) and not i.is_dir()}
             if "accounts.db" not in members.values() and "config.json" not in members.values():
                 raise ValueError("This isn't a backup of LLM Server.")
             made = re.search(r"Data format: (\d+)", z.read("BACKUP.txt").decode("utf-8", "replace"))
@@ -266,6 +397,22 @@ def restore(archive, data) -> Path:
                 (work / name).parent.mkdir(parents=True, exist_ok=True)
                 with z.open(info) as src, open(work / name, "wb") as dst:   # reading checks the CRC
                     shutil.copyfileobj(src, dst, 1 << 20)
+        beside, documents, missing = os.path.dirname(os.path.abspath(archive)), listed(archive), 0
+        for name, entry in documents.items():
+            if not name.startswith("knowledge/files/"):
+                raise ValueError(f"Unexpected file in the backup: {name!r}")
+            target = work / _target(name)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                good = digest(document_path(beside, entry["sha256"]), target) == entry["sha256"]
+            except FileNotFoundError:
+                good = False
+            if not good:
+                missing += 1
+                target.unlink(missing_ok=True)
+        if missing and not skip_missing:
+            raise ValueError(f"{missing} of {len(documents)} documents of this backup are missing or damaged. They belong in "
+                             f"{os.path.join(beside, DOCUMENTS)}. To restore everything else, add --skip-missing.")
         for db in ("accounts.db", "logs/stats.db", "knowledge/knowledge.db"):
             if (work / db).exists():
                 con = sqlite3.connect(work / db)
@@ -325,6 +472,7 @@ def main(argv) -> int:
                                 description="Put a backup back: settings, accounts, chats, usage and knowledge base. Stop the server first.")
     p.add_argument("--config", type=Path, help="config.json in the data folder (default: this installation's)")
     p.add_argument("--file", type=Path, help="the backup's zip file (default: the newest)")
+    p.add_argument("--skip-missing", action="store_true", help=f"restore also if documents are missing in {DOCUMENTS} beside the zip")
     p.add_argument("--yes", action="store_true", help="don't ask")
     args = p.parse_args(argv)
     try:
@@ -359,7 +507,7 @@ def main(argv) -> int:
                     return 1
             except EOFError:
                 raise ValueError("No terminal to ask; add --yes.")
-        saved = restore(archive, data)
+        saved = restore(archive, data, args.skip_missing)
     except (OSError, ValueError, KeyError, RuntimeError, sqlite3.Error, zipfile.BadZipFile, zlib.error) as exc:
         print(f"Restore failed, nothing was changed: {exc}")
         return 1

@@ -316,7 +316,8 @@ class GenerationService:
             opts["quota"].endpoint = endpoint
         record = context.usage_recorder(endpoint, msgs, backend.name)
         workload = "summary" if summary else "background" if context.background else "interactive"
-        generation = Generation(route, msgs, opts, f"{user['id']} {context.way_in}", workload, record, req.plan_preview)
+        generation = Generation(route, msgs, opts, f"{user['id']} {context.way_in}", workload, record, req.plan_preview,
+                                context.scopes is None or "inference:remote" in context.scopes)
         if receipt:
             await record({}, len(receipt))
         return Prepared(generation, endpoint, checker, mode, estimate, key, receipt)

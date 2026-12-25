@@ -348,7 +348,7 @@ class Runs:
                     await asyncio.gather(pending, return_exceptions=True)
 
         async def position(number):
-            await write(dict(type="run.queued", queue_position=number), "queued")
+            await write(dict(type="run.queued", queue_position=number, **generation.scheduler.wait_for(number)), "queued")
 
         try:
             async with (generation.open(position) as events, aclosing(render(events)) as output,

@@ -41,6 +41,7 @@ delete_data() {
     local p n shared="" left=""
     if [ -n "$BACKUPS" ]; then
         rm -f "$BACKUPS"/llm-backup-*.zip "$BACKUPS"/llm-backup-*.zip.part
+        rm -rf "$BACKUPS/llm-backup-documents"
         rmdir "$BACKUPS" 2>/dev/null
     fi
     if [ "$DATA" = "$DIR" ]; then rm -rf "$DATA"; echo "Data deleted."; return; fi

@@ -484,7 +484,7 @@ def test_build_installer_embeds_current_files(tmp_path):
     for need in ("app/llm_server.py", "app/static/index.html", "app/static/login.html", "app/tray.py",
                  "app/static/app.css", "app/static/app-core.js", "app/static/app-main.js",
                  "app/supervise.py", "run.ps1", "stop.ps1", "uninstall.ps1", "enable-boot.ps1",
-                 "enable-phone.ps1", "enable-lan.ps1", "set-password.ps1", "app/static/vendor/marked.min.js"):
+                 "enable-phone.ps1", "enable-lan.ps1", "set-password.ps1", "measure.ps1", "app/static/vendor/marked.min.js"):
         assert need in names, need
     assert z.read("app/llm_server.py") == SERVER.read_bytes()
     for name in ("app/VERSION", "app/DATA_FORMAT", "rollback.py", "app/requirements.txt", "app/constraints.txt"):
@@ -506,7 +506,7 @@ def test_installer_stops_at_unreadable_settings(tmp_path):
     """Going on would write a new config.json without the password and the app keys."""
     source = (ROOT / "windows" / "install.template.ps1").read_text(encoding="utf-8")
     function = re.search(r"^function Read-EarlierConfig.*?^}", source, re.S | re.M).group()
-    assert source.count("= Read-EarlierConfig") == 4     # every read of an earlier config.json
+    assert source.count("= Read-EarlierConfig") == 3     # every read of an earlier config.json
     script, cfg = tmp_path / "read.ps1", tmp_path / "config.json"
     script.write_text(function + f"\n(Read-EarlierConfig '{cfg}').password_hash\n")
     exe = shutil.which("powershell") or shutil.which("pwsh")
@@ -684,13 +684,13 @@ def test_installers_do_the_slow_work_before_they_stop_the_server():
              "$python = Find-Python", '"get")', '"--try-staged"', "Select-Engine", "Get-Engine $pick", "Get-File $u $dest", "Get-File $EmbedUrl",
              "Get-ServerParts $stage", '"--backup-running"', '"hold" $logsDir', '"--wait-idle"', "Stop-Running $stage -KeepEngines:($held -and -not (Test-Path $newEngine))", '"--backup-stopped"',
              '"--install-staged"', '(Join-Path $InstallDir "app\\packages.py"), "install")',
-             "Switch-Engine $newEngine", "Set-Content $cfgPath", "Start-Supervisor", '"--wait-healthy"',
+             "Switch-Engine $newEngine", "Write-Settings $venvPy", "Start-Supervisor", '"--wait-healthy"',
              "Undo-Update", '"--finish-staged"', '"release" $logsDir', "Creating shortcuts")
     text = (ROOT / "linux" / "install.template.sh").read_text(encoding="utf-8")
     in_order(text[text.index("main() {"):], 'payload | tar', 'packages.py" get', "--try-staged", "engine-pick", 'get_file "$main_url"',
              'get_file "$u" "$dest"', 'get_file "$EMBED_URL"', "|| get_caddy", "--backup-running", 'hold "$HELD"', "--wait-idle", "    stop_running\n", "--backup-stopped",
              "--install-staged", 'packages.py" install || die "the Python packages could not be installed."\n    APP=',
-             'mv "$engine_dir.new"', "install_server_parts;", "--wait-healthy", "UNDO=0", "--finish-staged")
+             'mv "$engine_dir.new"', '"$APP" write-settings', "install_server_parts;", "--wait-healthy", "UNDO=0", "--finish-staged")
 
 
 @pytest.mark.skipif(not shutil.which("powershell"), reason="Windows PowerShell not installed")
@@ -926,6 +926,8 @@ def test_windows_uninstall_deletes_only_its_own_files(tmp_path, shared, answer):
     for f in ("config.json", "accounts.db", "accounts.db-journal", "models/m.gguf", "tools/mine.py", "logs/stats.db"):
         (data / f).write_text("x")
     (backups / "llm-backup-20260101-030000.zip").write_text("x")
+    (backups / "llm-backup-documents/ab").mkdir(parents=True)
+    (backups / "llm-backup-documents/ab/abc").write_text("x")
     if shared:
         (data / "thesis.docx").write_text("mine")
         (data / "files" / "photo.jpg").write_text("mine")
@@ -947,5 +949,5 @@ $cfg = [pscustomobject]@{{ backup_dir = "{backups}" }}
         assert (data / "files" / "photo.jpg").exists() and "left for you" in r.stdout
     else:
         assert names == kept
-    zips = (["llm-backup-20260101-030000.zip"] if answer == "n" else []) + (["photos.zip"] if shared else [])
+    zips = (["llm-backup-20260101-030000.zip", "llm-backup-documents"] if answer == "n" else []) + (["photos.zip"] if shared else [])
     assert (sorted(p.name for p in backups.iterdir()) if backups.exists() else []) == zips

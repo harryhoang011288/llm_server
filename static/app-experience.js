@@ -1,4 +1,4 @@
-// Chat preferences and transient composer state. Drafts never leave this tab.
+// Light and dark, following the newest words, unsent drafts, times and code buttons. Drafts never leave this tab.
 "use strict";
 const theme = $("theme");
 theme.value = store.get("llm_theme", "dark");
@@ -44,6 +44,14 @@ $("chat").addEventListener("scroll", () => {
   $("latest").hidden = followReply;
 }, { passive: true });
 $("latest").onclick = followLatest;
+// The messages scroll under the bars at the top and bottom, so they need to know how high these are.
+const barSizes = new ResizeObserver(() => {
+  $("col").style.setProperty("--head", $("bars").offsetHeight + "px");
+  $("col").style.setProperty("--foot", document.querySelector("footer").offsetHeight + "px");
+  scrollDown();
+});
+barSizes.observe($("bars"));
+barSizes.observe(document.querySelector("footer"));
 
 let draftTimer = null;
 function draftKey(id) {
@@ -113,18 +121,20 @@ function codeActions(code) {
 }
 
 document.addEventListener("keydown", e => {
-  if (e.defaultPrevented || e.isComposing || e.repeat || e.altKey || document.querySelector("dialog[open], .modal.open, #models.open, #viewer.open")) return;
+  if (e.defaultPrevented || e.isComposing || e.repeat || e.altKey || menu || document.querySelector("dialog[open]")) return;
   const key = e.key.toLowerCase();
-  if (key === "escape" && controller) controller.abort();
+  if (key === "escape" && $("viewer").classList.contains("open")) $("viewer").click();
+  else if (key === "escape" && !$("docsPop").hidden) $("docsPop").hidden = true;
+  else if (key === "escape" && $("sidebar").classList.contains("open")) closeSidebar();
+  else if (key === "escape" && controller) controller.abort();
+  else if ((e.ctrlKey || e.metaKey) && key === ",") openSettings();
   else if ((e.ctrlKey || e.metaKey) && e.shiftKey && key === "o") newChat();
   else if ((e.ctrlKey || e.metaKey) && e.shiftKey && key === shortcut("canvasKey")) {
     const i = lastIndex("assistant");
     if (controller || i < 0) return;
     openCanvas(i);
   } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && key === shortcut("searchKey")) {
-    document.body.classList.remove("compact");
-    $("sidebar").classList.add("open");
-    $("scrim").classList.add("open");
+    openSidebar();
     $("search").focus();
     $("search").select();
   } else if (key === "/" && !e.ctrlKey && !e.metaKey && !e.target.closest("textarea, input, select, [contenteditable]")) {

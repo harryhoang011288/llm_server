@@ -37,7 +37,7 @@ def test_replacement_only_publishes_after_success(tmp_path, monkeypatch):
         if data == b"updated" and not attempts:
             attempts.append(True)
             raise WorkerBusy()
-        return [(1, "", data.decode())]
+        return [(1, "", data.decode())], [], ""
 
     monkeypatch.setattr("llmserver.knowledge.document", parse)
     monkeypatch.setattr("llmserver.knowledge.MAX_FILE_BYTES", 16)
@@ -78,7 +78,7 @@ def test_late_indexer_cannot_resurrect_document(tmp_path, monkeypatch, delete):
         if data == b"slow":
             started.set()
             assert release.wait(5)
-        return [(1, "", data.decode())]
+        return [(1, "", data.decode())], [], ""
 
     monkeypatch.setattr("llmserver.knowledge.document", parse)
     kb = KnowledgeBase(str(tmp_path), None)

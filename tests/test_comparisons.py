@@ -1,3 +1,4 @@
+"""Questions that compare two things find passages about both, with any accents and spelling."""
 import unicodedata
 
 from llmserver.grounding import select_evidence

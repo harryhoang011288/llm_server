@@ -43,7 +43,8 @@ async def search(deps, request, collections, arguments):
         if text := source_excerpt(row["text"]):
             page = {"page": row["page"]} if row["page"] else {}
             above = {"heading": heading} if (heading := source_excerpt(row.get("heading") or "")) else {}
-            passages.append({"document": row["name"], "collection": row["collection"], **page, **above, "text": text})
+            passages.append({"document": row["name"], "collection": row["collection"], **page, **above, "text": text,
+                             **({"scan": True} if row.get("scan") else {})})
     data = {"passages": passages}
     if not passages:
         data["note"] = "No matching passages. Try other words, or say the documents don't answer it."

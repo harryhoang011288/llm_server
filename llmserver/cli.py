@@ -4,6 +4,7 @@ import argparse
 import logging
 import math
 import os
+import re
 import sys
 import threading
 from typing import Optional
@@ -19,7 +20,8 @@ from .backups import Backups
 from .embeddings import EmbedHolder
 from .knowledge import KnowledgeBase
 from .models import ModelManager
-from .settings import add_options, env
+from .overflow import SecondEngine
+from .settings import add_options, env, options
 from .stats import Stats
 from .tool_files import FileStore
 from .tool_registry import ToolRegistry
@@ -131,14 +133,20 @@ def parse(argv=None):
     """The command line. Returns the arguments and a function that ends with an error about them."""
     p = argparse.ArgumentParser(description="Small self-hosted LLM server")
     p.add_argument("--version", action="version", version=f"LLM Server {VERSION}")
-    p.add_argument("mode", choices=["serve", "chat", "set-password", "backup"], nargs="?", default="serve",
-                   help="Also recommend, hardware and engine-pick, for the installers (see each one's --help)")
+    p.add_argument("mode", choices=["serve", "chat", "set-password", "backup", "measure"], nargs="?",
+                   default="serve", help="Also recommend, hardware and engine-pick, for the installers (see each one's --help)")
     add_options(p)  # settings.py
     p.add_argument("--remove", action="store_true", help="With set-password: remove the password")
     p.add_argument("--user", default=None, help="With set-password: whose password (default: the admin)")
     p.add_argument("--system", default=None, help="System prompt (chat mode)")
     p.add_argument("--no-cors", action="store_true", help="Don't let browser apps on other sites call the API")
+    p.add_argument("--complete", action="store_true", help="With backup: put the documents into the zip too, so that it can be moved alone")
+    p.add_argument("--save", action="store_true", help="With measure: use the settings it found")
     args = p.parse_args(argv)
+    if args.mode == "measure" and args.config:  # like the installed server: with the settings of config.json
+        args = p.parse_args(options(read_json(args.config)) + (sys.argv[1:] if argv is None else argv))
+    if args.gpus and not re.fullmatch(r"\d+( *, *\d+)*", args.gpus):
+        p.error("--gpus takes numbers, e.g. 0,1")
     if args.batch_size is not None or args.ubatch_size is not None:
         if not (args.batch_size and args.ubatch_size and 1 <= args.ubatch_size <= args.batch_size <= args.ctx):
             p.error("Require 1 <= ubatch-size <= batch-size <= ctx")
@@ -177,7 +185,7 @@ def backup_now(args):
     data = os.path.dirname(os.path.abspath(args.config))
     args.log_dir = args.log_dir or os.path.join(data, "logs")
     args.kb_dir = args.kb_dir or os.path.join(data, "knowledge")
-    r = make_backups(args).run()
+    r = make_backups(args).run(complete=args.complete)
     print(f"Backup written: {os.path.join(args.backup_dir, r['file'])} ({r['size'] // 1024} KB)")
 
 
@@ -187,6 +195,9 @@ def main():
         set_password(args.config, args.remove, args.user)
     elif args.mode == "backup":
         backup_now(args)
+    elif args.mode == "measure":
+        from . import measure
+        measure.main(args)
     elif args.mode == "chat":
         backend = load_backend(args)
         print(f"Model ready: {backend.name}")
@@ -202,11 +213,13 @@ def make_app(args, error):
         from .routing import Peer
         try:
             peer = Peer(env("INFERENCE_URL", ""), env("INFERENCE_MODEL", ""),
-                        os.environ.pop("LLM_INFERENCE_KEY", ""))
+                        os.environ.pop("LLM_INFERENCE_KEY", ""), max(0, int(env("INFERENCE_OVERFLOW", 0))))
         except ValueError as exc:
             error(str(exc))
     ready = takeover.take(args)  # engines an update has kept running
     backend = ModelHolder(args, ready.get("chat"))  # loads in the background
+    if args.llama_server and args.gpu_layers != 0:
+        backend.others = [SecondEngine(backend, gpu.strip()) for gpu in (args.gpus or "").split(",")[1:]]
     models_dir = args.models_dir or (os.path.dirname(os.path.abspath(args.model))
                                      if os.path.isfile(args.model) else os.path.join(HERE, "models"))
     manager = ModelManager(backend, models_dir, args.config)
@@ -224,8 +237,8 @@ def make_app(args, error):
     except OSError as e:
         print(f"File storage for tools is off: {e}")
     if shared.FILES and shared.TOOLS.mcp_tools:
-        from .office_worker import OfficeWorker
-        shared.OFFICE_WORKER = OfficeWorker(args.mcp_worker_port, shared.FILES)
+        from .office_worker import OfficePool
+        shared.OFFICE_WORKER = OfficePool(args.mcp_worker_port, shared.FILES)
     shared.READ_URL_ANY = bool(read_json(args.config).get("read_url_any_link"))
     calls = cfg.get("mcp_calls_per_minute")
     shared.MCP_CALLS_PER_MINUTE = calls if isinstance(calls, int) else shared.MCP_CALLS_PER_MINUTE

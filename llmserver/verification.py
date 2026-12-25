@@ -118,7 +118,7 @@ class AnswerCheck:
                 self.results.append(event["summary"][:350])
                 if name == "convert_units" and " = " in event["summary"]:
                     self.units.append(event["summary"].rsplit(" = ", 1)[1].strip())
-        if event.get("kind") in ("docs", "web"):
+        if event.get("kind") in ("docs", "web") or event.get("results"):
             self.looked = True
             for row in event.get("results") or []:
                 self.sources[row["n"]] = row.get("passage", "")

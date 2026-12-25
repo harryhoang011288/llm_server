@@ -1,3 +1,4 @@
+"""Which tools a request offers to the model, in English and Vietnamese, also in long chats."""
 import json
 import threading
 from types import SimpleNamespace

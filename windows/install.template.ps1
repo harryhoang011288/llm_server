@@ -32,7 +32,7 @@
                          install folder (PC) or C:\LLMData (server). Use a separate data disk on a VM.
     -Port <n>            default: 8000 (on a server only reachable from the VM itself)
     -Ctx <n>             context length. Default: from GPU memory (kept from an earlier install)
-    -Parallel <1|2|3|4>    replies at once. Default: from GPU memory (kept from an earlier install)
+    -Parallel <1..4|6|8>   replies at once. Default: from GPU memory (kept from an earlier install)
     -ModelUrl <url>      a different .gguf to download (default: picked from GPU memory)
     -ApiKey <key>        require this key for the API from other devices
     -Password <pw>       admin sign-in password (12+ characters). Server mode asks if none is set.
@@ -66,7 +66,7 @@ param(
     [string]$DataDir = "",
     [int]$Port = 8000,
     [int]$Ctx = 16384,
-    [ValidateSet(1, 2, 3, 4)][int]$Parallel = 2,
+    [ValidateSet(1, 2, 3, 4, 6, 8)][int]$Parallel = 2,
     [string]$ModelUrl = "",
     [string]$ApiKey = "",
     [string]$Password = "",
@@ -78,7 +78,7 @@ param(
     [switch]$NoVision,
     [switch]$NoDraft,
     [switch]$NoEmbeddings,
-    [string]$EmbedUrl = "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/main/nomic-embed-text-v1.5.Q8_0.gguf",
+    [string]$EmbedUrl = "https://huggingface.co/hotchpotch/bekko-embedding-v1-a25m-GGUF/resolve/e66a79ccc629ecce20a9c54c55bf3d5a8d7a4b13/bekko-embedding-v1-a25m-Q8_0.gguf",
     [string[]]$VisionUrls = @(),
     [string]$BackupDir = "",
     [int]$BackupKeep = 0,
@@ -630,6 +630,14 @@ function Read-EarlierConfig([string]$path) {
     return $c
 }
 
+# Writes config.json. What an update keeps and what it sets again is decided in llmserver\install_settings.py, the
+# same as on Linux. In the environment a key is in no list of processes, and no path needs quotes.
+function Write-Settings([string]$VenvPy, [hashtable]$New) {
+    foreach ($k in $New.Keys) { [Environment]::SetEnvironmentVariable("LLM_SET_$k", [string]$New[$k]) }
+    try { Invoke-Native $VenvPy @((Join-Path $InstallDir "app\llm_server.py"), "write-settings") }
+    finally { foreach ($k in $New.Keys) { [Environment]::SetEnvironmentVariable("LLM_SET_$k", $null) } }
+}
+
 function Install-LLMServer {
     Write-Host "LLM Server installer" -ForegroundColor Green
     $earlier = $null
@@ -926,7 +934,13 @@ function Install-LLMServer {
         New-Item -ItemType Directory -Force $embedDir | Out-Null
         $embedPath = Join-Path $embedDir ([IO.Path]::GetFileName(([uri]$EmbedUrl).AbsolutePath))
         if ((-not $Given.ContainsKey("EmbedUrl")) -and $old -and $old.embed_model -and (Test-Path ([string]$old.embed_model))) {
-            $embedPath = [string]$old.embed_model   # an update keeps the embedding model in use
+            # An update keeps the embedding model in use, unless it is the default from before December 2026 (mainly for English).
+            $oldEmbed = [string]$old.embed_model
+            if ($old.embed_chosen -or ([IO.Path]::GetFileName($oldEmbed) -ne "nomic-embed-text-v1.5.Q8_0.gguf")) { $embedPath = $oldEmbed }
+            elseif (-not (Test-Path $embedPath)) {
+                try { Get-File $EmbedUrl $embedPath; Info "Changed to one that knows Vietnamese and other languages. Your documents are indexed again by themselves." }
+                catch { Warn "Could not download the new embedding model; keeping the current one."; $embedPath = $oldEmbed }
+            }
         }
         if (Test-Path $embedPath) { Info "Already downloaded." }
         else {
@@ -989,64 +1003,24 @@ function Install-LLMServer {
 
         # --- 5. Config ---------------------------------------------------------
         Step "Writing settings"
-        $bindHost = "127.0.0.1"
-        if ($ListenAll) {
-            $bindHost = "0.0.0.0"
-            # Other devices never get in without signing in (a password) or an app key: only this PC has free access.
-            if (-not $ApiKey) { Info "-ListenAll: other devices on your network can reach the server once you set a password or create an app key." }
+        # Other devices never get in without signing in (a password) or an app key: only this PC has free access.
+        if ($ListenAll -and -not $ApiKey) { Info "-ListenAll: other devices on your network can reach the server once you set a password or create an app key." }
+        $values = @{
+            DATA_DIR = $DataDir; SERVER_MODE = [int][bool]$ServerMode; LISTEN_ALL = [int][bool]$ListenAll
+            DEVICE = $device; PRESET_CTX = $rec.ctx; PRESET_PARALLEL = $rec.parallel
+            LLAMA_SERVER = $llamaServer; MODEL = $modelPath; MMPROJ = $mmprojPath; KEEP_MODEL = [int]($keepOld -and -not $NoModel)
+            NO_VISION = [int][bool]$NoVision; DRAFT_MODEL = $draftPath
+            EMBED_MODEL = $embedPath; EMBED_CHOSEN = [int]$Given.ContainsKey("EmbedUrl")
+            API_KEY = $ApiKey; API_KEY_SET = [int][bool]$ApiKey; BACKUP_DIR = $BackupDir
+            DOMAIN = $Domain; PROXY_PORT = $ProxyPort; ACME_EMAIL = $AcmeEmail
         }
-        # Keep everything from an earlier install (password, app keys, search key, chosen
-        # model, home-network setting...) and only update what the installer manages.
-        # Read again: Settings may have been changed while the files above were downloading.
-        if (Test-Path $cfgPath) {
-            $old = Read-EarlierConfig $cfgPath
-            if ($keepOld -and $old.model -and ([string]$old.model -ne $modelPath) -and (Test-Path ([string]$old.model))) {
-                $modelPath = [string]$old.model; $mmprojPath = ""
-                if (-not $NoVision -and $old.mmproj -and (Test-Path ([string]$old.mmproj))) { $mmprojPath = [string]$old.mmproj }
-            }
-            Copy-Item $cfgPath "$cfgPath.before-update" -Force
-        }
-        $cfg = [ordered]@{}
-        if ($old) { foreach ($p in $old.PSObject.Properties) { $cfg[$p.Name] = $p.Value } }
-        if (-not $ListenAll -and $old -and $old.host) { $bindHost = $old.host }
-        if ($ServerMode) { $bindHost = "127.0.0.1" }   # behind Caddy the server is never reachable directly
-        $cfg["host"] = $bindHost
-        # Port, context and replies-at-once: keep what was chosen before (e.g. in Settings)
-        # unless given on the command line now; a new install starts from the GPU's preset.
-        if ($Given.ContainsKey("Port") -or -not $cfg.Contains("port")) { $cfg["port"] = $Port }
-        if ($Given.ContainsKey("Ctx")) { $cfg["ctx"] = $Ctx }
-        elseif (-not $cfg.Contains("ctx")) { $cfg["ctx"] = [int]$rec.ctx }
-        if ($Given.ContainsKey("Parallel")) { $cfg["parallel"] = $Parallel }
-        elseif (-not $cfg.Contains("parallel")) { $cfg["parallel"] = [int]$rec.parallel }
-        $Port = [int]$cfg["port"]
-        if (-not $cfg.Contains("max_tokens")) { $cfg["max_tokens"] = 4096 }
-        $cfg["llama_server"] = $llamaServer
-        $cfg["device"] = $device
-        if ($Given.ContainsKey("Threads")) { $cfg["threads"] = $Threads }
-        $cfg["model"] = $modelPath; $cfg["mmproj"] = $mmprojPath; $cfg["embed_model"] = $embedPath
-        if ($draftPath) { $cfg["draft_model"] = $draftPath }
-        if ($ApiKey -or -not $cfg.Contains("api_key")) { $cfg["api_key"] = $ApiKey }
-        # Daily backups are on unless turned off ("" in the settings). An update keeps the folder chosen before.
-        if ($BackupDir -eq "off") { $cfg["backup_dir"] = "" }
-        elseif ($BackupDir -or -not $cfg.Contains("backup_dir")) {
-            if (-not $BackupDir) { $BackupDir = Join-Path $DataDir "backups" }
-            $cfg["backup_dir"] = $BackupDir
-        }
-        if ($cfg["backup_dir"]) { New-Item -ItemType Directory -Force ([string]$cfg["backup_dir"]) | Out-Null }
-        if ($Given.ContainsKey("BackupKeep")) { $cfg["backup_keep"] = $BackupKeep }
-        elseif (-not $cfg.Contains("backup_keep")) { $cfg["backup_keep"] = $(if ($ServerMode) { 14 } else { 7 }) }
-        if (-not $cfg.Contains("backup_hour")) { $cfg["backup_hour"] = 3 }
-        if ($ServerMode) {
-            $cfg["server_mode"] = $true
-            $cfg["proxy_port"] = $ProxyPort
-            $cfg["public_url"] = "https://$Domain"
-            $cfg["domain"] = $Domain
-            $cfg["start_at_boot"] = $true
-            if ($AcmeEmail) { $cfg["acme_email"] = $AcmeEmail }
-        } else {
-            foreach ($k in "server_mode", "proxy_port", "public_url", "domain", "acme_email") { if ($cfg.Contains($k)) { $cfg.Remove($k) } }
-        }
-        $cfg | ConvertTo-Json -Depth 10 | Set-Content $cfgPath -Encoding UTF8
+        if ($Given.ContainsKey("Port")) { $values.PORT = $Port }
+        if ($Given.ContainsKey("Ctx")) { $values.CTX = $Ctx }
+        if ($Given.ContainsKey("Parallel")) { $values.PARALLEL = $Parallel }
+        if ($Given.ContainsKey("Threads")) { $values.THREADS = $Threads }
+        if ($Given.ContainsKey("BackupKeep")) { $values.BACKUP_KEEP = $BackupKeep }
+        Write-Settings $venvPy $values
+        $Port = [int](Read-EarlierConfig $cfgPath).port
         if ($Password) {
             if ($Password.Length -lt 12) { throw "-Password needs at least 12 characters." }
             $env:LLM_NEW_PASSWORD = $Password

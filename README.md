@@ -67,19 +67,21 @@ Use its values to reapply earlier settings. Do not replace the whole configurati
 
 Web chat lets the model manage reasoning for ordinary replies, subject to member permissions.
 Some models always reason or never reason, depending on their template. Reply footers show timing and warn about interrupted streams and repeated
-endings. **Compare** on the latest answer shows its text alongside an earlier answer in the same chat without
+endings. **Compare with an earlier answer** in the latest answer's **⋯** menu shows its text alongside an earlier answer in the same chat without
 generating another reply. Use the filter in Models to find installed files by name.
 
 ## Chat controls
 
 While waiting, you can see your queue position. Scroll up during a reply to pause
-automatic scrolling. Select **Latest** to follow the reply again. **Stop** or
+automatic scrolling. Press the arrow above the message box to follow the reply again. **Stop** or
 **Esc** cancels a waiting request or stops a reply. Use **Continue** to resume
 from a partial answer.
 
+- The page works in browsers from mid-2024 on: Chrome and Edge 123, Firefox 125 and Safari 17.5 (iOS 17.5), or newer.
 - Press **/** outside a text field to focus the composer, **Ctrl+K** to search
-  chats or **Ctrl+Shift+O** to start a chat. On Mac, use **Cmd** for **Ctrl**.
-- Settings includes system, light and dark themes and reasoning visibility.
+  chats, **Ctrl+Shift+O** to start a chat or **Ctrl+,** for Settings. On Mac, use **Cmd** for
+  **Ctrl**. **Settings → General** lists them all, and you can change some.
+- **Settings → General** includes automatic, light and dark themes and reasoning visibility.
   Expand or collapse reasoning on individual messages. New messages show local times.
 - After a reply finishes, copy a code block, download it as plain text or expand
   long blocks. Highlighting waits until the reply finishes.
@@ -102,7 +104,7 @@ belong to one chat and are saved and backed up with it.
 
 ### Answer planning
 
-Choose **Settings → Answer planning**. The browser remembers these choices on this device.
+Choose **Settings → Answers → Answer planning**. The browser remembers these choices on this device.
 
 | Mode | What happens |
 | --- | --- |
@@ -123,7 +125,7 @@ keep their scope. Checks can miss errors and source passages may be incomplete.
 
 ### Answer quality
 
-In **Settings → Answer profile**, choose **Balanced** for general use, **Precise** for
+In **Settings → Instructions and style → Answer profile**, choose **Balanced** for general use, **Precise** for
 short factual answers, **Coding**, **Research** or **Creative**. **Manual** keeps the
 previous behavior and is the default. Profiles add no verification pass. The model may
 still make mistakes. Check important claims against the cited passages.
@@ -147,14 +149,17 @@ still make mistakes. Check important claims against the cited passages.
 
 ### Organize and find chats
 
-- Click the star beside a saved chat, then use **Favorites** in the sidebar to find it again.
+- Saved chats are listed by date, newest first. The **⋯** button beside a chat has everything you can do
+  with it: favorite, rename, move to a folder, save as a file and delete. A right click on the chat, a long
+  press on a phone, or the chat's name at the top of the page opens the same menu.
+- Choose **All chats → Favorites** above the list to see only your favorites.
 - Choose **Select**, check one or more chats, then **Move to… → New folder** or choose an
-  existing folder. **Unfiled** removes the folder assignment. Empty folders disappear.
+  existing folder. **No folder** removes the folder assignment. Empty folders disappear.
   You can also favorite or unstar the selection. These changes follow your account across devices.
 - **Search chats** works within the selected filter. Results show the newest 500 matches.
 - **Find in this chat** searches displayed questions and answers locally. Use Enter or
   Shift+Enter for the next or previous match and Escape to close. It skips reasoning and
-  attachment contents. Use the sidebar menu to access these controls on a phone.
+  attachment contents. On a phone, the button at the top left opens the list of chats.
 
 ## Cloud server (Windows Server VM)
 
@@ -207,7 +212,7 @@ nobody needs it; the services start again with it.
 
 The context is stored at 8 bits, so these hold twice the context the same memory held before. An
 existing install keeps the context it has and simply uses less memory for it; raise it in **Settings >
-Replies at once > Context size** if you like.
+Performance > Context size** if you like.
 
 `-ModelUrl`, `-Ctx` and `-Parallel` always win, and an update keeps the model and settings you
 already have. If the preset's model can't be downloaded, the installer falls back to the 8 GB
@@ -257,7 +262,7 @@ bash ./llm-server-v1.0.0.sh                       # installs to ~/.local/share/l
 
 It creates a systemd **user** service `llm-server` that starts when you log in (to keep it running
 without a login: `sudo loginctl enable-linger $USER`). Without systemd it starts the server in the
-background; `run.sh`, `stop.sh`, `set-password.sh` and `uninstall.sh` are in the install folder.
+background; `run.sh`, `stop.sh`, `set-password.sh`, `measure.sh` and `uninstall.sh` are in the install folder.
 
 **Cloud server** (public HTTPS, like the Windows server mode):
 
@@ -312,7 +317,7 @@ Installer options:
 
 - `-Port 8000`
 - `-Ctx 16384` (default from GPU memory; kept from an earlier install unless given)
-- `-Parallel 2` (replies at once: 1, 2, 3 or 4; default from GPU memory; kept unless given)
+- `-Parallel 2` (replies at once: 1, 2, 3, 4, 6 or 8; default from GPU memory; kept unless given)
 - `-ApiKey <key>`
 - `-ListenAll`: makes the server reachable from other devices on your network. They still need a password (sign-in) or an API key; only this PC gets in without one.
 - `-Cpu` forces CPU mode. `-Threads <n>` sets the CPU thread count.
@@ -328,13 +333,13 @@ Installer options:
 - `-BackupDir <path>`, `-BackupKeep 7`: the folder for daily backups and how many are kept. `-BackupDir off` turns them off
 - Server mode: `-ServerMode`, `-Domain <name>`, `-AcmeEmail <email>`, `-ProxyPort 8001`, `-WinSWSha256 <hash>`
 
-Running the installer again updates the server and the engine and keeps your model. Downloads happen first, so the server is only away while files are swapped and the model loads. On a Windows PC the model even stays loaded, unless the update changes the model, the engine or their settings. Requests that arrive meanwhile, also from apps, wait and are answered by the new version, so set an app's timeout to a minute or more. Running replies get up to 60 seconds to finish, the chat page shows "Restarting…" and sends a waiting message by itself, and the new version is first tried out next to the running one. If it still doesn't work after the switch, the previous one is started again with your settings and data. Settings are stored in `%LOCALAPPDATA%\LLMServer\config.json`, and logs in the `logs` folder next to it. The Start menu has **LLM Chat**, **Stop LLM Server** and **Uninstall LLM Server**.
+Running the installer again updates the server and the engine and keeps your model and settings. Only the context and the number of replies at once start again from the recommended values if the engine moves from the graphics card to the processor or back. Downloads happen first, so the server is only away while files are swapped and the model loads. On a Windows PC the model even stays loaded, unless the update changes the model, the engine or their settings. Requests that arrive meanwhile, also from apps, wait and are answered by the new version, so set an app's timeout to a minute or more. Running replies get up to 60 seconds to finish, the chat page shows "Restarting…" and sends a waiting message by itself, and the new version is first tried out next to the running one. If it still doesn't work after the switch, the previous one is started again with your settings and data. Settings are stored in `%LOCALAPPDATA%\LLMServer\config.json`, and logs in the `logs` folder next to it. The Start menu has **LLM Chat**, **Stop LLM Server** and **Uninstall LLM Server**.
 
 To build the installer from changed code, run `python windows/build.py`. It writes `dist/install.ps1`.
 
 ## Versions and updates
 
-See **Settings**, run `python llm_server.py --version`, or read `app_version` from
+See **Settings > About**, run `python llm_server.py --version`, or read `app_version` from
 `/health`. Ollama's `/api/version` continues to report its compatibility version.
 
 **Check for updates** makes one server-side GitHub request when an administrator clicks
@@ -492,10 +497,12 @@ Each flag can also be set with an environment variable (`LLM_` plus the name in 
 | `--mmproj` | | Vision file for image input |
 | `--draft-model` | | Small .gguf of the same family that guesses ahead (faster replies); `--no-draft` keeps it set up but unused |
 | `--embed-model` | | Embedding .gguf for `/v1/embeddings` and the knowledge base |
+| `--no-read-scans` | on | Turns off reading scanned pages of the knowledge base with the chat model; config.json `"read_scans"` |
 | `--ctx` | 16384 | Context size, shared by all parallel replies |
-| `--parallel` | 2 | Replies generated at once (1, 2, 3 or 4) |
+| `--parallel` | 2 | Replies generated at once (1, 2, 3, 4, 6 or 8) |
 | `--batch-size`, `--ubatch-size` | Engine defaults | Optional llama.cpp prompt batch and physical microbatch sizes in tokens. Set both together, with 1 ≤ microbatch ≤ batch ≤ context. For example, try 512 and 128 on a memory-constrained GPU. |
 | `--gpu-layers` | -1 | Layers on the GPU (-1 = all) |
+| `--gpus` | all together | One engine on each of these GPUs, such as `0,1` ([a second GPU](#a-second-gpu-or-a-second-server)) |
 | `--device` | gpu | `cpu`: no GPU, the engine runs on the processor (`-ngl 0`); config.json `"device"` |
 | `--threads` | 0 | CPU threads for the engine (0 = automatic, respects Linux CPU limits), config.json `"threads"` |
 | `--kv-cache` | q8_0 | How the chat engine stores the conversation's memory (KV cache): `q8_0` takes about half the memory of `f16` for practically the same answers, `q4_0` less still; config.json `"kv_cache"` |
@@ -517,7 +524,7 @@ Each flag can also be set with an environment variable (`LLM_` plus the name in 
 | `--no-cors` | | Don't allow browser apps on other sites |
 
 The CLI has other modes: `set-password --config config.json [--user NAME] [--remove]`, `chat --model ...`
-(chats in the terminal), `backup --config ... --backup-dir ...`, `restore` ([Backups](#backups)), and three the installers use:
+(chats in the terminal), `measure --config config.json [--save]` ([several people](#replies-at-once)), `backup --config ... --backup-dir ...`, `restore` ([Backups](#backups)), and three the installers use:
 `hardware` (GPU or CPU, memory, cores as JSON), `recommend --vram-mb N` / `recommend --device cpu
 [--ram-mb N --cores N]` (model, context and replies at once) and `engine-pick` (which llama.cpp
 files to download for `--os linux|windows`, `--device`, `--driver-major`, from `--releases <json>`
@@ -547,8 +554,8 @@ The server still counts tokens toward usage and limits.
 - Other devices need a password session or an API key. Until one exists, only the PC can use the server.
 - For access away from home, use **Enable phone access**, which goes through Tailscale with HTTPS. Never forward a router port to the server.
 - Passwords need at least 12 characters and are stored as PBKDF2 hashes; API keys are stored as SHA-256 hashes.
-- Anyone can add a second step to their sign-in under **Settings > Second sign-in step**: a code from an authenticator app after the password. Lost the phone? Use one of the recovery codes, ask an admin to turn it off in **Users…**, or set the password again on the PC.
-- **Settings > Users… > Activity** lists what admins changed, when and from which address, for a year. It holds no passwords or keys.
+- Anyone can add a second step to their sign-in under **Settings**, your name, **Second sign-in step**: a code from an authenticator app after the password. Lost the phone? Use one of the recovery codes, ask an admin to turn it off in **Users**, or set the password again on the PC.
+- **Settings > Users > Activity** lists what admins changed, when and from which address, for a year. It holds no passwords or keys.
 - After 10 wrong passwords, sign-in from that address is locked for 15 minutes. The count is kept in `accounts.db`, so restarting doesn't reset it.
 - On a public server, an account whose older password is shorter than 12 characters can still sign in, but has to choose a new password before anything else. On a PC those passwords keep working.
 - On a server, the server listens only on 127.0.0.1 and Caddy is the only way in. Requests through Caddy arrive on their own port and never get the machine's no-login admin access, whatever headers they carry.
@@ -573,7 +580,7 @@ See `CLAUDE.md` for the architecture: the request path, the engine lifecycle, th
 - Apps on other devices need a key, sent as `Authorization: Bearer <key>` or `X-API-Key`. Create a key for each app in the chat page under **Settings > Connect an app**, which also shows ready-to-copy settings and examples. Keys are stored only as hashes and can be revoked. A key can't be used to create other keys.
 - Until a password or key exists, only the PC itself can use the server.
 - Browser apps on other sites can call the API with a key (CORS is on and cookies are never sent). Turn this off with `--no-cors`. This holds on the PC too: a web page or app from another site never gets the PC's no-login admin access, so it needs a key.
-- **Embeddings** are served by a second, small llama-server running `nomic-embed-text-v1.5` (Q8, about 140 MB) from `models/embeddings/`. Nomic models work best with the prefixes `search_document: ` and `search_query: `.
+- **Embeddings** are served by a second, small llama-server running `bekko-embedding-v1-a25m` (Q8, about 140 MB, 384 numbers per text) from `models/embeddings/`. It knows Vietnamese, English and other languages and needs no prefixes. Vectors from two different models can't be compared: after a change of model, an app must make its stored ones again. `--embed-url` (Windows: `-EmbedUrl`) picks another model, and updates keep it.
 - **Home network:** Start menu > LLM Server > **Allow home network access**. This sets the server to listen on all addresses, adds a Windows Firewall rule for private networks, and makes sure a password is set. **Turn off home network access** undoes it.
 
 ### OpenAI Responses
@@ -638,7 +645,7 @@ the saved conversation unchanged. The browser can still request and save a
 model-written summary. An oversized latest turn returns HTTP 413 so you can
 shorten the message or remove attachments.
 
-For a long report, enable **Keep working when I leave this chat** in Settings.
+For a long report, enable **Keep working when I leave this chat** in **Settings > Answers**.
 Once the server accepts the run, you can close the tab. The server saves the
 reply directly into the chat, even if no browser reconnects. Reopen it on any
 signed-in device to see progress or the saved answer. Stop cancels the run.
@@ -683,9 +690,15 @@ daily limit, the server can shorten a reply or refuse a request with HTTP 429.
 To narrow an existing key, create a scoped replacement, switch the client and revoke
 the old key. See [API and execution details](TECHNICAL.md#application-protocol).
 
-## Optional inference peer
+## A second GPU or a second server
 
-A single gateway can send plain text to one additional OpenAI-compatible streaming
+**Two GPUs in one computer.** By default llama.cpp spreads one model over all GPUs, which fits a bigger model but doesn't
+answer more people at once. If the model fits on each GPU by itself, let each have an engine of its own: add
+`"gpus": "0,1"` to `config.json` (the numbers that `nvidia-smi` shows) and restart the server. The first GPU gets the
+requests, and the second one takes those that would have to wait. **Replies at once** counts for each GPU, and the second
+engine follows the model and the settings of the first. If one of them stops, the other goes on.
+
+**A second server.** A single gateway can also send text to one additional OpenAI-compatible streaming
 server. Leave these environment variables unset for local-only operation. Configure
 them on the gateway before startup if you trust the peer with the submitted text.
 
@@ -694,12 +707,18 @@ them on the gateway before startup if you trust the peer with the submitted text
 | `LLM_INFERENCE_URL` | HTTPS origin such as `https://gpu.example.org` without `/v1`. Plain HTTP is accepted only on 127.0.0.1 or ::1. |
 | `LLM_INFERENCE_MODEL` | Model identifier expected by that server |
 | `LLM_INFERENCE_KEY` | Bearer token for that server. Use a dedicated generation key. |
+| `LLM_INFERENCE_OVERFLOW` | How many requests at once that server takes when there is no room here, such as `2`. Off by default. |
+
+With `LLM_INFERENCE_OVERFLOW` the second server should run the same model. It then gets whole chats, including text
+from attached files, the knowledge base and tools, but no pictures, and nothing from a scoped app key without
+`inference:remote`. If it can't be reached or refuses, the request is answered here. Without the setting nothing goes
+there by itself:
 
 Request `remote/<identifier>` explicitly on `/v1/chat/completions`. A scoped client key
 also needs `inference:remote`. The complete submitted text, including system instructions,
 goes to the peer. The peer has its own one-slot queue. Images, tool workflows and
 planning are unavailable on that route. Web Chat and Ollama continue using the local
-engine. There is no automatic fallback between machines.
+engine.
 
 ## Watchdog and start before login
 
@@ -719,15 +738,18 @@ When requests compete, the scheduler rotates among users and gives interactive
 replies the largest share. Tool continuations, background runs and summaries
 each get turns. Requests waiting at least 30 seconds move ahead in arrival order.
 Long prompts can wait even with a free slot when their estimated prompt, images
-and requested reply would exceed the shared context. The scheduler may let one small request use spare
+and a reply of the usual length would exceed the shared context. If replies then get longer and the context runs out,
+the newest one pauses until another has ended, and goes on by itself. The scheduler may let one small request use spare
 context while a larger one waits. The larger request then keeps priority. Estimates
 can differ from the engine’s actual token count.
 
-By default, **2 replies are generated at once** with a **16K** shared context. That's the recommended setting for an 8 GB GPU like the RTX 3070. Further requests wait in a queue (up to 64, then "Server busy"). In the chat page, the admin can set **Settings > Replies at once** to 1, 2, 3 or 4, and change the **Context size**. The command-line equivalents are `--parallel` and `--ctx`, stored in `config.json` as `parallel` and `ctx`.
+By default, **2 replies are generated at once** with a **16K** shared context. That's the recommended setting for an 8 GB GPU like the RTX 3070. Further requests wait in a queue (up to 64, then "Server busy"). In the chat page, the admin can set **Settings > Performance > Replies at once** to 1, 2, 3, 4, 6 or 8, and change the **Context size**. The command-line equivalents are `--parallel` and `--ctx`, stored in `config.json` as `parallel` and `ctx`.
 
 - With more than one, llama-server runs that many slots with a **unified KV cache** (`-np N --kv-unified`). The context becomes one shared pool: a single conversation can still use all of it, but several long conversations at the same time can run out.
 - Everybody gets a turn: each account in the page and each app key counts on its own. An app that sends many
   requests takes turns with everybody else, and can't fill the queue. A refused app is told in `Retry-After` when to come back, and the chat page tries again by itself.
+- An app that streams hears from the server every ten seconds while it waits, so it doesn't give up on a long queue. An
+  app that doesn't stream hears nothing until its answer is complete, so allow for the wait in its timeout.
 - With two or more replies at once, background work leaves one of them free for chats.
 - Concurrent replies can stream more slowly. A free slot still needs enough context for the next request.
 - Raising the context uses more GPU memory. If the model fails to load afterwards, pick a lower value.
@@ -736,6 +758,16 @@ By default, **2 replies are generated at once** with a **16K** shared context. T
   this, the server starts it with 16 bits instead. To go back to 16 bits, set `"kv_cache": "f16"` in
   `config.json` and restart the server.
 - Applying the change restarts the engine, which takes about 30 seconds.
+- A long document no longer stops the other replies for seconds: with two or more replies at once the engine reads it in
+  small steps and writes the others in between.
+
+How many replies at once are best depends on the GPU and the model. To find out, run `measure.ps1` in the install folder
+(Linux: `measure.sh`). It tries 1 to 8 replies at once and several reading steps with your model and shows the best
+settings. The server stops for a few minutes meanwhile. With `-Save` (Linux: `--save`) it also uses them:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\LLMServer\measure.ps1" -Save
+```
 
 ## Tuning throughput
 
@@ -802,7 +834,7 @@ parallelism. Three missing readings restore the configured limit. Active replies
 This limits new work but does not shrink the engine's allocated memory. On multi-GPU systems
 leave this off if GPU 0 does not represent the workload.
 
-Two optional controls in **Settings** apply to the llama.cpp chat engine. Both default to off.
+Two optional controls in **Settings > Performance** apply to the llama.cpp chat engine. Both default to off.
 The installed server also reads `auto_ctx` and `adaptive_draft` as booleans from `config.json`.
 Direct launches can use `LLM_AUTO_CTX` and `LLM_ADAPTIVE_DRAFT`.
 
@@ -853,10 +885,10 @@ runs first and repeat in pairs to reduce bias from cached prompts and variable r
 ## Users and limits
 
 - **Admin:** the PC itself is always the admin, with no sign-in. Elsewhere, sign in as `admin`. An existing password becomes the admin's password. **Set password** in the Start menu changes it.
-- **Members:** the admin adds them in the chat page under **Settings > Users…**. Each member gets a username and password, and can change their password under Settings. Deleting a member also deletes their chats and files.
+- **Members:** the admin adds them in the chat page under **Settings > Users**. Each member gets a username and password, and can change their password under Settings, at their name. Deleting a member also deletes their chats and files.
 - **Limits** are set per member: messages per day, tokens per day, space for saved chats (500 MB unless you change it), and which features they can use (Web search, Docs and which collections, Tools and which ones, uploading files and images, Thinking). Daily message and token allowances reset at midnight. Saved chats continue to count toward storage until deleted. Memory summaries don't count as messages, and neither does an app sending back its tools' results (the tokens still count); a member gets at most 8 of these per message sent that day, so they can't be used to get past the message limit. The admin has no limits.
 - **Private chats:** each person's chats are stored on the server under their account (`accounts.db` next to `config.json`). They follow that person to every device and nobody else can see them. Chats that were saved in a browser before accounts existed move into the first account that signs in there.
-- **Admin only:** models, downloads, the knowledge base (members can search the collections they're allowed), app keys, users, search settings, and phone and home-network setup. Disabling a member, or changing their password, signs them out everywhere.
+- **Admin only:** models, downloads, the knowledge base (members can search the collections that are shared, or the ones you pick for them), app keys, users, search settings, and phone and home-network setup. Disabling a member, or changing their password, signs them out everywhere.
 - **App keys** belong to a user. When an app uses a key, it gets that user's limits and is counted in their usage stats. The Usage panel shows a **By user** table to the admin. Members see only their own usage.
 - A workflow releases its model slot during a tool call and competes for another turn when the result is ready. See [Replies at once](#replies-at-once) for scheduling and queue limits.
 - If long prompts need more time, set `first_token_timeout` in `config.json` and restart the server.
@@ -871,18 +903,25 @@ runs first and repeat in pairs to reduce bias from cached prompts and variable r
 
 ## Knowledge base
 
-The server owner keeps a knowledge base in the chat page under **Settings > Knowledge base…**. The owner is anyone on the PC itself, or signed in with the password.
+The server owner keeps a knowledge base in the chat page under **Settings > Knowledge base**. The owner is anyone on the PC itself, or signed in with the password.
 
 - Create **collections** (for example "Work" or "Manuals") and drop files into them: PDF, Word (.docx), PowerPoint (.pptx), Excel (.xlsx), text, Markdown, CSV or code, up to 30 MiB each. Files and their index are stored on the server in `knowledge/`.
+- **Who can search it:** only admins at first. Turn on **Members may search it** to share a collection with all members who may use documents, or pick it for one member under **Settings > Users**. Collections from before this setting stay as they were.
+- **Follow a folder:** a collection can keep itself in step with a folder on the server's machine, with the folders below it. The server looks once a minute, adds new and changed files and takes out documents whose file is gone. It only reads the folder. If the folder can't be reached or is suddenly empty, such as a drive that is off, all documents stay. Choose the folder in the page on the machine itself, at `http://127.0.0.1:8000`. From elsewhere, use an SSH tunnel: `ssh -L 8000:127.0.0.1:8000 <server>`. The server needs the right to read the folder. As a Linux service it can't see `/home`, so use a place like `/srv`.
+- **Try a search** in the box above the files. It shows the passages the model would get, without asking the model.
+- The list starts with files that need a look: ones that failed, pages that could not be read, and sheets with more than 5,000 rows. Only the first 5,000 rows can be found by a search, but totals use all of them.
 - Each file is split into passages of up to 900 characters. A passage keeps its page, the headings above it and, in a table, the column names. Headings are recognized by Word's heading styles, or by how they look and begin ("Điều 5. …", "2.1 …"). Tables in a PDF need drawn lines. Passages are indexed by meaning, using the embedding model, and by keywords, using SQLite's full-text search. Search combines both. Without an embedding model it uses keywords only, and documents are upgraded automatically once one is available.
-- In a chat, turn on **Docs** and pick the collections to use. The model calls `search_documents` when a question needs your files, and its answer cites them as [1], [2]. The citation links open the file at the right page. Docs works alongside automatic web search.
+- **Scans:** a page that is only a picture (a scanned PDF page, a PNG or JPEG) is read by the chat model, if it has a vision file, and then indexed like any other. This happens in the background: a chat goes first, but with one reply at a time it can wait a moment, up to half a minute without a GPU. A page takes from some seconds on a GPU to a few minutes without one. The list shows how many pages are read. A model can misread a character, so passages from scans are marked: check numbers in the original. Without a model that can read pictures, Windows uses its own OCR, and on Linux the pages wait until such a model is loaded. After changing to a better model, **Re-index** reads the scans again. `"read_scans": false` in `config.json` turns this off.
+- In a chat, turn on **Docs** and pick the collections to use. The model calls `search_documents` when a question needs your files, and its answer cites them as [1], [2]. The citation links open the file at the right page. After you replace a file, links in older chats open the new version. Docs works alongside automatic web search.
+- **Whole documents and totals:** with Docs on, the model can also read one document from start to end ("Summarize contract 128"), and get exact totals, averages, counts and filtered rows from an Excel or CSV file in the knowledge base ("What is the total stock in the price list?"). The server does the arithmetic. A document that is longer than the model's context is read in parts: the model makes notes on each part and answers from them. This takes a while, so after three minutes the answer says how far it came, and you can ask it to go on.
 - Include exact identifiers such as `E731` or `v3.1.4` in the question. The server favors literal matches. If the document tool cannot find the requested identifier, try a broader description. Short follow-ups can reuse a single technical subject from the previous user turn or a labeled chat note. This automatic expansion only applies to document searches.
 - A long passage may appear as an excerpt. After streaming, the chat marks unknown source numbers as **unverified**. A valid number opens the returned source. Check that the passage supports the claim, especially when two sources disagree.
 - **API:** add `"knowledge_base": true` (all collections) or `"knowledge_base": ["Work"]` to a chat request, or call `POST /v1/kb/search {"query", "collections"?, "k"?}` to get matching passages with their file, page, headings and collection. App keys can search but can't upload or delete.
 - **MCP apps:** connect to `/mcp` and use [`search_knowledge_base`](OFFICE_MCP.md#search-the-knowledge-base). Each account finds only the collections it may use.
 - Management endpoints, for the owner only:
   - `GET /api/kb`
-  - `POST /api/kb/collections`
+  - `POST /api/kb/collections` (`{"name", "shared"?}`)
+  - `PATCH /api/kb/collections/{name}` (`{"shared"?, "folder"?}`; a folder only from the machine itself)
   - `DELETE /api/kb/collections/{name}`
   - `POST /api/kb/upload` (multipart: `collection`, `files`)
   - `DELETE /api/kb/docs/{id}`
@@ -979,7 +1018,7 @@ Use a single header row with unique names and a values-only .xlsx, UTF-8 .csv or
 
 Attachments and made files are kept on the server for 7 days, then deleted (`files_keep_days`), at most 200 MB per person (`files_quota_mb`; the oldest go first). Each person can download only their own files. In the API, send `"keep": "true"` with `/v1/files/extract` to get an `id`, put it in `"file_ids"` in the chat request, and read made files from the `files` list (`GET /api/files/{id}`).
 
-**Manage tools** (admin, Settings > Tools…): switch each tool on or off for everyone, see tools that failed to load, and reload the tools folder. In **Users**, choose which tools each member may use. Only switched-on tools that someone may use are offered to the model. Small models (4B, 9B) choose better from a short list.
+**Manage tools** (admin, Settings > Tools): switch each tool on or off for everyone, see tools that failed to load, and reload the tools folder. In **Users**, choose which tools each member may use. Only switched-on tools that someone may use are offered to the model. Small models (4B, 9B) choose better from a short list.
 
 **Your own tools**: put a Python file in the `tools` folder in the data folder (next to `config.json`: `%LOCALAPPDATA%\LLMServer\tools`, `C:\LLMData\tools` on a server, `/var/lib/llm-server/tools` or `~/.local/share/llm-server/tools` on Linux), then press **Reload** in Manage tools. `README.txt` in that folder shows the format:
 
@@ -1036,20 +1075,20 @@ A small model of the same family (Qwen3.5 0.8B for the Qwen3.5 models) guesses t
 and the main model checks all of them in one step. The words it accepts come out together, so
 replies stream faster; the text is the same as without a draft. The installer sets one up on GPUs
 with 12 GB or more. Elsewhere: in **Models**, download `unsloth/Qwen3.5-0.8B-GGUF` →
-`Qwen3.5-0.8B-Q8_0.gguf` and press **Use as draft** on it.
+`Qwen3.5-0.8B-Q8_0.gguf` and choose **Use as draft** in its **⋯** menu.
 
-**Settings > Draft model** turns it on or off and says whether it's in use and how many of its
+**Settings > Performance > Draft model** turns it on or off and says whether it's in use and how many of its
 guesses the model kept. It is not used (and Settings says why) when the draft isn't from the main
 model's family, when it's more than a quarter of the main model's size, or with a mixture-of-experts
 model like Qwen3.5 35B-A3B. If the engine can't start with it, the server starts it without the draft.
 
 Without a GPU it works too, but the installer doesn't add it there: on a 4-core processor it made the
 9B model 28% faster on average (code and lists up to twice as fast, plain prose about 5-15% slower) and
-the 4B model about as fast as without. Measurements: TECHNICAL.md §31.
+the 4B model about as fast as without. Measurements: TECHNICAL.md §26.
 
 ## Self-check
 
-**Settings > Self-check…** (admin) checks the engine, the model, the draft model, the embedding
+**Settings > Self-check** (admin) checks the engine, the model, the draft model, the embedding
 engine, free disk space, backups and, on a public server, the HTTPS certificate, and says what to do
 about anything that needs a look (for example "The newest backup is 3 days old: press Back up now").
 Self-check reads the newest backup and verifies ZIP integrity. It reuses a successful check
@@ -1062,14 +1101,13 @@ tries the previous settings and shows a warning in Settings and Self-check.
 
 ## Voice input and saving a chat
 
-- **🎤** next to Send types what you say into the message box; press it again to stop, then Send as
+- The **microphone** next to Send types what you say into the message box; press it again to stop, then Send as
   usual. It appears in browsers that support speech recognition (Chrome, Edge, Safari; not Firefox) and
   only over HTTPS or on this PC. The browser turns speech into text: Chrome and Edge use Google's and
-  Microsoft's online speech services for that. Pick the language in Settings > Voice input language.
-- **⤓** next to a chat in the list saves it as **Markdown** (a .md file) or as **PDF** (the print
-  dialog opens: choose "Save as PDF"). Exports omit reasoning by default. Select **Include
-  reasoning** for a single export if you want it. This option is unavailable when reasoning
-  is hidden. Switching chats cancels dictation and keeps each chat’s draft separate.
+  Microsoft's online speech services for that. Pick the language in Settings > Voice.
+- A chat's **⋯** menu saves it as **Markdown** (a .md file) or as **PDF** (the print
+  dialog opens: choose "Save as PDF"). If the chat holds reasoning, the page asks whether to include it.
+  With reasoning hidden in Settings, it is left out without asking. Switching chats cancels dictation and keeps each chat’s draft separate.
 
 ## Backups
 
@@ -1083,18 +1121,22 @@ The server makes one backup a day at 03:00, or soon after it starts if it was of
 another drive: a broken disk takes the backups on it along. A PC keeps the newest 7 and a server 14.
 `-BackupDir off` turns daily backups off. A daily backup that would leave less than 1 GB free on its drive is
 skipped, and Self-check says so. Each backup is one zip file
-with `config.json`, `accounts.db` (users and chats), `stats.db`, the knowledge base and your
-tools folder (`tools/*.py`). Databases
+with `config.json`, `accounts.db` (users and chats), `stats.db`, the index of the knowledge base and your
+tools folder (`tools/*.py`). The documents themselves lie beside the zips in the folder `llm-backup-documents`,
+one copy of each for all backups, so copy the whole backup folder when you take backups off the machine. A
+document goes when no backup needs it any more. Databases
 are copied with SQLite's backup function, so backups taken while people are chatting are
 consistent. Models aren't included, since they can be downloaded again.
 
 - Back up now: `POST /api/backups` (admin), or
-  `python llm_server.py backup --config <data>\config.json --backup-dir <folder>`.
+  `python llm_server.py backup --config <data>\config.json --backup-dir <folder>`. With `--complete`
+  (`POST /api/backups?complete=true`) the zip also holds the documents. Use that for a backup you want to move alone.
 - List: `GET /api/backups`. Results are logged in `logs\backup.log`.
 - Before every update the installer makes one too, also without a backup folder set (then in
   `<data folder>\backups`, keeping 3). `-NoBackup` / `--no-backup` skips it.
 - To restore, stop the server and run this in the installation folder. It takes the newest backup, or
-  the one named with `--file <zip>`, asks first, and keeps the replaced data in a `before-restore-…` folder:
+  the one named with `--file <zip>`, asks first, and keeps the replaced data in a `before-restore-…` folder. If documents
+  are missing beside the zip it stops, unless you add `--skip-missing`:
   - Windows PC: `.\stop.ps1`, then `.\venv\Scripts\python.exe app\llm_server.py restore`, then `.\run.ps1`
   - Windows server (as administrator): `Stop-Service LLMServer`, the same command, `Start-Service LLMServer`
   - Linux: `sudo ./stop.sh`, `sudo venv/bin/python app/llm_server.py restore`, `sudo ./run.sh`
@@ -1119,7 +1161,7 @@ The search provider is set with `POST /api/settings {"brave_api_key": "..."}` (a
 
 1. Start menu > LLM Server > **Enable phone access**. This sets a password, installs Tailscale if needed, signs you in, and runs `tailscale serve --bg <port>`.
 2. Install the Tailscale app on your phone and sign in with the same account.
-3. Open the `https://<pc-name>.<tailnet>.ts.net` link, or scan the QR code shown in Settings on the PC, then sign in with your password. Sessions last 30 days.
+3. Open the `https://<pc-name>.<tailnet>.ts.net` link, or scan the QR code shown in Settings > Phone access on the PC, then sign in with your password. Sessions last 30 days.
 
 The server still listens only on 127.0.0.1. Tailscale forwards traffic to it over HTTPS, inside your private Tailscale network, so nothing is opened to the internet and you don't need to change your router.
 
@@ -1166,8 +1208,8 @@ When llama-server is started with `--mmproj <vision file>`, the API accepts Open
 `{"role":"user","content":[{"type":"text","text":"What is this?"},{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,..."}}]}`.
 In the web page, use the **+ Image** button, or paste or drop images. Pictures are shrunk to at most 1280 px before sending.
 
-Chats are saved in your browser's storage (IndexedDB), so each browser keeps its own history.
+Chats are saved on the server, each account's own, so you find them on every device where you sign in.
 
 ## What's next
 
-See "What's left to do" in `CLAUDE.md`. The first priority is verifying everything on a real Windows PC with the GPU. The `/verify-windows` command in Claude Code walks through it.
+[Known limitations](TECHNICAL.md#20-known-limitations) says what hasn't been tried on real hardware yet, and [ideas](TECHNICAL.md#272-ideas-not-built) what could come next. The first priority is verifying everything on a real Windows PC with the GPU. The `/verify-windows` command in Claude Code walks through it.

@@ -11,6 +11,7 @@ register(app, deps), where deps holds the shared objects and helpers put togethe
 import asyncio
 import os
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Optional
@@ -23,14 +24,19 @@ from .api_errors import error_response, public_api, validation_response
 from .backends import Backend, stop_all_engines
 from .chat_service import BAD_UNICODE
 from .embeddings import EmbedHolder, EmbeddingBatcher
+from .folders import FolderWatch
 from .models import ModelManager
 from .monitoring import ResourceMonitor
+from .scans import ScanReader
 from .scheduler import Scheduler
 from .runs import Runs
 from .routing import Router
 from .stats import AccountingUnavailable, Stats
 
 TIDY_SECONDS = 3600  # how often expired files are deleted
+# For database work, waiting uploads and everything else in asyncio.to_thread. Python's own pool has 8 threads on 4
+# processors, so a few slow jobs held up every request, even the check who is asking.
+THREADS = 64
 
 
 if TYPE_CHECKING:  # only named in a quoted type hint
@@ -69,9 +75,10 @@ def lifespan(deps):
     """What runs beside the requests, and the order in which everything ends."""
     @asynccontextmanager
     async def running(app):
+        asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(THREADS, "work"))
         poller = asyncio.create_task(deps.monitor.poll()) if deps.use_gpu else None
         helpers = [asyncio.create_task(job) for job in
-                   (recover_usage(deps.usage_db), tidy(), index_chats(deps.auth.accounts))]
+                   (recover_usage(deps.usage_db), tidy(), index_chats(deps.auth.accounts), *(r.run() for r in deps.readers))]
         worker = shared.OFFICE_WORKER
         try:
             if worker:
@@ -163,7 +170,8 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
     args = getattr(backend, "args", None)
     use_gpu = bool(getattr(args, "llama_server", None) and args.model != "echo" and args.gpu_layers != 0)
     batches = EmbeddingBatcher(embedder, embed_batch_ms) if embedder else None
-    scheduler = Scheduler(backend, max_queue, parallel)  # needs Python 3.10+
+    others = [*getattr(backend, "others", ()), *([peer] if peer and peer.parallel else [])]
+    scheduler = Scheduler(backend, max_queue, parallel, others)  # needs Python 3.10+
     auth = auth or Auth(None, api_key, None)
     usage_db = stats or Stats(os.path.join(HERE, "..", "logs", "stats.db"))
     deps = SimpleNamespace(
@@ -193,6 +201,9 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
         attached_files=api_requests.attached_files, user_text=api_requests.user_text, has_images=api_requests.has_images,
         clean_client_tools=api_requests.clean_client_tools, require_model=engines.require_model, do_embed=engines.do_embed)
     deps.generation = GenerationService(app.state.router, deps)
+    deps.readers = [FolderWatch(shared.KB)] if shared.KB else []
+    if shared.KB and getattr(args, "read_scans", True):
+        deps.readers.append(ScanReader(shared.KB, backend, scheduler))
     for area in (api_monitor, api_accounts, api_second_step, api_kb, api_admin, api_ollama, api_files, api_chat, api_responses):
         area.register(app, deps)
     app.add_route("/mcp", OfficeEndpoint(deps), methods=["POST"])
