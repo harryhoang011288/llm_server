@@ -116,10 +116,13 @@ def test_the_other_engine_goes_on_while_the_first_one_starts_again():
     asyncio.run(run())
 
 
-def test_random_crowds_keep_the_books():
+@pytest.mark.parametrize("flaky", [False, True])
+def test_random_crowds_keep_the_books(flaky, monkeypatch):
     async def run():
         rnd = random.Random(5)
         first, other = First(.002), Other(.002)
+        if flaky:  # it can stop being ready between any two looks
+            monkeypatch.setattr(Other, "ready", property(lambda self: rnd.random() < .7))
         sched = Scheduler(first, 500, 3, [other])
 
         async def one():
@@ -133,7 +136,7 @@ def test_random_crowds_keep_the_books():
             assert 0 <= sched.occupied <= 3 and 0 <= place.occupied <= 2
             assert sched.reserved <= sched.capacity and place.reserved <= place.capacity
         await asyncio.gather(*(one() for _ in range(300)))
-        assert first.most <= 3 and other.most == 2
+        assert first.most <= 3 and other.most == 2 and first.served + other.served > 230
         await clean(sched)
     asyncio.run(run())
 

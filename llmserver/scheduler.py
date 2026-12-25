@@ -375,8 +375,9 @@ class Scheduler:
                 ticket.ready.clear()
                 order = self._order()
                 winner = self._winner(order)
-                if winner is ticket:
-                    engine = None if ticket.prepare else self._engine_for(ticket)
+                # Another engine can stop being ready just now. Then the loop looks again.
+                engine = self._engine_for(ticket) if winner is ticket and not ticket.prepare else None
+                if winner is ticket and (engine or ticket.prepare):
                     if not returning:
                         if getattr(self.backend, "configuring", False):
                             raise QueueFull()
