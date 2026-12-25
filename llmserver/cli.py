@@ -217,7 +217,7 @@ def make_app(args, error):
             error(str(exc))
     ready = takeover.take(args)  # engines an update has kept running
     backend = ModelHolder(args, ready.get("chat"))  # loads in the background
-    if args.llama_server:
+    if args.llama_server and args.gpu_layers != 0:
         backend.others = [SecondEngine(backend, gpu.strip()) for gpu in (args.gpus or "").split(",")[1:]]
     models_dir = args.models_dir or (os.path.dirname(os.path.abspath(args.model))
                                      if os.path.isfile(args.model) else os.path.join(HERE, "models"))
