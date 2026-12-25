@@ -672,6 +672,9 @@ class CatalogTool(Tool):
         self.writes = any(operations()[op].writes for op in ops)
 
 
+KNOWLEDGE = {"knowledge", "search_knowledge_base"}  # what ?tools= calls the document search, which knowledge_mcp.py runs
+
+
 class Selection:
     """The part of the tools that an app asked for with ?tools=files,pdf,read_file. Areas and older tool names
     count as the operations behind them. "classic" lists the older tools with their modes instead."""
@@ -680,6 +683,7 @@ class Selection:
         self.classic = "classic" in names
         names = names - {"classic"}
         self.all = not names
+        self.knowledge = bool(names & KNOWLEDGE) or (self.all and not self.classic)
         self.families = frozenset(tool for name in names for tool in AREAS.get(name, (name,)) if tool in FAMILIES)
         self.ops = {op for tool in self.families for op in FAMILIES[tool].values()}
         self.tools = {name: frozenset(entry.ops.keys() & self.ops) | (frozenset(entry.ops) if name in names else frozenset())
@@ -704,10 +708,10 @@ CLASSIC = Selection(frozenset({"classic"}))     # the older tools only: web chat
 def selected(values):
     """The Selection for the ?tools= values of an address."""
     names = {x.strip() for value in values for x in value.split(",") if x.strip()}
-    unknown = sorted(names - {"classic"} - AREAS.keys() - FAMILIES.keys() - TOOLS.keys())
+    unknown = sorted(names - {"classic"} - KNOWLEDGE - AREAS.keys() - FAMILIES.keys() - TOOLS.keys())
     if unknown:
         raise ValueError(f"Unknown in ?tools=: {', '.join(unknown)[:200]}. "
-                         f"Use areas ({', '.join(AREAS)}) or tool names.")
+                         f"Use areas ({', '.join(AREAS)}, knowledge) or tool names.")
     return Selection(frozenset(names)) if names else EVERYTHING
 
 

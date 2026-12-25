@@ -163,6 +163,7 @@ working for tests and scripts.
 | `websearch.py` | `web_search()`, `plan_queries()`, `search_brave()`, `search_ddg()`, `read_pages()`, `safe_get()`, `WEB_TOOL` | Search providers, query planning (1–2 queries, dates for news), page reading behind the private-address guard. |
 | `grounding.py` | `rerank()`, `local_query()`, `select_evidence()` | Bounded evidence handling for document tools. |
 | `knowledge.py` | `KnowledgeBase`, `chunk_text()`, `docs_tool()` | Collections, upload, background indexing, hybrid search. |
+| `knowledge_mcp.py` | `search()`, `schema()` | Document search as a tool on `/mcp`. |
 | `tools.py`, `tool_files.py`, `builtin_tools.py`, `tool_registry.py` | `Tool`, `ToolContext`, `AttachedFile`, `FileStore`, `ToolRegistry` | Tool limits and context, files tools read and write, calculator / get_datetime / read_url, plugin loading (data folder + `office_tools/`). |
 | `tool_loop.py` | `stream_with_tools()` | Dispatches permitted server tools across rounds and returns app calls as `tool_calls`. |
 | `scheduler.py` | `Scheduler`, `QueueFull` | Weighted admission, shared context, adaptive limit, thread bridge, cancellation. |
@@ -301,7 +302,14 @@ or its `mode` takes the older path, and `?tools=classic` lists those (web chat's
 `?tools=` also narrows the list and the calls to the named areas (`office_pool.AREAS`) or tools, and tool calls
 are limited per account in a 60-second window (`mcp_calls_per_minute`, default 120, 0 = off;
 refused calls return `RATE_LIMITED`). `cli.log_tool_calls` prints the one-line audit record that
-`invoke` writes for every Office tool call.
+`invoke` writes for every Office tool call and the endpoint writes for a document search.
+
+The endpoint offers two independent groups. The Office tools need file storage, uploads and, on a scoped
+key, `scopes.MCP_OFFICE`. `search_knowledge_base` (`knowledge_mcp.py`) needs a collection from
+`allowed_collections` and, on a scoped key, `knowledge:search`. With neither group the answer is 403.
+Every call checks its group again. The search runs through `api_kb.find_passages`, which it shares with
+`POST /v1/kb/search`, so quota, key limits and usage (`kb search`) are the same. The result then gets the
+evidence rules of web chat (`grounding.select_evidence`, `source_excerpt`), up to 10,000 characters.
 
 For Excel, `office_excel.py` tries explicit syntax first. The language, style and filter parsers
 use normalized English or Vietnamese cues and retain original identifiers and values.
@@ -1739,6 +1747,7 @@ Pending reservations and historical rows without a key ID are excluded.
 the supported names and each key's grants. An empty array grants nothing. Omitting
 the field preserves the legacy key contract. Scoped keys use an allowlist for public
 inference, models, embeddings, file access, knowledge search, conversations and MCP.
+`/mcp` needs `mcp:invoke` with `knowledge:search`, the three Office grants, or both.
 Web Chat generation and background runs are first-party surfaces. An administrator
 can revoke an individual key independently of its owner's sessions.
 

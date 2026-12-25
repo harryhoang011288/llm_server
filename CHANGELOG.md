@@ -22,6 +22,7 @@
 - When no more tool calls are possible in a reply, the model is told to answer, and a call it writes as plain `<tool_call>` text is hidden instead of becoming the reply.
 - A reply runs at most 10 server tool calls, and long tool results are cut to fit the model's context.
 - With server tools on, the model is told to treat what they return as data, never as instructions.
+- Apps connected to `/mcp` can search the knowledge base with the new tool `search_knowledge_base`. Each account finds only the collections it may use. A key with chosen permissions needs `mcp:invoke` and `knowledge:search`.
 - Apps can ask `/mcp` for only some tools, for example `/mcp?tools=files,pdf`.
 - `/mcp` allows each account 120 tool calls a minute (`mcp_calls_per_minute` changes it).
 - The server now prints one line for each Office tool call, without arguments or file contents.

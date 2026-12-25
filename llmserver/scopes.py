@@ -13,6 +13,7 @@ ROUTES = {
     "knowledge:search": {"/v1/kb/search"},
     "files:write": {"/v1/files/extract", "/app/v1/files/extract"},
 }
+MCP_OFFICE = {"tools:office", "files:read", "files:write"}  # besides mcp:invoke, for the Office tools on /mcp
 
 
 def parse_scopes(body):
@@ -39,7 +40,8 @@ def allowed(request):
     if path.startswith("/app/v1/conversations/") and path.count("/") == 5 and path.endswith("/runs"):
         return False
     if path == "/mcp":
-        return {"mcp:invoke", "tools:office", "files:read", "files:write"} <= scopes
+        # Either is enough to connect. OfficeEndpoint offers only the tools these scopes cover.
+        return "mcp:invoke" in scopes and ("knowledge:search" in scopes or MCP_OFFICE <= scopes)
     for prefix, resource in (("/api/chats", "conversations"), ("/app/v1/conversations", "conversations"),
                              ("/api/files", "files"), ("/app/v1/files", "files")):
         if path == prefix or path.startswith(prefix + "/"):
