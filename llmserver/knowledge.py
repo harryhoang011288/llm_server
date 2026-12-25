@@ -370,6 +370,27 @@ class KnowledgeBase:
             self.db.commit()
         self.queue.put(did)
 
+    # ---- whole documents: library.py offers them to a chat
+    def readable(self, collections: List[str]) -> List[dict]:
+        """The documents in these collections that can be searched, by name."""
+        marks = ",".join("?" * len(collections))
+        with self.lock:
+            rows = self.db.execute(f"SELECT id, name, collection FROM docs WHERE chunks > 0 AND collection IN ({marks}) "
+                                   "ORDER BY name COLLATE NOCASE, collection", collections).fetchall()
+        return [{"id": r[0], "name": r[1], "collection": r[2]} for r in rows]
+
+    def whole(self, did: str) -> List[tuple]:
+        """[(page, headings, text)]: all passages of a document in their order."""
+        with self.lock:
+            rows = self.db.execute("SELECT page, heading, text FROM chunks WHERE doc_id = ? ORDER BY id", (did,)).fetchall()
+        return [(page, (heading or "").partition("\n")[2], text) for page, heading, text in rows]
+
+    def columns(self, did: str) -> str:
+        """The column names of a spreadsheet's first table, as far as they are known."""
+        with self.lock:
+            row = self.db.execute("SELECT text FROM chunks WHERE doc_id = ? AND text LIKE '% | %' ORDER BY id LIMIT 1", (did,)).fetchone()
+        return row[0].partition("\n")[0].replace(" | ", ", ")[:300] if row else "unknown"
+
     def doc_file(self, did: str):
         with self.lock:
             row = self.db.execute("SELECT path, name, collection FROM docs WHERE id = ?", (did,)).fetchone()
