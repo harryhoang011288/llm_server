@@ -20,7 +20,6 @@ class AppRequest(ChatRequest):
     revision: Optional[str] = None
     system: str = ""
     continuation: bool = False
-    notes: Optional[str] = None
     use_previews: bool = False
     table_tools: List[str] = Field(default_factory=list, max_length=64)
     require_approval: bool = False
