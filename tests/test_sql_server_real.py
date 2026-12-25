@@ -20,7 +20,7 @@ PICKED = ["dbo.Customers", "dbo.Orders", "dbo.Order Lines", "dbo.Sales", "kho.H�
 SETUP = """
 CREATE TABLE dbo.Customers(CustomerId int IDENTITY PRIMARY KEY, Name nvarchar(80) NOT NULL, City varchar(40) NULL, Emoji varchar(80) COLLATE Latin1_General_100_CI_AS_SC_UTF8 NULL, Salary money NULL)
 CREATE TABLE dbo.Orders(OrderId int IDENTITY(10248,1) PRIMARY KEY, CustomerId int NULL REFERENCES dbo.Customers(CustomerId), OrderDate datetime NOT NULL, Shipped date NULL,
- Made datetimeoffset NULL, At time NULL, Total decimal(18,2) NULL, Fee money NULL, Rate float NULL, Paid bit NULL, Status nvarchar(20) NULL, Code uniqueidentifier DEFAULT NEWID(), Extra xml NULL, Raw varbinary(10) NULL,
+ Made datetimeoffset NULL, At time NULL, Total decimal(18,2) NULL, Fee money NULL, Rate float NULL, Paid bit NULL, Status nvarchar(200) NULL, Code uniqueidentifier DEFAULT NEWID(), Extra xml NULL, Raw varbinary(10) NULL,
  Spot hierarchyid NULL, [Ngày đặt] date NULL, [Discount %] int NULL, [Odd]]Name] int NULL, Notes nvarchar(max) NULL, Old ntext NULL, Year int NULL)
 CREATE TABLE dbo.[Order Lines](LineId int IDENTITY PRIMARY KEY, OrderId int NOT NULL REFERENCES dbo.Orders(OrderId), Qty int NOT NULL)
 CREATE TABLE dbo.Secret(Id int, Pin nvarchar(20))
@@ -151,7 +151,7 @@ def test_nothing_but_picked_tables(ask, shop, tmp_path, monkeypatch):
     "x\x00'; DROP TABLE dbo.Orders --", "x\\'; DROP TABLE dbo.Orders --", "%s %(a)s %%", "]; DROP TABLE dbo.Orders --", "x\n GO\n DROP TABLE dbo.Orders"])
 def test_a_value_stays_a_value(ask, value):
     for op in ("=", "!=", "contains", "starts with", "in"):
-        ask(operation="rows", table="Orders", where=[f"Status {op} {value}"][0])
+        ask(operation="rows", table="Orders", where=f"Status {op} {value}")
     with pytest.raises(ValueError):
         ask(operation="rows", table="Orders", column=value)
     assert "number of rows: **5**" in ask(operation="total", table="Orders")

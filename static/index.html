@@ -65,6 +65,7 @@
   <symbol id="i-cube" viewBox="0 0 24 24"><path d="M12 3 4 7.3v9.4L12 21l8-4.3V7.3ZM4.3 7.5 12 11.7l7.7-4.2M12 11.7V21"/></symbol>
   <symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 3.5v4.5m6-4.5v4.5M6.5 8h11v3.5a5.5 5.5 0 0 1-11 0ZM12 17v3.5"/></symbol>
   <symbol id="i-key" viewBox="0 0 24 24"><path d="M12.5 8.5a4.3 4.3 0 1 1-8.6 0 4.3 4.3 0 1 1 8.6 0M11.3 11.5l8.2 8M16.5 16.7l2.2-2.2"/></symbol>
+  <symbol id="i-database" viewBox="0 0 24 24"><path d="M4.5 6.2C4.5 4.7 7.9 3.5 12 3.5s7.5 1.2 7.5 2.7S16.1 8.9 12 8.9 4.5 7.7 4.5 6.2Zm0 0v11.6c0 1.5 3.4 2.7 7.5 2.7s7.5-1.2 7.5-2.7V6.2M4.5 12c0 1.5 3.4 2.7 7.5 2.7s7.5-1.2 7.5-2.7"/></symbol>
   <symbol id="i-phone" viewBox="0 0 24 24"><path d="M9 3h6a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM11 18.2h2"/></symbol>
   <symbol id="i-info" viewBox="0 0 24 24"><path d="M20.5 12a8.5 8.5 0 1 1-17 0 8.5 8.5 0 1 1 17 0M12 11v5.5M12 7.7v.1"/></symbol>
   <symbol id="i-warn" viewBox="0 0 24 24"><path d="M12 4.2 3.3 19a.8.8 0 0 0 .7 1.2h16a.8.8 0 0 0 .7-1.2ZM12 10v4.5M12 17.3v.1"/></symbol>
@@ -201,6 +202,7 @@
           <button type="button" class="row nav" id="kbBtn" data-admin hidden><span class="tile orange"><svg class="icon" aria-hidden="true"><use href="#i-book"/></svg></span>Knowledge base</button>
           <button type="button" class="row nav" id="toolsBtn" data-admin hidden><span class="tile gray"><svg class="icon" aria-hidden="true"><use href="#i-tool"/></svg></span>Tools</button>
           <button type="button" class="row nav" data-pane="web" data-admin hidden><span class="tile teal"><svg class="icon" aria-hidden="true"><use href="#i-globe"/></svg></span>Web search and key</button>
+          <button type="button" class="row nav" data-pane="database" data-admin hidden><span class="tile indigo"><svg class="icon" aria-hidden="true"><use href="#i-database"/></svg></span>SQL Server</button>
           <button type="button" class="row nav" id="connectBtn" data-admin hidden><span class="tile blue"><svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg></span>Connect an app</button>
           <button type="button" class="row nav" data-pane="phone" data-admin hidden><span class="tile green"><svg class="icon" aria-hidden="true"><use href="#i-phone"/></svg></span>Phone access</button>
         </section>
@@ -321,6 +323,38 @@
           <h3>This page</h3>
           <section class="cells"><label class="row stack"><span>API key</span>
             <input id="apiKey" type="password" autocomplete="off" placeholder="if the server needs one"></label></section>
+        </div>
+
+        <div data-view="database" data-title="SQL Server" hidden>
+          <form id="dbForm">
+            <section class="cells">
+              <label class="row stack"><span>Address</span><input id="dbServer" required autocapitalize="none" autocomplete="off" spellcheck="false" placeholder="server, server\instance or server,1433"></label>
+              <label class="row stack"><span>Database</span><input id="dbName" required autocapitalize="none" autocomplete="off" spellcheck="false" placeholder="its name in SQL Server"></label>
+              <label class="row stack"><span>Login</span><input id="dbUser" autocapitalize="none" autocomplete="off" spellcheck="false" placeholder="one that may only read"></label>
+              <label class="row stack"><span>Password</span><input id="dbPassword" type="password" autocomplete="new-password"></label>
+              <label class="row"><span>Encrypted connection<small>Switch it off only for an old SQL Server in your own network.</small></span><input id="dbEncrypt" type="checkbox" class="switch" checked></label>
+            </section>
+            <p class="note">Ask in a chat, and the answer comes from the live tables that you pick here. Nothing in them can be changed: a login that may do more than read is refused.</p>
+            <button id="dbConnect" type="submit" class="primary wide">Connect</button>
+          </form>
+          <p id="dbState" class="note" role="status"></p>
+          <div id="dbPick" hidden>
+            <h3>Tables that may be read</h3>
+            <div id="dbTables" class="cells checks"></div>
+            <p class="note">The fewer tables, the better the answers. Members can't ask about them until you allow it for each one in Users.</p>
+            <button id="dbSave" type="button" class="primary wide">Save</button>
+          </div>
+          <details class="more">
+            <summary>Make a read-only login</summary>
+            <p class="note">In SQL Server Management Studio, with your own password, database and tables. Without a login above, the Windows account that this server runs under signs in.</p>
+            <pre class="codebox">CREATE LOGIN llm_reader WITH PASSWORD = 'a long password';
+GO
+USE [YourDatabase];
+CREATE USER llm_reader FOR LOGIN llm_reader;
+GRANT SELECT ON dbo.Orders TO llm_reader;
+GRANT SELECT ON dbo.Customers TO llm_reader;</pre>
+          </details>
+          <section class="cells"><button id="dbRemove" type="button" class="row action danger" hidden>Remove the connection</button></section>
         </div>
 
         <div data-view="performance" data-title="Performance" hidden>
@@ -615,6 +649,7 @@
 <script src="/static/app-knowledge.js"></script>
 <script src="/static/app-tools.js"></script>
 <script src="/static/app-connect.js"></script>
+<script src="/static/app-database.js"></script>
 <script src="/static/app-usage.js"></script>
 <script src="/static/app-selfcheck.js"></script>
 <script src="/static/app-models.js"></script>
