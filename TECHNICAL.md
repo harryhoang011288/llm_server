@@ -763,7 +763,7 @@ failed attempt. Names contain no member IDs, SQL, prompts or chat titles.
 From the repository root with development dependencies, run
 `python tools/load_peak.py --model /path/model.gguf --llama-server /path/llama-server --output peak.json`.
 Use a tool-capable model with enough free memory for two slots and 16K total context.
-The driver starts a temporary loopback gateway with 1,000 accounts and a queue of 64.
+The driver starts a temporary loopback gateway with 1,000 accounts and the server’s default queue of 96. Use `--queue 64` for the previous limit.
 It uses distinct members at 5, 10, 20, 30 and 50 arrivals spread over ten seconds
 and then synchronized. Each 20 requests includes ten saved chats, four calculator
 calls, three KB searches, two DOCX extractions and one summary. Office 503 responses
@@ -2086,9 +2086,9 @@ can revoke an individual key independently of its owner's sessions.
 | Mechanism | Detail |
 |---|---|
 | Slots | Weighted rotation with an event per waiter and a separate admission limit. The default is **2** and the options are 1/2/3/4/6/8. `LlamaServerBackend` and `EchoBackend` both run in parallel. |
-| Queue | Up to `--max-queue` (64) waiting requests, 256 MB together; beyond that `503 Server busy`. |
+| Queue | Up to `--max-queue` (96) waiting requests, 256 MiB together. Excess calls get `503 Server busy`. |
 | Who asks | An account in the page, each of its app keys, and its apps without a key take turns separately (`api_generation.way_in`). |
-| Share of the queue | Nobody may have more waiting requests than places are still free. One asker gets 33 of 64, a second one about half of the rest, and so on, so there is room for the next one. |
+| Share of the queue | Before admitting a waiter, compare the caller’s existing waiters with the remaining free places. Count background reservations too. An uncontested caller can queue 49 of 96 (33 with an explicit limit of 64). Other callers retain room and take turns. |
 | Refusal | `Retry-After` is the time in which half of the queue will have moved on, from the last 32 model rounds (1 to 60 s; the OpenAI library waits no longer). Web Chat honors the full delay with jitter for up to ten minutes. It reuses a foreground submission ID on reconnect. The journal blocks duplicate dispatch for an hour and clears the ID on explicit pre-generation refusals. |
 | Background work | Never holds the last place at the model when there are two or more, and has at most half of the seats (requests at work, below). |
 | Context | `-c ctx` is one pool; with parallel > 1 `--kv-unified` lets a single conversation use the full context, but simultaneous long conversations share it. A reply reserves its usual length, not `max_tokens` (below). Default 16K. Stored at 8 bits (`q8_0`, §11.1). |
@@ -2715,7 +2715,7 @@ each has the option's name with underscores (`--max-queue` is `max_queue`).
 | `--stats-db` | `<log-dir>/stats.db` | |
 | `--api-key` | — | Legacy shared key (admin) |
 | `--password` | — | Sets the admin password at start |
-| `--max-queue` | 64 | Waiting requests before 503 |
+| `--max-queue` | 96 | Waiting places across callers, subject to owner and memory limits |
 | `--auto-ctx` | off | Use `--ctx` as a ceiling and reduce it when GPU memory is short at start |
 | `--auto-batch` | off | Choose prompt batches for the GPU at start |
 | `--batch-size`, `--ubatch-size` | engine tuning | Prompt batch sizes in tokens; give both or neither |

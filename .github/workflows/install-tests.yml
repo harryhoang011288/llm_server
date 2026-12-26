@@ -28,6 +28,7 @@ on:
       - "llmserver/runs.py"
       - "llmserver/api_generation.py"
       - "llmserver/server.py"
+      - "llmserver/settings.py"
       - "tools/packages.py"
       - "requirements.txt"
       - "constraints.txt"

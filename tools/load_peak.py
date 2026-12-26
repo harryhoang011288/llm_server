@@ -228,7 +228,9 @@ def soak(server, client, keys, doc, args):
 
 
 def engine_options(args):
-    options = ["--parallel", args.parallel, "--ctx", args.ctx, "--max-queue", args.queue]
+    options = ["--parallel", args.parallel, "--ctx", args.ctx]
+    if args.queue is not None:
+        options.extend(["--max-queue", args.queue])
     if getattr(args, "cpu", False):
         options.extend(["--device", "cpu"])
     if getattr(args, "threads", None) is not None:
@@ -252,7 +254,7 @@ def main():
                         help="Use fixed short prompts, record answers and check stream integrity only")
     parser.add_argument("--cpu", action="store_true", help="Disable GPU offload")
     parser.add_argument("--threads", type=int, help="Pin the engine CPU thread count")
-    parser.add_argument("--queue", type=int, default=64)
+    parser.add_argument("--queue", type=int, help="Override the server’s waiting limit")
     parser.add_argument("--parallel", type=int, choices=(1, 2, 3, 4, 6, 8), default=2)
     parser.add_argument("--ctx", type=int, default=16384)
     parser.add_argument("--batch-size", type=int, help="llama.cpp logical batch tokens, paired with --ubatch-size")
@@ -269,7 +271,7 @@ def main():
         options = engine_options(args)
     except ValueError as exc:
         parser.error(str(exc))
-    if not all(1 <= n <= 50 for n in args.users) or args.queue < 0 or not 0 <= args.spread <= 120:
+    if not all(1 <= n <= 50 for n in args.users) or (args.queue is not None and args.queue < 0) or not 0 <= args.spread <= 120:
         parser.error("Use 1–50 members, a nonnegative queue and 0–120 seconds of arrival spread")
     if args.soak_minutes and (not 1 <= args.soak_minutes <= 60 or len(args.users) != 1
                               or args.expect_overload or args.output.exists()):
@@ -284,6 +286,7 @@ def main():
         try:
             h = server.get("/health").raise_for_status().json()
             if (h["parallel"] != args.parallel or h["ctx"] != args.ctx
+                    or args.queue is not None and h["max_queue"] != args.queue
                     or args.batch_size and (h["batch_size"], h["ubatch_size"]) != (args.batch_size, args.ubatch_size)):
                 raise RuntimeError("Gateway capacity differs from requested profile")
             count = sum(args.users) * (2 if args.spread else 1)
@@ -302,7 +305,7 @@ def main():
                     for spread in ([args.spread, 0] if args.spread else [0]):
                         result = stage(client, keys, doc, n, spread, offset)
                         print({k: v for k, v in result.items() if k != "cases"}, flush=True)
-                        result["queue"] = args.queue
+                        result["queue"] = h["max_queue"]
                         result["profile"] = dict(parallel=args.parallel, ctx=args.ctx,
                                                  batch=h["batch_size"], ubatch=h["ubatch_size"])
                         result["monitor"] = server.get("/api/monitor").raise_for_status().json()

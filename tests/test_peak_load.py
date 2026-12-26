@@ -38,6 +38,16 @@ def test_mix_and_percentiles():
     assert percentile([]) is None
 
 
+def test_load_driver_inherits_server_queue_and_keeps_explicit_zero():
+    from types import SimpleNamespace
+    from tools.load_peak import engine_options
+
+    args = SimpleNamespace(parallel=1, ctx=8192, queue=None, batch_size=None, ubatch_size=None)
+    assert "--max-queue" not in engine_options(args)
+    args.queue = 0
+    assert engine_options(args)[-2:] == ["--max-queue", 0]
+
+
 def test_plain_cpu_probe_requires_a_complete_reply():
     frames = ['data: {"choices":[{"delta":{"content":"story"}}]}', 'data: [DONE]']
 
