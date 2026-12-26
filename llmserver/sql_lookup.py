@@ -109,7 +109,7 @@ EXCEL = re.compile(r"\b(?:excel|xlsx)\b", re.I)
 COUNTED = {"count", "count(*)", "rows", "row", "number", "all", "1"}        # what models write in column to count rows
 JOIN = re.compile(r"((?:\[?\w+\]?\.){1,2}\[?\w+\]?)\s*=\s*((?:\[?\w+\]?\.){1,2}\[?\w+\]?)(?=\s+and\b|\s*$)", re.I)
 MEASURE = re.compile(r"\s*(?:sum|avg|average|count|min|max)\s*\((.*)\)\s*", re.I)      # Sum(TongTien) for a column
-OWED = re.compile(r"\b(?:overdue|past due|late|owed?|outstanding|quá hạn|trễ hạn|nợ|công nợ)\b", re.I)
+OWED = re.compile(r"\b(?:overdue|past due|late (?:bills?|invoices?|payments?|payers?)|owed?|owing|outstanding|quá hạn|trễ hạn|nợ|công nợ)\b", re.I)
 
 
 def vietnamese(typed):
@@ -401,14 +401,20 @@ class Lookup:
             self.notes.append("for the Excel file, make this call again with excel: true. It saves every row, so don't use make_file")
 
     def run(self):
+        if self.owed and self.args["operation"] == "total" and (i := self.status()) is not None:
+            # A figure for each status in place of one: small models gave the number of all bills, although told that most are paid.
+            own = self.amounts(self.source.own())
+            amount = {"column": self.source.header[own[0]], "function": "sum"} if len(own) == 1 and not self.args.get("column") and not self.args.get("function") else {}
+            self.args = {**self.args, **amount, "operation": "group", "by": self.source.header[i], "across": None, "period": None}
+            self.careful = f"One row for each {self.source.header[i]}. What is paid isn't overdue or owed, so answer without it."
         text = dict(describe=self.describe, total=self.total, group=self.group, top=self.top, rows=self.listed)[self.args["operation"]]()
         if self.meant:      # Can Tho is written Cần Thơ
             return Lookup(self.db, list(self.source.by_id.values()), {**self.args, "where": self.meant}, self.ctx).run()
         self.file_hint()
         self.other_value()
-        if self.careful:
-            head, _, rest = text.partition("\n")
-            text = f"{head}\n{self.careful}\n{rest}"
+        if self.careful:        # without the number of all rows
+            text = f"{self.source.name}{self.where}\n{self.careful}\n" + text.partition("\n")[2].partition("\n\nAll groups together")[0]
+            self.notes = [n for n in self.notes if not n.startswith("showing ")]
         return text + ("\nNote: " + "; ".join(self.notes) + "." if self.notes else "")
 
     def say(self, value, column=None, limit=CELL):
@@ -487,7 +493,8 @@ class Lookup:
         if filled < count and func != "count":
             self.notes.append(f"{self.many(count - filled)} rows have no {self.source.header[i]}")
         what = f"{func} of {self.source.header[i]}" if i is not None else "number of rows"
-        self.shares(i is None)
+        if i is None:       # sales are the paid and the unpaid bills
+            self.shares(True)
         self.bare(func, i)
         text = f"{self.head(count)}\n\n{what}: **{self.figure(func, i, value) or 'none'}**"
         own = self.amounts(self.source.own())
@@ -495,19 +502,25 @@ class Lookup:
             text += f"\nsum of {self.source.header[own[0]]}: **{self.say(self.measured('sum', own[0])[0]) or 'none'}**"
         return text
 
+    @property
+    def owed(self):
+        """Whether somebody asks for what is overdue or not paid yet."""
+        return bool(OWED.search((getattr(self.ctx, "typed_text", "").strip().splitlines() or [""])[-1]))
+
+    def status(self):
+        """The column with the few states of a row, such as Paid and Unpaid, if the filter doesn't use it."""
+        used = {c[0] for c in self.conditions}
+        return next((i for i in self.source.own() if 2 <= len(self.source.fields[i].column.values) <= 4 and i not in used), None)
+
     def shares(self, always):
         """The rows by their status, if there is one. Asked for the overdue bills, small models forget that most are paid.
-        A sum and a file get this only when somebody asks for what is owed: sales are the paid and the unpaid bills."""
-        owed = OWED.search((getattr(self.ctx, "typed_text", "").strip().splitlines() or [""])[-1])
-        if not always and not owed:
-            return
-        own, used = self.source.own(), {c[0] for c in self.conditions}
-        i = next((i for i in own if 2 <= len(self.source.fields[i].column.values) <= 4 and i not in used), None)
-        if i is not None and self.conditions:
+        A file gets this only when somebody asks for what is owed."""
+        i = self.status()
+        if i is not None and self.conditions and (always or self.owed):
             rows = self.rows(f"SELECT TOP (5) k,COUNT_BIG(*) FROM (SELECT {self.select.shown(i)} AS k{self.select.body()}) q GROUP BY k ORDER BY COUNT_BIG(*) DESC")
             if len(rows) > 1:
                 split = f"by {self.source.header[i]} these are " + ", ".join(f"{self.many(n)} {self.say(k) or '(empty)'}" for k, n in rows)
-                if owed:        # above the table: below 40 rows, the 4B didn't heed it
+                if self.owed:       # above the table: below 40 rows, the 4B didn't heed it
                     self.careful = f"Careful, {split}. What is paid isn't overdue or owed: call again with the right one in where before you answer."
                 else:
                     self.notes.append(split + ". If only some of them are meant, add that to where")
