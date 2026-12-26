@@ -31,7 +31,9 @@
 - Refuse a unit with a power that no unit has in **convert_units**, instead of working it out.
 - Forget only an account's own wrong passwords when it signs in. Those for other accounts from the same address still count.
 - End the session on the server too when somebody signs out. Other devices stay signed in.
-- Set access once for several people with **roles** (Settings > Users > Roles): messages and tokens per day, space for chats, web search, documents, uploads, thinking, SQL Server tables and which tools. A change counts for everyone who has the role from their next message. After the update everybody has the same access as before, and only admins manage the server.
+- Set access once for several people with **roles** (Settings > Users > Roles): messages and tokens per day, space for chats, web search, documents, uploads, thinking, SQL Server tables and which tools. A change counts for everyone who has the role from their next message. After the update everybody has the same access as before.
+- Let a role manage something for you. People in it can look after the documents of the collections you pick, or the members of the roles you pick: add them, give them a new password, disable them. They can't reach admins, each other or anyone else, and no role manages anything until you say so.
+- Start from a ready-made **Staff** or **Guest** role under Settings > Users > Roles.
 - **Changed:** `/login` takes only JSON (`Content-Type: application/json`). A script that signs in with a form has to send JSON.
 - **Changed:** a picture in an API request has to be in the request itself (`data:image/...;base64,...`), as documented. Links to pictures are refused with a 400.
 - Keep the shared key of `config.json` off the server's command line.

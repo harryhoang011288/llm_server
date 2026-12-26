@@ -894,9 +894,12 @@ runs first and repeat in pairs to reduce bias from cached prompts and variable r
   - A change to a role counts for everyone who has it, from their next message. They don't sign in again. A reply that is being written ends as it began.
   - A member has one role, or limits of their own. App keys of a member follow the role too.
   - Nobody gains access when they leave a role or when you delete it: they can still do the same, with limits of their own that you can then change.
-  - A role never lets anyone manage the server. Only admins can do that, and an admin has no role.
+  - **Start from** offers two ready-made roles. **Staff** has everything a new member has, with 300 messages and 1,000,000 tokens a day. **Guest** can only chat, with 20 messages and 50,000 tokens a day. Change them as you like before you save.
+  - **Collections this role manages:** people in the role can add, delete and re-index documents in the collections you pick. They find them under **Settings > Knowledge base**. New collections, and who may search them, stay with admins.
+  - **Members this role manages:** people in the role can look after the members of the roles you pick, under **Settings > Users**. They add people to these roles, move them between them, give them new passwords, turn off a lost second sign-in step, and disable or enable them, also after you disabled someone. They can't delete accounts, change a role, or reach admins, other managers and anyone outside those roles. Someone who gets a password this way chooses a new one when they sign in. Until then the manager could sign in as them, so give this role only to people you trust with those accounts.
+  - What a role manages ends as soon as someone leaves it. **Activity** shows what they changed. Everything else on the server is for admins, and an admin has no role.
 - **Private chats:** each person's chats are stored on the server under their account (`accounts.db` next to `config.json`). They follow that person to every device and nobody else can see them. Chats that were saved in a browser before accounts existed move into the first account that signs in there.
-- **Admin only:** models, downloads, the knowledge base (members can search the collections that are shared, or the ones you pick for them or their role), app keys, users, roles, search settings, and phone and home-network setup. Disabling a member, or changing their password, signs them out everywhere.
+- **Admin only:** models, downloads, the knowledge base (members can search the collections that are shared, or the ones you pick for them or their role), app keys, users, roles (apart from what a role manages, above), search settings, and phone and home-network setup. Disabling a member, or changing their password, signs them out everywhere.
 - **App keys** belong to a user. When an app uses a key, it gets that user's limits and is counted in their usage stats. The Usage panel shows a **By user** table to the admin. Members see only their own usage.
 - A workflow releases its model slot during a tool call and competes for another turn when the result is ready. See [Replies at once](#replies-at-once) for scheduling and queue limits.
 - If long prompts need more time, set `first_token_timeout` in `config.json` and restart the server.
@@ -907,11 +910,12 @@ runs first and repeat in pairs to reduce bias from cached prompts and variable r
   - `GET /api/me`, `POST /api/me/password`
   - `GET/PUT/DELETE /api/chats/{id}`, `GET /api/chats?q=`
   - `POST /api/me/second-step/new`, `POST/DELETE /api/me/second-step`
-  - admin only: `GET/POST /api/users`, `PATCH/DELETE /api/users/{id}`, `GET /api/users/log`, `GET/POST /api/roles`, `PATCH/DELETE /api/roles/{id}`
+  - admin only, and in part for members whose role manages others: `GET/POST /api/users`, `PATCH /api/users/{id}`
+  - admin only: `DELETE /api/users/{id}`, `GET /api/users/log`, `GET/POST /api/roles`, `PATCH/DELETE /api/roles/{id}`
 
 ## Knowledge base
 
-The server owner keeps a knowledge base in the chat page under **Settings > Knowledge base**. The owner is anyone on the PC itself, or signed in with the password.
+The server owner keeps a knowledge base in the chat page under **Settings > Knowledge base**. The owner is anyone on the PC itself, or signed in with the password. A role can let members look after the documents of a collection too (see [Users and limits](#users-and-limits)).
 
 - Create **collections** (for example "Work" or "Manuals") and drop files into them: PDF, Word (.docx), PowerPoint (.pptx), Excel (.xlsx), text, Markdown, CSV or code, up to 30 MiB each. Files and their index are stored on the server in `knowledge/`.
 - **Who can search it:** only admins at first. Turn on **Members may search it** to share a collection with all members who may use documents, or pick it for one member or a role under **Settings > Users**. Collections from before this setting stay as they were.

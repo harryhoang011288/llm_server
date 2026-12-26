@@ -59,7 +59,7 @@ async function openDocsPop() {
   }
   pop.appendChild(cols);
   cb.onchange = () => { docsOn = cb.checked; if (docsOn && docsCols && !docsCols.length) docsCols = null; saveDocs(); };
-  if (isAdmin()) pop.appendChild(btn("Manage knowledge base…", () => { pop.hidden = true; openKb(); }));
+  if (canManage("documents")) pop.appendChild(btn("Manage knowledge base…", () => { pop.hidden = true; openKb(); }));
   showComposerMenu(pop, $("docs"));
 }
 $("docs").onclick = e => { e.stopPropagation(); openDocsPop(); };
@@ -84,9 +84,10 @@ async function renderKb(select) {
   if (kbCollections.some(c => c.name === prev)) sel.value = prev;
   $("kbOwner").hidden = !kbCanEdit;
   $("kbDelColl").hidden = !kbCollections.length;
-  $("kbDrop").hidden = $("kbSettings").hidden = !kbCanEdit || !kbCollections.length;
+  $("kbSettings").hidden = !kbCanEdit || !kbCollections.length;
   $("kbTry").hidden = !kbCollections.length;
   const coll = kbCollections.find(c => c.name === sel.value);
+  $("kbDrop").hidden = !coll?.can_add;          // an admin, or a role that manages this collection
   $("kbShared").checked = !!coll?.shared;
   $("kbSharedText").textContent = coll?.shared ? "All members who may use documents" : "Only admins, and the members and roles you picked it for under Users";
   $("kbFolderText").textContent = folderText(coll?.folder);
@@ -107,7 +108,7 @@ async function renderKb(select) {
                : "No embedding model is running, so documents are searched by keywords only." }));
   let busy = !!coll?.folder && (!coll.folder.checked || coll.folder.waiting > 0);
   if (!j.docs.length) box.appendChild(Object.assign(document.createElement("div"), { className: "hint",
-    textContent: kbCanEdit ? "No files in this collection yet. Drop some above." : "No files in this collection." }));
+    textContent: coll?.can_add ? "No files in this collection yet. Drop some above." : "No files in this collection." }));
   // What needs a look comes first.
   const rank = d => d.status === "error" ? 0 : d.status !== "ready" ? 1 : d.note || d.scans?.failed ? 2 : 3;
   const sorted = j.docs.map((d, i) => [rank(d), i, d]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(x => x[2]);
@@ -128,7 +129,7 @@ async function renderKb(select) {
     const open = document.createElement("a");
     open.href = "/app/v1/kb/file/" + d.id; open.target = "_blank"; open.className = "button"; open.textContent = "Open";
     row.append(open);
-    if (kbCanEdit) row.append(moreBtn("More about " + d.name, [
+    if (coll?.can_add) row.append(moreBtn("More about " + d.name, [
       { label: "Re-index", icon: "retry", title: "Read the file again",
         run: async () => { await api(`/app/v1/kb/docs/${d.id}/reindex`, { method: "POST" }); renderKb(); } },
       { label: "Delete…", icon: "trash", danger: true, run: async () => {
