@@ -1105,7 +1105,7 @@ show_server_done() {
     [ "$TLS_INTERNAL" = 0 ] || info "--tls-internal: Caddy's own certificate; its root is $caddy_data/data/caddy/pki/authorities/local/root.crt"
     info "The model takes about 1-3 minutes to load after each start (longer on a CPU)."
     info "On this VM itself (SSH): curl http://127.0.0.1:$PORT/health  (admin without signing in, e.g. ssh -L $PORT:127.0.0.1:$PORT)"
-    info "API for apps: https://$DOMAIN/v1  (create a key: Settings > Connect an app)"
+    info "API for apps: https://$DOMAIN/v1  (create a key: Settings > Apps and devices)"
     local backups="off"
     [ -z "$BACKUP_DIR" ] || backups="$BACKUP_DIR (daily at 03:00, keeps $(json_get "$DATA_DIR/config.json" backup_keep))"
     info "Data: $DATA_DIR   Backups: $backups"

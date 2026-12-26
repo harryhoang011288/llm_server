@@ -848,7 +848,7 @@ function Show-ServerDone([int]$Port) {
     Info "The first visit can take a minute while Caddy gets the HTTPS certificate."
     Info "The model takes about 1-3 minutes to load after each start."
     Info "On this VM itself (Remote Desktop): $url  (admin without signing in)"
-    Info "API for apps: https://$Domain/v1  (create a key: Settings > Connect an app)"
+    Info "API for apps: https://$Domain/v1  (create a key: Settings > Apps and devices)"
     $backups = "off"
     if ($cfgObj.backup_dir) { $backups = "$($cfgObj.backup_dir) (daily at 03:00, keeps $($cfgObj.backup_keep))" }
     Info "Data: $DataDir   Backups: $backups"
@@ -1348,7 +1348,7 @@ function Install-LLMServer {
     if ($backups) { Info "Daily backups: $backups" } else { Info "Daily backups are off (-BackupDir <folder> turns them on)." }
     Info "Look for the chat-bubble icon in the taskbar tray (it may be under the ^ arrow)."
     Info "To use the chat from your phone: Start menu > LLM Server > Enable phone access."
-    Info "To connect other apps: chat page > Settings > Connect an app."
+    Info "To connect other apps: chat page > Settings > Apps and devices."
     Info "To keep it running after reboots without logging in: tray menu > Start before login."
 }
 

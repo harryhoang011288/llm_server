@@ -887,8 +887,15 @@ def test_tailscale_switch_and_phone_qr(browser, make_server, tmp_path):
                                             "FAKE_TS_FILE": str(tmp_path / "serve.json")})
     pg = page(browser, s)
     ready(pg)
+    requests = []
+    pg.on("request", lambda r: requests.append(r.url))
+    setting(pg, "general")
+    pg.wait_for_selector('#settings [data-pane="performance"]')
+    assert not pg.locator('[data-pane="phone"]').count()
     setting(pg, "#connectBtn")
     toggle = pg.locator("#tailscaleAccess")
+    pg.wait_for_selector("#sharingPassword")
+    assert requests.count(s.url + "/api/connect") == 1 and s.url + "/api/remote" not in requests
     toggle.click()
     sync_api.expect(pg.locator("#lanError")).to_contain_text("password")
     sync_api.expect(toggle).not_to_be_checked()
@@ -896,17 +903,46 @@ def test_tailscale_switch_and_phone_qr(browser, make_server, tmp_path):
     toggle.click()
     sync_api.expect(pg.locator("#cAddr")).to_contain_text("https://gaming-pc.tail1234.ts.net")
     assert toggle.is_checked() and not pg.is_checked("#lanAccess")
-    pg.click("#connect .back")
-    setting(pg, "phone")
     pg.wait_for_selector("#phone .qr svg")
-    assert pg.is_checked("#phoneAccess")
-    pg.click("#phoneAccess")
-    sync_api.expect(pg.locator("#phone .qr")).to_have_count(0)
-    assert not pg.is_checked("#phoneAccess")
+    assert pg.get_attribute("#phoneLink", "href") == "https://gaming-pc.tail1234.ts.net"
+    assert pg.is_hidden("#sharingPassword")
+    pg.click("#connect .back")
     setting(pg, "#connectBtn")
-    sync_api.expect(toggle).to_be_visible()
+    pg.wait_for_selector("#phone .qr svg")
+    assert toggle.is_checked()
+    toggle.click()
+    sync_api.expect(toggle).to_be_enabled()
+    assert pg.is_hidden("#phone") and not pg.get_attribute("#phoneLink", "href")
     assert not toggle.is_checked() and "gaming-pc" not in pg.inner_text("#cAddr")
     assert not pg.errors
+
+
+def test_sharing_status_refresh_and_remote_admin(browser, make_server):
+    s = make_server("--model", "echo")
+    set_password(s, "test-admin-password")
+    pg = page(browser, s)
+    ready(pg)
+    info = s.get("/api/connect").json()
+    info["tailscale"].update(installed=False, problem="Install Tailscale and refresh.")
+    pg.route("**/api/connect", lambda r: r.fulfill(json=info))
+    setting(pg, "#connectBtn")
+    pg.wait_for_selector("#tailscaleRefresh")
+    assert pg.is_disabled("#tailscaleAccess") and "Enable phone access" in pg.inner_text("#tailscaleHint")
+    info["tailscale"].update(installed=True, problem=None)
+    pg.click("#tailscaleRefresh")
+    sync_api.expect(pg.locator("#tailscaleAccess")).to_be_enabled()
+    assert pg.is_hidden("#tailscaleRefresh") and pg.is_hidden("#phone")
+
+    remote = page(browser, s, remote=True)
+    remote.fill("#user", "admin")
+    remote.fill("#pw", "test-admin-password")
+    remote.click("#go")
+    remote.wait_for_url(s.url + "/")
+    ready(remote)
+    setting(remote, "#connectBtn")
+    sync_api.expect(remote.locator("#cKeyForm button")).to_be_enabled()
+    assert remote.is_hidden("#lanControls") and remote.is_hidden("#phone")
+    assert not remote.errors and not pg.errors
 
 
 def test_key_limits_and_usage_on_phone(browser, make_server):
@@ -1116,7 +1152,7 @@ def test_settings_opened_before_the_page_knows_who_you_are(browser, make_server)
     pg.click("#toggleSettings")
     pg.wait_for_timeout(300)
     assert not pg.is_visible('#settings [data-pane="performance"]')
-    with pg.expect_request("**/api/remote"):    # phone access
+    with pg.expect_request("**/app/v1/settings"):
         answer()
     setting(pg, "performance")
     pg.wait_for_selector("#perfParallel", timeout=10000)
@@ -1791,8 +1827,6 @@ def test_every_sheet_fits_a_small_phone(browser, make_server):
     pg.wait_for_selector("#sidebar", state="hidden")
     panes = pg.locator("#settings [data-pane]").evaluate_all("rows => rows.map(r => r.dataset.pane)")
     for pane in panes:
-        if pane == "phone":                                  # only on the PC itself, and only with Tailscale
-            continue
         setting(pg, pane)
         assert pg.is_hidden("#settings .settingsNav")
         for more in pg.locator("#settings details:visible > summary").all():

@@ -2418,7 +2418,7 @@ give-up.
 
 `index.html` (markup), `app.css` and the `app-*.js` scripts (§3.2). Beside or over the chat: the
 sidebar (chats, search). Under it: the message box with its controls (attach, Docs, assistant, voice).
-Everything else opens in a *sheet*: Settings, Models, Knowledge base, Tools, Users, Connect an app,
+Everything else opens in a *sheet*: Settings, Models, Knowledge base, Tools, Users, Apps and devices,
 Usage, Self-check, Assistants, the second sign-in step, the password, the plan editor and Canvas.
 
 **Look and behaviour** follow Apple's Human Interface Guidelines, with this project's own name, logo and
@@ -2704,8 +2704,9 @@ server mode: `-ServerMode -Domain -AcmeEmail -ProxyPort -WinSWVersion -WinSWSha2
 
 - `enable-phone.ps1`: ensures an admin password, installs Tailscale (winget) if missing, runs
   `tailscale up` if not signed in, then `tailscale serve --bg <port>`; `-Off` runs
-  `tailscale serve --https=443 off`. The Settings panel shows the `https://<host>.<tailnet>.ts.net`
-  URL and a QR code (read via `tailscale serve status --json`).
+  `tailscale serve --https=443 off`. Settings > Apps and devices requests `/api/connect` on
+  entry. It shows the `https://<host>.<tailnet>.ts.net` URL and, for a local desktop
+  admin, a QR code and switches for Tailscale and LAN access.
 - `enable-lan.ps1`: says that this way isn't encrypted (plain HTTP), ensures a password, adds the firewall rule (elevated), warns if the network
   profile is Public, sets `host` to `0.0.0.0`, restarts the server, prints the LAN URL; `-Off`
   reverts.
@@ -2791,7 +2792,7 @@ each has the option's name with underscores (`--max-queue` is `max_queue`).
 | `--max-tokens` | 1024 | Default reply limit (installer: 4096) |
 | `--no-cors` | off | Disable CORS |
 | `--proxy-port` | — | Second listener on `127.0.0.1:<port>` for the HTTPS proxy (§5.1); needs a loopback `--host` |
-| `--public-url` | — | Public `https://` address, shown in Connect an app |
+| `--public-url` | — | Public `https://` address, shown in Apps and devices |
 | `--backup-dir` | — (off) | Daily backups folder (§6.6) |
 | `--backup-keep` | 14 | Backups kept |
 | `--backup-hour` | 3 | Hour of the daily backup (local time) |
@@ -2952,7 +2953,7 @@ with `$LASTEXITCODE` checks, `ConvertTo-Json -Depth 10`, nested JSON edited via 
 | Engine restarted by itself | `logs\llama-server.log.1` | What the engine said before it crashed or hung; Self-check names the reason. |
 | "Model failed to load" | `logs\llama-server.log` | Out of VRAM (lower context, 1 slot, `-NoVision`), unsupported architecture (update engine), wrong file. |
 | Stuck on "loading model" | `logs\llama-server.log` | Large model still loading; engine may have stalled — watchdog restarts after ~2 min. |
-| Phone can't connect | Settings > Phone access | Tailscale not signed in on phone/PC, HTTPS not enabled for the tailnet, PC asleep. |
+| Phone can't connect | Settings > Apps and devices | Tailscale not signed in on phone/PC, HTTPS not enabled for the tailnet, PC asleep. |
 | LAN device can't connect | Windows network profile | Network set to Public; firewall rule missing; IP changed (reserve it in the router). |
 | "Only this PC can use the server" | — | No password or key yet: Start menu > Set password, or create a key. |
 | `403` "Requests from other websites don't get this PC's admin access" | — | A browser/Electron app on the PC sent a foreign `Origin`, or the page was opened by a name other than `127.0.0.1`/`localhost` (§5.6) → open it at `http://127.0.0.1:<port>`, or give the app an API key. |
@@ -3014,7 +3015,7 @@ with `$LASTEXITCODE` checks, `ConvertTo-Json -Depth 10`, nested JSON edited via 
    `-Parallel`. When asked, choose the **admin password** (12+ characters).
 5. **First sign-in.** Open `https://chat.example.com` (the first visit may take a minute while the
    certificate is issued), sign in as **admin** with that password. Then Settings > Users to add
-   members, Settings > Connect an app for API keys.
+   members, Settings > Apps and devices for API keys.
 6. **Updates.** Run the same command again (as administrator); `-Domain` can be left out.
    Settings, accounts, models and backups are kept.
 7. **Operations.** `Get-Service LLMServer, LLMCaddy`; `Restart-Service LLMServer` after editing

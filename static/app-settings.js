@@ -1,4 +1,4 @@
-// The Settings panel: phone access, assistants, performance, web search key, voices.
+// The Settings panel: assistants, performance, web search key, voices.
 // The chat page loads these scripts in order (see index.html); they share one global scope.
 "use strict";
 // Settings has a list of panes. A computer shows the list beside the pane, a phone one of the two.
@@ -18,11 +18,10 @@ function openPane(name, enter = true) {
 }
 function openSettings(pane = "") {
   $("braveKey").value = "";
-  sharingError("phoneError");
   settingsLoading("Loading settings…");
   openSheet("settings");
   openPane(pane || store.get("llm_settings_pane", "general"), !!pane);
-  loadMe().then(() => { applyPermissions(); renderAccount(); loadPhone(); if (isAdmin()) loadSearchSettings(); });
+  loadMe().then(() => { applyPermissions(); renderAccount(); if (isAdmin()) loadSearchSettings(); });
 }
 // Opens another sheet from Settings. Only one shows at a time; Back on it returns to Settings as it was.
 function fromSettings(open) {
@@ -43,80 +42,6 @@ $("settingsBack").onclick = () => {
   $("settings").querySelector("[data-pane][aria-current]")?.focus();
 };
 for (const row of $("settings").querySelectorAll("[data-pane]")) row.onclick = () => openPane(row.dataset.pane);
-
-function sharingError(id, message = "") {
-  $(id).textContent = message;
-  $(id).hidden = !message;
-}
-
-function showTailscale(prefix, info) {
-  const toggle = $(prefix + "Access");
-  toggle.checked = info.enabled;
-  toggle.disabled = !!info.problem;
-  $(prefix + "Hint").textContent = info.problem || "Share chat and API over private HTTPS with devices on your Tailscale network.";
-  $(prefix + "Refresh").hidden = !info.problem;
-}
-
-async function changeSharing(toggle, service, errorId, refresh) {
-  toggle.disabled = true;
-  sharingError(errorId);
-  try {
-    await api("/api/connect/" + service, { method: "POST", body: JSON.stringify({ enabled: toggle.checked }) });
-  } catch (error) {
-    sharingError(errorId, error.message);
-  } finally {
-    await refresh();
-    if (toggle.isConnected && !toggle.disabled) toggle.focus({ preventScroll: true });
-  }
-}
-
-$("phoneAccess").onchange = e => changeSharing(e.currentTarget, "tailscale", "phoneError", loadPhone);
-$("phoneRefresh").onclick = () => { sharingError("phoneError"); loadPhone(); };
-
-let phoneRequest = 0;
-async function loadPhone() {
-  const request = ++phoneRequest;
-  if (!isAdmin()) { $("phone").replaceChildren(); $("phoneControls").hidden = true; return; }
-  $("phoneAccess").disabled = $("phoneRefresh").disabled = true;
-  try {
-    const info = await api("/api/remote");
-    if (request === phoneRequest) renderPhone(info);
-  } catch (error) {
-    if (request !== phoneRequest) return;
-    $("phone").replaceChildren();
-    $("phoneRefresh").disabled = $("phoneRefresh").hidden = false;
-    sharingError("phoneError", error.message);
-  }
-}
-
-function renderPhone(j) {
-  const box = $("phone");
-  const row = $("settings").querySelector('[data-pane="phone"]');
-  row.hidden = $("phoneControls").hidden = !j.editable;
-  box.replaceChildren();
-  if (!j.editable) return;
-  showTailscale("phone", j);
-  $("phoneRefresh").disabled = false;
-  const line = html => box.appendChild(Object.assign(document.createElement("p"), { className: "note", innerHTML: html }));
-  if (j.enabled && j.url) {
-    const card = Object.assign(document.createElement("div"), { className: "cells link" });
-    if (window.qrcode) {
-      const qr = qrcode(0, "M"); qr.addData(j.url); qr.make();
-      const q = document.createElement("div"); q.className = "qr"; q.innerHTML = qr.createSvgTag({ cellSize: 4, margin: 2 });
-      card.appendChild(q);
-    }
-    const a = document.createElement("a"); a.href = j.url; a.textContent = j.url; a.target = "_blank";
-    card.appendChild(a);
-    box.appendChild(card);
-    line("1. Install <strong>Tailscale</strong> on your phone and sign in with the same account as this PC.");
-    line("2. Scan the code or open the link, then sign in (as <code>admin</code>, or with a member account from Users).");
-  } else if (!j.installed) {
-    line("On Windows, choose <strong>Start → LLM Server → Enable phone access</strong> to install Tailscale and sign in.");
-  } else if (!j.problem) {
-    line("Turn on Tailscale access to see your private link and QR code. Home network access can stay off.");
-  }
-  if (!j.password_set) line("Set an admin password in <strong>Settings → Account → Change password</strong> first.");
-}
 
 let editing = null;
 function openAssistants() { openSheet("assistants"); renderAssistants(); }

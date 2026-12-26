@@ -70,7 +70,7 @@ SETTINGS = [
     Setting("api_key", None, None, config=False),  # cli.py reads it from config.json: other programs can see a command line
     Setting("proxy_port", 0, "Also listen on 127.0.0.1:<port> for an HTTPS reverse proxy (Caddy). Requests there "
             "never get this PC's admin trust; their address comes from X-Forwarded-For", int),
-    Setting("public_url", None, "The server's public https:// address (shown in Connect an app)"),
+    Setting("public_url", None, "The server's public https:// address (shown in Apps and devices)"),
     Setting("backup_dir", None, "Folder for daily backups (off when not set)"),
     Setting("backup_keep", 14, "How many backups to keep", int),
     Setting("backup_hour", 3, "Hour of the day (local time) for the daily backup", int),

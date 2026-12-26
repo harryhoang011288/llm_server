@@ -27,7 +27,7 @@ and installs from a single script. The examples below use the v1.1.0 release fil
   - **Assistants**: saved presets (Coder, Translator, Researcher, or your own) with their own instructions, temperature settings
   - **Long-chat memory**: when the prompt exceeds its budget, the browser keeps notes for the model while you can still read the full chat
   - **Read aloud**: a Read button on answers (device voices, choosable voice and speed, optional auto-read)
-  - **Models**, **Users**, **Connect an app** and **Usage** panels for the admin
+  - **Models**, **Users**, **Apps and devices** and **Usage** panels for the admin
 - **Accounts**: an admin plus members with their own logins, private history and daily limits, set for each member or by role
 - **Parallel replies** (default 2 at once, 16K shared context) with a request queue
 - **Watchdog**, optional **start before login**, a **tray icon**, and engine updates (PC)
@@ -195,7 +195,7 @@ no-login admin access.
    It asks you to choose the **admin password** (at least 12 characters).
 5. **First sign-in.** Open `https://chat.example.com` and sign in as **admin**. The first visit
    can take a minute while the certificate is issued. Add people under **Settings > Users** and
-   app keys under **Settings > Connect an app**.
+   app keys under **Settings > Apps and devices**.
 
 What the installer sets up on the VM:
 
@@ -596,11 +596,11 @@ See `CLAUDE.md` for the architecture: the request path, the engine lifecycle, th
 - On HTTP errors, read `error.message` for OpenAI or the `error` string for Ollama. The [API reference](TECHNICAL.md#7-http-api-reference) covers status codes and streaming errors.
 - Save the response's `X-Request-ID` for troubleshooting. If a 429 or 503 response includes `Retry-After`, wait that many seconds before trying again. Stop automatic retries on `X-Should-Retry: false`. After partial output or a lost connection, check whether tools already ran before resubmitting.
 - Apps on the PC itself need no key (browser apps from other websites do, see below).
-- Apps on other devices need a key, sent as `Authorization: Bearer <key>` or `X-API-Key`. Create a key for each app in the chat page under **Settings > Connect an app**, which also shows ready-to-copy settings and examples. Keys are stored only as hashes and can be revoked. A key can't be used to create other keys.
+- Apps on other devices need a key, sent as `Authorization: Bearer <key>` or `X-API-Key`. Create a key for each app in the chat page under **Settings > Apps and devices**, which also shows ready-to-copy settings and examples. Keys are stored only as hashes and can be revoked. A key can't be used to create other keys.
 - Until a password or key exists, only the PC itself can use the server.
 - Browser apps on other sites can call the API with a key (CORS is on and cookies are never sent). Turn this off with `--no-cors`. This holds on the PC too: a web page or app from another site never gets the PC's no-login admin access, so it needs a key.
 - **Embeddings** are served by a second, small llama-server running `bekko-embedding-v1-a25m` (Q8, about 140 MB, 384 numbers per text) from `models/embeddings/`. It knows Vietnamese, English and other languages and needs no prefixes. Vectors from two different models can't be compared: after a change of model, an app must make its stored ones again. `--embed-url` (Windows: `-EmbedUrl`) picks another model, and updates keep it.
-- **Home network.** On the server PC, open the local chat as admin and choose **Settings → Connect an app → Addresses → Allow home network access**. Set an admin password under **Settings → Account → Change password** first. The switch changes the chat and API listener immediately and saves the setting for installed servers. Open the displayed Home network address on another device. Switching off disconnects LAN clients. Only enable this on trusted networks because all IPv4 interfaces listen and HTTP sends passwords and chats unencrypted.
+- **Home network.** On the server PC, open the local chat as admin and choose **Settings → Apps and devices → Addresses → Allow home network access**. Set an admin password under **Settings → Account → Change password** first. The switch changes the chat and API listener immediately and saves the setting for installed servers. Open the displayed Home network address on another device. Switching off disconnects LAN clients. Only enable this on trusted networks because all IPv4 interfaces listen and HTTP sends passwords and chats unencrypted.
   The switch leaves firewall rules alone. On Windows, **Start menu → LLM Server → Allow home network access** also adds a private-network firewall rule. **Turn off home network access** removes that rule. The web switch is unavailable on HTTPS server installs and custom listening addresses.
 
 ### OpenAI Responses
@@ -738,7 +738,7 @@ updated the chat, copy any unsaved text before reloading to pick up the latest v
 
 ## Choosing app permissions
 
-Under **Settings → Connect an app → App permissions**, select only the features the
+Under **Settings → Apps and devices → App permissions**, select only the features the
 app needs. New keys created on the page start with model listing, chat generation and
 embeddings. Enable Web search for research. For Office MCP, select `mcp:invoke`,
 `tools:office`, `files:read` and `files:write`. Enable `tools:web` for its web operations.
@@ -1246,8 +1246,8 @@ The search provider is set with `POST /api/settings {"brave_api_key": "..."}` (a
 ## Phone access (Tailscale + password)
 
 1. On the server PC, set an admin password under **Settings → Account → Change password**. Install Tailscale and sign in. On Windows, **Start → LLM Server → Enable phone access** can handle first-time setup, including approval for HTTPS if Tailscale asks.
-2. In the local web chat, turn on **Allow Tailscale access** under **Settings → Phone access** or **Settings → Connect an app → Addresses**. If you installed or signed in while Settings was open, choose **Refresh Tailscale status**.
-3. On the phone, connect to the same Tailscale network. Open the private HTTPS link or scan the QR code under **Phone access**. Sign in with your chat account.
+2. In the local web chat, turn on **Allow Tailscale access** under **Settings → Apps and devices → Addresses**. If you installed or signed in while the panel was open, choose **Refresh Tailscale status**.
+3. On the phone, connect to the same Tailscale network. Open the private HTTPS link or scan the QR code below the addresses. Sign in with your chat account.
 
 The switch uses Tailscale Serve on HTTPS port 443 and survives restarts. It leaves the home network switch, Windows Firewall and router settings alone. You can leave home network access off. Only a local desktop administrator can change sharing. A conflicting service, custom route or public Funnel on the same address must be managed in Tailscale.
 

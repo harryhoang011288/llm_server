@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Find Settings by task under Chat, Tools and data, Server, and Activity and support. Empty groups and unavailable voice and image controls stay hidden.
+- **Apps and devices** brings together network sharing, the phone QR code, app addresses and API keys. Settings checks Tailscale only when you open this panel.
 
 ## [1.1.0](https://github.com/harryhoang011288/llm_server/releases/tag/v1.1.0) — 2026-12-26
 

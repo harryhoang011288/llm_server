@@ -10,8 +10,7 @@ function applyPermissions() {
   const admin = isAdmin(), l = lim();
   const hide = (el, h) => { if (el) el.hidden = h; };
   hide($("modelsBtn"), !admin);
-  for (const row of $("settings").querySelectorAll("[data-admin]"))
-    if (row.dataset.pane !== "phone" || !admin) hide(row, !admin);      // loadPhone() shows that one
+  for (const row of $("settings").querySelectorAll("[data-admin]")) hide(row, !admin);
   hide($("kbBtn"), !canManage("documents"));
   hide($("usersBtn"), !canManage("members"));
   hide($("checkUpdate"), !admin || me?.via === "key");

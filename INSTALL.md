@@ -58,7 +58,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\llm-server-v1.1.0.ps1
 
 Open [local chat](http://127.0.0.1:8000) or use **LLM Chat** in the Start menu. The default installation and data folder is `%LOCALAPPDATA%\LLMServer`. Continue to [Verify the installation](#verify-the-installation).
 
-To share a desktop installation, set an admin password first. Open **Settings → Connect an app** on the server PC. Use **Allow home network access** for HTTP on a trusted LAN, or **Allow Tailscale access** for private HTTPS. [Tailscale setup](README.md#phone-access-tailscale--password) includes a QR code for your phone. You can keep LAN access off while using Tailscale.
+To share a desktop installation, set an admin password first. Open **Settings → Apps and devices** on the server PC. Use **Allow home network access** for HTTP on a trusted LAN, or **Allow Tailscale access** for private HTTPS. [Tailscale setup](README.md#phone-access-tailscale--password) includes a QR code for your phone. You can keep LAN access off while using Tailscale.
 
 ## Ubuntu desktop
 
