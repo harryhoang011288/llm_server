@@ -55,6 +55,18 @@ def call(op, url, body=None, timeout=180):
         return e.code, e.headers, e.read().decode("utf-8", "replace")
 
 
+def call_when_up(op, url, seconds=90):
+    """The first answer. Caddy listens, and gets its certificate, a few seconds after the installer is done."""
+    end = time.time() + seconds
+    while True:
+        try:
+            return call(op, url)
+        except OSError:
+            if time.time() > end:
+                raise
+            time.sleep(2)
+
+
 def wait_ready(op, base, minutes):
     end, last = time.time() + minutes * 60, ""
     while time.time() < end:
@@ -147,7 +159,7 @@ def main():
 
     if a.public:
         pub = opener(a.insecure)
-        s, hd, _ = call(pub, a.public + "/")
+        s, hd, _ = call_when_up(pub, a.public + "/")
         check("public address: page asks for sign-in", s in (302, 303, 307) and "/login" in (hd.get("Location") or ""),
               f"HTTP {s} {hd.get('Location')}")
         s, hd, _ = call(pub, a.public + "/api/me")

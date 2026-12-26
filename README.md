@@ -1043,7 +1043,7 @@ If an app defines a tool with the same name as a server tool, the app's tool is 
 
 ## Questions about SQL Server tables
 
-Ask “Total sales by month this year” or “10 khách hàng có doanh thu cao nhất”, and the answer comes from the live tables of a
+Ask “Total sales by month this year”, “So sánh doanh thu quý 2 và quý 3” or “10 khách hàng có doanh thu cao nhất”, and the answer comes from the live tables of a
 Microsoft SQL Server (2012 or newer). “Export the unpaid orders to Excel” makes a file of up to 50,000 rows. It only reads, and only the tables you pick.
 
 1. **Make a login that may only read.** In SQL Server Management Studio, with your own password, database and tables:
@@ -1067,6 +1067,10 @@ Microsoft SQL Server (2012 or newer). “Export the unpaid orders to Excel” ma
 - **Which tables:** up to 40 tables and views, and fewer give better answers from a small model. Pick tables that are linked by a
   foreign key together, and a question can use both, such as orders by the customer's city. For tables without such a link, make a
   view in SQL Server and pick the view.
+- **Names help:** a small model finds its way by the names of tables and columns, such as `Customers.Name` or `HoaDon.NgayLap`. For names
+  like `T01.C07`, make a view with clear ones. When the values of a status change, open **Self-check** once, and the model knows the new ones.
+- **Web search:** switch it off in the chat for questions about your customers or staff. Asked for something that the tables don't hold, a small
+  model may search the web for the person's name.
 - **What keeps it reading:** the model can't write SQL. It fills in a form (table, column, filter), and the server builds one `SELECT`
   from it. A login that may change one of those tables, or do more than read in the database or on the server, is refused, also
   later when somebody gives it more rights. So text inside a table can't make it do more. A question ends after 20 seconds and waits at most 5 for a locked table.
