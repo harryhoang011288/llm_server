@@ -428,7 +428,7 @@ The worker caches up to 16 small parsed tables for 60 seconds, with account and 
 checks on every access. Automatic plans can prepare meeting minutes and action items
 concurrently from the same attachment. They publish in order after each write intent
 is durable. Approved and resumed plans stay sequential. Translation may ask the
-model once more for missing text or changed numbers before saving a document.
+model once more for missing text or changed numbers and weekdays before saving a document.
 
 ## The tools
 
@@ -900,15 +900,19 @@ Review publication dates, excerpts and conflicting figures before relying on an 
 | `review_document (contract)` | Flag common obligations, payment terms, penalties and related keywords with locations and quoted text. Have counsel review the complete contract. |
 | `extract_invoices` | Process 1–10 PDFs, PNGs or JPEGs with one invoice per file and English or Vietnamese labels. Use labelled Invoice, Vendor, Date and Total fields. Textless pages use local OCR, up to five per batch. Review all flagged rows. |
 | `reconcile_expenses` | Match two CSV, TSV or XLSX tables by Invoice or Receipt and Total or Amount. Currency values must agree. Flag duplicate, missing, ambiguous or mismatched entries. Use `split_payments=true` only with unique Payment ID or Transaction ID values. The default treats duplicate payments as ambiguous. |
-| `translate_document` | Translate short DOCX body paragraphs and table cells or PPTX slide text and table cells. Retain layout and the first run’s styling. Excludes notes, headers and images. Check translation quality and overflow. |
+| `translate_document` | Translate a DOCX with its tables, headers, footers and text boxes, or the slide text and tables of a PPTX. Links, dotted lines to fill in and bold labels keep their places. Excludes footnotes, speaker notes and images. Check translation quality and overflow. |
 | `create_project_timeline` | Create a weekly Excel Gantt chart from Task, Start, End and optional Owner. Use ISO dates. Equal start and end dates mark milestones. Limit 300 rows and 104 weeks. |
 | `create_report (executive)` | Combine up to eight documents or tables and five research excerpts into a Word briefing. Check the short previews and numeric totals. Use a single currency per input. |
 
-For translation, chat uses the active model for each distinct paragraph, with limits of
-40 paragraphs and 3,000 source characters per request. Native MCP clients first call
+For translation, chat uses the active model for each distinct paragraph, up to 40,000
+characters in 800 parts per file, and shows how many are done. A paragraph whose numbers or
+weekdays come out changed twice stays as it was, and the answer names it. The model is told that
+“thứ 2” means Monday, because small ones write Tuesday. Chat translates only a part of a
+document, such as one page, as text. Native MCP clients first call
 `translate_document` with `file_id` and `language` to obtain the ordered segments.
 Translate these in the client model, then call again with the same arguments and a
-`translations` array. The server validates segment counts and digit sequences before saving.
+`translations` array. The server checks the number of segments, their numbers and their weekdays
+before saving. “Ngày 15 tháng 8” may become “August 15”, and “14h30” may become “2:30 PM”.
 All edits create copies. Review time commitments, financial amounts and translated text.
 
 ## Test the integration

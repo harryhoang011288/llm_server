@@ -1569,6 +1569,12 @@ request with `office_tools`. `None` means that `stream_with_tools()` answers it 
   switched off, the result is `None`. `WHOLE_FILE` lists the wording that keeps a read exact.
 - A file that is longer than the limit for one reply (`CutOff` in `tool_contract.py`) is written again once with twice the
   room (`more_room()`, only with a plan), in the Office steps and in normal chat. Then the reply ends with `length`.
+- A translated file is made part by part. `_translate.py` finds the texts in a file (`texts()`) and puts the translations in their
+  places (`fill()`), so links, tabs and dotted lines stay. `translate_segments()` asks the model for each text, twice at most, and
+  `same_numbers()` compares the numbers and weekdays. Vietnamese counts the days ("thứ 2" is Monday), and small models are one
+  day late: `about()` in `_weekdays.py` adds to the request what the days in this text mean. "Thứ hai" can also be "the second",
+  and "Thứ hai, …" is "Secondly, …" in a file with a "Thứ nhất, …". A name in a language that `_weekdays.py` doesn't know counts
+  as a changed number.
 - If a step fails and nothing was saved, `OfficeChat.stream()` returns the tokens spent and the
   loop continues as normal chat. Approved and resumed plans never change to other tools.
 - `prompt()` sends the conversation when the model writes content (`conversation()` fits it into the
@@ -2759,6 +2765,7 @@ each with its own temporary folder, and replace external systems with fakes:
 | `test_units.py` | Helpers imported directly, no servers (~1 s): think splitting, message shapes, file extraction, chunking, DuckDuckGo parsing, host/origin/proxy checks, session tokens, password hashing, engine required |
 | `test_office_*.py` | Office steps in the chat and tools on `/mcp`: which request means which action, permissions, file scope, the private workers, results opened again |
 | `test_word_steps.py`, `test_long_files.py` | New Word reports from Markdown, templates and replaced words in the whole file, decks with a requested number of slides; files longer than the limit for one reply |
+| `test_translation.py` | Translated Word and PowerPoint files: length, links, blanks and formatting, numbers and weekdays that became words, lines that stay as they were |
 | `test_context_size.py`, `test_reading_files.py` | Token counts of numbers and chats at the edge of the context; Word files as their reader sees them, and old Vietnamese text files |
 | `test_excel_*.py`, `test_workbook.py`, `test_table_scope.py` | Reading, filtering and changing workbooks, in English and Vietnamese, with the saved copy checked |
 | `test_plan_*.py`, `test_adaptive_plans.py`, `test_task_plan.py`, `test_verification.py` | Answer plans: order of steps, drafts, checks and corrections, recovery after a stop, roles |

@@ -2102,6 +2102,30 @@ def test_a_file_that_was_too_long_starts_again_with_more_room(browser, make_serv
     assert not pg.errors
 
 
+@pytest.mark.parametrize("planning, words", [("standard", " · 2 of 4"), ("fast", "copy… 2 of 4")])
+def test_a_translation_shows_how_far_it_is(browser, make_server, planning, words):
+    """A long file takes minutes."""
+    import json
+    from docx import Document
+    from conftest import FAKE_ENGINE
+    from test_translation import saved
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf",
+                    env={"FAKE_FUNCTIONS": json.dumps({"translate_document": {}}), "FAKE_TRANSLATION": "EN {}"})
+    doc = Document()
+    for text in ("Một", "Hai slowly", "Ba slowly", "Bốn"):
+        doc.add_paragraph(text)
+    pg = page(browser, s, width=375)
+    ready(pg)
+    pg.evaluate("way => { $('planningMode').value = way; }", planning)
+    pg.set_input_files("#fileInput", {"name": "Contract.docx", "mimeType": "application/octet-stream", "buffer": saved(doc)})
+    pg.wait_for_function("pendingFiles[0]?.id")
+    pg.fill("#input", "Translate this document into English")
+    pg.keyboard.press("Enter")
+    pg.wait_for_function("words => [$('replyStatus').textContent, $('messages').textContent].some(t => t.includes(words))", arg=words)
+    pg.wait_for_selector(".downloads .dl")
+    assert "of 4" not in pg.inner_text("#messages") and not pg.errors
+
+
 def test_office_chat(browser, make_server, tmp_path):
     """Optionally run unmarked natural-language prompts against a local GGUF instead of the fake."""
     from test_office_chat import REPORT, SCRIPT, verify_files

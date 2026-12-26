@@ -294,6 +294,7 @@ class Handler(BaseHTTPRequestHandler):
                 for w in str(content)[7:].split(" "):
                     send({"content": w + " "})
             elif not tools and os.environ.get("FAKE_TRANSLATION") and text.startswith("translate the following"):
+                time.sleep(1.2 if "slowly" in text else 0)
                 send({"content": os.environ["FAKE_TRANSLATION"].replace("{}", str(content).partition("\n")[2])})
             elif last["role"] == "tool":
                 send({"reasoning_content": "The results answer it."})

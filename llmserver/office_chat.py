@@ -623,11 +623,23 @@ class OfficeChat:
     def dispatch(self, name, args):
         return invoke(self.user, PUBLIC[name], encode(name, args), self.store)
 
-    def translate(self, args, backend, cancel, opts, charge):
+    def translate(self, args, event, backend, cancel, opts, charge):
+        """Fill in the translations. Yields the event with its progress and returns a note for the answer."""
         result = self.dispatch("document_translate", args)
         if not result["success"]:
             raise ValueError(result["error"]["message"])
-        office_workflows.translate_segments(result["data"]["segments"], args, backend, cancel, opts, charge)
+        parts, shown = result["data"]["segments"], perf_counter()
+        steps = office_workflows.translate_segments(parts, args, backend, cancel, opts, charge)
+        while True:
+            try:
+                done = next(steps)
+            except StopIteration as end:
+                kept = [f"“{text[:80]}”" for text in end.value]
+                return ("Not translated, because numbers or weekdays would have changed: " + ", ".join(kept[:10])
+                        + (f" and {len(kept) - 10} more." if len(kept) > 10 else ".")) if kept else ""
+            if done and perf_counter() - shown > 1:
+                shown = perf_counter()
+                yield {"search": dict(event, status="searching", progress=f"{done} of {len(parts)}")}
 
     def stream(self, backend, messages, cancel, policy, opts, add_usage):
         """Run the steps. Return the tokens spent if normal chat should answer instead, otherwise None."""
@@ -693,8 +705,6 @@ class OfficeChat:
             try:
                 with measure("step_selection"):
                     selected = self.select(backend, messages, cancel, group, opts, charge, planned=plan)
-                if selected and selected[0] == "document_translate":
-                    self.translate(selected[1], backend, cancel, opts, charge)
             except ValueError as exc:
                 if isinstance(exc, CutOff):
                     finish = "length"  # normal chat has the same limit
@@ -710,10 +720,16 @@ class OfficeChat:
             event = dict(tool=PUBLIC[name], mode=MODE[name], kind="tool", step_id=step.id, event_id=step.id,
                          query=STEPS[name].label, selection="bound" if call["id"] == "office_bound" else "model")
             yield {"search": dict(event, status="searching")}
+            note, refused = "", None
+            if name == "document_translate":
+                try:
+                    note = yield from self.translate(args, event, backend, cancel, opts, charge)
+                except ValueError as exc:
+                    refused = {"success": False, "error": {"message": str(exc)}}
             if cancel.is_set():
                 return
             writing = self.tools[name].writes
-            if cp:
+            if cp and not refused:
                 cp.begin(step, safe=not writing)
             start = perf_counter()
             # These two exports read the same immutable attachment independently.
@@ -735,7 +751,9 @@ class OfficeChat:
                 else:
                     result = self.dispatch(name, args)
             else:
-                result = self.dispatch(name, args)
+                result = refused or self.dispatch(name, args)
+            if note and result["success"]:
+                result["data"]["note"] = note
             step.attempts += 1
             # Approved or restored plans cannot acquire new permissions or insert steps.
             if plan and not writing and not plan.approved and not (cp and cp.resume):

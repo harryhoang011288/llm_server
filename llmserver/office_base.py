@@ -11,10 +11,11 @@ class OfficeError(ValueError):
         self.code = code
 
 
-def tool(fn=None, *, writes=False):
-    """Marks a function as an Office step. office_mcp.operations() makes the tool from its signature and docstring."""
+def tool(fn=None, *, writes=False, most=16000):
+    """Marks a function as an Office step. office_mcp.operations() makes the tool from its signature and docstring.
+    `most`: characters of the result, which a model has to read."""
     def mark(f):
-        f.writes = writes
+        f.writes, f.most = writes, most
         return f
     return mark(fn) if fn else mark
 

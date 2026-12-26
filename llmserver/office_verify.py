@@ -13,12 +13,12 @@ from .raw_files import MAX_FILE_BYTES
 from .word_text import all_paragraphs, paragraph_text
 from office_tools._excel_analysis import verify_transform
 from office_tools._excel_edits import verify_edit
-from office_tools._mcp_business import slide_paragraphs
 from office_tools._mcp_ppt import body_placeholder, load, shape_text, slide_data, verify_native_chart
 from office_tools._mcp_reports import pdf as read_pdf, report_blocks
 from office_tools._mcp_tables import matching_rows
 from office_tools._mcp_word import structural_target
 from office_tools._tables import data_rows, first_data_row, in_order, index, reader, table, total_row
+from office_tools._translate import one_line, paragraphs as translated_paragraphs, texts
 from office_tools._word import blocks, paragraphs, word
 from office_tools._xlsx import values
 from office_tools.make_file import MORE, plain
@@ -182,8 +182,19 @@ def _edited_text(doc, store, args):
         check([p.text for p in paragraphs(doc)] == expected, "preserved document and table text")
 
 
+def _translated(source, saved, translations):
+    """The saved file has all translations in their order, and the rest of its text is still there."""
+    before, after = ("\n".join("".join(text for _, text, *_ in p) for p in translated_paragraphs(f)) for f in (source, saved))
+    at = 0
+    for text in map(one_line, translations):
+        at = after.find(text, at)
+        check(at >= 0, "translated text")
+        at += len(text)
+    check(len(after) - len(before) == sum(len(one_line(t)) for t in translations) - sum(map(len, texts(source))), "untranslated text")
+
+
 def _translated_text(doc, store, args):
-    check([p.text for p in paragraphs(doc) if p.text.strip()] == args["translations"], "translated paragraphs")
+    _translated(word(store, args["file_id"]), doc, args["translations"])
 
 
 def _replaced_text(doc, store, args):
@@ -226,8 +237,7 @@ def _new_deck(slides, store, args):
 
 
 def _translated_slides(slides, store, args):
-    saved = [p.text for s in slides for p in slide_paragraphs(s.shapes) if p.text.strip()]
-    check(saved == args["translations"], "translated slide text")
+    _translated(load(store, args["file_id"]), slides.parent, args["translations"])
 
 
 def _other_slides(slides, store, args, changed=None):

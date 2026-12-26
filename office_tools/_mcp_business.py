@@ -7,12 +7,12 @@ from pydantic import Field
 
 from llmserver.office_base import require, tool
 from llmserver.office_excel_language import fold
-from llmserver.word_text import paragraph_text
 from ._fields import FileId
 from ._mcp_ppt import load, save
 from ._mcp_review import content, sources
 from ._tables import create, data_rows, reader
-from ._word import paragraphs, rewrite, save_word, word
+from ._translate import fill, same_numbers, texts
+from ._word import save_word, word
 
 Title = Annotated[str, Field(min_length=1, max_length=150)]
 _LABEL = r"action(?: item)?|task(?=\s*[:\-])|todo|follow[- ]up|(?:viec )?can lam|nhiem vu|dau viec|phan cong"
@@ -164,49 +164,29 @@ def contract_review(store, file_id: FileId):
             "findings": flags[:20], "truncated": len(flags) > 20}
 
 
-def slide_paragraphs(shapes):
-    for shape in shapes:
-        if shape.has_text_frame:
-            yield from shape.text_frame.paragraphs
-        elif shape.has_table:
-            for cell in shape.table.iter_cells():
-                if not cell.is_spanned:
-                    yield from cell.text_frame.paragraphs
-        elif hasattr(shape, "shapes"):
-            yield from slide_paragraphs(shape.shapes)
-
-
 def translation_input(store, fid):
     is_word = store.get(fid)["name"].lower().endswith(".docx")
     file = word(store, fid) if is_word else load(store, fid)
-    items = paragraphs(file) if is_word else (p for s in file.slides for p in slide_paragraphs(s.shapes))
-    parts = [p for p in items if p.text.strip()]
-    require(1 <= len(parts) <= 40 and sum(len(p.text) for p in parts) <= 3000,
-            "Translate 1–40 short paragraphs at a time, up to 3,000 characters.")
-    require(all("".join(r.text for r in p.runs) == p.text for p in parts),
-            "Choose simple paragraphs without fields, links or manual breaks.")
+    parts = texts(file)
+    require(parts, "This file has no text to translate.")
+    letters = sum(map(len, parts))
+    require(letters <= 40000 and len(parts) <= 800, f"This file has {letters:,} characters in {len(parts):,} parts. "
+            "Up to 40,000 characters in 800 parts can be translated at once. Attach it in smaller files.")
     return file, parts, is_word
 
 
-@tool(writes=True)
+@tool(writes=True, most=120000)
 def document_translate(store, file_id: FileId, language: Title, translations: list[str] | None = None,
                        filename: str = "Translated"):
     """Translate DOCX/PPTX. Omit translations to read segments, then supply one translated string per segment in order."""
     file, parts, is_word = translation_input(store, file_id)
     if translations is None:
-        return {"language": language, "segments": [p.text for p in parts]}
-    require(len(parts) == len(translations), "Supply one translated string for every source paragraph.")
-    for p, text in zip(parts, translations):
-        require(text.strip() and len(text) <= 6000 and re.findall(r"\d+", p.text) == re.findall(r"\d+", text),
-                "Check missing translations or changed numbers.")
-        if is_word:
-            require(paragraph_text(p._p) == p.text and not p._p.xpath(".//w:fldChar"),
-                    "Choose simple paragraphs without fields or tracked changes.")
-            rewrite(p._p, re.compile(r".+", re.S), lambda _: text, [1, 6000])
-        else:
-            p.runs[0].text = text
-            for r in p.runs[1:]:
-                r.text = ""
+        return {"language": language, "segments": parts}
+    require(len(parts) == len(translations), "Supply one translated string for every segment.")
+    for n, (text, new) in enumerate(zip(parts, translations), 1):
+        require(new.strip() and len(new) <= 6000 + 2 * len(text) and same_numbers(text, new),
+                f"Check segment {n} for a missing translation, or changed numbers or weekdays.")
+    fill(file, translations)
     output = (save_word if is_word else save)(store, file, filename)
     return {**output, "summary": f"Translated into {language}. Review wording and layout."}
 
