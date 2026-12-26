@@ -40,14 +40,21 @@ _SHEETS = re.compile(r"\b(?:(?:work)?sheets|tabs|headers?|headings?|columns?|str
 _PAGES = re.compile(r"\b(?:pages?|inspect|trang)\b", re.I)
 _PHRASE = re.compile(LITERAL.pattern + r"|\b(?:the|exact) (?:word|phrase|term|string)\b(?! (?:documents?|files?))|"
                      r"\b(?:cụm từ|từ khóa|chữ)\b", re.I)
+_TERMS = re.compile(r"\b(?:payments?|penalt\w+|obligations?|deadlines?|renewals?|terminations?|liabilit\w+|confidentiality|"
+                    r"thanh toán|phạt|nghĩa vụ|thời hạn|gia hạn|chấm dứt|trách nhiệm|bảo mật)\b", re.I)
+# A file is made only on request. Otherwise a ranking, total or list of tasks is a question about the attached file.
+_SAVES = re.compile(r"\b(?:save|export|download|create|make|generate|build|prepare|produce|"
+                    r"(?:an?|new|một) (?:new |excel |word )*(?:file|workbook|spreadsheet|report)|"
+                    r"lưu|(?<!trích )xuất(?! hiện)|tải (?:về|xuống)|tạo|(?<!thành )lập|(?:file|tệp|báo cáo) (?:mới|excel|word)|"
+                    r"(?:to|as|into|ra|sang|thành|vào) (?:excel|word|file))\b", re.I)
+# These steps pick lines by keywords. The model reads the whole contract, thread or notes.
+BY_KEYWORDS = {"contract_review": _TERMS, "email_summarize_thread": _PART, "meeting_minutes": _SAVES,
+               "extract_action_items": _SAVES, "executive_report": _SAVES}
 WHOLE_FILE = {frozenset({"excel_inspect", "excel_read", "data_profile"}): _COUNT, frozenset({"excel_inspect"}): _SHEETS,
               frozenset({"pdf_inspect"}): _PAGES, frozenset({"office_search_content"}): _PHRASE,
               **{frozenset(names): _PART for names in (["word_read"], ["file_read_text"], ["ppt_read"], ["pdf_read"],
-                                                       ["pdf_read", "pdf_inspect"])}}
-# A ranking or total is saved only on request. Otherwise it is a question about the table.
-_SAVES = re.compile(r"\b(?:save|export|download|create|make|generate|build|prepare|produce|"
-                    r"(?:an?|new|một) (?:new |excel |word )*(?:file|workbook|spreadsheet|report)|"
-                    r"lưu|xuất(?! hiện)|tải (?:về|xuống)|tạo|(?<!thành )lập|(?:file|tệp|báo cáo) (?:mới|excel|word))\b", re.I)
+                                                       ["pdf_read", "pdf_inspect"])},
+              **{frozenset({name}): exact for name, exact in BY_KEYWORDS.items()}}
 
 
 def shown_files(messages):
@@ -90,8 +97,8 @@ class OfficeChat:
         """The Office steps for a chat request, or None when normal chat should answer it."""
         tools = shared.TOOLS.office_operations(user)
         files = [m for fid in dict.fromkeys(ids) if (m := shared.FILES.get(user["id"], fid))]
-        instance = cls.by_rule(user, messages, files, tools, web, helpers, uploads)
-        return cls.by_menu(user, messages, files, tools, instance) or instance
+        rule = cls.by_rule(user, messages, files, tools, web, helpers, uploads)
+        return cls.by_menu(user, messages, files, tools, rule) or rule or None
 
     @classmethod
     def by_menu(cls, user, messages, files, tools, rule):
@@ -100,7 +107,7 @@ class OfficeChat:
             return None
         text = _latest(messages)
         attached = "</file>" in str(messages[-1].get("content", ""))
-        if not files or not text or not office_menu.wants_change(text, bool(rule), attached):
+        if not files or not text or not office_menu.wants_change(text, rule is not None, attached):
             return None
         scope = office_cells.source_text(request_parts(text)[1])
         files = [f for f in files if mentions_file(scope, f["name"])] or files
@@ -120,6 +127,7 @@ class OfficeChat:
 
     @classmethod
     def by_rule(cls, user, messages, files, tools, web, helpers, uploads):
+        """The steps the wording asks for, or None. False: normal chat answers, without asking the model for an action."""
         from office_tools._mcp_files import Store
         instance = cls.from_inputs(messages, tools, files, web)
         if instance:
@@ -145,7 +153,7 @@ class OfficeChat:
                 instance.fallback = not instance.clarify and instance.chat_can(
                     messages, helper_names, {f["id"] for f in uploads})
             if instance.fallback and (instance.blocked or instance.only_asks()):
-                return None
+                return False if instance.requested <= BY_KEYWORDS.keys() else None
             # What goes into the new file may be in the database, and only normal chat can look there.
             if instance.fallback and not instance.files and "query_database" in helper_names:
                 return None
@@ -158,7 +166,7 @@ class OfficeChat:
             if own := STEPS[name].in_chat:
                 if own not in helpers and own != "answer":
                     return False
-                if name != "data_aggregate":
+                if not {"file_id", "file_ids"} & set(operations()[name].parameters["required"]):
                     continue
             else:
                 tool = operations()[name]

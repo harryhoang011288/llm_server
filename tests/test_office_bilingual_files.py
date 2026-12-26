@@ -28,6 +28,11 @@ from test_number_styles import Files, step
     ("Follow up: Call back. Owner: John Doe due date 2026-02-14 priority P2", "John Doe", "2026-02-14", "P2"),
     ("Giao cho Đào: gửi tài liệu trước ngày mai", "Đào", "ngày mai", None),
     ("Nhiệm vụ: Xem lại báo cáo", None, None, None),
+    ("Báo cáo tháng 8 do anh Hải phụ trách, hạn 5/9", "anh Hải", "5/9", None),
+    ("Thiết kế slide, phụ trách Lan, hạn 5/9", "Lan", "5/9", None),
+    ("Bộ phận kỹ thuật phụ trách lắp máy trước 3/9", "Bộ phận kỹ thuật", "3/9", None),
+    ("Action: Tom and Mia to send the report: due Friday", "Tom and Mia", "Friday", None),
+    ("Action: Call Tom to confirm the date", None, None, None),
 ])
 def test_assignment_in_saved_workbook(text, owner, due, priority):
     _, rows = step(Files({"Notes.txt": text.encode()}), "extract_action_items", file_id="Notes.txt")
@@ -36,7 +41,8 @@ def test_assignment_in_saved_workbook(text, owner, due, priority):
 
 def test_no_assignment_for_questions_and_cancellations():
     notes = ["Will Mai attend?", "Lan sẽ gửi tài liệu chứ?", "Lan sẽ không gửi báo cáo", "No action required",
-             "Lan đã chia sẻ thông tin", "Bảng bên phải"]
+             "Lan đã chia sẻ thông tin", "Bảng bên phải", "Người phụ trách vắng mặt", "How to send the file",
+             "Call to confirm the date", "Meeting to review the plan"]
     assert not list(tasks(enumerate(notes)))
 
 

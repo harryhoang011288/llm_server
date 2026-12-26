@@ -1567,6 +1567,9 @@ request with `office_tools`. `None` means that `stream_with_tools()` answers it 
   (`shown_files()`, so no cut documents and no files made in the chat) and with `make_file` or
   `analyze_table`. If so, and the request is a question about a whole file (`only_asks()`) or a step is
   switched off, the result is `None`. `WHOLE_FILE` lists the wording that keeps a read exact.
+- The steps in `BY_KEYWORDS` (contract review, email summary, minutes, action items, management briefing) pick lines by keywords.
+  “Check this contract for risks” or “List the action items” therefore goes to the model, which reads the whole text. These steps
+  run when the request names the terms to look for or asks for a file, and when the text is too long for the chat.
 - A file that is longer than the limit for one reply (`CutOff` in `tool_contract.py`) is written again once with twice the
   room (`more_room()`, only with a plan), in the Office steps and in normal chat. Then the reply ends with `length`.
 - A translated file is made part by part. `_translate.py` finds the texts in a file (`texts()`) and puts the translations in their
@@ -2765,6 +2768,7 @@ each with its own temporary folder, and replace external systems with fakes:
 | `test_units.py` | Helpers imported directly, no servers (~1 s): think splitting, message shapes, file extraction, chunking, DuckDuckGo parsing, host/origin/proxy checks, session tokens, password hashing, engine required |
 | `test_office_*.py` | Office steps in the chat and tools on `/mcp`: which request means which action, permissions, file scope, the private workers, results opened again |
 | `test_word_steps.py`, `test_long_files.py` | New Word reports from Markdown, templates and replaced words in the whole file, decks with a requested number of slides; files longer than the limit for one reply |
+| `test_business_steps.py` | Minutes, action items, timelines, payments and briefings from Vietnamese files; which contract, email and meeting requests the model answers itself |
 | `test_translation.py` | Translated Word and PowerPoint files: length, links, blanks and formatting, numbers and weekdays that became words, lines that stay as they were |
 | `test_context_size.py`, `test_reading_files.py` | Token counts of numbers and chats at the edge of the context; Word files as their reader sees them, and old Vietnamese text files |
 | `test_excel_*.py`, `test_workbook.py`, `test_table_scope.py` | Reading, filtering and changing workbooks, in English and Vietnamese, with the saved copy checked |

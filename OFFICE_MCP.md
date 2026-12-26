@@ -88,8 +88,9 @@ exist. If a write was interrupted, check the saved files before starting over.
 
 **Which requests use these tools.** Chat runs Office steps when you ask for a new or changed
 file, a conversion, one exact part of a file (a page, slide, cell range, sheet name, row count
-or quoted phrase), a specialized review, or your saved files. Other questions get a normal
-answer. For “Summarize this document” or “Total Amount by Region” the model uses the whole
+or quoted phrase), the contract lines about terms that you name (such as penalties), or your
+saved files. Other questions get a normal answer. For “Summarize this email”, “Check this
+contract for risks”, “List the action items” or “Total Amount by Region” the model uses the whole
 attached text, the conversation and `analyze_table`. Code, ideas and short texts are answers
 too, even when they mention Excel or email. When a step is switched off or fails before it
 saves a file, normal chat answers instead if it has the tools and the text for the request.
@@ -893,15 +894,15 @@ Review publication dates, excerpts and conflicting figures before relying on an 
 
 | Tool | Inputs and output |
 |---|---|
-| `process_meeting (minutes)` | Group transcript or note lines into discussion, decisions, actions and open questions in a Word draft. |
-| `process_meeting (actions)` | Export explicit actions to Excel. For best results use lines such as “Action: Mia will call by Friday, priority High”. Vietnamese assignments such as “Lan sẽ gửi báo cáo trước thứ Sáu, ưu tiên cao” retain the original names and date text. Check missing owners or dates. |
+| `process_meeting (minutes)` | Group transcript or note lines into discussion, decisions, actions and open questions in a Word draft. The headings are in Vietnamese if the notes are. |
+| `process_meeting (actions)` | Export explicit actions to Excel. For best results use lines such as “Action: Mia will call by Friday, priority High” or “Tom to send the quote by 20 August”. Vietnamese assignments such as “Lan sẽ gửi báo cáo trước thứ Sáu, ưu tiên cao” or “Minh phụ trách khách hàng, hạn 22/8” retain the original names and date text. Check missing owners or dates. |
 | `summarize_email` | Extract headers, highlights, decisions and questions from a saved conversation, such as a TXT file. |
 | `draft_email` | Create an unsent TXT draft with subject and body. Chat can use the preceding thread summary. Nothing connects to a mailbox. |
 | `review_document (contract)` | Flag common obligations, payment terms, penalties and related keywords with locations and quoted text. Have counsel review the complete contract. |
 | `extract_invoices` | Process 1–10 PDFs, PNGs or JPEGs with one invoice per file and English or Vietnamese labels. Use labelled Invoice, Vendor, Date and Total fields. Textless pages use local OCR, up to five per batch. Review all flagged rows. |
-| `reconcile_expenses` | Match two CSV, TSV or XLSX tables by Invoice or Receipt and Total or Amount. Currency values must agree. Flag duplicate, missing, ambiguous or mismatched entries. Use `split_payments=true` only with unique Payment ID or Transaction ID values. The default treats duplicate payments as ambiguous. |
+| `reconcile_expenses` | Match two CSV, TSV or XLSX tables by Invoice or Receipt (Số hóa đơn) and Total or Amount (Số tiền). A unit in the header, as in “Tổng tiền (VNĐ)”, is fine. Currency values must agree. Flag duplicate, missing, ambiguous or mismatched entries. Use `split_payments=true` only with unique Payment ID or Transaction ID values. The default treats duplicate payments as ambiguous. |
 | `translate_document` | Translate a DOCX with its tables, headers, footers and text boxes, or the slide text and tables of a PPTX. Links, dotted lines to fill in and bold labels keep their places. Excludes footnotes, speaker notes and images. Check translation quality and overflow. |
-| `create_project_timeline` | Create a weekly Excel Gantt chart from Task, Start, End and optional Owner. Use ISO dates. Equal start and end dates mark milestones. Limit 300 rows and 104 weeks. |
+| `create_project_timeline` | Create a weekly Excel Gantt chart from Task, Start, End and optional Owner, or Công việc, Bắt đầu, Kết thúc and Người phụ trách. Dates such as 2026-08-15 or 15/08/2026 work. Equal start and end dates mark milestones. Limit 300 rows and 104 weeks. |
 | `create_report (executive)` | Combine up to eight documents or tables and five research excerpts into a Word briefing. Check the short previews and numeric totals. Use a single currency per input. |
 
 For translation, chat uses the active model for each distinct paragraph, up to 40,000
