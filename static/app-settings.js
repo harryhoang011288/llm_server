@@ -8,24 +8,38 @@ function openPane(name, enter = true) {
   showView("settings", name);
   $("settings").classList.toggle("inPane", enter);
   watchPage(enter && narrow.matches ? () => $("settingsBack").click() : null);
-  for (const other of $("settings").querySelectorAll("[data-pane]"))
-    other.toggleAttribute("aria-current", other.dataset.pane === name);
+  for (const other of $("settings").querySelectorAll("[data-pane]")) {
+    if (other.dataset.pane === name) other.setAttribute("aria-current", "page");
+    else other.removeAttribute("aria-current");
+  }
+  if (enter && narrow.matches) $("settingsBack").focus();
   store.set("llm_settings_pane", name);
 }
 function openSettings(pane = "") {
+  $("braveKey").value = "";
+  settingsLoading("Loading settings…");
   openSheet("settings");
   openPane(pane || store.get("llm_settings_pane", "general"), !!pane);
   loadMe().then(() => { applyPermissions(); renderAccount(); loadPhone(); if (isAdmin()) { loadSearchSettings(); loadDatabase(); } });
 }
 // Opens another sheet from Settings. Only one shows at a time; Back on it returns to Settings as it was.
 function fromSettings(open) {
+  const origin = document.activeElement;
   closeSheet("settings");
   const { _view: pane, classList } = $("settings"), inPane = classList.contains("inPane");
-  cameFrom = () => { openSheet("settings"); openPane(pane, inPane); };
+  cameFrom = () => {
+    openSheet("settings");
+    openPane(pane, inPane);
+    if ($("settings").contains(origin)) origin.focus();
+  };
   try { return open(); } finally { cameFrom = null; }
 }
 $("toggleSettings").onclick = () => openSettings();
-$("settingsBack").onclick = () => { $("settings").classList.remove("inPane"); watchPage(null); };
+$("settingsBack").onclick = () => {
+  $("settings").classList.remove("inPane");
+  watchPage(null);
+  $("settings").querySelector("[data-pane][aria-current]")?.focus();
+};
 for (const row of $("settings").querySelectorAll("[data-pane]")) row.onclick = () => openPane(row.dataset.pane);
 
 async function loadPhone() {
@@ -92,7 +106,7 @@ $("assistantsBtn").onclick = () => fromSettings(openAssistants);
 
 async function refreshEngineSettings() {
   await loadInfo(() => {
-    if (isAdmin() && $("settings").open) loadSearchSettings(true);
+    if (isAdmin() && $("settings").open) loadSearchSettings();
   });
 }
 
@@ -144,9 +158,24 @@ $("perfApply").onclick = async () => {
   $("perfApply").disabled = false;
 };
 
-async function loadSearchSettings(keepInput = false) {
+function settingsLoading(message, retry = false) {
+  $("perf").hidden = $("braveForm").hidden = !!message;
+  for (const box of $("settings").querySelectorAll(".settingsLoad")) {
+    box.hidden = !message;
+    box.replaceChildren();
+    if (message) box.append(Object.assign(document.createElement("p"), {className: "note", textContent: message}));
+    if (retry) box.append(btn("Retry", loadSearchSettings));
+  }
+}
+
+let settingsRequest = 0;
+async function loadSearchSettings() {
+  const request = ++settingsRequest;
+  settingsLoading("Loading settings…");
   try {
     const j = await api("/app/v1/settings");
+    if (request !== settingsRequest) return;
+    settingsLoading("");
     $("settingsError").hidden = !j.settings_error;
     $("settingsError").textContent = j.settings_error || "";
     $("perf").hidden = !j.can_parallel;
@@ -166,10 +195,15 @@ async function loadSearchSettings(keepInput = false) {
       perfHint();
     }
     showDraft(j.draft);
-    if (!keepInput) $("braveKey").value = "";
-    $("braveKey").placeholder = j.brave_key_set ? "Saved. Type to replace, press Enter to remove"
-                                                : "optional: without it, DuckDuckGo is used";
-  } catch {}
+    if (!j.can_parallel) {
+      const box = $("settings").querySelector('[data-view="performance"] .settingsLoad');
+      box.hidden = false;
+      box.textContent = "Performance controls are unavailable for this engine.";
+    }
+    showBraveKey(j.brave_key_set);
+  } catch (e) {
+    if (request === settingsRequest) settingsLoading("Could not load settings. " + e.message, true);
+  }
 }
 function showDraft(d) {
   $("draftRow").hidden = !d;
@@ -191,16 +225,40 @@ $("draftOn").onchange = async () => {
   } catch (e) { say(e.message); }
   loadSearchSettings();
 };
-$("braveKey").addEventListener("change", () => report(async () => {
-  await api("/app/v1/settings", { method: "POST", body: JSON.stringify({ brave_api_key: $("braveKey").value }) });
-  loadSearchSettings();
-}));
-$("braveKey").addEventListener("keydown", e => {
-  if (e.key === "Enter" && !$("braveKey").value) report(async () => {
-    await api("/app/v1/settings", { method: "POST", body: JSON.stringify({ brave_api_key: "" }) });
-    loadSearchSettings();
-  });
-});
+function showBraveKey(saved) {
+  $("braveStatus").textContent = saved ? "Key saved. Web search uses Brave." : "No key saved. Web search uses DuckDuckGo.";
+  $("braveKey").placeholder = saved ? "Enter a replacement key" : "Optional";
+  $("braveRemove").hidden = !saved;
+  $("braveSave").textContent = saved ? "Replace key" : "Save key";
+  updateKeyActions();
+}
+function updateKeyActions() {
+  const input = $("braveKey");
+  $("braveSave").disabled = input.disabled || !input.value.trim();
+  $("braveRemove").disabled = input.disabled || !!input.value.trim();
+}
+async function saveBraveKey(key) {
+  const input = $("braveKey");
+  if (input.disabled) return;
+  input.disabled = true;
+  updateKeyActions();
+  try {
+    const result = await api("/app/v1/settings", { method: "POST", body: JSON.stringify({ brave_api_key: key }) });
+    input.value = "";
+    showBraveKey(result.brave_key_set);
+  } catch (e) { say(e.message); }
+  finally { input.disabled = false; updateKeyActions(); }
+}
+$("braveKey").oninput = updateKeyActions;
+$("braveForm").onsubmit = e => {
+  e.preventDefault();
+  const key = $("braveKey").value.trim();
+  if (key) saveBraveKey(key);
+};
+$("braveRemove").onclick = async () => {
+  if (await ask({title: "Remove the Brave Search key?", message: "Web search will use DuckDuckGo.",
+    action: "Remove", danger: true})) saveBraveKey("");
+};
 
 function loadVoices() {
   const synth = window.speechSynthesis;

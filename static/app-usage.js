@@ -130,9 +130,17 @@ async function refreshMonitor(session) {
   if (visible()) setTimeout(() => refreshMonitor(session), 5000);
 }
 
+let usageRequest = 0;
 async function loadUsage() {
+  const request = ++usageRequest;
   const box = $("uBody"); box.innerHTML = '<div class="hint">Loading…</div>';
-  let j; try { j = await api("/api/stats?days=" + $("uDays").value); } catch (e) { box.textContent = e.message; return; }
+  let j;
+  try { j = await api("/api/stats?days=" + $("uDays").value); }
+  catch (e) {
+    if (request === usageRequest) box.textContent = e.message;
+    return;
+  }
+  if (request !== usageRequest) return;
   box.innerHTML = "";
   const t = j.total, tok = x => (x.prompt_tokens || 0) + (x.completion_tokens || 0);
   const cards = document.createElement("div"); cards.className = "cards";

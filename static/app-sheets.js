@@ -103,6 +103,18 @@ for (const sheet of document.querySelectorAll("dialog.sheet")) {
   });
 }
 
+// A .cells list hides itself when it has no visible child elements.
+function listStatus(box, message, retry) {
+  const status = Object.assign(document.createElement("div"), { className: "hint", textContent: message });
+  status.setAttribute("role", "status");
+  box.replaceChildren(status);
+  if (retry) {
+    const again = btn("Retry", () => retry());
+    again.className = "row action";
+    box.append(again);
+  }
+}
+
 // A row of a list in a sheet: a name with a line of detail and badges. The caller adds its buttons.
 // badges: a text, or [text, class]. With `open` the whole row is a button. picture: an icon, for a list whose rows aren't.
 function listRow({ picture, name, detail = "", kind = "", badges = [], open = null }) {
@@ -234,18 +246,25 @@ function openSidebar() {
   } catch { sideWatcher = null; }
 }
 function closeSidebar() {
+  const wasOpen = $("sidebar").classList.contains("open");
   $("sidebar").classList.remove("open");
   $("scrim").classList.remove("open");
   $("col").inert = false;
+  if (wasOpen && narrow.matches) $("menuBtn").focus({ preventScroll: true });
   const watcher = sideWatcher;
   sideWatcher = null;
   watcher?.destroy();
 }
 narrow.addEventListener("change", closeSidebar);
 $("scrim").onclick = closeSidebar;
-$("menuBtn").onclick = openSidebar;
+$("menuBtn").onclick = () => {
+  openSidebar();
+  $("collapse").focus();
+};
 $("collapse").onclick = () => {
   closeSidebar();
-  if (!narrow.matches) document.body.classList.add("compact");
-  $("menuBtn").focus();
+  if (!narrow.matches) {
+    document.body.classList.add("compact");
+    $("menuBtn").focus();
+  }
 };
