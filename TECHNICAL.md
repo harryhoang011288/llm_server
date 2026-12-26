@@ -596,8 +596,8 @@ fetched although not public (the tests' fake result pages on `127.0.0.1`). Unset
 
 ### 5.8 The admin log (`audit.py`)
 
-`accounts.db` `admin_log` records what admins change, from anywhere: accounts, API keys, settings, tools, backups, models,
-downloads and the knowledge base. It also records admins signing in, addresses locked out after wrong passwords, and
+`accounts.db` `admin_log` records changes to accounts, API keys, settings, LAN and Tailscale sharing, tools, backups,
+models, downloads and the knowledge base. It also records admins signing in, addresses locked out after wrong passwords, and
 password and second-step changes by every account. The middleware writes one line after a request that worked, with the
 time, the account, the address, the action from `ACTIONS` and what it was about, such as a name. It never records request
 bodies, passwords, keys or other secrets. Lines are kept for a year, 20,000 at most. Admins read them under

@@ -40,6 +40,9 @@ def test_private_sharing(make_server, tmp_path):
     assert file.with_suffix(".commands").read_text().splitlines() == [
         f"serve --bg --https=443 --set-path=/ http://127.0.0.1:{s.port}",
         "serve --https=443 --set-path=/ off"]
+    entries = s.get("/api/users/log").json()["entries"]
+    assert {e["about"] for e in entries if e["action"] == "Set network access"} == {
+        "Tailscale on", "Tailscale off"}
 
 
 def test_server_install_no_sharing(make_server, tmp_path):

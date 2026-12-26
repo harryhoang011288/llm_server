@@ -26,7 +26,7 @@ Verify the downloaded file on the machine where you will run it. **Stop if verif
 **Windows PowerShell 5.1**
 
 ```powershell
-$expected = '289613fae9a313e5d3fbe41dc5d988fbd02b19fcb395f262f680669e36e2390c'
+$expected = 'c20ee77c71775d10cd2acc0d68fad71e429f0c90422e7042c3ed1ae83c4abbab'
 $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath .\llm-server-v1.1.0.ps1).Hash
 if ($actual -ne $expected) { throw 'Installer checksum mismatch. Stop and download again.' }
 ```
@@ -34,7 +34,7 @@ if ($actual -ne $expected) { throw 'Installer checksum mismatch. Stop and downlo
 **Ubuntu**
 
 ```bash
-echo 'd5605b86061100268b05938315ba9305582e406ee083f0dd9b6ac165f97e8c09  llm-server-v1.1.0.sh' | sha256sum -c -
+echo 'a0d6bd6ec1d073b78bd890edda60412477755072b007d4b1bd25fdfd5ae7aec7  llm-server-v1.1.0.sh' | sha256sum -c -
 ```
 
 ## Before you run the script

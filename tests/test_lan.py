@@ -46,6 +46,9 @@ def test_lan_toggle(make_server):
     assert not after["lan_enabled"] and not after["lan_url"]
     cfg = json.loads(s.config.read_text())
     assert cfg["host"] == "127.0.0.1" and cfg["keep"] == 123
+    entries = s.get("/api/users/log").json()["entries"]
+    assert [e["about"] for e in entries if e["action"] == "Set network access"] == [
+        "Home network off", "Home network on"]
 
 
 def test_lan_save_failure_restores_listener(make_server):
