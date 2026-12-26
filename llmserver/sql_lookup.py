@@ -250,7 +250,7 @@ class Lookup:
         self.source = source = Source(pick(tables, args.get("table")), tables)
         self.select = Select(source)
         self.conditions = []
-        if where := str(args.get("where") or "").strip():
+        if where := self.whole(str(args.get("where") or "").strip()):
             try:
                 self.conditions = parse_where(source, tidy(source.plain(where)))
             except ValueError as exc:
@@ -265,6 +265,11 @@ class Lookup:
         self.limit = max(1, min(int(args.get("limit") or SHOWN), MOST))
         self.file = bool(args.get("excel"))
         self.descending = args.get("order") != "asc"
+
+    def whole(self, where):
+        """A filter that is only a year, a month or a quarter is about the date of the table."""
+        own = [i for i in self.source.own() if self.source.fields[i].column.kind == "date"]
+        return f"[{self.source.header[own[0]]}] = {where}" if own and (quarter(where) or _date_span(where)) else where
 
     def dates(self):
         """The columns of the filter that hold dates, and then those of the table."""
@@ -374,7 +379,18 @@ class Lookup:
         if filled < count and func != "count":
             self.notes.append(f"{count - filled:,} rows have no {self.source.header[i]}")
         what = f"{func} of {self.source.header[i]}" if i is not None else "number of rows"
+        self.shares(i)
         return f"{self.head(count)}\n\n{what}: **{self.figure(func, i, value) or 'none'}**"
+
+    def shares(self, counted):
+        """The rows by their status, if there is one. Asked for the overdue bills, small models forget that most are paid."""
+        own, used = self.source.own(), {c[0] for c in self.conditions}
+        i = next((i for i in own if 2 <= len(self.source.fields[i].column.values) <= 4 and i not in used), None)
+        if counted is None and i is not None and self.conditions:
+            rows = self.rows(f"SELECT TOP (5) k,COUNT_BIG(*) FROM (SELECT {self.select.shown(i)} AS k{self.select.body()}) q GROUP BY k ORDER BY COUNT_BIG(*) DESC")
+            if len(rows) > 1:
+                self.notes.append(f"by {self.source.header[i]} these are " + ", ".join(f"{n:,} {text_of(k) or '(empty)'}" for k, n in rows)
+                                  + ". If only some of them are meant, add that to where")
 
     def figure(self, func, i, value):
         column = self.source.fields[i].column if i is not None and func in ("min", "max") else None
@@ -399,7 +415,7 @@ class Lookup:
         if across is not None:
             return self.pivot(keys, across, inner, outer, func, i, title, name, period)
         # By time, the newest periods in their order. Otherwise the largest first, or the smallest.
-        time = bool(period) and not self.args.get("order")
+        time = bool(period) and self.args.get("order") != "desc"
         order = "k DESC" if time else f"f {'DESC' if self.descending else 'ASC'}, k"
         top = IN_FILE if self.file else self.limit
         every = "SUM(SUM(v)) OVER()" if func == "sum" else "NULL"
@@ -469,11 +485,15 @@ class Lookup:
         return self.listed()
 
     def listed(self):
-        sort = self.column("column", "column to sort by")
+        sort = asked = self.column("column", "column to sort by")
+        newest = False
+        if sort is None and (not self.file or self.args.get("order")):      # so that the last order is among the rows
+            sort = next((i for i in self.source.own() if self.source.fields[i].column.kind == "date"), None)
+            newest = sort is not None and self.descending
         chosen = list(dict.fromkeys(self.source.find(c) for c in self.args.get("columns") or () if c != "*"))
         cols = chosen or list(self.source.own())[:None if self.file else 8]
-        if sort is not None and sort not in cols:
-            cols = [sort, *cols[:None if chosen or self.file else 7]]
+        if asked is not None and asked not in cols:
+            cols = [asked, *cols[:None if chosen or self.file else 7]]
         own = cols
         # A customer's number says little, so the name goes beside it.
         names = {c: n for c in cols if (n := self.source.name_of(c)) is not None and self.source.fields[n].path != self.source.fields[c].path}
@@ -494,7 +514,7 @@ class Lookup:
                 self.notes.append(f"texts longer than {LONG:,} characters are cut in the file")
         shown = rows[:min(self.limit, 5) if self.file else self.limit]
         if count > len(shown):
-            self.notes.append(f"showing {len(shown)} of {count:,} rows" + ("" if order else ", in no particular order"))
+            self.notes.append(f"showing {len(shown)} of {count:,} rows" + (", the newest first" if newest else "" if order else ", in no particular order"))
         self.lead_on(count)
         if not chosen and len(own) < len(self.source.own()):
             self.notes.append("more columns: " + ", ".join(self.source.header[i] for i in self.source.own() if i not in own))

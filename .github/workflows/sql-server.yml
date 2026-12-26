@@ -73,7 +73,7 @@ jobs:
           assert hashlib.sha256(data).hexdigest() == engine["main_sha256"]
           zipfile.ZipFile(io.BytesIO(data)).extractall("model/engine")
           PY
-          curl -sSfL --retry 3 -o model/model.gguf https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf
+          curl -sSfL --retry 5 --retry-all-errors --speed-limit 2000000 --speed-time 20 -C - -o model/model.gguf https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf
           ls -l model
       - name: ask
         shell: bash

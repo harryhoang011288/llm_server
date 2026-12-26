@@ -292,6 +292,15 @@ def test_numbers_come_with_names(ask):
     assert "for the Orders of this row, use that table with where Customers.Name contains Ánh" in text
 
 
+def test_the_newest_rows_come_first(ask):
+    text = ask(operation="rows", table="Orders", columns=["OrderId"], limit=2)
+    assert cells(text) == [["OrderId"], ["10251"], ["10250"]] and "2 of 5 rows, the newest first" in text
+    assert cells(ask(operation="rows", table="Orders", columns=["OrderId", "OrderDate"], order="asc", limit=1))[1][0] == "10252"
+    ask(operation="rows", table="Orders", columns=["OrderId"], excel=True)
+    assert [r[0] for r in openpyxl.load_workbook(io.BytesIO(ask.files[0][1])).active.values][0] == "OrderId"      # a file gets what was asked for
+    assert "number of rows: **1**" in ask(operation="total", table="Orders", where="2025") and "**2**" in ask(operation="total", table="Orders", where="2026-01")
+
+
 def test_quarters(ask):
     assert "**2**" in ask(operation="total", table="Orders", where="OrderDate = 2026-Q1 and Status = Đã giao") and "**1**" in ask(
         operation="total", table="Orders", where="OrderDate in (quý 4 2025)")
@@ -299,7 +308,7 @@ def test_quarters(ask):
     assert cells(text)[1:] == [["2026-Q1", "2,500,000", "1"], ["2026-Q2", "", "1"]] and "2026-Q1 isn't whole" in text
 
 
-def test_the_few_values_of_a_column(shop, tmp_path):
+def test_the_few_values_of_a_column(shop, tmp_path, monkeypatch):
     admin(shop, "CREATE TABLE dbo.Bills(Id int IDENTITY PRIMARY KEY, State varchar(20), Note nvarchar(50))",
           "INSERT dbo.Bills(State,Note) SELECT TOP (30) IIF(object_id%2=0,'Paid','Open'), name FROM sys.all_objects ORDER BY name", "GRANT SELECT ON dbo.Bills TO reader")
     database = SqlServer(str(tmp_path))
@@ -308,6 +317,9 @@ def test_the_few_values_of_a_column(shop, tmp_path):
     assert [set(c.values) for c in known[0].columns] == [set(), {"Paid", "Open"}, set()]
     admin(shop, "UPDATE dbo.Bills SET State='Late' WHERE Id<4")
     assert database.status() == "" and set(database.known[0].columns[1].values) == {"Paid", "Open", "Late"}
+    monkeypatch.setattr(state, "DATABASE", database)
+    text = sql_lookup.answer(dict(operation="total", table="Bills", where="Id < 5"), None)
+    assert "**4**" in text and "by State these are 3 Late, 1 " in text and "by State" not in sql_lookup.answer(dict(operation="total", table="Bills", where="State = Late"), None)
     admin(shop, "DROP TABLE dbo.Bills")
 
 
