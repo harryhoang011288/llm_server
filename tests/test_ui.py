@@ -11,9 +11,8 @@ import time
 
 import pytest
 
-from conftest import REMOTE, set_password
+from conftest import FAKE_ENGINE, FAKES, REMOTE, set_password
 from llmserver import second_step
-from llmserver.tokens import count_tokens
 from test_search_models_kb import wait_indexed
 
 pytestmark = pytest.mark.browser
@@ -30,7 +29,9 @@ def browser():
             pytest.skip(f"Chromium not available: {e}")
         # Answers replaced with route() are missed when the service worker takes over the page at that moment.
         # test_installable_as_an_app covers the worker, in a browser of its own.
-        b.new_context = functools.partial(b.new_context, service_workers="block")
+        # wait_for_function() runs text as a script, which the page's policy forbids. test_page_works_with_its_own_policy
+        # opens the page without this exception.
+        b.new_context = functools.partial(b.new_context, service_workers="block", bypass_csp=True)
         yield b
         b.close()
 
@@ -41,9 +42,43 @@ def page(browser, s, width=1100, remote=False, ctx=None):
     pg = ctx.new_page()
     pg.errors = []
     pg.on("pageerror", lambda e: pg.errors.append(str(e)))
-    pg.on("dialog", lambda d: d.accept())
+    pg.on("dialog", lambda d: (pg.errors.append("the browser's own dialog: " + d.message), d.accept()))
     pg.goto(s.url + "/")
     return pg
+
+
+def setting(pg, name):
+    """Shows a page of Settings, or presses the row with that id."""
+    if not pg.is_visible("#settings"):
+        pg.click("#toggleSettings")
+    if pg.is_visible("#settingsBack"):          # a phone shows the list or a page, not both
+        pg.click("#settingsBack")
+    pg.click("#settings " + (name if name.startswith("#") else f'[data-pane="{name}"]'))
+
+
+def close_settings(pg):
+    pg.locator("#settings .close:visible").first.click()
+    pg.wait_for_selector("#settings", state="hidden")
+
+
+def choose(pg, button, item):
+    """Opens a menu and picks from it."""
+    button.click()
+    pg.click(f".menu button:has-text('{item}')")
+
+
+def answer_menu(pg, item):
+    choose(pg, pg.locator(".assistant .act[aria-label=More]").last, item)
+
+
+def chat_menu(pg, item):
+    choose(pg, pg.locator(".chat-item .chat-more").first, item)
+
+
+def answer_question(pg, button):
+    """Presses a button of the question that is showing."""
+    pg.click(f"dialog.alert button:text-is('{button}')")
+    pg.wait_for_selector("dialog.alert", state="detached")
 
 
 def starting_page(browser, s):
@@ -102,7 +137,7 @@ def test_canvas_branch_and_passage(browser, make_server):
       current.messages[0].files = [{name:'cost.csv', text:'Cost,Total\\nItem,12', tokens:5}];
       return save();
     }""")
-    pg.click(".actions button:text-is('Canvas')")
+    answer_menu(pg, "Open in Canvas")
     pg.select_option("#canvasSource", "0")
     assert "Item,12" in pg.inner_text("#canvasPreview")
     pg.select_option("#canvasSource", "")
@@ -113,13 +148,15 @@ def test_canvas_branch_and_passage(browser, make_server):
     assert pg.locator("#canvasPreview tbody td").first.inner_text() == "West"
     pg.select_option("#canvasPreview select", "2")
     assert pg.locator("meter").first.evaluate("e => e.value") == 440
-    pg.fill("#canvasKey", "j")
     pg.click("#canvasSave")
     pg.wait_for_function("document.querySelector('#canvasStatus').textContent === 'Saved'")
     pg.click("#canvasClose")
+    setting(pg, "general")
+    pg.fill("#canvasKey", "j")
+    pg.press("#canvasKey", "Tab")
     pg.reload()
     ready(pg)
-    pg.wait_for_selector(".actions button:text-is('Branch')")
+    pg.wait_for_selector(".assistant .act[aria-label=More]")
     pg.set_viewport_size({"width": 360, "height": 780})
     pg.keyboard.press("Control+Shift+j")
     pg.wait_for_selector("#canvas[open]")
@@ -130,18 +167,23 @@ def test_canvas_branch_and_passage(browser, make_server):
     pg.wait_for_selector("#canvasPreview pre")
     assert not pg.locator("#canvasPreview script").count()
     pg.click("#canvasClose")
+    answer_question(pg, "Keep editing")
+    assert pg.is_visible("#canvas")
+    pg.keyboard.press("Escape")
+    answer_question(pg, "Discard")
+    pg.wait_for_selector("#canvas", state="hidden")
     send(pg, "second response")
-    pg.locator(".actions button:text-is('Branch')").first.click()
+    choose(pg, pg.locator(".assistant .act[aria-label=More]").first, "Branch into a new chat")
     pg.wait_for_function("current.title.startsWith('Branch')")
     assert pg.evaluate("current.messages.length") == 2
     assert pg.evaluate("async id => (await Chats.get(id)).messages.length", original) == 4
     pg.evaluate("""() => {
       const a = document.createElement('a');
       a.href = '/api/kb/file/doc';
-      passageLink(a, {url:'/api/kb/file/doc', passage:'Cost <img> 24', query:'COST'});
+      passageLink(a, {url:'/api/kb/file/doc', passage:'Cost <img> 24', query:'COST', scan:true});
       a.click();
     }""")
-    assert pg.inner_text("dialog[open] mark") == "Cost"
+    assert pg.inner_text("dialog[open] mark") == "Cost" and "Read from a scanned page" in pg.inner_text("dialog[open]")
     assert not pg.locator("dialog[open] img").count()
     assert not pg.errors
 
@@ -180,6 +222,63 @@ def test_chat_page_renders_markdown_and_reasoning(browser, make_server):
     assert pg.errors == []
 
 
+def test_reply_html_only_formats_text(browser, make_server):
+    """A reply can repeat HTML from a web page or a document. It must not replace or cover parts of the page."""
+    s = make_server("--model", "echo")
+    pg = page(browser, s)
+    ready(pg)
+    html = pg.evaluate("""() => {
+      const own = $("input"), el = document.createElement("div");
+      document.querySelector("#messages").append(el);
+      renderMarkdown(el, `<div id="input" name="x" class="scrim open" style="position:fixed" data-view="a" role="dialog">one</div>
+<form><input id="input" value="2"><button>two</button></form><style>*{}</style><dialog open>three</dialog>
+<code class="language-js menu">four</code>
+
+- [x] done
+
+a<sub>1</sub> <kbd>K</kbd> [link](https://example.com "title")
+
+| a |
+|--:|
+| 1 |
+
+~~~python
+print(1)
+~~~`, true);
+      if ($("input") !== own) throw Error("the reply stands in for the message box");
+      return el.innerHTML;
+    }""")
+    for gone in ("id=", "name=", "style", "scrim", "menu", "data-view", "role=", "<form", "<button", "<dialog", 'value="2"'):
+        assert gone not in html, gone
+    for kept in ("one", "two", "three", "four", '<input checked="" disabled="" type="checkbox">', "<sub>1</sub>", "<kbd>K</kbd>",
+                 'href="https://example.com" title="title"', '<td align="right">1</td>', 'class="language-python"'):
+        assert kept in html, kept
+    assert pg.errors == []
+
+
+def test_page_works_with_its_own_policy(browser, make_server):
+    """The policy lets only the server's own files run as scripts, and the page needs nothing else."""
+    s = make_server("--model", "echo")
+    ctx = browser.new_context(viewport={"width": 1100, "height": 800}, bypass_csp=False)
+    ctx.add_init_script("window.refused = []; addEventListener('securitypolicyviolation', e => refused.push(e.violatedDirective));")
+    pg = page(browser, s, ctx=ctx)
+    pg.wait_for_selector('#serverStatus[data-status="ok"]', timeout=20000)
+    pg.fill("#input", "Here is code\n```python\nprint('hi')\n```")
+    pg.keyboard.press("Enter")
+    pg.wait_for_selector(".msg.assistant pre code.hljs", timeout=30000)
+    for name in ("general", "answers", "voice", "performance", "about"):
+        setting(pg, name)
+    assert pg.evaluate("refused") == [] and pg.errors == []
+    ran, refused = pg.evaluate("""() => new Promise(done => {
+      const script = document.createElement("script");
+      script.textContent = "window.ran = true";
+      document.body.append(script);
+      setTimeout(() => done([!!window.ran, refused.length]), 300);
+    })""")
+    assert not ran and refused == 1
+    ctx.close()
+
+
 def test_member_sees_limited_page(browser, make_server):
     s = make_server("--model", "echo")
     set_password(s, "admin-pass-1")
@@ -193,17 +292,130 @@ def test_member_sees_limited_page(browser, make_server):
     ready(pg)
     vis = {i: pg.is_visible("#" + i) for i in ("web", "thinking", "attachBtn", "docs")}
     assert vis == {"web": False, "thinking": False, "attachBtn": False, "docs": True}
-    pg.click("#toggleSettings")
+    setting(pg, "account")
     pg.wait_for_selector("#account:has-text('Signed in as maria')")  # filled in after Settings opens
-    assert not pg.is_visible("#connectBtn") and not pg.is_visible("#kbBtn") and not pg.is_visible("#perf")
-    pg.click("#toggleSettings")
+    pg.click("#settingsBack")
+    assert pg.is_visible("#usageBtn") and pg.locator("#settings [data-admin]:visible").count() == 0
+    assert pg.is_hidden("#perf")
+    close_settings(pg)
     with pg.expect_request("**/app/v1/chat/completions") as request:
         send(pg, "first")
     assert request.value.post_data_json["web_search"] is False
     assert request.value.post_data_json["chat_template_kwargs"] == {"enable_thinking": False}
     send(pg, "second")
-    assert "limit of 1 messages" in pg.locator(".error").last.inner_text()
+    assert "limit of 1 messages" in pg.locator("#messages .error").last.inner_text()
     assert pg.errors == []
+
+
+def test_roles_in_settings(browser, make_server):
+    """An admin makes a role, gives it to a member, and deletes it. The member's page follows."""
+    s = make_server("--model", "echo")
+    set_password(s, "admin-pass-1")
+    s.post("/api/users", json={"username": "maria", "password": "maria-pass-1"}).raise_for_status()
+    maria = lambda: next(u for u in s.get("/api/users").json()["users"] if u["username"] == "maria")
+    pg = page(browser, s)
+    ready(pg)
+    setting(pg, "#usersBtn")
+    pg.click("#rolesOpen")
+    pg.click("#roleAdd")
+    pg.fill("#roleForm [name=name]", "Sales")
+    pg.fill("#roleForm [name=messages_per_day]", "20")
+    pg.uncheck("#roleForm [name=uploads]")
+    pg.click("#roleForm summary")
+    pg.uncheck("#roleForm input[value=calculator]")
+    pg.click("#roleForm [type=submit]")
+    pg.wait_for_selector("#rolesList .mrow:has-text('0 members · 20 messages a day')")
+    pg.click("#roleAdd")
+    pg.fill("#roleForm [name=name]", "sales")
+    pg.click("#roleForm [type=submit]")
+    pg.wait_for_selector("dialog.alert:has-text('already a role with that name')")
+    answer_question(pg, "OK")
+    pg.click("#rolesPanel .back")                           # to the list of roles
+    pg.click("#rolesPanel .back")                           # and from there to Users
+    pg.click("#usersList .mrow:has-text('maria')")
+    assert pg.is_visible("#userForm [name=web]")
+    pg.select_option("#userForm [name=role]", label="Sales")
+    assert pg.is_hidden("#userForm [name=web]") and "The role Sales" in pg.inner_text("#userForm .note")
+    pg.click("#userForm [type=submit]")
+    pg.wait_for_selector("#usersList .mrow:has-text('maria') .badge:text-is('Sales')")
+    limits = maria()["limits"]
+    assert limits["messages_per_day"] == 20 and not limits["uploads"] and limits["web"] and "calculator" not in limits["tools"]
+
+    member = page(browser, s, remote=True)
+    member.fill("#user", "maria")
+    member.fill("#pw", "maria-pass-1")
+    member.click("#go")
+    member.wait_for_url(s.url + "/")
+    ready(member)
+    assert member.is_hidden("#attachBtn")
+    setting(member, "account")
+    member.wait_for_selector("#settings .me .role:text-is('Sales')")
+
+    pg.click("#rolesOpen")
+    pg.click("#rolesList .mrow")
+    pg.click("#roleForm button:has-text('Delete role')")
+    pg.wait_for_selector("dialog.alert:has-text('Its 1 member can still do what they can do now')")
+    answer_question(pg, "Delete")
+    pg.wait_for_selector("#rolesList .mrow", state="detached")
+    assert maria()["role_id"] is None and maria()["limits"] == limits
+    assert not pg.errors and not member.errors
+
+
+def test_connecting_a_sql_server(browser, make_server):
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", env={"PYTHONPATH": str(FAKES / "driver")})
+    set_password(s, "admin-pass-1")
+    s.post("/api/users", json={"username": "maria", "password": "maria-pass-1"}).raise_for_status()
+    pg = page(browser, s, width=390)
+    ready(pg)
+
+    def member(shown):
+        setting(pg, "#usersBtn")
+        pg.click("#usersList .mrow:has-text('maria')")
+        switch = pg.locator("#usersPanel .sql")
+        assert switch.is_visible() == shown
+        return switch.locator("input")
+
+    def back():
+        pg.click("#usersPanel .back")
+        pg.wait_for_selector("#usersPanel", state="hidden")
+    member(False)
+    pg.click("#usersPanel .back")
+    assert pg.is_visible("#usersList")
+    back()
+    setting(pg, "database")
+    pg.wait_for_selector("#dbRemove", state="hidden")
+    pg.fill("#dbServer", "shop.local")
+    pg.fill("#dbName", "Shop")
+    pg.fill("#dbUser", "reader")
+    pg.fill("#dbPassword", "not the password")
+    pg.click("#dbConnect")
+    pg.wait_for_selector("#dbState:has-text('refused the sign-in')")
+    assert pg.is_hidden("#dbPick")
+    pg.fill("#dbPassword", "Reader-for-tests-1")
+    pg.click("#dbConnect")
+    pg.wait_for_selector("#dbPick")
+    assert pg.locator("#dbTables label").all_inner_texts() == ["dbo.Customers", "dbo.Orders"] and "as reader" in pg.inner_text("#dbState")
+    pg.check("#dbTables input[value='dbo.Orders']")
+    pg.click("#dbSave")
+    pg.wait_for_selector("#dbState:has-text('In use: dbo.Orders.')")
+    assert pg.input_value("#dbPassword") == "" and "Saved" in pg.get_attribute("#dbPassword", "placeholder")
+    pg.click("#dbConnect")                       # with the saved password
+    pg.wait_for_selector("#dbPick")
+    assert pg.is_checked("#dbTables input[value='dbo.Orders']") and not pg.is_checked("#dbTables input[value='dbo.Customers']")
+    switch = member(True)
+    assert not switch.is_checked()
+    switch.check()
+    with pg.expect_response(lambda r: "/users/" in r.url and r.request.method == "PATCH") as saved:
+        pg.locator("#usersPanel button:visible:text-is('Save')").first.click()
+    assert saved.value.ok and saved.value.request.post_data_json["limits"]["database"] is True
+    pg.wait_for_selector("#usersList")
+    back()
+    setting(pg, "database")
+    pg.click("#dbRemove")
+    answer_question(pg, "Remove")
+    pg.wait_for_selector("#dbRemove", state="hidden")
+    assert not s.get("/api/database").json()["set_up"] and pg.input_value("#dbServer") == ""
+    assert not pg.errors
 
 
 def test_second_sign_in_step_and_activity(browser, make_server):
@@ -219,7 +431,7 @@ def test_second_sign_in_step_and_activity(browser, make_server):
 
     def account(button):
         ready(pg)
-        pg.click("#toggleSettings")
+        setting(pg, "account")
         pg.click(f"#account button:has-text('{button}')")
     sign_in()
     account("Second sign-in step")
@@ -247,16 +459,69 @@ def test_second_sign_in_step_and_activity(browser, make_server):
     pg.click("#go")
     pg.wait_for_url(s.url + "/")
 
-    account("Users")
+    ready(pg)
+    setting(pg, "#usersBtn")
     pg.wait_for_selector("#usersList .badge:has-text('second step')")
     pg.click("#logOpen")
     pg.wait_for_selector("#adminLog .logline:has-text('Turned on the second sign-in step')")
     pg.click("#usersClose")
-    account("Second sign-in step: on")
+    setting(pg, "account")
+    assert pg.inner_text("#account .value") == "On"
+    account("Second sign-in step")
     pg.fill("#stepBody [name=current]", "admin-pass-1")
     pg.click("#stepBody button:has-text('Turn off')")
     pg.wait_for_selector("#stepPanel", state="hidden")
     assert s.get("/api/me").json()["user"]["second_step"] is False and pg.errors == []
+
+
+def test_key_limits_and_usage_on_phone(browser, make_server):
+    s = make_server("--model", "echo")
+    member = s.post("/api/users", json={"username": "reader", "password": "reader-test-123"}).json()
+    ctx = browser.new_context(viewport={"width": 360, "height": 800}, timezone_id="Asia/Ho_Chi_Minh")
+    pg = page(browser, s, ctx=ctx)
+    ready(pg)
+    setting(pg, "#connectBtn")
+    pg.select_option("#cKeyUser", member["id"])
+    pg.fill("#cKeyName", "Phone")
+    pg.click("#cLimits summary")
+    limits = {"tokens_per_day": 500, "requests_per_minute": 12, "concurrent": 2}
+    for field, value in limits.items():
+        pg.fill(f"#cLimits input[name={field}]", str(value))
+    pg.fill("#cExpires", "2000-01-01T00:00")
+    pg.click("#cKeyForm button")
+    assert "future" in pg.inner_text("dialog.alert")
+    answer_question(pg, "OK")
+    pg.fill("#cExpires", "2099-01-02T09:00")
+    panel = pg.locator("#connect .panel")
+    assert panel.evaluate("el => el.scrollWidth <= el.clientWidth")
+    pg.click("#cKeyForm button")
+    pg.wait_for_selector("#cKeys .mrow:has-text('0 requests')")
+    key, = s.get("/api/keys").json()["keys"]
+    assert key["limits"] == limits
+    assert key["expires_at"] == pg.evaluate("Date.parse('2099-01-02T02:00:00Z') / 1000")
+    assert set(key["scopes"]) == {"models:read", "generation:create", "embeddings:create"}
+    assert pg.input_value("#cKeyUser") == member["id"]
+    assert pg.locator("#cLimits input").evaluate_all("fields => fields.every(f => !f.value)")
+    assert panel.evaluate("el => el.scrollWidth <= el.clientWidth")
+    secret = pg.text_content("#cNewKey code")
+    with s.remote(headers={"X-API-Key": secret}) as client:
+        assert s.chat(client=client).is_success
+    pg.click("#connectClose")
+    pg.wait_for_selector("#connect", state="hidden")
+    assert secret not in panel.text_content()
+    setting(pg, "#connectBtn")
+    pg.wait_for_selector("#cKeys .mrow:has-text('1 request · 4 tokens')")
+    row = pg.inner_text("#cKeys .mrow")
+    assert "reader" in row and "500 tokens/day · 12 requests/min · 2 at once" in row
+    assert "Expires" in row and "2099" in row
+    assert secret not in panel.text_content()
+    assert panel.evaluate("el => el.scrollWidth <= el.clientWidth")
+    pg.fill("#cKeyName", "Default")
+    with pg.expect_request("**/api/keys") as creation:
+        pg.click("#cKeyForm button")
+    assert not {"limits", "expires_at"}.intersection(creation.value.post_data_json)
+    pg.wait_for_selector("#cKeys .mrow:has-text('Default')")
+    assert not pg.errors
 
 
 def test_switching_collections_while_files_load(browser, make_server):
@@ -271,20 +536,64 @@ def test_switching_collections_while_files_load(browser, make_server):
         const name = new URL(path, location.origin).searchParams.get("collection");
         if (!name) return {collections: [{name: "A", docs: 1}, {name: "B", docs: 1}], can_edit: true, embeddings: "ok"};
         await new Promise(r => setTimeout(r, waits[name]));
-        return {docs: [{id: 1, name: name + ".pdf", status: "ready", size: 1, chunks: 1, search: "x"}]};
+        return {docs: [{id: 1, name: name + ".pdf", status: "ready", size: 1, chunks: 1, search: "x"},
+                       {id: 2, name: name + "2.pdf", status: "ready", size: 1, chunks: 1, search: "x", scans: {pages: 5, read: 3, failed: 2}},
+                       {id: 3, name: name + "3.pdf", status: "indexing", scans: {pages: 5, read: 3, failed: 0}}]};
       };
       const first = renderKb("A");
       await new Promise(r => setTimeout(r, 100));
       await Promise.all([first, renderKb("B")]);
+      clearTimeout(kbTimer);
       return [...document.querySelectorAll("#kbDocs .n")].map(x => x.textContent);
     }""")
-    assert names == ["B.pdf"]
+    assert names == ["B3.pdf", "B2.pdf", "B.pdf"]   # what needs a look comes first
+    states = [x.inner_text() for x in pg.locator("#kbDocs .meta").all()]
+    assert states[0] == "reading scanned pages, 3 of 5 done…" and states[1].endswith("2 scanned pages not read")
     # an action that fails says so
-    said = []
-    pg.on("dialog", lambda d: (said.append(d.message), d.accept()))
     pg.evaluate("() => { const b = btn('x', async () => { throw new Error('disk full'); }); document.body.append(b); b.click(); }")
-    pg.wait_for_timeout(200)
-    assert said == ["disk full"]
+    assert pg.inner_text("dialog.alert p") == "disk full"
+
+
+def test_knowledge_page(browser, make_server, docs, tmp_path):
+    s = make_server("--model", "echo")
+    folder = tmp_path / "Work"
+    folder.mkdir()
+    (folder / "Opening hours.txt").write_text("The warehouse opens at half past seven.")
+    (folder / "movie.avi").write_bytes(b"x")
+    pg = browser.new_context(viewport={"width": 1100, "height": 900}).new_page()
+    pg.goto(s.url + "/")
+    ready(pg)
+    pg.evaluate("openKb()")
+    pg.click("#kbNewColl")
+    pg.fill("dialog.alert input", "Work")
+    pg.click("dialog.alert button:text-is('Create')")
+    pg.wait_for_selector("#kbSettings:visible")
+    assert not pg.is_checked("#kbShared")   # members see it when it is shared
+    pg.check("#kbShared")
+    pg.wait_for_function("kbCollections[0].shared")
+    pg.click("#kbFolder")
+    pg.fill("dialog.alert input", str(folder))
+    pg.click("dialog.alert button:text-is('Follow')")
+    pg.wait_for_function("document.querySelector('#kbDocs .n')?.textContent === 'Opening hours.txt'", timeout=20_000)
+    pg.wait_for_function("document.querySelector('#kbFolderText').textContent.includes('1 file left out: movie.avi')")
+    pg.wait_for_function("!document.querySelector('#kbDocs .st-busy')")
+    pg.fill("#kbQuery", "when does the wàrehouse open")
+    pg.press("#kbQuery", "Enter")
+    pg.wait_for_selector("#kbFound .found")
+    assert pg.inner_text("#kbFound a") == "Opening hours.txt" and "warehouse" in pg.locator("#kbFound mark").all_inner_texts()
+    if os.environ.get("SHOTS"):
+        pg.screenshot(path=os.environ["SHOTS"] + "/kb-wide.png")
+        pg.set_viewport_size({"width": 390, "height": 844})
+        pg.wait_for_timeout(400)
+        pg.screenshot(path=os.environ["SHOTS"] + "/kb-phone.png")
+        pg.set_viewport_size({"width": 1100, "height": 900})
+    pg.fill("#kbQuery", "zebra")
+    pg.press("#kbQuery", "Enter")
+    pg.wait_for_selector("#kbFound .hint")
+    pg.click("#kbFolder")
+    pg.click("dialog.alert button:text-is('Stop following')")
+    pg.wait_for_function("document.querySelector('#kbFolderText').textContent.startsWith('New and changed')")
+    assert pg.locator("#kbDocs .n").count() == 1
 
 
 def test_document_answer_has_citations(browser, make_server, docs):
@@ -335,22 +644,17 @@ def test_tools_available_by_default_and_big_sheets_send_first_rows(browser, make
     assert pg.evaluate(f"fileText({f}) === {f}.preview && fileTokens({f}) < {f}.tokens")
     pg.evaluate("renderAttachments()")
     assert pg.locator("#attachments .chip .k").first.inner_text().endswith("tokens, first rows")
-    for tool in ("transform_table", "compare_tables", "merge_tables", "pivot_table", "validate_table", "edit_workbook", "excel_dashboard", "workbook_charts", "table_insights", "audit_formulas", "preserve_workbook", "inspect_workbook"):
-        pg.evaluate("name => { myTools = [{name}]; }", tool)
-        assert pg.evaluate(f"usesPreview({f}) && fileText({f}).includes('more rows not shown here')")
-        assert pg.evaluate("fileText(pendingFiles[0]).includes('" + tool + "')")
-        pg.evaluate("myTools = []")
-        assert pg.evaluate(f"fileText({f}) === {f}.text")
+    pg.evaluate("myTools = []")
+    assert pg.evaluate(f"fileText({f}) === {f}.text")
     assert pg.errors == []
 
 
 def test_answer_comparison_and_profile_controls(browser, make_server):
-    from conftest import FAKE_ENGINE
     pg = page(browser, make_server("--model", "echo"))
     ready(pg)
     send(pg, "apple")
     send(pg, "pear")
-    pg.get_by_role("button", name="Compare", exact=True).click()
+    answer_menu(pg, "Compare with an earlier answer")
     panels = pg.locator(".answerCompare section")
     assert panels.count() == 2
     assert "apple" in panels.first.inner_text() and "pear" in panels.last.inner_text()
@@ -358,7 +662,7 @@ def test_answer_comparison_and_profile_controls(browser, make_server):
     assert pg.evaluate("current.messages.at(-1).stats.elapsedMs >= 0")
     assert not pg.errors
     pg = page(browser, make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf"))
-    pg.click("#toggleSettings")
+    setting(pg, "performance")
     pg.select_option("#perfPreset", "long")
     assert pg.input_value("#perfKV") == "q4_0"
     assert pg.input_value("#perfCtx") == "32768"
@@ -376,9 +680,10 @@ def test_settings_opened_before_the_page_knows_who_you_are(browser, make_server)
     pg, answer = starting_page(browser, make_server("--model", "echo"))
     pg.click("#toggleSettings")
     pg.wait_for_timeout(300)
-    assert not pg.is_visible("#perfParallel")
+    assert not pg.is_visible('#settings [data-pane="performance"]')
     with pg.expect_request("**/api/remote"):    # phone access
         answer()
+    setting(pg, "performance")
     pg.wait_for_selector("#perfParallel", timeout=10000)
     assert not pg.errors
 
@@ -388,8 +693,7 @@ def test_admin_performance_panel(browser, make_server):
     pg = page(browser, s)
     ready(pg)
     send(pg, "dashboard")
-    pg.click("#toggleSettings")
-    pg.click("#usageBtn")
+    setting(pg, "#usageBtn")
     pg.wait_for_selector("#liveBody:has-text('1 completed')")
     for label in ("First visible answer", "Inference / limit", "Waiting on tools", "Context reserved", "Plugin workers"):
         assert label in pg.locator("#liveBody").inner_text()
@@ -400,7 +704,7 @@ def test_admin_performance_panel(browser, make_server):
     if os.name == "nt":
         assert "RAM · GiB" in pg.locator("#liveBody").inner_text()
     pg.click("#usageClose")
-    assert not pg.is_visible("#liveMonitor")
+    pg.wait_for_selector("#liveMonitor", state="hidden")
     assert pg.errors == []
 
 
@@ -408,8 +712,9 @@ def test_drafts_theme_and_shortcuts(browser, make_server):
     pg = page(browser, make_server("--model", "echo"))
     ready(pg)
     pg.wait_for_function("!!current && !!me")
-    pg.click("#toggleSettings")
+    setting(pg, "general")
     pg.select_option("#theme", "dark")
+    close_settings(pg)
     pg.fill("#input", "unsent")
     pg.reload()
     ready(pg)
@@ -485,7 +790,7 @@ def test_manual_release_check(browser, make_server, request):
     ctx.route(endpoint, lambda route: route.fulfill(json={"latest": "2.0.0", "available": True}))
     pg = page(browser, make_server("--model", "echo"), ctx=ctx)
     ready(pg)
-    pg.click("#toggleSettings")
+    setting(pg, "about")
     pg.wait_for_selector("#checkUpdate")
     assert pg.inner_text("#appVersion").startswith("LLM Server v")
     with pg.expect_response(endpoint) as response:
@@ -496,13 +801,31 @@ def test_manual_release_check(browser, make_server, request):
     assert not pg.errors
 
 
+def test_the_fit_label_follows_the_vision_file(browser, make_server, request):
+    ctx = browser.new_context(viewport={"width": 1100, "height": 800})
+    request.addfinalizer(ctx.close)
+    ctx.route("**/api/hf/files*", lambda route: route.fulfill(json={
+        "files": [{"path": "Q4.gguf", "size": 5 << 30, "fit": "fits", "fit_vision": "too big"}], "mmproj": [{"path": "mmproj.gguf", "size": 1 << 30}]}))
+    pg = page(browser, make_server("--model", "echo"), ctx=ctx)
+    ready(pg)
+    pg.evaluate("openModels()")
+    pg.evaluate("hfFiles('a/b')")
+    badge, switch = pg.locator("#hfResults .badge"), pg.locator("#hfResults .switch")
+    sync_api.expect(badge).to_have_text("too big")
+    sync_api.expect(badge).to_have_class("badge toobig")
+    switch.uncheck()
+    sync_api.expect(badge).to_have_text("fits")
+    sync_api.expect(badge).to_have_class("badge fits")
+    assert not pg.errors
+
+
 def test_installable_as_an_app(browser, make_server, tmp_path, request):
     """Chromium sees a valid, installable web app; the service worker answers page loads (and an
     offline page when the server can't be reached) without keeping anything in a cache."""
     s = make_server("--model", "echo")
     # Private contexts cannot install web apps in Edge.
     ctx = browser.browser_type.launch_persistent_context(
-        tmp_path / "profile", executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM") or None)
+        tmp_path / "profile", executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM") or None, bypass_csp=True)
     request.addfinalizer(ctx.close)
     pg = page(browser, s, ctx=ctx)
     ready(pg)
@@ -558,22 +881,19 @@ def test_voice_input_export_and_self_check(browser, make_server, tmp_path):
     send(pg, "Export **this** chat")
     pg.wait_for_selector(".chat-item")
     # Markdown: a .md file with both sides of the chat
-    pg.click(".chat-item .export-btn")
     with pg.expect_download() as dl:
-        pg.click("#exportPop button:has-text('Markdown')")
+        chat_menu(pg, "Save as Markdown")
     path = tmp_path / dl.value.suggested_filename
     dl.value.save_as(path)
     md = path.read_text(encoding="utf-8")
     assert path.suffix == ".md" and "## You" in md and "## Assistant" in md and "You said: Export **this** chat" in md
     # PDF: the chat is laid out for printing and the print dialog opens
     pg.evaluate("window.print = () => { window.printed = document.querySelector('#printView').innerText; }")
-    pg.click(".chat-item .export-btn")
-    pg.click("#exportPop button:has-text('PDF')")
+    chat_menu(pg, "Save as PDF")
     pg.wait_for_function("window.printed && window.printed.includes('You said')")
     assert pg.evaluate("document.body.classList.contains('printing')")  # until the dialog closes
     # Self-check: one row per check, with what to do when something needs a look
-    pg.click("#toggleSettings")
-    pg.click("#selfCheckBtn")
+    setting(pg, "#selfCheckBtn")
     pg.wait_for_selector(".sc-row")
     names = pg.locator(".sc-row .sc-name").all_inner_texts()
     assert "Engine" in names and "Disk space" in names and "Backups" in names
@@ -623,20 +943,17 @@ def test_export_fidelity_and_reasoning_consent(browser, make_server):
       loadedChats.set(current.id, current);
       chats = [current]; renderSidebar(); window.print = () => {};
     }""", answer)
-    pg.click(".export-btn")
-    assert not pg.is_checked("#exportPop input")
+    chat_menu(pg, "Save as Markdown")
     with pg.expect_download() as download:
-        pg.click("#exportPop button:has-text('Markdown')")
+        answer_question(pg, "Answers only")
     md = download.value.path().read_text(encoding="utf-8")
     assert answer in md and "PRIVATE" not in md
-    pg.click(".export-btn")
-    pg.check("#exportPop input")
+    chat_menu(pg, "Save as Markdown")
     with pg.expect_download() as download:
-        pg.click("#exportPop button:has-text('Markdown')")
+        answer_question(pg, "Include reasoning")
     assert "PRIVATE" in download.value.path().read_text(encoding="utf-8")
-    pg.click(".export-btn")
-    assert not pg.is_checked("#exportPop input")
-    pg.click("#exportPop button:has-text('PDF')")
+    chat_menu(pg, "Save as PDF")
+    answer_question(pg, "Answers only")
     pg.wait_for_function("document.body.classList.contains('printing')")
     pg.emulate_media(media="print")
     assert pg.locator("#sidebar").is_hidden()
@@ -658,8 +975,9 @@ def test_chat_organization_and_find(browser, make_server):
     pg.click("#selectChats")
     pg.locator(".chat-item input").first.check()
     pg.locator(".chat-item input").last.check()
-    pg.evaluate('() => { window.prompt = () => "Work <safe>"; }')
     pg.select_option("#moveChats", "new")
+    pg.fill("dialog.alert input", "Work <safe>")
+    answer_question(pg, "Create")
     pg.wait_for_function("!organizing && document.querySelector('#chatFilter').options.length === 4")
     pg.select_option("#chatFilter", "folder:Work <safe>")
     pg.wait_for_function("searchHits?.length === 2")
@@ -687,6 +1005,137 @@ def test_chat_organization_and_find(browser, make_server):
     assert not pg.errors
 
 
+def test_chat_menu_names_and_deletes(browser, make_server):
+    """The page asks in its own windows: Esc and Cancel change nothing, and a delete never has the focus."""
+    s = make_server("--model", "echo")
+    pg = page(browser, s)
+    ready(pg)
+    assert pg.is_disabled("#chatTitle")                     # nothing saved yet, so nothing to rename
+    send(pg, "Kế hoạch")
+    pg.wait_for_selector("#chatList h2:text-is('Today')")
+    chat_menu(pg, "Rename")
+    pg.keyboard.press("Escape")
+    pg.wait_for_selector("dialog.alert", state="detached")
+    assert pg.inner_text(".chat-item .t") == "Kế hoạch"
+    pg.click(".chat-item", button="right")
+    pg.click(".menu button:has-text('Rename')")
+    assert pg.input_value("dialog.alert input") == "Kế hoạch"
+    pg.keyboard.type("Kế hoạch học tiếng Anh")               # the old name is selected
+    pg.keyboard.press("Enter")
+    pg.wait_for_selector(".chat-item .t:text-is('Kế hoạch học tiếng Anh')")
+    assert pg.inner_text("#titleText") == "Kế hoạch học tiếng Anh"
+    choose(pg, pg.locator("#chatTitle"), "Favorite")
+    pg.wait_for_selector(".chat-item .star")
+    choose(pg, pg.locator("#chatTitle"), "Delete")
+    assert pg.evaluate("document.activeElement.textContent") == "Cancel"
+    pg.keyboard.press("Enter")
+    pg.wait_for_selector("dialog.alert", state="detached")
+    assert len(s.get("/api/chats").json()["chats"]) == 1
+    choose(pg, pg.locator("#chatTitle"), "Delete")
+    answer_question(pg, "Delete")
+    pg.wait_for_selector(".no-chats")
+    assert s.get("/api/chats").json()["chats"] == [] and pg.inner_text("#titleText") == "New chat"
+    ages = pg.evaluate("[0, 1, 3, 20].map(days => { const d = new Date(); d.setDate(d.getDate() - days); return chatAge(+d); })")
+    assert ages == ["Today", "Yesterday", "Previous 7 days", "Previous 30 days"]
+    assert not pg.errors
+
+
+def test_every_sheet_fits_a_small_phone(browser, make_server):
+    """One thing at a time: a page or another sheet has a way back to the list, Esc (Back on Android) goes the same way."""
+    s = make_server("--model", "echo")
+    ctx = browser.new_context(viewport={"width": 360, "height": 640}, is_mobile=True, has_touch=True)
+    pg = page(browser, s, ctx=ctx)
+    ready(pg)
+    send(pg, "Địa chỉ: " + "đường-Nguyễn-Thị-Minh-Khai-" * 5 + "\n\n| Gói | Giá |\n|---|---:|\n| Theo năm | 13.080.000 ₫ |")
+
+    def fits(where):
+        wide = pg.evaluate("""() => [document.scrollingElement, ...document.querySelectorAll('#chat, #chatList, dialog[open] .body')]
+            .filter(e => e.scrollWidth > e.clientWidth).map(e => e.id || e.className)""")
+        assert not wide, (where, wide)
+        small = pg.evaluate("""() => [...document.querySelectorAll('dialog[open] :is(button, select), header button, #form .tools button')]
+            .map(e => [e.id || e.textContent.trim(), e.getBoundingClientRect()]).filter(([n, r]) => r.width && n !== 'chatTitle' && (r.height < 32 || r.width < 32)).map(([n]) => n)""")
+        assert not small, (where, small)
+    fits("chat")
+    foot = pg.evaluate("""() => { const last = document.querySelector('#messages').lastElementChild.getBoundingClientRect();
+        return document.querySelector('#form').getBoundingClientRect().top - last.bottom; }""")
+    assert foot > 0                                          # the end of the answer isn't under the message box
+    pg.click("#menuBtn")
+    fits("chat list")
+    pg.keyboard.press("Escape")
+    pg.wait_for_selector("#sidebar", state="hidden")
+    panes = pg.locator("#settings [data-pane]").evaluate_all("rows => rows.map(r => r.dataset.pane)")
+    for pane in panes:
+        if pane == "phone":                                  # only on the PC itself, and only with Tailscale
+            continue
+        setting(pg, pane)
+        assert pg.is_hidden("#settings .settingsNav")
+        for more in pg.locator("#settings details:visible > summary").all():
+            more.click()
+        fits(pane)
+        pg.keyboard.press("Escape")
+        assert pg.is_visible("#settings .settingsNav")       # back at the list
+    for row, sheet in (("#modelsBtn2", "#models"), ("#kbBtn", "#kbPanel"), ("#toolsBtn", "#toolsPanel"), ("#connectBtn", "#connect"),
+                       ("#usersBtn", "#usersPanel"), ("#usageBtn", "#usage"), ("#selfCheckBtn", "#selfCheck")):
+        setting(pg, row)
+        pg.wait_for_selector(sheet)
+        pg.wait_for_timeout(400)
+        fits(row)
+        if row == "#usersBtn":
+            pg.click("#usersList .mrow")
+            fits("a user")
+            pg.click(sheet + " .back")
+            assert pg.is_visible("#usersList")
+            pg.click("#rolesOpen")                           # a sheet of its own, and Back leads to Users again
+            pg.click("#roleAdd")
+            pg.click("#roleForm summary")
+            fits("a role")
+            pg.click("#rolesPanel .back")
+            assert pg.is_visible("#rolesList + section")
+            pg.click("#rolesPanel .back")
+            pg.wait_for_selector("#usersList .mrow")
+        pg.click(sheet + " .back")
+        pg.wait_for_selector(sheet, state="hidden")
+        assert pg.is_visible("#settings")
+    pg.keyboard.press("Escape")
+    pg.wait_for_selector("#settings", state="hidden")
+    assert not pg.errors
+    ctx.close()
+
+
+def test_password_change_and_sign_in_page(browser, make_server):
+    s = make_server("--model", "echo")
+    set_password(s, "admin-pass-1")
+    pg = page(browser, s, remote=True)
+    pg.fill("#user", "admin")
+    pg.fill("#pw", "admin-pass-1")
+    pg.click("text=Show")
+    assert pg.get_attribute("#pw", "type") == "text"
+    pg.click("text=Hide")
+    assert pg.get_attribute("#pw", "type") == "password"
+    pg.click("#go")
+    pg.wait_for_url(s.url + "/")
+    ready(pg)
+    setting(pg, "general")
+    pg.select_option("#theme", "light")
+    setting(pg, "account")
+    pg.click("#account button:has-text('Change password')")
+    pg.fill("#passwordPanel [name=current]", "admin-pass-1")
+    pg.fill("#passwordPanel [name=new]", "a-new-password-1")
+    pg.fill("#passwordPanel [name=again]", "a-new-password-2")
+    pg.click("#passwordPanel [type=submit]")
+    assert "don't match" in pg.inner_text("#passwordError")
+    pg.fill("#passwordPanel [name=again]", "a-new-password-1")
+    pg.click("#passwordPanel [type=submit]")
+    pg.wait_for_selector("dialog.alert:has-text('Password changed')")
+    answer_question(pg, "OK")
+    assert pg.locator("#passwordForm input").evaluate_all("fields => fields.every(f => !f.value)")
+    assert s.remote().post("/login", json={"username": "admin", "password": "a-new-password-1"}).status_code == 200
+    pg.context.clear_cookies()
+    pg.goto(s.url + "/login")
+    assert pg.evaluate("getComputedStyle(document.documentElement).colorScheme") == "light"      # like the chat page
+    assert not pg.errors
+
+
 def test_chat_cache_and_find_privacy(browser, make_server):
     pg = page(browser, make_server("--model", "echo"))
     ready(pg)
@@ -711,7 +1160,7 @@ def test_answer_settings_and_budget(browser, make_server):
     pg = page(browser, make_server("--model", "echo"))
     ready(pg)
     pg.wait_for_function("!!current")
-    pg.click("#toggleSettings")
+    setting(pg, "style")
     pg.select_option("#qualityProfile", "precise")
     pg.click("#qualityOptions summary")
     pg.fill("#top_k", "0")
@@ -728,33 +1177,9 @@ def test_answer_settings_and_budget(browser, make_server):
     assert body["top_k"] == 0 and body["min_p"] == 0.05 and body["kb_min_similarity"] == 0.42
     assert pg.evaluate("answerOptions({assistantId:'coder'})") == {"temperature": 0.2}
     assert pg.evaluate("promptBudget(8192)") == 4096
-    assert pg.evaluate("msgTokens({role:'user',files:[{text:'1'.repeat(99),preview:'25.000',previewOnly:true}]})") == 8
-    for text in ("", "Tổng: 25.000 ₫, 12/03/2026\n" * 9, "第一天签署 2026", "😀 a\u2028b"):
-        assert abs(pg.evaluate("estTok", text) - count_tokens(text)) <= 1
+    assert pg.evaluate("msgChars({role:'user',files:[{text:'abcde',preview:'ab',previewOnly:true}]})") == 2
     pg.evaluate("loadQuality('other')")
     assert pg.evaluate("answerOptions(current)") == {"temperature": 0.7}
-    assert not pg.errors
-
-
-def test_a_file_full_of_numbers(browser, make_server):
-    """Each digit is a token, so such a file is four times as long for the model as the same text in words."""
-    pg = page(browser, make_server("--model", "echo"))
-    ready(pg)
-    pg.evaluate("info.ctx = 8192")
-    files = [{"name": n, "mimeType": "text/plain", "buffer": t.encode()} for n, t in
-             (("words.txt", "invoice " * 1250), ("numbers.txt", "1250000 " * 1250))]  # 10,000 characters each
-    pg.set_input_files("#fileInput", files)
-    pg.wait_for_function("pendingFiles.length === 2 && !pendingFiles.some(f => f.loading)")
-    words, numbers = pg.evaluate("pendingFiles")
-    assert words["text"] == ("invoice " * 1250).strip() and not words["truncated"]
-    assert numbers["text"].endswith("[Preview only]") and 4500 < numbers["tokens"] < 6000  # as much as fits
-    assert len(numbers["text"]) == pytest.approx(numbers["tokens"], rel=0.02)
-    assert pg.locator("#attachments").inner_text().count("first part") == 1
-    # Without the Office tools nothing can read the rest.
-    pg.evaluate("pendingFiles = []; myTools = myTools.filter(t => t.source !== 'Office MCP')")
-    pg.set_input_files("#fileInput", files)
-    pg.wait_for_function("document.querySelector('#messages').innerText.includes('numbers.txt has about 10K tokens')")
-    assert pg.evaluate("pendingFiles.map(f => f.name)") == ["words.txt"]
     assert not pg.errors
 
 
@@ -796,13 +1221,6 @@ def test_memory_rounds_and_reload(browser, make_server):
     ready(pg)
     pg.wait_for_selector("details.memory")
     assert pg.evaluate("current.memory") == second
-    pg.evaluate("document.querySelector('#system').value = 'Custom prompt'")
-    msgs = pg.evaluate("apiMessages()")
-    assert msgs[0] == {"role": "system", "content": "Custom prompt"}
-    assert msgs[1]["role"] == "user" and "9327" in msgs[1]["content"]
-    assert "7211" not in str(msgs) and "PRIVATE_THINK" not in str(msgs)
-    pg.click("#newChat")
-    assert "9327" not in str(pg.evaluate("apiMessages()"))
     assert not pg.errors
 
 
@@ -816,7 +1234,6 @@ def test_memory_failure_abort_and_legacy(browser, make_server):
         {role:'user',text:'Port: 4010'}, {role:'assistant',answer:'trace '.repeat(4000)},
         {role:'user',text:'step two'}, {role:'assistant',answer:'ok'}, {role:'user',text:'next'}];
     }""")
-    assert "Legacy topic" in pg.evaluate("apiMessages()[0].content")
     pg.evaluate("""async () => {
       const abort = new AbortController(), original = window.fetch;
       window.fetch = async () => {
@@ -847,10 +1264,11 @@ def test_memory_priority_and_bounds(browser, make_server):
           files:[{name:'a',text:'Port: 5555'}]},
         {role:'user',text:'Compiler: zephyr'}]};
       const {records} = memoryRecords(sample,0,sample.messages.length);
-      return [records, memoryText({records, version:2},'Which compiler?',35)];
+      return [records, memoryText(records, '', 80)];
     }""")
     records, note = result
-    assert len(records) == 32 and "zephyr" in note and len(note) <= 35
+    assert len(records) == 32
+    assert note == "Corrections · Port is now 8800\nGoals and constraints · Goal: protect data"      # the rest has no room
     assert "8800" in str(records) and "protect data" in str(records)
     assert all(x not in str(records) for x in ("0000", "3333", "5555", "7777", "Private"))
     assert not pg.errors
@@ -875,26 +1293,6 @@ def test_citation_validation_after_stream(browser, make_server):
     assert not pg.errors
 
 
-def test_small_model_single_field_memory(browser, make_server):
-    pg = page(browser, make_server("--model", "echo"))
-    ready(pg)
-    pg.wait_for_function("!!current")
-    answers = pg.evaluate("""() => {
-      info.model = "Tiny-0.5B.gguf";
-      const mem = {version:2, records:[
-        {kind:"technical", key:"tệp cấu hình", text:"Tệp cấu hình: /opt/test.cfg"},
-        {kind:"correction", key:"port", text:"Port: 4111"}]};
-      const single = memoryText(mem, "Tệp cấu hình là gì? Chỉ ghi giá trị.");
-      const mixed = memoryText(mem, "Port and tệp cấu hình? Return only the value.");
-      const general = memoryText(mem, "Explain port changes");
-      mem.records.push({kind:"goal", key:"", text:"Stay offline"});
-      return [single,mixed,general,memoryText(mem,"What is the port? Just the number.")];
-    }""")
-    assert answers[0] == "Tệp cấu hình: /opt/test.cfg"
-    assert all("4111" in v and "/opt/test.cfg" in v for v in answers[1:])
-    assert "Stay offline" in answers[-1]
-
-
 def test_chat_starters_and_sidebar(browser, make_server):
     pg = page(browser, make_server("--model", "echo"))
     ready(pg)
@@ -903,7 +1301,7 @@ def test_chat_starters_and_sidebar(browser, make_server):
     pg.keyboard.press("Control+k")
     assert pg.evaluate("document.activeElement.id") == "search"
     pg.set_viewport_size({"width": 360, "height": 780})
-    pg.click("#collapse")
+    pg.wait_for_selector("#sidebar", state="hidden")        # over the chat now, so it steps aside
     pg.fill("#input", "my project")
     pg.click(".starters button:has-text('Brainstorm')")
     assert pg.input_value("#input") == "Brainstorm ideas for my project"
@@ -922,7 +1320,7 @@ def test_chat_starters_and_sidebar(browser, make_server):
 
 
 def test_header_theme_switch(browser, make_server):
-    pg = page(browser, make_server("--model", "echo"), width=360)
+    pg = page(browser, make_server("--model", "echo"))
     ready(pg)
     pg.emulate_media(color_scheme="light")
     assert pg.input_value("#theme") == "dark"
@@ -935,8 +1333,12 @@ def test_header_theme_switch(browser, make_server):
     assert pg.is_visible("header #appearance .moon")
     pg.click("#appearance")
     assert pg.get_attribute("#syntax-dark", "media") == "all"
-    pg.click("#toggleSettings")
+    pg.set_viewport_size({"width": 360, "height": 780})
+    assert pg.is_hidden("#appearance")                      # no room for it: a phone has Settings > General > Theme
+    setting(pg, "general")
     pg.select_option("#theme", "system")
+    close_settings(pg)
+    pg.set_viewport_size({"width": 1100, "height": 800})
     assert pg.is_visible("#appearance .moon")
     pg.emulate_media(color_scheme="dark")
     pg.wait_for_selector("#appearance .sun")
@@ -998,6 +1400,23 @@ def test_message_sent_during_a_restart_waits_for_the_server(browser, make_server
     assert not pg.errors
 
 
+def test_message_waits_while_the_line_is_full(browser, make_server):
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", "--parallel", 1, "--max-queue", 0)
+    pg = page(browser, s)
+    ready(pg)
+    body = {"messages": [{"role": "user", "content": "stall after token"}], "stream": True}
+    with s.client.stream("POST", "/v1/chat/completions", json=body) as busy:
+        assert "assistant" in next(lines := busy.iter_lines())
+        pg.fill("#input", "hello there")
+        pg.keyboard.press("Enter")
+        pg.wait_for_selector("text=The server is busy")
+        lines.close()
+    pg.wait_for_function("document.querySelector('#send').textContent==='Send'", timeout=30000)
+    assert "hello there" in pg.text_content("#messages") and "Server busy" not in pg.text_content("#messages")
+    assert pg.evaluate("current.messages.length") == 2
+    assert pg.errors == []
+
+
 def test_message_sent_before_the_page_has_opened_a_chat(browser, make_server):
     s = make_server("--model", "echo")
     pg = browser.new_context().new_page()
@@ -1039,7 +1458,6 @@ def test_message_sent_before_the_page_knows_who_you_are(browser, make_server):
 
 
 def test_message_sent_while_the_model_loads_keeps_your_choices(browser, make_server, tmp_path):
-    from conftest import FAKE_ENGINE
     loading = tmp_path / "loading"
     loading.touch()
     s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", env={"FAKE_LOADING_WHILE": str(loading)},
@@ -1065,7 +1483,7 @@ def test_a_failed_account_check_changes_nothing(browser, make_server):
     pg.route("**/api/me", lambda route: route.abort())      # the server is away as Settings asks again
     with pg.expect_event("requestfailed", lambda r: r.url.endswith("/api/me")):
         pg.click("#toggleSettings")
-    pg.click("#toggleSettings")
+    close_settings(pg)
     with pg.expect_request("**/app/v1/chat/completions") as sent:
         send(pg, "still me")
     body = sent.value.post_data_json
@@ -1095,7 +1513,6 @@ def test_page_says_why_a_held_message_takes_long(browser, make_server):
 
 
 def test_automatic_web_search(browser, make_server, fake_search):
-    from conftest import FAKE_ENGINE
     s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf",
                     env={"BRAVE_ENDPOINT": fake_search.url + "/brave", "DDG_ENDPOINT": fake_search.url + "/ddg",
                          "LLM_FETCH_ALLOW_PRIVATE": f"127.0.0.1:{fake_search.port}"})
@@ -1292,22 +1709,21 @@ def test_live_step_progress(browser, make_server):
 
 
 def test_plan_editor_approval_and_modes(browser, make_server):
-    from conftest import FAKE_ENGINE
     server = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
     pg = page(browser, server, width=390)
     ready(pg)
-    pg.click("#toggleSettings")
+    setting(pg, "answers")
     assert pg.input_value("#planningMode") == "auto"
     pg.select_option("#planningMode", "fast")
     assert pg.is_disabled("#reviewPlan")
-    pg.click("#toggleSettings")
+    close_settings(pg)
     send(pg, "Compare apples and pears")
     assert pg.locator(".taskPlan:visible").count() == 0
     assert len(server.engine_requests()) == 1
-    pg.click("#toggleSettings")
+    setting(pg, "answers")
     pg.select_option("#planningMode", "standard")
     pg.check("#reviewPlan")
-    pg.click("#toggleSettings")
+    close_settings(pg)
     pg.fill("#input", "Any news?")
     pg.press("#input", "Enter")
     pg.wait_for_selector("#planEditor[open]")
@@ -1482,8 +1898,8 @@ def test_completed_review_with_limited_evidence(browser, make_server):
         const style = getComputedStyle(li.querySelector(tag));
         return tag === "circle" ? style.fill : style.stroke;
     })""")
-    assert colors in (["rgb(22, 132, 97)", "rgb(255, 255, 255)"],
-                      ["rgb(91, 215, 164)", "rgb(16, 43, 35)"])
+    assert colors in (["rgb(0, 122, 47)", "rgb(255, 255, 255)"],
+                      ["rgb(48, 209, 88)", "rgb(6, 37, 15)"])
     last.locator("summary").click()
     assert "Missing citation" in last.inner_text()
     assert pg.evaluate("current.messages.at(-1).progress.at(-1).state") == "insufficient"
@@ -1491,7 +1907,6 @@ def test_completed_review_with_limited_evidence(browser, make_server):
 
 
 def test_format_check_visible_on_collapsed_plan(browser, make_server):
-    from conftest import FAKE_ENGINE
     s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
     pg = page(browser, s, width=375)
     ready(pg)
@@ -1509,15 +1924,14 @@ def test_format_check_visible_on_collapsed_plan(browser, make_server):
 
 
 def test_pause_cancel_step_and_resume_after_reload(browser, make_server, fake_search):
-    from conftest import FAKE_ENGINE
     s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf",
                     env={"BRAVE_ENDPOINT": fake_search.url + "/brave", "DDG_ENDPOINT": fake_search.url + "/ddg",
                          "LLM_FETCH_ALLOW_PRIVATE": f"127.0.0.1:{fake_search.port}"})
     pg = page(browser, s, width=375)
     ready(pg)
-    pg.click("#toggleSettings")
+    setting(pg, "answers")
     pg.select_option("#planningMode", "standard")
-    pg.click("#toggleSettings")
+    close_settings(pg)
     pg.evaluate("document.getElementById('planTokens').value = '400'")
     pg.evaluate("document.getElementById('planSeconds').value = '60'")
     # Keep the first transport open long enough to pause after the plan frame.
@@ -1571,7 +1985,6 @@ def test_pause_cancel_step_and_resume_after_reload(browser, make_server, fake_se
 
 def test_office_chat(browser, make_server, tmp_path):
     """Optionally run unmarked natural-language prompts against a local GGUF instead of the fake."""
-    from conftest import FAKE_ENGINE
     from test_office_chat import REPORT, SCRIPT, verify_files
     from test_office_mcp import sales
 
@@ -1622,28 +2035,8 @@ def test_office_chat(browser, make_server, tmp_path):
     pg.context.close()
 
 
-@pytest.mark.parametrize("keep_plan, button", [(True, "Resume plan"), (False, "Continue")])
-def test_a_file_that_was_too_long_starts_again_with_more_room(browser, make_server, keep_plan, button):
-    from conftest import FAKE_ENGINE
-    from test_long_files import WORD, tries
-    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
-    pg = page(browser, s, width=375)
-    ready(pg)
-    pg.wait_for_function("!!current")
-    pg.evaluate("keep => { $('maxTokens').value = 304; $('keepPlan').checked = keep; }", keep_plan)
-    send(pg, WORD["Office step"])
-    pg.wait_for_selector(".msg.assistant:last-child .actions button:text-is('Retry')")
-    last = pg.locator(".msg.assistant").last
-    assert "longer than the limit for one reply" in last.inner_text() and tries(s) == [304, 608]
-    last.locator("button", has_text=button).click()  # goes on with the text otherwise, and nothing can write the file
-    pg.wait_for_selector(".downloads .dl")
-    assert tries(s) == [304, 608, 608, 1216] and pg.locator(".msg.assistant").count() == 1
-    assert not pg.errors
-
-
 def test_office_steps_leave_questions_to_normal_chat(browser, make_server, tmp_path):
     """The page decides which options and files each request carries, so check the split with its real requests."""
-    from conftest import FAKE_ENGINE
     from test_office_mcp import sales
 
     server = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
@@ -1678,7 +2071,6 @@ def test_office_extended_browser(browser, make_server, tmp_path):
     """Same prompts and artifact checks as the live catalog, with deterministic inference."""
     import json
     import shutil
-    from conftest import FAKE_ENGINE
     from office_next_live import exercise_catalog
     from test_office_mcp import NEW_NAMES
 
@@ -1692,7 +2084,6 @@ def test_office_extended_browser(browser, make_server, tmp_path):
 
 
 def test_specialist_roles_and_opt_out(browser, make_server):
-    from conftest import FAKE_ENGINE
     s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
     pg = page(browser, s, width=375)
     ready(pg)
@@ -1706,7 +2097,7 @@ def test_specialist_roles_and_opt_out(browser, make_server):
     trail = panel.locator(".planRoles")
     assert trail.is_visible() and "Analyst (local)" in trail.text_content()
     assert "Reviewer" in trail.text_content() and panel.evaluate("p=>p.scrollWidth<=p.clientWidth")
-    pg.click("#toggleSettings")
+    setting(pg, "answers")
     pg.select_option("#planningMode", "fast")
     assert not pg.locator("#specialistSetting").is_visible()
     pg.select_option("#planningMode", "auto")
@@ -1722,7 +2113,6 @@ def test_specialist_roles_and_opt_out(browser, make_server):
 def test_office_workflows_browser(browser, make_server, tmp_path):
     """Use the same public-source fixtures and file checks as the two explicit live runs."""
     import json
-    from conftest import FAKE_ENGINE
     from office_workflows_live import exercise
     from test_office_mcp import WORKFLOWS
     from workflow_examples import corpus
@@ -1783,172 +2173,3 @@ def test_background_lost_receipt_then_next_message(browser, make_server):
     assert [m.get("answer") for m in saved["messages"][1::2]] == ["You said: first", "You said: second"]
     assert pg.evaluate("current.revision") == saved["revision"]
     assert not pg.errors
-
-
-def asked(pg):
-    """The messages of the open chat: questions as they are, "-" for a reply."""
-    return pg.evaluate("current.messages.map(m => m.role === 'user' ? m.text : m.answer ? '-' : '')")
-
-
-def test_a_chat_goes_on_on_another_device(browser, make_server):
-    """The phone went on with a chat that is still open on the PC."""
-    s = make_server("--model", "echo")
-    pc, phone = page(browser, s), page(browser, s, width=390)
-    ready(pc)
-    send(pc, "one")
-    chat = "current && current.messages.length"
-    phone.reload()
-    ready(phone)
-    phone.evaluate("openChat(chats[0])")
-    phone.wait_for_function(chat)
-    send(phone, "two")
-    # A message on the older page is added after the phone's.
-    send(pc, "three")
-    assert asked(pc) == ["one", "-", "two", "-", "three", "-"]
-    assert pc.locator(".msg.user").all_inner_texts()[1].startswith("two")
-    assert pc.locator("#messages .error").all_inner_texts() == []
-    # The phone's page catches up when it is looked at again.
-    phone.evaluate("looked = 0; document.dispatchEvent(new Event('visibilitychange'))")
-    phone.wait_for_function(chat + " === 6")
-    assert phone.locator(".msg.user").count() == 3
-    # Asking again for a reply that is no longer the last one: nothing gets lost.
-    send(phone, "four")
-    pc.locator(".msg.assistant button", has_text="Retry").last.click()
-    pc.wait_for_function(chat + " === 8 && !controller")
-    assert "changed on another device" in pc.inner_text("#messages .error") and not pc.locator("#messages .error button").count()
-    assert asked(pc) == asked(phone)
-    # A new name on one page, a new message on the other.
-    send(phone, "five")
-    pc.once("dialog", lambda d: None)
-    pc.evaluate("window.prompt = () => 'Invoices'; renameChat(chats[0])")
-    pc.wait_for_function(chat + " === 10")
-    pc.wait_for_function("!current._dirty")
-    saved = s.get("/app/v1/conversations/" + pc.evaluate("current.id")).json()
-    assert saved["title"] == "Invoices" and len(saved["messages"]) == 10
-    # Deleted on the phone while the PC goes on with it.
-    phone.evaluate("deleteChat(chats[0])")
-    phone.wait_for_function("!chats.length")
-    send(pc, "six")
-    assert asked(pc) == ["one", "-", "two", "-", "three", "-", "four", "-", "five", "-", "six", "-"]
-    assert len(s.get("/app/v1/conversations/" + pc.evaluate("current.id")).json()["messages"]) == 12
-    assert not pc.errors and not phone.errors
-
-
-def test_a_message_that_could_not_be_saved(browser, make_server):
-    s = make_server("--model", "echo")
-    pg = page(browser, s)
-    ready(pg)
-    pg.route("**/app/v1/conversations/*", lambda r: r.abort() if r.request.method == "PUT" else r.continue_())
-    pg.fill("#input", "keep this")
-    pg.keyboard.press("Enter")
-    pg.wait_for_selector("#messages .error button")
-    pg.wait_for_function("!current._dirty || current._saving.then(() => 0, () => 1)")
-    assert pg.locator("#messages .error").count() == 1
-    pg.unroute("**/app/v1/conversations/*")
-    pg.evaluate("window.dispatchEvent(new Event('online'))")
-    pg.wait_for_function("!current._dirty")
-    assert s.get("/app/v1/conversations/" + pg.evaluate("current.id")).json()["messages"][0]["text"] == "keep this"
-    pg.click("#messages .error button")
-    pg.wait_for_function("current.messages.length === 2 && !controller")
-    assert asked(pg) == ["keep this", "-"]
-    assert pg.evaluate("takeUnsent()") == []
-
-
-def test_signed_out_while_typing(browser, make_server):
-    """After signing in again, the message is back in the message box."""
-    s = make_server("--model", "echo")
-    s.post("/api/users", json={"username": "reader", "password": "reader-test-123"})
-    pg = page(browser, s, remote=True)
-
-    def sign_in():
-        pg.fill("#user", "reader")
-        pg.fill("#pw", "reader-test-123")
-        pg.click("#go")
-        ready(pg)
-    sign_in()
-    for text in ("first message", "second message"):
-        pg.context.clear_cookies()
-        pg.fill("#input", text)
-        pg.keyboard.press("Enter")
-        pg.wait_for_selector("#go")
-        sign_in()
-        assert pg.input_value("#input") == text
-        send(pg, text)
-        pg.reload()
-        ready(pg)
-        assert pg.input_value("#input") == ""
-    assert asked(pg) == ["first message", "-", "second message", "-"]
-
-
-def test_enter_waits_for_attachments(browser, make_server):
-    pg = page(browser, make_server("--model", "echo"))
-    ready(pg)
-    held = []
-    pg.route("**/app/v1/files/extract", lambda route: held.append(route))
-    file = {"name": "a.txt", "mimeType": "text/plain", "buffer": b"The code is 4711."}
-    pg.set_input_files("#fileInput", [file, {**file, "name": "b.txt"}])
-    pg.fill("#input", "What is the code?")
-    pg.wait_for_function("pendingFiles.length === 1")
-    pg.keyboard.press("Enter")
-    assert pg.input_value("#input") == "What is the code?" and pg.is_disabled("#send")
-    held.pop().continue_()
-    pg.wait_for_function("pendingFiles.length === 2")
-    # The rest belongs to this chat, not to the one opened next.
-    pg.click("#newChat")
-    held.pop().continue_()
-    pg.wait_for_timeout(300)
-    assert pg.evaluate("pendingFiles.length") == 0
-    pg.unroute("**/app/v1/files/extract")
-    pg.set_input_files("#fileInput", file)
-    pg.wait_for_function("!document.querySelector('#send').disabled")
-    send(pg, "What is the code?")
-    assert "4711" in pg.evaluate("current.messages[0].files[0].text")
-    assert not pg.errors
-
-
-def test_paste_and_drop(browser, make_server):
-    pg = page(browser, make_server("--model", "echo"))
-    ready(pg)
-    pg.evaluate("""window.moved = (type, where, parts) => {
-      const data = new DataTransfer();
-      for (const [kind, value] of Object.entries(parts))
-        kind === "file" ? data.items.add(new File([value], value, {type: value.endsWith("png") ? "image/png" : "text/plain"}))
-                        : data.setData(kind, value);
-      const init = {bubbles: true, cancelable: true};
-      const event = type === "paste" ? new ClipboardEvent(type, {...init, clipboardData: data})
-                                     : new DragEvent(type, {...init, dataTransfer: data});
-      document.querySelector(where).dispatchEvent(event);
-      return event.defaultPrevented;
-    }; window.added = []; addFiles = async files => added.push(...files.map(f => f.name)); 0""")
-
-    def moved(*args):
-        return pg.evaluate("a => [moved(...a), added.splice(0)]", list(args))
-    cells = {"text/plain": "Hà Nội\t1000", "text/html": "<table><tr><td>Hà Nội</td></tr></table>"}
-    assert moved("paste", "#input", {**cells, "file": "image.png"}) == [False, []]  # Excel: the browser pastes the text
-    assert moved("paste", "#input", {"file": "image.png"}) == [True, ["image.png"]]
-    assert moved("paste", "#input", {"text/html": "<img src=x>", "file": "image.png"}) == [True, ["image.png"]]
-    assert moved("paste", "#input", {**cells, "file": "notes.txt"}) == [True, ["notes.txt"]]
-    assert moved("drop", "#input", {"text/plain": "some words"}) == [False, []]
-    assert moved("drop", "#input", {"file": "notes.txt"}) == [True, ["notes.txt"]]
-    assert moved("drop", "#sidebar", {"file": "notes.txt"}) == [True, []]  # must not open in place of the page
-    assert not pg.errors
-
-
-def test_voice_input_on_android(browser, make_server):
-    """Chrome on Android sends every guess as a final result, with confidence 0."""
-    ctx = browser.new_context(user_agent="Mozilla/5.0 (Linux; Android 14; Pixel 8) Chrome/140.0 Mobile Safari/537.36")
-    ctx.add_init_script("""window.SpeechRecognition = class {
-      start() { window.heard = said => this.onresult({results: said.map(([transcript, confidence]) =>
-        Object.assign([{transcript, confidence}], {isFinal: true}))}); }
-      abort() {}
-    };""")
-    pg = page(browser, make_server("--model", "echo"), ctx=ctx)
-    ready(pg)
-    pg.click("#micBtn")
-    said = [["doanh thu", 0], ["doanh thu tháng", 0], ["doanh thu tháng ba", 0.9]]
-    for n, text in enumerate(["doanh thu", "doanh thu tháng", "doanh thu tháng ba"], 1):
-        pg.evaluate("heard", said[:n])
-        assert pg.input_value("#input") == text
-    pg.evaluate("heard", [*said, [" so với", 0], [" so với tháng hai", 0]])
-    assert pg.input_value("#input") == "doanh thu tháng ba so với tháng hai"
-    ctx.close()

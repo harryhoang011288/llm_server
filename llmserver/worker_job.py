@@ -1,21 +1,25 @@
 """One private job. Only JSON and explicitly staged file bytes cross the boundary."""
+import base64
 import hashlib
 import json
 from pathlib import Path
 import secrets
 import sys
 
-from .extract import extract_text, MAX_FILE_BYTES, MAX_FILE_CHARS, NoPdfText
+from .extract import extract_text, page_picture, MAX_FILE_CHARS, NoImageText, NoPdfText
+from .raw_files import MAX_FILE_BYTES
 from .workers import MEMORY
 
 
 def run(folder, request):
     if "filename" in request:
-        text = extract_text(request["filename"], (folder / "input").read_bytes())
+        data = (folder / "input").read_bytes()
+        if request.get("picture"):
+            return {"value": base64.b64encode(page_picture(request["filename"], data, request["picture"])).decode()}
         if request["index"]:
-            from .knowledge import chunk_text
-            return {"value": chunk_text(text)}
-        return {"value": text[:MAX_FILE_CHARS + 1]}
+            from .passages import index
+            return {"value": index(request["filename"], data, {int(n): text for n, text in (request.get("read") or {}).items()})}
+        return {"value": extract_text(request["filename"], data)[:MAX_FILE_CHARS + 1]}
 
     from .tool_registry import load_plugin, format_result
     from .tools import ToolContext
@@ -58,5 +62,6 @@ if __name__ == "__main__":
     try:
         response = run(folder, json.loads((folder / "request").read_bytes()))
     except BaseException as exc:
-        response = {"error": str(exc)[:500] or type(exc).__name__, "ocr": isinstance(exc, NoPdfText)}
+        response = {"error": str(exc)[:500] or type(exc).__name__, "ocr": isinstance(exc, NoPdfText),
+                    "image_ocr": isinstance(exc, NoImageText)}
     (folder / "response").write_text(json.dumps(response, ensure_ascii=False), encoding="utf-8")

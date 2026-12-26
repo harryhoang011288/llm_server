@@ -2,13 +2,13 @@
 <html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <title>LLM Chat</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/static/icon-192.png" type="image/png">
 <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
-<meta id="bar-light" name="theme-color" content="#fffefa" media="(prefers-color-scheme: light)">
-<meta id="bar-dark" name="theme-color" content="#191918" media="(prefers-color-scheme: dark)">
+<meta id="bar-light" name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta id="bar-dark" name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="LLM Chat">
@@ -21,398 +21,640 @@
 <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
-<aside id="sidebar">
+<!-- The page's icons. Use one with <svg class="icon"><use href="#i-name"/></svg>, or icon("name") in a script. -->
+<svg id="icons" aria-hidden="true">
+  <symbol id="i-sidebar" viewBox="0 0 24 24"><path d="M6 4.5h12A2.5 2.5 0 0 1 20.5 7v10a2.5 2.5 0 0 1-2.5 2.5H6A2.5 2.5 0 0 1 3.5 17V7A2.5 2.5 0 0 1 6 4.5ZM9.5 4.5v15"/></symbol>
+  <symbol id="i-compose" viewBox="0 0 24 24"><path d="M11 4.5H6.5a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V13M10 14l.7-3.2 8.2-8.2a1.4 1.4 0 0 1 2 0l.5.5a1.4 1.4 0 0 1 0 2l-8.2 8.2Z"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><path d="M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0M15.3 15.3 20 20"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="m6.5 6.5 11 11m0-11-11 11"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="m14.5 5-7 7 7 7"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><path d="m9.5 5 7 7-7 7"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="m5 15 7-7 7 7"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="m5 9 7 7 7-7"/></symbol>
+  <symbol id="i-latest" viewBox="0 0 24 24"><path d="M12 4.5v15m-6.5-6.5 6.5 6.5 6.5-6.5"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><g fill="currentColor" stroke="none"><circle cx="5.5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="18.5" cy="12" r="1.8"/></g></symbol>
+  <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3.8 2.5 5.2 5.7.8-4.1 4 1 5.7-5.1-2.7-5.1 2.7 1-5.7-4.1-4 5.7-.8Z"/></symbol>
+  <symbol id="i-star-on" viewBox="0 0 24 24"><path fill="currentColor" d="m12 3.8 2.5 5.2 5.7.8-4.1 4 1 5.7-5.1-2.7-5.1 2.7 1-5.7-4.1-4 5.7-.8Z"/></symbol>
+  <symbol id="i-pen" viewBox="0 0 24 24"><path d="m4.5 15.5-1 5 5-1L20 8a1.6 1.6 0 0 0 0-2.2L18.2 4A1.6 1.6 0 0 0 16 4ZM13.5 6.5l4 4"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 6.5h15M9.5 6V4.5a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1V6M6.5 6.5l.8 12a2 2 0 0 0 2 1.9h5.4a2 2 0 0 0 2-1.9l.8-12M10 10.5v6m4-6v6"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11m-4.5-4 4.5 4.5 4.5-4.5M5 19.5h14"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 8V7a2 2 0 0 1 2-2h3.7l2 2.5h7.3a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M7 3.5h6.5L19 9v9.5a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-13a2 2 0 0 1 2-2ZM13.5 3.8V9H19M8.5 13h7m-7 3.5h4.5"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><path d="M6 4.5h12A2.5 2.5 0 0 1 20.5 7v10a2.5 2.5 0 0 1-2.5 2.5H6A2.5 2.5 0 0 1 3.5 17V7A2.5 2.5 0 0 1 6 4.5ZM4 16.5l4.5-4.5 3.5 3.5 3-3 5 5M10.3 8.7a1.3 1.3 0 1 1-2.6 0 1.3 1.3 0 1 1 2.6 0"/></symbol>
+  <symbol id="i-camera" viewBox="0 0 24 24"><path d="M8.5 6.5 10 4.5h4l1.5 2h3a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2V8.5a2 2 0 0 1 2-2ZM15.5 12.5a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0"/></symbol>
+  <symbol id="i-clip" viewBox="0 0 24 24"><path d="m19.5 11.5-8 8a5 5 0 0 1-7-7l8.5-8.5a3.4 3.4 0 0 1 4.8 4.8l-8.3 8.3a1.7 1.7 0 0 1-2.4-2.4l7.4-7.4"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><path d="M10.5 8h7a2 2 0 0 1 2 2v8.5a2 2 0 0 1-2 2h-7a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2ZM15.5 8V5.5a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2V14a2 2 0 0 0 2 2h2"/></symbol>
+  <symbol id="i-speaker" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5l4.5 4v-13l-4.5 4ZM15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a7.8 7.8 0 0 1 0 11"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="2.5" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-retry" viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.4-5.5L19.5 9M19.5 4.5V9H15"/></symbol>
+  <symbol id="i-canvas" viewBox="0 0 24 24"><path d="M6 4.5h12A2.5 2.5 0 0 1 20.5 7v10a2.5 2.5 0 0 1-2.5 2.5H6A2.5 2.5 0 0 1 3.5 17V7A2.5 2.5 0 0 1 6 4.5ZM12 4.5v15M6.5 9h2.5m-2.5 3h2.5"/></symbol>
+  <symbol id="i-branch" viewBox="0 0 24 24"><path d="M7 8v8M7 13c0-3 10-1 10-5M9 5.5a2 2 0 1 1-4 0 2 2 0 1 1 4 0M9 18.5a2 2 0 1 1-4 0 2 2 0 1 1 4 0M19 5.5a2 2 0 1 1-4 0 2 2 0 1 1 4 0"/></symbol>
+  <symbol id="i-compare" viewBox="0 0 24 24"><path d="M5.5 4.5h3a1.5 1.5 0 0 1 1.5 1.5v12a1.5 1.5 0 0 1-1.5 1.5h-3A1.5 1.5 0 0 1 4 18V6a1.5 1.5 0 0 1 1.5-1.5ZM15.5 4.5h3A1.5 1.5 0 0 1 20 6v12a1.5 1.5 0 0 1-1.5 1.5h-3A1.5 1.5 0 0 1 14 18V6a1.5 1.5 0 0 1 1.5-1.5Z"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24"><path d="M20.5 12a8.5 8.5 0 1 1-17 0 8.5 8.5 0 1 1 17 0M3.5 12h17M12 3.5c5 5 5 12 0 17c-5-5-5-12 0-17"/></symbol>
+  <symbol id="i-book" viewBox="0 0 24 24"><path d="M12 6.5C10 5 7 4.5 3.5 4.5V18c3.5 0 6.5.5 8.5 2 2-1.5 5-2 8.5-2V4.5C17 4.5 14 5 12 6.5ZM12 6.5V20"/></symbol>
+  <symbol id="i-tool" viewBox="0 0 24 24"><path d="M14.5 6.5a4 4 0 0 1 5-2.5l-2.5 2.5 1 2.5 2.5.5 0 0a4.3 4.3 0 0 1-5.8 3.2l-6.7 6.7a2 2 0 0 1-3-3l6.7-6.7a4.2 4.2 0 0 1 2.8-3.2Z"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><path d="M10.3 3.5h3.4l.6 2.4 1.7 1 2.4-.7 1.7 3-1.8 1.7v2.2l1.8 1.7-1.7 3-2.4-.7-1.7 1-.6 2.4h-3.4l-.6-2.4-1.7-1-2.4.7-1.7-3 1.8-1.7v-2.2L3.9 9.2l1.7-3 2.4.7 1.7-1ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14A8.5 8.5 0 0 1 10 4a8.5 8.5 0 1 0 10 10Z"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><path d="M16.2 12a4.2 4.2 0 1 1-8.4 0 4.2 4.2 0 1 1 8.4 0M12 2.8v1.7m0 15v1.7M2.8 12h1.7m15 0h1.7M5.5 5.5l1.2 1.2m10.6 10.6 1.2 1.2m-13 0 1.2-1.2M17.3 6.7l1.2-1.2"/></symbol>
+  <symbol id="i-person" viewBox="0 0 24 24"><path d="M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4.5 20c.5-4 3.5-6 7.5-6s7 2 7.5 6"/></symbol>
+  <symbol id="i-people" viewBox="0 0 24 24"><path d="M12.5 8.5a3.3 3.3 0 1 1-6.6 0 3.3 3.3 0 1 1 6.6 0M2.8 19c.3-3.5 2.8-5.2 6.4-5.2s6.1 1.7 6.4 5.2M15.5 5.5a3.2 3.2 0 0 1 0 6.1M17.5 14c2.2.6 3.5 2.3 3.7 5"/></symbol>
+  <symbol id="i-chart" viewBox="0 0 24 24"><path d="M5 19.5v-6m4.7 6v-11m4.6 11V11m4.7 8.5v-15"/></symbol>
+  <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M3 12.5h4L9.5 6l4.5 12 2.5-5.5H21"/></symbol>
+  <symbol id="i-cube" viewBox="0 0 24 24"><path d="M12 3 4 7.3v9.4L12 21l8-4.3V7.3ZM4.3 7.5 12 11.7l7.7-4.2M12 11.7V21"/></symbol>
+  <symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 3.5v4.5m6-4.5v4.5M6.5 8h11v3.5a5.5 5.5 0 0 1-11 0ZM12 17v3.5"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><path d="M12.5 8.5a4.3 4.3 0 1 1-8.6 0 4.3 4.3 0 1 1 8.6 0M11.3 11.5l8.2 8M16.5 16.7l2.2-2.2"/></symbol>
+  <symbol id="i-database" viewBox="0 0 24 24"><path d="M4.5 6.2C4.5 4.7 7.9 3.5 12 3.5s7.5 1.2 7.5 2.7S16.1 8.9 12 8.9 4.5 7.7 4.5 6.2Zm0 0v11.6c0 1.5 3.4 2.7 7.5 2.7s7.5-1.2 7.5-2.7V6.2M4.5 12c0 1.5 3.4 2.7 7.5 2.7s7.5-1.2 7.5-2.7"/></symbol>
+  <symbol id="i-phone" viewBox="0 0 24 24"><path d="M9 3h6a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM11 18.2h2"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><path d="M20.5 12a8.5 8.5 0 1 1-17 0 8.5 8.5 0 1 1 17 0M12 11v5.5M12 7.7v.1"/></symbol>
+  <symbol id="i-warn" viewBox="0 0 24 24"><path d="M12 4.2 3.3 19a.8.8 0 0 0 .7 1.2h16a.8.8 0 0 0 .7-1.2ZM12 10v4.5M12 17.3v.1"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><path d="M9 6.5a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0ZM5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19.5v-15M5.5 11 12 4.5 18.5 11"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 24 24"><path d="M11 4c.8 4.8 2.7 6.7 7.5 7.5-4.8.8-6.7 2.7-7.5 7.5-.8-4.8-2.7-6.7-7.5-7.5C8.3 10.7 10.2 8.8 11 4ZM18.5 3.5c.3 1.6.9 2.2 2.5 2.5-1.6.3-2.2.9-2.5 2.5-.3-1.6-.9-2.2-2.5-2.5 1.6-.3 2.2-.9 2.5-2.5Z"/></symbol>
+  <symbol id="i-bulb" viewBox="0 0 24 24"><path d="M9.5 17.5c0-3-4-4.5-4-8.5a6.5 6.5 0 0 1 13 0c0 4-4 5.5-4 8.5ZM10 20.5h4"/></symbol>
+  <symbol id="i-code" viewBox="0 0 24 24"><path d="m7.5 7.5-4.5 4.5 4.5 4.5m9-9 4.5 4.5-4.5 4.5M13.7 5l-3.4 14"/></symbol>
+  <symbol id="i-lines" viewBox="0 0 24 24"><path d="M4.5 6.5h15M4.5 12h15M4.5 17.5h9"/></symbol>
+  <symbol id="i-gauge" viewBox="0 0 24 24"><path d="M5.5 18a8.5 8.5 0 1 1 13 0M12 13.5l3.5-4.5"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12C4.5 8 8 6 12 6s7.5 2 9.5 6c-2 4-5.5 6-9.5 6s-7.5-2-9.5-6ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0"/></symbol>
+</svg>
+
+<aside id="sidebar" aria-label="Chats">
   <div class="brand">
-    <h1><img class="brandMark" src="/static/logo.svg" width="201" height="52" alt="LLM Chat"></h1>
-    <button id="collapse" type="button" title="Close sidebar" aria-label="Close sidebar"><svg class="icon panel" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2M9 4v16"/></svg></button>
+    <h1><svg class="mark" aria-hidden="true" viewBox="0 0 46 48"><path fill-rule="evenodd" d="M12 5h22a12 12 0 0 1 12 12v9a12 12 0 0 1-12 12H20L8 48l2-10A12 12 0 0 1 0 26v-9A12 12 0 0 1 12 5ZM9 21.5a3.5 3.5 0 1 0 7 0 3.5 3.5 0 1 0-7 0M19.5 21.5a3.5 3.5 0 1 0 7 0 3.5 3.5 0 1 0-7 0M30 21.5a3.5 3.5 0 1 0 7 0 3.5 3.5 0 1 0-7 0"/></svg>LLM Chat</h1>
+    <button id="collapse" class="round" type="button" title="Hide sidebar" aria-label="Hide sidebar"><svg class="icon" aria-hidden="true"><use href="#i-sidebar"/></svg></button>
   </div>
   <div class="top">
-    <button id="newChat" title="New chat (Ctrl/⌘ + Shift + O)" class="primary" type="button"><svg class="icon plus" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg>New chat</button>
-    <div class="searchBox"><svg class="icon search" aria-hidden="true" viewBox="0 0 24 24"><path d="M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0M15 15l6 6"/></svg><input id="search" aria-label="Search saved chats" type="search" placeholder="Search chats"></div>
+    <button id="newChat" type="button" title="New chat (Ctrl/⌘ + Shift + O)"><svg class="icon" aria-hidden="true"><use href="#i-compose"/></svg>New chat</button>
+    <div class="searchBox"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input id="search" aria-label="Search saved chats" type="search" placeholder="Search chats" enterkeyhint="search"></div>
     <div class="organize">
       <select id="chatFilter" aria-label="Filter chats">
-        <option value="all">All chats</option><option value="favorites">★ Favorites</option>
-        <option value="none">Unfiled</option>
+        <option value="all">All chats</option><option value="favorites">Favorites</option>
+        <option value="none">Not in a folder</option>
       </select>
       <button type="button" id="selectChats" aria-pressed="false">Select</button>
-    </div>
-    <div id="bulkChats" hidden>
-      <div class="organize"><span id="picked" role="status"></span>
-        <button id="addStar" type="button">Favorite</button><button id="removeStar" type="button">Unstar</button>
-      </div>
-      <select id="moveChats" aria-label="Move selected chats">
-        <option value="">Move to…</option><option value="new">+ New folder</option>
-        <option value="none">Unfiled</option>
-      </select>
     </div>
     <div id="organizeError" role="alert" hidden></div>
   </div>
   <div id="chatList"></div>
+  <div id="bulkChats" hidden>
+    <span id="picked" role="status"></span>
+    <div class="bulkRow">
+      <button id="addStar" type="button">Favorite</button><button id="removeStar" type="button">Unstar</button>
+      <select id="moveChats" aria-label="Move selected chats">
+        <option value="">Move to…</option><option value="new">New folder…</option>
+        <option value="none">No folder</option>
+      </select>
+    </div>
+  </div>
   <div class="sideActions">
-    <button id="modelsBtn" type="button" title="Download and switch models"><svg class="icon cube" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2 3 7v10l9 5 9-5V7L12 2ZM3 7l9 5 9-5M12 12v10M8 4.5l9 5"/></svg>Models</button>
+    <button id="modelsBtn" type="button" title="Download and switch models"><svg class="icon" aria-hidden="true"><use href="#i-cube"/></svg>Models</button>
+    <button id="accountBtn" type="button" hidden><span class="avatar" aria-hidden="true"></span><span class="who"></span></button>
   </div>
 </aside>
 <div id="scrim"></div>
 
 <div id="col">
-  <header>
-    <button id="menuBtn" type="button" aria-label="Chats"><svg class="icon panel" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2M9 4v16"/></svg></button>
-    <span class="signal" aria-hidden="true"></span>
-    <span id="serverStatus" role="status" data-status="connecting">Connecting…</span>
-    <span id="meter" title="Context used by the last reply, and generation speed"></span>
-    <div class="preset"><svg class="icon bot" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v4M6 7h12q2 0 2 2v9q0 2-2 2H6q-2 0-2-2V9q0-2 2-2M9 12v3m6-3v3M2 12v3m20-3v3"/></svg><select aria-label="Assistant" id="assistant" title="Assistant: a saved preset with its own instructions"></select></div>
-    <button id="findOpen" type="button" aria-label="Find in this chat" title="Find in this chat"><svg class="icon search" aria-hidden="true" viewBox="0 0 24 24"><path d="M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0M15 15l6 6"/></svg></button>
-    <button id="appearance" type="button" aria-label="Toggle light or dark theme" title="Toggle light or dark theme"><svg class="icon moon" aria-hidden="true" viewBox="0 0 24 24"><path d="M21 13A9 9 0 1 1 11 3a8 8 0 0 0 10 10Z"/></svg><svg class="icon sun" aria-hidden="true" viewBox="0 0 24 24"><path d="M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/></svg></button>
-    <button id="toggleSettings" type="button" aria-label="Settings" aria-controls="settings" aria-expanded="false" title="Settings"><svg class="icon sliders" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h4m4 0h10M3 17h10m4 0h4M11 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M17 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0"/></svg></button>
-  </header>
-
-  <div id="settings">
-    <div class="planSettings">
-      <label>Answer planning
-        <select id="planningMode" aria-describedby="planningHint">
-          <option value="auto">Auto</option><option value="fast">Fast</option>
-          <option value="standard">Standard</option><option value="deep">Deep</option>
-        </select>
-      </label>
-      <p id="planningHint" class="hint"></p>
-      <label><span><input type="checkbox" id="backgroundRuns"> Keep working when I leave this chat</span></label>
-      <div class="hint">Reopen the chat to catch up. Background events are saved for up to 24 hours.</div>
-      <label><span><input type="checkbox" id="reviewPlan"> Edit and approve before running</span></label>
-      <label id="specialistSetting"><span><input type="checkbox" id="planSpecialists" checked
-        aria-describedby="specialistHint"> Use specialist roles for complex requests</span>
-        <span class="hint" id="specialistHint">Uses the same model. Analysis can add one extra pass.</span>
-      </label>
-      <details id="planLimits">
-        <summary>Recovery and limits</summary>
-        <label><span><input type="checkbox" id="keepPlan" checked> Enable pause and recovery</span></label>
-        <p class="hint">Keep up to 32 plans and tool results per account for 24 hours on this server.</p>
-        <div class="planBudgets">
-          <label>Seconds<input type="number" id="planSeconds" min="1" max="1800" placeholder="No limit"></label>
-          <label>Tokens<input type="number" id="planTokens" min="32" max="65536" placeholder="No limit"></label>
+  <div id="bars">
+    <header>
+      <button id="menuBtn" class="round glass" type="button" title="Show chats" aria-label="Show chats"><svg class="icon" aria-hidden="true"><use href="#i-sidebar"/></svg></button>
+      <div class="title">
+        <button id="chatTitle" type="button" aria-haspopup="menu" disabled><span id="titleText">New chat</span><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></button>
+        <div class="state">
+          <span class="signal" aria-hidden="true"></span>
+          <span id="serverStatus" role="status" data-status="connecting">Connecting…</span>
+          <span id="meter" title="Context used by the last reply, and generation speed"></span>
         </div>
-        <p class="hint">Per planned run, including draft and review. Fast replies skip these limits.</p>
-      </details>
-    </div>
-    <label>System prompt <textarea id="system" placeholder="You are a helpful assistant."></textarea></label>
-    <label>Answer profile · Default assistant
-      <select id="qualityProfile">
-        <option value="">Manual (existing settings)</option>
-        <option value="balanced">Balanced</option><option value="precise">Precise</option>
-        <option value="coding">Coding</option><option value="research">Research</option>
-        <option value="creative">Creative</option>
-      </select>
-    </label>
-    <label>Temperature <input id="temperature" type="number" min="0" max="2" step="0.1" value="0.7"></label>
-    <label>Max tokens <input id="maxTokens" type="number" min="16" max="32768" step="16" value="4096"></label>
-    <label><span><input type="checkbox" id="ocrInput"> Read PNG and JPEG attachments as text with Windows OCR</span></label>
-    <details id="qualityOptions">
-      <summary>Sampling and document relevance</summary>
-      <p class="hint">Saved for this model on this device. Profiles set temperature and supply guidance when no system prompt is present. Custom assistants keep their own settings. Leave fields blank for defaults.</p>
-      <div class="tools">
-        <label>Top K<input id="top_k" type="number" min="0" max="100000" step="1" placeholder="Default"></label>
-        <label>Min P<input id="min_p" type="number" min="0" max="1" step="any" placeholder="Default"></label>
-        <label>Repeat penalty<input id="repeat_penalty" type="number" min="0" max="10" step="any" placeholder="Default"></label>
-        <label>Minimum document cosine<input id="kb_min_similarity" type="number" min="-1" max="1" step="any" placeholder="Positive only"></label>
       </div>
-      <p class="hint">Higher cosine values filter more semantic hits. Tune with your embedding model. Keyword matches remain eligible.</p>
-    </details>
-    <label>Theme
-      <select id="theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select>
-    </label>
-    <label>Reasoning
-      <select id="reasoning">
-        <option value="collapse">Collapsed</option>
-        <option value="show">Expanded</option>
-        <option value="hide">Hidden</option>
-      </select>
-    </label>
-    <label>API key <input id="apiKey" type="password" placeholder="if the server needs one"></label>
-    <label>Brave Search API key
-      <input id="braveKey" type="password" placeholder="optional: without it, DuckDuckGo is used">
-    </label>
-    <div class="tools">
-      <label>Read-aloud voice <select id="voice"><option value="">Device default</option></select></label>
-      <label>Speed <input id="rate" type="number" min="0.5" max="2" step="0.1" value="1"></label>
-      <label style="flex-direction:row;align-items:center;gap:6px"><input id="autoRead" type="checkbox"> Read replies automatically</label>
-      <label id="voiceLangLabel" hidden>Voice input language <select id="voiceLang"><option value="">Device default</option></select></label>
-      <span style="flex:1"></span>
-      <button id="connectBtn" type="button">Connect an app…</button>
-      <button id="kbBtn" type="button">Knowledge base…</button>
-      <button id="toolsBtn" type="button">Tools…</button>
-      <button id="usageBtn" type="button">Usage…</button>
-      <button id="selfCheckBtn" type="button" title="Check the engine, models, disk space, backups and HTTPS">Self-check…</button>
-      <button id="modelsBtn2" class="mobile-only" type="button">Models…</button>
-    </div>
-    <div id="settingsError" class="error" role="alert" hidden></div>
-    <div id="perf" hidden>
-      <label>Replies at once
-        <select id="perfParallel"><option value="1">1 (fastest per reply)</option><option value="2">2 (recommended)</option><option value="3">3</option><option value="4">4</option></select>
-      </label>
-      <label>Context size
-        <select id="perfCtx"><option value="8192">8K</option><option value="16384">16K (recommended)</option><option value="24576">24K</option><option value="32768">32K</option><option value="65536">64K</option><option value="131072">128K</option></select>
-      </label>
-      <div id="cacheControls" hidden>
-        <label>Performance preset
-          <select id="perfPreset"><option value="">Custom</option><option value="balanced">Balanced · 16K / 2</option>
-            <option value="solo">Personal · 16K / 1</option><option value="long">Long documents · 32K / 1</option>
-            <option value="concurrent">Concurrent chat · 16K / 4 · Q8</option>
-            <option value="shared">Shared · 16K / 4 · Q4</option></select>
-        </label>
-        <label>KV cache
-          <select id="perfKV"><option value="q8_0">Q8</option><option value="q4_0">Q4 · lower memory</option>
-            <option value="f16">F16 · higher memory</option></select>
-        </label>
-        <label>Prompt cache (MiB)
-          <input id="promptMB" type="number" min="0" max="8192" step="1" placeholder="Automatic">
-        </label>
-        <div class="hint">Blank uses automatic sizing. Zero disables reuse. Q4 can reduce accuracy. Applying changes reloads the engine.</div>
+      <button id="headerNew" class="round glass" type="button" title="New chat (Ctrl/⌘ + Shift + O)" aria-label="New chat"><svg class="icon" aria-hidden="true"><use href="#i-compose"/></svg></button>
+      <div class="group glass">
+        <button id="findOpen" class="round" type="button" aria-label="Find in this chat" title="Find in this chat"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button>
+        <button id="appearance" class="round" type="button" aria-label="Toggle light or dark theme" title="Toggle light or dark theme"><svg class="icon moon" aria-hidden="true"><use href="#i-moon"/></svg><svg class="icon sun" aria-hidden="true"><use href="#i-sun"/></svg></button>
+        <button id="toggleSettings" class="round" type="button" aria-label="Settings" aria-haspopup="dialog" title="Settings (Ctrl/⌘ + ,)"><svg class="icon" aria-hidden="true"><use href="#i-gear"/></svg></button>
       </div>
-      <label id="autoCtxLabel" hidden><span><input type="checkbox" id="autoCtx"> Fit context to GPU memory</span></label>
-      <label id="adaptiveDraftLabel" hidden><span><input type="checkbox" id="adaptiveDraft"> Tune draft after idle periods</span></label>
-      <button id="perfApply" type="button">Apply</button>
-      <div class="hint" id="perfHint"></div>
-      <div id="draftRow" hidden>
-        <label style="flex-direction:row;align-items:center;gap:6px"><input id="draftOn" type="checkbox">
-          Draft model <span id="draftName" class="hint" style="margin:0"></span></label>
-        <div class="hint" id="draftHint"></div>
-      </div>
+    </header>
+    <div id="findBar" class="glass" hidden>
+      <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+      <input id="findQuery" type="search" aria-label="Find in this chat" placeholder="Find in this chat" enterkeyhint="search">
+      <span role="status" id="findCount"></span>
+      <button id="findPrev" class="round" type="button" aria-label="Previous match" title="Previous match"><svg class="icon" aria-hidden="true"><use href="#i-up"/></svg></button>
+      <button id="findNext" class="round" type="button" aria-label="Next match" title="Next match"><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></button>
+      <button id="findClose" class="round" type="button" aria-label="Close find" title="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
     </div>
-    <div class="tools">
-      <span id="appVersion"></span>
-      <button type="button" id="checkUpdate" hidden>Check for updates</button>
-      <span id="updateResult" role="status"></span>
-      <a id="releases" hidden href="https://github.com/harryhoang011288/llm_server/releases" target="_blank" rel="noopener noreferrer">Releases</a>
-    </div>
-    <div id="account"></div>
-    <div id="phone"></div>
   </div>
 
-  <div id="findBar" hidden>
-    <input id="findQuery" type="search" aria-label="Find in this chat" placeholder="Find in this chat">
-    <span role="status" id="findCount"></span>
-    <button id="findPrev" type="button" aria-label="Previous match">↑</button>
-    <button id="findNext" type="button" aria-label="Next match">↓</button>
-    <button id="findClose" type="button" aria-label="Close find">×</button>
-  </div>
-  <main id="chat"><div class="wrap" id="messages"></div></main>
+  <main id="chat">
+    <div class="welcome">
+      <svg class="mark" aria-hidden="true" viewBox="0 0 46 48"><path fill-rule="evenodd" d="M12 5h22a12 12 0 0 1 12 12v9a12 12 0 0 1-12 12H20L8 48l2-10A12 12 0 0 1 0 26v-9A12 12 0 0 1 12 5ZM9 21.5a3.5 3.5 0 1 0 7 0 3.5 3.5 0 1 0-7 0M19.5 21.5a3.5 3.5 0 1 0 7 0 3.5 3.5 0 1 0-7 0M30 21.5a3.5 3.5 0 1 0 7 0 3.5 3.5 0 1 0-7 0"/></svg>
+      <h2>How can I help?</h2>
+      <div class="starters">
+        <button type="button" data-prompt="Help me write "><span class="tile orange"><svg class="icon" aria-hidden="true"><use href="#i-pen"/></svg></span><b>Write</b><small>An email, a post or a letter</small></button>
+        <button type="button" data-prompt="Brainstorm ideas for "><span class="tile yellow"><svg class="icon" aria-hidden="true"><use href="#i-bulb"/></svg></span><b>Brainstorm</b><small>Ideas for a plan or a name</small></button>
+        <button type="button" data-prompt="Help me write code to "><span class="tile indigo"><svg class="icon" aria-hidden="true"><use href="#i-code"/></svg></span><b>Code</b><small>A script, a fix or a review</small></button>
+        <button type="button" data-prompt="Summarize the key points of the following in bullet points.&#10;&#10;"><span class="tile green"><svg class="icon" aria-hidden="true"><use href="#i-lines"/></svg></span><b>Summarize</b><small>Key points of a long text</small></button>
+      </div>
+    </div>
+    <div class="wrap" id="messages"></div>
+  </main>
 
   <footer>
-    <div class="welcome">
-      <img class="brandMark" src="/static/logo.svg" width="201" height="52" alt="LLM Chat">
-      <svg class="dawn" viewBox="0 0 540 120" aria-hidden="true">
-        <defs>
-          <linearGradient id="light" x2="0" y2="1">
-            <stop stop-color="#ff743c"/><stop offset="1" stop-color="#ffbd73"/>
-          </linearGradient>
-          <linearGradient id="horizon">
-            <stop stop-color="#eb703b" stop-opacity="0"/><stop offset=".28" stop-color="#eb703b"/>
-            <stop offset=".72" stop-color="#eb703b"/><stop offset="1" stop-color="#eb703b" stop-opacity="0"/>
-          </linearGradient>
-          <clipPath id="sky"><path d="M0 90 Q100 30 200 74 T360 70 T540 76V0H0Z"/></clipPath>
-        </defs>
-        <circle cx="270" cy="62" r="48" fill="url(#light)" clip-path="url(#sky)"/>
-        <g fill="none" stroke="url(#horizon)" stroke-width="1.3">
-          <path d="M0 90 Q100 30 200 74 T360 70 T540 76"/>
-          <path d="M0 91 Q100 35 200 77 T360 73 T540 78"/>
-          <path d="M0 92 Q100 40 200 80 T360 76 T540 80"/>
-          <path d="M0 93 Q100 45 200 83 T360 79 T540 82"/>
-          <path d="M0 94 Q100 50 200 86 T360 82 T540 84"/>
-          <path d="M0 95 Q100 55 200 89 T360 85 T540 86"/>
-          <path d="M0 96 Q100 60 200 92 T360 88 T540 88"/>
-          <path d="M0 97 Q100 65 200 95 T360 91 T540 90"/>
-          <path d="M0 98 Q100 70 200 98 T360 94 T540 92"/>
-          <path d="M0 99 Q100 75 200 101 T360 97 T540 94"/>
-          <path d="M0 100 Q100 80 200 104 T360 100 T540 96"/>
-          <path d="M0 101 Q100 85 200 107 T360 103 T540 98"/>
-        </g>
-      </svg>
-      <h2>How can I help?</h2>
-    </div>
-    <button type="button" id="latest" hidden>↓ Latest</button>
+    <button type="button" id="latest" class="round glass" hidden title="Go to the newest message" aria-label="Go to the newest message"><svg class="icon" aria-hidden="true"><use href="#i-latest"/></svg></button>
     <div id="replyStatus" role="status" hidden></div>
-    <div id="attachments"></div>
-    <form id="form">
-      <textarea id="input" aria-label="Message" placeholder="Ask anything…" title="Enter to send, Shift+Enter for a new line"></textarea>
-      <button id="attachBtn" type="button" title="Attach files (PDF, Word, Excel, text, code) or images. You can also paste or drop them." aria-label="Attach files"><svg class="icon clip" aria-hidden="true" viewBox="0 0 24 24"><path d="M20 12 11 21a6 6 0 0 1-8-9l9-9a4 4 0 0 1 6 6l-9 9a2 2 0 0 1-3-3l9-9"/></svg></button>
-      <input id="fileInput" type="file" multiple hidden
-             accept="image/*,.pdf,.docx,.pptx,.xlsx,.xlsm,.txt,.md,.markdown,.csv,.tsv,.json,.jsonl,.xml,.html,.htm,.yaml,.yml,.log,.ini,.toml,.py,.js,.ts,.jsx,.tsx,.java,.c,.cpp,.h,.hpp,.cs,.go,.rs,.rb,.php,.sh,.ps1,.bat,.sql,.css,.tex,.rst,.srt">
-    <button id="docs" type="button" aria-pressed="false"
-            title="Docs: the model may search your knowledge base (uploaded documents)">Docs<span class="st">: Off</span></button>
-      <button aria-label="Voice input" id="micBtn" type="button" aria-pressed="false" hidden
-              title="Speak instead of typing (press again to stop). Your browser turns speech into text; Chrome and Edge use their makers' online speech service for this."><svg class="icon mic" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 6a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0ZM5 11a7 7 0 0 0 14 0M12 18v4"/></svg></button>
-      <button id="send" class="primary" type="submit">Send</button>
-    </form>
-    <div class="starters">
-      <button type="button" data-prompt="Help me write "><svg class="icon pen" aria-hidden="true" viewBox="0 0 24 24"><path d="m4 15-1 6 6-1L21 8q1-1 0-2l-3-3q-1-1-2 0ZM13 6l5 5"/></svg>Write</button>
-      <button type="button" data-prompt="Brainstorm ideas for "><svg class="icon bulb" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 17c0-4-4-4-4-9a7 7 0 0 1 14 0c0 5-4 5-4 9ZM10 21h4"/></svg>Brainstorm</button>
-      <button type="button" data-prompt="Help me write code to "><svg class="icon code" aria-hidden="true" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></svg>Code</button>
-      <button type="button" data-prompt="Summarize the key points of the following in bullet points.&#10;&#10;"><svg class="icon file" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5ZM14 3v6h5M9 13h6m-6 4h4"/></svg>Summarize</button>
-    </div>
-  </footer>
-</div>
-<div id="viewer"><img alt=""></div>
-<div id="docsPop" hidden></div>
-<div id="exportPop" hidden></div>
-<div id="printView"></div>
-
-<div id="toolsPanel" class="modal">
-  <div class="panel">
-    <div class="head"><h2>Tools</h2><span class="sp"></span>
-      <button id="toolsReload" type="button" title="Read the tools folder again">Reload</button>
-      <button id="toolsClose" type="button">Close</button></div>
-    <div class="hint">Chat automatically offers the model every enabled tool the user may access.
-      Apps can request these tools with <code>server_tools</code>.
-      Choose what each member may use in Users. Add your own: put a Python file in the tools folder
-      (see README.txt there), then press Reload. Plugins run in separate workers with the server’s privileges. Only add files you trust.</div>
-    <div class="hint" id="toolsFolder"></div>
-    <div id="toolsList"></div>
-  </div>
-</div>
-
-<div id="usersPanel" class="modal">
-  <div class="panel">
-    <div class="head"><h2>Users</h2><span class="sp"></span><button id="usersClose" type="button">Close</button></div>
-    <div class="hint">Each person signs in with their own username and password and sees only their own chats.
-      Limits reset at midnight. On this PC you are always the admin.</div>
-    <div id="usersList"></div>
-    <div class="row-actions"><button id="userAdd" type="button">+ Add member</button>
-      <button id="logOpen" type="button">Activity</button></div>
-    <div id="userForm"></div>
-    <div id="adminLog" hidden></div>
-  </div>
-</div>
-
-<div id="stepPanel" class="modal">
-  <div class="panel">
-    <div class="head"><h2>Second sign-in step</h2><span class="sp"></span><button id="stepClose" type="button">Close</button></div>
-    <div id="stepBody"></div>
-  </div>
-</div>
-
-<div id="kbPanel" class="modal">
-  <div class="panel">
-    <div class="head"><h2>Knowledge base</h2><span class="sp"></span><button id="kbClose" type="button">Close</button></div>
-    <div class="hint" id="kbHint">Documents uploaded here are stored on the server. Turn on <strong>Docs</strong> in a chat
-      and the model searches them when a question needs it, citing the file and page.</div>
-    <div class="kbbar">
-      <select id="kbColl"></select>
-      <span id="kbOwner" class="kbbar">
-        <button id="kbNewColl" type="button">+ New collection</button>
-        <button id="kbDelColl" type="button">Delete collection</button>
-      </span>
-    </div>
-    <div class="drop" id="kbDrop" hidden>Drop files here or click to choose<br>
-      <small>PDF, PNG, JPEG, Word, Excel and text · Windows OCR up to 12 scanned pages</small></div>
-    <input id="kbFiles" type="file" multiple hidden
-           accept=".png,.jpg,.jpeg,.pdf,.docx,.pptx,.xlsx,.xlsm,.txt,.md,.markdown,.csv,.tsv,.json,.jsonl,.xml,.html,.htm,.yaml,.yml,.log,.ini,.toml,.py,.js,.ts,.java,.c,.cpp,.cs,.go,.rs,.rb,.php,.sh,.ps1,.sql,.tex,.rst,.srt">
-    <div id="kbDocs"></div>
-  </div>
-</div>
-
-<div id="assistants" class="modal">
-  <div class="panel">
-    <div class="head"><h2>Assistants</h2><span class="sp"></span>
-      <button id="assistantsClose" type="button">Close</button></div>
-    <div class="hint">An assistant saves instructions and a creativity setting. Each chat remembers its assistant. The model can search the web when needed if your account allows it.</div>
-    <div class="alist" id="alist"></div>
-    <button id="aNew" type="button" style="margin-top:8px">+ New assistant</button>
-    <form class="aform" id="aform" hidden>
-      <label>Name <input id="aName" required maxlength="40"></label>
-      <label>Temperature (0 = precise, 1+ = creative) <input id="aTemp" type="number" min="0" max="2" step="0.1"></label>
-      <label class="wide">Instructions <textarea id="aSystem" placeholder="You are a ..."></textarea></label>
-      <div class="row wide">
-        <span class="sp" style="flex:1"></span>
-        <button type="button" id="aDelete">Delete</button>
-        <button type="submit" class="primary">Save</button>
+    <form id="form" class="glass">
+      <div id="attachments"></div>
+      <textarea id="input" rows="1" aria-label="Message" placeholder="Ask anything…" title="Enter to send, Shift+Enter for a new line"></textarea>
+      <div class="tools">
+        <button id="attachBtn" class="round" type="button" title="Attach files (PDF, Word, Excel, text, code) or images. You can also paste or drop them." aria-label="Attach files"><svg class="icon" aria-hidden="true"><use href="#i-clip"/></svg></button>
+        <input id="fileInput" type="file" multiple hidden
+               accept="image/*,.pdf,.docx,.pptx,.xlsx,.xlsm,.txt,.md,.markdown,.csv,.tsv,.json,.jsonl,.xml,.html,.htm,.yaml,.yml,.log,.ini,.cfg,.conf,.toml,.py,.js,.ts,.jsx,.tsx,.java,.kt,.swift,.c,.cc,.cpp,.h,.hpp,.m,.cs,.go,.rs,.rb,.php,.pl,.lua,.r,.sh,.ps1,.bat,.sql,.css,.scss,.tex,.rst,.srt">
+        <input id="photoInput" type="file" accept="image/*" multiple hidden>
+        <input id="cameraInput" type="file" accept="image/*" capture="environment" hidden>
+        <button id="docs" class="pill" type="button" aria-pressed="false"
+                title="Docs: the model may search your knowledge base (uploaded documents)"></button>
+        <label class="pill preset" title="Assistant: a saved preset with its own instructions"><svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg><select aria-label="Assistant" id="assistant"></select></label>
+        <button aria-label="Voice input" id="micBtn" class="round" type="button" aria-pressed="false" hidden
+                title="Speak instead of typing (press again to stop). Your browser turns speech into text; Chrome and Edge use their makers' online speech service for this."><svg class="icon" aria-hidden="true"><use href="#i-mic"/></svg></button>
+        <button id="send" class="primary" type="submit">Send</button>
       </div>
     </form>
-  </div>
+  </footer>
 </div>
+<div id="viewer" role="dialog" aria-label="Image"><img alt=""></div>
+<div id="docsPop" class="menu" hidden></div>
+<div id="printView"></div>
 
-<div id="connect" class="modal">
+<!-- Sheets. openSheet(id) and closeSheet(id) in app-sheets.js; [data-view] parts inside one are its pages. -->
+<dialog id="settings" class="sheet" aria-label="Settings" data-heading="settingsTitle">
+  <div class="panel split">
+    <nav class="settingsNav" aria-label="Settings">
+      <div class="head"><button id="settingsClose" class="round close" type="button" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button><h2>Settings</h2></div>
+      <div class="body">
+        <div id="settingsError" class="error" role="alert" hidden></div>
+        <section class="cells"><button type="button" class="row nav me" data-pane="account"><span class="avatar" aria-hidden="true"></span><span><b class="who">Account</b><small class="role"></small></span></button></section>
+        <section class="cells">
+          <button type="button" class="row nav" data-pane="general"><span class="tile gray"><svg class="icon" aria-hidden="true"><use href="#i-gear"/></svg></span>General</button>
+          <button type="button" class="row nav" data-pane="answers"><span class="tile blue"><svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg></span>Answers</button>
+          <button type="button" class="row nav" data-pane="style"><span class="tile purple"><svg class="icon" aria-hidden="true"><use href="#i-lines"/></svg></span>Instructions and style</button>
+          <button type="button" class="row nav" data-pane="voice"><span class="tile pink"><svg class="icon" aria-hidden="true"><use href="#i-speaker"/></svg></span>Voice</button>
+        </section>
+        <section class="cells">
+          <button type="button" class="row nav" id="modelsBtn2" data-admin hidden><span class="tile indigo"><svg class="icon" aria-hidden="true"><use href="#i-cube"/></svg></span>Models</button>
+          <button type="button" class="row nav" id="kbBtn" data-admin hidden><span class="tile orange"><svg class="icon" aria-hidden="true"><use href="#i-book"/></svg></span>Knowledge base</button>
+          <button type="button" class="row nav" id="toolsBtn" data-admin hidden><span class="tile gray"><svg class="icon" aria-hidden="true"><use href="#i-tool"/></svg></span>Tools</button>
+          <button type="button" class="row nav" data-pane="web" data-admin hidden><span class="tile teal"><svg class="icon" aria-hidden="true"><use href="#i-globe"/></svg></span>Web search and key</button>
+          <button type="button" class="row nav" data-pane="database" data-admin hidden><span class="tile indigo"><svg class="icon" aria-hidden="true"><use href="#i-database"/></svg></span>SQL Server</button>
+          <button type="button" class="row nav" id="connectBtn" data-admin hidden><span class="tile blue"><svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg></span>Connect an app</button>
+          <button type="button" class="row nav" data-pane="phone" data-admin hidden><span class="tile green"><svg class="icon" aria-hidden="true"><use href="#i-phone"/></svg></span>Phone access</button>
+        </section>
+        <section class="cells">
+          <button type="button" class="row nav" id="usersBtn" data-admin hidden><span class="tile blue"><svg class="icon" aria-hidden="true"><use href="#i-people"/></svg></span>Users</button>
+          <button type="button" class="row nav" id="usageBtn"><span class="tile green"><svg class="icon" aria-hidden="true"><use href="#i-chart"/></svg></span>Usage</button>
+          <button type="button" class="row nav" data-pane="performance" data-admin hidden><span class="tile orange"><svg class="icon" aria-hidden="true"><use href="#i-gauge"/></svg></span>Performance</button>
+          <button type="button" class="row nav" id="selfCheckBtn" data-admin hidden title="Check the engine, models, disk space, backups and HTTPS"><span class="tile red"><svg class="icon" aria-hidden="true"><use href="#i-pulse"/></svg></span>Self-check</button>
+          <button type="button" class="row nav" data-pane="about"><span class="tile gray"><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg></span>About</button>
+        </section>
+      </div>
+    </nav>
+    <div class="settingsPane">
+      <div class="head"><button id="settingsBack" class="round back" type="button" aria-label="Back to Settings"><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg></button><h2 id="settingsTitle">General</h2>
+        <div class="end"><button class="round close" type="button" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div></div>
+      <div class="body">
+        <div data-view="general" data-title="General" hidden>
+          <section class="cells">
+            <label class="row"><span>Theme</span>
+              <select id="theme"><option value="system">Automatic</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
+            <label class="row"><span>Reasoning</span>
+              <select id="reasoning"><option value="collapse">Collapsed</option><option value="show">Expanded</option><option value="hide">Hidden</option></select></label>
+          </section>
+          <p class="note">Automatic follows this device's light or dark setting. Reasoning is what some models write before they answer.</p>
+          <h3>Keyboard shortcuts</h3>
+          <section class="cells">
+            <div class="row"><span>New chat</span><kbd>Ctrl/⌘ Shift O</kbd></div>
+            <label class="row"><span>Search chats</span><kbd>Ctrl/⌘</kbd><input id="searchKey" class="key" aria-label="Search shortcut" size="1" maxlength="1" autocapitalize="none"></label>
+            <label class="row"><span>Open the last answer in Canvas</span><kbd>Ctrl/⌘ Shift</kbd><input id="canvasKey" class="key" aria-label="Canvas shortcut" size="1" maxlength="1" autocapitalize="none"></label>
+            <div class="row"><span>Settings</span><kbd>Ctrl/⌘ ,</kbd></div>
+            <div class="row"><span>Message box</span><kbd>/</kbd></div>
+            <div class="row"><span>Stop a reply</span><kbd>Esc</kbd></div>
+          </section>
+        </div>
+
+        <div data-view="answers" data-title="Answers" hidden>
+          <section class="cells">
+            <label class="row"><span>Answer planning</span>
+              <select id="planningMode" aria-describedby="planningHint">
+                <option value="auto">Auto</option><option value="fast">Fast</option>
+                <option value="standard">Standard</option><option value="deep">Deep</option>
+              </select></label>
+          </section>
+          <p id="planningHint" class="note"></p>
+          <section class="cells">
+            <label class="row"><span>Edit and approve before running</span><input type="checkbox" class="switch" id="reviewPlan"></label>
+            <label class="row" id="specialistSetting"><span>Use specialist roles for complex requests
+              <small id="specialistHint">Uses the same model. Analysis can add one extra pass.</small></span>
+              <input type="checkbox" class="switch" id="planSpecialists" checked aria-describedby="specialistHint"></label>
+            <label class="row"><span>Keep working when I leave this chat
+              <small>Reopen the chat to catch up. Background events are saved for up to 24 hours.</small></span>
+              <input type="checkbox" class="switch" id="backgroundRuns"></label>
+          </section>
+          <details id="planLimits" class="more">
+            <summary>Recovery and limits</summary>
+            <section class="cells">
+              <label class="row"><span>Enable pause and recovery
+                <small>Keep up to 32 plans and tool results per account for 24 hours on this server.</small></span>
+                <input type="checkbox" class="switch" id="keepPlan" checked></label>
+              <label class="row"><span>Seconds</span><input type="number" id="planSeconds" min="1" max="1800" placeholder="No limit"></label>
+              <label class="row"><span>Tokens</span><input type="number" id="planTokens" min="32" max="65536" placeholder="No limit"></label>
+            </section>
+            <p class="note">Per planned run, including draft and review. Fast replies skip these limits.</p>
+          </details>
+        </div>
+
+        <div data-view="style" data-title="Instructions and style" hidden>
+          <h3>System prompt</h3>
+          <section class="cells"><textarea id="system" aria-label="System prompt" placeholder="You are a helpful assistant."></textarea></section>
+          <p class="note">Used by the Default assistant in every new message. Other assistants have their own instructions.</p>
+          <section class="cells">
+            <button type="button" class="row nav" id="assistantsBtn">Assistants</button>
+          </section>
+          <h3>Default assistant</h3>
+          <section class="cells">
+            <label class="row"><span>Answer profile</span>
+              <select id="qualityProfile">
+                <option value="">Manual (existing settings)</option>
+                <option value="balanced">Balanced</option><option value="precise">Precise</option>
+                <option value="coding">Coding</option><option value="research">Research</option>
+                <option value="creative">Creative</option>
+              </select></label>
+            <label class="row"><span>Temperature <small>0 is precise, 1 and above is creative.</small></span><input id="temperature" type="number" min="0" max="2" step="0.1" value="0.7"></label>
+            <label class="row"><span>Max tokens <small>The longest reply.</small></span><input id="maxTokens" type="number" min="16" max="32768" step="16" value="4096"></label>
+          </section>
+          <section class="cells">
+            <label class="row"><span>Attach PNG and JPEG files for local OCR</span><input type="checkbox" class="switch" id="ocrInput"></label>
+          </section>
+          <details id="qualityOptions" class="more">
+            <summary>Sampling and document relevance</summary>
+            <section class="cells">
+              <label class="row"><span>Top K</span><input id="top_k" type="number" min="0" max="100000" step="1" placeholder="Default"></label>
+              <label class="row"><span>Min P</span><input id="min_p" type="number" min="0" max="1" step="any" placeholder="Default"></label>
+              <label class="row"><span>Repeat penalty</span><input id="repeat_penalty" type="number" min="0" max="10" step="any" placeholder="Default"></label>
+              <label class="row"><span>Minimum document cosine</span><input id="kb_min_similarity" type="number" min="-1" max="1" step="any" placeholder="Positive only"></label>
+            </section>
+            <p class="note">Saved for this model on this device. Profiles set temperature and supply guidance when no system prompt is present. Custom assistants keep their own settings. Leave fields blank for defaults.</p>
+            <p class="note">Higher cosine values filter more semantic hits. Tune with your embedding model. Keyword matches remain eligible.</p>
+          </details>
+        </div>
+
+        <div data-view="voice" data-title="Voice" hidden>
+          <h3>Read aloud</h3>
+          <section class="cells">
+            <label class="row"><span>Voice</span><select id="voice"><option value="">Device default</option></select></label>
+            <label class="row"><span>Speed</span><input id="rate" type="number" min="0.5" max="2" step="0.1" value="1"></label>
+            <label class="row"><span>Read replies automatically</span><input id="autoRead" type="checkbox" class="switch"></label>
+          </section>
+          <section class="cells">
+            <label class="row" id="voiceLangLabel" hidden><span>Voice input language</span><select id="voiceLang"><option value="">Device default</option></select></label>
+          </section>
+        </div>
+
+        <div data-view="web" data-title="Web search and key" hidden>
+          <h3>Web search</h3>
+          <section class="cells"><label class="row stack"><span>Brave Search API key</span>
+            <input id="braveKey" type="password" autocomplete="off" placeholder="optional: without it, DuckDuckGo is used"></label></section>
+          <h3>This page</h3>
+          <section class="cells"><label class="row stack"><span>API key</span>
+            <input id="apiKey" type="password" autocomplete="off" placeholder="if the server needs one"></label></section>
+        </div>
+
+        <div data-view="database" data-title="SQL Server" hidden>
+          <form id="dbForm">
+            <section class="cells">
+              <label class="row stack"><span>Address</span><input id="dbServer" required autocapitalize="none" autocomplete="off" spellcheck="false" placeholder="server, server\instance or server,1433"></label>
+              <label class="row stack"><span>Database</span><input id="dbName" required autocapitalize="none" autocomplete="off" spellcheck="false" placeholder="its name in SQL Server"></label>
+              <label class="row stack"><span>Login</span><input id="dbUser" autocapitalize="none" autocomplete="off" spellcheck="false" placeholder="one that may only read"></label>
+              <label class="row stack"><span>Password</span><input id="dbPassword" type="password" autocomplete="new-password"></label>
+              <label class="row"><span>Encrypted connection<small>Switch it off only for an old SQL Server in your own network.</small></span><input id="dbEncrypt" type="checkbox" class="switch" checked></label>
+            </section>
+            <p class="note">Ask in a chat, and the answer comes from the live tables that you pick here. Nothing in them can be changed: a login that may do more than read is refused.</p>
+            <button id="dbConnect" type="submit" class="primary wide">Connect</button>
+          </form>
+          <p id="dbState" class="note" role="status"></p>
+          <div id="dbPick" hidden>
+            <h3>Tables that may be read</h3>
+            <div id="dbTables" class="cells checks"></div>
+            <p class="note">The fewer tables, the better the answers. Members can't ask about them until you allow it in Users, for a member or a role.</p>
+            <button id="dbSave" type="button" class="primary wide">Save</button>
+          </div>
+          <details class="more">
+            <summary>Make a read-only login</summary>
+            <p class="note">In SQL Server Management Studio, with your own password, database and tables. Without a login above, the Windows account that this server runs under signs in.</p>
+            <pre class="codebox">CREATE LOGIN llm_reader WITH PASSWORD = 'a long password';
+GO
+USE [YourDatabase];
+CREATE USER llm_reader FOR LOGIN llm_reader;
+GRANT SELECT ON dbo.Orders TO llm_reader;
+GRANT SELECT ON dbo.Customers TO llm_reader;</pre>
+          </details>
+          <section class="cells"><button id="dbRemove" type="button" class="row action danger" hidden>Remove the connection</button></section>
+        </div>
+
+        <div data-view="performance" data-title="Performance" hidden>
+          <div id="perf" hidden>
+            <section class="cells">
+              <label class="row" id="perfPresetRow" hidden><span>Performance preset</span>
+                <select id="perfPreset"><option value="">Custom</option><option value="balanced">Balanced · 16K / 2</option>
+                  <option value="solo">Personal · 16K / 1</option><option value="long">Long documents · 32K / 1</option>
+                  <option value="concurrent">Concurrent chat · 16K / 4 · Q8</option>
+                  <option value="shared">Shared · 16K / 4 · Q4</option></select></label>
+              <label class="row"><span>Replies at once</span>
+                <select id="perfParallel"><option value="1">1 (fastest per reply)</option><option value="2">2 (recommended)</option><option value="3">3</option><option value="4">4</option><option value="6">6</option><option value="8">8</option></select></label>
+              <label class="row"><span>Context size</span>
+                <select id="perfCtx"><option value="8192">8K</option><option value="16384">16K (recommended)</option><option value="24576">24K</option><option value="32768">32K</option><option value="65536">64K</option><option value="131072">128K</option></select></label>
+              <label class="row" id="autoCtxLabel" hidden><span>Fit context to GPU memory</span><input type="checkbox" class="switch" id="autoCtx"></label>
+              <label class="row" id="adaptiveDraftLabel" hidden><span>Tune draft after idle periods</span><input type="checkbox" class="switch" id="adaptiveDraft"></label>
+            </section>
+            <div id="cacheControls" hidden>
+              <section class="cells">
+                <label class="row"><span>KV cache</span>
+                  <select id="perfKV"><option value="q8_0">Q8</option><option value="q4_0">Q4 · lower memory</option>
+                    <option value="f16">F16 · higher memory</option></select></label>
+                <label class="row"><span>Prompt cache (MiB)</span><input id="promptMB" type="number" min="0" max="8192" step="1" placeholder="Automatic"></label>
+              </section>
+              <p class="note">Blank uses automatic sizing. Zero disables reuse. Q4 can reduce accuracy. Applying changes reloads the engine.</p>
+            </div>
+            <button id="perfApply" class="primary wide" type="button">Apply</button>
+            <p class="note" id="perfHint"></p>
+            <div id="draftRow" hidden>
+              <h3>Faster replies</h3>
+              <section class="cells"><label class="row"><span>Draft model <small id="draftName"></small></span><input id="draftOn" type="checkbox" class="switch"></label></section>
+              <p class="note" id="draftHint"></p>
+            </div>
+          </div>
+        </div>
+
+        <div data-view="phone" data-title="Phone access" hidden><div id="phone"></div></div>
+        <div data-view="account" data-title="Account" hidden><div id="account"></div></div>
+
+        <div data-view="about" data-title="About" hidden>
+          <div class="hero"><svg class="mark" aria-hidden="true" viewBox="0 0 46 48"><path fill-rule="evenodd" d="M12 5h22a12 12 0 0 1 12 12v9a12 12 0 0 1-12 12H20L8 48l2-10A12 12 0 0 1 0 26v-9A12 12 0 0 1 12 5ZM9 21.5a3.5 3.5 0 1 0 7 0 3.5 3.5 0 1 0-7 0M19.5 21.5a3.5 3.5 0 1 0 7 0 3.5 3.5 0 1 0-7 0M30 21.5a3.5 3.5 0 1 0 7 0 3.5 3.5 0 1 0-7 0"/></svg><strong id="appVersion">LLM Server</strong></div>
+          <section class="cells">
+            <button type="button" class="row action" id="checkUpdate" hidden>Check for updates</button>
+            <a class="row nav" id="releases" hidden href="https://github.com/harryhoang011288/llm_server/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+          </section>
+          <p class="note" id="updateResult" role="status"></p>
+        </div>
+      </div>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="toolsPanel" class="sheet" aria-labelledby="toolsTitle">
   <div class="panel">
-    <div class="head"><h2>Connect an app</h2><span class="sp"></span><button id="connectClose" type="button">Close</button></div>
-    <div class="hint">Other programs can use your model through an OpenAI-compatible or Ollama-compatible API.
-      Apps on this PC need no key; apps on other devices need an API key.</div>
-    <h3>Addresses</h3><div class="kv" id="cAddr"></div>
-    <h3>What to enter in the app</h3><div class="kv" id="cSettings"></div>
-    <h3>API keys</h3>
-    <div id="cNewKey"></div>
-    <div id="cKeys"></div>
-    <details><summary>App permissions</summary>
-      <p class="hint">Choose what this key can use. Account limits still apply. Server tools need file read and write access. MCP also needs Office tools.</p>
-      <div id="cScopes"></div>
-    </details>
-    <form class="msearch" id="cKeyForm" style="margin-top:6px">
-      <input id="cKeyName" placeholder="App name, e.g. VS Code" maxlength="40">
-      <select id="cKeyUser" title="Whose account the app uses (its limits and stats)"></select>
-      <button type="submit" class="primary">Create key</button></form>
-    <h3>Examples</h3>
-    <div class="tabs" id="cTabs"></div>
-    <code class="codebox" id="cCode"></code>
-    <div style="margin-top:6px"><button type="button" id="cCopyCode">Copy example</button></div>
+    <div class="head"><button id="toolsClose" class="round close" type="button" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button><h2 id="toolsTitle">Tools</h2>
+      <div class="end"><button id="toolsReload" class="round" type="button" title="Read the tools folder again" aria-label="Reload"><svg class="icon" aria-hidden="true"><use href="#i-retry"/></svg></button></div></div>
+    <div class="body">
+      <p class="note">Chat automatically offers the model every enabled tool the user may access. Choose what a member or a role may use in Users.</p>
+      <div id="toolsList" class="cells"></div>
+      <p class="note">Apps can request these tools with <code>server_tools</code>. Add your own: put a Python file in the tools folder
+        (see README.txt there), then press Reload. Plugins run in separate workers with the server’s privileges. Only add files you trust.</p>
+      <p class="note" id="toolsFolder"></p>
+    </div>
   </div>
-</div>
+</dialog>
 
-<div id="usage" class="modal">
+<dialog id="usersPanel" class="sheet" aria-labelledby="usersTitle">
   <div class="panel">
-    <div class="head"><h2 id="usageTitle">Usage</h2><span class="sp"></span>
-      <select id="uDays"><option value="7">Last 7 days</option><option value="30" selected>Last 30 days</option><option value="90">Last 90 days</option></select>
-      <button id="usageClose" type="button">Close</button></div>
-    <section id="liveMonitor" hidden aria-label="Server performance">
-      <div class="head"><h3>Server performance</h3><span class="sp"></span><span class="hint" id="liveStatus"></span></div>
-      <div id="liveBody"></div>
-    </section>
-    <div id="uBody"></div>
+    <div class="head"><button id="usersClose" class="round close" type="button" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button><h2 id="usersTitle">Users</h2></div>
+    <div class="body">
+      <div data-view="list" data-title="Users">
+        <div id="usersList" class="cells"></div>
+        <section class="cells">
+          <button id="userAdd" class="row action" type="button">Add member</button>
+          <button id="rolesOpen" class="row nav" type="button">Roles</button>
+          <button id="logOpen" class="row nav" type="button">Activity</button>
+        </section>
+        <p class="note">Each person signs in with their own username and password and sees only their own chats.
+          Limits reset at midnight. On this PC you are always the admin.</p>
+      </div>
+      <div data-view="form" id="userForm" hidden></div>
+      <div data-view="log" data-title="Activity" id="adminLog" hidden></div>
+    </div>
   </div>
-</div>
+</dialog>
 
-<div id="selfCheck" class="modal">
+<dialog id="rolesPanel" class="sheet" aria-labelledby="rolesTitle">
   <div class="panel">
-    <div class="head"><h2>Self-check</h2><span class="sp"></span>
-      <button id="scAgain" type="button">Check again</button>
-      <button id="scClose" type="button">Close</button></div>
-    <div class="hint">What the server checks about itself: the engine, the model, disk space, backups and, on a
-      public server, the HTTPS certificate. Anything marked needs a look says what to do.</div>
-    <div id="scList"></div>
+    <div class="head"><button id="rolesClose" class="round close" type="button" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button><h2 id="rolesTitle">Roles</h2></div>
+    <div class="body">
+      <div data-view="list" data-title="Roles">
+        <div id="rolesList" class="cells"></div>
+        <section class="cells">
+          <button id="roleAdd" class="row action" type="button">Add role</button>
+        </section>
+        <p class="note">A role says what its members may do. Set it once, then choose it for people under Users. A change counts for
+          everyone who has the role, from their next message. Only admins can manage the server.</p>
+      </div>
+      <div data-view="form" id="roleForm" hidden></div>
+    </div>
   </div>
-</div>
+</dialog>
 
-<div id="models">
+<dialog id="stepPanel" class="sheet small" aria-labelledby="stepTitle">
   <div class="panel">
-    <div class="head"><h2>Models</h2><span class="sp"></span><span class="hint" id="vramNote"></span>
-      <button id="modelsClose" type="button">Close</button></div>
-    <h3>Your models</h3>
-    <input type="search" id="filterModels" placeholder="Filter installed models" aria-label="Filter installed models">
-    <div id="localModels"></div>
-    <div class="hint" id="noModelMatches" hidden>No matching installed models</div>
-    <div id="dlSection" hidden><h3>Downloads</h3><div id="downloads"></div></div>
-    <h3>Find models on Hugging Face</h3>
-    <div class="hint">Search GGUF models, for example "Qwen3.5", "Gemma", "Llama" or "coder". Files marked
-      <span class="badge fits">fits</span> should run fully on your GPU (or, without a GPU, in RAM);
-      <span class="badge tight">tight</span> ones run partly on the CPU (slower) or barely fit in RAM.
-      Q4_K_M is a good balance of size and quality.</div>
-    <form class="msearch" id="hfForm"><input id="hfQuery" type="search" placeholder="Search models">
-      <button type="submit" class="primary">Search</button></form>
-    <div id="hfResults"></div>
+    <div class="head"><button id="stepClose" class="round close" type="button" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button><h2 id="stepTitle">Second sign-in step</h2></div>
+    <div class="body" id="stepBody"></div>
   </div>
-</div>
+</dialog>
 
-<!-- The page's script, one file per area. They share one global scope: code that runs while a file
-     loads may only use names from files above it (tools/check_page.js checks this). -->
-<dialog id="planEditor" aria-labelledby="planTitle" aria-describedby="planHelp">
-  <form method="dialog" id="planForm">
-    <h2 id="planTitle">Review your plan</h2>
-    <p id="planHelp">Edit the steps and choose which tools the assistant may use. Only listed tools will be available. The assistant may skip unnecessary steps.</p>
-    <div id="planRows"></div>
-    <button id="addAction" type="button">+ Add tool</button>
-    <div class="planActions">
-      <button id="cancelPlan" type="button">Cancel</button>
-      <button class="primary" id="approvePlan" value="approve">Approve and run</button>
+<dialog id="passwordPanel" class="sheet small" aria-labelledby="passwordTitle">
+  <div class="panel">
+    <div class="head"><button id="passwordClose" class="round close" type="button" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button><h2 id="passwordTitle">Change password</h2></div>
+    <form class="body" id="passwordForm">
+      <section class="cells">
+        <label class="row stack" id="oldPassword"><span>Current password</span><input name="current" type="password" autocomplete="current-password"></label>
+        <label class="row stack"><span>New password</span><input name="new" type="password" autocomplete="new-password" minlength="12" required placeholder="At least 12 characters"></label>
+        <label class="row stack"><span>New password again</span><input name="again" type="password" autocomplete="new-password" minlength="12" required></label>
+      </section>
+      <div class="err" id="passwordError" role="alert"></div>
+      <button type="submit" class="primary wide">Change password</button>
+    </form>
+  </div>
+</dialog>
+
+<dialog id="kbPanel" class="sheet" aria-labelledby="kbTitle">
+  <div class="panel">
+    <div class="head"><button id="kbClose" class="round close" type="button" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button><h2 id="kbTitle">Knowledge base</h2></div>
+    <div class="body">
+      <div class="kbbar">
+        <select id="kbColl" aria-label="Collection"></select>
+        <span id="kbOwner" class="kbbar">
+          <button id="kbNewColl" type="button">New collection</button>
+          <button id="kbDelColl" class="danger" type="button">Delete collection</button>
+        </span>
+      </div>
+      <section class="cells" id="kbSettings" hidden>
+        <label class="row"><span>Members may search it<small id="kbSharedText"></small></span><input type="checkbox" class="switch" id="kbShared"></label>
+        <button id="kbFolder" class="row nav" type="button"><span>Follow a folder<small id="kbFolderText"></small></span></button>
+      </section>
+      <button class="drop" id="kbDrop" type="button" hidden></button>
+      <input id="kbFiles" type="file" multiple hidden
+             accept=".png,.jpg,.jpeg,.pdf,.docx,.pptx,.xlsx,.xlsm,.txt,.md,.markdown,.csv,.tsv,.json,.jsonl,.xml,.html,.htm,.yaml,.yml,.log,.ini,.cfg,.conf,.toml,.py,.js,.ts,.jsx,.tsx,.java,.kt,.swift,.c,.cc,.cpp,.h,.hpp,.m,.cs,.go,.rs,.rb,.php,.pl,.lua,.r,.sh,.ps1,.bat,.sql,.css,.scss,.tex,.rst,.srt">
+      <form class="searchBox" id="kbTry" hidden><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input id="kbQuery" type="search" placeholder="Try a search in this collection" aria-label="Try a search in this collection" maxlength="1000" enterkeyhint="search"></form>
+      <div id="kbFound" aria-live="polite"></div>
+      <div id="kbDocs"></div>
+      <p class="note" id="kbHint">Documents uploaded here are stored on the server. Turn on <strong>Docs</strong> in a chat
+        and the model searches them when a question needs it, citing the file and page.</p>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="assistants" class="sheet" aria-labelledby="assistantsTitle">
+  <div class="panel">
+    <div class="head"><button id="assistantsClose" class="round close" type="button" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button><h2 id="assistantsTitle">Assistants</h2></div>
+    <div class="body">
+      <div data-view="list" data-title="Assistants">
+        <div class="cells" id="alist"></div>
+        <section class="cells"><button id="aNew" class="row action" type="button">New assistant</button></section>
+        <p class="note">An assistant saves instructions and a creativity setting. Each chat remembers its assistant. The model can search the web when needed if your account allows it.</p>
+      </div>
+      <form data-view="form" id="aform" hidden>
+        <section class="cells">
+          <label class="row"><span>Name</span><input id="aName" required maxlength="40" placeholder="Name"></label>
+          <label class="row"><span>Temperature <small>0 is precise, 1 and above is creative.</small></span><input id="aTemp" type="number" min="0" max="2" step="0.1"></label>
+        </section>
+        <h3>Instructions</h3>
+        <section class="cells"><textarea id="aSystem" aria-label="Instructions" placeholder="You are a ..."></textarea></section>
+        <button type="submit" class="primary wide">Save</button>
+        <section class="cells"><button type="button" class="row action danger" id="aDelete">Delete assistant</button></section>
+      </form>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="connect" class="sheet" aria-labelledby="connectTitle">
+  <div class="panel">
+    <div class="head"><button id="connectClose" class="round close" type="button" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button><h2 id="connectTitle">Connect an app</h2></div>
+    <div class="body">
+      <p class="note">Other programs can use your model through an OpenAI-compatible or Ollama-compatible API.
+        Apps on this PC need no key; apps on other devices need an API key.</p>
+      <h3>What to enter in the app</h3><div class="cells kv" id="cSettings"></div>
+      <h3>Addresses</h3><div class="cells kv" id="cAddr"></div>
+      <h3>API keys</h3>
+      <div id="cNewKey"></div>
+      <div id="cKeys" class="cells"></div>
+      <h3>New key</h3>
+      <form id="cKeyForm">
+        <section class="cells">
+          <label class="row"><span>App name</span><input id="cKeyName" placeholder="e.g. VS Code" maxlength="40" required></label>
+          <label class="row" id="cKeyUserRow"><span>Account <small>Its limits and stats apply.</small></span><select id="cKeyUser"></select></label>
+        </section>
+        <details class="more"><summary>App permissions</summary>
+          <div id="cScopes" class="cells checks"></div>
+          <p class="note">Choose what this key can use. Account limits still apply. Server tools need file read and write access. MCP also needs Office tools.</p>
+        </details>
+        <details id="cLimits" class="more"><summary>Key limits and expiration</summary>
+          <section class="cells">
+            <label class="row"><span>Tokens per day</span><input type="number" name="tokens_per_day" min="1" max="1000000000000" placeholder="No limit"></label>
+            <label class="row"><span>Requests per minute</span><input type="number" name="requests_per_minute" min="1" max="1000000000000" placeholder="No limit"></label>
+            <label class="row"><span>Concurrent requests</span><input type="number" name="concurrent" min="1" max="1000000000000" placeholder="No limit"></label>
+            <label class="row"><span>Expires (your local time)</span><input type="datetime-local" id="cExpires"></label>
+          </section>
+          <p class="note">Leave fields blank to skip extra restrictions. Account limits still apply.</p>
+        </details>
+        <button type="submit" class="primary wide">Create key</button>
+      </form>
+      <h3>Examples</h3>
+      <div class="tabs" id="cTabs"></div>
+      <code class="codebox" id="cCode"></code>
+      <button type="button" id="cCopyCode">Copy example</button>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="usage" class="sheet large" aria-labelledby="usageTitle">
+  <div class="panel">
+    <div class="head"><button id="usageClose" class="round close" type="button" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button><h2 id="usageTitle">Usage</h2>
+      <div class="end"><select id="uDays" class="pop" aria-label="Period"><option value="7">7 days</option><option value="30" selected>30 days</option><option value="90">90 days</option></select></div></div>
+    <div class="body">
+      <div id="uBody"></div>
+      <section id="liveMonitor" hidden aria-label="Server performance">
+        <div class="lead"><h3>Server performance</h3><span class="hint" id="liveStatus"></span></div>
+        <div id="liveBody"></div>
+      </section>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="selfCheck" class="sheet" aria-labelledby="selfCheckTitle">
+  <div class="panel">
+    <div class="head"><button id="scClose" class="round close" type="button" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button><h2 id="selfCheckTitle">Self-check</h2>
+      <div class="end"><button id="scAgain" class="round" type="button" title="Check again" aria-label="Check again"><svg class="icon" aria-hidden="true"><use href="#i-retry"/></svg></button></div></div>
+    <div class="body">
+      <div id="scList"></div>
+      <p class="note">What the server checks about itself: the engine, the model, disk space, backups and, on a
+        public server, the HTTPS certificate. Anything marked needs a look says what to do.</p>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="models" class="sheet" aria-labelledby="modelsTitle">
+  <div class="panel">
+    <div class="head"><button id="modelsClose" class="round close" type="button" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button><h2 id="modelsTitle">Models</h2></div>
+    <div class="body">
+      <div class="searchBox" id="filterBox"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="filterModels" placeholder="Filter installed models" aria-label="Filter installed models"></div>
+      <div class="lead"><h3>Your models</h3><span class="hint" id="vramNote"></span></div>
+      <div id="localModels" class="cells"></div>
+      <p class="note" id="noModelMatches" hidden>No matching installed models</p>
+      <div id="dlSection" hidden><h3>Downloads</h3><div id="downloads" class="cells"></div></div>
+      <h3>Find models on Hugging Face</h3>
+      <form class="searchBox" id="hfForm"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input id="hfQuery" type="search" placeholder="Search models" aria-label="Search models on Hugging Face" enterkeyhint="search">
+        <button type="submit" class="primary">Search</button></form>
+      <div id="hfResults"></div>
+      <p class="note">Search GGUF models, for example "Qwen3.5", "Gemma", "Llama" or "coder". Files marked
+        <span class="badge fits">fits</span> should run fully on your GPU (or, without a GPU, in RAM);
+        <span class="badge tight">tight</span> ones run partly on the CPU (slower) or barely fit in RAM.
+        Q4_K_M is a good balance of size and quality.</p>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="planEditor" class="sheet small" aria-labelledby="planTitle" aria-describedby="planHelp">
+  <form method="dialog" id="planForm" class="panel">
+    <div class="head"><button id="cancelPlan" class="round close" type="button" aria-label="Cancel"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button><h2 id="planTitle">Review your plan</h2></div>
+    <div class="body">
+      <div id="planRows" class="cells"></div>
+      <section class="cells"><button id="addAction" class="row action" type="button">Add tool</button></section>
+      <p class="note" id="planHelp">Edit the steps and choose which tools the assistant may use. Only listed tools will be available. The assistant may skip unnecessary steps.</p>
+      <button class="primary wide" id="approvePlan" value="approve">Approve and run</button>
     </div>
   </form>
 </dialog>
+
+<dialog id="canvas" class="sheet full" aria-labelledby="canvasHeading">
+  <div class="panel">
+    <div class="head"><button id="canvasClose" class="round close" type="button" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button><h2 id="canvasHeading">Canvas</h2>
+      <div class="end"><button id="canvasExport" class="round" type="button" title="Download" aria-label="Download"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg></button>
+        <button id="canvasSave" class="primary" type="button">Save</button></div></div>
+    <div class="body">
+      <div class="canvasRow">
+        <select id="canvasMode" class="pop" aria-label="Editor mode">
+          <option value="md">Markdown</option><option value="txt">Code / text</option>
+          <option value="csv">Table and chart</option>
+        </select>
+        <select id="canvasSource" class="pop" aria-label="Preview source"></select>
+        <span id="canvasStatus" role="status"></span>
+      </div>
+      <div class="canvasPanes">
+        <textarea id="canvasText" aria-label="Canvas editor" spellcheck="false" maxlength="200000"></textarea>
+        <section id="canvasPreview" class="md" aria-label="Preview"></section>
+      </div>
+    </div>
+  </div>
+</dialog>
+
+<!-- The page's script, one file per area. They share one global scope: code that runs while a file
+     loads may only use names from files above it (tools/check_page.js checks this). -->
 <script src="/static/app-core.js"></script>
+<script src="/static/app-sheets.js"></script>
 <script src="/static/app-experience.js"></script>
 <script src="/static/app-organize.js"></script>
 <script src="/static/app-progress.js"></script>
@@ -425,32 +667,12 @@
 <script src="/static/app-knowledge.js"></script>
 <script src="/static/app-tools.js"></script>
 <script src="/static/app-connect.js"></script>
+<script src="/static/app-database.js"></script>
 <script src="/static/app-usage.js"></script>
 <script src="/static/app-selfcheck.js"></script>
 <script src="/static/app-models.js"></script>
+<script src="/static/app-roles.js"></script>
 <script src="/static/app-accounts.js"></script>
-<dialog id="canvas" aria-labelledby="canvasHeading">
-  <div class="canvasRow">
-    <strong id="canvasHeading">Canvas</strong>
-    <select id="canvasMode" aria-label="Editor mode">
-      <option value="md">Markdown</option><option value="txt">Code / text</option>
-      <option value="csv">Table and chart</option>
-    </select>
-    <select id="canvasSource" aria-label="Preview source"></select>
-    <button id="canvasExport">Download</button>
-    <button id="canvasSave" class="primary">Save in chat</button>
-    <button id="canvasClose">Close</button>
-  </div>
-  <div class="canvasPanes">
-    <textarea id="canvasText" aria-label="Canvas editor" spellcheck="false" maxlength="200000"></textarea>
-    <section id="canvasPreview" class="md" aria-label="Preview"></section>
-  </div>
-  <div class="canvasRow">
-    <span id="canvasStatus" role="status"></span>
-    <label>Ctrl/⌘ + Shift + <input id="canvasKey" aria-label="Canvas shortcut" size="1" maxlength="1"> opens the last answer</label>
-    <label>Ctrl/⌘ + <input id="searchKey" aria-label="Search shortcut" size="1" maxlength="1"> searches chats</label>
-  </div>
-</dialog>
 <script src="/static/app-workspace.js"></script>
 <script src="/static/app-main.js"></script>
 </body>

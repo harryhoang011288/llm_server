@@ -8,11 +8,10 @@ and Linux (Ubuntu 22.04/24.04, server or desktop mode). Ships as single-file ins
 
 > Current source uses data format 2. The v1.0.0 tag uses format 1.
 > Review [upgrade and recovery](INSTALL.md#updates-and-recovery) before testing with old data.
-> Sections 24–27 of TECHNICAL.md record historical tests and development plans.
 
 This file is the map and the rules. Details live in **TECHNICAL.md** (repo root; the installers
 don't ship it): API reference §7, streaming §8, tools §9, layout §6.1, config keys §16, Linux §23,
-cleanup history §26, historical roadmap §27, GitHub history §29. Update it with the code it describes.
+measurements §22 and §24–26, reasons and ideas §27. Update it with the code it describes.
 Start with [README](README.md), [installation](INSTALL.md), [answer plans](ANSWER_PLANS.md) and [Office MCP](OFFICE_MCP.md).
 
 ## Commands
@@ -41,24 +40,16 @@ server: `accounts.db` lives next to it.
   `<data>/tools/*.py`), admin on/off + per-member; **app tools** (OpenAI `tools`, Ollama `tools`) pass
   through and come back as `tool_calls`. **Office tools** bundled in `office_tools/`: `make_file`
   (docx/xlsx/pptx from Markdown, download button), `analyze_table` (exact sums/group/pivot over an
-  attached xlsx/csv), opt-in `transform_table` and `compare_tables` (full file exports),
-  opt-in `merge_tables`, `pivot_table` and `validate_table` (Excel reports),
-  opt-in `edit_workbook` (XLSX copies, safe templates and formatting),
-  opt-in `excel_dashboard` and `excel_template` (business reports and blank templates),
-  opt-in `inspect_workbook` (8J),
-  opt-in `preserve_workbook` (8K),
-  opt-in `audit_formulas` (8L),
-  opt-in `table_insights` (8M),
-  opt-in `workbook_charts` (8N),
+  attached xlsx/csv),
   `convert_units` (pint), `convert_currency` (free rates feed, needs web).
 - **Web search** (Brave with a key, else DuckDuckGo) and **knowledge base** (embeddings + FTS5, RRF),
   both as tools the model chooses to call; cited as [n].
-- **Accounts**: the PC is admin without login; members with passwords, private chats, daily limits.
+- **Accounts**: the PC is admin without login; members with passwords, private chats, daily limits of their own or from a named role.
 - **APIs**: OpenAI-compatible `/v1/*`, Ollama-compatible `/api/*`; per-app keys owned by a user.
 - **Server mode**: Windows services via WinSW (or systemd on Linux) + Caddy HTTPS, proxy port 8001,
   VRAM/RAM presets, separate data folder, daily backups, 12-char passwords, persisted lockouts.
 - **CPU mode**: no `nvidia-smi` (or `--cpu`) → CPU engine build, `device: "cpu"`, `CPU_PRESETS`.
-- **Ops**: model manager (HF search, fit labels, resumable downloads), 1–4 inference slots (default 2), usage stats,
+- **Ops**: model manager (HF search, fit labels, resumable downloads), 1–8 replies at once (default 2), usage stats,
   watchdogs, boot task, tray (Windows), Tailscale / LAN access, self-check page (`/api/selfcheck`).
 - **Draft model** (speculative decoding): Qwen3.5 0.8B guesses ahead for the main model; installed on
   12 GB+ GPU presets, used only where it helps (`draft.plan()` says why not).
@@ -67,158 +58,46 @@ server: `accounts.db` lives next to it.
 
 Python 3.10+ (FastAPI, uvicorn, httpx, sqlite3/FTS5, numpy, pypdf, python-docx, openpyxl, pystray);
 engine = official llama.cpp release binaries (CUDA or CPU; names in `engine_asset_names`), run as
-child processes on free localhost ports plus a second `--embeddings` instance (nomic-embed v1.5 Q8);
+child processes on free localhost ports plus a second `--embeddings` instance (bekko-embedding-v1-a25m Q8);
 default model Qwen3.5-9B Q4_K_M + mmproj; frontend vanilla JS,
 no build step, vendored libs; Windows glue PowerShell 5.1; Linux glue bash + systemd. Only the
 llama.cpp engine (and `echo` for tests) is supported.
 
-## File structure
+## Where things are
 
-```
-llm_server.py            Entry point the installers run (serve, chat, set-password, ...). Imports llmserver/ and
-                         re-exports every name, so `llm_server.<name>` (tests, scripts) keeps working.
-llmserver/               The application, one module per area:
-  backends.py              Backend, Echo, LlamaServer + _ENGINES, ModelHolder (bg load + engine watchdog)
-  draft.py                 Draft model: GGUF header reading, plan() (use it or why not), engine flags
-  selfcheck.py             The self-check's checks (engine, model, draft, embeddings, disk, backups, HTTPS)
-  websearch.py             Brave/DuckDuckGo, safe_get + public_ip (SSRF guard), WEB_TOOL
-  knowledge.py             KnowledgeBase, chunk_text, docs_tool
-  grounding.py             bounded document ranking, local follow-ups, excerpt filtering and compact evidence
-  tools.py                 Tool limits, Tool, ToolContext, AttachedFile
-  tool_files.py            FileStore (files tools read and write)
-  builtin_tools.py         calculator, get_datetime, read_url
-  tool_registry.py         plugin loading (data folder + office_tools/), ToolRegistry
-  tool_loop.py             stream_with_tools (server + app tool rounds): class Reply, one method per step of a reply
-  office_route.py          Which Office steps a request asks for, by its words (rules)
-  office_menu.py           Requests no rule knows: the model picks one action from a short menu
-  office_inputs.py         The inputs of a step: what the host knows, what the model fills in, one function per operation
-  office_chat.py           OfficeChat: runs those steps in a chat and writes the answer
-  scheduler.py             Workflow admission and per-round model permits
-  admission.py             Weighted rotation and shared context estimates
-  workers.py, worker_job.py  Disposable document and plugin workers
-  chat_context.py          Saved memory ranking and prompt budgets
-  generation.py            Typed events and shared execution for all chat protocols
-  chat_service.py          Shared chat policy, tool selection and plan preparation
-  api_app.py               First-party chat and background generation
-  conversations.py         Model transcript from a saved conversation revision
-  runs.py                  Owner-scoped replay journal and background tasks
-  turns.py                 Atomic saved turns, attachments, independent assistant results
-  app_events.py            Versioned event envelope and task outcomes
-  quota.py                 Daily credits, per-round accounting and key limits
-  scopes.py                App key grants and request checks
-  routing.py               Model capabilities and optional text inference peer
-  extract.py               extract_text (PDF/DOCX/XLSX/text)
-  models.py                hardware, VRAM/CPU presets, engine release picking, ModelManager (HF)
-  accounts.py              passwords, Accounts, Auth (sessions, keys, cross-site/proxy checks)
-  second_step.py           codes from an authenticator app and recovery codes for sign-in
-  audit.py                 the admin log: a new endpoint that changes something for admins needs a name in ACTIONS
-  chat_store.py, chat_search.py  saved chats as one row per message, and the words a search reads
-  backups.py, stats.py, embeddings.py (EmbedHolder), ollama.py (format helpers)
-  api.py                   build_app(): puts the app together from the parts
-  api_guard.py             who may call what (guard), request size, other websites
-  api_usage.py             Usage: daily limits and accounting of each request
-  api_requests.py, api_engines.py  what a request names (files, tools); waiting for a loading model, embeddings
-  api_monitor.py           /health, live numbers, /metrics
-  api_accounts.py          sign-in, /api/me, chats, users, API keys, stats, the page itself
-  api_second_step.py       turning the second sign-in step on and off
-  api_kb.py, api_files.py  knowledge base endpoints; /v1/files/extract and each account's files
-  api_chat.py              OpenAI-compatible /v1/chat/completions, /v1/models, /v1/embeddings
-  api_ollama.py            Ollama-compatible /api/*
-  api_admin.py             admin areas: tools, settings (incl. draft), self-check, connect/remote, backups, model manager
-                           (each api_*.py has register(app, deps); deps = the shared objects and helpers)
-  settings.py              every setting once; cli.py, supervise.py, takeover.py and the page's settings read this table
-  cli.py                   terminal chat, set-password, main() and the CLI modes
-  server.py                uvicorn's part: handing the port to an update, stopping without cutting replies off
-  takeover.py              keeps the engines running during an update (Windows PC): offer, wish/recipe (same engine?), take
-  handover.py              keeps the port open during an update: Door (accepts connections), the installers' helper
-  state.py                 objects set at start (KB, TOOLS, FILES, SETTINGS, READ_URL_ANY):
-                           always `from . import state as shared` and `shared.KB`, never `from .state import KB`
-  setup_info.py            engine-pick, recommend, hardware, vision for the installers (standard library only)
-  paths.py                 HERE = the app folder (static/, office_tools/, default data paths)
-office_tools/*.py        Bundled server tools in plugin format, loaded as built-ins (make_file, analyze_table, spreadsheets, reports, workbook, dashboard, inspection, preserve, audit, insights, charts, convert)
-                         _numbers.py: whether a dot marks thousands (25.000 in Vietnamese) and what separates the cells of a CSV file;
-                         read numbers in tables only through it
-static/index.html        Chat page markup with all panels (Settings, Models, Knowledge, Users, Connect, Usage, Assistants)
-static/app.css           The chat page's styles; it and the scripts are served with Cache-Control: no-cache
-static/app-*.js          The chat page's script, one classic script per area, loaded in the order index.html lists:
-                         core (storage, state, helpers, api()), experience, organize, messages, memory, send, voice (speech input), export
-                         (Markdown/PDF), settings, knowledge, tools, connect, usage, selfcheck, models, accounts,
-                         main (start-up). One global scope: code that runs
-                         while a file loads may only use names from files above it (tools/check_page.js checks)
-static/login.html        Username/password sign-in, with the second step's code when the account asks for one
-static/app.webmanifest, sw.js, icon-*.png, apple-touch-icon.png   Home-screen app; served as /manifest.webmanifest
-                         and /sw.js (public, no-cache); sw.js only answers page loads and caches nothing
-static/vendor/           Bundled JS/CSS (replace from npm, don't edit)
-windows/install.template.ps1  Installer source (payload placeholder); PC mode + server mode (Install-ServerParts: Caddy, WinSW, ACLs, firewall)
-windows/build.py         Embeds app files as base64 zip → dist/install.ps1 (ASCII + CRLF enforced)
-windows/supervise.py     Outer watchdog (both OSes): starts llm_server.py from config.json, restarts on crash;
-                         POSIX: server in its own process group, leftovers (engines of a crashed server) killed
-windows/tray.py          Tray: open/start/stop/restart, tooltip, notifications, engine updater, boot checkmark
-windows/run.ps1          Starts supervise.py if the server isn't up; -OpenBrowser
-windows/stop.ps1         Kills supervisor first, then server, then engines; -All also the tray
-windows/enable-boot.ps1  Registers/removes the S4U boot task (self-elevates); sets start_at_boot
-windows/enable-phone.ps1 Tailscale setup + `tailscale serve --bg <port>`; -Off
-windows/enable-lan.ps1   host 0.0.0.0 + firewall rule (Private); -Off
-windows/set-password.ps1 Admin password via CLI
-windows/uninstall.ps1    Removes services/task/firewall/serve/shortcuts; asks before deleting data (both folders)
-linux/install.template.sh  Linux installer source (payload placeholder): desktop + server mode (systemd, Caddy, users)
-linux/build.py           Embeds app files (tar.gz, base64 here-doc) -> dist/install.sh (LF, 0755)
-linux/run.sh, stop.sh    Start/stop for every Linux mode (systemctl / setpriv fallback / user unit / background)
-linux/set-password.sh, uninstall.sh   As on Windows; server: runs as llmserver / removes units, keeps data unless asked
-dist/                    Built installers; ignored by Git. GitHub offers them as downloads (newest.yml, release.yml)
-tests/conftest.py        Server fixture (real processes, temp folders), fakes, sample docs (incl. a tiny PDF writer)
-tests/fakes/             fake_llama_server.py, fake_hf.py, fake_search.py, fake_tailscale.py
-tests/test_chat.py       Chat, files, queue/parallel, Ollama, embeddings, engine flags, settings
-tests/test_auth.py       PC-only default, sessions, lockout (slow), keys, members, limits, private chats
-tests/test_search_models_kb.py  Web search loop, model manager, knowledge base
-tests/test_ops.py        Watchdogs, supervisor, tray logic + engine updater, installer build, PowerShell parse
-tests/test_ui.py         Playwright smoke tests (marker: browser)
-tests/test_server_mode.py  Proxy port, password rules, lockout persistence, VRAM presets, backups/restore, service supervisor
-tests/test_tools.py      App tools pass-through (OpenAI, Ollama, OpenAI SDK), server tools, plugins, permissions, calculator, read_url
-tests/test_spreadsheets.py  Retained file transforms, reconciliation, safety and API tests
-tools/benchmark_requests.py  Everyday Office requests (tests/office_requests.py) from start to finish with a real model
-tools/benchmark_office.py  Deterministic exports and optional bilingual tool selection
-tests/test_workbook.py      XLSX tool regression checks. Generated cases live in tools/workbook_cases.py
-tests/test_office_tools.py  Office tools (files read back), FileStore, downloads owner-only end to end
-tests/test_number_styles.py  Amounts like 25.000 in every tool, Office step and the calculator
-tests/test_vision_file.py  Which vision file belongs to a model (server and both installers)
-tests/test_office_split.py  Which chat requests run Office steps and which ones normal chat answers (page-like requests)
-tests/test_draft_selfcheck.py  Draft model (when/why not, flags, Settings, fallback) and every self-check
-tests/test_takeover.py   Engines passed on to the next server, loaded again when something changed, never left behind
-tests/test_handover.py   Port kept open while servers are replaced, closed installer, apps wait for a loading model
-tests/test_robustness.py Hostile or slow web pages, page policy, indexing, embedding engine, backup and service recovery
-tests/test_throughput.py Embedding queue (combining, splitting, limits, hang-ups), prompt cache budget, database work off the loop
-tests/test_units.py      Fast unit tests for helpers (no servers): think splitting, file extraction, chunking,
-                         DuckDuckGo parsing, host/origin checks, sessions, passwords
-tests/test_linux_cpu.py  CPU engine flags, CPU presets/fit labels, engine-pick (release names), tray CPU build,
-                         install.sh payload + shellcheck, full desktop install/update/uninstall with a fake engine (slow),
-                         supervisor kills a crashed server's engines
-tools/packages.py        Installs requirements.txt in the versions of constraints.txt for both installers (get before the stop,
-                         then install; restore)
-tools/lock.py            Writes constraints.txt (exact versions, uv); --upgrade raises them
-tools/rollback.py        Trial start, backup before an update, app swap, undo, waiting for idle/healthy (both installers)
-tools/check.py           One command for "done": ruff, PowerShell rules, both builds, page script load order
-                         (node), bash/shellcheck, tests
-tools/check_page.js      Loads the page scripts in index.html's order with a stub DOM; fails on load errors
-tools/check_ps.py        ASCII + bracket checks for .ps1 files
-ruff.toml                Style check config (pyflakes + syntax errors only)
-.github/workflows/check.yml  GitHub check on every pull request and push to main: tools/check.py + browser tests
-.github/workflows/install-tests.yml  Real installs on GitHub: Linux server mode under systemd and Windows Server
-                         mode (services + Caddy), CPU engine + tiny model, then tools/smoke_test.py. Manual,
-                         weekly, and on pull requests that touch windows/, linux/, the packages or the smoke test
-.github/workflows/newest.yml  After the checks pass on main: both installers as the prerelease "newest"
-.github/workflows/packages.yml  Mondays: tools/lock.py --upgrade as a pull request, with its checks started
-tools/smoke_test.py      Checks an installed server from outside (health, chat, stream, Ollama, sign-in over HTTPS)
-.claude/                 settings.json (allowed commands) + commands/ (check, test, build-installer, verify-*)
-README.md                User-facing docs for every feature
-```
+`python tools/code_map.py` prints every source file with what it says about itself, and `python tools/code_map.py draft model`
+only the lines with those words. So a new file starts with one sentence on what it is for. The areas, and the tests to run after
+a change there (names in `llmserver/` stand without the folder):
+
+| Area | Files | Tests |
+|---|---|---|
+| Start and settings | `llm_server.py` (entry point), `cli.py`, `settings.py`, `state.py`, `paths.py`, `server.py`, `measure.py` | `test_settings.py`, `test_units.py`, `test_reading_steps.py` |
+| Addresses (each `api_*.py` has `register(app, deps)`) | `api.py` (puts the app together), `api_*.py`, `app_events.py`, `ollama.py`, `response_*.py` | `test_api_*.py`, `test_access.py`, `test_response*.py`, `test_chat.py` |
+| Accounts and limits | `accounts.py`, `roles.py`, `second_step.py`, `scopes.py`, `quota.py`, `audit.py`, `stats.py` | `test_auth.py`, `test_roles.py`, `test_second_step.py`, `test_key_usage.py`, `test_quota.py` |
+| One reply and saved chats | `chat_service.py`, `generation.py`, `runs.py`, `turns.py`, `conversations.py`, `chat_*.py`, `verification.py`, `quality.py` | `test_chat*.py`, `test_generation*.py`, `test_app_runs.py`, `test_durability.py` |
+| The line for the model | `scheduler.py`, `admission.py`, `overflow.py`, `routing.py`, `workers.py`, `worker_job.py` | `test_load_policy.py`, `test_fair_line.py`, `test_shared_context.py`, `test_overflow.py`, `test_long_waits.py` |
+| Chat tools | `chat_tools.py`, `lookups.py`, `tool_*.py`, `tools.py`, `builtin_tools.py`, `table_scope.py`, `office_tools/*.py` | `test_chat_tools.py`, `test_tool*.py`, `test_office_tools.py`, `test_number_styles.py` |
+| SQL Server tables | `sql_server.py` (connection, login, rights), `sql_tool.py` (what the model is offered), `sql_lookup.py` (the answer), `api_database.py` | `test_sql_server.py`; `test_sql_server_real.py` needs LocalDB (Windows) |
+| Answer plans | `planning.py`, `plan_*.py` | `test_plan_*.py`, `test_adaptive_plans.py`, `test_task_plan.py`, `test_verification.py` |
+| Web search, knowledge base | `websearch.py`, `knowledge.py`, `knowledge_mcp.py`, `library.py`, `passages.py`, `grounding.py`, `folders.py`, `scans.py`, `windows_ocr.py`, `extract.py`, `raw_files.py`, `embeddings.py` | `test_search_models_kb.py`, `test_library.py`, `test_passages.py`, `test_folders.py`, `test_scans.py`, `test_knowledge_mcp.py`, `test_throughput.py`, `test_robustness.py` |
+| Office steps and `/mcp` | `office_*.py`, `office_tools/_*.py` | `test_office_*.py`, `test_excel_*.py`, `test_workbook.py` |
+| Engine and models | `backends.py`, `draft.py`, `tuning.py`, `models.py`, `takeover.py` | `test_ops.py`, `test_linux_cpu.py`, `test_draft_selfcheck.py`, `test_vision_file.py`, `test_takeover.py`, `test_tuning.py` |
+| Keeping it running | `selfcheck.py`, `monitoring.py`, `db_metrics.py`, `backups.py`, `releases.py`, `handover.py`, `windows/supervise.py` (the outer watchdog, on Linux too), `windows/tray.py` | `test_ops.py`, `test_backups.py`, `test_releases.py`, `test_handover.py`, `test_monitoring.py` |
+| Installers | `setup_info.py`, `install_settings.py`, `windows/*`, `linux/*`, `tools/packages.py`, `tools/rollback.py`, `tools/lock.py` | `test_installer_checks.py`, `test_install_settings.py`, `test_server_mode.py`, `test_linux_cpu.py`, `test_ops.py` |
+| Chat page | `static/index.html`, `static/app.css`, `static/app-*.js`, `static/login.html`, `static/sw.js`; `static/vendor/` comes from npm, don't edit it | `test_ui.py` (browser) |
+
+`tests/conftest.py` starts real servers in temporary folders, and `tests/fakes/` stands in for the engine, Hugging Face, web search
+and Tailscale. `python tools/code_map.py tests/` says what each test file covers. `tools/benchmark*.py` and `tools/load_peak.py` measure a running
+server, and `tools/office_agent.py` is a sample client of `/mcp` that several Office tests use. Workflows in `.github/workflows/`: `check.yml` (every pull request and push), `install-tests.yml` (real installs on Linux
+and Windows Server: weekly, and when installer files change), `newest.yml` and `release.yml` (the installers as downloads),
+`packages.yml` (newer package versions as a pull request on Mondays), `sql-server.yml` (questions to a real SQL Server, when its files change).
 
 ## Architecture notes
 
 - **Request path**: middleware `guard` → `Auth.allowed()` sets `request.state.user/client/via`
   (`local` = loopback without forwarding headers and not cross-site = admin; `key`; `session`) → admin-only check
   (`ADMIN_PATHS`, KB mutations; keys never pass) → endpoint → `enforce()` member limits →
-  `GenerationService` → scheduler (`max_queue` 16 → 503) → worker thread runs the
+  `GenerationService` → scheduler (`max_queue` 64 → 503) → worker thread runs the
   backend (or `stream_with_tools` when Web/Docs/Tools or app tools are on) → SSE; `rec()` logs usage per user.
 - Backends yield **str** pieces plus **dict** metadata (`usage`, `tokens_per_second`,
   `finish_reason`, `tool_calls`, `search`). Reasoning is normalized to `<think>…</think>`;
@@ -266,8 +145,8 @@ README.md                User-facing docs for every feature
   on a public server, sign-in sets `users.must_change` and the guard allows only `/api/me`,
   `/api/me/password`, `/health` (403 + `X-Password-Change: 1`; `/` → `/login?change=1`).
   Lockout counts live in `accounts.db` `login_failures`.
-- **Backups** (`Backups`): zip per run (`config.json`, `accounts.db`, `stats.db`, knowledge db +
-  files), SQLite online backup API, daily at `backup_hour`, catch-up at start if >26 h old,
+- **Backups** (`Backups`): zip per run (`config.json`, `accounts.db`, `stats.db`, knowledge db). The documents are stored
+  once for all zips in `llm-backup-documents/` beside them (`documents.json` in the zip lists them; `--complete` puts them in). SQLite online backup API, daily at `backup_hour`, catch-up at start if >26 h old,
   keep newest N by mtime. On by default (config `backup_dir`; `""` = turned off). CLI `backup`, `GET/POST /api/backups`. KB paths stored absolute but
   `KnowledgeBase._locate` re-finds files after a move/restore.
 - **Service** (`LLM_SERVICE=1`): supervisor stops the server cleanly on SIGINT/SIGTERM/SIGBREAK
@@ -307,7 +186,7 @@ README.md                User-facing docs for every feature
   prompt cache capped (`prompt_cache_mb`).
 - **The service worker caches nothing** (no stale app.js/app.css after an update, no private data on
   phones); it only adds an offline page for page loads.
-- **Limits are enforced server-side**; knowledge-base edits are admin-only; keys never manage keys/users.
+- **Limits are enforced server-side**; knowledge-base edits are admin-only; keys never manage keys/users. A named role holds limits, never admin rights.
 - **Chats on the server per account**; offline-capable (vendored JS, DuckDuckGo needs no key).
 - **No Docker**; Linux CUDA uses the official prebuilt ubuntu-cuda tarballs + cudart.
 - **A failed web search drops the web tool** for the next round (small models otherwise invent news).
@@ -322,9 +201,41 @@ README.md                User-facing docs for every feature
   open a pull request; the `check` workflow runs on it. Never push straight to `main` unless asked.
 - **Done means `python tools/check.py` ends with ALL CHECKS PASSED** (it also builds both
   installers into `dist/`, which stays out of Git). A new module in `llmserver/` is picked up by both builds automatically.
+- **A new address is open to every member until the guard knows it.** For admins, start it with a prefix in `ADMIN_PATHS`
+  (`api_guard.py`). For everybody, add it to the list in `tests/test_access.py`, which fails for an address in neither.
+- **A new change that admins can make** needs a name in `ACTIONS` (`audit.py`) for the admin log.
+- **A new limit** for members goes into `NUMBERS`, `SWITCHES` or `LISTS` (`roles.py`), into the fields in `static/app-roles.js` and the
+  table in TECHNICAL.md §5.3. Check it where the server acts, from the `limits` of the account that asks: a role's limits are there too.
+  `tests/test_roles.py` tries each limit at every way in.
+- **A new setting** is one line in `SETTINGS` (`settings.py`); use `args.<name>`. The command line, `config.json`, the supervisor
+  and, with `page=True`, the Settings page read that line. Describe it in TECHNICAL.md §16.
+- **A new Office step** is a function with `@tool` in `office_tools/_mcp_*.py`, whose signature and docstring apps see, and a row in
+  `STEPS` (`office_steps.py`): its tool, label, files and what it saves. The tool that offers it to apps is in `TOOLS`
+  (`office_catalog.py`), the words that ask for it in `office_route.py`. What a request itself tells it, such as a slide number, is
+  read by its own function in `INPUTS` (`office_actions.py`, `office_inputs.py`). One that saves a file also needs its words in
+  `_EDIT_CUES` (`office_scope.py`) and its own check in the table for that format in `office_verify.py`. `tests/test_office_*.py`
+  fail when a row or a tool is missing.
+- **A new way to say a comparison**, such as "at least" or "không quá", or to leave rows out goes into `office_comparisons.py`
+  and into the list in its test. One for an order, such as "largest first", goes into `office_sorting.py` and its test.
+  Everything that reads a request uses them.
+- **Files must not import each other in a circle**, also not inside functions. What two of them need goes into a file below both,
+  as in `office_base.py`. `tests/test_imports.py` fails for a new circle and lists the old ones.
+- **A new chat tool** has a row in `TOOLS` (`chat_tools.py`): when a plan runs it, what is expected of it, how long its result
+  holds, whether it saves a file. The tool itself is a `Tool` in `builtin_tools.py` or a file in `office_tools/`. One that
+  finds sources for the answer to cite is a class in `lookups.py` instead, with its words for the page in `lookupWords`
+  (`static/app-tools.js`). No other file needs its name. `tests/test_chat_tools.py` fails when a place is missing.
+- **SQL Server**: every statement goes through `Session.rows()`, which sends nothing but a `SELECT`. Names in it come from the
+  catalog, never from the model, and values are parameters. `Session.writes()` lists what a login may do besides reading.
+- Shared objects (`KB`, `TOOLS`, `FILES`, `DATABASE`): always `from . import state as shared` and `shared.KB`, never `from .state import KB`.
+- Read numbers in tables only through `office_tools/_numbers.py`: it knows that 25.000 is 25 thousand in Vietnamese. Read dates
+  only through `_dates.py`, which knows that 5/1/2026 is in January there, and sort rows with `in_order()` (`_tables.py`).
+- Calculate only with `data_rows()` (`_tables.py`): it leaves out a table's own total rows, which `table()` still has.
+- The page's scripts share one global scope and load in the order of `index.html`. Code that runs while a file loads may only use
+  names from files above it (`tools/check_page.js` checks).
 - Ollama endpoints parse JSON without requiring a Content-Type (clients omit it).
 - CSS needs `[hidden] { display:none !important }` (flex rules override `hidden`).
-- Phone header is two rows below 800 px; Models moves into Settings on mobile.
+- The chat page follows Apple's guidelines: read TECHNICAL.md §14.1 before you add a control. Colors come from the variables at
+  the top of `app.css`, icons from the sprite in `index.html`; ask with `ask()`/`say()`, never `confirm()`/`prompt()`/`alert()`.
 - httpx won't send `Secure` cookies over http; tests copy the session cookie explicitly.
 - Never log or return plaintext keys/passwords (keys: SHA-256; passwords: PBKDF2).
 

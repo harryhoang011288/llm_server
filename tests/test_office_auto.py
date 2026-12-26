@@ -10,7 +10,7 @@ from conftest import FAKE_ENGINE
 from llmserver.office_chat import OfficeChat
 from llmserver.office_route import route
 from llmserver.office_mcp import operations
-from llmserver.office_agent import run
+from tools.office_agent import run
 from test_office_mcp import download, operation, sales
 
 

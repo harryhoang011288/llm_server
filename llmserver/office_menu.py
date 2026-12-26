@@ -7,7 +7,7 @@ import re
 import unicodedata
 from typing import Callable, NamedTuple, Optional
 
-from . import office_scope
+from . import office_scope, office_sorting
 from .office_intent import LINK, action_text, mask_literals, request_parts
 from .office_route import ext
 from .tool_contract import arguments
@@ -35,13 +35,6 @@ def _text(description, **more):
 
 def _change(**item):
     return {"changes": [item]}
-
-
-def _typed(value):
-    """A number typed as text becomes a number, as in Excel. A leading zero marks a code or a phone number."""
-    if isinstance(value, str) and re.fullmatch(r"-?(?:0|[1-9]\d{0,14})(?:\.\d+)?", value.strip()):
-        return float(value) if "." in value else int(value)
-    return value
 
 
 def _format(args):
@@ -88,7 +81,7 @@ ACTIONS = {
     "add_row": Action("add a new row at the end", XLSX, "excel_batch",
                       {"values": {"type": "array", "items": {"type": ["string", "number", "null"]}, "minItems": 1, "maxItems": 100,
                                   "description": "One value for each column, in order"}},
-                      lambda a: _change(kind="append", rows=[[_typed(v) for v in a["values"]]])),
+                      lambda a: _change(kind="add_row", values=a["values"])),
     "replace_value": Action("replace one cell text with another, everywhere in the sheet", XLSX, "excel_batch",
                             {"old": _text("The text now"), "new": {"type": "string", "description": "The new text"}},
                             lambda a: _change(kind="replace", range=a["used"], old=a["old"], new=a["new"])),
@@ -114,7 +107,7 @@ ACTIONS = {
     "join_pdfs": Action("join several PDFs into one", frozenset({"pdf"}), "pdf_merge"),
     "take_out_pages": Action("save some pages of the PDF as a new file", frozenset({"pdf"}), "pdf_split"),
     "black_out_text": Action("black out (hide) names, numbers or words in the PDF", frozenset({"pdf"}), "pdf_redact"),
-    "read_scanned_page": Action("read the text in a scanned page or picture", frozenset({"pdf"}), "pdf_ocr"),
+    "read_scanned_page": Action("read the text in a scanned page or picture", frozenset({"pdf", "png", "jpg", "jpeg"}), "pdf_ocr"),
     "table_to_excel": Action("copy a table from the PDF into Excel", frozenset({"pdf"}), "pdf_extract_tables"),
     "fill_form": Action("fill in the fields of the PDF form", frozenset({"pdf"}), "pdf_fill_form"),
     "edit_slide": Action("change the title or text of a slide", frozenset({"pptx"}), "ppt_edit_slide"),
@@ -253,14 +246,11 @@ def named_color(request):
 
 def named_order(request):
     """True for largest or newest first, False for smallest or oldest first, None if the request does not say."""
-    text = plain(mask_literals(request))
-    if re.search(r"\b(?:last|bottom|end|cuoi|duoi)\b", text):
+    text = mask_literals(request)
+    if re.search(r"\b(?:last|bottom|end|cuoi|duoi)\b", plain(text)):
         return None
-    down = re.search(r"\b(?:descending|newest|latest|largest|highest|biggest|most|z(?: to |-)a|giam(?: dan)?|"
-                     r"(?:cao|lon|moi|nhieu|dat) (?:nhat|truoc|den|toi|xuong|len))\b", text)
-    up = re.search(r"\b(?:ascending|oldest|earliest|smallest|lowest|cheapest|least|a(?: to |-)z|tang(?: dan)?|"
-                   r"(?:thap|nho|cu|it|re) (?:nhat|truoc|den|toi|len))\b", text)
-    return bool(down) if bool(down) != bool(up) else None
+    found = office_sorting.order(text, time=True)
+    return found == "desc" if found else None
 
 
 def spec(action, sheets, request=""):

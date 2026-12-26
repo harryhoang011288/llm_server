@@ -21,13 +21,3 @@ def letters(text):
         elif tones:
             tones[-1] += chr(_TONES.find(c) + 1) if c in _TONES else c
     return "".join(word), tones
-
-
-def places(keys, descending=False):
-    """The order of the rows with these keys. A key is a kind and a value, such as (0, 5), and None for an empty cell.
-    Lower kinds come first and empty cells last in both directions, so that no "N/A" stands above the largest amount."""
-    order = []
-    for kind in sorted({key[0] for key in keys if key}):
-        order += sorted((i for i, key in enumerate(keys) if key and key[0] == kind),
-                        key=lambda i: keys[i][1], reverse=descending)
-    return order + [i for i, key in enumerate(keys) if key is None]

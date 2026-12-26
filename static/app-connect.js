@@ -3,15 +3,26 @@
 "use strict";
 let conn = null, newKey = null, codeTab = "python";
 function kvRow(box, k, v, copy = true, hint = "") {
-  const a = document.createElement("span"); a.className = "k"; a.textContent = k;
-  const b = document.createElement("span");
-  if (v) { const c = document.createElement("code"); c.textContent = v; b.appendChild(c); }
-  else { b.className = "hint"; b.style.margin = "0"; b.textContent = hint; }
-  box.append(a, b, v && copy ? btn("Copy", el => copyText(v, el)) : document.createElement("span"));
+  const row = Object.assign(document.createElement("div"), { className: "row" }), text = document.createElement("span");
+  text.append(Object.assign(document.createElement("small"), { textContent: k }),
+    v ? Object.assign(document.createElement("code"), { textContent: v }) : Object.assign(document.createElement("span"), { className: "hint", textContent: hint }));
+  row.append(text);
+  if (v && copy) {
+    const b = iconBtn("copy", "Copy", el => copyText(v, el), "Copy " + k);
+    b.className = "round";
+    row.append(b);
+  }
+  box.append(row);
+}
+function clearNewKey() {
+  newKey = null;
+  $("cNewKey").replaceChildren();
+  $("cSettings").replaceChildren();
+  $("cCode").replaceChildren();
 }
 async function openConnect() {
-  $("connect").classList.add("open");
-  newKey = null; $("cNewKey").innerHTML = "";
+  clearNewKey();
+  openSheet("connect");
   try { conn = await api("/api/connect"); } catch (e) { $("cAddr").textContent = e.message; return; }
   const a = $("cAddr"); a.innerHTML = "";
   if (conn.public_url) kvRow(a, "Internet (HTTPS)", conn.public_url);
@@ -40,22 +51,40 @@ async function loadKeys() {
     const label = document.createElement("label"), cb = document.createElement("input");
     cb.type = "checkbox"; cb.value = name;
     cb.checked = ["models:read", "generation:create", "embeddings:create"].includes(name);
-    label.append(cb, " " + name + " "); scopes.append(label);
+    label.append(cb, Object.assign(document.createElement("span"), { textContent: name })); scopes.append(label);
   }
   const us = $("cKeyUser"), keep = us.value; us.innerHTML = "";
-  for (const u of j.users) us.appendChild(new Option("for " + u.username, u.id));
+  for (const u of j.users) us.appendChild(new Option(u.username, u.id));
   if (keep) us.value = keep;
-  us.hidden = j.users.length === 1 && !!us.value;
-  if (!j.keys.length) box.innerHTML = '<div class="hint">No keys yet.</div>';
+  $("cKeyUserRow").hidden = j.users.length === 1 && !!us.value;
+  if (!j.keys.length) box.innerHTML = '<div class="row hint">No keys yet.</div>';
   for (const k of j.keys) {
-    const row = document.createElement("div"); row.className = "mrow";
-    const n = document.createElement("span"); n.className = "n"; n.textContent = k.name;
-    const d = document.createElement("span"); d.className = "sz";
-    d.textContent = `${k.user} · ${k.prefix} · ${k.last_used ? "used " + new Date(k.last_used * 1000).toLocaleString() : "never used"}`;
-    d.textContent += " · " + (k.scopes ? k.scopes.join(", ") || "no permissions" : "legacy access");
-    row.append(n, d, btn("Revoke", async () => {
-      if (!confirm(`Revoke the key for "${k.name}"? Apps using it stop working.`)) return;
-      await api("/api/keys/" + k.id, { method: "DELETE" }); loadKeys(); }));
+    const row = listRow({ picture: "key", name: k.name });
+    function detail(text) {
+      const line = document.createElement("span"); line.className = "sz"; line.textContent = text;
+      row.querySelector(".txt").appendChild(line);
+    }
+    detail(`${k.user} · ${k.prefix} · ${k.last_used ? "used " + new Date(k.last_used * 1000).toLocaleString() : "no recorded use"}`);
+    if (k.usage_today) {
+      const { requests, tokens } = k.usage_today;
+      detail(`Today · ${requests.toLocaleString()} request${requests === 1 ? "" : "s"} · ${tokens.toLocaleString()} token${tokens === 1 ? "" : "s"}`);
+    }
+    const { tokens_per_day, requests_per_minute, concurrent } = k.limits || {};
+    const limits = [];
+    if (tokens_per_day) limits.push(tokens_per_day.toLocaleString() + " tokens/day");
+    if (requests_per_minute) limits.push(requests_per_minute.toLocaleString() + " requests/min");
+    if (concurrent) limits.push(concurrent.toLocaleString() + " at once");
+    if (limits.length) detail("Limits · " + limits.join(" · "));
+    if (k.expires_at) {
+      const expiry = new Date(k.expires_at * 1000);
+      detail((expiry <= Date.now() ? "Expired " : "Expires ") + expiry.toLocaleString());
+    }
+    detail(k.scopes ? k.scopes.join(", ") || "no permissions" : "legacy access");
+    const revoke = btn("Revoke", async () => {
+      if (!await ask({ title: `Revoke the key for “${k.name}”?`, message: "Apps using it stop working.", action: "Revoke", danger: true })) return;
+      await api("/api/keys/" + k.id, { method: "DELETE" }); loadKeys(); });
+    revoke.className = "danger";
+    row.append(revoke);
     box.appendChild(row);
   }
 }
@@ -66,17 +95,30 @@ $("cKeyForm").onsubmit = async e => {
     const user = $("cKeyUser").value;
     if (!user) throw new Error("Select an account for this key.");
     const scopes = Array.from($("cScopes").querySelectorAll("input:checked"), el => el.value);
-    const j = await api("/api/keys", { method: "POST", body: JSON.stringify({ name, user, scopes }) });
+    const body = { name, user, scopes };
+    const inputs = $("cLimits").querySelectorAll("input[type=number]");
+    for (const field of inputs) {
+      if (field.value) (body.limits ??= {})[field.name] = field.valueAsNumber;
+    }
+    if ($("cExpires").value) {
+      body.expires_at = Math.floor(new Date($("cExpires").value).getTime() / 1000);
+      if (!(body.expires_at > Date.now() / 1000)) throw new Error("Choose an expiration in the future.");
+    }
+    const j = await api("/api/keys", { method: "POST", body: JSON.stringify(body) });
     newKey = j.key; $("cKeyName").value = "";
+    for (const field of inputs) field.value = "";
+    $("cExpires").value = ""; $("cLimits").open = false;
     const box = $("cNewKey"); box.innerHTML = "";
     const d = document.createElement("div"); d.className = "newkey";
-    d.innerHTML = `<strong></strong><br>Copy it now: it is shown only once.<br>`;
-    d.querySelector("strong").textContent = `Key for ${j.name} (${j.username}):`;
-    const c = document.createElement("code"); c.textContent = j.key; c.style.display = "inline-block"; c.style.margin = "6px 8px 0 0";
-    d.append(c, btn("Copy", el => copyText(j.key, el)));
+    d.innerHTML = "<strong></strong><p>Copy it now: it is shown only once.</p>";
+    d.querySelector("strong").textContent = `Key for ${j.name} (${j.username})`;
+    const c = document.createElement("code"); c.textContent = j.key;
+    const copy = btn("Copy key", el => copyText(j.key, el)); copy.className = "primary";
+    d.append(c, copy);
     box.appendChild(d);
+    d.scrollIntoView({ block: "center" });
     renderConnectSettings(); loadKeys();
-  } catch (err) { alert(err.message); }
+  } catch (err) { say(err.message); }
 };
 const CODE = {
   python: (b, k, m) => `# pip install openai
@@ -113,11 +155,11 @@ function renderCode() {
   for (const t of Object.keys(CODE)) {
     const b = btn(t === "javascript" ? "JavaScript" : t[0].toUpperCase() + t.slice(1), () => { codeTab = t; renderCode(); });
     if (t === codeTab) b.className = "on";
+    b.setAttribute("aria-pressed", String(t === codeTab));
     tabs.appendChild(b);
   }
   $("cCode").textContent = CODE[codeTab](baseUrl(), newKey || "YOUR_API_KEY", conn ? conn.model : "local");
 }
 $("cCopyCode").onclick = e => copyText($("cCode").textContent, e.target);
-$("connectBtn").onclick = () => { $("settings").classList.remove("open"); openConnect(); };
-$("connectClose").onclick = () => $("connect").classList.remove("open");
-$("connect").onclick = e => { if (e.target.id === "connect") $("connect").classList.remove("open"); };
+$("connectBtn").onclick = () => fromSettings(openConnect);
+$("connect").addEventListener("close", clearNewKey);

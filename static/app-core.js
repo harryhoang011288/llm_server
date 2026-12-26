@@ -22,14 +22,11 @@ const Chats = {
     setChatFolders(result.folders || []);
     return result.chats;
   },
-  async get(id) {
-    const c = await api("/app/v1/conversations/" + encodeURIComponent(id));
-    c.messages = c.messages || [];
-    stored(c, c.revision);
-    return c;
-  },
+  async get(id) { return await api("/app/v1/conversations/" + encodeURIComponent(id)); },
   put(c) {  // saves in order, even when several saves overlap
-    c._saving = (c._saving || Promise.resolve()).catch(() => {}).then(() => storeChat(c));
+    c._saving = (c._saving || Promise.resolve()).catch(() => {}).then(() =>
+      api("/app/v1/conversations/" + encodeURIComponent(c.id), { method: "PUT", body: serialize(c) })
+        .then(result => { c.revision = result.revision; return result; }));
     const pending = c._saving;
     c._dirty = true;
     return pending.then(result => {
@@ -39,45 +36,6 @@ const Chats = {
   },
   async del(id) { await api("/app/v1/conversations/" + encodeURIComponent(id), { method: "DELETE" }); },
 };
-
-// What the server has of a chat. Everything else in it is new on this page.
-function stored(c, revision, messages = c.messages) {
-  c.revision = revision;
-  c._stored = { title: c.title, assistantId: c.assistantId, messages: (messages || []).slice() };
-}
-
-async function storeChat(c, again = true) {
-  const messages = c.messages?.slice();
-  try {
-    const result = await api("/app/v1/conversations/" + encodeURIComponent(c.id), { method: "PUT", body: serialize(c) });
-    stored(c, result.revision, messages);
-    keepUnsent(c.id);
-    return result;
-  } catch (e) {
-    if (e.status !== 409 || !again) throw e;
-    try { await catchUp(c); }
-    catch (e) {
-      if (e.status !== 404) throw e;
-      delete c.revision;  // deleted on another device, but still in use here
-    }
-    return storeChat(c, false);
-  }
-}
-
-// Another device went on with this chat: go on from there, with what is new on this page at the end.
-async function catchUp(c) {
-  const was = c._stored || { messages: [] }, mine = {};
-  const theirs = await api("/app/v1/conversations/" + encodeURIComponent(c.id) + "?known=" + (c.revision || ""));
-  if (!theirs.messages) return;  // nothing changed
-  stored(theirs, theirs.revision);
-  const same = (a, b) => a.role === b.role && (a.createdAt === b.createdAt || (a.messageId && a.messageId === b.messageId));
-  const added = (c.messages || []).filter(m => !was.messages.includes(m) && !theirs.messages.some(x => same(m, x)));
-  for (const k of ["title", "assistantId"]) if (k in was && c[k] !== was[k]) mine[k] = c[k];
-  delete c.memory;
-  Object.assign(c, theirs, mine, { updated: Math.max(c.updated || 0, theirs.updated || 0),
-                                   messages: [...theirs.messages, ...added] });
-  if (c === current) { showAssistant(); renderMessages(); followLatest(); }
-}
 
 // Chats from before accounts lived in this browser: move them into this account once.
 async function importBrowserChats() {
@@ -103,11 +61,6 @@ async function importBrowserChats() {
 }
 
 let chats = [];          // this account's chats: {id, title, updated, assistantId}
-async function listChats() {
-  const found = await Chats.list();
-  const unsaved = c => c.id === current?.id || loadedChats.get(c.id)?._dirty;
-  chats = [...chats.filter(c => unsaved(c) && !found.some(f => f.id === c.id)), ...found];
-}
 const loadedChats = new Map();
 function trimChats() {
   // Keep the most recently used full chats. Failed writes stay recoverable.
@@ -174,9 +127,23 @@ function splitThink(text) {
 }
 
 const hasMd = () => window.marked && window.DOMPurify;
+// A reply may repeat HTML from a web page or a document. Only what formats text stays. An id or a name could stand in for a
+// part of this page, because $() finds it, and a style or one of the page's classes could cover the page.
+const REPLY_HTML = {
+  ALLOWED_TAGS: ("a abbr b blockquote br caption code col colgroup dd del details div dl dt em h1 h2 h3 h4 h5 h6 hr i img input ins " +
+    "kbd li mark ol p pre q s samp small span strong sub summary sup table tbody td tfoot th thead tr u ul var wbr").split(" "),
+  ALLOWED_ATTR: "align alt checked class colspan disabled href open rowspan src start title type".split(" "),
+  ALLOW_ARIA_ATTR: false, ALLOW_DATA_ATTR: false,
+};
 function renderMarkdown(el, text, streaming = false) {
   if (!hasMd()) { el.textContent = text; el.style.whiteSpace = "pre-wrap"; return; }
-  el.innerHTML = DOMPurify.sanitize(marked.parse(text, { gfm: true, breaks: true }));
+  el.innerHTML = DOMPurify.sanitize(marked.parse(text, { gfm: true, breaks: true }), REPLY_HTML);
+  el.querySelectorAll("[class]").forEach(part => {      // only a code block's language
+    if (!/^language-\S+$/.test(part.getAttribute("class"))) part.removeAttribute("class");
+  });
+  el.querySelectorAll("input").forEach(box => {         // only the boxes of a task list
+    if (box.type === "checkbox") box.disabled = true; else box.remove();
+  });
   // The page's policy blocks images from other sites (their address could carry chat text out): show a link.
   el.querySelectorAll("img").forEach(img => {
     if (/^(data|blob):/i.test(img.src) || img.src.startsWith(location.origin + "/")) return;
@@ -201,7 +168,14 @@ async function copyText(text, btn) {
     try { document.execCommand("copy"); } catch {}
     ta.remove();
   }
-  if (btn) { const old = btn.textContent; btn.textContent = "Copied"; setTimeout(() => btn.textContent = old, 1200); }
+  if (!btn) return;
+  const use = btn.querySelector("use"), old = use ? use.getAttribute("href") : btn.textContent;
+  const show = (picture, label) => {
+    if (use) { use.setAttribute("href", picture); btn.setAttribute("aria-label", label); }
+    else btn.textContent = label;
+  };
+  show("#i-check", "Copied");
+  setTimeout(() => show(old, use ? "Copy" : old), 1200);
 }
 
 const fmtK = n => n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, "") + "K" : String(n);
@@ -232,7 +206,7 @@ function btn(label, fn, title) {
 }
 // Runs an action a click started; if it fails, says so instead of leaving the page unchanged.
 async function report(action) {
-  try { await action(); } catch (e) { if (e?.name !== "AbortError") alert(e.message || e); }
+  try { await action(); } catch (e) { if (e?.name !== "AbortError") say(e.message || e); }
 }
 
 const readinessLabels = new Map([
@@ -267,7 +241,7 @@ async function loadInfo(afterLoad = null) {
     if (!hr.ok) throw new Error("Health check failed");
     const j = await hr.json();
     if (request !== healthRequest) return;
-    $("appVersion").textContent = j.app_version ? "LLM Server v" + j.app_version : "";
+    $("appVersion").textContent = j.app_version ? "LLM Server v" + j.app_version : "LLM Server";
     info = { ...info, local: j.local, vision: !!j.vision, ctx: j.ctx, model: j.model };
     state = readinessLabels.has(j.status) ? j.status : "error";
     if (state === "ok" || state === "loading") loadQuality(j.model, j.embedding_model);
@@ -319,20 +293,31 @@ async function sayIfHeld(work, signal, status) {
   }
 }
 
-// Sends a chat request; if the server is restarting or loading, sends it once more when it's ready.
+// Sends a chat request; if the server is restarting or loading, sends it once more when it's ready. While too many
+// others wait, it sends it again every few seconds, for at most ten minutes.
 // Safe to repeat: a turn the server already saved is refused by its revision or idempotency key.
 async function sendWhenReady(send, signal, status) {
-  let reply, failure;
-  try {
-    reply = await sayIfHeld(send(), signal, status);
-    if (![502, 503].includes(reply.status)) return reply;
-  } catch (e) {
-    if (!(e instanceof TypeError)) throw e;
-    failure = e;
+  const end = Date.now() + 600000;
+  while (true) {
+    let reply, failure;
+    try {
+      reply = await sayIfHeld(send(), signal, status);
+      if (![502, 503].includes(reply.status)) return reply;
+    } catch (e) {
+      if (!(e instanceof TypeError)) throw e;
+      failure = e;
+    }
+    if (await waitForServer(signal, status)) return send();
+    if (failure) throw failure;
+    const seconds = Math.min(10, Number(reply.headers.get("retry-after")));  // only a full line says when
+    if (!seconds || Date.now() > end) return reply;
+    status("The server is busy. Trying again in a moment…");
+    await new Promise(resolve => {
+      const timer = setTimeout(resolve, seconds * 1000);
+      signal.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
+    });
+    signal.throwIfAborted();
   }
-  if (await waitForServer(signal, status)) return send();
-  if (failure) throw failure;
-  return reply;
 }
 
 function needSignIn(r) {
@@ -345,16 +330,16 @@ async function api(path, opts = {}) {
   const r = await fetch(path, { ...opts, headers: headers() });
   needSignIn(r);
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw Object.assign(new Error(j.detail || r.statusText), { status: r.status });
+  if (!r.ok) throw new Error(j.detail || r.statusText);
   return j;
 }
 
-// Keep the text field accessible, including when the composer is centered.
+// Above the message box, so the text stays readable.
 function showComposerMenu(pop, button) {
   const top = Math.max($("form").getBoundingClientRect().top, Math.min(190, button.getBoundingClientRect().top));
   const left = button.getBoundingClientRect().left;
   pop.style.bottom = (window.innerHeight - top + 6) + "px";
   pop.style.maxHeight = Math.max(0, top - 14) + "px";
-  pop.style.left = Math.max(8, Math.min(left, window.innerWidth - 276)) + "px";
+  pop.style.left = Math.max(8, Math.min(left, window.innerWidth - 296)) + "px";
   pop.hidden = false;
 }

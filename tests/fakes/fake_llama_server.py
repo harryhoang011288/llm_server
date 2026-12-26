@@ -13,25 +13,27 @@ Behaviour:
         offered): a call to NAME with those arguments; several such parts = parallel calls
       - if the last message is a tool result: an answer citing [1]
       - "repeat:TEXT" is answered with TEXT, one word per event
+      - a picture is answered with FAKE_PAGE, if set (what stands on a scanned page)
       - text goes out as UTF-8, not escaped (like the real engine)
       - "stop writing": from then on no chat gets a word and /slots always says the same, but /health still
         answers, like an engine that hangs in the GPU driver
       - every request is logged as one JSON line to stdout (the server's engine log)
+      - "pause:SECONDS": says "started", waits like a reply that the engine paused, since the shared context was full
+        (/slots shows it), and goes on
+  * GET /props: the version in FAKE_BUILD, like b13528-abc (none by default, as from an engine that never pauses)
   * POST /v1/embeddings: tiny deterministic vectors.
-  * POST /tokenize: a token for each digit and for four other characters. A prompt with more tokens than -c gets the
-    real engine's 400.
 With FAKE_REJECT_KV set, exits at once with code 1 when asked for a quantized KV cache (-ctk).
 If the file named by FAKE_CRASH_FILE exists at start, exits at once with code 3 (to test the
 watchdog's crash-loop handling). With a draft model (-md), timings include draft_n / draft_n_accepted
 (10 / 7); FAKE_REFUSE_DRAFT=1 makes it exit at start when given -md (like an engine without that option).
 FAKE_SLOW_EXIT=1: when it is terminated, its connections close one second before its process ends, as those
-of an engine that still has to free its GPU.
+of an engine that still has to free its GPU. FAKE_OPEN_DOOR=1: it goes on listening for half a second after its
+connections have closed and then ends. In any crash the system closes both one after the other, in no fixed order.
 Exits by itself after FAKE_MAX_LIFETIME seconds (default 600) so test crashes can't leave
 orphans behind forever.
 """
 import json
 import os
-import re
 import signal
 import socket
 import sys
@@ -54,11 +56,10 @@ if "-md" in ARGS and os.environ.get("FAKE_REFUSE_DRAFT") == "1":
     sys.exit(1)
 DRAFT = {"draft_n": 10, "draft_n_accepted": 7} if "-md" in ARGS else {}
 PORT = int(ARGS[ARGS.index("--port") + 1])
-CTX = int(ARGS[ARGS.index("-c") + 1]) if "-c" in ARGS else 0
 LOAD = float(os.environ.get("FAKE_LOAD_SECONDS", "0.5"))
 HOLD_LOADING = os.environ.get("FAKE_LOADING_WHILE", "")  # still loading as long as this file exists
 STUCK = threading.Event()
-WORK = {"chats": 0, "steps": 0}  # for /slots
+WORK = {"chats": 0, "steps": 0, "paused": 0}  # for /slots
 T0 = time.time()
 print("fake llama-server args:", json.dumps(ARGS), flush=True)
 
@@ -66,10 +67,6 @@ print("fake llama-server args:", json.dumps(ARGS), flush=True)
 def log(kind, **kw):
     # One write per line, or two requests at the same time can join their lines.
     print(json.dumps({"event": kind, **kw}) + "\n", end="", flush=True)
-
-
-def count(text):
-    return len(re.findall(r"\d|\D{1,4}", text))
 
 
 def call_problem(messages):
@@ -95,7 +92,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/slots":
-            return self._json([{"id": 0, "is_processing": WORK["chats"] > 0, "n_prompt_tokens_processed": WORK["steps"]}])
+            return self._json([{"id": 0, "is_processing": WORK["chats"] > 0, "n_prompt_tokens_processed": WORK["steps"],
+                                "n_prompt_tokens": 0 if WORK["paused"] else 9}])
+        if self.path == "/props" and os.environ.get("FAKE_BUILD"):
+            return self._json({"build_info": os.environ["FAKE_BUILD"]})
         ready = time.time() - T0 > LOAD and not os.path.exists(HOLD_LOADING)
         self.send_response(200 if ready else 503)
         self.send_header("Content-Type", "application/json")
@@ -129,13 +129,6 @@ class Handler(BaseHTTPRequestHandler):
             # Send indices out of order to check routing across coalesced requests.
             return self._json({"data": [{"index": i, "embedding": [float(len(inp[i])), 0.5, -0.5]}
                                         for i in reversed(range(len(inp)))]})
-        if self.path == "/tokenize":
-            return self._json({"tokens": list(range(count(body["content"])))})
-        tokens = sum(count(m["content"]) for m in body["messages"] if isinstance(m.get("content"), str))
-        if 0 < CTX < tokens:
-            return self._json({"error": {
-                "code": 400, "message": f"request ({tokens} tokens) exceeds the available context size ({CTX} tokens), "
-                "try increasing it", "type": "exceed_context_size_error", "n_prompt_tokens": tokens, "n_ctx": CTX}}, 400)
         if problem := call_problem(body["messages"]):
             return self._json({"error": {"code": 500, "message": problem, "type": "server_error"}}, 500)
         last = body["messages"][-1]
@@ -217,26 +210,21 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(b"data: [DONE]\n\n")
 
         def tool_calls(calls):
-            tokens = int(os.getenv("FAKE_TOOL_TOKENS", "10"))
             for i, (name, args) in enumerate(calls):
                 send({"tool_calls": [{"index": i, "id": f"call_{i}x", "type": "function",
                                       "function": {"name": name, "arguments": ""}}]})
-                text = json.dumps(args, ensure_ascii=False)
-                room = 4 * (body.get("max_tokens") or len(text))  # the engine stops in the middle of a call too
-                step = max(5, len(text) // 20)
-                for k in range(0, min(len(text), room), step):
-                    send({"tool_calls": [{"index": i, "function": {"arguments": text[k:min(k + step, room)]}}]})
-                if len(text) > room:
-                    tokens = body["max_tokens"]
-                    send(finish="length")
-                    break
-            else:
-                send(finish="tool_calls")
+                text = json.dumps(args)
+                for k in range(0, len(text), 5):
+                    send({"tool_calls": [{"index": i, "function": {"arguments": text[k:k + 5]}}]})
+            send(finish="tool_calls")
+            tokens = int(os.getenv("FAKE_TOOL_TOKENS", "10"))
             send(extra={"choices": [], "usage": {"prompt_tokens": 50, "completion_tokens": tokens, "total_tokens": 50+tokens},
                         "timings": {"predicted_per_second": 30.0}})
             self.wfile.write(b"data: [DONE]\n\n")
 
         try:
+            if content == "unsolicited call":
+                return tool_calls([("calculator", {"expression": "6*7"})])
             if content in ("stall before token", "stall after token"):
                 if content == "stall after token":
                     send({"content": "started"})
@@ -246,6 +234,13 @@ class Handler(BaseHTTPRequestHandler):
                     WORK["steps"] += 1
                     time.sleep(0.1)
                 return
+            if str(content).startswith("pause:"):
+                send({"content": "started, "})
+                WORK["paused"] += 1
+                time.sleep(float(content[6:]))
+                WORK["paused"] -= 1
+                send({"content": "finished"})
+                return send(finish="stop")
             tools = [t["function"]["name"] for t in body.get("tools") or []]
             if last["role"] == "user" and len(tools) == 1 and os.environ.get("FAKE_FUNCTIONS"):
                 scripted = json.loads(os.environ["FAKE_FUNCTIONS"])
@@ -255,6 +250,7 @@ class Handler(BaseHTTPRequestHandler):
                     return tool_calls([(tools[0], {k: v for k, v in scripted[tools[0]].items() if k in fields})])
             text = str(content).lower()
             if last["role"] == "user" and tools and "tool:" in str(content):
+                import re
                 calls = []
                 marker = re.compile(r"tool:([\w-]+)\s*")
                 pos = 0
@@ -271,11 +267,13 @@ class Handler(BaseHTTPRequestHandler):
                 return tool_call("web_search", {"query": "llama.cpp latest release"})
             if last["role"] == "user" and "search_documents" in tools and "policy" in text:
                 return tool_call("search_documents", {"query": "vacation policy"})
-            if last["role"] == "user" and str(content).startswith("repeat:"):
+            if os.environ.get("FAKE_PAGE") and isinstance(content, list) and any(p.get("type") == "image_url" for p in content):
+                send({"content": os.environ["FAKE_PAGE"]})
+            elif last["role"] == "user" and str(content).startswith("repeat:"):
                 for w in str(content)[7:].split(" "):
                     send({"content": w + " "})
             elif not tools and os.environ.get("FAKE_TRANSLATION") and text.startswith("translate the following"):
-                send({"content": os.environ["FAKE_TRANSLATION"].replace("{}", str(content).partition("\n")[2])})
+                send({"content": os.environ["FAKE_TRANSLATION"]})
             elif last["role"] == "tool":
                 send({"reasoning_content": "The results answer it."})
                 for w in ["The ", "answer ", "is ", "here ", "[1]."]:
@@ -285,6 +283,8 @@ class Handler(BaseHTTPRequestHandler):
                     send({"reasoning_content": w})
                 n = body.get("max_tokens") or 99
                 words = ["Hello ", "from ", "the ", "engine."][:n]
+                if content == "structured city" and body.get("response_format", {}).get("type") == "json_schema":
+                    words = ['{"city":', '"Rome"}'][:n]
                 for w in words:
                     send({"content": w})
             send(finish="length" if (body.get("max_tokens") or 99) < 4 else "stop")
@@ -310,18 +310,21 @@ class Server(ThreadingHTTPServer):
 
 
 def slow_exit(*_):
-    SERVER.socket.close()
+    open_door = os.environ.get("FAKE_OPEN_DOOR")
+    if not open_door:
+        SERVER.socket.close()
     for connection in SERVER.connections:
         try:
             connection.shutdown(socket.SHUT_RDWR)
         except OSError:
             pass  # already closed
-    time.sleep(float(os.environ["FAKE_SLOW_EXIT"]))
+    time.sleep(0.5 if open_door else float(os.environ["FAKE_SLOW_EXIT"]))
     os._exit(1)
 
 
+log("start", gpu=os.environ.get("CUDA_VISIBLE_DEVICES"))
 threading.Thread(target=lifetime_guard, daemon=True).start()
 SERVER = Server(("127.0.0.1", PORT), Handler)
-if os.environ.get("FAKE_SLOW_EXIT"):
+if os.environ.get("FAKE_SLOW_EXIT") or os.environ.get("FAKE_OPEN_DOOR"):
     signal.signal(signal.SIGTERM, slow_exit)
 SERVER.serve_forever()

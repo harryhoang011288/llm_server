@@ -1,3 +1,4 @@
+"""Which file, sheet, columns and range a spreadsheet question means, and when the server asks instead of guessing."""
 import json
 import threading
 
@@ -145,58 +146,3 @@ def test_question_does_not_override_client_functions(ctx):
     client = dict(type="function", function={"name": "get_total", "parameters": {"type": "object"}})
     backend, _ = run(ctx, "Sum Net", client_tools=[client])
     assert client in backend.specs[0]
-
-
-@pytest.fixture
-def staff():
-    rows = {"Lương": [["Tên nhân viên", "Phòng", "Tuổi", "Lương"], ["An", "Kho", 30, 1000], ["Bình", "Kế toán", 40, 2000]]}
-    context = ToolContext()
-    context.files = [attachment("Nhan vien.xlsx", workbook(rows))]
-    return context
-
-
-@pytest.mark.parametrize("prompt", [
-    "Tổng thống Mỹ hiện nay là ai?", "Ai là tổng giám đốc của Vingroup?", "Nhiệt độ trung bình của Hà Nội tháng 7 là bao nhiêu?",
-    "What is the total population of Vietnam?", "What's the average price of a coffee in Paris?",
-    "Translate 'the average customer' into Vietnamese", "Tổng quan về file này", "Tổng kết nội dung file này",
-    "Có tổng cộng bao nhiêu nhân viên?", "Tổng số nhân viên là bao nhiêu?", "How many people are there in total?",
-    "Ai có lương trên mức trung bình?",
-])
-def test_no_question_about_columns_unless_a_sum_is_asked_for(staff, prompt):
-    backend, result = run(staff, prompt)
-    assert backend.specs and result == ["end"]
-    for n in ("B", "C"):  # nor about files
-        staff.files.append(attachment(n + ".xlsx", workbook({"T1": [["Net", "Gross"], [1, 2]], "T2": [["Net", "Gross"], [3, 4]]})))
-    if "lương" not in prompt:  # the name of a column
-        assert run(staff, prompt)[1] == ["end"]
-
-
-@pytest.mark.parametrize("prompt", ["Tính tổng", "Tổng thu nhập là bao nhiêu?", "Thu nhập trung bình là bao nhiêu?", "What is the total?",
-                                    "What is the average income?"])
-def test_a_plain_sum_still_asks_for_its_column(staff, prompt):
-    backend, result = run(staff, prompt)
-    assert not backend.specs and "(Tuổi, Lương)?" in result[0]
-    assert result[0].startswith("Which column" if prompt.isascii() else "Bạn muốn dùng cột nào")
-
-
-def test_a_request_that_names_a_column_still_asks_for_the_file(ctx):
-    for prompt in ("What is the total Net of North?", "Tổng Net của Hà Nội"):
-        backend, result = run(ctx, prompt)
-        assert not backend.specs and "April-old.xlsx" in result[0]
-
-
-@pytest.mark.parametrize("prompt", [
-    "Tổng lương theo phòng", "Tính tổng lương của từng phòng", "Phòng nào có tổng lương cao nhất?", "Đếm số nhân viên của từng phòng",
-    "So sánh tổng lương giữa các phòng", "Which department has the highest total Lương?", "What is the average Lương for each department?",
-])
-def test_one_total_is_not_the_only_choice_for_groups(staff, prompt):
-    backend, _ = run(staff, prompt)
-    properties = backend.specs[0][0]["function"]["parameters"]["properties"]
-    assert "group" in properties["operation"]["enum"] and "by" in properties
-
-
-def test_one_total_is_the_only_choice_for_a_sum(staff):
-    for prompt in ("Tổng lương của phòng Kho là bao nhiêu?", "What is the total Lương of Kho?"):
-        backend, _ = run(staff, prompt)
-        properties = backend.specs[0][0]["function"]["parameters"]["properties"]
-        assert properties["operation"]["enum"] == ["total"] and properties["column"]["enum"] == ["Lương"]

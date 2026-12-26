@@ -141,7 +141,7 @@ def test_specific_read_or_invoice_workflow_wins(prompt, expected, names):
 
 
 def test_concrete_edit_checks_sheet_before_copy_and_preserves_original():
-    from office_tools._mcp_tables import put, worksheet
+    from office_tools._tables import put, worksheet
     from llmserver.office_mcp import OfficeError
     book = Workbook()
     book.active.title = "Public"
@@ -204,7 +204,7 @@ def test_withdrawal_does_not_authorize_a_write(prompt):
     ('Set C4 to "C9 or C10".', None),
 ])
 def test_alternative_destinations_need_clarification(prompt, marker):
-    from llmserver.office_intent import cell_choice
+    from tools.office_agent import cell_choice
     reply = cell_choice(prompt.lower())
     if marker:
         assert plan(prompt) is None

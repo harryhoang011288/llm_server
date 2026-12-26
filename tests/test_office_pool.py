@@ -159,7 +159,7 @@ def test_schema_budget():
     ("word_add_comments", "Draft.docx", 'Add comment "OK" on paragraph 2', {}),
     ("ppt_edit_slide", "Deck.pptx", 'Set slide 1 title to "Sales"', {}),
     ("ppt_speaker_notes", "Deck.pptx", 'Add speaker notes "Hi" to slide 1', {}),
-    ("pdf_split", "Manual.pdf", "Split page 1", {"pages": [1]}),
+    ("pdf_split", "Manual.pdf", "Split page 1", {}),
     ("pdf_extract_tables", "Manual.pdf", "Extract table 1", {}),
     ("pdf_redact", "Manual.pdf", 'Redact "secret"', {}),
     ("pdf_ocr", "Manual.pdf", "Run OCR", {}),

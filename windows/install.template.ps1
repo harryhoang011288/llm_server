@@ -10,7 +10,7 @@
       Windows services (the server and Caddy for HTTPS), no tray and no shortcuts.
 
   Installs:
-    * Python 3.12 (only if no suitable Python 3.10+ is found; from python.org, no winget needed)
+    * Python 3.13 (only if no suitable Python 3.10+ is found; from python.org, no winget needed)
     * The LLM server (web chat + OpenAI/Ollama-compatible API + request queue)
     * The official llama.cpp CUDA engine, a tested release (no NVIDIA GPU, or -Cpu: the CPU engine)
     * A model picked for your GPU's memory (8 GB: Qwen3.5 9B; 16 GB: 9B Q8; 24 GB: 27B;
@@ -32,7 +32,7 @@
                          install folder (PC) or C:\LLMData (server). Use a separate data disk on a VM.
     -Port <n>            default: 8000 (on a server only reachable from the VM itself)
     -Ctx <n>             context length. Default: from GPU memory (kept from an earlier install)
-    -Parallel <1|2|3|4>    replies at once. Default: from GPU memory (kept from an earlier install)
+    -Parallel <1..4|6|8>   replies at once. Default: from GPU memory (kept from an earlier install)
     -ModelUrl <url>      a different .gguf to download (default: picked from GPU memory)
     -ApiKey <key>        require this key for the API from other devices
     -Password <pw>       admin sign-in password (12+ characters). Server mode asks if none is set.
@@ -55,18 +55,20 @@
     -Domain <name>       the public name, e.g. chat.example.com (its DNS A record -> this VM)
     -AcmeEmail <email>   optional: for Let's Encrypt expiry notices
     -ProxyPort <n>       internal port Caddy forwards to, default 8001 (127.0.0.1 only)
-    -WinSWSha256 <hash>  optional: expected SHA-256 of the WinSW service wrapper download
+    -WinSWSha256 <hash>  only for another -WinSWVersion: the SHA-256 its download must have
     -NoPause             don't wait for Enter at the end (scripts, automated tests); a failed
                          install then exits with code 1
+    -CheckOnly           only check this machine (disk space, ports, downloads...) and change nothing
 
   Running it again updates the server and the engine, and keeps your model and data.
+  What it prints is kept in <DataDir>\logs\install.log, without the password and the API key.
 #>
 param(
     [string]$InstallDir = "",
     [string]$DataDir = "",
     [int]$Port = 8000,
     [int]$Ctx = 16384,
-    [ValidateSet(1, 2, 3, 4)][int]$Parallel = 2,
+    [ValidateSet(1, 2, 3, 4, 6, 8)][int]$Parallel = 2,
     [string]$ModelUrl = "",
     [string]$ApiKey = "",
     [string]$Password = "",
@@ -78,7 +80,7 @@ param(
     [switch]$NoVision,
     [switch]$NoDraft,
     [switch]$NoEmbeddings,
-    [string]$EmbedUrl = "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/main/nomic-embed-text-v1.5.Q8_0.gguf",
+    [string]$EmbedUrl = "https://huggingface.co/hotchpotch/bekko-embedding-v1-a25m-GGUF/resolve/e66a79ccc629ecce20a9c54c55bf3d5a8d7a4b13/bekko-embedding-v1-a25m-Q8_0.gguf",
     [string[]]$VisionUrls = @(),
     [string]$BackupDir = "",
     [int]$BackupKeep = 0,
@@ -90,7 +92,8 @@ param(
     [string]$EngineTag = "",
     [string]$WinSWVersion = "v2.12.0",
     [string]$WinSWSha256 = "",
-    [switch]$NoPause
+    [switch]$NoPause,
+    [switch]$CheckOnly
 )
 
 $Given = $PSBoundParameters   # the options of this run (inside a function the name means the function's own)
@@ -116,18 +119,37 @@ $DataDir = [IO.Path]::GetFullPath($DataDir)
 $PAYLOAD = @"
 __PAYLOAD__
 "@
+$PRESETS = '__PRESETS__'   # the models for each amount of memory, from llmserver/models.py: Python may not be installed yet
 
 # ------------------------------------------------------------------ helpers
 
-function Step($msg) { Write-Host ""; Write-Host "==> $msg" -ForegroundColor Cyan }
-function Info($msg) { Write-Host "    $msg" }
-function Warn($msg) { Write-Host "    WARNING: $msg" -ForegroundColor Yellow }
+function Step($msg) { Write-Host ""; Write-Host "==> $msg" -ForegroundColor Cyan; Write-Log "==> $msg" }
+function Info($msg) { Write-Host "    $msg"; Write-Log "    $msg" }
+function Warn($msg) { Write-Host "    WARNING: $msg" -ForegroundColor Yellow; Write-Log "    WARNING: $msg" }
+
+# One line of the install log, with the time and without the password, the API key and what follows "?" in a link.
+# A log that can't be written never stops the installation. (Start-Transcript would write the whole command line,
+# with the password, at the top of its file.)
+function Write-Log([string]$text) {
+    if (-not $script:LogFile) { return }
+    foreach ($secret in $Password, $ApiKey) { if ($secret) { $text = $text.Replace($secret, "(hidden)") } }
+    $text = $text -replace '(https?://[^\s?]*)\?\S+', '$1'
+    try { [IO.File]::AppendAllText($script:LogFile, "$(Get-Date -Format 'HH:mm:ss') $text`r`n") } catch { }
+}
+
+# In front of what a program prints, on the way to the screen or to a variable: writes it to the log too.
+filter Add-ToLog {
+    if ($_ -is [Management.Automation.ErrorRecord]) { Write-Log $_.Exception.Message; Write-Host $_.Exception.Message }
+    else { Write-Log "$_"; $_ }
+}
 
 # Runs a program, shows its output, and fails if it fails.
 function Invoke-Native {
     param([string]$Exe, [string[]]$ArgList)
     $ErrorActionPreference = "Continue"
-    & $Exe @ArgList
+    # Python would write into the pipe in the old Windows encoding and stop at many Vietnamese letters in a path.
+    $before = $env:PYTHONIOENCODING; $env:PYTHONIOENCODING = "utf-8"
+    try { & $Exe @ArgList 2>&1 | Add-ToLog } finally { $env:PYTHONIOENCODING = $before }
     if ($LASTEXITCODE -ne 0) { throw "$Exe failed (exit code $LASTEXITCODE)" }
 }
 
@@ -165,7 +187,7 @@ function Find-Python {
         if ($c.Source -and $c.Source -notlike "*WindowsApps*") { [void]$cands.Add(@($c.Source)) }
     }
     foreach ($n in "Python313", "Python312") { [void]$cands.Add(@((Join-Path $env:ProgramFiles "$n\python.exe"))) }
-    [void]$cands.Add(@((Join-Path $env:LOCALAPPDATA "Programs\Python\Python312\python.exe")))
+    foreach ($n in "Python313", "Python312") { [void]$cands.Add(@((Join-Path $env:LOCALAPPDATA "Programs\Python\$n\python.exe"))) }
     $check = "import sys;print(sys.executable if sys.version_info>=(3,10) else '')"
     foreach ($c in $cands) {
         $exe = $c[0]
@@ -178,6 +200,20 @@ function Find-Python {
         } catch { }
     }
     return $null
+}
+
+# Runs Python's own installer, from python.org.
+function Install-Python([string]$Version, [string]$Options) {
+    $file = Join-Path $env:TEMP "python-$Version-amd64.exe"
+    Get-File "https://www.python.org/ftp/python/$Version/python-$Version-amd64.exe" $file
+    $sig = Get-AuthenticodeSignature $file
+    if ($sig.Status -ne "Valid" -or $sig.SignerCertificate.Subject -notmatch "Python Software Foundation") {
+        Remove-Item $file -Force
+        throw "The Python installer's signature isn't valid ($($sig.Status)); not running it."
+    }
+    $p = Start-Process $file -ArgumentList "/quiet $Options Include_test=0" -Wait -PassThru
+    if ($p.ExitCode -ne 0) { throw "Python installer failed (exit code $($p.ExitCode))" }
+    Remove-Item $file -Force -ErrorAction SilentlyContinue
 }
 
 function New-Shortcut {
@@ -208,10 +244,10 @@ function Set-Acl2 {
 # Don't use "/grant:r ...(OI)(CI)... /T" for this: on files, icacls drops (OI)(CI) grants after
 # removing inheritance, which leaves the files with an empty access list (nobody can read them).
 function Set-PrivateFolder {
-    param([string]$Path, [string[]]$Grants, [string]$Inside = "*")
+    param([string]$Path, [string[]]$Grants)
     Set-Acl2 $Path (@("/inheritance:r", "/grant:r") + $Grants)
-    if (Get-ChildItem -LiteralPath $Path -Force | Where-Object { $_.Name -like $Inside } | Select-Object -First 1) {
-        Set-Acl2 (Join-Path $Path $Inside) @("/reset", "/T", "/C")
+    if (Get-ChildItem -LiteralPath $Path -Force | Select-Object -First 1) {
+        Set-Acl2 (Join-Path $Path "*") @("/reset", "/T", "/C")
     }
 }
 
@@ -304,7 +340,7 @@ function Switch-Engine([string]$New) {
 # Asks rollback.py about the server: --wait-idle, --wait-page or --wait-healthy.
 function Test-Server([string]$Python, [string]$Stage, [string]$Question, [int]$Port) {
     $ErrorActionPreference = "Continue"
-    & $Python -I (Join-Path $Stage "rollback.py") $Question $Port | Out-Host
+    & $Python -I (Join-Path $Stage "rollback.py") $Question $Port 2>&1 | Add-ToLog | Out-Host
     return ($LASTEXITCODE -eq 0)
 }
 
@@ -360,6 +396,193 @@ function Undo-Update([string]$Python, [string]$Stage, [string]$VenvPy) {
     if ($ServerMode) { Start-Service -Name "LLMServer" } else { Start-Supervisor }
 }
 
+# Starts the install log. It moves to the data folder once that exists.
+function Start-Log {
+    $script:LogFile = Join-Path $env:TEMP "llmserver-install-$PID.log"
+    Remove-Item $script:LogFile -Force -ErrorAction SilentlyContinue
+    $shown = foreach ($k in $Given.Keys) { "-$k $(if ($k -in 'Password', 'ApiKey') { '(hidden)' } else { $Given[$k] })" }
+    Write-Log "$(Get-Date -Format 'yyyy-MM-dd'), Windows $([Environment]::OSVersion.Version), PowerShell $($PSVersionTable.PSVersion)"
+    Write-Log "Options: $shown"
+    if ($PSCommandPath) { Write-Log "Installer SHA-256: $((Get-FileHash $PSCommandPath -Algorithm SHA256).Hash.ToLower())" }
+}
+
+# The last four logs are kept, as install.log, install.log.1 to .3.
+function Move-Log([string]$LogsDir) {
+    $dest = Join-Path $LogsDir "install.log"
+    try {
+        foreach ($i in 2, 1) { if (Test-Path "$dest.$i") { Move-Item "$dest.$i" "$dest.$($i + 1)" -Force } }
+        if (Test-Path $dest) { Move-Item $dest "$dest.1" -Force }
+        Move-Item $script:LogFile $dest -Force
+        $script:LogFile = $dest
+    } catch { }     # it stays where it is
+}
+
+# ------------------------------------------------------------------ checks before anything changes
+
+function Add-Problem($msg) {
+    $script:Problems++
+    Write-Host "    PROBLEM: $msg" -ForegroundColor Red
+    Write-Log "    PROBLEM: $msg"
+}
+
+# The folder itself, or the nearest one above it that exists ("" for a drive that isn't there).
+function Find-Existing([string]$Path) {
+    while ($Path -and -not (Test-Path -LiteralPath $Path -PathType Container)) { $Path = Split-Path $Path -Parent }
+    return $Path
+}
+
+function Test-CanWrite([string]$Path) {
+    $dir = Find-Existing $Path
+    if (-not $dir) { return $false }
+    $probe = Join-Path $dir (".llmserver-" + [Guid]::NewGuid().ToString("N"))
+    try { [IO.File]::Create($probe, 1, [IO.FileOptions]::DeleteOnClose).Close(); return $true } catch { return $false }
+}
+
+# Adds up what is needed, per disk. A network folder has no size here.
+function Add-Space([string]$Path, [double]$MB) {
+    $root = [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($Path))
+    if (-not $root.StartsWith("\\")) { $script:Need[$root] = [double]$script:Need[$root] + $MB }
+}
+
+function Get-FreeMB([string]$Root) { return [Math]::Floor((New-Object IO.DriveInfo $Root).AvailableFreeSpace / 1MB) }
+
+# Status and size in bytes of a download, 0 where unknown. Status 0: nothing answered.
+function Get-UrlInfo([string]$Url) {
+    $status = 0; $size = [long]0
+    if (Get-Command curl.exe -ErrorAction SilentlyContinue) {
+        $ErrorActionPreference = "Continue"
+        foreach ($line in @(& curl.exe -sIL --max-time 20 --retry 2 --retry-delay 1 $Url 2>$null)) {
+            if ($line -match '^HTTP/\S+ (\d+)') { $status = [int]$Matches[1]; $size = 0 }     # after a redirect: the last one counts
+            elseif ($line -match '^content-length: *(\d+)') { $size = [long]$Matches[1] }
+        }
+    } else {
+        try {
+            $r = Invoke-WebRequest $Url -Method Head -UseBasicParsing -TimeoutSec 20
+            $status = [int]$r.StatusCode; $size = [long]([string]$r.Headers["Content-Length"])
+        } catch { if ($_.Exception.Response) { $status = [int]$_.Exception.Response.StatusCode } }
+    }
+    return @{ Status = $status; Size = $size }
+}
+
+# Plans the download of a model file: "" if it can be downloaded or is there already, else the reason why not.
+function Add-Download([string]$Url, [string]$Folder) {
+    $file = Join-Path $Folder ([IO.Path]::GetFileName(([uri]$Url).AbsolutePath))
+    if (Test-Path -LiteralPath $file) { return "" }
+    $info = Get-UrlInfo $Url
+    if ($info.Status -eq 0) { return "$(([uri]$Url).Host) can't be reached from this machine" }
+    if ($info.Status -in 401, 403, 404, 410) { return "$(($Url -split '\?')[0]) isn't there (HTTP $($info.Status))" }
+    $size = $info.Size
+    if (Test-Path -LiteralPath "$file.part") { $size -= (Get-Item -LiteralPath "$file.part").Length }
+    if ($size -gt 0) { Add-Space $Folder ($size / 1MB); $script:Downloads += $size / 1MB }
+    return ""
+}
+
+function Get-PortUser([int]$PortNow) {
+    $busy = @(Get-NetTCPConnection -LocalPort $PortNow -State Listen -ErrorAction SilentlyContinue)
+    if (-not $busy) { return "" }
+    $name = (Get-Process -Id $busy[0].OwningProcess -ErrorAction SilentlyContinue).ProcessName
+    return "$name (process $($busy[0].OwningProcess))"
+}
+
+# $Ours: the running copy's port, before this update
+function Test-FreePort([int]$PortNow, [int]$Ours, [string]$Advice) {
+    if ($PortNow -eq $Ours) { return }
+    $user = Get-PortUser $PortNow
+    if ($user) { Add-Problem "Port $PortNow is already used by another program: $user. $Advice" }
+}
+
+function Test-HasPassword($Config) { return [bool]($Config -and $Config.password_hash) }
+
+# The models: that they are there, and how big they are. The same choices as in Install-LLMServer, 2e to 2h.
+function Test-Downloads($Earlier, [string]$Device, [double]$MemoryGB, [int]$Cores) {
+    $models = Join-Path $DataDir "models"
+    $kept = -not $ModelUrl -and $Earlier -and $Earlier.model -and (Test-Path -LiteralPath ([string]$Earlier.model))
+    if (-not $NoModel -and -not $kept) {
+        $preset = ($PRESETS | ConvertFrom-Json).$Device |
+            Where-Object { $MemoryGB -ge $_.min_gb - 0.5 -and [Math]::Max(1, $Cores) -ge $_.cores } | Select-Object -First 1
+        $tries = @($preset.model_url, $preset.fallback_url); $vision = @($preset.vision_urls); $draft = [string]$preset.draft_url
+        if ($ModelUrl) { $tries = @($ModelUrl); $vision = @(); $draft = "" }
+        if ($VisionUrls) { $vision = $VisionUrls }
+        foreach ($u in $tries) {
+            $folder = $models
+            if (Get-RepoFolder $u) { $folder = Join-Path $models (Get-RepoFolder $u) }
+            $why = Add-Download $u $folder
+            if (-not $why) { break }
+        }
+        if ($why) { Add-Problem "The model can't be downloaded: $why."; return }
+        if (-not $NoVision) { foreach ($u in $vision) { if (-not (Add-Download $u $folder)) { break } } }
+        if (-not $NoDraft -and $draft) { [void](Add-Download $draft (Join-Path $models (Get-RepoFolder $draft))) }
+    }
+    $embedKept = $Earlier -and $Earlier.embed_model -and (Test-Path -LiteralPath ([string]$Earlier.embed_model))
+    if (-not $NoEmbeddings -and -not $embedKept) { [void](Add-Download $EmbedUrl (Join-Path $models "embeddings")) }     # goes on without it
+}
+
+# What would only stop the installation after long downloads, or halfway through. Changes nothing.
+function Test-Machine($Earlier, [string]$Device, [double]$MemoryGB, [int]$Cores) {
+    Step "Checking this machine"
+    $script:Problems = 0; $script:Downloads = 0; $script:Need = @{}
+    $installed = Test-Path (Join-Path $InstallDir "stop.ps1")
+
+    # --- Password
+    if ($Password) { if ($Password.Length -lt 12) { Add-Problem "-Password needs at least 12 characters." } }
+    elseif ($ServerMode -and [Console]::IsInputRedirected -and -not (Test-HasPassword $Earlier)) {
+        Add-Problem "No terminal to ask for the admin password: add -Password."
+    }
+
+    # --- Folders and models
+    if ($NoModel -and -not (Get-ChildItem (Join-Path $DataDir "models") -Filter "*.gguf" -Recurse -Depth 1 -ErrorAction SilentlyContinue)) {
+        Add-Problem "No .gguf model in $(Join-Path $DataDir 'models'). Copy one there, or leave out -NoModel."
+    }
+    $backups = $BackupDir
+    if (-not $backups -and $Earlier) { $backups = [string]$Earlier.backup_dir }
+    foreach ($d in @($InstallDir, $DataDir, $backups, $env:TEMP) | Where-Object { $_ -and $_ -ne "off" } | Select-Object -Unique) {
+        if (-not (Test-CanWrite $d)) { Add-Problem "You can't write to $d. Choose another folder, or change who may write there." }
+    }
+
+    # --- Ports
+    $portNow = $Port; $oldPort = 0; $oldProxy = 0
+    if (-not $Given.ContainsKey("Port") -and $Earlier -and $Earlier.port) { $portNow = [int]$Earlier.port }
+    if ($installed) { $oldPort = $Port; if ($Earlier) { $oldPort = [int]$Earlier.port; $oldProxy = [int]$Earlier.proxy_port } }
+    Test-FreePort $portNow $oldPort "Stop it, or choose another port with -Port."
+    if ($ServerMode) {
+        Test-FreePort $ProxyPort $oldProxy "Stop it, or choose another port with -ProxyPort."
+        if (-not (Get-Service -Name "LLMCaddy" -ErrorAction SilentlyContinue)) {
+            foreach ($p in 80, 443) { Test-FreePort $p 0 "HTTPS (Caddy) needs it: stop that program, e.g. IIS." }
+        }
+        try { [void][Net.Dns]::GetHostAddresses($Domain) }
+        catch { Warn "$Domain doesn't resolve yet. Point its DNS A record at this VM's public IP, or HTTPS won't work." }
+    }
+
+    # --- Downloads and disk space. Program files: measured with llama.cpp b13528 and Python 3.12, rounded up.
+    Add-Space $InstallDir $(if ($installed) { 300 } else { 1000 })
+    Add-Space $InstallDir $(if ($Device -eq "cpu") { 100 } else { 900 })
+    Add-Space $env:TEMP $(if ($Device -eq "cpu") { 50 } else { 700 })
+    Test-Downloads $Earlier $Device $MemoryGB $Cores
+    foreach ($root in @($script:Need.Keys | Sort-Object)) {
+        try { $free = Get-FreeMB $root } catch { continue }     # a drive that isn't there is a problem already
+        $mb = [Math]::Ceiling($script:Need[$root])
+        if ($free -lt $mb) { Add-Problem "Not enough space on ${root}: $mb MB needed, $free MB free." }
+        else { Info "Disk ${root}: about $mb MB needed, $free MB free" }
+    }
+    if ($script:Downloads) { Info "Models to download: $([Math]::Ceiling($script:Downloads)) MB" }
+    if ($script:Problems) { throw "$($script:Problems) problem(s) found (see above). If a server was running, it still is: nothing was changed." }
+    Info "No problems found."
+}
+
+function ConvertFrom-Secure($Secure) { return (New-Object Net.NetworkCredential "", $Secure).Password }
+
+# Asked before the downloads, so nobody has to wait for the question.
+function Read-Password {
+    Step "Choose the admin password (you sign in as 'admin' with it)"
+    Info "At least 12 characters. It isn't shown while you type."
+    while ($true) {
+        $new = ConvertFrom-Secure (Read-Host "    New password" -AsSecureString)
+        if ($new.Length -lt 12) { Info "Too short, try again."; continue }
+        if ((ConvertFrom-Secure (Read-Host "    Repeat it" -AsSecureString)) -ceq $new) { return $new }
+        Info "They don't match, try again."
+    }
+}
+
 # A GitHub release's assets ("latest" or a tag).
 function Get-Release([string]$Repo, [string]$Tag) {
     $headers = @{ "User-Agent" = "llm-server-installer"; "Accept" = "application/vnd.github+json" }
@@ -390,18 +613,24 @@ function Get-LatestTag([string]$Repo) {
 }
 
 function Get-WinSW([string]$Dest) {
+    $known = @($WinSWSha256 | Where-Object { $_ })
+    if (-not $known -and $WinSWVersion -eq "v2.12.0") {   # WinSW-x64.exe, WinSW.NET461.exe
+        $known = "05b82d46ad331cc16bdc00de5c6332c1ef818df8ceefcd49c726553209b3a0da",
+                 "b5066b7bbdfba1293e5d15cda3caaea88fbeab35bd5b38c41c913d492aadfc4f"
+    }
     $cache = Join-Path $env:TEMP "llmserver-winsw-$WinSWVersion.exe"
+    if ($known -and (Test-Path $cache) -and (Get-FileHash $cache -Algorithm SHA256).Hash -notin $known) { Remove-Item $cache -Force }
     if (-not (Test-Path $cache)) {
         $base = "https://github.com/winsw/winsw/releases/download/$WinSWVersion"
         try { Get-File "$base/WinSW-x64.exe" $cache }
         catch { Get-File "$base/WinSW.NET461.exe" $cache }   # needs .NET Framework 4.6.1 (built in)
     }
     $hash = (Get-FileHash $cache -Algorithm SHA256).Hash
-    if ($WinSWSha256 -and $hash -ne $WinSWSha256.ToUpper()) {
+    if ($known -and $hash -notin $known) {
         Remove-Item $cache -Force
-        throw "WinSW download doesn't match -WinSWSha256 (got $hash)."
+        throw "The WinSW download failed its checksum (got $hash); not installing it."
     }
-    Info "WinSW $WinSWVersion SHA-256: $hash"
+    if ($known) { Info "WinSW $WinSWVersion (checksum ok)" } else { Info "No known checksum for WinSW $WinSWVersion; not checked. SHA-256: $hash" }
     Copy-Item $cache $Dest -Force
 }
 
@@ -574,11 +803,9 @@ function Install-ServerParts {
     # Caddy's certificates: also its service account (added on the folder, inherited by what's inside)
     Set-Acl2 $caddyData @("/grant", "NT SERVICE\LLMCaddy:(OI)(CI)M")
     $cfgObj = Get-Content (Join-Path $DataDir "config.json") -Raw | ConvertFrom-Json
-    $backups = [string]$cfgObj.backup_dir
-    if ($backups -and -not ($backups + "\").StartsWith($DataDir.TrimEnd("\") + "\", [StringComparison]::OrdinalIgnoreCase)) {
-        # It may hold other files too: only the permissions of ours are set again.
-        Set-PrivateFolder $backups @("${admins}:(OI)(CI)F", "${system}:(OI)(CI)F",
-            "NT SERVICE\LLMServer:(OI)(CI)M") "llm-backup-*"
+    if ($cfgObj.backup_dir -and -not ([string]$cfgObj.backup_dir).StartsWith($DataDir, [StringComparison]::OrdinalIgnoreCase)) {
+        Set-PrivateFolder ([string]$cfgObj.backup_dir) @("${admins}:(OI)(CI)F", "${system}:(OI)(CI)F",
+            "NT SERVICE\LLMServer:(OI)(CI)M")
     }
 
     # --- Start: the server first, the rest of the setup doesn't hold it up ---
@@ -592,10 +819,6 @@ function Install-ServerParts {
             -LocalPort 80, 443 -Program $caddyExe -Profile Any | Out-Null
         Info "Also allow TCP 80 and 443 in your cloud provider's firewall, and limit Remote Desktop to your own IP."
 
-        foreach ($portNow in 80, 443) {
-            $busy = Get-NetTCPConnection -LocalPort $portNow -State Listen -ErrorAction SilentlyContinue
-            if ($busy) { Warn "Port $portNow is already used by another program (process $($busy[0].OwningProcess)), e.g. IIS. Caddy needs it." }
-        }
         $dns = $null
         try { $dns = Resolve-DnsName $Domain -Type A -ErrorAction Stop | Where-Object { $_.Type -eq "A" } } catch { }
         if ($dns) { Info "$Domain points at: $(($dns | ForEach-Object { $_.IPAddress }) -join ', ')" }
@@ -632,6 +855,14 @@ function Read-EarlierConfig([string]$path) {
     return $c
 }
 
+# Writes config.json. What an update keeps and what it sets again is decided in llmserver\install_settings.py, the
+# same as on Linux. In the environment a key is in no list of processes, and no path needs quotes.
+function Write-Settings([string]$VenvPy, [hashtable]$New) {
+    foreach ($k in $New.Keys) { [Environment]::SetEnvironmentVariable("LLM_SET_$k", [string]$New[$k]) }
+    try { Invoke-Native $VenvPy @((Join-Path $InstallDir "app\llm_server.py"), "write-settings") }
+    finally { foreach ($k in $New.Keys) { [Environment]::SetEnvironmentVariable("LLM_SET_$k", $null) } }
+}
+
 function Install-LLMServer {
     Write-Host "LLM Server installer" -ForegroundColor Green
     $earlier = $null
@@ -642,8 +873,6 @@ function Install-LLMServer {
     }
     if ($ServerMode -and -not $Domain -and $earlier -and $earlier.domain) { $script:Domain = [string]$earlier.domain }
     if ($ServerMode -and -not $AcmeEmail -and $earlier -and $earlier.acme_email) { $script:AcmeEmail = [string]$earlier.acme_email }
-    if ($ServerMode -and -not $Given.ContainsKey("ProxyPort") -and $earlier -and $earlier.proxy_port) { $script:ProxyPort = [int]$earlier.proxy_port }
-    if ($Password -and $Password.Length -lt 12) { throw "-Password needs at least 12 characters." }
     if ($ServerMode) {
         Write-Host "Server mode: Windows services + HTTPS with Caddy at https://$Domain" -ForegroundColor Green
         if (-not (Test-Admin)) { throw "Server mode installs Windows services: run PowerShell as administrator." }
@@ -686,8 +915,21 @@ function Install-LLMServer {
     }
     if ($device -eq "cpu") { Info "CPU: $cores cores, $ramMB MB RAM" }
 
+    $memoryGB = $vramMB / 1024
+    if ($device -eq "cpu") { $memoryGB = $ramMB / 1024 }
+    Test-Machine $earlier $device $memoryGB $cores
+    if ($CheckOnly) { return }
+    if ($ServerMode -and -not $Password -and -not (Test-HasPassword $earlier)) { $script:Password = Read-Password }
+
     # --- 2. Get everything ready while a running copy keeps working ---------
     # Everything slow or likely to fail happens here. A failure leaves the installed server as it was.
+    if ($ServerMode -and -not (Test-Path $earlierCfg) -and -not (Test-Path (Join-Path $InstallDir "config.json"))) {
+        # Closed to other accounts before anything is put into them. The services are added at the end.
+        New-Item -ItemType Directory -Force $InstallDir, $DataDir | Out-Null
+        $owners = "*S-1-5-32-544:(OI)(CI)F", "*S-1-5-18:(OI)(CI)F"     # administrators, the system
+        Set-PrivateFolder $InstallDir ($owners + "*S-1-5-32-545:(OI)(CI)RX")
+        Set-PrivateFolder $DataDir $owners
+    }
     $stage = Join-Path $InstallDir (".install-" + [Guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Path $stage -Force | Out-Null
     $script:Unused = @($stage, (Join-Path $InstallDir "engine.install"))   # deleted if we fail before the switch
@@ -705,41 +947,31 @@ function Install-LLMServer {
     foreach ($d in "models", "logs", "knowledge") {
         New-Item -ItemType Directory -Force (Join-Path $DataDir $d) | Out-Null
     }
+    Move-Log (Join-Path $DataDir "logs")
 
     # --- 2a. Python ---------------------------------------------------------
     Step "Checking Python"
     $python = Find-Python
     if (-not $python -and $ServerMode) {
         # Not the version you have for yourself: Python's installer would replace your copy instead of adding one.
-        $pyVer = "3.12.8", "3.13.17" | Where-Object { -not (Test-Path "HKCU:\Software\Python\PythonCore\$($_.Substring(0, 4))") } |
+        # Both are the last ones of their line that come with an installer for Windows.
+        $pyVer = "3.13.17", "3.12.10" | Where-Object { -not (Test-Path "HKCU:\Software\Python\PythonCore\$($_.Substring(0, 4))") } |
             Select-Object -First 1
         if (-not $pyVer) {
             throw "The service needs Python for all users, but 3.12 and 3.13 are both installed for you only. Uninstall one (Settings > Apps) and run this again."
         }
         Info "Installing Python $pyVer for all users from python.org (the service can't use one installed for a single user)..."
-        $pyInst = Join-Path $env:TEMP "python-$pyVer-amd64.exe"
-        Get-File "https://www.python.org/ftp/python/$pyVer/python-$pyVer-amd64.exe" $pyInst
-        $sig = Get-AuthenticodeSignature $pyInst
-        if ($sig.Status -ne "Valid" -or $sig.SignerCertificate.Subject -notmatch "Python Software Foundation") {
-            Remove-Item $pyInst -Force
-            throw "The Python installer's signature isn't valid ($($sig.Status)); not running it."
-        }
-        $p = Start-Process $pyInst -ArgumentList "/quiet InstallAllUsers=1 PrependPath=1 Include_test=0" -Wait -PassThru
-        if ($p.ExitCode -ne 0) { throw "Python installer failed (exit code $($p.ExitCode))" }
-        Remove-Item $pyInst -Force -ErrorAction SilentlyContinue
+        Install-Python $pyVer "InstallAllUsers=1 PrependPath=1"
         $python = Find-Python
         if (-not $python) { throw "Python was installed but could not be found. Open a new PowerShell window and run this again." }
     }
     if (-not $python) {
-        Info "No Python 3.10+ found. Installing Python 3.12 for your user..."
+        Info "No Python 3.10+ found. Installing Python 3.13 for your user..."
         if (Get-Command winget -ErrorAction SilentlyContinue) {
-            Invoke-Native winget @("install", "-e", "--id", "Python.Python.3.12", "--scope", "user",
+            Invoke-Native winget @("install", "-e", "--id", "Python.Python.3.13", "--scope", "user",
                 "--silent", "--accept-package-agreements", "--accept-source-agreements")
         } else {
-            $pyInst = Join-Path $env:TEMP "python-3.12.8-amd64.exe"
-            Get-File "https://www.python.org/ftp/python/3.12.8/python-3.12.8-amd64.exe" $pyInst
-            $p = Start-Process $pyInst -ArgumentList "/quiet InstallAllUsers=0 PrependPath=0 Include_test=0" -Wait -PassThru
-            if ($p.ExitCode -ne 0) { throw "Python installer failed (exit code $($p.ExitCode))" }
+            Install-Python "3.13.17" "InstallAllUsers=0 PrependPath=0"
         }
         $python = Find-Python
         if (-not $python) { throw "Python was installed but could not be found. Restart your PC and run this installer again." }
@@ -930,7 +1162,13 @@ function Install-LLMServer {
         New-Item -ItemType Directory -Force $embedDir | Out-Null
         $embedPath = Join-Path $embedDir ([IO.Path]::GetFileName(([uri]$EmbedUrl).AbsolutePath))
         if ((-not $Given.ContainsKey("EmbedUrl")) -and $old -and $old.embed_model -and (Test-Path ([string]$old.embed_model))) {
-            $embedPath = [string]$old.embed_model   # an update keeps the embedding model in use
+            # An update keeps the embedding model in use, unless it is the default from before December 2026 (mainly for English).
+            $oldEmbed = [string]$old.embed_model
+            if ($old.embed_chosen -or ([IO.Path]::GetFileName($oldEmbed) -ne "nomic-embed-text-v1.5.Q8_0.gguf")) { $embedPath = $oldEmbed }
+            elseif (-not (Test-Path $embedPath)) {
+                try { Get-File $EmbedUrl $embedPath; Info "Changed to one that knows Vietnamese and other languages. Your documents are indexed again by themselves." }
+                catch { Warn "Could not download the new embedding model; keeping the current one."; $embedPath = $oldEmbed }
+            }
         }
         if (Test-Path $embedPath) { Info "Already downloaded." }
         else {
@@ -993,79 +1231,29 @@ function Install-LLMServer {
 
         # --- 5. Config ---------------------------------------------------------
         Step "Writing settings"
-        $bindHost = "127.0.0.1"
-        if ($ListenAll) {
-            $bindHost = "0.0.0.0"
-            # Other devices never get in without signing in (a password) or an app key: only this PC has free access.
-            if (-not $ApiKey) { Info "-ListenAll: other devices on your network can reach the server once you set a password or create an app key." }
+        # Other devices never get in without signing in (a password) or an app key: only this PC has free access.
+        if ($ListenAll -and -not $ApiKey) { Info "-ListenAll: other devices on your network can reach the server once you set a password or create an app key." }
+        if ($ListenAll) { Warn "This connection isn't encrypted: use it only in a network you trust." }
+        $values = @{
+            DATA_DIR = $DataDir; SERVER_MODE = [int][bool]$ServerMode; LISTEN_ALL = [int][bool]$ListenAll
+            DEVICE = $device; PRESET_CTX = $rec.ctx; PRESET_PARALLEL = $rec.parallel
+            LLAMA_SERVER = $llamaServer; MODEL = $modelPath; MMPROJ = $mmprojPath; KEEP_MODEL = [int]($keepOld -and -not $NoModel)
+            NO_VISION = [int][bool]$NoVision; DRAFT_MODEL = $draftPath
+            EMBED_MODEL = $embedPath; EMBED_CHOSEN = [int]$Given.ContainsKey("EmbedUrl")
+            API_KEY = $ApiKey; API_KEY_SET = [int][bool]$ApiKey; BACKUP_DIR = $BackupDir
+            DOMAIN = $Domain; PROXY_PORT = $ProxyPort; ACME_EMAIL = $AcmeEmail
         }
-        # Keep everything from an earlier install (password, app keys, search key, chosen
-        # model, home-network setting...) and only update what the installer manages.
-        # Read again: Settings may have been changed while the files above were downloading.
-        if (Test-Path $cfgPath) {
-            $old = Read-EarlierConfig $cfgPath
-            if ($keepOld -and $old.model -and ([string]$old.model -ne $modelPath) -and (Test-Path ([string]$old.model))) {
-                $modelPath = [string]$old.model; $mmprojPath = ""
-                if (-not $NoVision -and $old.mmproj -and (Test-Path ([string]$old.mmproj))) { $mmprojPath = [string]$old.mmproj }
-            }
-            Copy-Item $cfgPath "$cfgPath.before-update" -Force
-        }
-        $cfg = [ordered]@{}
-        if ($old) { foreach ($p in $old.PSObject.Properties) { $cfg[$p.Name] = $p.Value } }
-        if (-not $ListenAll -and $old -and $old.host) { $bindHost = $old.host }
-        if ($ServerMode) { $bindHost = "127.0.0.1" }   # behind Caddy the server is never reachable directly
-        $cfg["host"] = $bindHost
-        # Port, context and replies-at-once: keep what was chosen before (e.g. in Settings)
-        # unless given on the command line now; a new install starts from the GPU's preset.
-        if ($Given.ContainsKey("Port") -or -not $cfg.Contains("port")) { $cfg["port"] = $Port }
-        # So does one that moves from the processor to a GPU or back.
-        $before = "gpu"; if ($cfg["device"]) { $before = $cfg["device"] }
-        $moved = $before -ne $device
-        if ($Given.ContainsKey("Ctx")) { $cfg["ctx"] = $Ctx }
-        elseif ($moved -or -not $cfg.Contains("ctx")) { $cfg["ctx"] = [int]$rec.ctx }
-        if ($Given.ContainsKey("Parallel")) { $cfg["parallel"] = $Parallel }
-        elseif ($moved -or -not $cfg.Contains("parallel")) { $cfg["parallel"] = [int]$rec.parallel }
-        $Port = [int]$cfg["port"]
-        if (-not $cfg.Contains("max_tokens")) { $cfg["max_tokens"] = 4096 }
-        $cfg["llama_server"] = $llamaServer
-        $cfg["device"] = $device
-        if ($Given.ContainsKey("Threads")) { $cfg["threads"] = $Threads }
-        $cfg["model"] = $modelPath; $cfg["mmproj"] = $mmprojPath; $cfg["embed_model"] = $embedPath
-        if ($draftPath) { $cfg["draft_model"] = $draftPath }
-        if ($ApiKey -or -not $cfg.Contains("api_key")) { $cfg["api_key"] = $ApiKey }
-        # Daily backups are on unless turned off ("" in the settings). An update keeps the folder chosen before.
-        if ($BackupDir -eq "off") { $cfg["backup_dir"] = "" }
-        elseif ($BackupDir -or -not $cfg.Contains("backup_dir")) {
-            if (-not $BackupDir) { $BackupDir = Join-Path $DataDir "backups" }
-            $cfg["backup_dir"] = $BackupDir
-        }
-        if ($cfg["backup_dir"]) { New-Item -ItemType Directory -Force ([string]$cfg["backup_dir"]) | Out-Null }
-        if ($Given.ContainsKey("BackupKeep")) { $cfg["backup_keep"] = $BackupKeep }
-        elseif (-not $cfg.Contains("backup_keep")) { $cfg["backup_keep"] = $(if ($ServerMode) { 14 } else { 7 }) }
-        if (-not $cfg.Contains("backup_hour")) { $cfg["backup_hour"] = 3 }
-        if ($ServerMode) {
-            $cfg["server_mode"] = $true
-            $cfg["proxy_port"] = $ProxyPort
-            $cfg["public_url"] = "https://$Domain"
-            $cfg["domain"] = $Domain
-            $cfg["start_at_boot"] = $true
-            if ($AcmeEmail) { $cfg["acme_email"] = $AcmeEmail }
-        } else {
-            foreach ($k in "server_mode", "proxy_port", "public_url", "domain", "acme_email") { if ($cfg.Contains($k)) { $cfg.Remove($k) } }
-        }
-        $cfg | ConvertTo-Json -Depth 10 | Set-Content $cfgPath -Encoding UTF8
+        if ($Given.ContainsKey("Port")) { $values.PORT = $Port }
+        if ($Given.ContainsKey("Ctx")) { $values.CTX = $Ctx }
+        if ($Given.ContainsKey("Parallel")) { $values.PARALLEL = $Parallel }
+        if ($Given.ContainsKey("Threads")) { $values.THREADS = $Threads }
+        if ($Given.ContainsKey("BackupKeep")) { $values.BACKUP_KEEP = $BackupKeep }
+        Write-Settings $venvPy $values
+        $Port = [int](Read-EarlierConfig $cfgPath).port
         if ($Password) {
             $env:LLM_NEW_PASSWORD = $Password
             Invoke-Native $venvPy @((Join-Path $InstallDir "app\llm_server.py"), "set-password", "--config", $cfgPath)
             Remove-Item Env:\LLM_NEW_PASSWORD
-        } elseif ($ServerMode) {
-            $hasPw = $false
-            try { $hasPw = [bool]((Get-Content $cfgPath -Raw | ConvertFrom-Json).password_hash) } catch { }
-            if (-not $hasPw) {
-                Step "Choose the admin password (you sign in as 'admin' with it)"
-                Info "At least 12 characters. It isn't shown while you type."
-                Invoke-Native $venvPy @((Join-Path $InstallDir "app\llm_server.py"), "set-password", "--config", $cfgPath)
-            }
         }
         Info "Saved $cfgPath (edit it to change settings, then restart the server)"
 
@@ -1150,10 +1338,14 @@ function Install-LLMServer {
 }
 
 $failed = $false
+if (-not $CheckOnly) { Start-Log }
+$encoding = [Console]::OutputEncoding
+try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false } catch { }     # see Invoke-Native
 try {
     Install-LLMServer
 } catch {
     $failed = $true
+    Write-Log "Installation failed: $($_.Exception.Message)"
     Write-Host ""
     Write-Host "Installation failed: $($_.Exception.Message)" -ForegroundColor Red
     if ($script:Unused) {
@@ -1162,6 +1354,8 @@ try {
     }
     Write-Host "Fix the problem above and run the installer again; finished steps are skipped." -ForegroundColor Red
 }
+try { [Console]::OutputEncoding = $encoding } catch { }
+if ($LogFile) { Info "Log of this run: $LogFile" }
 Write-Host ""
 if (-not $NoPause) { Read-Host "Press Enter to close" }
 if ($failed) { exit 1 }

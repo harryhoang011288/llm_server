@@ -128,6 +128,18 @@ def test_normal_chat_replaces_only_the_steps_it_can_do(decide, monkeypatch):
     assert decide("Merge these PDF files", "A.pdf", "B.pdf").blocked
 
 
+@pytest.mark.parametrize("missing, name, prompt, left", [
+    ("excel_read", "Book.xlsx", "Read this memo", {"excel_inspect", "data_profile"}),
+    ("data_profile", "Book.xlsx", "Đọc tài liệu này", {"excel_inspect", "excel_read"}),
+    ("pdf_inspect", "Contract.pdf", "What is in this workbook?", {"pdf_read"}),
+])
+def test_a_tool_that_is_switched_off_leaves_the_others(decide, monkeypatch, missing, name, prompt, left):
+    """Some questions can go to one of several steps. One that this member may not use is only left out."""
+    monkeypatch.setattr(state, "TOOLS", office_tools(missing))
+    chat = decide(prompt, made=[name])
+    assert not chat.blocked and {op for group in chat.stages for op in group} == left
+
+
 @pytest.mark.parametrize("prompt", [
     "Write a Python function to validate an email address", "write a python script that exports a list to excel",
     "Write a VBA macro for excel that sorts column A", "Give me the excel shortcut for inserting a row",

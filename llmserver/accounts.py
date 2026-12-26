@@ -15,9 +15,10 @@ import time
 import uuid
 from typing import List, Optional
 
-from . import audit, chat_search, chat_store, second_step
+from . import audit, chat_search, chat_store, roles, second_step
 from .db_metrics import DbMetrics
 from .paths import HERE
+from .roles import DEFAULT_LIMITS, clean_limits
 from .settings import PAGE
 
 
@@ -30,6 +31,9 @@ def hash_password(password: str, salt: Optional[str] = None) -> str:
     salt = salt or secrets.token_hex(16)
     dk = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), 240_000)
     return f"pbkdf2${salt}${dk.hex()}"
+
+
+NO_PASSWORD = f"pbkdf2${'0' * 32}${'0' * 64}"   # fits nothing: checking against it takes as long as a wrong password
 
 
 def verify_password(password: str, stored: str) -> bool:
@@ -128,9 +132,6 @@ def update_json(path: str, change, *, snapshot=False) -> dict:
         return cfg
 
 
-DEFAULT_LIMITS = {"messages_per_day": 100, "tokens_per_day": 200000, "web": True, "docs": True,
-                  "collections": None, "uploads": True, "thinking": True, "tools": None,
-                  "chats_mb": chat_store.MEMBER_MB}
 # Requests that count as a message. "tool result" (an app sending back its tools' results) doesn't:
 # it continues the same question. Its tokens still count.
 MESSAGE_ENDPOINTS = ("chat", "web search chat", "documents chat", "tools chat", "ollama chat", "ollama generate")
@@ -157,7 +158,7 @@ class Accounts:
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         self.path = os.path.abspath(path)
         self.config_path = config_path
-        self.db = sqlite3.connect(path, check_same_thread=False, timeout=30)  # a backup may be reading it
+        self.db = sqlite3.connect(path, check_same_thread=False)
         self.metrics = DbMetrics()
         self.lock = threading.RLock()
         with self.lock:
@@ -174,16 +175,20 @@ class Accounts:
                 CREATE INDEX IF NOT EXISTS idx_chat_turns ON chat_turns(user_id,cid,created);
                 CREATE TRIGGER IF NOT EXISTS remove_chat_turns AFTER DELETE ON chats
                     BEGIN DELETE FROM chat_turns WHERE user_id=OLD.user_id AND cid=OLD.id; END;
-                CREATE TABLE IF NOT EXISTS login_failures (ip TEXT, t REAL);
+                CREATE TABLE IF NOT EXISTS login_failures (ip TEXT, t REAL, account TEXT DEFAULT '');
                 CREATE INDEX IF NOT EXISTS idx_login_failures ON login_failures(ip, t);
+                CREATE TABLE IF NOT EXISTS signed_out (session TEXT PRIMARY KEY, expires REAL);
             """)
-            self.db.executescript(chat_store.SCHEMA + chat_search.SCHEMA + audit.SCHEMA)
+            self.db.executescript(chat_store.SCHEMA + chat_search.SCHEMA + audit.SCHEMA + roles.SCHEMA)
             self._init_chat_metadata()
             cols = [r[1] for r in self.db.execute("PRAGMA table_info(users)")]
             if "must_change" not in cols:  # added for public servers (short old passwords)
                 self.db.execute("ALTER TABLE users ADD COLUMN must_change INTEGER DEFAULT 0")
             if "second_step" not in cols:  # what second_step.py keeps, as JSON
                 self.db.execute("ALTER TABLE users ADD COLUMN second_step TEXT")
+            roles.prepare(self.db)
+            if "account" not in [r[1] for r in self.db.execute("PRAGMA table_info(login_failures)")]:
+                self.db.execute("ALTER TABLE login_failures ADD COLUMN account TEXT DEFAULT ''")
             if not self.db.execute("SELECT 1 FROM users").fetchone():
                 # First start: the admin account takes over the existing password, if any.
                 old = read_json(config_path).get("password_hash") if config_path else None
@@ -201,12 +206,13 @@ class Accounts:
 
     # ---- users
     COLS = ["id", "username", "role", "pw_hash", "created", "disabled", "limits", "token_version", "must_change",
-            "second_step"]
+            "second_step", "role_id"]
+    SELECT = f"SELECT {','.join(COLS)}, (SELECT r.name FROM roles r WHERE r.id = users.role_id) FROM users"
 
     def _row(self, r) -> Optional[dict]:
         if not r:
             return None
-        u = dict(zip(self.COLS, r))
+        u = dict(zip((*self.COLS, "role_name"), r))
         u["limits"] = {**DEFAULT_LIMITS, **json.loads(u["limits"] or "{}")} if u["role"] != "admin" else {}
         u["disabled"] = bool(u["disabled"])
         u["must_change"] = bool(u["must_change"])
@@ -215,17 +221,15 @@ class Accounts:
 
     def get(self, uid: Optional[str]) -> Optional[dict]:
         with self.lock:
-            return self._row(self.db.execute(f"SELECT {','.join(self.COLS)} FROM users WHERE id = ?", (uid,)).fetchone())
+            return self._row(self.db.execute(self.SELECT + " WHERE id = ?", (uid,)).fetchone())
 
     def by_name(self, name: str) -> Optional[dict]:
         with self.lock:
-            return self._row(self.db.execute(f"SELECT {','.join(self.COLS)} FROM users WHERE username = ?",
-                                             (name.strip(),)).fetchone())
+            return self._row(self.db.execute(self.SELECT + " WHERE username = ?", (name.strip(),)).fetchone())
 
     def admin(self) -> dict:
         with self.lock:
-            return self._row(self.db.execute(f"SELECT {','.join(self.COLS)} FROM users WHERE role = 'admin' "
-                                             "ORDER BY created LIMIT 1").fetchone())
+            return self._row(self.db.execute(self.SELECT + " WHERE role = 'admin' ORDER BY created LIMIT 1").fetchone())
 
     def has_password(self) -> bool:
         with self.lock:
@@ -235,11 +239,11 @@ class Accounts:
     def all(self) -> List[dict]:
         with self.lock:
             return [self._row(r) for r in self.db.execute(
-                f"SELECT {','.join(self.COLS)} FROM users ORDER BY role, username COLLATE NOCASE").fetchall()]
+                self.SELECT + " ORDER BY role, username COLLATE NOCASE").fetchall()]
 
     @staticmethod
     def public(u: dict) -> dict:
-        return {k: u[k] for k in ("id", "username", "role", "created", "disabled", "limits")} | \
+        return {k: u[k] for k in ("id", "username", "role", "role_id", "role_name", "created", "disabled", "limits")} | \
                {"has_password": bool(u.get("pw_hash")), "must_change": bool(u.get("must_change")),
                 "second_step": bool(u.get("second_step"))}
 
@@ -255,39 +259,23 @@ class Accounts:
         if not isinstance(password, str) or len(password) < MIN_PASSWORD:
             raise ValueError(f"Passwords need at least {MIN_PASSWORD} characters")
 
-    @staticmethod
-    def clean_limits(lim: Optional[dict]) -> dict:
-        lim = lim or {}
-        if not isinstance(lim, dict):
-            raise ValueError("Limits must be an object")
-        out = {}
-        for k in ("messages_per_day", "tokens_per_day", "chats_mb"):
-            v = lim.get(k, DEFAULT_LIMITS[k])
-            try:
-                out[k] = None if v in (None, "", 0) else max(1, int(v))
-            except (TypeError, ValueError, OverflowError):
-                raise ValueError(f"{k} must be a number") from None
-        for k in ("web", "docs", "uploads", "thinking"):
-            out[k] = bool(lim.get(k, DEFAULT_LIMITS[k]))
-        c = lim.get("collections")
-        out["collections"] = [str(x) for x in c] if isinstance(c, list) else None
-        t = lim.get("tools")  # server tools this person may use: None = all the admin has switched on
-        out["tools"] = [str(x) for x in t] if isinstance(t, list) else None
-        json.dumps(out, ensure_ascii=False).encode()  # half an emoji in a name: the user list could never be shown
-        return out
-
-    def create(self, username: str, password: str, role: str = "member", limits: Optional[dict] = None) -> dict:
+    def create(self, username: str, password: str, role: str = "member", limits: Optional[dict] = None,
+               role_id: Optional[str] = None) -> dict:
+        """role: the kind of account, admin or member. role_id: the named role of a member (roles.py), in place of limits."""
         username = self.check_username(username)
         self.check_new_password(password)
         if role not in ("admin", "member"):
             raise ValueError("Role must be admin or member")
+        if role == "admin" and role_id is not None:
+            raise ValueError("An admin has no limits, and so no role")
         uid, pw_hash = uuid.uuid4().hex[:10], hash_password(password)
-        with self.lock, self.db:
+        with self.lock:
             if self.by_name(username):
                 raise ValueError("That username is taken")
-            self.db.execute("INSERT INTO users (id, username, role, pw_hash, created, limits) VALUES (?, ?, ?, ?, ?, ?)",
-                            (uid, username, role, pw_hash, time.time(),
-                             json.dumps(self.clean_limits(limits))))
+            saved = roles.limits_for(self.db, role_id, limits) or json.dumps(clean_limits(None))
+            self.db.execute("INSERT INTO users (id, username, role, pw_hash, created, limits, role_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                            (uid, username, role, pw_hash, time.time(), saved, role_id))
+            self.db.commit()
         return self.get(uid)
 
     @_locked
@@ -302,10 +290,8 @@ class Accounts:
             if other and other["id"] != uid:
                 raise ValueError("That username is taken")
             sets.append("username = ?"); args.append(name)
-        if "limits" in f:
-            sets.append("limits = ?"); args.append(json.dumps(self.clean_limits(f["limits"])))
+        role = f.get("role", u["role"])
         if "role" in f or "disabled" in f:
-            role = f.get("role", u["role"])
             disabled = bool(f.get("disabled", u["disabled"]))
             if u["role"] == "admin" and (role != "admin" or disabled):
                 admins = [x for x in self.all() if x["role"] == "admin" and not x["disabled"]]
@@ -316,18 +302,43 @@ class Accounts:
             sets += ["role = ?", "disabled = ?"]; args += [role, int(disabled)]
             if disabled:
                 sets.append("token_version = token_version + 1")  # signs them out
+        if f.keys() & {"role", "role_id", "limits"}:
+            role_id = f.get("role_id", None if role == "admin" else u["role_id"])
+            if role == "admin" and role_id is not None:
+                raise ValueError("An admin has no limits, and so no role")
+            sets.append("role_id = ?"); args.append(role_id)
+            saved = roles.limits_for(self.db, role_id, (f["limits"] or {}) if "limits" in f else None)
+            if saved:
+                sets.append("limits = ?"); args.append(saved)
         if sets:
-            with self.lock, self.db:
+            with self.lock:
                 self.db.execute(f"UPDATE users SET {', '.join(sets)} WHERE id = ?", (*args, uid))
+                self.db.commit()
         return self.get(uid)
+
+    # ---- named roles: see roles.py
+    @_locked
+    def all_roles(self) -> List[dict]:
+        return roles.listing(self.db)
+
+    @_locked
+    def save_role(self, rid: Optional[str], name=None, limits=None) -> dict:
+        with self.db:
+            return roles.save(self.db, rid, name, limits)
+
+    @_locked
+    def delete_role(self, rid: str) -> dict:
+        with self.db:
+            return roles.delete(self.db, rid)
 
     def set_password(self, uid: str, password: Optional[str]):
         if password is not None:
             self.check_new_password(password)
         h = hash_password(password) if password else None
-        with self.lock, self.db:
+        with self.lock:
             self.db.execute("UPDATE users SET pw_hash = ?, must_change = 0, token_version = token_version + 1 "
                             "WHERE id = ?", (h, uid))
+            self.db.commit()
         u = self.get(uid)
         if u and u["id"] == self.admin()["id"] and self.config_path:
             def change(cfg):  # setup scripts look here to see if a password exists
@@ -345,15 +356,17 @@ class Accounts:
         if u["role"] == "admin" and not [x for x in self.all() if x["role"] == "admin" and not x["disabled"]
                                          and x["id"] != uid]:
             raise ValueError("You can't delete the last admin")  # (a disabled admin can't sign in)
-        with self.lock, self.db:
+        with self.lock:
             self.db.execute("DELETE FROM chats WHERE user_id = ?", (uid,))
             self.db.execute("DELETE FROM users WHERE id = ?", (uid,))
+            self.db.commit()
 
     def set_second_step(self, uid: str, saved: Optional[dict], sign_out=False):
         """Turns the second sign-in step on (what second_step.start() returned) or off (None)."""
-        with self.lock, self.db:
+        with self.lock:
             self.db.execute("UPDATE users SET second_step = ?, token_version = token_version + ? WHERE id = ?",
                             (json.dumps(saved) if saved else None, int(sign_out), uid))
+            self.db.commit()
 
     @_locked
     def second_step_passes(self, uid: str, given: str) -> bool:
@@ -368,26 +381,41 @@ class Accounts:
 
     def require_change(self, uid: str):
         """This user must choose a new password before doing anything else."""
-        with self.lock, self.db:
+        with self.lock:
             self.db.execute("UPDATE users SET must_change = 1 WHERE id = ?", (uid,))
+            self.db.commit()
 
     # ---- wrong-password counts per address, or per account for changing a password ("password:<user id>")
     # (kept in the database, so a restart doesn't reset them)
-    def start_attempt(self, ip: str) -> bool:
+    def start_attempt(self, ip: str, account: str = "") -> bool:
         """Counts a sign-in as failed before its password is checked (clear_failures undoes it), so
-        attempts sent at the same time can't all get past the lockout. False: locked out."""
-        with self.lock, self.db:
+        attempts sent at the same time can't all get past the lockout. False: locked out.
+        account: the id of the account that was tried. All of them count together for the address."""
+        with self.lock:
             now = time.time()
             if self.db.execute("SELECT COUNT(*) FROM login_failures WHERE ip = ? AND t >= ?",
                                (ip, now - LOCKOUT_SECONDS)).fetchone()[0] >= LOCKOUT_FAILURES:
                 return False
-            self.db.execute("INSERT INTO login_failures (ip, t) VALUES (?, ?)", (ip, now))
+            self.db.execute("INSERT INTO login_failures (ip, t, account) VALUES (?, ?, ?)", (ip, now, account))
             self.db.execute("DELETE FROM login_failures WHERE t < ?", (now - 86400,))
+            self.db.commit()
             return True
 
-    def clear_failures(self, ip: str):
+    def clear_failures(self, ip: str, account: str = ""):
+        """After the right password: forgets this account's wrong ones. Those for other accounts still count."""
+        with self.lock:
+            self.db.execute("DELETE FROM login_failures WHERE ip = ? AND account = ?", (ip, account))
+            self.db.commit()
+
+    # ---- sessions that were signed out before they ran out
+    def end_session(self, session: str, expires: float):
         with self.lock, self.db:
-            self.db.execute("DELETE FROM login_failures WHERE ip = ?", (ip,))
+            self.db.execute("DELETE FROM signed_out WHERE expires < ?", (time.time(),))
+            self.db.execute("INSERT OR IGNORE INTO signed_out VALUES (?, ?)", (session, expires))
+
+    @_locked
+    def session_ended(self, session: str) -> bool:
+        return self.db.execute("SELECT 1 FROM signed_out WHERE session = ?", (session,)).fetchone() is not None
 
     # ---- the admin log
     def log_admin(self, username: str, ip: str, action: str, about: str = "", once_in: float = 0):
@@ -528,8 +556,9 @@ class Accounts:
         return revision
 
     def delete_chat(self, uid: str, cid: str):
-        with self.lock, self.db:
+        with self.lock:
             self.db.execute("DELETE FROM chats WHERE user_id = ? AND id = ?", (uid, cid))
+            self.db.commit()
 
 
 def split_host_port(value: str):
@@ -723,10 +752,15 @@ class Auth:
         if not hmac.compare_digest(sig.encode(), self._sig(f"{uid}.{ver}.{exp}").encode()) or int(exp) < time.time():
             return None
         u = self.accounts.get(uid)
-        if not u or u["disabled"] or str(u["token_version"]) != ver:
+        if not u or u["disabled"] or str(u["token_version"]) != ver or self.accounts.session_ended(sig):
             return None
         return u
 
+    def sign_out(self, token: Optional[str]):
+        """Ends this session. A copy of its cookie stops working too; the account's other devices stay signed in."""
+        if self.token_user(token):
+            _, _, expires, sig = token.split(".")
+            self.accounts.end_session(sig, int(expires))
 
     def find_key(self, key: str) -> Optional[dict]:
         digest = hashlib.sha256(key.encode()).hexdigest()

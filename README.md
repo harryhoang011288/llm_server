@@ -28,7 +28,7 @@ and installs from a single script. The examples below use the v1.0.0 release fil
   - **Long-chat memory**: when the prompt exceeds its budget, the browser keeps notes for the model while you can still read the full chat
   - **Read aloud**: a Read button on answers (device voices, choosable voice and speed, optional auto-read)
   - **Models**, **Users**, **Connect an app** and **Usage** panels for the admin
-- **Accounts**: an admin plus members with their own logins, private history and daily limits
+- **Accounts**: an admin plus members with their own logins, private history and daily limits, set for each member or by role
 - **Parallel replies** (default 2 at once, 16K shared context) with a request queue
 - **Watchdog**, optional **start before login**, a **tray icon**, and engine updates (PC)
 - **Server mode**: Windows services or Linux systemd services, HTTPS through Caddy with automatic
@@ -67,19 +67,21 @@ Use its values to reapply earlier settings. Do not replace the whole configurati
 
 Web chat lets the model manage reasoning for ordinary replies, subject to member permissions.
 Some models always reason or never reason, depending on their template. Reply footers show timing and warn about interrupted streams and repeated
-endings. **Compare** on the latest answer shows its text alongside an earlier answer in the same chat without
+endings. **Compare with an earlier answer** in the latest answer's **⋯** menu shows its text alongside an earlier answer in the same chat without
 generating another reply. Use the filter in Models to find installed files by name.
 
 ## Chat controls
 
 While waiting, you can see your queue position. Scroll up during a reply to pause
-automatic scrolling. Select **Latest** to follow the reply again. **Stop** or
+automatic scrolling. Press the arrow above the message box to follow the reply again. **Stop** or
 **Esc** cancels a waiting request or stops a reply. Use **Continue** to resume
 from a partial answer.
 
+- The page works in browsers from mid-2024 on: Chrome and Edge 123, Firefox 125 and Safari 17.5 (iOS 17.5), or newer.
 - Press **/** outside a text field to focus the composer, **Ctrl+K** to search
-  chats or **Ctrl+Shift+O** to start a chat. On Mac, use **Cmd** for **Ctrl**.
-- Settings includes system, light and dark themes and reasoning visibility.
+  chats, **Ctrl+Shift+O** to start a chat or **Ctrl+,** for Settings. On Mac, use **Cmd** for
+  **Ctrl**. **Settings → General** lists them all, and you can change some.
+- **Settings → General** includes automatic, light and dark themes and reasoning visibility.
   Expand or collapse reasoning on individual messages. New messages show local times.
 - After a reply finishes, copy a code block, download it as plain text or expand
   long blocks. Highlighting waits until the reply finishes.
@@ -102,7 +104,7 @@ belong to one chat and are saved and backed up with it.
 
 ### Answer planning
 
-Choose **Settings → Answer planning**. The browser remembers these choices on this device.
+Choose **Settings → Answers → Answer planning**. The browser remembers these choices on this device.
 
 | Mode | What happens |
 | --- | --- |
@@ -123,7 +125,7 @@ keep their scope. Checks can miss errors and source passages may be incomplete.
 
 ### Answer quality
 
-In **Settings → Answer profile**, choose **Balanced** for general use, **Precise** for
+In **Settings → Instructions and style → Answer profile**, choose **Balanced** for general use, **Precise** for
 short factual answers, **Coding**, **Research** or **Creative**. **Manual** keeps the
 previous behavior and is the default. Profiles add no verification pass. The model may
 still make mistakes. Check important claims against the cited passages.
@@ -147,14 +149,17 @@ still make mistakes. Check important claims against the cited passages.
 
 ### Organize and find chats
 
-- Click the star beside a saved chat, then use **Favorites** in the sidebar to find it again.
+- Saved chats are listed by date, newest first. The **⋯** button beside a chat has everything you can do
+  with it: favorite, rename, move to a folder, save as a file and delete. A right click on the chat, a long
+  press on a phone, or the chat's name at the top of the page opens the same menu.
+- Choose **All chats → Favorites** above the list to see only your favorites.
 - Choose **Select**, check one or more chats, then **Move to… → New folder** or choose an
-  existing folder. **Unfiled** removes the folder assignment. Empty folders disappear.
+  existing folder. **No folder** removes the folder assignment. Empty folders disappear.
   You can also favorite or unstar the selection. These changes follow your account across devices.
 - **Search chats** works within the selected filter. Results show the newest 500 matches.
 - **Find in this chat** searches displayed questions and answers locally. Use Enter or
   Shift+Enter for the next or previous match and Escape to close. It skips reasoning and
-  attachment contents. Use the sidebar menu to access these controls on a phone.
+  attachment contents. On a phone, the button at the top left opens the list of chats.
 
 ## Cloud server (Windows Server VM)
 
@@ -179,7 +184,7 @@ no-login admin access.
 
 What the installer sets up on the VM:
 
-- Python 3.12 for all users (3.13 if 3.12 is already installed for one user, which a service can't use)
+- Python 3.13 for all users (3.12 if 3.13 is already installed for one user, which a service can't use)
   and the Microsoft C++ runtime from their official installers (Windows Server has no winget),
   the llama.cpp engine, Caddy and the WinSW service wrapper.
 - Two services that start at boot and restart after a crash: **LLMServer** (the server and its
@@ -207,7 +212,7 @@ nobody needs it; the services start again with it.
 
 The context is stored at 8 bits, so these hold twice the context the same memory held before. An
 existing install keeps the context it has and simply uses less memory for it; raise it in **Settings >
-Replies at once > Context size** if you like.
+Performance > Context size** if you like.
 
 `-ModelUrl`, `-Ctx` and `-Parallel` always win, and an update keeps the model and settings you
 already have. If the preset's model can't be downloaded, the installer falls back to the 8 GB
@@ -257,7 +262,7 @@ bash ./llm-server-v1.0.0.sh                       # installs to ~/.local/share/l
 
 It creates a systemd **user** service `llm-server` that starts when you log in (to keep it running
 without a login: `sudo loginctl enable-linger $USER`). Without systemd it starts the server in the
-background; `run.sh`, `stop.sh`, `set-password.sh` and `uninstall.sh` are in the install folder.
+background; `run.sh`, `stop.sh`, `set-password.sh`, `measure.sh` and `uninstall.sh` are in the install folder.
 
 **Cloud server** (public HTTPS, like the Windows server mode):
 
@@ -291,7 +296,8 @@ Linux installer options: `--install-dir`, `--data-dir`, `--port`, `--ctx`, `--pa
 `--listen-all` (desktop), `--no-service` (desktop), `--backup-dir`, `--backup-keep`,
 `--engine-tag bNNNN`, `--engine-file <llama.cpp .tar.gz>`; server mode: `--server-mode`, `--domain`,
 `--acme-email`, `--tls-internal` (Caddy's own certificate authority, for testing or a private network),
-`--proxy-port`, `--caddy-version`, `--caddy-file`, `--no-systemd`. `bash ./llm-server-v1.0.0.sh --help` lists them.
+`--proxy-port`, `--caddy-version`, `--caddy-file`, `--no-systemd`. `--check-only` only checks the machine (disk space,
+ports, downloads, folders) and changes nothing; every other run keeps a log in `<data>/logs/install.log`. `bash ./llm-server-v1.0.0.sh --help` lists them.
 The installers use a tested llama.cpp release and check its download. `--engine-tag` (Windows:
 `-EngineTag`) chooses another release, which is not checked; an engine that is already newer is kept.
 Caddy's latest release comes from GitHub's API or, if that is rate limited, the "latest release"
@@ -312,7 +318,7 @@ Installer options:
 
 - `-Port 8000`
 - `-Ctx 16384` (default from GPU memory; kept from an earlier install unless given)
-- `-Parallel 2` (replies at once: 1, 2, 3 or 4; default from GPU memory; kept unless given)
+- `-Parallel 2` (replies at once: 1, 2, 3, 4, 6 or 8; default from GPU memory; kept unless given)
 - `-ApiKey <key>`
 - `-ListenAll`: makes the server reachable from other devices on your network. They still need a password (sign-in) or an API key; only this PC gets in without one.
 - `-Cpu` forces CPU mode. `-Threads <n>` sets the CPU thread count.
@@ -326,15 +332,16 @@ Installer options:
 - `-InstallDir <path>`
 - `-DataDir <path>`: keep settings, accounts, models, the knowledge base and logs in another folder or disk
 - `-BackupDir <path>`, `-BackupKeep 7`: the folder for daily backups and how many are kept. `-BackupDir off` turns them off
-- Server mode: `-ServerMode`, `-Domain <name>`, `-AcmeEmail <email>`, `-ProxyPort 8001`, `-WinSWSha256 <hash>`
+- `-CheckOnly`: only checks the machine (disk space, ports, downloads, folders) and changes nothing. Every other run keeps a log in `logs\install.log` in the data folder
+- Server mode: `-ServerMode`, `-Domain <name>`, `-AcmeEmail <email>`, `-ProxyPort 8001`
 
-Running the installer again updates the server and the engine and keeps your model. Downloads happen first, so the server is only away while files are swapped and the model loads. On a Windows PC the model even stays loaded, unless the update changes the model, the engine or their settings. Requests that arrive meanwhile, also from apps, wait and are answered by the new version, so set an app's timeout to a minute or more. Running replies get up to 60 seconds to finish, the chat page shows "Restarting…" and sends a waiting message by itself, and the new version is first tried out next to the running one. If it still doesn't work after the switch, the previous one is started again with your settings and data. Settings are stored in `%LOCALAPPDATA%\LLMServer\config.json`, and logs in the `logs` folder next to it. The Start menu has **LLM Chat**, **Stop LLM Server** and **Uninstall LLM Server**.
+Running the installer again updates the server and the engine and keeps your model and settings. Only the context and the number of replies at once start again from the recommended values if the engine moves from the graphics card to the processor or back. Downloads happen first, so the server is only away while files are swapped and the model loads. On a Windows PC the model even stays loaded, unless the update changes the model, the engine or their settings. Requests that arrive meanwhile, also from apps, wait and are answered by the new version, so set an app's timeout to a minute or more. Running replies get up to 60 seconds to finish, the chat page shows "Restarting…" and sends a waiting message by itself, and the new version is first tried out next to the running one. If it still doesn't work after the switch, the previous one is started again with your settings and data. Settings are stored in `%LOCALAPPDATA%\LLMServer\config.json`, and logs in the `logs` folder next to it. The Start menu has **LLM Chat**, **Stop LLM Server** and **Uninstall LLM Server**.
 
 To build the installer from changed code, run `python windows/build.py`. It writes `dist/install.ps1`.
 
 ## Versions and updates
 
-See **Settings**, run `python llm_server.py --version`, or read `app_version` from
+See **Settings > About**, run `python llm_server.py --version`, or read `app_version` from
 `/health`. Ollama's `/api/version` continues to report its compatibility version.
 
 **Check for updates** makes one server-side GitHub request when an administrator clicks
@@ -492,10 +499,12 @@ Each flag can also be set with an environment variable (`LLM_` plus the name in 
 | `--mmproj` | | Vision file for image input |
 | `--draft-model` | | Small .gguf of the same family that guesses ahead (faster replies); `--no-draft` keeps it set up but unused |
 | `--embed-model` | | Embedding .gguf for `/v1/embeddings` and the knowledge base |
+| `--no-read-scans` | on | Turns off reading scanned pages of the knowledge base with the chat model; config.json `"read_scans"` |
 | `--ctx` | 16384 | Context size, shared by all parallel replies |
-| `--parallel` | 2 | Replies generated at once (1, 2, 3 or 4) |
+| `--parallel` | 2 | Replies generated at once (1, 2, 3, 4, 6 or 8) |
 | `--batch-size`, `--ubatch-size` | Engine defaults | Optional llama.cpp prompt batch and physical microbatch sizes in tokens. Set both together, with 1 ≤ microbatch ≤ batch ≤ context. For example, try 512 and 128 on a memory-constrained GPU. |
 | `--gpu-layers` | -1 | Layers on the GPU (-1 = all) |
+| `--gpus` | all together | One engine on each of these GPUs, such as `0,1` ([a second GPU](#a-second-gpu-or-a-second-server)) |
 | `--device` | gpu | `cpu`: no GPU, the engine runs on the processor (`-ngl 0`); config.json `"device"` |
 | `--threads` | 0 | CPU threads for the engine (0 = automatic, respects Linux CPU limits), config.json `"threads"` |
 | `--kv-cache` | q8_0 | How the chat engine stores the conversation's memory (KV cache): `q8_0` takes about half the memory of `f16` for practically the same answers, `q4_0` less still; config.json `"kv_cache"` |
@@ -504,7 +513,7 @@ Each flag can also be set with an environment variable (`LLM_` plus the name in 
 | `--config` | | Settings file. `accounts.db` is stored next to it |
 | `--kb-dir`, `--models-dir`, `--log-dir`, `--stats-db` | | Data folders |
 | `--api-key` | none | Legacy shared key (prefer per-app keys) |
-| `--max-queue` | 16 | Waiting requests before HTTP 503 (0 allows only immediate starts) |
+| `--max-queue` | 64 | Waiting requests before HTTP 503 (0 allows only immediate starts) |
 | `--auto-ctx` | off | Cap context at startup using free GPU memory and retry smaller sizes on allocation failures. |
 | `--adaptive-draft` | off | Tune the draft token count through idle engine reloads. |
 | `--adaptive-gpu` | off | Adjust the admission limit in response to GPU memory pressure. |
@@ -517,7 +526,7 @@ Each flag can also be set with an environment variable (`LLM_` plus the name in 
 | `--no-cors` | | Don't allow browser apps on other sites |
 
 The CLI has other modes: `set-password --config config.json [--user NAME] [--remove]`, `chat --model ...`
-(chats in the terminal), `backup --config ... --backup-dir ...`, `restore` ([Backups](#backups)), and three the installers use:
+(chats in the terminal), `measure --config config.json [--save]` ([several people](#replies-at-once)), `backup --config ... --backup-dir ...`, `restore` ([Backups](#backups)), and three the installers use:
 `hardware` (GPU or CPU, memory, cores as JSON), `recommend --vram-mb N` / `recommend --device cpu
 [--ram-mb N --cores N]` (model, context and replies at once) and `engine-pick` (which llama.cpp
 files to download for `--os linux|windows`, `--device`, `--driver-major`, from `--releases <json>`
@@ -525,7 +534,8 @@ or `--tag bNNNN`).
 
 ## Use from code
 
-Any OpenAI client works:
+Use the OpenAI Python SDK for streaming chat. The final usage chunk has an empty
+`choices` list, so check it before reading a text delta.
 
 ```python
 from openai import OpenAI
@@ -533,17 +543,22 @@ client = OpenAI(base_url="http://localhost:8000/v1", api_key="your-key-or-anythi
 for chunk in client.chat.completions.create(
         model="local", stream=True,
         messages=[{"role": "user", "content": "Hello!"}]):
-    print(chunk.choices[0].delta.content or "", end="")
+    if chunk.choices:
+        print(chunk.choices[0].delta.content or "", end="")
 ```
+
+To skip the final usage chunk, pass `stream_options={"include_usage": False}`.
+The server still counts tokens toward usage and limits.
 
 ## Security
 
 - The server listens only on the PC by default, and requests from the PC itself are the admin.
 - Other devices need a password session or an API key. Until one exists, only the PC can use the server.
 - For access away from home, use **Enable phone access**, which goes through Tailscale with HTTPS. Never forward a router port to the server.
+- **Allow home network access** isn't encrypted. In a network that others use too, take **Enable phone access** instead.
 - Passwords need at least 12 characters and are stored as PBKDF2 hashes; API keys are stored as SHA-256 hashes.
-- Anyone can add a second step to their sign-in under **Settings > Second sign-in step**: a code from an authenticator app after the password. Lost the phone? Use one of the recovery codes, ask an admin to turn it off in **Users…**, or set the password again on the PC.
-- **Settings > Users… > Activity** lists what admins changed, when and from which address, for a year. It holds no passwords or keys.
+- Anyone can add a second step to their sign-in under **Settings**, your name, **Second sign-in step**: a code from an authenticator app after the password. Lost the phone? Use one of the recovery codes, ask an admin to turn it off in **Users**, or set the password again on the PC.
+- **Settings > Users > Activity** lists what admins changed, when and from which address, for a year. It holds no passwords or keys.
 - After 10 wrong passwords, sign-in from that address is locked for 15 minutes. The count is kept in `accounts.db`, so restarting doesn't reset it.
 - On a public server, an account whose older password is shorter than 12 characters can still sign in, but has to choose a new password before anything else. On a PC those passwords keep working.
 - On a server, the server listens only on 127.0.0.1 and Caddy is the only way in. Requests through Caddy arrive on their own port and never get the machine's no-login admin access, whatever headers they carry.
@@ -556,15 +571,67 @@ See `CLAUDE.md` for the architecture: the request path, the engine lifecycle, th
 
 | Kind | Address | Notes |
 |---|---|---|
-| OpenAI-compatible | `http://<pc>:8000/v1` | `/chat/completions` (streaming, images, `tools`, `web_search`, `server_tools`), `/models`, `/embeddings` |
+| OpenAI-compatible | `http://<pc>:8000/v1` | `/chat/completions` (streaming, images, `tools`, `web_search`, `server_tools`), [`/responses`](#openai-responses), `/models`, `/models/{id}`, `/embeddings` |
 | Ollama-compatible | `http://<pc>:8000` | `/api/chat` (with `tools`), `/api/generate` (both with `format` for JSON), `/api/tags`, `/api/show`, `/api/ps`, `/api/embed`, `/api/embeddings`, `/api/version` |
 
+- For structured output on Ollama `/api/chat` and `/api/generate`, set `"format": "json"` or pass a JSON Schema object as `format`. The engine applies the constraint to the answer.
+- With the OpenAI SDK, use `client.models.list()` to find a model ID and `client.models.retrieve(id)` to look it up. Scoped keys need `models:read` for both calls.
+- OpenAI embeddings default to float arrays over HTTP. Set `"encoding_format": "base64"` for compact float32 vectors. The OpenAI Python SDK handles decoding automatically when you leave the format unset.
+- On HTTP errors, read `error.message` for OpenAI or the `error` string for Ollama. The [API reference](TECHNICAL.md#7-http-api-reference) covers status codes and streaming errors.
+- Save the response's `X-Request-ID` for troubleshooting. If a 429 or 503 response includes `Retry-After`, wait that many seconds before trying again. Stop automatic retries on `X-Should-Retry: false`. After partial output or a lost connection, check whether tools already ran before resubmitting.
 - Apps on the PC itself need no key (browser apps from other websites do, see below).
 - Apps on other devices need a key, sent as `Authorization: Bearer <key>` or `X-API-Key`. Create a key for each app in the chat page under **Settings > Connect an app**, which also shows ready-to-copy settings and examples. Keys are stored only as hashes and can be revoked. A key can't be used to create other keys.
 - Until a password or key exists, only the PC itself can use the server.
 - Browser apps on other sites can call the API with a key (CORS is on and cookies are never sent). Turn this off with `--no-cors`. This holds on the PC too: a web page or app from another site never gets the PC's no-login admin access, so it needs a key.
-- **Embeddings** are served by a second, small llama-server running `nomic-embed-text-v1.5` (Q8, about 140 MB) from `models/embeddings/`. Nomic models work best with the prefixes `search_document: ` and `search_query: `.
-- **Home network:** Start menu > LLM Server > **Allow home network access**. This sets the server to listen on all addresses, adds a Windows Firewall rule for private networks, and makes sure a password is set. **Turn off home network access** undoes it.
+- **Embeddings** are served by a second, small llama-server running `bekko-embedding-v1-a25m` (Q8, about 140 MB, 384 numbers per text) from `models/embeddings/`. It knows Vietnamese, English and other languages and needs no prefixes. Vectors from two different models can't be compared: after a change of model, an app must make its stored ones again. `--embed-url` (Windows: `-EmbedUrl`) picks another model, and updates keep it.
+- **Home network:** Start menu > LLM Server > **Allow home network access**. This sets the server to listen on all addresses, adds a Windows Firewall rule for private networks, and makes sure a password is set. **Turn off home network access** undoes it. This connection isn't encrypted, so anybody in the same network could read passwords and chats: use it only in a network you trust.
+
+### OpenAI Responses
+
+Use a key with `generation:create` and an OpenAI SDK that supports Responses.
+The server keeps no response history by default. To retrieve a reply later,
+set `store=True` and use `client.responses.retrieve(result.id)` with the same
+credential. Remove it with `client.responses.delete(result.id)`. Saved replies
+expire from memory within 30 minutes and can disappear sooner under load or
+on restart.
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8000/v1", api_key="local")
+result = client.responses.create(
+    model="local", instructions="Answer in one sentence.",
+    input="What is a context window?", max_output_tokens=128, store=False,
+)
+print(result.output_text)
+if result.status == "incomplete":
+    print(result.incomplete_details.reason)
+```
+
+To send only the new message on a follow-up, save the first turn explicitly.
+Each turn has its own storage setting. Reused history counts toward token usage.
+
+```python
+first = client.responses.create(model="local", input="Explain caching.", store=True)
+if first.store:
+    follow_up = client.responses.create(
+        model="local", previous_response_id=first.id, input="Give me an example."
+    )
+    print(follow_up.output_text)
+    for item in client.responses.input_items.list(first.id, order="asc"):
+        print(item.id, item.type)
+    client.responses.delete(first.id)
+```
+
+The [saved Responses guide](TECHNICAL.md#saved-responses) covers retention
+and pagination. A saved follow-up contains its own copy of the history.
+Delete each saved turn to remove all copies.
+
+Pass `stream=True` to read `response.output_text.delta` events. For client
+functions, validate and execute each requested call in your app, then send the
+original messages, returned output and matching function results in `input`.
+The [Responses API guide](TECHNICAL.md#stateless-responses) covers structured
+output, streaming, function calls and limitations.
 
 ## Web Chat and background work
 
@@ -581,7 +648,7 @@ the saved conversation unchanged. The browser can still request and save a
 model-written summary. An oversized latest turn returns HTTP 413 so you can
 shorten the message or remove attachments.
 
-For a long report, enable **Keep working when I leave this chat** in Settings.
+For a long report, enable **Keep working when I leave this chat** in **Settings > Answers**.
 Once the server accepts the run, you can close the tab. The server saves the
 reply directly into the chat, even if no browser reconnects. Reopen it on any
 signed-in device to see progress or the saved answer. Stop cancels the run.
@@ -596,6 +663,11 @@ interrupts active runs. Reopen the chat to inspect the last recorded progress an
 use an available plan checkpoint to recover. The server never automatically retries
 an interrupted write.
 
+Apps following a background run can reconnect to `GET /app/v1/runs/{id}/events`
+with the last received event ID. Browsers using `EventSource` send it automatically.
+Close the connection on `[DONE]`. [Replay details](TECHNICAL.md#application-protocol)
+cover manual clients and the `after` query parameter.
+
 Each tab saves against the conversation revision it opened. If another tab has
 updated the chat, copy any unsaved text before reloading to pick up the latest version.
 
@@ -605,18 +677,31 @@ Under **Settings → Connect an app → App permissions**, select only the featu
 app needs. New keys created on the page start with model listing, chat generation and
 embeddings. Enable Web search for research. For Office MCP, select `mcp:invoke`,
 `tools:office`, `files:read` and `files:write`. Enable `tools:web` for its web operations.
+For [document search over MCP](OFFICE_MCP.md#search-the-knowledge-base), select `mcp:invoke` and
+`knowledge:search`.
 For server tools in a chat completion, grant `tools:server` and both file scopes.
 Account permissions and limits still apply. Existing keys retain legacy access.
-The key creation API also accepts optional daily token, concurrency, rate and
-expiration limits. A member and their keys share the member's daily allowance.
+
+Open **Key limits and expiration** before creating a key to set daily tokens,
+requests per minute, simultaneous requests or an expiration in your local time.
+Leave any field blank to skip that restriction. The key list shows the limits,
+last recorded use and today's requests and tokens. A replacement key starts
+with its own counts, even if it has the same name. A member and their keys
+still share the member's daily allowance.
 Requests reserve prompt and output credit before entering the queue. Near the
 daily limit, the server can shorten a reply or refuse a request with HTTP 429.
 To narrow an existing key, create a scoped replacement, switch the client and revoke
 the old key. See [API and execution details](TECHNICAL.md#application-protocol).
 
-## Optional inference peer
+## A second GPU or a second server
 
-A single gateway can send plain text to one additional OpenAI-compatible streaming
+**Two GPUs in one computer.** By default llama.cpp spreads one model over all GPUs, which fits a bigger model but doesn't
+answer more people at once. If the model fits on each GPU by itself, let each have an engine of its own: add
+`"gpus": "0,1"` to `config.json` (the numbers that `nvidia-smi` shows) and restart the server. The first GPU gets the
+requests, and the second one takes those that would have to wait. **Replies at once** counts for each GPU, and the second
+engine follows the model and the settings of the first. If one of them stops, the other goes on.
+
+**A second server.** A single gateway can also send text to one additional OpenAI-compatible streaming
 server. Leave these environment variables unset for local-only operation. Configure
 them on the gateway before startup if you trust the peer with the submitted text.
 
@@ -625,12 +710,18 @@ them on the gateway before startup if you trust the peer with the submitted text
 | `LLM_INFERENCE_URL` | HTTPS origin such as `https://gpu.example.org` without `/v1`. Plain HTTP is accepted only on 127.0.0.1 or ::1. |
 | `LLM_INFERENCE_MODEL` | Model identifier expected by that server |
 | `LLM_INFERENCE_KEY` | Bearer token for that server. Use a dedicated generation key. |
+| `LLM_INFERENCE_OVERFLOW` | How many requests at once that server takes when there is no room here, such as `2`. Off by default. |
+
+With `LLM_INFERENCE_OVERFLOW` the second server should run the same model. It then gets whole chats, including text
+from attached files, the knowledge base and tools, but no pictures, and nothing from a scoped app key without
+`inference:remote`. If it can't be reached or refuses, the request is answered here. Without the setting nothing goes
+there by itself:
 
 Request `remote/<identifier>` explicitly on `/v1/chat/completions`. A scoped client key
 also needs `inference:remote`. The complete submitted text, including system instructions,
 goes to the peer. The peer has its own one-slot queue. Images, tool workflows and
 planning are unavailable on that route. Web Chat and Ollama continue using the local
-engine. There is no automatic fallback between machines.
+engine.
 
 ## Watchdog and start before login
 
@@ -650,13 +741,19 @@ When requests compete, the scheduler rotates among users and gives interactive
 replies the largest share. Tool continuations, background runs and summaries
 each get turns. Requests waiting at least 30 seconds move ahead in arrival order.
 Long prompts can wait even with a free slot when their estimated prompt, images
-and requested reply would exceed the shared context. The scheduler may let one small request use spare
+and a reply of the usual length would exceed the shared context. If replies then get longer and the context runs out,
+the newest one pauses until another has ended, and goes on by itself. The scheduler may let one small request use spare
 context while a larger one waits. The larger request then keeps priority. Estimates
 can differ from the engine’s actual token count.
 
-By default, **2 replies are generated at once** with a **16K** shared context. That's the recommended setting for an 8 GB GPU like the RTX 3070. Further requests wait in a queue (up to 16, then "Server busy"). In the chat page, the admin can set **Settings > Replies at once** to 1, 2, 3 or 4, and change the **Context size**. The command-line equivalents are `--parallel` and `--ctx`, stored in `config.json` as `parallel` and `ctx`.
+By default, **2 replies are generated at once** with a **16K** shared context. That's the recommended setting for an 8 GB GPU like the RTX 3070. Further requests wait in a queue (up to 64, then "Server busy"). In the chat page, the admin can set **Settings > Performance > Replies at once** to 1, 2, 3, 4, 6 or 8, and change the **Context size**. The command-line equivalents are `--parallel` and `--ctx`, stored in `config.json` as `parallel` and `ctx`.
 
 - With more than one, llama-server runs that many slots with a **unified KV cache** (`-np N --kv-unified`). The context becomes one shared pool: a single conversation can still use all of it, but several long conversations at the same time can run out.
+- Everybody gets a turn: each account in the page and each app key counts on its own. An app that sends many
+  requests takes turns with everybody else, and can't fill the queue. A refused app is told in `Retry-After` when to come back, and the chat page tries again by itself.
+- An app that streams hears from the server every ten seconds while it waits, so it doesn't give up on a long queue. An
+  app that doesn't stream hears nothing until its answer is complete, so allow for the wait in its timeout.
+- With two or more replies at once, background work leaves one of them free for chats.
 - Concurrent replies can stream more slowly. A free slot still needs enough context for the next request.
 - Raising the context uses more GPU memory. If the model fails to load afterwards, pick a lower value.
 - The context is kept at 8 bits (`--kv-cache q8_0`, the default), which takes about half the memory of
@@ -664,6 +761,16 @@ By default, **2 replies are generated at once** with a **16K** shared context. T
   this, the server starts it with 16 bits instead. To go back to 16 bits, set `"kv_cache": "f16"` in
   `config.json` and restart the server.
 - Applying the change restarts the engine, which takes about 30 seconds.
+- A long document no longer stops the other replies for seconds: with two or more replies at once the engine reads it in
+  small steps and writes the others in between.
+
+How many replies at once are best depends on the GPU and the model. To find out, run `measure.ps1` in the install folder
+(Linux: `measure.sh`). It tries 1 to 8 replies at once and several reading steps with your model and shows the best
+settings. The server stops for a few minutes meanwhile. With `-Save` (Linux: `--save`) it also uses them:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\LLMServer\measure.ps1" -Save
+```
 
 ## Tuning throughput
 
@@ -730,7 +837,7 @@ parallelism. Three missing readings restore the configured limit. Active replies
 This limits new work but does not shrink the engine's allocated memory. On multi-GPU systems
 leave this off if GPU 0 does not represent the workload.
 
-Two optional controls in **Settings** apply to the llama.cpp chat engine. Both default to off.
+Two optional controls in **Settings > Performance** apply to the llama.cpp chat engine. Both default to off.
 The installed server also reads `auto_ctx` and `adaptive_draft` as booleans from `config.json`.
 Direct launches can use `LLM_AUTO_CTX` and `LLM_ADAPTIVE_DRAFT`.
 
@@ -781,10 +888,15 @@ runs first and repeat in pairs to reduce bias from cached prompts and variable r
 ## Users and limits
 
 - **Admin:** the PC itself is always the admin, with no sign-in. Elsewhere, sign in as `admin`. An existing password becomes the admin's password. **Set password** in the Start menu changes it.
-- **Members:** the admin adds them in the chat page under **Settings > Users…**. Each member gets a username and password, and can change their password under Settings. Deleting a member also deletes their chats and files.
+- **Members:** the admin adds them in the chat page under **Settings > Users**. Each member gets a username and password, and can change their password under Settings, at their name. Deleting a member also deletes their chats and files.
 - **Limits** are set per member: messages per day, tokens per day, space for saved chats (500 MB unless you change it), and which features they can use (Web search, Docs and which collections, Tools and which ones, uploading files and images, Thinking). Daily message and token allowances reset at midnight. Saved chats continue to count toward storage until deleted. Memory summaries don't count as messages, and neither does an app sending back its tools' results (the tokens still count); a member gets at most 8 of these per message sent that day, so they can't be used to get past the message limit. The admin has no limits.
+- **Roles** set these limits once for several members. Under **Settings > Users > Roles**, make a role such as "Sales", choose what it allows, then pick it for people in **Users**.
+  - A change to a role counts for everyone who has it, from their next message. They don't sign in again. A reply that is being written ends as it began.
+  - A member has one role, or limits of their own. App keys of a member follow the role too.
+  - Nobody gains access when they leave a role or when you delete it: they can still do the same, with limits of their own that you can then change.
+  - A role never lets anyone manage the server. Only admins can do that, and an admin has no role.
 - **Private chats:** each person's chats are stored on the server under their account (`accounts.db` next to `config.json`). They follow that person to every device and nobody else can see them. Chats that were saved in a browser before accounts existed move into the first account that signs in there.
-- **Admin only:** models, downloads, the knowledge base (members can search the collections they're allowed), app keys, users, search settings, and phone and home-network setup. Disabling a member, or changing their password, signs them out everywhere.
+- **Admin only:** models, downloads, the knowledge base (members can search the collections that are shared, or the ones you pick for them or their role), app keys, users, roles, search settings, and phone and home-network setup. Disabling a member, or changing their password, signs them out everywhere.
 - **App keys** belong to a user. When an app uses a key, it gets that user's limits and is counted in their usage stats. The Usage panel shows a **By user** table to the admin. Members see only their own usage.
 - A workflow releases its model slot during a tool call and competes for another turn when the result is ready. See [Replies at once](#replies-at-once) for scheduling and queue limits.
 - If long prompts need more time, set `first_token_timeout` in `config.json` and restart the server.
@@ -795,21 +907,29 @@ runs first and repeat in pairs to reduce bias from cached prompts and variable r
   - `GET /api/me`, `POST /api/me/password`
   - `GET/PUT/DELETE /api/chats/{id}`, `GET /api/chats?q=`
   - `POST /api/me/second-step/new`, `POST/DELETE /api/me/second-step`
-  - admin only: `GET/POST /api/users`, `PATCH/DELETE /api/users/{id}`, `GET /api/users/log`
+  - admin only: `GET/POST /api/users`, `PATCH/DELETE /api/users/{id}`, `GET /api/users/log`, `GET/POST /api/roles`, `PATCH/DELETE /api/roles/{id}`
 
 ## Knowledge base
 
-The server owner keeps a knowledge base in the chat page under **Settings > Knowledge base…**. The owner is anyone on the PC itself, or signed in with the password.
+The server owner keeps a knowledge base in the chat page under **Settings > Knowledge base**. The owner is anyone on the PC itself, or signed in with the password.
 
-- Create **collections** (for example "Work" or "Manuals") and drop files into them: PDF, Word (.docx), Excel (.xlsx), text, Markdown, CSV or code, up to 30 MiB each. Files and their index are stored on the server in `knowledge/`.
-- Each file is split into passages of about 900 characters, keeping PDF page numbers. Passages are indexed by meaning, using the embedding model, and by keywords, using SQLite's full-text search. Search combines both. Without an embedding model it uses keywords only, and documents are upgraded automatically once one is available.
-- In a chat, turn on **Docs** and pick the collections to use. The model calls `search_documents` when a question needs your files, and its answer cites them as [1], [2]. The citation links open the file at the right page. Docs works alongside automatic web search.
+- Create **collections** (for example "Work" or "Manuals") and drop files into them: PDF, Word (.docx), PowerPoint (.pptx), Excel (.xlsx), text, Markdown, CSV or code, up to 30 MiB each. Files and their index are stored on the server in `knowledge/`.
+- **Who can search it:** only admins at first. Turn on **Members may search it** to share a collection with all members who may use documents, or pick it for one member or a role under **Settings > Users**. Collections from before this setting stay as they were.
+- **Follow a folder:** a collection can keep itself in step with a folder on the server's machine, with the folders below it. The server looks once a minute, adds new and changed files and takes out documents whose file is gone. It only reads the folder. If the folder can't be reached or is suddenly empty, such as a drive that is off, all documents stay. Choose the folder in the page on the machine itself, at `http://127.0.0.1:8000`. From elsewhere, use an SSH tunnel: `ssh -L 8000:127.0.0.1:8000 <server>`. The server needs the right to read the folder. As a Linux service it can't see `/home`, so use a place like `/srv`.
+- **Try a search** in the box above the files. It shows the passages the model would get, without asking the model.
+- The list starts with files that need a look: ones that failed, pages that could not be read, and sheets with more than 5,000 rows. Only the first 5,000 rows can be found by a search, but totals use all of them.
+- Each file is split into passages of up to 900 characters. A passage keeps its page, the headings above it and, in a table, the column names. Headings are recognized by Word's heading styles, or by how they look and begin ("Điều 5. …", "2.1 …"). Tables in a PDF need drawn lines. Passages are indexed by meaning, using the embedding model, and by keywords, using SQLite's full-text search. Search combines both. Without an embedding model it uses keywords only, and documents are upgraded automatically once one is available.
+- **Scans:** a page that is only a picture (a scanned PDF page, a PNG or JPEG) is read by the chat model, if it has a vision file, and then indexed like any other. This happens in the background: a chat goes first, but with one reply at a time it can wait a moment, up to half a minute without a GPU. A page takes from some seconds on a GPU to a few minutes without one. The list shows how many pages are read. A model can misread a character, so passages from scans are marked: check numbers in the original. Without a model that can read pictures, Windows uses its own OCR, and on Linux the pages wait until such a model is loaded. After changing to a better model, **Re-index** reads the scans again. `"read_scans": false` in `config.json` turns this off.
+- In a chat, turn on **Docs** and pick the collections to use. The model calls `search_documents` when a question needs your files, and its answer cites them as [1], [2]. The citation links open the file at the right page. After you replace a file, links in older chats open the new version. Docs works alongside automatic web search.
+- **Whole documents and totals:** with Docs on, the model can also read one document from start to end ("Summarize contract 128"), and get exact totals, averages, counts and filtered rows from an Excel or CSV file in the knowledge base ("What is the total stock in the price list?"). The server does the arithmetic. A document that is longer than the model's context is read in parts: the model makes notes on each part and answers from them. This takes a while, so after three minutes the answer says how far it came, and you can ask it to go on.
 - Include exact identifiers such as `E731` or `v3.1.4` in the question. The server favors literal matches. If the document tool cannot find the requested identifier, try a broader description. Short follow-ups can reuse a single technical subject from the previous user turn or a labeled chat note. This automatic expansion only applies to document searches.
 - A long passage may appear as an excerpt. After streaming, the chat marks unknown source numbers as **unverified**. A valid number opens the returned source. Check that the passage supports the claim, especially when two sources disagree.
-- **API:** add `"knowledge_base": true` (all collections) or `"knowledge_base": ["Work"]` to a chat request, or call `POST /v1/kb/search {"query", "collections"?, "k"?}` to get matching passages with their file, page and collection. App keys can search but can't upload or delete.
+- **API:** add `"knowledge_base": true` (all collections) or `"knowledge_base": ["Work"]` to a chat request, or call `POST /v1/kb/search {"query", "collections"?, "k"?}` to get matching passages with their file, page, headings and collection. App keys can search but can't upload or delete.
+- **MCP apps:** connect to `/mcp` and use [`search_knowledge_base`](OFFICE_MCP.md#search-the-knowledge-base). Each account finds only the collections it may use.
 - Management endpoints, for the owner only:
   - `GET /api/kb`
-  - `POST /api/kb/collections`
+  - `POST /api/kb/collections` (`{"name", "shared"?}`)
+  - `PATCH /api/kb/collections/{name}` (`{"shared"?, "folder"?}`; a folder only from the machine itself)
   - `DELETE /api/kb/collections/{name}`
   - `POST /api/kb/upload` (multipart: `collection`, `files`)
   - `DELETE /api/kb/docs/{id}`
@@ -818,15 +938,18 @@ The server owner keeps a knowledge base in the chat page under **Settings > Know
 
 ## Tools
 
-**[Office MCP](OFFICE_MCP.md)** brings 35 tools for files, spreadsheets, charts, documents, web research and professional workflows to
+**[Office MCP](OFFICE_MCP.md)** brings tools for files, spreadsheets, charts, documents, web research and professional workflows to
 web chat. Attach a workbook with Department and Revenue columns and ask “Rank the top five
 departments by total revenue. Create a bar chart, a Word report and a PDF copy.” A tool-capable
 model can work through the steps and return downloads in the chat. Ask “How many pages are
 in the latest PDF?” to use the result. Admins can manage the tools in Settings → Tools.
-Native MCP clients can also use `/mcp`, and an app with a small model can
-[ask for fewer tools](OFFICE_MCP.md#fewer-tools-for-a-small-model). The 35 entries cover 62 operations. Chat chooses
-a mode for each step and supplies only the relevant inputs to the model. Try “Filter Sales.xlsx
-to Revenue over 1000 and rank departments by total Revenue.”
+Web chat runs 62 operations, grouped under 35 names in Settings, and gives the model only the
+fields that a step needs. Try “Filter Sales.xlsx to Revenue over 1000 and rank departments by total Revenue.”
+
+Native MCP clients use `/mcp`, which lists 22 simple tools for the same operations. Each tool does one job
+with a few plain fields, such as `where="Units > 20 and City = Hue"`, so that a small model can fill them in.
+The older names still work. See [the tools](OFFICE_MCP.md#the-tools) and
+[how to list fewer or the older ones](OFFICE_MCP.md#fewer-tools-for-a-small-model).
 
 With one XLSX attached, ask “If B2:B20 increased by 10%, what would the total be?”
 or “Nếu B2:B20 tăng 10% thì tổng sẽ là bao nhiêu?” to see a projection in chat.
@@ -849,61 +972,21 @@ The model can call tools: the server's own (they run on the server), and an app'
 
 - **calculator**: exact arithmetic, percentages, powers, square roots, logarithms and trigonometry. It never runs code: anything that isn't plain math is refused.
 - **get_datetime**: the date and time in your time zone (your browser sends it), or in a city's zone ("what time is it in Tokyo?").
-- **read_url**: reads a web page or online PDF **at a link you paste** and gives the model its text. It only opens links and sites that someone typed in the chat, never a link found only inside a page or an attached file, and never addresses on this PC or the home network. Only for people allowed to use Web search.
+- **read_url**: reads a web page or online PDF **at a link you paste** and gives the model its text. It only opens links and sites that someone typed in the chat (a name like `setup.py` counts as a file unless it is written as a link), never a link found only inside a page or an attached file, and never addresses on this PC or the home network. Only for people allowed to use Web search.
 
 **Office tools** also come with the server:
 
 - **make_file**: makes a **Word, Excel or PowerPoint** file from what the model wrote, with a download button under the reply. Ask for "a Word memo", "this table as an Excel file with a total row" or "5 slides on…". Excel cells hold values, never formulas copied from text; the only formulas are the Total row's sums.
-- **analyze_table**: totals, averages, counts, group-by (also by month or year), pivots, top N and filtered rows from an **Excel or CSV file you attach**. The server calculates from the selected records. Saved formula values may be stale. Recalculate in Excel before analysis. Use the range option to isolate a detail table and exclude subtotals. Vietnamese amounts such as `25.000 ₫` count as 25 thousand. If the table doesn't show what a dot means, the reply says how it was read. It never changes the file. While this tool is on, the model sees only the first 50 rows of each sheet you attach (so it answers sooner), and the tool reads the whole file; sheets too big for the model's context can then be attached too.
-- **transform_table** (off by default) saves the full filtered or cleaned table to a new Excel or UTF-8 CSV file. It can sort, remove duplicate keys, drop empty rows and columns, split or combine fields, replace whole values, normalize dates and numbers, and export grouped counts and sums.
-- **compare_tables** (off by default) reconciles two uploads by one or more key columns. The Excel report has Added, Removed, Changes (one row per changed cell) and Duplicates sheets. Keys repeated in either file go to Duplicates with all corresponding records from both files. Review them manually.
-- **merge_tables** (off by default) stacks up to 20 tables in order, including named worksheets from the same workbook. It aligns matching column names even if the order differs. To join two tables instead, choose matching rows (inner), all rows from the first table (left), or all rows from both (full). Join keys must be unique and nonempty on both sides.
-- **pivot_table** (off by default) exports a static Excel report with sums or row counts across categories. Use multiple row fields for subtotals. The last row shows grand totals. Run the tool again when your data changes.
-- **validate_table** (off by default) creates a Summary and an Issues sheet. Check missing fields, duplicate keys, number and date formats, or a total against the sum of named columns. Row numbers start at 2 after the header. The tool leaves the original unchanged.
-- **edit_workbook** (off by default) edits a copy of a simple, values-only XLSX workbook. Specify its exact file and sheet name, then ask for cell updates, formulas or formatting. For example, “In Sales.xlsx on Sheet1, sum B2:B50 in B51, format B2:B51 as VND, highlight negatives and freeze the header.” You can also request banded rows, borders, filters and automatic widths. The server builds formulas from local cell references. Excel calculates them when you open the copy. XLOOKUP requires a compatible Excel version.
-
-  Start with a simple unprotected workbook of up to 100,000 populated or styled cells. Workbooks with existing formulas, merged cells, charts, external links, macros, validation or conditional formatting are outside the editor's scope. Make all changes in one request against the original. Keep your original and review the edited copy.
-- **excel_dashboard** (off by default) makes a Dashboard sheet with KPI totals and a native Excel chart linked to the Summary sheet. Pick a bar, line, combination, scatter or pie chart. Ask for “Sales and cost by month in sales.xlsx, with revenue growth and profit margin.” For cash flow, provide separate cash-in and cash-out columns. For revenue variance, specify a revenue budget. Use one currency and put your periods in chronological order before uploading. Summaries and KPI cards are snapshots. Recreate the dashboard when source data changes.
-- **excel_template** (off by default) makes blank, 50-row invoices, inventory logs, attendance sheets or expense reports in English or Vietnamese. For example, “Tạo mẫu theo dõi tồn kho bằng tiếng Việt.” No upload is needed. Enter data in Excel and let Excel calculate the totals. The invoice is a basic worksheet without tax or legal compliance features.
-- **inspect_workbook** (off by default) maps XLSX regions, hidden rows and sheets, formulas, missing caches, tables, chart sources and protection. Ask for a worksheet and an exact range when several tables are present.
-- **preserve_workbook** (off by default) Preview edits to trusted XLSX files. Set save=true to download a copy. Edit ranges, replace exact text, copy styles or fill simple formulas. Recalculate in Excel and refresh charts before using results.
-- **audit_formulas** (off by default) Check a sheet or cell for formula gaps, hardcoded overrides, missing references, cycles and saved errors. Independent decimal checks cover basic arithmetic only. New edit_workbook templates include conditional sums, text, dates, lookups and finance.
-- **table_insights** (off by default) Profile numerical data, review outliers, correlations, trends, Pareto contributions, customer totals, margins, budgets or inventory aging. Join a lookup sheet on one exact shared key and export source-row evidence.
-- **workbook_charts** (off by default) Inspect charts, resize compatible chart sources, edit supported titles, legend and first-series RGB, add charts or explicitly rebuild a selected chart in a private XLSX copy. Preview before saving. Rebuild replaces chart settings but keeps its anchor.
+- **analyze_table**: totals, averages, counts, group-by (also by month or year), pivots, top N and filtered rows from an **Excel or CSV file you attach**. The server calculates from the selected records. Titles above the table and its total rows are recognized, so nothing is counted twice. Saved formula values may be stale. Recalculate in Excel before analysis. Vietnamese amounts such as `25.000 ₫` count as 25 thousand. If the table doesn't show what a dot means, the reply says how it was read. It never changes the file. While this tool is on, the model sees only the first 50 rows of each sheet you attach (so it answers sooner), and the tool reads the whole file; sheets too big for the model's context can then be attached too.
+- **query_database**: totals, groups, top N and rows from the live tables of a [SQL Server](#questions-about-sql-server-tables), once you connect one.
 - **convert_units**: length, weight, area, volume, temperature, speed, fuel use, data size and more.
 - **convert_currency**: today's exchange rate from a free rates feed (only for people allowed to use Web search). If the feed can't be reached, the model says so instead of guessing a rate.
 
-**To enable spreadsheet exports**, an admin turns on the desired tool under Settings → Tools and grants access to the member. Attach the originals and specify filenames, sheets and column names exactly. For example, “Export all rows from sales.csv where Amount > 100, sort Amount numerically descending and keep ID and Amount.” Or “Đối chiếu tháng1.xlsx với tháng2.xlsx theo cột Mã, xuất các thay đổi ra Excel.”
-
-For dashboards, use up to 100,000 input cells and 500 categories. Each repeated category is summed in order of first appearance. Scatter plots require unique numeric X coordinates. Pie charts require one nonnegative measure with a positive total. Blank margins and growth rates indicate a zero denominator or no prior period. Currency formats affect display only.
-
-**Working with an existing workbook**
-
-Use trusted XLSX files. Ask for a preview first and check the named sheet, range and chart before requesting a saved copy. The source stays unchanged. For another edit to the saved copy, download and attach that copy. Recalculate in Excel and check the results and chart layout before sharing. The server does not run Excel or remove every potentially unsafe formula.
-
-- “Inspect forecast.xlsx. List the sheets, data ranges and charts. Which cells need recalculation?”
-- “Preview changing Inputs!B4 to 1250 and filling C5:C12 from the formula in C4. Keep all existing charts.”
-- “Kiểm tra công thức trên trang Doanh thu trong tệp sales.xlsx. Giải thích các ô tham chiếu của F12 và tìm công thức bị ghi đè.”
-- “For Sales!B3:G200 in sales.xlsx, profile Amount, flag outliers and export the source rows. Use decimal commas.”
-- “Trong tệp sales.xlsx, ghép trang Orders với trang Customers theo Mã KH. Tính tổng Doanh thu theo Lookup.Tỉnh và xuất các dòng nguồn.”
-- “In sales.xlsx, preview extending the chart at xl/charts/chart1.xml on Sales through row 120. Keep the existing title and colors.”
-
-Changing cell values does not expand ranges automatically. Use **resize** for ordinary chart series that cover the same rows on one sheet. **Rebuild** replaces the entire selected chart, including its prior formatting, while keeping its position. Histogram-style charts require a column of bin labels and one of counts.
-
-**Excel examples**
-
-- “Append the January and February sheets of sales.xlsx, in that order.”
-- “Reconcile orders.csv and payments.csv by Invoice and Line. Compare Amount numerically with a tolerance of 0.01.”
-- “Tạo bảng tổng doanh thu theo tỉnh và cửa hàng, chia cột theo tháng, có tổng phụ và tổng cộng.”
-- “Kiểm tra mã hóa đơn trùng, ngày sai định dạng và các dòng có Tổng khác Tiền hàng cộng Thuế.”
-
-For reconciliation, select amount columns to compare numeric values and set an optional absolute tolerance. A difference equal to the tolerance counts as within it. The Variances sheet shows every nonzero difference for matched amounts, including those within tolerance. Balances includes **all** rows, even duplicate and unmatched keys. The difference is the second file minus the first. Use a common currency and specify whether your data uses decimal commas.
-
-Use a single header row with unique names and a values-only .xlsx, UTF-8 .csv or .tsv file. Specify the sheet if there are several. Each input supports up to 100,000 data rows, 256 columns and 500,000 cells. The tools refuse preview-only data, formula/error cells, unsupported sizes and insufficient file space. They create new data tables and leave the source files alone. Layout, macros, formulas and custom formatting are not copied. Use XLSX to keep text IDs such as 0012 when opening in Excel. CSV programs may guess data types. Check the exported counts and keys before relying on a reconciliation. Text comparisons are exact, so 10.00 and 10 can differ.
+**To change a workbook or save a new one from your tables**, attach the files and ask. The [Office MCP](OFFICE_MCP.md) tools above filter, group, stack, join and compare tables, check and clean them, edit cells and formulas, and add charts and dashboards. They always save a copy. See [Navigate an Excel workbook](OFFICE_MCP.md#navigate-an-excel-workbook), [Export a query or combine workbooks](OFFICE_MCP.md#export-a-query-or-combine-workbooks) and [Preview and save a batch of Excel changes](OFFICE_MCP.md#preview-and-save-a-batch-of-excel-changes) for examples and limits.
 
 Attachments and made files are kept on the server for 7 days, then deleted (`files_keep_days`), at most 200 MB per person (`files_quota_mb`; the oldest go first). Each person can download only their own files. In the API, send `"keep": "true"` with `/v1/files/extract` to get an `id`, put it in `"file_ids"` in the chat request, and read made files from the `files` list (`GET /api/files/{id}`).
 
-**Manage tools** (admin, Settings > Tools…): switch each tool on or off for everyone, see tools that failed to load, and reload the tools folder. In **Users**, choose which tools each member may use. Only switched-on tools that someone may use are offered to the model. Small models (4B, 9B) choose better from a short list.
+**Manage tools** (admin, Settings > Tools): switch each tool on or off for everyone, see tools that failed to load, and reload the tools folder. In **Users**, choose which tools a member or a role may use. Only switched-on tools that someone may use are offered to the model. Small models (4B, 9B) choose better from a short list.
 
 **Your own tools**: put a Python file in the `tools` folder in the data folder (next to `config.json`: `%LOCALAPPDATA%\LLMServer\tools`, `C:\LLMData\tools` on a server, `/var/lib/llm-server/tools` or `~/.local/share/llm-server/tools` on Linux), then press **Reload** in Manage tools. `README.txt` in that folder shows the format:
 
@@ -954,26 +1037,60 @@ If an app defines a tool with the same name as a server tool, the app's tool is 
 - **API:** `GET /api/tools` (the tools you may use; the admin sees all of them with their state), admin only: `POST /api/tools/reload`, `PATCH /api/tools/{name}` `{"enabled": false}`.
 - `config.json` `"read_url_any_link": true` lets read_url open any public link, not only pasted ones.
 
+## Questions about SQL Server tables
+
+Ask “Total sales by month this year” or “10 khách hàng có doanh thu cao nhất”, and the answer comes from the live tables of a
+Microsoft SQL Server (2012 or newer). “Export the unpaid orders to Excel” makes a file of up to 50,000 rows. It only reads, and only the tables you pick.
+
+1. **Make a login that may only read.** In SQL Server Management Studio, with your own password, database and tables:
+
+   ```sql
+   CREATE LOGIN llm_reader WITH PASSWORD = 'a long password';
+   GO
+   USE [YourDatabase];
+   CREATE USER llm_reader FOR LOGIN llm_reader;
+   GRANT SELECT ON dbo.Orders TO llm_reader;
+   GRANT SELECT ON dbo.Customers TO llm_reader;
+   ```
+
+2. **Let the login in.** SQL Server has to allow SQL logins (server properties > Security > *SQL Server and Windows Authentication
+   mode*, then restart it) and TCP/IP (SQL Server Configuration Manager), and its firewall the LLM server on port 1433.
+3. **Connect.** In the chat page, open **Settings > SQL Server**, enter the address, database, login and password, press **Connect**, tick
+   the tables and press **Save**.
+4. **Choose who may ask.** The admin can right away. For a member, switch on **SQL Server tables** in **Settings > Users**, or in
+   the member's role. A member who has the switch can ask about every table you picked.
+
+- **Which tables:** up to 40 tables and views, and fewer give better answers from a small model. Pick tables that are linked by a
+  foreign key together, and a question can use both, such as orders by the customer's city. For tables without such a link, make a
+  view in SQL Server and pick the view.
+- **What keeps it reading:** the model can't write SQL. It fills in a form (table, column, filter), and the server builds one `SELECT`
+  from it. A login that may change one of those tables, or do more than read in the database or on the server, is refused, also
+  later when somebody gives it more rights. So text inside a table can't make it do more. A question ends after 20 seconds and waits at most 5 for a locked table.
+- **The login** is in `sql_server.json` in the data folder, which only the server's account and administrators can read on a server. It
+  isn't in backups, logs or the page, so enter it again after you restore a backup on another machine.
+- **Without a login**, the server signs in to SQL Server with the Windows account it runs under.
+- **Encrypted connection** is on. The server doesn't check SQL Server's certificate, so use this inside your own network or a VPN.
+
 ## Faster replies with a draft model
 
 A small model of the same family (Qwen3.5 0.8B for the Qwen3.5 models) guesses the next few words,
 and the main model checks all of them in one step. The words it accepts come out together, so
 replies stream faster; the text is the same as without a draft. The installer sets one up on GPUs
 with 12 GB or more. Elsewhere: in **Models**, download `unsloth/Qwen3.5-0.8B-GGUF` →
-`Qwen3.5-0.8B-Q8_0.gguf` and press **Use as draft** on it.
+`Qwen3.5-0.8B-Q8_0.gguf` and choose **Use as draft** in its **⋯** menu.
 
-**Settings > Draft model** turns it on or off and says whether it's in use and how many of its
+**Settings > Performance > Draft model** turns it on or off and says whether it's in use and how many of its
 guesses the model kept. It is not used (and Settings says why) when the draft isn't from the main
 model's family, when it's more than a quarter of the main model's size, or with a mixture-of-experts
 model like Qwen3.5 35B-A3B. If the engine can't start with it, the server starts it without the draft.
 
 Without a GPU it works too, but the installer doesn't add it there: on a 4-core processor it made the
 9B model 28% faster on average (code and lists up to twice as fast, plain prose about 5-15% slower) and
-the 4B model about as fast as without. Measurements: TECHNICAL.md §31.
+the 4B model about as fast as without. Measurements: TECHNICAL.md §26.
 
 ## Self-check
 
-**Settings > Self-check…** (admin) checks the engine, the model, the draft model, the embedding
+**Settings > Self-check** (admin) checks the engine, the model, the draft model, the embedding
 engine, free disk space, backups and, on a public server, the HTTPS certificate, and says what to do
 about anything that needs a look (for example "The newest backup is 3 days old: press Back up now").
 Self-check reads the newest backup and verifies ZIP integrity. It reuses a successful check
@@ -986,14 +1103,13 @@ tries the previous settings and shows a warning in Settings and Self-check.
 
 ## Voice input and saving a chat
 
-- **🎤** next to Send types what you say into the message box; press it again to stop, then Send as
+- The **microphone** next to Send types what you say into the message box; press it again to stop, then Send as
   usual. It appears in browsers that support speech recognition (Chrome, Edge, Safari; not Firefox) and
   only over HTTPS or on this PC. The browser turns speech into text: Chrome and Edge use Google's and
-  Microsoft's online speech services for that. Pick the language in Settings > Voice input language.
-- **⤓** next to a chat in the list saves it as **Markdown** (a .md file) or as **PDF** (the print
-  dialog opens: choose "Save as PDF"). Exports omit reasoning by default. Select **Include
-  reasoning** for a single export if you want it. This option is unavailable when reasoning
-  is hidden. Switching chats cancels dictation and keeps each chat’s draft separate.
+  Microsoft's online speech services for that. Pick the language in Settings > Voice.
+- A chat's **⋯** menu saves it as **Markdown** (a .md file) or as **PDF** (the print
+  dialog opens: choose "Save as PDF"). If the chat holds reasoning, the page asks whether to include it.
+  With reasoning hidden in Settings, it is left out without asking. Switching chats cancels dictation and keeps each chat’s draft separate.
 
 ## Backups
 
@@ -1007,18 +1123,22 @@ The server makes one backup a day at 03:00, or soon after it starts if it was of
 another drive: a broken disk takes the backups on it along. A PC keeps the newest 7 and a server 14.
 `-BackupDir off` turns daily backups off. A daily backup that would leave less than 1 GB free on its drive is
 skipped, and Self-check says so. Each backup is one zip file
-with `config.json`, `accounts.db` (users and chats), `stats.db`, the knowledge base and your
-tools folder (`tools/*.py`). Databases
+with `config.json`, `accounts.db` (users and chats), `stats.db`, the index of the knowledge base and your
+tools folder (`tools/*.py`). The login for a SQL Server (`sql_server.json`) isn't in it. The documents themselves lie beside the zips in the folder `llm-backup-documents`,
+one copy of each for all backups, so copy the whole backup folder when you take backups off the machine. A
+document goes when no backup needs it any more. Databases
 are copied with SQLite's backup function, so backups taken while people are chatting are
 consistent. Models aren't included, since they can be downloaded again.
 
 - Back up now: `POST /api/backups` (admin), or
-  `python llm_server.py backup --config <data>\config.json --backup-dir <folder>`.
+  `python llm_server.py backup --config <data>\config.json --backup-dir <folder>`. With `--complete`
+  (`POST /api/backups?complete=true`) the zip also holds the documents. Use that for a backup you want to move alone.
 - List: `GET /api/backups`. Results are logged in `logs\backup.log`.
 - Before every update the installer makes one too, also without a backup folder set (then in
   `<data folder>\backups`, keeping 3). `-NoBackup` / `--no-backup` skips it.
 - To restore, stop the server and run this in the installation folder. It takes the newest backup, or
-  the one named with `--file <zip>`, asks first, and keeps the replaced data in a `before-restore-…` folder:
+  the one named with `--file <zip>`, asks first, and keeps the replaced data in a `before-restore-…` folder. If documents
+  are missing beside the zip it stops, unless you add `--skip-missing`:
   - Windows PC: `.\stop.ps1`, then `.\venv\Scripts\python.exe app\llm_server.py restore`, then `.\run.ps1`
   - Windows server (as administrator): `Stop-Service LLMServer`, the same command, `Start-Service LLMServer`
   - Linux: `sudo ./stop.sh`, `sudo venv/bin/python app/llm_server.py restore`, `sudo ./run.sh`
@@ -1043,7 +1163,7 @@ The search provider is set with `POST /api/settings {"brave_api_key": "..."}` (a
 
 1. Start menu > LLM Server > **Enable phone access**. This sets a password, installs Tailscale if needed, signs you in, and runs `tailscale serve --bg <port>`.
 2. Install the Tailscale app on your phone and sign in with the same account.
-3. Open the `https://<pc-name>.<tailnet>.ts.net` link, or scan the QR code shown in Settings on the PC, then sign in with your password. Sessions last 30 days.
+3. Open the `https://<pc-name>.<tailnet>.ts.net` link, or scan the QR code shown in Settings > Phone access on the PC, then sign in with your password. Sessions last 30 days.
 
 The server still listens only on 127.0.0.1. Tailscale forwards traffic to it over HTTPS, inside your private Tailscale network, so nothing is opened to the internet and you don't need to change your router.
 
@@ -1090,8 +1210,8 @@ When llama-server is started with `--mmproj <vision file>`, the API accepts Open
 `{"role":"user","content":[{"type":"text","text":"What is this?"},{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,..."}}]}`.
 In the web page, use the **+ Image** button, or paste or drop images. Pictures are shrunk to at most 1280 px before sending.
 
-Chats are saved in your browser's storage (IndexedDB), so each browser keeps its own history.
+Chats are saved on the server, each account's own, so you find them on every device where you sign in.
 
 ## What's next
 
-See "What's left to do" in `CLAUDE.md`. The first priority is verifying everything on a real Windows PC with the GPU. The `/verify-windows` command in Claude Code walks through it.
+[Known limitations](TECHNICAL.md#20-known-limitations) says what hasn't been tried on real hardware yet, and [ideas](TECHNICAL.md#272-ideas-not-built) what could come next. The first priority is verifying everything on a real Windows PC with the GPU. The `/verify-windows` command in Claude Code walks through it.

@@ -1,3 +1,4 @@
+"""A tool call with wrong arguments may be corrected once, and which failures are not tried again."""
 import json
 import threading
 from types import SimpleNamespace
@@ -27,7 +28,7 @@ class Script:
             yield "answer"
 
 
-def run(backend, name="analyze_table", source="built-in", fail=None):
+def run(backend, name="analyze_table", source="built-in", fail=None, requires=None):
     seen = []
 
     def execute(args, ctx):
@@ -39,7 +40,7 @@ def run(backend, name="analyze_table", source="built-in", fail=None):
         return "total=42"
 
     tool = Tool(name, "demo", dict(type="object", required=["column"],
-                properties={"column": {"type": "string"}}), execute, source=source)
+                properties={"column": {"type": "string"}}), execute, source=source, requires=requires)
     list(stream_with_tools(backend, [{"role": "user", "content": "sum Amount"}],
                            threading.Event(), server_tools=[tool]))
     return seen
@@ -75,12 +76,12 @@ def test_duplicate_and_second_failure():
     ("analyze_table", "built-in", TimeoutError("still running")),
     ("analyze_table", "built-in", ValueError("ambiguous column")),
     ("analyze_table", "custom.py", ValueError("bad")),
-    ("edit_workbook", "built-in", ValueError("bad")),
     ("read_url", "built-in", ValueError("bad")),
+    ("convert_currency", "built-in", ValueError("bad")),
 ])
 def test_do_not_retry(name, source, error):
     script = Script([BAD], [GOOD])
-    assert len(run(script, name, source, error)) == 1
+    assert len(run(script, name, source, error, "web" if name in ("read_url", "convert_currency") else None)) == 1
     assert not script.offers[-1]
     assert not json.loads(script.history[1][-1]["content"])["retry"]
 

@@ -180,7 +180,7 @@ def test_checkpoint_expiry_and_reuse(tmp_path):
 def test_table_cache_checks_ownership_and_copies_rows(tmp_path):
     import pytest
     from office_tools._mcp_files import Store
-    from office_tools._mcp_tables import table
+    from office_tools._tables import table
     from llmserver.tool_files import FileStore
     from llmserver.office_mcp import OfficeError
 
@@ -209,5 +209,5 @@ def test_correct_translation_once_before_write():
             yield next(self.replies)
 
     args = {"language": "French"}
-    list(translate_segments(["Day 2"], args, Translator(), Event(), {}, lambda _: None))
+    translate_segments(["Day 2"], args, Translator(), Event(), {}, lambda _: None)
     assert args["translations"] == ["Jour 2"]

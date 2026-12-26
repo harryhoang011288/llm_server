@@ -14,7 +14,7 @@ from .accounts import Auth, read_json, remote_info, update_json, settings_io
 from .releases import VERSION, build_id
 from . import selfcheck as sc
 from . import tuning
-from .settings import KV_CACHE_TYPES, PAGE
+from .settings import KV_CACHE_TYPES, PAGE, REPLIES
 from .ollama import lan_ip
 
 
@@ -23,7 +23,6 @@ def register(app, deps):
     backend, auth, embedder, manager, backups = deps.backend, deps.auth, deps.embedder, deps.manager, deps.backups
     port, host, public_url, state, user_of = deps.port, deps.host, deps.public_url, deps.state, deps.user_of
 
-    @app.post("/app/v1/settings/check-update")
     @app.post("/api/settings/check-update")
     def check_update():
         import httpx
@@ -87,15 +86,15 @@ def register(app, deps):
                 "last": backups.last, "backups": backups.list()}
 
     @app.post("/api/backups")
-    async def backup_now():
+    async def backup_now(complete: bool = False):
+        """?complete=true puts the documents into the zip too, so that it can be moved alone."""
         if not backups:
             raise HTTPException(status_code=400, detail="Backups are off (no backup folder is set)")
         try:
-            return await asyncio.to_thread(backups.run)
+            return await asyncio.to_thread(backups.run, complete=complete)
         except Exception as e:
             raise HTTPException(status_code=500, detail=f"Backup failed: {e}")
 
-    @app.get("/app/v1/settings")
     @app.get("/api/settings")
     def get_settings():
         args = getattr(backend, "args", None)
@@ -184,8 +183,8 @@ def register(app, deps):
             value = body[key]
             if type(value) is not int:
                 raise HTTPException(400, f"{key} must be an integer")
-            if key == "parallel" and value not in (1, 2, 3, 4):
-                raise HTTPException(400, "Replies at once must be 1, 2, 3 or 4")
+            if key == "parallel" and value not in REPLIES:
+                raise HTTPException(400, "Replies at once must be 1, 2, 3, 4, 6 or 8")
             if key == "ctx" and not 2048 <= value <= 131072:
                 raise HTTPException(400, "Context must be between 2K and 128K tokens")
             changes[key] = value
@@ -225,7 +224,6 @@ def register(app, deps):
             elif v != (now.get(k) or "" if k == "draft_model" else now.get(k)):
                 yield f"{k.replace('_', ' ')} {os.path.basename(v) if k == 'draft_model' else v}"
 
-    @app.post("/app/v1/settings")
     @app.post("/api/settings")
     def set_settings(body: dict, request: Request):
         with settings_lock:
@@ -290,6 +288,7 @@ def register(app, deps):
             lambda: sc.check_backups(backups, server),
             lambda: sc.check_https(public_url, bool(cfg.get("tls_internal")), caddy),
             lambda: sc.check_tools(shared.TOOLS),
+            lambda: sc.check_database(shared.DATABASE),
         ])
         return {"checks": checks, "time": time.time(),
                 "summary": next((s for s in ("fail", "warn") if any(c["status"] == s for c in checks)), "ok")}

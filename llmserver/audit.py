@@ -15,13 +15,16 @@ CREATE TABLE IF NOT EXISTS admin_log(
 ACTIONS = {
     ("POST", "/api/users"): "Added an account", ("PATCH", "/api/users/{uid}"): "Changed an account",
     ("DELETE", "/api/users/{uid}"): "Deleted an account",
+    ("POST", "/api/roles"): "Added a role", ("PATCH", "/api/roles/{rid}"): "Changed a role", ("DELETE", "/api/roles/{rid}"): "Deleted a role",
     ("POST", "/api/keys"): "Created an API key", ("DELETE", "/api/keys/{kid}"): "Deleted an API key",
     ("POST", "/api/settings"): "Changed settings",
     ("PATCH", "/api/tools/{name}"): "Switched a tool", ("POST", "/api/tools/reload"): "Reloaded the tools folder",
+    ("PUT", "/api/database"): "Connected SQL Server tables", ("DELETE", "/api/database"): "Removed the SQL Server connection",
     ("POST", "/api/backups"): "Made a backup",
     ("POST", "/api/models/activate"): "Switched the model", ("POST", "/api/models/delete"): "Deleted a model",
     ("POST", "/api/downloads"): "Started a model download", ("POST", "/api/downloads/{did}/cancel"): "Cancelled a model download",
     ("POST", "/api/kb/collections"): "Added a document collection", ("DELETE", "/api/kb/collections/{name}"): "Deleted a document collection",
+    ("PATCH", "/api/kb/collections/{name}"): "Changed a document collection",
     ("POST", "/api/kb/upload"): "Added documents", ("DELETE", "/api/kb/docs/{did}"): "Deleted a document",
     ("POST", "/api/kb/docs/{did}/reindex"): "Read a document again",
     # Every account, since these decide who gets in.
@@ -31,14 +34,14 @@ ACTIONS = {
     ("POST", "/login"): "Signed in",
 }
 # Requests of the admin area that change nothing.
-READS = {("POST", "/api/settings/check-update"), ("POST", "/api/me/second-step/new")}
+READS = {("POST", "/api/settings/check-update"), ("POST", "/api/database/check"), ("POST", "/api/me/second-step/new")}
 
 
 
 
 def record(accounts, request, status, ip):
     """After a request: writes it down if it changed something and worked."""
-    path = getattr(request.scope.get("route"), "path", "").replace("/app/v1/", "/api/", 1)
+    path = getattr(request.scope.get("route"), "path", "")
     action = ACTIONS.get((request.method, path))
     about = getattr(request.state, "about", "")
     if not action or status >= 400 or about is None:

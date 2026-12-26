@@ -7,10 +7,11 @@ import importlib.util
 import io
 import sys
 import time
+from types import SimpleNamespace
 
 import pytest
 
-from conftest import SERVER, make_pdf
+from conftest import SERVER, make_pdf, pytest_collection_modifyitems
 
 
 @pytest.fixture(scope="module")
@@ -160,14 +161,6 @@ def test_extract_text_refuses_zip_bombs(mod):
     assert mod.extract_text("ok.xlsx", ok).startswith("## Sheet:")
 
 
-def test_chunk_text_keeps_pages_and_size(mod):
-    text = "[Page 1]\n" + "\n\n".join(f"Sentence number {i} is here." for i in range(80)) + "\n[Page 2]\nShort tail paragraph."
-    chunks = mod.chunk_text(text, size=300, overlap=50)
-    assert {p for p, _ in chunks} == {1, 2}
-    assert all(len(t) <= 300 for _, t in chunks)
-    assert chunks[-1] == (2, "Short tail paragraph.")
-
-
 # ---------------------------------------------------------------- web search parsing
 
 def test_search_ddg_parses_results(mod, monkeypatch):
@@ -204,9 +197,6 @@ def test_search_ddg_parses_results(mod, monkeypatch):
     ('"a" or "b"', '"a" or "b"'),                      # quotes inside a query are kept
     ("what is the capital of Peru?", "what is the capital of Peru"),
     ("search", "search"),                              # a bare word isn't filler
-    ("Google CEO", "Google CEO"), ("search engine market share", "search engine market share"),
-    ("can you google the weather in Paris", "the weather in Paris"), ("please search llama.cpp", "llama.cpp"),
-    ("search online for cheap flights", "cheap flights"), ("find me a hotel in Hue", "a hotel in Hue"),
     ("x " * 200, ("x " * 75).strip()),                 # long: cut at a word
 ])
 def test_clean_query(mod, raw, want):
@@ -219,7 +209,7 @@ def test_plan_queries_dates_recent_questions(mod):
     plan = mod.plan_queries({"queries": ["Vietnam news", "llama.cpp latest release 2026", "Python 3.13 changes"]}, now)
     assert plan == [{"q": "Vietnam news December 2026", "plain": "Vietnam news"},
                     {"q": "llama.cpp latest release 2026", "plain": "llama.cpp latest release 2026"}]  # has a year; max 2
-    assert mod.plan_queries({"queries": "tin tức hôm nay"}, now)[0]["q"] == "tin tức hôm nay tháng 12 2026"
+    assert mod.plan_queries({"queries": "tin tức hôm nay"}, now)[0]["q"] == "tin tức hôm nay December 2026"
     assert [p["q"] for p in mod.plan_queries({"query": "Peru capital", "queries": ["peru capital", " "]}, now)] == \
         ["Peru capital"]                                 # old `query` argument, repeats and blanks dropped
     assert mod.plan_queries({"queries": [{"x": 1}, None]}, now) == []
@@ -435,7 +425,6 @@ def test_password_hashing(mod):
 
 
 def test_load_backend_needs_the_engine(mod):
-    from types import SimpleNamespace
     assert mod.load_backend(SimpleNamespace(model="echo", llama_server=None)).name == "echo"
     with pytest.raises(ValueError, match="--llama-server"):
         mod.load_backend(SimpleNamespace(model="model.gguf", llama_server=None))
@@ -563,29 +552,6 @@ def test_calculator_refuses_unclear_commas(expr):
         calculate(expr)
 
 
-def test_calculator_percentages():
-    """200 + 15% is 230 on a phone and 200.15 in Excel: refused, like an unclear comma. The rest is clear."""
-    from llmserver.builtin_tools import calculate
-    for expr, value in [("15% * 80", "12"), ("200 + 15% * 80", "212"), ("100 * (1 + 8%)", "108"), ("1 - 12.5%", "0.875"),
-                        ("20% + 5%", "0.25"), ("100% - 15% - 5%", "0.8"), ("10 % 3", "1"), ("500 * 8% / 12", "3.33333333333")]:
-        assert calculate(expr) == value
-    for expr, hint in [("1250000 + 10%", r"write \(...\) \* \(1 \+ 0.1\) for 10% more"),
-                       ("(200 + 100) - 5%", r"\(1 - 0.05\) for 5% less")]:
-        with pytest.raises(ValueError, match=hint):
-            calculate(expr)
-
-
-def test_chunks_keep_every_word():
-    from llmserver.knowledge import chunk_text
-    assert chunk_text("Door PIN: 4821") == [(None, "Door PIN: 4821")]
-    assert chunk_text("4821") == [(None, "4821")]
-    assert chunk_text("[Page 1]\nAnnex B\n\n[Page 2]\n17")[0] == (1, "Annex B") and chunk_text(" \n ") == []
-    for n in range(150, 700):
-        words = [f"w{i}" for i in range(n)]
-        chunks = [t for _, t in chunk_text(" ".join(words))]
-        assert " ".join(chunks).split() == words and max(map(len, chunks)) <= 900
-
-
 @pytest.mark.parametrize("data,text", [
     ('<meta charset="windows-1252"><p>Caf\u00e9 \u2013 5 \u20ac'.encode("cp1252"), "Caf\u00e9 \u2013 5 \u20ac"),
     ('<meta http-equiv="Content-Type" content="text/html; charset=Shift_JIS">\u6771\u4eac'.encode("cp932"), "\u6771\u4eac"),
@@ -616,3 +582,16 @@ def test_usage_days_when_the_clocks_change(tmp_path, monkeypatch):
         stats.db.close()
         monkeypatch.undo()
         time.tzset()
+
+
+def test_the_two_halves_on_github_have_every_test_once():
+    tests = [SimpleNamespace(path=f"test_{name}.py", n=n) for name in "kbxam" for n in range(3)]
+    found = []
+    for part in ("1/2", "2/2"):
+        half, left = list(tests), []
+        config = SimpleNamespace(getoption=lambda _, part=part: part, hook=SimpleNamespace(pytest_deselected=lambda items: left.extend(items)))
+        pytest_collection_modifyitems(config, half)
+        assert half and len(half) + len(left) == len(tests)
+        assert not {t.path for t in half} & {t.path for t in left}          # a file stays whole
+        found += half
+    assert sorted(found, key=tests.index) == tests

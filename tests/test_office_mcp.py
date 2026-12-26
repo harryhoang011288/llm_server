@@ -15,9 +15,10 @@ from pptx import Presentation
 from pypdf import PdfReader
 
 from conftest import FAKE_ENGINE, set_password
-from llmserver.office_agent import run
-from llmserver.office_mcp import CallLimit
+from llmserver.office_catalog import TOOLS
+from llmserver.office_endpoint import CallLimit
 from llmserver.office_pool import FAMILIES, PUBLIC, encode
+from tools.office_agent import run
 
 BASE_NAMES = set("""file_list file_search file_info file_read_text file_convert excel_inspect excel_read
 excel_create excel_write data_profile data_filter data_aggregate chart_create word_read word_create
@@ -102,7 +103,7 @@ def test_report_workflow(server):
     fid = upload(server, "Quarterly Sales.xlsx", original)
 
     async def workflow():
-        async with connect(server) as s:
+        async with connect(server, query="?tools=classic") as s:
             assert set(PUBLIC) == BASE_NAMES | NEW_NAMES | WORKFLOWS
             tools = (await s.list_tools()).tools
             assert len(tools) == 35 and {t.name for t in tools} == NAMES
@@ -179,7 +180,7 @@ def test_authorization_and_validation(server):
 
     async def workflow():
         async with connect(server, {"Authorization": "Bearer " + key}) as s:
-            assert {t.name for t in (await s.list_tools()).tools} == {"inspect_file", "find_files"}
+            assert {t.name for t in (await s.list_tools()).tools} == {"read_file", "find_files"}
             assert not (await call(s, "file_list"))["files"]
             await call(s, "file_info", "FILE_NOT_FOUND", file_id=fid)
             await call(s, "file_info", "FILE_NOT_FOUND", file_id="../../secret")
@@ -196,7 +197,7 @@ def test_apps_can_ask_for_fewer_tools(server):
     async def workflow():
         async with connect(server, query="?tools=pdf,find_files") as s:
             names = {t.name for t in (await s.list_tools()).tools}
-            assert names == {"find_files", "organize_pdf", "extract_pdf_tables", "fill_pdf_form", "redact_pdf"}
+            assert names == {"find_files", "fill_template", "edit_pdf", "convert_file", "combine_files"}
             assert (await call(s, "file_list"))["total"] == 1
             await call(s, "word_create", "PERMISSION_DENIED", title="X", content="X")
     asyncio.run(workflow())
@@ -209,7 +210,7 @@ def test_newest_protocol(server):
     async def workflow():
         async with Client(server.url + "/mcp") as c:  # probes server/discover first
             assert c.protocol_version == "2026-07-28"
-            assert len((await c.list_tools()).tools) == 35
+            assert len((await c.list_tools()).tools) == len(TOOLS)
             assert not (await c.call_tool("find_files", {})).is_error
     asyncio.run(workflow())
 

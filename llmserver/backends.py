@@ -5,6 +5,7 @@ import asyncio
 import atexit
 import json
 import os
+import re
 import shlex
 import socket
 import subprocess
@@ -205,27 +206,6 @@ class EngineError(RuntimeError):
         self.status = status
 
 
-class ContextOverflow(EngineError):
-    """The prompt is longer than the model's context. The engine did nothing."""
-
-    def __init__(self, status, tokens, ctx):
-        RuntimeError.__init__(self, f"This is too long for the model: {tokens:,} tokens, and it can read {ctx:,} at once. "
-                                    "Remove a file, shorten the text or start a new chat.")
-        self.status, self.tokens, self.ctx = status, tokens, ctx
-
-
-def refusal(status, body):
-    """The error for an answer of the engine that isn't a reply."""
-    try:
-        error = json.loads(body)["error"]
-        if error.get("type") == "exceed_context_size_error":
-            return ContextOverflow(status, error["n_prompt_tokens"], error["n_ctx"])
-        body = str(error["message"])
-    except (ValueError, KeyError, TypeError, AttributeError):
-        pass
-    return EngineError(status, body[:300])
-
-
 class EmbeddingInputError(RuntimeError):
     """The engine rejected the input and a combined batch may need splitting."""
 
@@ -246,6 +226,10 @@ class CompletionStream(Backend):
     """Streaming transport for a private llama.cpp child or a configured peer."""
     headers = None
 
+    def paused(self):
+        """True while a silent reply is not a failure: the engine has paused one until there is room for it."""
+        return False
+
     async def _events(self, body):
         """Only model output counts as progress, never SSE comments or empty deltas."""
         import httpx
@@ -255,7 +239,8 @@ class CompletionStream(Backend):
         async with httpx.AsyncClient(timeout=None, trust_env=False, verify=self._ssl_context) as client:
             async with client.stream("POST", self.base + "/v1/chat/completions", json=body, headers=self.headers) as response:
                 if response.status_code != 200:
-                    raise refusal(response.status_code, (await response.aread()).decode(errors="replace"))
+                    detail = (await response.aread()).decode(errors="replace")[:300]
+                    raise EngineError(response.status_code, detail)
                 metadata = {}
                 finished = False
                 async for line in lines_of(response):
@@ -267,8 +252,7 @@ class CompletionStream(Backend):
                         break
                     event = json.loads(data)
                     if "error" in event:
-                        fault = event["error"]
-                        raise RuntimeError(str(fault.get("message") or fault) if isinstance(fault, dict) else str(fault))
+                        raise RuntimeError(str(event["error"]))
                     choice = (event.get("choices") or [{}])[0]
                     if choice.get("finish_reason"):
                         finished = True
@@ -291,13 +275,22 @@ class CompletionStream(Backend):
         events = self._events(body)
         first = True
 
-        async def read():
+        async def read(seconds):
             pending = asyncio.create_task(anext(events))
+            began = look = time.monotonic()
+            end = began + seconds
             try:
                 while not cancel.is_set():
                     done, _ = await asyncio.wait([pending], timeout=0.1)
                     if done:
                         return pending.result()
+                    now = time.monotonic()
+                    if now - look >= min(5, seconds / 4) and now - began < LONGEST_PAUSE:
+                        look = now
+                        if self.paused():
+                            end = now + seconds
+                    if now >= end:
+                        raise asyncio.TimeoutError
             finally:
                 if not pending.done():
                     pending.cancel()
@@ -307,7 +300,7 @@ class CompletionStream(Backend):
             while not cancel.is_set():
                 seconds = self.first_token_timeout if first else self.idle_timeout
                 try:
-                    event = loop.run_until_complete(asyncio.wait_for(read(), seconds))
+                    event = loop.run_until_complete(read(seconds))
                 except StopAsyncIteration:
                     return
                 except asyncio.TimeoutError as exc:
@@ -320,6 +313,7 @@ class CompletionStream(Backend):
         finally:
             try:
                 loop.run_until_complete(events.aclose())
+                loop.run_until_complete(loop.shutdown_asyncgens())  # those of httpx, which a reply cut short leaves open
             finally:
                 loop.close()
 
@@ -394,6 +388,11 @@ class CompletionStream(Backend):
             yield stats  # usage + speed, sent to the client at the end
 
 
+def only_gpu(number):
+    """The environment for an engine that may use only one GPU. None: this server's own."""
+    return {**os.environ, "CUDA_DEVICE_ORDER": "PCI_BUS_ID", "CUDA_VISIBLE_DEVICES": number} if number else None
+
+
 class LlamaServerBackend(CompletionStream):
     """Runs the official llama.cpp server (llama-server) privately and streams from it.
 
@@ -405,6 +404,7 @@ class LlamaServerBackend(CompletionStream):
     handed = False  # an update passes it on to the next server
     asked = None    # time.monotonic() when a chat asked for text, or got the last piece; None: no chat waits
     look, moved = None, 0.0  # what stuck() saw last, and since when
+    pauses = False  # when the shared context is full, a reply waits for the others to end (PAUSES_SINCE)
 
     @classmethod
     def running(cls, state, proc, draft_depth):
@@ -425,7 +425,7 @@ class LlamaServerBackend(CompletionStream):
                  log_name: str = "llama-server.log", parallel: int = 1, threads: int = 0,
                  cache_ram_mb: Optional[int] = None, first_token_timeout=None, idle_timeout=None,
                  kv_cache: str = "f16", draft: Optional[str] = None,
-                 draft_depth: int = drafting.DRAFT_N_MAX):
+                 draft_depth: int = drafting.DRAFT_N_MAX, gpu: Optional[str] = None):
         import httpx
 
         self.parallel = max(1, int(parallel or 1))
@@ -475,7 +475,7 @@ class LlamaServerBackend(CompletionStream):
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
         print("Starting engine:", " ".join(cmd))
         self.proc = subprocess.Popen(cmd, stdout=self._log, stderr=subprocess.STDOUT,
-                                     creationflags=flags)
+                                     creationflags=flags, env=only_gpu(gpu))
         _tie_to_this_process(self.proc)
         _ENGINES.add(self)  # tracked even while still loading, so shutdown can stop it
         atexit.register(self.leave)
@@ -500,11 +500,26 @@ class LlamaServerBackend(CompletionStream):
                 self.close()
                 raise RuntimeError("llama-server did not become ready in 15 minutes")
             time.sleep(1)
+        if chat and self.parallel > 1 and "--no-kv-unified-preempt" not in cmd:
+            self.pauses = self._build() >= PAUSES_SINCE
 
-    def count_tokens(self, text):
-        r = self.client.post(self.base + "/tokenize", json={"content": text}, timeout=10)
-        r.raise_for_status()
-        return len(r.json()["tokens"])
+    def _build(self) -> int:
+        """The engine's version, 0 if it doesn't say."""
+        try:
+            info = self.client.get(self.base + "/props", timeout=10).json().get("build_info")
+            return int(re.match(r"b(\d+)", info)[1])
+        except Exception:
+            return 0
+
+    def paused(self):
+        """A paused reply gave its tokens back and will be read again."""
+        if not self.pauses:
+            return False
+        try:
+            slots = self.client.get(self.base + "/slots", timeout=5).json()
+            return any(slot["is_processing"] and slot.get("n_prompt_tokens") == 0 for slot in slots)
+        except Exception:
+            return False
 
     def embed(self, texts: List[str]) -> List[List[float]]:
         r = self.client.post(self.base + "/v1/embeddings", json={"input": texts}, timeout=120)
@@ -550,10 +565,10 @@ class LlamaServerBackend(CompletionStream):
             self.asked = None  # all chats are done
         return busy and now - self.moved >= self.first_token_timeout
 
-    def _log_tail(self, n=25) -> str:
+    def _log_tail(self) -> str:
         try:
             with open(self.log_path, encoding="utf-8", errors="replace") as f:
-                return "".join(f.readlines()[-n:])
+                return "".join(f.readlines()[-25:])
         except OSError:
             return "(no log)"
 
@@ -578,6 +593,10 @@ class LlamaServerBackend(CompletionStream):
             self._log.close()  # the engine's output file (a new one per engine start)
 
 
+# This llama.cpp build and later ones pause the newest reply when the shared context is full. It goes on once another
+# reply has ended. Older ones ended all replies with an error.
+PAUSES_SINCE = 13528
+LONGEST_PAUSE = 900  # seconds
 WATCHDOG_INTERVAL = float(os.environ.get("LLM_WATCHDOG_INTERVAL", 10))   # seconds between checks
 WATCHDOG_MISSES = int(os.environ.get("LLM_WATCHDOG_MISSES", 6))          # failed checks = hung
 WATCHDOG_BACKOFF = [float(x) for x in os.environ.get("LLM_WATCHDOG_BACKOFF", "5,15,30,60,120").split(",")]
@@ -585,10 +604,10 @@ WATCHDOG_MAX, WATCHDOG_WINDOW = 5, 600  # at most 5 restarts in 10 minutes, then
 LOADING_WAIT = 120  # seconds a request waits for a model that is still loading
 
 
-def keep_logs(path, count=3):
+def keep_logs(path):
     """Moves the log of the last start aside (.1 is the newest): after a crash the next engine starts by itself,
     and what the old one said would be lost."""
-    for n in range(count, 0, -1):
+    for n in range(3, 0, -1):
         try:
             os.replace(f"{path}.{n - 1}" if n > 1 else path, f"{path}.{n}")
         except OSError:
@@ -630,6 +649,7 @@ class ModelHolder(Backend):
         self.args = args
         self.backend: Optional[Backend] = ready  # still loaded from before an update (takeover.py)
         self.error: Optional[str] = None
+        self.others = []  # engines that are closed with this one (overflow.py)
         self.watch = {"restarts": 0, "last": None, "gave_up": False}
         self._closing = threading.Event()
         self.configuring = False
@@ -776,6 +796,10 @@ class ModelHolder(Backend):
         return self.backend.ctx if self.backend else None
 
     @property
+    def pauses(self):
+        return getattr(self.backend, "pauses", False)
+
+    @property
     def name(self) -> str:
         if self.backend:
             return self.backend.name
@@ -801,6 +825,8 @@ class ModelHolder(Backend):
 
     def close(self):
         self._closing.set()
+        for other in self.others:
+            other.close()
         if self.backend and hasattr(self.backend, "close"):
             getattr(self.backend, "leave", self.backend.close)()
 
@@ -825,10 +851,18 @@ class ModelHolder(Backend):
                 except httpx.ConnectError:  # it no longer listens, so it never got this chat
                     if not ends(b, self, cancel):
                         raise
+                except (httpx.NetworkError, httpx.RemoteProtocolError, IncompleteGeneration):
+                    # Cut off. It isn't sent again, since it could be what crashed the engine. It keeps its place until
+                    # the crash shows: the next chat could still find the engine listening, and be cut off as well.
+                    ends(b, self, cancel, 2)
+                    raise
             elif self.status == "error" or time.monotonic() >= end or cancel.is_set() or self._closing.is_set():
                 raise RuntimeError(self.error or "Model is still loading")
             else:
                 time.sleep(0.1)
+
+
+OWN_BATCH = re.compile(r"(?<!\S)(?:-b|-ub|--batch-size|--ubatch-size)\b")  # in llama_args
 
 
 def prompt_cache_mb(device: str, ram_gb: Optional[float]) -> int:
@@ -885,6 +919,8 @@ def load_backend(args) -> Backend:
             micro = getattr(args, "ubatch_size", None)
             if auto_batch:
                 batch, micro = tuning.gpu_batches(getattr(args, "parallel", 1), sample, reduced_batch)
+            if not batch and not OWN_BATCH.search(args.llama_args or ""):
+                batch, micro = tuning.reading_steps(getattr(args, "parallel", 1), args.gpu_layers == 0, args.mmproj)
             if batch:
                 # Recompute after automatic context reductions and settings reloads.
                 batch = min(batch, ctx)
@@ -896,7 +932,9 @@ def load_backend(args) -> Backend:
                                    threads=getattr(args, "threads", 0),
                                    first_token_timeout=getattr(args, "first_token_timeout", None),
                                    idle_timeout=getattr(args, "idle_timeout", None),
-                                   cache_ram_mb=cache_mb, kv_cache=kv_cache, draft=draft, draft_depth=depth)
+                                   cache_ram_mb=cache_mb, kv_cache=kv_cache, draft=draft, draft_depth=depth,
+                                   log_name=getattr(args, "log_name", "llama-server.log"),
+                                   gpu=(getattr(args, "gpus", None) or "").split(",")[0].strip())
             b.draft = dict(plan) if not draft else dict(plan, use=True)  # with its reason or note
             b.requested_kv_cache = getattr(args, "requested_kv_cache", kv)
             b.batch_size = batch

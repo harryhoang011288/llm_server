@@ -1,77 +1,98 @@
 // The Settings panel: phone access, assistants, performance, web search key, voices.
 // The chat page loads these scripts in order (see index.html); they share one global scope.
 "use strict";
+// Settings has a list of panes. A computer shows the list beside the pane, a phone one of the two.
+function openPane(name, enter = true) {
+  const row = $("settings").querySelector(`[data-pane="${name}"]`);
+  if (!row || row.hidden) name = "general";
+  showView("settings", name);
+  $("settings").classList.toggle("inPane", enter);
+  watchPage(enter && narrow.matches ? () => $("settingsBack").click() : null);
+  for (const other of $("settings").querySelectorAll("[data-pane]"))
+    other.toggleAttribute("aria-current", other.dataset.pane === name);
+  store.set("llm_settings_pane", name);
+}
+function openSettings(pane = "") {
+  openSheet("settings");
+  openPane(pane || store.get("llm_settings_pane", "general"), !!pane);
+  loadMe().then(() => { applyPermissions(); renderAccount(); loadPhone(); if (isAdmin()) { loadSearchSettings(); loadDatabase(); } });
+}
+// Opens another sheet from Settings. Only one shows at a time; Back on it returns to Settings as it was.
+function fromSettings(open) {
+  closeSheet("settings");
+  const { _view: pane, classList } = $("settings"), inPane = classList.contains("inPane");
+  cameFrom = () => { openSheet("settings"); openPane(pane, inPane); };
+  try { return open(); } finally { cameFrom = null; }
+}
+$("toggleSettings").onclick = () => openSettings();
+$("settingsBack").onclick = () => { $("settings").classList.remove("inPane"); watchPage(null); };
+for (const row of $("settings").querySelectorAll("[data-pane]")) row.onclick = () => openPane(row.dataset.pane);
+
 async function loadPhone() {
   const box = $("phone");
-  box.innerHTML = '<div class="txt">Checking phone access…</div>';
-  let j;
   if (!isAdmin()) { box.innerHTML = ""; return; }
+  let j;
   try { j = await api("/api/remote"); } catch { box.innerHTML = ""; return; }
+  const row = $("settings").querySelector('[data-pane="phone"]');
+  row.hidden = !j.this_device_local;
   box.innerHTML = "";
-  const txt = document.createElement("div"); txt.className = "txt";
-  const line = (html) => { const d = document.createElement("div"); d.innerHTML = html; txt.appendChild(d); };
-  if (!j.this_device_local) { box.innerHTML = ""; return; }
-  line("<strong>Phone access</strong>");
+  if (!j.this_device_local) return;
+  const line = html => box.appendChild(Object.assign(document.createElement("p"), { className: "note", innerHTML: html }));
   if (j.enabled && j.url) {
+    const card = Object.assign(document.createElement("div"), { className: "cells link" });
     if (window.qrcode) {
       const qr = qrcode(0, "M"); qr.addData(j.url); qr.make();
       const q = document.createElement("div"); q.className = "qr"; q.innerHTML = qr.createSvgTag({ cellSize: 4, margin: 2 });
-      box.appendChild(q);
+      card.appendChild(q);
     }
     const a = document.createElement("a"); a.href = j.url; a.textContent = j.url; a.target = "_blank";
-    txt.appendChild(a);
+    card.appendChild(a);
+    box.appendChild(card);
     line("1. Install <strong>Tailscale</strong> on your phone and sign in with the same account as this PC.");
     line("2. Scan the code or open the link, then sign in (as <code>admin</code>, or with a member account from Users).");
-    if (!j.password_set) line('<span style="color:var(--warn)">No password is set yet: use <code>Set password</code> in the Start menu.</span>');
+    if (!j.password_set) line('<span class="st-busy">No password is set yet: use <code>Set password</code> in the Start menu.</span>');
   } else if (!j.installed) {
     line("Not set up. On this PC, run <code>Enable phone access</code> from the Start menu (LLM Server folder).");
   } else {
     line("Tailscale is installed but this server isn't shared yet. Run <code>Enable phone access</code> from the Start menu.");
   }
-  box.appendChild(txt);
 }
 
 let editing = null;
-function openAssistants() { $("assistants").classList.add("open"); renderAssistants(); $("aform").hidden = true; }
+function openAssistants() { openSheet("assistants"); renderAssistants(); }
 function renderAssistants() {
   const box = $("alist"); box.innerHTML = "";
-  for (const a of assistants) {
-    const row = document.createElement("div"); row.className = "mrow";
-    const n = document.createElement("span"); n.className = "n"; n.textContent = a.name;
-    const d = document.createElement("span"); d.className = "sz";
-    d.textContent = a.builtin ? "uses Settings" : "temp " + a.temp;
-    row.append(n, d);
-    if (!a.builtin) row.appendChild(btn("Edit", () => editAssistant(a)));
-    box.appendChild(row);
-  }
+  for (const a of assistants)
+    box.appendChild(listRow({ picture: "spark", name: a.name, detail: a.builtin ? "Uses Settings > Instructions and style" : "Temperature " + a.temp,
+      open: a.builtin ? null : () => editAssistant(a) }));
 }
 function editAssistant(a) {
   editing = a;
-  $("aform").hidden = false;
+  showView("assistants", "form", a ? a.name : "New assistant");
   $("aName").value = a ? a.name : ""; $("aSystem").value = a ? a.system : "";
   $("aTemp").value = a ? a.temp : 0.7;
   $("aDelete").hidden = !a;
-  $("aName").focus();
+  if (!a) $("aName").focus();
 }
+function assistantSaved() { saveAssistants(); renderAssistants(); showAssistant(); showView("assistants", "list"); }
 $("aNew").onclick = () => editAssistant(null);
 $("aform").onsubmit = e => {
   e.preventDefault();
   const data = { name: $("aName").value.trim() || "Assistant", system: $("aSystem").value.trim(),
                  temp: Math.min(2, Math.max(0, parseFloat($("aTemp").value) || 0)) };
   if (editing) Object.assign(editing, data); else assistants.push({ id: uid(), ...data });
-  saveAssistants(); renderAssistants(); showAssistant(); $("aform").hidden = true;
+  assistantSaved();
 };
-$("aDelete").onclick = () => {
-  if (!editing || !confirm(`Delete the assistant "${editing.name}"? Chats using it switch to Default.`)) return;
+$("aDelete").onclick = async () => {
+  if (!editing || !await ask({ title: `Delete “${editing.name}”?`, message: "Chats using it switch to Default.", action: "Delete", danger: true })) return;
   assistants = assistants.filter(a => a !== editing);
-  saveAssistants(); renderAssistants(); showAssistant(); $("aform").hidden = true;
+  assistantSaved();
 };
-$("assistantsClose").onclick = () => $("assistants").classList.remove("open");
-$("assistants").onclick = e => { if (e.target.id === "assistants") $("assistants").classList.remove("open"); };
+$("assistantsBtn").onclick = () => fromSettings(openAssistants);
 
 async function refreshEngineSettings() {
   await loadInfo(() => {
-    if (isAdmin() && $("settings").classList.contains("open")) loadSearchSettings(true);
+    if (isAdmin() && $("settings").open) loadSearchSettings(true);
   });
 }
 
@@ -119,7 +140,7 @@ $("perfApply").onclick = async () => {
   try {
     await api("/app/v1/settings", { method: "POST", body: JSON.stringify(body) });
     engineChanging("restarting", refreshEngineSettings);
-  } catch (e) { alert(e.message); }
+  } catch (e) { say(e.message); }
   $("perfApply").disabled = false;
 };
 
@@ -130,7 +151,7 @@ async function loadSearchSettings(keepInput = false) {
     $("settingsError").textContent = j.settings_error || "";
     $("perf").hidden = !j.can_parallel;
     if (j.can_parallel) {
-      $("cacheControls").hidden = !j.can_cache;
+      $("cacheControls").hidden = $("perfPresetRow").hidden = !j.can_cache;
       $("perfPreset").value = "";
       $("perfKV").value = j.kv_cache || "q8_0";
       $("promptMB").value = j.prompt_cache_mb ?? "";
@@ -146,7 +167,7 @@ async function loadSearchSettings(keepInput = false) {
     }
     showDraft(j.draft);
     if (!keepInput) $("braveKey").value = "";
-    $("braveKey").placeholder = j.brave_key_set ? "Key saved: using Brave (type to replace, clear + Enter to remove)"
+    $("braveKey").placeholder = j.brave_key_set ? "Saved. Type to replace, press Enter to remove"
                                                 : "optional: without it, DuckDuckGo is used";
   } catch {}
 }
@@ -154,7 +175,7 @@ function showDraft(d) {
   $("draftRow").hidden = !d;
   if (!d) return;
   $("draftOn").checked = !!d.enabled; $("draftOn").disabled = !d.model;
-  $("draftName").textContent = d.model ? `(${d.model})` : "(none)";
+  $("draftName").textContent = d.model || "None";
   const kept = d.drafted ? ` The model kept ${Math.round(100 * d.accepted / d.drafted)}% of its guesses so far.` : "";
   $("draftHint").textContent = !d.model
     ? "A small model of the same family guesses a few words ahead and the model checks them at once: replies come faster, with the same text. Set one in Models (Use as draft)."
@@ -167,7 +188,7 @@ $("draftOn").onchange = async () => {
   try {
     await api("/app/v1/settings", { method: "POST", body: JSON.stringify({ draft: $("draftOn").checked }) });
     engineChanging("restarting", refreshEngineSettings);
-  } catch (e) { alert(e.message); }
+  } catch (e) { say(e.message); }
   loadSearchSettings();
 };
 $("braveKey").addEventListener("change", () => report(async () => {

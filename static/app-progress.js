@@ -1,3 +1,4 @@
+// The steps of a plan above a reply, while it is written and afterwards.
 // Step changes follow the chat stream. A revision replaces only future work.
 "use strict";
 const taskProgress = (() => {
@@ -23,8 +24,7 @@ const taskProgress = (() => {
   const running = row => row.state === "active" || row.state === "retrying";
   const available = row => running(row) || row.state === "pending";
   const local = tool => ["answer", "prepare", "verify"].includes(tool);
-  const human = tool => ({web_search:"Search web", search_documents:"Search documents",
-    answer:"Answer", verify:"Check", prepare:"Prepare"}[tool] || tool.replaceAll("_", " "));
+  const human = tool => lookupWords[tool]?.name || {answer:"Answer", verify:"Check", prepare:"Prepare"}[tool] || tool.replaceAll("_", " ");
 
   function review(preview, signal) {
     const dialog = $("planEditor"), rows = $("planRows"), add = $("addAction");
@@ -130,7 +130,7 @@ const taskProgress = (() => {
     const rows = m.progress;
     if (!rows) return;
     prepared(rows);
-    const name = event.kind === "web" ? "web_search" : event.kind === "docs" ? "search_documents" : event.tool;
+    const name = toolName(event);
     let step = (event.reused && rows.find(row => row.id === event.step_id))
       || rows.find(row => available(row) && row.tool === name && row.result === index)
       || rows.find(row => available(row) && row.result == null && event.step_id && row.id === event.step_id)
@@ -139,8 +139,7 @@ const taskProgress = (() => {
       step = rows.find(row => available(row) && !row.tool);
       if (step) step.tool = name;
       else {
-        const label = event.kind === "web" ? "Search the web" : event.kind === "docs" ?
-          "Search documents" : "Run " + name.replaceAll("_", " ");
+        const label = lookupWords[name]?.step || "Run " + name.replaceAll("_", " ");
         step = {label, tool: name, state: "pending"};
         const at = rows.findIndex(available);
         rows.splice(at < 0 ? rows.length : at, 0, step);
@@ -369,8 +368,7 @@ const taskProgress = (() => {
       const status = {specialist:m.specialist, continuing:"Continuing the answer…",
         recovering:"Checking missing results", escalating:"Switching to Deep review",
         correcting:"Correcting the draft", rechecking:"Checking the correction", checking:"Checking the draft"};
-      const done = m.searches?.[rows[active].result]?.progress;  // such as "12 of 96"
-      const text = (status[m.stage] || rows[active].label) + (done ? " · " + done : "");
+      const text = (status[m.stage] || rows[active].label);
       if ($("replyStatus").textContent !== text) replyStatus(text);
     }
     if (panel.dataset.version === key) return;

@@ -6,11 +6,11 @@ from itertools import combinations
 
 import pytest
 
-from llmserver import office_agent
 from llmserver.office_mcp import catalog, model_schema, public_schema
 from llmserver.office_pool import FAMILIES
-from llmserver.office_shortlist import narrow
 from llmserver.tool_contract import arguments
+from tools import office_agent
+from tools.office_shortlist import narrow
 
 
 @pytest.fixture()

@@ -6,6 +6,8 @@ words at the original offsets so that data, column names and tab names stay lite
 from calendar import monthrange
 import re
 
+from office_tools import _dates
+from . import office_comparisons
 from .office_excel_language import fold
 from .office_intent import LITERAL
 
@@ -22,11 +24,11 @@ _FILE = (r"(?:(?:a|an|one|the|mot|their own) )?(?:(?:new|separate|different|anot
          r"(?:(?:excel |\.?xlsx )?(?:file|workbook|spreadsheet|copy)|(?:tep|file|ban sao|ban|so tinh|bang tinh)"
          r"(?: (?:excel|\.?xlsx))?|excel|\.?xlsx|@)(?: \(\.?xlsx\)| in xlsx format)?(?: (?:moi|rieng|khac|thu hai)){0,2}"
          r"(?:(?: (?:called|named|as|ten|co ten la)|,)? @)?")
-_CUE = re.compile(r"\b(?:export|save|write|put|extract|give|get|filter|keep|copy|select|split|pull|create|make|generate|"
+_CUE = re.compile(r"\b(?:export|save|send back|write|put|extract|give|get|filter|keep|copy|select|split|pull|create|make|generate|"
                   r"need|want|like|xuat|luu|loc|tach|trich|cho|chon|tao|lay|can|muon|xin|chep)\b")
 _START = re.compile(
     r"(?:(?:please|can you|could you|would you|please help me|ban|hay|vui long|co the|nho ban|only|chi) ){0,3}"
-    r"(export|save|write|put|extract|copy|select|split out|pull|filter(?: and (?:save|export))?|keep|create|generate|"
+    r"(export|save|write|put|extract|copy|select|split out|pull|send back|filter(?: and (?:save|export))?|keep|create|generate|"
     r"make|give me|get me|(?:can|could) i (?:get|have)|(?:i|we) (?:need|want|would like)|i['’]d like|"
     r"xuat|luu|loc|tach|trich(?: xuat)?|tao|lay|chep|chon|cho (?:toi|minh)(?: xin)?|(?:toi|minh) (?:muon|can|xin)) "
     r"(?:(?:me|for me|giup (?:toi|minh)|cho (?:toi|minh)|rieng|ra|thanh|sang|them|het|co|dung) ){0,3}")
@@ -34,7 +36,7 @@ _FILE_FIRST = re.compile(rf"{_FILE} (?:with|containing|that contains|that includ
                          r"(?:chi )?(?:gom|co|chua|lay|giu lai|bao gom|cho|liet ke|tu ket qua loc)) ")
 _FILE_LAST = re.compile(
     r"[,.;]? (?:(?:and then |then |and |roi |va |sau do )?(?:save|export|copy|put|xuat|luu|ghi|tach|tao|gop) "
-    r"(?:(?:(?:the |those )?(?:matches|matching (?:rows|records)|filtered rows|rows|results?|it|them)|"
+    r"(?:(?:cho (?:minh|toi)|(?:the |those )?(?:matches|matching (?:rows|records)|filtered rows|rows|results?|it|them)|"
     r"(?:cac |nhung )?(?:dong|hang|ket qua|ban ghi|chuyen|don|lop)(?: (?:do|phu hop|nay|dat ca hai dieu kien))?) )?"
     r"(?:(?:separately|rieng) )?)?"
     rf"(?:(?:in|as|to|into|sang|thanh|vao|ra|ra thanh) |(?:use|roi cho (?:minh|toi)) ){_FILE}$")
@@ -46,7 +48,7 @@ _SHEET = re.compile(
     rf"(?:(?:sheet|worksheet|tab|trang tinh|trang) ({_LABEL})|({_LABEL}) (?:sheet|worksheet|tab))")
 _SHORT_TAB = re.compile(rf"\b(?:on|in|from|tu|ben) ({_LABEL})(?= (?:where|with|whose|co|ma|khi|loc)\b|, )")
 _ROWS = re.compile(
-    r"(?:(?:only|just|all|the|matching|filtered|chi|giu|lay|cac|nhung|tat ca) ){0,5}"
+    r"(?:(?:only|just|all|the|matching|filtered|chi|giu|lay|cac|nhung|tat ca|toan bo) ){0,5}"
     r"(?:upcoming )?"
     rf"(?:({_LABEL}) (?=rows |records |entries ))?"
     r"(?:(?:rows?|records?|entries|items|orders|trips|classes|products|transactions|sales|"
@@ -55,20 +57,12 @@ _ROWS = re.compile(
     r"(?:(?:where|with|whose|for which|in which|that have|when|ma|co|khi|thoa dieu kien|voi|voi dieu kien|vua co|"
     r"for(?: either)?|handled by|except those with) )?"
     r"(?:so (?:gio|luong|tien) (?:o|trong) )?")
-_OPS = {
-    "gte": r">=|≥|(?:is )?(?:greater than or equal to|at least|no less than|on or after)|"
-           r"lon hon hoac bang|it nhat(?: la)?|khong duoi|tu ngay",
-    "lte": r"<=|≤|(?:is )?(?:less than or equal to|at most|no more than|on or before|no later than)|"
-           r"muon nhat(?: la)?|nho hon hoac bang|toi da(?: la)?|khong qua|den het ngay",
-    "gt": r">|(?:is )?(?:above|over|greater than|more than|higher than|(?:strictly )?after)|exceeds|lon hon|cao hon|tren|hon|sau(?: ngay)?",
-    "lt": r"<|(?:is )?(?:below|under|less than|lower than|before)|precedes|nho hon|thap hon|duoi|truoc(?: ngay)?",
-    "ne": r"!=|<>|is not|does not equal|khong bang|khac(?: voi)?",
-    "eq": r"==|=|(?:is )?equal to|equals|is|(?:co gia tri )?la|bang|vao ngay",
-    "contains": r"contains|chua",
-}
-_OPERATOR = "|".join(f"(?P<{name}>{pattern})" for name, pattern in _OPS.items())
+# Dates have words of their own.
+_OPS = {op: fold(pattern) for op, pattern in office_comparisons.patterns({
+    "gte": "on or after|từ ngày", "lte": "on or before|no later than|muộn nhất(?: là)?|đến hết ngày",
+    "gt": "(?:strictly )?after|sau(?: ngày)?", "lt": "before|precedes|trước(?: ngày)?", "eq": "vào ngày"}).items()}
 _COLUMN = rf"(?:(?:the )?column |cot )?({_LABEL})(?: column)?"
-_RULE = re.compile(rf"{_COLUMN} *(?:{_OPERATOR}) *({_VALUE})(?=$| )")
+_RULE = re.compile(rf"{_COLUMN} *(?:{office_comparisons.groups(_OPS)}) *({_VALUE})(?=$| )")
 _INTERVAL = re.compile(rf"{_COLUMN} (?:(?:is|falls) )?(?:between|from|tu|trong khoang(?: tu)?) (?:ngay )?({_DATE}|{_NUMBER}) "
                        rf"(?:and|through|to|den|toi) (?:het )?(?:ngay )?({_DATE}|{_NUMBER})"
                        r"(?: (?:inclusive|ke ca hai moc|tinh ca hai dau))?(?=$| )")
@@ -98,6 +92,8 @@ def _predicate(name, operator, literal, token, vi):
         if " " in token:
             day, month, year = token.split()
             item["value"] = f"{year}-{_MONTHS.index(month)+1:02d}-{int(day):02d}"
+        else:
+            item["value"] = _dates.iso(token, day_first=True)
         item["type"] = "date"
     elif re.fullmatch(_NUMBER, token):
         if operator in ("eq", "ne") and re.match(r"0\d", token):
@@ -105,7 +101,7 @@ def _predicate(name, operator, literal, token, vi):
         if vi:
             if re.search(r"[.,]\d{3}$", token) or ("," in token and "." in token) or token.count(",") > 1:
                 return  # Clarify thousands and mixed decimal conventions.
-            item["value"] = token.replace(".", ",")
+            item["value"] = token.replace(",", ".")
         elif re.fullmatch(r"[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?", token):
             item["value"] = token.replace(",", "")
         else:
@@ -135,10 +131,7 @@ def _clause(text, words, vi, pos, implicit, alternative):
     elif match := _AT_LEAST.match(words, pos):
         pairs = [("gte", 2)]
     elif match := _RULE.match(words, pos):
-        op = next(k for k in _OPS if match[k])
-        if match[op][0].isalpha() and (match.start(op) == match.end(1) or match.end(op) == match.start(match.lastindex)):
-            return
-        pairs = [(op, match.lastindex)]
+        pairs = [(next(k for k in _OPS if match[k]), match.lastindex)]
     elif implicit and (match := _PAIR.match(words, pos)):
         if match[1] in ("if", "when", "unless", "not", "without", "only", "neu", "khong", "dung", "no"):
             return
@@ -151,6 +144,16 @@ def _clause(text, words, vi, pos, implicit, alternative):
     column = _original(text, match, 1)
     return match.end(), [_predicate(column, op, _original(text, match, group), match[group], vi)
                          for op, group in pairs]
+
+
+def predicates(text, vi):
+    """Reuse the same complete, typed comparison grammar for inline calculations."""
+    if "·" in text:
+        return
+    words = fold(LITERAL.sub(lambda m: "·"*len(m[0]), text))
+    if query := _conditions(text, words, vi, ""):
+        query.pop("kind")
+        return query
 
 
 def _conditions(text, words, vi, intro):
@@ -177,7 +180,7 @@ def _conditions(text, words, vi, intro):
                 result[0]["operator"] = "ne"
             query = dict(kind="filter", filters=result, match=next(iter(logic), "all"))
             if vi and any(rule.get("type") for rule in result):
-                query["locale"] = "vi"
+                query["vietnamese"] = True
             return query
         if not (join := _JOIN.match(words, end)):
             return
@@ -243,6 +246,16 @@ _SOURCE_FILE = re.compile(r"\bin (?:the |this |my )?(?:@|(?:excel )?(?:file|work
 
 def parse(question):
     """Require an explicit export or requested output file. A filter alone may be a chat question."""
+    if found := _parse(question):
+        return found
+    # "Everything except the rows where" names the rows that go.
+    kept = office_comparisons.leave_out(question, LITERAL.sub(lambda m: "·"*len(m[0]), question))
+    if kept and (found := _parse(kept)) and "query" in found[1]:
+        found[1]["query"]["exclude"] = True
+        return found
+
+
+def _parse(question):
     if len(question) > 1600 or "·" in question or "@" in question:
         return
     text = question.strip().rstrip(".!?").strip()

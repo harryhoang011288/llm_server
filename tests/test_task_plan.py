@@ -35,7 +35,7 @@ def test_adjust_after_failure(monkeypatch):
     def unavailable(plan):
         raise RuntimeError("Unavailable")
 
-    monkeypatch.setattr("llmserver.tool_loop.web_search", unavailable)
+    monkeypatch.setattr("llmserver.lookups.web_search", unavailable)
     call = {"tool_calls": [{"id": "call1", "type": "function",
                              "function": {"name": "web_search", "arguments": '{"query":"release notes"}'}}]}
     backend = Script(['["Check release news"]', call, '["Explain missing evidence"]', "No evidence"])

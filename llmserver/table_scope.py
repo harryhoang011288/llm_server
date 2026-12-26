@@ -2,11 +2,9 @@
 from dataclasses import dataclass, field
 import re
 
-from .office_excel_language import one_sum
-from .tool_routing import _latest, _EXPORT, _EXPLAIN, SUM
+from .tool_routing import _latest, _EXPORT, _EXPLAIN
 
-_TOTAL = re.compile(rf"\b(?:{SUM}|total|average|trung bình)\b")
-_ANALYSIS = re.compile(rf"{_TOTAL.pattern}|\b(?:count|top \d+|group by|đếm|nhóm theo)\b")
+_ANALYSIS = re.compile(r"\b(sum|total|average|count|top \d+|group by|tổng|trung bình|đếm|nhóm theo)\b")
 _FOLLOW = re.compile(r"\b(same|previous|as before|instead of|vẫn|giữ|vừa chọn|như trước|thay cho|đó)\b")
 _MULTIPLE = re.compile(r"\b(both|each|all|every|cả hai|từng|tất cả|mỗi)\s+(?:the )?(?:files?|workbooks?|tệp|bảng tính)\b")
 _DISCOVER = re.compile(r"\b(inspect|list sheets|cấu trúc|other than|ngoại trừ)\b")
@@ -47,15 +45,6 @@ def _without_names(text, names):
     return text
 
 
-def _plain(text, names):
-    """Whether the request is just a sum or an average, apart from these file and sheet names."""
-    for name in sorted(names, key=len, reverse=True):
-        key = re.escape(" ".join(name.casefold().split()))
-        text = re.sub(r"(?:\b(?:in|on|from|of|trong|trên|từ|ở|của) )?(?:\b(?:the|file|workbook|sheet|worksheet|tab|tệp|"
-                      rf"trang tính|trang) )*(?<![\w-]){key}(?![\w-])(?: (?:sheet|worksheet|tab|file|workbook)\b)?", " ", text)
-    return one_sum(" ".join(text.split()))
-
-
 def clarification_context(messages):
     """Rejoin short replies to server clarification questions, using only user text."""
     if not messages or messages[-1].get("role") != "user":
@@ -81,13 +70,8 @@ def clarification_context(messages):
     return messages
 
 
-def _words(text):
-    """The words of a name. "How many employees" may be about a column "Employee name"."""
-    return {w.rstrip("s") for w in re.findall(r"\w+", text.casefold())} - {"tên", "mã", "số", "name", "id", "no"}
-
-
 def _question(text, kind, names):
-    vi = bool(re.search(r"[đăâêôơưạ-ỹ]|\b(?:tính|trong|trên|trang)\b", text))
+    vi = bool(re.search(r"\b(tính|tổng|trang|tệp|trong|trên|cột|tiền|giữ|vẫn)\b", text))
     label = {"file": "tệp", "sheet": "trang tính", "column": "cột"}[kind] if vi else kind
     # Metadata is data. Never emit raw markup from a filename or header.
     choices = [n for n in names if n.isprintable() and len(n) <= 80 and not re.search(r"[<>|\x60\[\]]", n)]
@@ -116,9 +100,6 @@ class Scope:
 
 
 def resolve(messages, files, metadata):
-    """What the request says about files, sheets and columns. It has a `question` for the user if that isn't enough.
-    A chat with a spreadsheet can also be about the average temperature in Hanoi. So the server only asks back about
-    a plain sum, or about a request that names a column."""
     text = _latest(messages)
     if (not files or not _ANALYSIS.search(text) or _EXPLAIN.search(text) or _EXPORT.search(text)
             or not messages or messages[-1].get("role") != "user"):
@@ -139,20 +120,7 @@ def resolve(messages, files, metadata):
         earlier = mentioned(names, _IGNORE.sub("", prior))
         if len(earlier) == 1:
             chosen = earlier
-    small = [f for f in files[:4] if 0 < getattr(f, "size", 0) <= 512_000]
-
-    def concerns(known=()):
-        if _plain(text, [*names, *known]):
-            return True
-        for f in small:
-            try:
-                if mentioned(metadata(f)[3], text):
-                    return True
-            except Exception:  # The analyzer reports malformed or expired originals at dispatch.
-                continue
-        return False
-
-    if not chosen and len(files) > 1 and not _MULTIPLE.search(text) and concerns():
+    if not chosen and len(files) > 1 and not _MULTIPLE.search(text):
         return Scope(question=_question(text, "file", names))
     targets = [f for f in files if not chosen or f.name in chosen]
     current = _without_names(current, names)
@@ -166,7 +134,7 @@ def resolve(messages, files, metadata):
     sheets_by_file, headers, measures = [], [], []
     for f in targets:
         try:
-            sheets, columns, numeric, _ = metadata(f, current, prior)
+            sheets, columns, numeric = metadata(f, current, prior)
         except Exception:
             # The analyzer reports malformed or expired originals at dispatch.
             return scope
@@ -185,7 +153,7 @@ def resolve(messages, files, metadata):
             selected = previous
     multiple = any(len(group) > 1 for group in sheets_by_file)
     if multiple and not selected and not discovery and not re.search(
-            r"\b(all|each|both|every|tất cả|mỗi|cả hai)\s+(sheets?|worksheets?|trang)\b", text) and concerns(sheets):
+            r"\b(all|each|both|every|tất cả|mỗi|cả hai)\s+(sheets?|worksheets?|trang)\b", text):
         return Scope(question=_question(text, "sheet", sheets))
     if sheets:
         scope.choices["sheet"] = sheets if discovery else selected or sheets
@@ -200,14 +168,13 @@ def resolve(messages, files, metadata):
     request = re.split(r"\b(?:instead of|thay cho|thay vì)\b", current, maxsplit=1)[0]
     request = _without_names(request, selected)
     numeric = measures[0] if all(m == measures[0] for m in measures) else []
-    if _TOTAL.search(text):
+    if re.search(r"\b(sum|total|average|tổng|trung bình)\b", text):
         referenced = mentioned(numeric, request)
         if len(referenced) == 1:
             scope.choices["measure"] = referenced
         elif len(referenced) > 1 and re.search(r"\b(or|hoặc)\b", request):
             return Scope(question=_question(text, "column", referenced))
-        elif (len(numeric) > 1 and not referenced and _plain(text, [*names, *selected])
-              and not _words(" ".join(c for c in columns if c not in numeric)) & _words(request)
-              and not re.search(r"\b(all columns|mọi cột|tất cả (?:các )?cột)\b", text)):
+        elif (len(numeric) > 1 and not referenced and not mentioned(columns, request)
+              and not re.search(r"\b(all columns|each column|mọi cột|từng cột)\b", text)):
             return Scope(question=_question(text, "column", numeric))
     return scope

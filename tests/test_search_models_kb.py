@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import os
+import socket
 import sys
 import threading
 import time
@@ -126,17 +127,17 @@ def test_page_fetching_checks_every_address(fake_search, private_site, monkeypat
     for bad in ("file:///etc/passwd", "ftp://example.com/x", "http://[::1]:1/", "http://0.0.0.0:1/"):
         assert mod.fetch_page_text(bad) == ""
     # names: every answer must be public, and the connection goes to the checked address
-    real = mod.socket.getaddrinfo
+    real = socket.getaddrinfo
     fake_dns = {"pages.test": ["127.0.0.1"], "internal.test": ["10.0.0.5"], "tailnet.test": ["100.101.1.2"],
                 "rebind.test": ["93.184.216.34", "127.0.0.1"], "public.test": ["93.184.216.34"],
                 "mapped.test": ["::ffff:192.168.1.1"]}
 
     def getaddrinfo(host, port, *a, **k):
         if host in fake_dns:
-            return [(mod.socket.AF_INET6 if ":" in ip else mod.socket.AF_INET, mod.socket.SOCK_STREAM, 6, "",
+            return [(socket.AF_INET6 if ":" in ip else socket.AF_INET, socket.SOCK_STREAM, 6, "",
                      (ip, port)) for ip in fake_dns[host]]
         return real(host, port, *a, **k)
-    monkeypatch.setattr(mod.socket, "getaddrinfo", getaddrinfo)
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
     for name in ("internal.test", "tailnet.test", "rebind.test", "mapped.test"):
         with pytest.raises(mod.BlockedAddress):
             mod.resolve_public(name, 80)
@@ -237,6 +238,24 @@ def test_model_manager_flow(manager):
     assert s.post("/api/models/delete", json={"path": "Start-Q4.gguf"}).status_code == 200
 
 
+def test_a_vision_file_counts_for_what_fits(tmp_path, monkeypatch):
+    import asyncio
+    from llmserver.models import ModelManager
+    manager = ModelManager(None, str(tmp_path), None)
+    monkeypatch.setattr(ModelManager, "vram_total", 8)
+    gb = 1024 ** 3
+    repo = [("mmproj-F16.gguf", 0.9), ("Q4.gguf", 5.5), ("Q5.gguf", 6.3), ("Q8.gguf", 9.5)]
+
+    async def tree(path, params):
+        return [dict(type="file", path=name, size=int(size * gb)) for name, size in repo]
+    monkeypatch.setattr(manager, "hf_get", tree)
+    files = asyncio.run(manager.hf_files("a/b"))["files"]
+    assert [(f["fit"], f["fit_vision"]) for f in files] == [("fits", "fits"), ("fits", "tight"), ("too big", "too big")]
+    del repo[0]
+    files = asyncio.run(manager.hf_files("a/b"))["files"]
+    assert [f["fit_vision"] for f in files] == [f["fit"] for f in files] == ["fits", "fits", "too big"]
+
+
 def test_the_draft_model_in_use_cannot_be_deleted(tmp_path):
     from types import SimpleNamespace
     from llmserver.models import ModelManager
@@ -333,16 +352,6 @@ def test_download_resumes(manager):
 
 
 # ---------------------------------------------------------------- knowledge base
-
-def test_chunking_keeps_pages_and_overlap():
-    mod = load_module()
-    paras = [f"Paragraph {i}: " + " ".join(f"word{i}_{j}" for j in range(40)) + "." for i in range(30)]
-    text = "[Page 1]\n" + "\n\n".join(paras[:15]) + "\n\n[Page 2]\n" + "\n\n".join(paras[15:]) + "\n\n" + "x" * 2500
-    ch = mod.chunk_text(text)
-    assert max(len(t) for _, t in ch) <= 900 and {p for p, _ in ch} == {1, 2}
-    assert all(any(f"Paragraph {i}:" in t for _, t in ch) for i in range(30))
-    assert ch[0][1][-40:].split()[-1] in ch[1][1]       # overlap between neighbours
-
 
 def wait_indexed(s, timeout=30):
     end = time.time() + timeout

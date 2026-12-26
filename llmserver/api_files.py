@@ -8,25 +8,14 @@ from fastapi.responses import FileResponse
 from . import state as shared
 from .api_generation import prepare_input
 from .workers import document
-from .extract import MAX_FILE_BYTES, FileError, NoPdfText, MAX_FILE_CHARS, table_preview
-from .tokens import count_tokens
+from .extract import FileError, NoImageText, NoPdfText, MAX_FILE_CHARS, table_preview
+from .raw_files import MAX_FILE_BYTES
 from .tool_files import FileStore
 
 
 def register(app, deps):
     """Adds these endpoints to app; deps holds the shared objects and helpers (see api.build_app)."""
     user_of, enforce = deps.user_of, deps.enforce
-
-    async def tokens_of(text):
-        """What the page compares with the context. The engine knows it exactly, unless the text is far too long."""
-        tokens = count_tokens(text)
-        engine = getattr(deps.backend, "backend", None)
-        if hasattr(engine, "count_tokens") and tokens < 2 * (engine.ctx or 0):
-            try:
-                return await asyncio.to_thread(engine.count_tokens, text)
-            except Exception:  # restarting, or an engine without this endpoint
-                pass
-        return tokens
 
     # ---------------------------------------------------------- files
     @app.post("/app/v1/files/extract")
@@ -41,24 +30,26 @@ def register(app, deps):
         try:
             text = await prepare_input(request, document, file.filename or "file", data)
         except FileError as e:
-            if (keep and shared.FILES and shared.TOOLS and isinstance(e, NoPdfText)
-                    and "pdf_ocr" in shared.TOOLS.office_operations(user)):
+            operations = shared.TOOLS.office_operations(user) if keep and shared.FILES and shared.TOOLS else {}
+            if isinstance(e, NoPdfText) and "pdf_ocr" in operations:
                 text = "[PDF without selectable text. Use PDF OCR to read scanned pages.]"
+            elif isinstance(e, NoImageText) and ("pdf_ocr" in operations or "invoice_extract" in operations):
+                text = "[Image without extracted text. Request OCR or invoice extraction to read it.]"
             else:
                 raise HTTPException(status_code=400, detail=str(e))
         truncated = len(text) > MAX_FILE_CHARS
         text = text[:MAX_FILE_CHARS].strip()
         out = {"name": file.filename, "text": text, "chars": len(text),
-               "tokens_estimate": await tokens_of(text), "truncated": truncated}
+               "tokens_estimate": len(text) // 4 + 1, "truncated": truncated}
         if keep and shared.FILES:
             try:
                 meta = await asyncio.to_thread(shared.FILES.save, user["id"], file.filename or "file", data,
                                                file.content_type or "application/octet-stream", "upload")
                 out["id"] = meta["id"]
                 # Big spreadsheets: the model gets their first rows, analyze_table reads the whole file.
-                preview = table_preview(file.filename or "file", text, tokens=(deps.backend.ctx or 16384) // 4)
+                preview = table_preview(file.filename or "file", text)
                 if preview:
-                    out.update(preview=preview, preview_tokens=count_tokens(preview))
+                    out.update(preview=preview, preview_tokens=len(preview) // 4 + 1)
             except (ValueError, OSError) as e:
                 out["keep_error"] = str(e)
         return out
@@ -68,7 +59,6 @@ def register(app, deps):
             raise HTTPException(status_code=404, detail="File storage is off on this server")
         return shared.FILES
 
-    @app.get("/app/v1/files")
     @app.get("/api/files")
     def my_files(request: Request):
         """Files this account has: attachments kept for tools and files tools made."""
@@ -76,7 +66,6 @@ def register(app, deps):
         return {"files": [FileStore.public(m) for m in store.list(user_of(request)["id"])],
                 "keep_days": round(store.keep / 86400, 2), "quota_mb": round(store.quota / 1048576)}
 
-    @app.get("/app/v1/files/{fid}")
     @app.get("/api/files/{fid}")
     def get_file(fid: str, request: Request):
         """Downloads one of this account's files (never someone else's). Always as an attachment,
@@ -93,7 +82,6 @@ def register(app, deps):
                             headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store",
                                      "Content-Security-Policy": "sandbox; default-src 'none'"})
 
-    @app.delete("/app/v1/files/{fid}")
     @app.delete("/api/files/{fid}")
     def delete_file(fid: str, request: Request):
         if not files_on().delete(user_of(request)["id"], fid):

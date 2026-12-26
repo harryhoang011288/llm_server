@@ -1,29 +1,37 @@
 """Traceable office drafts. Nothing is sent. Translation is supplied by the calling model."""
 import re
+import unicodedata
 from typing import Annotated
 
 from pydantic import Field
 
-from llmserver.office_mcp import tool
-from . import _details
-from ._mcp_files import FileId
+from llmserver.office_base import require, tool
+from llmserver.office_excel_language import fold
+from ._fields import FileId
 from ._mcp_ppt import load, save
-from ._mcp_reports import save_word, word
 from ._mcp_review import content, sources
-from ._mcp_tables import create, details, reader, require, table
-from ._translate import fill, same_numbers, texts
+from ._tables import create, data_rows, reader
+from ._word import paragraphs, rewrite, save_word, word
 
 Title = Annotated[str, Field(min_length=1, max_length=150)]
-ACTION = re.compile(r"\b(action(?: item)?|todo|follow[- ]up|assigned to|will|must|cần làm|nhiệm vụ|sẽ|(?<!không )phải|"
-                    r"phụ trách|phân công|giao cho|chịu trách nhiệm)\b|^(?-i:[A-Z])[\w.'-]+ to (?:send|call|write|prepare|"
-                    r"check|finish|complete|review|contact|update|share|ask|find|book|order|draft|create|confirm|arrange)\b", re.I)
-DECISION = re.compile(r"\b(decisions?|decided|agreed|approved|resolved|quyết định|đồng ý|thống nhất|nhất trí|thông qua|"
-                      r"phê duyệt|đã duyệt|chốt)\b", re.I)
-QUESTION = re.compile(r"\?|\b(open issue|pending|unresolved|outstanding|chưa rõ|chưa chốt|chưa (?:có )?quyết định|"
-                      r"chờ duyệt|cần làm rõ)\b", re.I)
-VIETNAMESE = {"Meeting minutes": "Biên bản họp", "Discussion": "Nội dung trao đổi", "Decisions": "Quyết định",
-              "Actions": "Công việc", "Open questions": "Vấn đề còn mở", "Task": "Công việc", "Owner": "Người phụ trách",
-              "Due": "Hạn", "Priority": "Ưu tiên", "Source": "Nguồn"}
+_LABEL = r"action(?: item)?|task(?=\s*[:\-])|todo|follow[- ]up|(?:viec )?can lam|nhiem vu|dau viec|phan cong"
+_OWNER = r"owner|assigned to|assignee|(?:nguoi )?phu trach|nguoi thuc hien|giao cho"
+# With accents removed, Hân (a name) and hạn (a deadline) are the same word.
+_DUE = (r"due(?: date)?|by|deadline|truoc(?: ngay(?=\s+\d))?|thoi han|han (?:chot|nop)|cham nhat|"
+        r"(?:han|vao)(?=\s*(?:[:=\d]|(?:thu|ngay|hom|chieu|sang|tuan|chu nhat)\b))")
+_PRIORITY = r"priority|(?:muc(?: do)? )?uu tien"
+_ASSIGNMENT = r"will|must|(?<!chia )se|(?<!ben )(?<!phia )(?<!sang )phai|chiu trach nhiem"
+_CANCELLED = re.compile(r"\b(?:(?:will|must) not|no action|cancelled|canceled|khong (?:can|phai|giao)|se khong|da huy)\b")
+_ACTION = re.compile(rf"\b(?:{_LABEL}|{_ASSIGNMENT}|assigned to|giao cho)\b|\b(?:{_OWNER})\s*[:=]")
+_TASK_LABEL = re.compile(rf"^(?:{_LABEL})\s*[:\-]\s*")
+_STOP = rf"\s+(?:{_DUE}|{_PRIORITY}|{_OWNER})\b|[,;|]|$"
+_PERSON = re.compile(rf"\b(?:{_OWNER})\b\s*[:=]?\s*([^,;|:]{{1,100}}?)(?={_STOP}|:|\s+-\s+)")
+_SUBJECT = re.compile(rf"([\w.'-]+(?: [\w.'-]+){{0,4}})\s*(?:\b(?:{_ASSIGNMENT})\b|:|\s+-\s+)")
+_DEADLINE = re.compile(rf"\b(?:{_DUE})\b\s*[:=]?\s*([^,;|]{{1,100}}?)(?={_STOP})")
+_LEVEL = re.compile(rf"\b(?:{_PRIORITY})\s*[:=]?\s*(urgent|high|medium|low|p[0-3]|rat cao|cao|trung binh|thap|khan(?: cap)?|gap)\b"
+                    r"|\b(urgent|high|medium|low|p[0-3])\b(?=\s*(?:priority|[,;|.]|$))")
+DECISION = re.compile(r"\b(decisions?|decided|agreed|approved|resolved|quyết định|đồng ý)\b", re.I)
+QUESTION = re.compile(r"\?|\b(open issue|pending|unresolved|outstanding)\b", re.I)
 
 
 def lines(store, fid):
@@ -31,12 +39,6 @@ def lines(store, fid):
             for line in paragraph.splitlines() if line.strip()]
     require(rows and len(rows) <= 5000, "Use a readable document with up to 5,000 lines.")
     return rows
-
-
-def headings(rows, *names):
-    """The headings of a file about these lines, in their language."""
-    vietnamese = any(_details._VIETNAMESE.search(line) for _, line in rows)
-    return [VIETNAMESE[name] if vietnamese else name for name in names]
 
 
 def draft(title):
@@ -58,45 +60,52 @@ def section(doc, title, items):
 @tool(writes=True)
 def meeting_minutes(store, file_id: FileId, filename: str = "Minutes.docx"):
     """Organize meeting notes or a transcript into Word minutes with decisions, actions and open questions."""
-    rows = lines(store, file_id)
+    doc = draft("Meeting minutes")
     groups = {k: [] for k in ("Discussion", "Decisions", "Actions", "Open questions")}
-    title, *names = headings(rows, "Meeting minutes", *groups)
-    doc = draft(title)
-    for where, text in rows:
-        key = next((name for name, pat in (("Open questions", QUESTION), ("Decisions", DECISION), ("Actions", ACTION))
-                    if pat.search(text)), "Discussion")
+    for where, text in lines(store, file_id):
+        key = ("Open questions" if QUESTION.search(text) else "Decisions" if DECISION.search(text)
+               else "Actions" if is_action(fold(text)) else "Discussion")
         groups[key].append(text)
-    for name, items in zip(names, groups.values()):
+    for name, items in groups.items():
         if items:
             section(doc, name, items)
     return {**save_word(store, doc, filename), "summary": f'Decisions recorded — {len(groups["Decisions"])}. '
             f'Actions recorded — {len(groups["Actions"])}. Review the minutes before circulation.'}
 
 
+def is_action(words):
+    return "?" not in words and _ACTION.search(words) and not _CANCELLED.search(words)
+
+
 def tasks(rows):
+    """Match folded English or Vietnamese labels. Keep names, relative dates and priorities as written."""
     for where, line in rows:
-        if not ACTION.search(line) or "?" in line:
+        line = unicodedata.normalize("NFC", line).lstrip("-• \t")
+        words = fold(line)
+        if not is_action(words):
             continue
-        task = re.sub(r"^(?:action(?: item)?|todo|follow[- ]up|nhiệm vụ|việc cần làm|phân công)\s*[:\-]\s*", "", line, flags=re.I)
-        person = re.search(r"\b(?:owner|assigned to|assignee)\s*[:=]?\s*([^,;|]+?)(?=\s+(?:due|by|priority)\b|[,;|]|$)", task, re.I)
-        if not person:
-            person = re.match(r"([\w.'-]+(?: [\w.'-]+){0,4}?)\s*(?:\b(?:will|must|to|sẽ|phải|phụ trách|chịu trách nhiệm)\b|"
-                              r":|\s+-\s+)", task, re.I)
-        due = re.search(r"\b(?:due(?: date)?|by|deadline|trước|hạn(?: chót| cuối| hoàn thành)?|chậm nhất(?: là)?)\s*[:=]?\s*"
-                        r"(?:ngày )?([^,;|]+?)(?=\s+(?:priority|ưu tiên)\b|[,;|]|$)", task, re.I)
-        priority = re.search(r"\b(?:priority\s*[:=]?\s*)?(urgent|high|medium|low|P[0-3]|khẩn(?: cấp)?|gấp|"
-                             r"(?<=ưu tiên )(?:cao|trung bình|thấp))\b", re.sub(r"(ưu tiên)\s*[:=]\s*", r"\1 ", task), re.I)
-        yield [task, person[1].strip() if person else None, due[1].strip(" .") if due else None,
-               priority[1] if priority else None, where]
+        if prefix := _TASK_LABEL.match(words):
+            line, words = line[prefix.end():], words[prefix.end():]
+        if not line:
+            continue
+
+        def original(match):
+            if match:
+                start, end = match.span(match.lastindex)
+                return line[start:end].strip(" .") or None
+
+        owner = _PERSON.search(words)
+        if not owner and not re.match(rf"(?:{_OWNER}|{_DUE}|{_PRIORITY})\b", words):
+            owner = _SUBJECT.match(words)
+        yield [line, original(owner), original(_DEADLINE.search(words)), original(_LEVEL.search(words)), where]
 
 
 @tool(writes=True)
 def extract_action_items(store, file_id: FileId, filename: str = "Actions.xlsx"):
     """Export explicit action lines to Excel with owner, due date, priority and source location when available."""
-    found = lines(store, file_id)
-    rows = list(tasks(found))
+    rows = list(tasks(lines(store, file_id)))
     require(0 < len(rows) <= 500, "Supply 1–500 explicit action lines such as 'Action: Mia will call by Friday'.")
-    return {**create(store, [headings(found, "Task", "Owner", "Due", "Priority", "Source"), *rows], filename),
+    return {**create(store, [["Task", "Owner", "Due", "Priority", "Source"], *rows], filename),
             "summary": f"Action items found — {len(rows)}. Check missing owners and dates."}
 
 
@@ -123,7 +132,7 @@ def email_summarize_thread(store, file_id: FileId):
             questions.append(line[:250])
         elif DECISION.search(line):
             decisions.append(line[:250])
-        elif first or ACTION.search(line):
+        elif first or is_action(fold(line)):
             highlights.append(line[:250])
             first = False
     sections = [("Correspondence", headers), ("Highlights", highlights), ("Decisions", decisions),
@@ -169,38 +178,42 @@ def slide_paragraphs(shapes):
 def translation_input(store, fid):
     is_word = store.get(fid)["name"].lower().endswith(".docx")
     file = word(store, fid) if is_word else load(store, fid)
-    parts = texts(file)
-    require(parts, "This file has no text to translate.")
-    letters = sum(map(len, parts))
-    require(letters <= 40000 and len(parts) <= 800, f"This file has {letters:,} characters in {len(parts):,} parts. "
-            "Up to 40,000 characters in 800 parts can be translated at once. Attach it in smaller files.")
+    items = paragraphs(file) if is_word else (p for s in file.slides for p in slide_paragraphs(s.shapes))
+    parts = [p for p in items if p.text.strip()]
+    require(1 <= len(parts) <= 40 and sum(len(p.text) for p in parts) <= 3000,
+            "Translate 1–40 short paragraphs at a time, up to 3,000 characters.")
+    require(all("".join(r.text for r in p.runs) == p.text for p in parts),
+            "Choose simple paragraphs without fields, links or manual breaks.")
     return file, parts, is_word
 
 
-@tool(writes=True, most=120000)
+@tool(writes=True)
 def document_translate(store, file_id: FileId, language: Title, translations: list[str] | None = None,
                        filename: str = "Translated"):
     """Translate DOCX/PPTX. Omit translations to read segments, then supply one translated string per segment in order."""
     file, parts, is_word = translation_input(store, file_id)
     if translations is None:
-        return {"language": language, "segments": parts}
-    require(len(parts) == len(translations), "Supply one translated string for every segment.")
-    for n, (text, new) in enumerate(zip(parts, translations), 1):
-        require(new.strip() and len(new) <= 6000 + 2 * len(text) and same_numbers(text, new),
-                f"Check segment {n} for a missing translation or changed numbers.")
-    fill(file, translations)
+        return {"language": language, "segments": [p.text for p in parts]}
+    require(len(parts) == len(translations), "Supply one translated string for every source paragraph.")
+    for p, text in zip(parts, translations):
+        require(text.strip() and len(text) <= 6000 and re.findall(r"\d+", p.text) == re.findall(r"\d+", text),
+                "Check missing translations or changed numbers.")
+        if is_word:
+            rewrite(p, re.compile(r".+", re.S), lambda _: text, [1, 6000])
+        else:
+            p.runs[0].text = text
+            for r in p.runs[1:]:
+                r.text = ""
     output = (save_word if is_word else save)(store, file, filename)
     return {**output, "summary": f"Translated into {language}. Review wording and layout."}
 
 
 def table_report(doc, store, fid):
-    headers, rows = table(store, fid)
+    headers, rows, left_out = data_rows(store, fid)
     require(0 < len(rows) <= 5000 and len(headers) <= 30, "Choose a nonempty summary table up to 5000 × 30.")
-    rows, left_out = details(headers, rows)
     doc.add_paragraph(f"{len(rows)} records" + (f". {left_out}." if left_out else ""))
     for i, header in enumerate(headers):
-        if not re.search(r"\b(total|revenue|cost|amount|sales|quantity|qty|expense|budget|profit|tổng|doanh (?:thu|số)|chi phí|"
-                         r"số (?:tiền|lượng)|thành tiền|ngân sách|lợi nhuận)\b", header, re.I):
+        if not re.search(r"\b(total|revenue|cost|amount|sales|quantity|qty|expense|budget|profit)\b", header, re.I):
             continue
         read, note = reader(headers, rows, header)
         values = [read(r[i]) for r in rows]
@@ -233,7 +246,7 @@ def executive_report(store, file_ids: Annotated[list[FileId], Field(max_length=8
             note = f'{line[:280]} ({f["name"]}, {where})'
             if DECISION.search(line):
                 decisions.append(note)
-            if ACTION.search(line) or QUESTION.search(line):
+            if is_action(fold(line)) or QUESTION.search(line):
                 priorities.append(note)
         for where, line in rows[:4]:
             doc.add_paragraph(f"{line[:350]} ({where})")

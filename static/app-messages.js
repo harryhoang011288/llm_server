@@ -1,9 +1,18 @@
 // The chat list in the sidebar, showing messages, reading replies aloud.
 // The chat page loads these scripts in order (see index.html); they share one global scope.
 "use strict";
+// The heading a chat goes under: Today, Yesterday, the last 7 and 30 days, then its month.
+const monthName = new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric" });
+function chatAge(time) {
+  const now = new Date(), midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const days = Math.round((midnight - new Date(new Date(time).setHours(0, 0, 0, 0))) / 86400000);
+  return days <= 0 ? "Today" : days === 1 ? "Yesterday" : days <= 7 ? "Previous 7 days"
+    : days <= 30 ? "Previous 30 days" : monthName.format(time);
+}
 function renderSidebar() {
   const q = $("search").value.trim();
   const list = $("chatList");
+  showTitle();
   list.innerHTML = "";
   const shown = (searchHits || chats).slice().sort((a, b) => b.updated - a.updated).slice(0, 500);
   if (!shown.length) {
@@ -11,12 +20,16 @@ function renderSidebar() {
     d.className = "no-chats"; d.textContent = q || searchHits ? "No matching chats." : "No saved chats yet.";
     list.appendChild(d); return;
   }
+  let age = "";
   for (const c of shown) {
+    if (chatAge(c.updated) !== age) {
+      age = chatAge(c.updated);
+      list.appendChild(Object.assign(document.createElement("h2"), { textContent: age }));
+    }
     const row = document.createElement("div");
     row.className = "chat-item" + (current && c.id === current.id ? " active" : "");
-    const t = document.createElement("span");
-    t.className = "t"; t.textContent = c.title; t.title = c.title;
     if (!$("bulkChats").hidden) {
+      const t = Object.assign(document.createElement("span"), { className: "t", textContent: c.title, title: c.title });
       const check = document.createElement("input");
       check.type = "checkbox"; check.checked = selectedChats.has(c.id);
       check.setAttribute("aria-label", "Select " + c.title);
@@ -29,24 +42,49 @@ function renderSidebar() {
       list.appendChild(row);
       continue;
     }
-    const exp = btn("⤓", b => exportMenu(c, b), "Save as Markdown or PDF");
-    exp.classList.add("export-btn");
-    const star = btn(c.favorite ? "★" : "☆", () => organize([c.id], {favorite: !c.favorite}), "Favorite");
-    star.className = "star";
-    star.setAttribute("aria-label", "Favorite " + c.title);
-    star.setAttribute("aria-pressed", String(!!c.favorite));
-    if (c.folder) t.title += " · " + c.folder;
-    row.append(star, t,
-      exp,
-      btn("✎", () => renameChat(c), "Rename"),
-      btn("✕", () => deleteChat(c), "Delete"));
-    row.onclick = e => { if (e.target.tagName !== "BUTTON") openChat(c); };
+    const t = Object.assign(document.createElement("button"), { type: "button", className: "t", textContent: c.title,
+      title: c.title + (c.folder ? " · " + c.folder : "") });
+    if (current && c.id === current.id) t.setAttribute("aria-current", "true");
+    row.append(t);
+    if (c.favorite) {
+      const star = iconBtn("star-on", "Favorite " + c.title, () => organize([c.id], {favorite: false}), "Remove from favorites");
+      star.className = "star";
+      star.setAttribute("aria-pressed", "true");
+      row.append(star);
+    }
+    const more = iconBtn("more", "More about " + c.title, b => chatMenu(c, b), "Rename, move, save or delete");
+    more.className = "chat-more";
+    more.setAttribute("aria-haspopup", "menu");
+    row.append(more);
+    row.onclick = e => { if (!e.target.closest(".star, .chat-more")) openChat(c); };
+    // A right click, or a long press on a phone.
+    row.oncontextmenu = e => { e.preventDefault(); chatMenu(c, more, { x: e.clientX, y: e.clientY }); };
     list.appendChild(row);
   }
 }
-function closeSidebar() { $("sidebar").classList.remove("open"); $("scrim").classList.remove("open"); }
+function chatMenu(c, anchor, at) {
+  openMenu(anchor, [
+    { label: c.favorite ? "Remove from favorites" : "Favorite", icon: c.favorite ? "star-on" : "star",
+      run: () => organize([c.id], {favorite: !c.favorite}) },
+    { label: "Rename…", icon: "pen", run: () => renameChat(c) },
+    { label: "Move to folder…", icon: "folder", run: () => moveChat(c) },
+    null,
+    { label: "Save as Markdown", icon: "download", run: () => exportChat(c, exportMarkdown), title: "A text file with the whole chat" },
+    { label: "Save as PDF…", icon: "file", run: () => exportChat(c, exportPdf), title: "Opens the print dialog: choose Save as PDF" },
+    null,
+    { label: "Delete…", icon: "trash", danger: true, run: () => deleteChat(c) }], at);
+}
+// The open chat's name at the top. Once the chat is saved, it opens the same menu as in the list.
+function showTitle() {
+  $("titleText").textContent = current?.title || "New chat";
+  $("chatTitle").disabled = !current?.messages.length;
+}
+$("chatTitle").onclick = () => {
+  const saved = [...chats, ...(searchHits || [])].find(c => c.id === current?.id);
+  if (saved) chatMenu(saved, $("chatTitle"));
+};
 
-async function save(chat = current, quiet = false) {
+async function save(chat = current) {
   if (!chat || chat._deleted || !chat.messages.length) return;
   chat.updated = Date.now();
   chat._dirty = true;
@@ -59,7 +97,7 @@ async function save(chat = current, quiet = false) {
   if (chat === current) store.set("llm_open", chat.id);
   renderSidebar();
   try { await Chats.put(chat); }
-  catch (e) { if (!quiet) showError("Could not save this chat: " + e.message); }
+  catch (e) { showError("Could not save this chat: " + e.message); }
 }
 
 // Reuse formatted replies only while viewing this chat.
@@ -73,7 +111,7 @@ function leaveChat() {
   if (controller) { controller.detach = true; controller.abort(); }
   controller = null;
   setBusy(false);
-  pendingImages = []; pendingFiles = []; reading = new Set(); renderAttachments();
+  pendingImages = []; pendingFiles = []; renderAttachments();
   followLatest();
 }
 
@@ -91,10 +129,10 @@ function newChat() {
 async function openChat(meta) {
   const token = ++opening;
   let c = loadedChats.get(meta.id);
-  const kept = c && (c._dirty || !(c.messages.at(-1)?.backgroundRun || store.get("llm_run_" + meta.id, "")));
-  if (!kept) {
+  if (!c || (!c._dirty && (c.messages.at(-1)?.backgroundRun || store.get("llm_run_" + meta.id, "")))) {
     try { c = await Chats.get(meta.id); }
     catch (e) { showError("Couldn't open this chat: " + e.message); return; }
+    c.messages = c.messages || [];
   }
   if (token !== opening) return;
   leaveChat();
@@ -106,33 +144,13 @@ async function openChat(meta) {
   updateMeter(last && last.stats);
   const run = c.messages.at(-1)?.backgroundRun;
   if (run && c.messages.at(-1).role === "assistant") void generate(null, null, null, run);
-  else if (kept) void lookAgain(true);
 }
-
-// Another device may have gone on with this account's chats while this page was out of sight.
-let looked = Date.now();
-async function lookAgain(chatOnly = false) {
-  if (document.hidden || controller || !current || !(chatOnly || Date.now() - looked > 5000)) return;
-  looked = Date.now();
-  const chat = current;
-  try {
-    if (!chatOnly) { await listChats(); renderSidebar(); }
-    if (chat !== current || controller) return;
-    if (chat._dirty) return await save(chat, true);
-    if (!chat.revision) return;
-    await catchUp(chat);
-    const run = chat.messages.at(-1)?.backgroundRun;
-    if (run && chat === current && !controller) void generate(null, null, null, run);
-  } catch {}  // offline, or deleted on the other device
-}
-document.addEventListener("visibilitychange", () => lookAgain());
-window.addEventListener("online", () => lookAgain(true));
 
 async function renameChat(meta) {
-  const t = prompt("Rename chat", meta.title);
-  if (!t || !t.trim()) return;
+  const t = await ask({title: "Rename chat", action: "Rename", field: {value: meta.title, max: 80}});
+  if (!t) return;
   const c = loadedChats.get(meta.id) || await Chats.get(meta.id);
-  c.title = meta.title = shorten(t.trim(), 80);
+  c.title = meta.title = shorten(t, 80);
   c._dirty = true; rememberChat(c);
   const m = chats.find(x => x.id === c.id); if (m) m.title = c.title;
   try { await Chats.put(c); } catch (e) { organizationError(e.message); }
@@ -140,7 +158,7 @@ async function renameChat(meta) {
 }
 
 async function deleteChat(meta) {
-  if (!confirm(`Delete "${meta.title}"?`)) return;
+  if (!await ask({title: `Delete “${shorten(meta.title, 60)}”?`, message: "This can't be undone.", action: "Delete", danger: true})) return;
   const deleting = current?.id === meta.id;
   if (deleting) newChat();
   const old = loadedChats.get(meta.id);
@@ -199,11 +217,19 @@ function userBubble(m, i) {
   const acts = document.createElement("div");
   acts.className = "actions";
   addTime(acts, m);
-  acts.appendChild(btn("Copy", el => copyText(m.text, el)));
-  if (!controller && i === lastIndex("user")) acts.appendChild(btn("Edit", editLast, "Edit and resend"));
-  if (!controller && i === current.messages.length - 1) acts.appendChild(btn("Retry", retry));
+  acts.appendChild(iconBtn("copy", "Copy", el => copyText(m.text, el)));
+  if (!controller && i === lastIndex("user")) acts.appendChild(iconBtn("pen", "Edit", editLast, "Edit and resend"));
+  if (!controller && i === current.messages.length - 1) acts.appendChild(iconBtn("retry", "Retry", retry));
   wrap.append(b, acts);
   return wrap;
+}
+
+// Writes the text into the element, with the words of the query marked. Accents don't matter.
+function markWords(element, text, query) {
+  const flat = text => text.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "").replace(/đ/g, "d");
+  const terms = new Set(flat(query).match(/[\p{L}\p{N}]{2,}/gu));
+  for (const word of text.split(/([\p{L}\p{N}]+)/gu))
+    element.append(terms.has(flat(word)) ? Object.assign(document.createElement("mark"), { textContent: word }) : word);
 }
 
 // Resolve plain citation text only after Markdown sanitization. Keep code and links intact.
@@ -212,21 +238,19 @@ function passageLink(link, source) {
   link.addEventListener("click", e => {
     if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
     e.preventDefault();
-    const dialog = document.createElement("dialog"), close = document.createElement("button");
-    dialog.style.cssText = "max-width:min(42rem,90vw);white-space:pre-wrap;overflow-wrap:anywhere";
-    close.textContent = "Close"; close.onclick = () => dialog.close();
+    const dialog = document.createElement("dialog"), text = document.createElement("blockquote");
+    dialog.className = "passage";
     dialog.onclose = () => dialog.remove();
+    dialog.onclick = event => { if (event.target === dialog) dialog.close(); };
     const original = link.cloneNode(false);
+    original.className = "";
     original.textContent = source.title || "Open document";
-    dialog.append(close, "  ", original, "\n\n");
-    const terms = new Set((source.query || "").toLowerCase().match(/[\p{L}\p{N}]{2,}/gu));
-    for (const word of source.passage.split(/([\p{L}\p{N}]+)/gu)) {
-      if (!terms.has(word.toLowerCase())) dialog.append(word);
-      else {
-        const mark = document.createElement("mark");
-        mark.textContent = word; dialog.append(mark);
-      }
-    }
+    const bar = Object.assign(document.createElement("div"), { className: "bar" });
+    bar.append(original, btn("Close", () => dialog.close()));
+    dialog.append(bar, text);
+    if (source.scan) bar.after(Object.assign(document.createElement("p"), { className: "hint",
+      textContent: "Read from a scanned page. Check numbers and names in the document." }));
+    markWords(text, source.passage, source.query || "");
     document.body.append(dialog); dialog.showModal();
   });
 }
@@ -293,8 +317,12 @@ function compareAnswers(i) {
   const chat = current;
   select.onchange = () => cols.replaceChildren(panel(chat.messages[+select.value]), panel(chat.messages[i]));
   select.onchange();
-  dlg.append(select, btn("Close", () => dlg.close()), cols);
+  const bar = Object.assign(document.createElement("div"), { className: "bar" });
+  select.className = "pop";
+  bar.append(select, btn("Close", () => dlg.close()));
+  dlg.append(bar, cols);
   dlg.onclose = () => dlg.remove();
+  dlg.onclick = e => { if (e.target === dlg) dlg.close(); };
   document.body.append(dlg);
   dlg.showModal();
 }
@@ -309,7 +337,7 @@ async function recoverRun(m, action) {
     const result = await r.json();
     if (!r.ok) throw new Error(result.detail || "Cannot recover this run");
     if (controller || chat !== current || chat.messages.at(-1) !== m) return;
-    stored(chat, result.revision);
+    chat.revision = result.revision;
     await generate(null, null, null, result.run_id);
   } catch (e) { showError(e.message, false); }
 }
@@ -335,16 +363,23 @@ function assistantBubble(m, i) {
   acts.className = "actions";
   const stats = document.createElement("span");
   stats.className = "stats";
-  addTime(acts, m);
-  acts.append(stats,
-    btn("Copy", el => copyText(m.answer, el)));
-  if (!controller && m.answer) acts.append(
-    btn("Canvas", () => openCanvas(i), "Edit a copy and preview files"),
-    btn("Branch", () => branchChat(i), "Start a new chat through this answer"));
-  if (window.speechSynthesis) acts.appendChild(btn(speakingMsg === m ? "Stop" : "Read", () => toggleRead(m), "Read aloud"));
-  if (!controller && i === current.messages.length - 1) {
-    if (current.messages.slice(0, i).some(x => x.role === "assistant" && x.answer))
-      acts.appendChild(btn("Compare", () => compareAnswers(i), "Compare with an earlier answer in this chat"));
+  acts.append(iconBtn("copy", "Copy", el => copyText(m.answer, el)));
+  if (window.speechSynthesis) acts.appendChild(speakingMsg === m ? iconBtn("stop", "Stop", () => toggleRead(m), "Stop reading")
+    : iconBtn("speaker", "Read", () => toggleRead(m), "Read aloud"));
+  const last = !controller && i === current.messages.length - 1;
+  if (last && (!m.runId || !["paused","interrupted","failed","waiting_approval"].includes(m.status)))
+    acts.appendChild(iconBtn("retry", "Retry", retry, "Generate a new answer"));
+  if (!controller && m.answer) {
+    const more = [
+      { label: "Open in Canvas", icon: "canvas", run: () => openCanvas(i), title: "Edit a copy and preview files" },
+      { label: "Branch into a new chat", icon: "branch", run: () => branchChat(i), title: "Start a new chat through this answer" }];
+    if (last && current.messages.slice(0, i).some(x => x.role === "assistant" && x.answer))
+      more.push({ label: "Compare with an earlier answer", icon: "compare", run: () => compareAnswers(i) });
+    const button = iconBtn("more", "More", b => openMenu(b, more), "Canvas, branch and compare");
+    button.setAttribute("aria-haspopup", "menu");
+    acts.append(button);
+  }
+  if (last) {
     if (m.runId && ["paused","interrupted","failed","waiting_approval"].includes(m.status)) {
       const action = m.status === "waiting_approval" ? "approve" : m.status === "failed" ? "retry" : "resume";
       const label = {approve:"Approve run", resume:"Resume run", retry:"Retry run"}[action];
@@ -353,11 +388,15 @@ function assistantBubble(m, i) {
       acts.appendChild(btn("Resume plan", () => changePlan(m, "resume"), "Reuse completed work"));
     } else if (m.finish === "length" || m.finish === "stopped")
       acts.appendChild(btn("Continue", () => continueLast(m), "Continue this reply"));
-    if (!m.runId || !["paused","interrupted","failed","waiting_approval"].includes(m.status))
-      acts.appendChild(btn("Retry", retry, "Generate a new answer"));
   }
+  const foot = document.createElement("div");
+  foot.className = "foot";
+  addTime(foot, m);
+  foot.append(stats);
+  acts.append(foot);
   wrap.append(b, acts);
   wrap._update = (streaming, isThinking) => {
+    wrap.classList.toggle("live", streaming);
     taskProgress.update(plan, m, streaming);
     const mode = $("reasoning").value;
     det.hidden = !(m.reasoning && mode !== "hide");
@@ -375,14 +414,10 @@ function assistantBubble(m, i) {
     srch.innerHTML = "";
     for (const x of m.searches || []) {
       const d = document.createElement("div");
-      const icon = x.kind === "docs" ? "📄" : "🔎", where = x.kind === "docs" ? "your documents" : "the web";
-      const q = x.query ? `: ${x.query}` : "";
-      if (x.kind === "tool")
-        d.textContent = x.status === "searching" ? `🛠 Using ${x.tool}${q}… ${x.progress || ""}`
-          : x.status === "error" ? `⚠ ${x.tool} failed${q}: ${x.error}` : `🛠 Used ${x.tool}${q}`;
-      else
-        d.textContent = x.status === "searching" ? `${icon} Searching ${where}: ${x.query}…`
-          : x.status === "error" ? `⚠ Search failed (${x.query}): ${x.error}` : `${icon} Searched ${where}: ${x.query}`;
+      const words = toolWords(x);
+      const line = document.createElement("span");
+      line.textContent = (x.status === "searching" ? words.running : x.status === "error" ? words.failed : words.done)(x);
+      d.append(icon(x.status === "error" ? "warn" : words.icon), line);
       srch.appendChild(d);
     }
     srch.hidden = !srch.childElementCount || !!m.progress?.some(row => row.result !== undefined);
@@ -391,7 +426,9 @@ function assistantBubble(m, i) {
     for (const f of made) {  // generated files and explicit search results
       const a = document.createElement("a");
       a.href = f.url; a.download = f.name; a.className = "dl";
-      a.textContent = `⬇ ${f.name}`; a.title = `Download ${f.name} (${fmtBytes(f.size)})`;
+      a.title = `Download ${f.name}`;
+      a.append(icon("file"), Object.assign(document.createElement("span"), { textContent: f.name }),
+        Object.assign(document.createElement("small"), { textContent: fmtBytes(f.size) }), icon("download"));
       dls.appendChild(a);
     }
     srcs.innerHTML = ""; srcs.hidden = !found.length || streaming;
@@ -413,16 +450,20 @@ function assistantBubble(m, i) {
         else formatted.set(m, { node: ans, text: linked });
       }
     }
-    else ans.textContent = streaming ? (isThinking ? (mode === "hide" ? "Thinking…" : "") : "…") : "";
-    const checked = Array.isArray(m.verification) ? m.verification : [];
-    stats.textContent = streaming ? (m._draft ? "Draft, still being checked" : "") : [statsText(m.stats), ...checked,
-      Number.isFinite(m.stats?.elapsedMs) && (m.stats.elapsedMs / 1000).toFixed(1) + " s total",
-      Number.isFinite(m.stats?.firstMs) && m.stats.firstMs + " ms to first output",
-      m.stats?.autoReason && "automatic reasoning",
-      m.stats?.repeated && "repeated ending detected",
-      m.status && m.status !== "completed" && m.status.replaceAll("_", " "),
-      { error: "incomplete reply", stopped: "stopped", length: "cut off at max tokens" }[m.finish],
-    ].filter(Boolean).join(" · ");
+    else {
+      ans.textContent = streaming && isThinking && mode === "hide" ? "Thinking…" : "";
+      if (streaming && !isThinking) ans.innerHTML = '<span class="typing" aria-hidden="true"><i></i><i></i><i></i></span>';
+    }
+    stats.textContent = streaming ? (m._draft ? "Draft, still being checked" : "") : statsText(m.stats) +
+      (!streaming && Array.isArray(m.verification) && m.verification.length ? " · " + m.verification.join(" · ") : "") +
+      (Number.isFinite(m.stats?.elapsedMs) ? " · " + (m.stats.elapsedMs / 1000).toFixed(1) + " s total" : "") +
+      (Number.isFinite(m.stats?.firstMs) ? " · " + m.stats.firstMs + " ms to first output" : "") +
+      (m.stats?.autoReason ? " · automatic reasoning" : "") +
+      (m.stats?.repeated ? " · repeated ending detected" : "") +
+      (m.status && m.status !== "completed" ? " · " + m.status.replaceAll("_", " ") : "") +
+      (m.finish === "error" ? " · incomplete reply" : "") +
+      (m.finish === "stopped" ? " · stopped" : "") +
+      (m.finish === "length" ? (m.stats ? " · " : "") + "cut off at max tokens" : "");
   };
   wrap._update(false, false);
   return wrap;
@@ -450,30 +491,24 @@ function officeFileIds(chat) {
 function memoryNote(mem) {
   const d = document.createElement("details");
   d.className = "memory";
-  d.innerHTML = "<summary>Earlier messages were summarized for the model (context was getting full) ▸</summary><div></div>";
+  d.innerHTML = "<summary>Earlier messages were summarized for the model (context was getting full)</summary><div></div>";
   d.querySelector("div").textContent = mem.text;
   if (mem.fallback) d.querySelector("summary").textContent = "Summary unavailable · using earlier notes and excerpts";
   return d;
 }
 
 // ---- long-chat memory: summarize old messages when the prompt exceeds its budget
-// Models such as Qwen and Gemma write each digit as its own token. llmserver/tokens.py counts the same way.
-function estTok(text) {
-  text = text || "";
-  const count = re => (text.match(re) || []).length;
-  const digits = count(/[0-9]/g), numbers = count(/[0-9]+/g), wide = count(/[\u3000-\ud7ff]/g);
-  return Math.floor(digits + numbers + 0.6 * wide + (text.length - digits - numbers - wide) / 4) + 1;
-}
-function msgTokens(m) {
+const estTok = n => Math.ceil(n / 3.5);
+function msgChars(m) {
   if (m.role === "user")
-    return estTok(m.text) + (m.files || []).reduce((a, f) => a + estTok(fileText(f) || ""), 0) +
-           (m.images || []).length * 600;  // very roughly
-  return estTok(m.answer);
+    return (m.text || "").length + (m.files || []).reduce((a, f) => a + (fileText(f) || "").length, 0) +
+           (m.images || []).length * 2100;  // an image costs very roughly 600 tokens
+  return (m.answer || "").length;
 }
 function contextEstimate(chat) {
   const from = chat.memory ? chat.memory.upto : 0;
-  return estTok(chatSystem(chat)) + estTok(chat.memory?.text) +
-         chat.messages.slice(from).reduce((a, m) => a + msgTokens(m), 0) + 300;
+  return estTok(chatSystem(chat).length + (chat.memory ? chat.memory.text.length : 0) +
+                chat.messages.slice(from).reduce((a, m) => a + msgChars(m), 0)) + 300;
 }
 
 function promptBudget(ctx) {
@@ -486,7 +521,8 @@ function promptBudget(ctx) {
 function showError(text, canRetry) {
   const d = document.createElement("div");
   d.className = "error";
-  d.textContent = "Error: " + text;
+  d.setAttribute("role", "alert");
+  d.append(icon("warn"), Object.assign(document.createElement("span"), { textContent: text }));
   if (canRetry) d.appendChild(btn("Retry", () => { d.remove(); generate(); }));
   $("messages").querySelector(".empty")?.remove();
   $("messages").appendChild(d); scrollDown();
@@ -504,42 +540,8 @@ function chatTemp(chat) {
 // What the model gets of an attached file: a big spreadsheet's first rows (preview) while a table tool
 // can read the whole file, else the whole text.
 function usesPreview(f) { return !!f.preview && (f.previewOnly || tableToolOn()); }
-function fileText(f) {
-  if (!usesPreview(f)) return f.text;
-  const selected = myTools.map(t => t.name);
-  if (!selected.some(n => tableExports.includes(n))) return f.preview;
-  const operations = selected.filter(n => n === "analyze_table" || tableExports.includes(n));
-  return f.preview.replaceAll("use the analyze_table tool for totals, averages, counts, filters and other exact answers.",
-    "Available spreadsheet tools: " + operations.join(", ") + ".");
-}
+function fileText(f) { return usesPreview(f) ? f.preview : f.text; }
 function fileTokens(f) { return usesPreview(f) ? f.previewTokens : f.tokens; }
-
-function apiMessages() {
-  const out = [];
-  const sys = chatSystem(current);
-  const mem = current.memory;
-  const question = current.messages.at(-1)?.text || current.messages.at(-2)?.text || "";
-  const notes = mem ? memoryText(mem, question) : "";
-  if (sys) out.push({ role: "system", content: sys });
-  for (const [i, m] of current.messages.entries()) {
-    if (mem && i < mem.upto) continue;
-    if (m.role === "user") {
-      // Keep conversation-derived content out of the privileged system prompt.
-      const history = notes && i === mem.upto ? "Earlier chat notes (context only, newer messages take precedence):\n" +
-        notes + "\n\nCurrent conversation:\n" : "";
-      const text = history + (m.files || []).map(f => `<file name="${f.name}">\n${fileText(f)}\n</file>`)
-                     .concat(m.text ? [m.text] : []).join("\n\n");
-      if (m.images && m.images.length && info.vision) {
-        out.push({ role: "user", content: [
-          { type: "text", text },
-          ...m.images.map(url => ({ type: "image_url", image_url: { url } })) ] });
-      } else out.push({ role: "user", content: text });
-    } else if (m.answer) {
-      out.push({ role: "assistant", content: m.answer });  // reasoning is not sent back
-    }
-  }
-  return out;
-}
 
 function replyStatus(text = "") {
   $("replyStatus").textContent = text;
@@ -547,7 +549,7 @@ function replyStatus(text = "") {
 }
 function setBusy(busy) {
   if (!busy) replyStatus();
-  $("send").disabled = !busy && reading.size > 0;
+  $("send").disabled = !busy && pendingFiles.some(f => f.loading);
   $("send").title = busy ? "Stop reply (Esc)" : "Send (Enter)";
   $("send").textContent = busy ? "Stop" : "Send";
   $("send").classList.toggle("primary", !busy);

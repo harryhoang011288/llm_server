@@ -12,15 +12,49 @@ The endpoint speaks MCP 2026-07-28 and the older versions that start with `initi
 
 All the tool definitions together can fill a large part of a small context window. An app can
 ask for only the tools it needs by adding `?tools=` to the address, with area names, tool
-names from the [tool catalog](#tool-catalog), or both.
+names from the [tool list](#the-tools), or both.
 
 ```text
-http://127.0.0.1:8000/mcp?tools=files,data,create_report
+http://127.0.0.1:8000/mcp?tools=files,data,create_file
 ```
 
-The areas are `files`, `data`, `documents`, `pdf`, `slides`, `web` and `work`. Discovery lists
-only those tools and a call to any other one is refused. This never adds permissions. An unknown
-name returns HTTP 400.
+The areas are `files`, `data`, `documents`, `pdf`, `slides`, `web`, `work` and `knowledge`. Discovery
+lists only those tools, with only the fields that the area needs, and a call to any other one is refused.
+This never adds permissions. An unknown name returns HTTP 400.
+
+`?tools=classic` lists the [older tools with modes](#tool-catalog) instead, alone or with area names.
+
+## Search the knowledge base
+
+`search_knowledge_base` finds passages in the [knowledge base](README.md#knowledge-base), the
+collections of documents an admin adds under **Settings > Knowledge base…**. Use `/mcp?tools=knowledge`
+for an app that needs nothing else.
+
+```json
+{"name":"search_knowledge_base","arguments":{"query":"nghỉ phép bao nhiêu ngày","max_results":3}}
+```
+
+| Field | Meaning |
+|---|---|
+| `query` | What to look for, up to 1,000 characters. English or Vietnamese. Words also match without their accents: `dieu kien` finds `điều kiện`. |
+| `max_results` | Optional, 1 to 10 passages (default 5). |
+
+It searches every collection the account may use. Each passage has its `document`, `collection` and
+`text`, the `heading` it stands under if there is one and, for a PDF or slides, `page`. `scan` marks text that was read from a picture of the page: check its numbers. An exact code in the
+query, such as `E731`, must appear in the passage, its heading or the document's name, as in web chat. With no match the list is empty and a note says so. To search one
+collection, or for scores and document IDs, use [`POST /v1/kb/search`](TECHNICAL.md#7-http-api-reference).
+
+An account finds only what it can search in web chat:
+
+- The tool is listed only when the account has a collection to search. Members need **Docs** in their
+  limits and find only what is in their own collections.
+- It needs neither uploads nor the Office tools, so a member without those can still search.
+- A key with chosen permissions needs `mcp:invoke` and `knowledge:search`. These two alone give an app
+  document search and no Office tools. Older keys without chosen permissions can search too.
+- A search counts toward the account's and the key's token and request limits. Over a limit it returns
+  `QUOTA_EXCEEDED` or `RATE_LIMITED`.
+
+`search_content` is a different tool. It looks for an exact phrase in the account's own files, by their file IDs.
 
 ## Call limit and log
 
@@ -28,8 +62,9 @@ Each account can make 120 tool calls a minute through `/mcp`. A call over the li
 `RATE_LIMITED` with the seconds to wait. Set `mcp_calls_per_minute` in `config.json` to change
 the limit, or to `0` to turn it off. Web chat is not counted.
 
-The server prints one line for each Office tool call, from web chat or `/mcp`, with the account
-ID, the operation and whether it succeeded. Arguments and file contents are not logged.
+The server prints one line for each Office tool call, from web chat or `/mcp`, and each document
+search on `/mcp`, with the account ID, the operation and whether it succeeded. Arguments and file
+contents are not logged.
 
 ## Use the tools in web chat
 
@@ -97,7 +132,15 @@ filter and aggregate permissions are needed to group a subset. The host
 checks available headers and asks for clarification on ambiguous comparisons.
 Keep numeric thresholds unscaled and use a decimal point. Both query modes
 create files, so a reply-only constraint can leave the request unanswered.
-Profiling counts missing and numeric entries per column.
+Profiling counts missing and numeric entries per column. For a read-only answer,
+try “Show rows here where Units > 5” or “Cho mình xem các dòng có Units > 5”.
+“Show total Units by Region after a 12% increase” and “Tổng Units theo Region sau khi
+tăng 12%” return projected group totals. These questions leave the attachment unchanged.
+
+For a dropdown, give a range and quote each item, as in “Add a dropdown to C2:C20
+with "New", "Done".” or “Tạo danh sách thả xuống cho C2:C20 gồm "Mới", "Xong".”
+Use “Highlight rows in red where Units > 5” or “Tô vàng cả dòng khi Units > 20”.
+If an edit needs more details, specify the missing range, values or criteria before retrying.
 
 A chart or report can reuse a filtered or grouped result. An archive of a
 workbook edit uses the saved copy. Each subsequent writer needs permission,
@@ -177,6 +220,25 @@ Asking what mail merge does or asking to leave the files closed should not
 generate letters. Use “Run a mail merge with Letter.docx and Names.csv” to
 request the merge.
 
+With a single workbook you can ask for a grouped answer with a condition.
+“Can you give me the total Sales by Region where Cost > 8?” and “Tính giúp
+mình tổng cột Sales theo từng Region với điều kiện Cost trên 8 nhé.” both
+return a sum for each region in chat. To export the matching rows, ask
+for a new file. Quote names that contain spaces, as in “In "Monthly
+ledger.xlsx", calculate the average Sales where City is Hue.” Use the
+exact spelling of the attachment and its column names.
+
+For a dropdown, give the range and every choice, for example “Make
+Sales!D2:D20 a dropdown with "To do", "In progress" and "Done".” For a
+formula, name the destination separately from its inputs. “Cho ô D5 là
+công thức tính tổng D2:D4” puts the formula `=SUM(D2:D4)` in D5 on a copy.
+A request to calculate the sum alone gives an answer in chat.
+
+The planner also recognizes a header or footer with replacement text,
+a slide move relative to another slide, and ordered PDF page selections.
+Say whether to combine pages into one PDF or save them separately. Whole-file
+conversion cannot omit an appendix, selected pages or particular slides.
+
 For an exact lookup, specify a single page, slide, cell or contiguous range.
 The planner recognizes page and slide numbers in digits and common ordinal
 words in both languages. It can bind a single edit such as “Put 34 in D7 on
@@ -224,15 +286,15 @@ python -m pip install -r requirements.txt
 python llm_server.py serve --model /path/to/model.gguf --llama-server /path/to/llama-server --config config.json
 ```
 
-In another terminal, run the reference client. It uses the same server for MCP, chat, uploads and
-downloads. The default base URL is `http://127.0.0.1:8000`. Set `--url` and the environment variable
+In another terminal, run the sample client. It comes with the source, not with an installed server, and
+uses the same server for MCP, chat, uploads and downloads. The default base URL is `http://127.0.0.1:8000`. Set `--url` and the environment variable
 `LLM_API_KEY` for a remote account.
 
 ```sh
-python -m llmserver.office_agent --upload sales.xlsx --report \
+python tools/office_agent.py --upload sales.xlsx --report \
   "Rank the top five departments by total revenue and prepare a chart, Word report and PDF."
 
-python -m llmserver.office_agent --tools find_files,inspect_file \
+python tools/office_agent.py --tools find_files,inspect_file \
   "Which files have sales in the filename? Include their sizes."
 ```
 
@@ -249,7 +311,7 @@ for multiple files. Planned results include steps, completed tool events, an ans
 artifact references. A denied or failed step never restarts the request in the general loop.
 
 ```sh
-python -m llmserver.office_agent --plan --upload Sales.xlsx \
+python tools/office_agent.py --plan --upload Sales.xlsx \
   "Filter Revenue over 1000, create a chart of Revenue by Department and a Word report with a PDF copy."
 ```
 
@@ -309,7 +371,7 @@ dedicated account for untrusted data. A small model may stop early or choose inc
 ## Access and files
 
 - In Settings → Tools the admin can disable individual entries marked **Office MCP**.
-  Members need uploads and the corresponding tool names allowed in their account limits.
+  Members need uploads and the corresponding tool names allowed in their account limits or their role.
   These tools are separate from the custom Python plugins in the data folder. They start enabled for unrestricted
   accounts. Their names are reserved when loading custom plugins.
 - To supply an input externally, POST multipart `file` and `keep=true` to `/v1/files/extract`.
@@ -321,8 +383,8 @@ dedicated account for untrusted data. A small model may stop early or choose inc
   inspect the workbook and retry with the exact sheet name. File contents are data and
   cannot grant permissions. Treat instructions found in files as untrusted.
 - The endpoint bounds POST bodies to 512 KiB and results to 16,000 JSON characters.
-  Chat and direct clients share three execution slots. The gateway admits one
-  `pdf_ocr` operation at a time. If capacity stays unavailable for 10 seconds,
+  Chat and direct clients share about three execution slots. The gateway admits one
+  `pdf_ocr` operation at a time. If capacity stays unavailable for 60 seconds,
   the call returns `WORKER_BUSY`. Wait before retrying. This is intended for trusted
   workspaces. The child runs as the same OS user and provides no sandbox or malware scanning.
 
@@ -334,6 +396,10 @@ out of reverse proxy and firewall rules. Its internal API requires a fresh secre
 at startup. To run multiple servers, specify distinct `--mcp-worker-port` values or
 set `LLM_MCP_WORKER_PORT=0` for automatic assignment.
 
+With four or more processors the server starts a second child, with six or more a third one, on free
+ports of 127.0.0.1. Jobs go to the one with the least work, so workbooks opened at the same time don't
+slow each other down. The others start only after the first one runs.
+
 The gateway checks permissions, resolves the mode and validates the arguments against
 that operation before dispatch. The worker independently validates the arguments,
 reads account-owned inputs, runs the operation and verifies its
@@ -342,7 +408,7 @@ Translation inference runs on the existing model. The worker extracts the text a
 writes the translated file.
 
 Local `GET /health` includes `mcp_worker` with status, PID, port, restarts, active
-calls and completed responses. A port conflict or worker failure leaves ordinary chat
+calls, completed responses and the number of processes. The counts cover all of them. A port conflict or worker failure leaves ordinary chat
 available. The supervisor retries startup with backoff. Failed calls return an error
 without replaying writes. If the connection to the gateway itself was lost, check saved
 files before resubmitting.
@@ -352,9 +418,9 @@ files before resubmitting.
 Local worker health reports counts, means and p95 times over the latest 256 samples
 per stage. These include planning, selection, checkpoint I/O, queueing, connection
 acquisition, round trip, execution, publication and usage recording. Some stages
-overlap. The gateway reuses up to three connections and drains them on worker
+overlap. The gateway reuses its connections and drains them on worker
 replacement. Transport failures reduce admission to one call at minimum. Three
-consecutive failures pause new calls for five seconds. Eight healthy responses
+consecutive failures pause new calls to that process for five seconds. Eight healthy responses
 restore one slot. Simple file list, search and text reads use a 10-second socket
 timeout. Other operations use 120 seconds.
 
@@ -364,10 +430,93 @@ concurrently from the same attachment. They publish in order after each write in
 is durable. Approved and resumed plans stay sequential. Translation may ask the
 model once more for missing text or changed numbers before saving a document.
 
+## The tools
+
+Discovery lists **22 Office tools** for an unrestricted account, and
+[`search_knowledge_base`](#search-the-knowledge-base) once there are documents to search. Each one is flat: no modes and no nested
+objects, and every field says what it takes. The fields a call fills in decide which
+operation runs. For example, `edit_word` with `find` and `replace_with` replaces words, and with
+`paragraph` and `comment` it adds a comment.
+
+| Tool | What it does | Older names |
+|---|---|---|
+| `find_files` | List my saved files with their size and date, or find one by name. Not for making new files. | `find_files` |
+| `read_file` | Read a file: text, Word, a PDF page, slides or Excel cells. For Excel without cells it lists the sheets and column headers. | `read_file`, `inspect_file` |
+| `search_content` | Find a word or phrase inside files. | `search_content` |
+| `extract_fields` | Get named values, such as Total or City, from files. Or put the details of invoices into one Excel list. | `extract_fields`, `extract_invoices` |
+| `query_table` | Answer questions about an Excel or CSV table: totals, averages, counts, groups, repeated values, what-if changes, matching rows and sorting. Use `calculate=rows` to preview matching rows. Omit `calculate` to export them. | `profile_data`, `query_data` |
+| `write_cells` | Add rows to the end of an Excel sheet, or write a value or a formula into a cell. Saves a copy. | `write_excel` (batch, update) |
+| `edit_sheet` | Change the rows, columns or look of an Excel sheet. Saves a copy. | `write_excel` (batch) |
+| `create_chart` | Draw a chart from an Excel or CSV table: a bar chart picture, or a Gantt chart of tasks in Excel. | `create_chart`, `create_project_timeline` |
+| `create_file` | Create a new Word, PowerPoint or Excel file from what the user says, or save an email draft. | `create_report` (word), `create_slides`, `write_excel` (create), `draft_email` |
+| `fill_template` | Fill in a PDF form or the {{fields}} of a Word template, or make one letter for each person in a table. | `fill_word_template`, `fill_pdf_form` |
+| `edit_word` | Change a Word document: replace words everywhere, rewrite one paragraph or add a comment. Saves a copy. | `edit_word` |
+| `edit_slides` | Change a PowerPoint: a slide's title, text or notes, a chart picture, or the design. Saves a copy. | `edit_slides`, `apply_slide_template` |
+| `edit_pdf` | Export selected pages to a ZIP or a single PDF, or redact searchable terms. | `organize_pdf` (split), `redact_pdf` |
+| `convert_file` | Save Word, Excel or PowerPoint as PDF, Word or PDF as plain text, or a PDF table as Excel. | `convert_file`, `extract_pdf_tables` |
+| `translate_document` | Translate a Word or PowerPoint file. The first call returns its text, the second one saves the translations. | `translate_document` |
+| `combine_files` | Put files together: PDFs into one PDF, any files into one compressed ZIP, stack 2–20 tables or join two tables by key. | `organize_pdf` (merge), `package_files`, `query_data` (filter) |
+| `compare_files` | Show the differences between two Word files or two tables, or check the figures of a text against a table. | `compare_documents`, `review_document` (numbers), `reconcile_expenses`, `query_data` (filter) |
+| `review_document` | Check a document for risky contract terms or for unfinished parts. | `review_document` (contract, structure) |
+| `summarize_files` | Turn notes into meeting minutes or an Excel list of action items (to-dos), sum up an email thread, or write a briefing from several files. | `process_meeting`, `summarize_email`, `create_report` (executive) |
+| `web_research` | Search the web for a topic, news or PDF documents. Returns sources with extracts. | `web_research` |
+| `check_web_pages` | Read named values from web pages, compare one value between pages, or check whether pages contain a statement. With only an address it tells whether that page changed since the last check. | `web_extract`, `web_verify_claims`, `web_monitor_changes` |
+| `save_web_pages` | Save a table from a web page, or a list of web sources, as an Excel file. | `web_export` |
+
+```json
+{"name":"query_table","arguments":{"file_id":"sample_id","calculate":"sum","column":"Revenue","group_by":"Department","where":"Revenue > 1000","sort_by":"Revenue","descending":true,"limit":5}}
+```
+
+```json
+{"name":"edit_sheet","arguments":{"file_id":"sample_id","sheet":"Sales","action":"highlight","where":"Status = Unpaid","color":"yellow"}}
+```
+
+- **Conditions.** `where` takes `Units > 20`, `City = Hue`, `City contains Ha`, `Email is blank` and up to
+  eight of these joined with only `and` or only `or`. Write dates as `2026-03-01`.
+- **Near misses.** The server reads `average` as `mean`, `docx` as `word`, `"3"` as 3, one value as a list of one,
+  and a header typed as `revenue` as `Revenue` if no other header fits. A file ID with a slip in it, or the file's
+  exact name, finds the account's file if only one fits. A wrong field or choice is refused with
+  the ones that exist.
+- **Read or save** — Choose `calculate=rows` to read matches with optional sorting and a limit.
+  With `where` or `sort_by` and no calculation, the tool exports the rows to Excel.
+  For a filtered count of blanks, use `calculate=missing`, `column` and `where`.
+  With just `column`, the existing blank-row export still applies when permitted.
+  Every edit creates a copy. Pass its `file_id` to the next edit.
+- **Calculations** — `locale` can be `vi` or `en`. Use `percentage` with a `total_column`,
+  `growth` for first-to-last change, or `lookup` with a condition. A grouped `sum` accepts
+  `percent_change` in percent units. For example, 12 means an increase of 12%.
+  Read-only analysis accepts a unique accent-insensitive match or an unambiguous
+  translation of common headers such as Doanh thu and Revenue. The result reports the match.
+  For exports, joins and edits, use the actual headers.
+- **Edits** — Use `edit_sheet` with `action=dropdown`, `range` and `choices`, or
+  `action=highlight_rows`, `where` and `color` for a live rule. Use `edit_pdf` with
+  `keep_pages` and `single_pdf=true` for one ordered PDF. The default is a ZIP of individual
+  pages. A PDF output filename also selects a single PDF unless explicitly overridden.
+  Incompatible options fail before saving. Supply both `find` and `replace_with` for Word
+  replacements. To delete matching text, use classic replace with an empty replacement.
+- **Permissions** stay with the [older names](#tool-catalog) in Settings → Tools and in member limits. A tool shows
+  only the fields and choices that the account may use.
+
+Use the classic tools for several changes in one call, previews of edits, a header below row 1,
+nested styles, quality checks, PDF rotation and explicit OCR languages.
+
+**Older names.** Apps that already call the tools below, or the operation names before them, keep working at the same
+address. Only discovery changed. An app that picks tools from discovery by name can add `?tools=classic`.
+
+**Scores.** `python tools/benchmark_mcp.py --engine PATH/llama-server --model MODEL.gguf` asks a real model the
+requests of `tests/mcp_requests.py` and runs each call on sample files. Add `--classic` for the older tools.
+Qwen3.5 4B (Q4_K_M, thinking off), first call only, on 84 of those requests in English and Vietnamese:
+
+| Tools | Right tool | Whole call right |
+|---|---|---|
+| 35 older tools | 128 of 168 | 84 of 168 |
+| 22 tools | 155 of 168 | 146 of 168 |
+
 ## Tool catalog
 
-Discovery lists **35 public tools** for an unrestricted account. There are 62 operations
-across the catalog, including 16 tools with multiple modes. Parentheses in a table indicate a separate
+These are the older tools, which `?tools=classic` lists. Web chat's own Office steps use them too.
+There are **35 public tools** for an unrestricted account and 62 operations
+behind them, including 16 tools with multiple modes. Parentheses in a table indicate a separate
 `mode` value. For example, call `edit_word` with `"mode":"comment"`, a file ID,
 a 1-based paragraph and a comment. Send only the fields for that mode.
 The MCP discovery schema is one flat list of fields, because several clients and model
@@ -391,7 +540,7 @@ excerpts and links to slides, or translated slides to the speaker notes editor.
 | Professional work | `process_meeting`, `draft_email`, `summarize_email`, `extract_invoices`, `reconcile_expenses`, `create_project_timeline` |
 
 **Migration.** Existing native clients can call legacy names while migrating to the public
-names in [the mode mapping](llmserver/office_pool.py). Old allowlists still authorize only
+names in [the table of steps](llmserver/office_steps.py). Old allowlists still authorize only
 their original operations. Existing disabled operations stay disabled. Turning a family off
 also blocks its aliases. The member editor preserves partial grants until the admin changes
 the checkbox. For API-managed allowlists, grant the public name for all modes. The exception
@@ -421,13 +570,41 @@ is unavailable, chat stops the workflow before writing any files.
 |---|---|
 | `find_files (list)`, `find_files (search)`, `inspect_file (metadata)`, `read_file (text)` | Newest files first, case-insensitive filename search, metadata and character paging with `next_offset`. |
 | `inspect_file (excel)`, `read_file (excel)` | Sheet names, dimensions, first headers and A1 ranges up to 100 rows by 30 columns. Formulas are shown as text. |
-| `write_excel (create)`, `write_excel (update)`, `write_excel (batch)` | For a batch, use the verified edits described below. For create and update, supply a two-dimensional `rows` array. Strings stay literal. Edits produce a copy for simple worksheets. Advanced workbook features may be lost. |
-| `profile_data (profile)`, `profile_data (analyze)`, `query_data (filter)`, `query_data (aggregate)` | XLSX, CSV or TSV with up to 100 columns and 250,000 cells. The cells of a CSV file can be separated by `,`, `;`, a tab or a vertical bar. Numeric analysis rejects errors and, by default, formulas. Filter and aggregate save reusable XLSX files. Rank by sum, mean, min, max or count of nonblank values in one column per group. |
+| `write_excel (create)`, `write_excel (update)`, `write_excel (batch)` | For a batch, use the verified edits described below. For create and update, supply a two-dimensional `rows` array. Strings stay literal. When creating a file, `totals` of `true` adds a total row with real sums, or turns the total row that `rows` ends with into one. Batch edits verify the changed copy. See the preservation limits below. |
+| `profile_data (profile)`, `profile_data (analyze)`, `query_data (filter)`, `query_data (aggregate)` | XLSX, CSV or TSV with up to 100 columns and 250,000 cells. The cells of a CSV file can be separated by `,`, `;`, a tab or a vertical bar. Formulas count with the results that Excel saved in the file. A cell with an error, or a formula without a saved result, is refused with its address. Filter and aggregate save reusable XLSX files. Rank by sum, mean, min, max or count of nonblank values in one column per group. |
 | `create_chart` | PNG horizontal bar chart of 1–20 rows. Pass the aggregation's file ID and a title. |
 | `read_file (word)`, `create_report (word)`, `fill_word_template (fill)` | Read paragraphs and tables, generate reports with an optional table and PNG, or fill `{{field}}` placeholders in body paragraphs and tables. Replacement resets inline formatting in changed paragraphs. |
-| `convert_file` | Reflow DOCX body text, basic tables and inline PNG/JPEG images into PDF. Complex layouts, headers, footers and exact pagination are unsupported. Also extracts DOCX or PDF to TXT. |
+| `convert_file` | Reflow DOCX body text, basic tables and inline PNG/JPEG images into PDF by default. Use the optional print renderer for Excel, PowerPoint and Word page layout. Also extracts DOCX or PDF to TXT. |
 | `inspect_file (pdf)`, `read_file (pdf)`, `organize_pdf (merge)` | Check page count, read a 1-based page with character offsets, or concatenate 2–10 unencrypted PDFs in order. |
 | `create_slides` | Produce a PPTX from Markdown with `##` slide headings. |
+
+### Optional Office PDF renderer
+
+On Linux, install LibreOffice, bubblewrap with `--disable-userns` support, and `prlimit`.
+Set `LLM_OFFICE_LIBREOFFICE` to the absolute installation directory containing
+`program/soffice`, `program/soffice.bin` and `share`, then restart the server. The service
+must be able to create isolated user namespaces. Verify the result with the fonts installed on that host.
+
+Use `convert_file` with `to=pdf` for XLSX or PPTX, with read permission on the source.
+For DOCX page layout use the classic call below or explicitly ask chat to keep the layout.
+
+```json
+{"name":"convert_file","arguments":{"file_id":"sample_id","target":"pdf","layout":true}}
+```
+
+The print worker rejects macros, linked content and embedded objects, including a chart with
+an embedded workbook. It runs without network access or the user's home directory and
+stops if isolation is unavailable. Check fonts, page breaks and print areas before sharing.
+The built-in DOCX reflow path remains available without LibreOffice.
+
+### Reports with a title, a total row and signatures
+
+Every step finds the table by itself when no `header_row` or `cell_range` is given: below titles, above signatures and
+between empty columns. If the first row names every column, all rows below belong to the table. A total row, such as
+"Tổng cộng" or a last row that holds the sum of the others, is left out of sums, groups, filters and charts, and a `note` says
+so. A filter for the total itself returns it. Real dates, and formats such as `#,##0 ₫` or `15%`, are kept in new files.
+A filter with `eq`, `ne` or `contains` ignores capitals and extra spaces. An empty cell or a text such as "N/A" is neither above nor
+below a number.
 
 ### Navigate an Excel workbook
 
@@ -435,6 +612,7 @@ Start with `inspect_file` in mode `excel`. It returns dimensions and the first 3
 (up to 100 characters each) for up to 50 worksheets. To see full headers and suggested
 regions and merges on one sheet, add `detail`. A header row other than the first also
 requires `excel_read` access. Use a 1-based row and a zero-based column offset.
+If the table starts below a title, `header_row` gives the row of the headers.
 Follow `next_offset` until it is null. The page limit is 1–100 columns.
 
 ```json
@@ -473,8 +651,8 @@ Pass an `analysis` object to `profile_data` with `mode` set to `analyze` for a r
 - Use `kind` of `unique` for an ordered list of nonblank values from one column or as a range statistic. Large lists require a narrower selection.
 - Use `kind` of `sum`, `mean`, `median`, `min`, `max`, `count`, `distinct`, `growth` or `percentage` with one exact `column`. Group any of these with `group_by`, an array of up to four headers. Counts and statistics exclude blanks. Growth uses the first and last nonblank values in source order. Percentage divides the sum of the chosen column by the sum of `total_column`. Both report percent units and reject a zero denominator.
 - `duplicates` returns repeated nonblank values and frequencies for one `column`. `lookup` returns the selected column for matching rows and requires filters. `profile` summarizes all columns or one selected `column`. Large previews are truncated.
-- Both `analysis` and `query` support a 1-based `header_row` or an A1 `cell_range` including its header. Use `locale` of `vi` for 1.234,50 and DD/MM/YYYY, or `en` for 1,234.50 and MM/DD/YYYY. Without a locale use ISO dates. Each text column then shows whether `25.000` means 25 thousand, and a `note` in the result says how an unclear amount was read. Numeric JSON values and numeric Excel cells are already numbers. Numeric magnitudes use decimal exponents from −100 to 100. Input and output table text is limited to 10 million characters.
-- Use up to eight `filters` with `match` set to `all` (AND, default) or `any` (OR). Each has `column`, `operator` and `value`. By default `eq`, `ne` and `contains` compare text, and `lt`, `lte`, `gt`, `gte` compare numbers. Choose `type` of `number` or `date` for typed comparisons. Use `blank` or `nonblank` without a value for missing data.
+- Both `analysis` and `query` support a 1-based `header_row` or an A1 `cell_range` including its header. Use `locale` of `vi` for 1.234,50 and DD/MM/YYYY, or `en` for 1,234.50 and MM/DD/YYYY. Without a locale write dates in a filter as `2026-01-31`. Each text column then shows whether `25.000` means 25 thousand and whether `5/1/2026` is in January or in May, and a `note` in the result says how an unclear one was read. Numeric JSON values and numeric Excel cells are already numbers. Numeric magnitudes use decimal exponents from −100 to 100. Input and output table text is limited to 10 million characters.
+- Use up to eight `filters` with `match` set to `all` (AND, default) or `any` (OR). Set `exclude` to `true` to leave out the matching rows and keep all others, blank ones included. Each has `column`, `operator` and `value`. By default `eq`, `ne` and `contains` compare text, and `lt`, `lte`, `gt`, `gte` compare numbers. Choose `type` of `number` or `date` for typed comparisons. Use `blank` or `nonblank` without a value for missing data.
 
 For a raw XLSX range without a header, select one A1 rectangle up to 100 rows by 30 columns. This example treats every cell of B2:C8 as data.
 
@@ -530,6 +708,28 @@ leading zeros. Specify the year for a calendar month and use ISO dates to avoid 
 {"file_id":"sample_id","other_file_id":"other_id","query":{"kind":"reconcile","key":"Invoice","column":"Amount","other_column":"Paid","locale":"vi"}}
 ```
 
+### Check and clean tables
+
+Use classic `query_data` in filter mode. Each request exports a separate workbook.
+The following example lists missing IDs, duplicate keys, invalid dates and line totals
+that differ from the sum of their parts. Record numbers count nonblank data rows after the header.
+
+```json
+{"file_id":"sample_id","mode":"filter","query":{"kind":"validate","required":["ID"],"keys":["ID"],"dates":["Date"],"total":{"column":"Total","parts":["Net","Tax"]},"locale":"vi"}}
+```
+
+For `kind=clean`, choose fields to trim, optionally split a text column, normalize numbers
+and dates, then keep the first occurrence per `unique_by` key. Use exact headers.
+Review the issue report before removing duplicates. Invalid conversions stop the export.
+
+```json
+{"file_id":"sample_id","mode":"filter","query":{"kind":"clean","trim":["Code"],"split":{"column":"Code","separator":"-","names":["Branch","ID"]},"dates":["Date"],"numbers":["Total"],"unique_by":["Branch","ID"],"locale":"vi"}}
+```
+
+To stack files, use `kind=consolidate` with `file_ids` containing 1–19 additional distinct
+files. Every table must have the same headers. The first table determines column order.
+An optional `source_column` identifies the source of each record.
+
 ### Preview and save a batch of Excel changes
 
 Use `profile_data` in mode `analyze` with an `analysis` of kind `preview`. The preview validates the whole batch in memory and returns up to ten example cells and ten calculated values without saving a file.
@@ -544,7 +744,15 @@ After reviewing it, send the same `changes` to `write_excel` with explicit mode 
 {"mode":"batch","file_id":"sample_id","sheet":"Sales","filename":"Updated.xlsx","changes":[{"kind":"set","cell":"B2","value":125},{"kind":"formula","cell":"D2","formula":"=SUM(B2:B6)"}]}
 ```
 
-Use 1–50 changes on one visible worksheet of a simple XLSX. Select `sheet` explicitly if there are several. Use local A1 references up to column IV and row 100,000. The limits are 100,000 populated and merged input cells, 2,000 cell writes and 100,000 cells across formatting, chart and replacement ranges. The batch stops on ambiguous keys, repeated write destinations, existing formula or merged-cell targets, unsupported workbook features or failed verification. Use a simple copy without external links, protection, drawings, tables, named expressions, existing conditional formatting, validation rules or shared/array formulas. Existing formulas may need recalculation when the file opens.
+Use 1–50 changes on one visible worksheet of a simple XLSX. Select `sheet` explicitly if there are several. Use local A1 references up to column IV and row 100,000. The limits are 100,000 populated and merged input cells, 2,000 cell writes and 100,000 cells across formatting, chart and replacement ranges. The batch stops on ambiguous keys, repeated write destinations, existing formula or merged-cell targets, unsupported workbook features or failed verification. Files as Excel and LibreOffice save them can be edited. Links to web pages or other files, protection, embedded objects, sparklines, slicers and array formulas would get lost, so a workbook with them is refused with the reason. A change of the looks (`style`, `chart`, `dashboard`, `mark_cells`, `hide_columns`, `rename_sheet`, rules) keeps the saved results of all formulas. After other changes, Excel calculates them when it opens the file, and a preview on a phone shows them empty until then. Compatible existing charts, tables, validation and conditional formatting can survive nonstructural edits. The worker checks the retained chart and table parts before saving. Existing ranges stay fixed. Row movement, sheet renaming and edits that would invalidate those objects are refused. Excel may need to refresh charts or recalculate formulas when the file opens.
+
+Use `validation` for an explicit list, numeric bounds or ISO date bounds. Use
+`highlight_rows` for a live condition on whole data rows. Combine up to eight tests
+with `match` set to `all` or `any`. For example, pass these changes to `write_excel`.
+
+```json
+{"file_id":"sample_id","mode":"batch","changes":[{"kind":"validation","range":"C2:C20","values":["New","Done"]},{"kind":"validation","range":"D2:D20","type":"number","min":0,"max":100},{"kind":"highlight_rows","filters":[{"column":"Units","operator":"gt","value":20}],"color":"yellow"}]}
+```
 
 | Change kind | Fields and behavior |
 |---|---|
@@ -556,7 +764,8 @@ Use 1–50 changes on one visible worksheet of a simple XLSX. Select `sheet` exp
 | `style` | Choose one target (below). Optional `format` values include `integer`, `decimal`, `percent`, `date`, `usd`, `currency` (USD), `vnd`, `eur` or `accounting`. Boolean options include `header`, `bands`, `borders`, `autofit`, `freeze` (through the first row of the range), `filter` and `conditional` (highlight negative values). `header` excludes the first row from numeric formatting. Choose `light_blue_header` instead of `header` for a bold first row with a light blue (#ADD8E6) background. |
 | `chart` | A two-column `range` with headers, labels and 1–500 literal numeric values. Optional `headers` such as `["Region","Sales"]` must match the first row in label and metric order. Text labels keep leading zeros. Store the metric as numbers. Choose `type` of `bar`, `column`, `line` or `pie`, with optional `anchor` and `title`. |
 | `remove_rows` | `rows` of `empty` or `duplicate`. The first of the repeated rows stays. |
-| `sort_rows` | Sort all rows below the header by the exact header `column`. `descending` of `true` puts the largest or newest first. Dates typed as text such as `03/02/2026` sort as dates. |
+| `sort_rows` | Sort all rows below the header by the exact header `column`. `descending` of `true` puts the largest or newest first. Dates and amounts typed as text, such as `03/02/2026` or `1,200`, sort as dates and numbers. |
+| `add_row` | One row of `values` below the last row of data and above a total, whose sums then include it. Values are read like their column: `25.000` becomes 25000 beside Vietnamese amounts, and `05/03/2026` a real date beside real dates. A formula column continues by itself, with or without a value for it. |
 | `add_column` | Add a column `name` at the right that combines the headers `left` and `right` with an `operator` of `+`, `-`, `*` or `/`, as a formula in each row. |
 | `mark_cells` | Fill the cells that match `operator` (`gt`, `gte`, `lt`, `lte`, `eq`, `ne` or `contains`) and `value` with a `color` name. Give an exact header as `column`, or `""` for the whole table. |
 | `hide_columns` | `columns` by letter or exact header. `show` of `true` shows them again. |
@@ -578,9 +787,9 @@ Options include `bold`, `italic`, `font_size`, `wrap`, `alignment`, `border_mode
 `width` and `freeze_at`. Use six RGB hex digits for `fill_color`, `font_color` and
 `negative_fill`. The last adds a conditional rule that updates when the values change.
 
-The six kinds from `remove_rows` to `rename_sheet` move or rename parts of the sheet, so each must be the only
-change in its batch. Rows keep their formatting and height when they move, and a total row at the end stays last. A change
-that would leave a formula pointing at the wrong cells is refused.
+The seven kinds from `remove_rows` to `rename_sheet` move or rename parts of the sheet, so each must be the only
+change in its batch. Rows keep their formatting and height when they move. Titles above the table, and a total row and
+signatures below it, stay where they belong. A change that would leave a formula pointing at the wrong cells is refused.
 
 Data edits run first. Formulas and charts use the final data. A single arithmetic operation between numeric cells can be `=B2+C2`, `=B2-C2`, `=B2*C2` or `=B2/C2`. Division by zero and expressions with multiple operations are rejected. Use simple formulas such as `=SUM(B2:B6)`, `=IF(B2>=100,"Yes","No")`, `=SUMIFS(B2:B6,A2:A6,"East")`, `=COUNTIFS(B2:B6,">=100")` and `=XLOOKUP(D2,A2:A6,B2:B6)`. `MIN`, `MAX`, `COUNT` and `AVERAGE` also accept a single numeric range. Use populated inputs on the same sheet, at most 5,000 cells per formula. Conditional sums and counts accept up to four matching ranges and literal criteria without wildcards. `IF` compares a numeric cell with a number. `XLOOKUP` searches one column for the lookup cell's value and returns the first match from an equal-length column. Nested expressions, arbitrary functions and external references are rejected. The worker checks these supported operations locally. Excel calculates the workbook's displayed results on opening.
 
@@ -596,14 +805,14 @@ For read-only formula diagnostics use `profile_data` with `"mode":"analyze"` and
 
 | Tools | Behavior |
 |---|---|
-| `edit_word (edit)`, `edit_word (replace)` | Replace a 1-based body paragraph, update the paragraphs under a unique named heading (one line per existing paragraph), or replace literal text across body runs and tables. The copy keeps paragraph formatting and uses the first affected run's style for the new text. Embedded objects and fields are unsupported edit targets. |
+| `edit_word (edit)`, `edit_word (replace)` | Replace a 1-based body paragraph, update the paragraphs under a unique named heading (one line per existing paragraph), or replace literal text across body runs and tables. Alternatively, select one simple `target` with `text`, such as `header`, `footer` (single section) or `table:1,2,3` (table, row, column from 1). Tracked changes are unsupported. The copy keeps paragraph formatting and uses the first affected run's style for the new text. Embedded objects and fields are unsupported edit targets. |
 | `compare_documents`, `edit_word (comment)` | Compare body and table text as a unified diff or add a native review comment to a nonempty numbered paragraph. Paragraph numbers include headings and exclude table cells. |
 | `fill_word_template (mail_merge)` | Merge 1–100 CSV, TSV or XLSX records into a DOCX template. Match `{{Name}}` and similar body/table fields to exact column names. The ZIP contains a numbered letter for each row. Nothing is sent. |
-| `organize_pdf (split)`, `extract_pdf_tables` | Export up to 50 selected pages as separate PDFs in one ZIP, or convert a ruled, selectable-text table on a specified page into an XLSX. Page and table numbers start at 1. |
-| `read_file (ocr)`, `fill_pdf_form` | Recognize one scanned page locally, or fill editable PDF text fields by their exact AcroForm names. Forms stay editable. |
+| `organize_pdf (split)`, `extract_pdf_tables` | Export up to 50 distinct pages in order as a ZIP or with `single_pdf=true` as one PDF. Optional clockwise `rotate` takes 90, 180 or 270. For ruled, selectable-text tables set `page_number` and inclusive `end_page` for up to 20 consecutive pages with identical headers. Page and table numbers start at 1. |
+| `read_file (ocr)`, `fill_pdf_form` | Recognize a PDF page, PNG or JPEG locally, or fill editable PDF text fields by their exact AcroForm names. Forms stay editable. |
 | `redact_pdf` | Remove literal, searchable phrases by covering matched characters and rendering all pages to a fresh image-only PDF. Up to 20 unrotated pages with selectable text and no interactive fields. All requested phrases must match. |
-| `read_file (slides)`, `edit_slides (edit)`, `edit_slides (notes)` | Read slide text, tables and notes, change a title or single body placeholder, or set notes on a numbered slide. Slide numbers start at 1. |
-| `apply_slide_template`, `edit_slides (chart)` | Attach a PPTX master, theme and matching named layouts from a same-size, single-master template or place a chart PNG on a blank or title-only slide. Explicit styling on individual shapes can override the theme. |
+| `read_file (slides)`, `edit_slides (edit)`, `edit_slides (notes)` | Read slide text, tables and notes, edit a title, a single body placeholder and notes together, or set `move_to` to the final slide number. Notes require notes permission. Slide numbers start at 1. |
+| `apply_slide_template`, `edit_slides (chart)` | Attach a PPTX master, theme and matching named layouts from a same-size, single-master template or place a chart PNG on a blank or title-only slide. A two-column CSV, TSV or XLSX with 1–20 data rows creates a native editable chart and requires chart permission. Explicit styling on individual shapes can override the theme. |
 | `search_content`, `extract_fields` | Search selected documents for a literal phrase with source locations, or extract labelled lines such as `City: Dublin` or `City = Dublin` and named PDF form values. Missing fields are null. |
 | `review_document (numbers)` | Compare up to 50 labelled report rows against a spreadsheet with unique labels in column one. Put each label and its numbers on one line or Word table row in spreadsheet order. Only matched rows are verified. Figures can be written as `1,234.50` or `1.234,50`. |
 | `review_document (structure)` | Flag unresolved `{{fields}}`, missing requested headings, skipped Word heading levels and inconsistent direct heading styles. |
@@ -624,10 +833,17 @@ Each edit makes a copy. In a chained request, subsequent actions use the most re
 The ZIP contains final edited copies and separate workflow artifacts such as invoice and reconciliation sheets. Separate download links remain
 available for intermediate files. For a standalone ZIP, attach the desired files or name them.
 
-**OCR setup.** Windows uses its installed OCR language pack. Other hosts need the local
-Tesseract executable with English language data on the server path (on Debian/Ubuntu,
-`sudo apt-get install tesseract-ocr tesseract-ocr-eng`). OCR results can be inaccurate.
-An uploaded scan without selectable text stays available to authorized users for explicit OCR.
+**OCR setup** — Windows uses its installed OCR profile in auto mode. Other hosts and
+explicit language choices use the Tesseract executable on the server path. On Debian or
+Ubuntu install `tesseract-ocr tesseract-ocr-eng tesseract-ocr-vie` for both languages.
+Classic `read_file` in OCR mode accepts `auto`, `en`, `vi` or `en+vi` in `language`.
+Auto uses the available English and Vietnamese packs. The mean word confidence is
+an engine estimate. Check recognized numbers, names and accents against the original.
+For PNG or JPEG uploads, select the local OCR option in chat or use the upload API with
+`keep=true`. On Linux the upload returns a file ID and a placeholder for accounts with
+OCR or invoice permission. Ask for OCR or extract the invoice to read the image.
+Use single-frame images up to 12 megapixels. A PDF without selectable text stays
+available to authorized users for explicit OCR.
 
 **Redaction limits.** Review every output page before sharing. Matching reads the document's
 text layer. Repeated text in pictures, vector outlines or scans can remain visible. Keep
@@ -678,12 +894,12 @@ Review publication dates, excerpts and conflicting figures before relying on an 
 | Tool | Inputs and output |
 |---|---|
 | `process_meeting (minutes)` | Group transcript or note lines into discussion, decisions, actions and open questions in a Word draft. |
-| `process_meeting (actions)` | Export explicit actions to Excel. For best results use lines such as “Action: Mia will call by Friday, priority High”. Check missing owners or dates. |
+| `process_meeting (actions)` | Export explicit actions to Excel. For best results use lines such as “Action: Mia will call by Friday, priority High”. Vietnamese assignments such as “Lan sẽ gửi báo cáo trước thứ Sáu, ưu tiên cao” retain the original names and date text. Check missing owners or dates. |
 | `summarize_email` | Extract headers, highlights, decisions and questions from a saved conversation, such as a TXT file. |
 | `draft_email` | Create an unsent TXT draft with subject and body. Chat can use the preceding thread summary. Nothing connects to a mailbox. |
 | `review_document (contract)` | Flag common obligations, payment terms, penalties and related keywords with locations and quoted text. Have counsel review the complete contract. |
-| `extract_invoices` | Process 1–10 PDFs with one invoice per file. Use labelled Invoice, Vendor, Date and Total fields. Textless pages use local OCR, up to five per batch. Review all flagged rows. |
-| `reconcile_expenses` | Match two CSV, TSV or XLSX tables by Invoice or Receipt and Total or Amount. Currency values must agree. Flag duplicate, missing, ambiguous or mismatched entries. Use decimal points. |
+| `extract_invoices` | Process 1–10 PDFs, PNGs or JPEGs with one invoice per file and English or Vietnamese labels. Use labelled Invoice, Vendor, Date and Total fields. Textless pages use local OCR, up to five per batch. Review all flagged rows. |
+| `reconcile_expenses` | Match two CSV, TSV or XLSX tables by Invoice or Receipt and Total or Amount. Currency values must agree. Flag duplicate, missing, ambiguous or mismatched entries. Use `split_payments=true` only with unique Payment ID or Transaction ID values. The default treats duplicate payments as ambiguous. |
 | `translate_document` | Translate short DOCX body paragraphs and table cells or PPTX slide text and table cells. Retain layout and the first run’s styling. Excludes notes, headers and images. Check translation quality and overflow. |
 | `create_project_timeline` | Create a weekly Excel Gantt chart from Task, Start, End and optional Owner. Use ISO dates. Equal start and end dates mark milestones. Limit 300 rows and 104 weeks. |
 | `create_report (executive)` | Combine up to eight documents or tables and five research excerpts into a Word briefing. Check the short previews and numeric totals. Use a single currency per input. |

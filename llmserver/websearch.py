@@ -14,27 +14,6 @@ from .grounding import identifiers, normalize, patterns
 BRAVE_ENDPOINT = os.environ.get("BRAVE_ENDPOINT", "https://api.search.brave.com/res/v1/web/search")
 DDG_ENDPOINT = os.environ.get("DDG_ENDPOINT", "https://html.duckduckgo.com/html/")
 
-WEB_TOOL = {
-    "type": "function",
-    "function": {
-        "name": "web_search",
-        "description": (
-            "Search the web. Use it when the question needs current or specific facts you may "
-            "not know or that may have changed: news, prices, versions, releases, events, people, "
-            "opening hours, sports results. Don't use it for general knowledge, math, coding, "
-            "writing or chit-chat."),
-        "parameters": {
-            "type": "object",
-            "properties": {"queries": {
-                "type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 2,
-                "description": ("1 or 2 short search queries: keywords as typed into a search engine, not the "
-                                "user's whole message. Name the exact thing (full names, places, versions). "
-                                "For news or recent events add the month and year. Give a 2nd query only "
-                                "for a 2nd part of the question or another good wording.")}},
-            "required": ["queries"],
-        },
-    },
-}
 MAX_QUERIES = 2       # searches per web_search call
 MAX_RESULTS = 6       # results given to the model per call (both queries together)
 READ_PAGES = 3        # how many of them come with text from their page
@@ -108,12 +87,11 @@ _RECENT = re.compile(
     r"breaking|currently|current|recent|recently|upcoming|this weekend)\b"
     r"|tin tức|mới nhất|hôm nay|hôm qua|tuần này|hiện nay|gần đây", re.I)
 _YEAR = re.compile(r"\b(?:19|20)\d\d\b")
-# Request words around a query ("search the web for ...", "can you look up ..."), not search terms. "Google"
-# and "search" alone are such words only after "please" or "can you": not in "Google CEO", "search engine history".
+# Request words around a query ("search the web for ...", "can you look up ..."), not search terms.
 _FILLER = re.compile(
-    r"^(?P<asked>(?:(?:please|hey|ok|okay)[, ]+)?(?:(?:can|could|would) you (?:please )?)?(?<=[, ]))?"
-    r"(?:(?:do a |run a )?(?:web )?search(?: (?:the web|online|the internet)(?: for| about)?| for| about)|look up|"
-    r"find(?: me| out)|tell me|show me|(?(asked)(?:google|search|find)|(?!)))\s+", re.I)
+    r"^(?:(?:please|hey|ok|okay)[, ]+)?(?:(?:can|could|would) you (?:please )?)?"
+    r"(?:(?:do a |run a )?(?:web )?search(?: the web| online| the internet)?(?: for| about)?|look up|google|"
+    r"find(?: me)?(?: out)?|tell me|show me)\s+", re.I)
 _SPACES = re.compile(r"\s+")
 MAX_QUERY_CHARS = 150
 
@@ -147,8 +125,8 @@ def _current_years(q: str, now, user_text: str = "") -> str:
 def plan_queries(args: dict, now=None, user_text: str = "") -> List[dict]:
     """The searches for one web_search call: [{"q": query to send, "plain": the same without an
     added date}]. Takes `queries` (a list or a string) and/or `query`; cleans them, drops
-    repeats, keeps MAX_QUERIES. A query that asks for something recent gets "Month Year" (in its
-    language) when it names no year, and this year in place of an older one the user didn't write."""
+    repeats, keeps MAX_QUERIES. A query that asks for something recent gets "Month Year" when
+    it names no year, and this year in place of an older one the user didn't write."""
     raw = args.get("queries")
     raw = [raw] if isinstance(raw, str) else list(raw) if isinstance(raw, list) else []
     if args.get("query"):
@@ -159,13 +137,11 @@ def plan_queries(args: dict, now=None, user_text: str = "") -> List[dict]:
         if q and q.lower() not in seen:
             seen.add(q.lower())
             dated = q
-            if now is not None and (recent := _RECENT.search(q)):
+            if now is not None and _RECENT.search(q):
                 if _YEAR.search(q):
                     q = dated = _current_years(q, now, user_text)
-                elif recent[1]:
+                else:
                     dated = f"{q} {now.strftime('%B')} {now.year}"
-                else:  # a Vietnamese word
-                    dated = f"{q} tháng {now.month} {now.year}"
             out.append({"q": dated, "plain": q})
         if len(out) >= MAX_QUERIES:
             break

@@ -79,37 +79,14 @@ function memoryRecords(chat, from, cut) {
     memoryPriority[b.kind] - memoryPriority[a.kind]).slice(0, 32), removed };
 }
 
-function memoryText(mem, query = "", limit = memoryLimit()) {
-  if (mem.version !== 2 || !Array.isArray(mem.records)) return shorten(String(mem.text || ""), limit);
-  const terms = new Set(memoryKey(query.slice(-1200)).match(/[\p{L}\p{N}_-]{3,}/gu) || []);
-  const ranked = mem.records.slice(0, 32).filter(r => r && typeof r.text === "string" && r.text.length <= 300 &&
-    Object.hasOwn(memoryKinds, r.kind)).map(r => {
-      const words = memoryKey(r.text).match(/[\p{L}\p{N}_-]{3,}/gu) || [];
-      return {r, score: memoryPriority[r.kind] + (words.some(w => terms.has(w)) ? 8 : 0)};
-    }).sort((a, b) => b.score - a.score);
-  // A short request for one named value can be distracted by unrelated fields.
-  // Keep the full record set on disk and use normal ranking for mixed questions.
-  const size = (info.model || "").match(/(?:^|[-_ ])(\d+(?:\.\d+)?)b(?:$|[-_. ])/i);
-  if (query && query.length <= 160 && size && +size[1] > 0 && +size[1] <= 3 &&
-      !/thinking|qwq|deepseek.*r1/i.test(info.model) &&
-      /\b(?:only (?:the )?(?:value|number|code|path)|just the (?:value|number|code|path))\b|chỉ (?:ghi|trả lời|trả về) (?:giá trị|mã|số|đường dẫn)/iu.test(query)) {
-    const words = s => " " + memoryKey(s).replace(/[^\p{L}\p{N}_-]+/gu, " ").trim() + " ";
-    const q = words(query);
-    const fields = ranked.filter(({r}) => typeof r.key === "string" && r.key.length >= 3 &&
-      r.key.length <= 56 && q.includes(words(r.key)));
-    if (fields.length === 1 && fields[0].r.text.length <= limit &&
-        !ranked.some(({r}) => r.kind === "goal" || r.kind === "decision")) return fields[0].r.text;
-  }
+// All notes in one text, as the chat shows them. For a reply the server picks those that fit the question (chat_context.py).
+function memoryText(records, overview, limit) {
   const lines = [];
-  let left = limit;
-  const fits = ranked.reduce((n, {r}) => n + memoryKinds[r.kind].length + r.text.length + 4, 0) <= limit;
-  if (fits) ranked.sort((a, b) => memoryPriority[b.r.kind] - memoryPriority[a.r.kind] ||
-    mem.records.indexOf(a.r) - mem.records.indexOf(b.r));
-  for (const {r} of ranked) {
+  for (const r of records) {
     const line = memoryKinds[r.kind] + " · " + r.text;
-    if (line.length + 1 <= left) { lines.push(line); left -= line.length + 1; }
+    if (line.length + 1 <= limit) { lines.push(line); limit -= line.length + 1; }
   }
-  if (mem.overview && left > 32) lines.push(shorten("Earlier discussion: " + mem.overview, left));
+  if (overview && limit > 32) lines.push(shorten("Earlier discussion: " + overview, limit));
   return lines.join("\n");
 }
 
@@ -178,10 +155,7 @@ async function ensureMemory(chat, signal) {
   const {records, removed} = memoryRecords(chat, from, cut);
   const limit = memoryLimit();
   const prior = shorten(String(previous?.overview ?? previous?.text ?? ""), limit);
-  const chars = Math.floor(info.ctx * 1.6) - prior.length;
-  let transcript = memoryTranscript(chat, from, cut, chars);
-  const share = info.ctx * 0.7 / estTok(prior + transcript);
-  if (share < 1) transcript = memoryTranscript(chat, from, cut, Math.floor(chars * share));  // full of numbers
+  const transcript = memoryTranscript(chat, from, cut, Math.floor(info.ctx * 1.6) - prior.length);
   const prompt = (prior ? "Previous notes:\n" + prior + "\n" : "") + "Conversation:\n" + transcript;
   let overview, fallback = false;
   try {
@@ -207,7 +181,7 @@ async function ensureMemory(chat, signal) {
   }).join("\n");
   const notes = {version: 2, records, upto: cut, at: Date.now(), fallback,
     overview: shorten(cleaned, limit)};
-  notes.text = memoryText(notes);
+  notes.text = memoryText(records, notes.overview, limit);
   chat.memory = notes;
   await save(chat);
 }

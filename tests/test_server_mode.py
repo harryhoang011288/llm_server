@@ -2,6 +2,7 @@
 GPU presets, backups, the data folder and the supervisor as a Windows service's program."""
 import json
 import os
+import pathlib
 import signal
 import sqlite3
 import subprocess
@@ -183,7 +184,7 @@ def test_backup_restore_and_retention(make_server, docs, tmp_path):
     assert kim.put("/api/chats/one", json={"title": "Private", "messages": [{"text": "restored"}],
                                           "memory": memory}).is_success
     assert kim.patch("/api/chats", json={"ids": ["one"], "folder": "Work", "favorite": True}).is_success
-    first = s.post("/api/backups").json()
+    first = s.post("/api/backups?complete=true").json()   # with the documents in the zip
     assert first["ok"] and first["file"].startswith("llm-backup-")
     with zipfile.ZipFile(backups / first["file"]) as z:
         names = set(z.namelist())
@@ -202,11 +203,14 @@ def test_backup_restore_and_retention(make_server, docs, tmp_path):
                               str(backups), "--backup-keep", "2", *extra], check=True, capture_output=True, text=True)
         made = out.stdout.split("Backup written: ", 1)[1].split(" (")[0]
         with zipfile.ZipFile(made) as z:
-            assert {"stats.db", "knowledge/knowledge.db", "knowledge/files/Work/handbook.txt"} <= set(z.namelist())
+            assert {"stats.db", "knowledge/knowledge.db"} <= set(z.namelist())
+            assert list(json.loads(z.read("documents.json"))) == ["knowledge/files/Work/handbook.txt"]
         time.sleep(1.1)
     listed = s.get("/api/backups").json()
     assert listed["enabled"] and len(listed["backups"]) == 2
     assert first["file"] not in [b["file"] for b in listed["backups"]]
+    assert [p.read_bytes() for p in backups.rglob("*") if p.is_file() and p.suffix != ".zip"] == [
+        pathlib.Path(docs["handbook.txt"]).read_bytes()]   # one copy for both of them
     assert "Backups" not in s.remote().get("/api/backups").text   # admin only (401 here)
     assert s.remote().get("/api/backups").status_code == 401
 

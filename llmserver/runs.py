@@ -7,10 +7,12 @@ import os
 import sqlite3
 import threading
 import time
+from typing import Annotated
 import uuid
 
-from fastapi import HTTPException, Request
+from fastapi import Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
+from pydantic import BeforeValidator
 
 from . import turns
 from .db_metrics import DbMetrics
@@ -28,13 +30,23 @@ class OutputLimit(Exception):
     """This run may not store more events."""
 
 
+def event_cursor(value):
+    """Accept only decimal sequence IDs that fit an exact JavaScript integer."""
+    value = str(value)
+    if len(value) <= 16 and value.isascii() and value.isdecimal():
+        cursor = int(value)
+        if cursor < 2**53:
+            return cursor
+    raise HTTPException(400, "Use a non-negative event cursor up to 9007199254740991")
+
+
 class Journal:
     """Only this gateway owns the journal. Never replay a write on startup."""
     def __init__(self, path, accounts=None):
         self.accounts = accounts
         self.metrics = DbMetrics()
         self.lock = threading.RLock()
-        self.db = sqlite3.connect(path, check_same_thread=False, timeout=30)
+        self.db = sqlite3.connect(path, check_same_thread=False)
         with self.db as db:
             # Rollback journals enable SQLite's atomic transactions across
             # attached databases. Event batches only lock the journal.
@@ -336,7 +348,7 @@ class Runs:
                     await asyncio.gather(pending, return_exceptions=True)
 
         async def position(number):
-            await write(dict(type="run.queued", queue_position=number), "queued")
+            await write(dict(type="run.queued", queue_position=number, **generation.scheduler.wait_for(number)), "queued")
 
         try:
             async with (generation.open(position) as events, aclosing(render(events)) as output,
@@ -354,8 +366,8 @@ class Runs:
             status = "incomplete"
         except asyncio.CancelledError:
             status = self.stops.get(rid, "interrupted")
-        except QueueFull:
-            await write(dict(type="run.failed", error={"message": "Server busy, try again shortly"}))
+        except QueueFull as full:
+            await write(dict(type="run.failed", error={"message": full.detail}))
         except Exception:
             log.exception("Run %s failed", rid)
         finally:
@@ -457,11 +469,12 @@ class Runs:
             return await lookup(rid, request)
 
         @app.get("/app/v1/runs/{rid}/events")
-        async def replay(rid: str, request: Request, after: int = 0):
-            if not 0 <= after < 2**53:
-                raise HTTPException(400, "Use a non-negative event cursor")
+        async def replay(rid: str, request: Request, after: Annotated[int, BeforeValidator(event_cursor)] = 0,
+                         last_event_id: str = Header("0")):
+            # EventSource reconnects with the original URL and the last ID it received.
+            cursor = max(after, event_cursor(last_event_id))
             await lookup(rid, request)
-            return self.stream(request.state.user["id"], rid, after)
+            return self.stream(request.state.user["id"], rid, cursor)
 
     async def stop(self, rid, target="cancelled"):
         task = self.tasks.get(rid)
@@ -497,13 +510,13 @@ class Runs:
                     if notified is not None and self.delivery_samples is not None:
                         self.delivery_samples.append(time.monotonic() - notified)
                     for cursor, data in rows:
-                        yield "data: " + data + "\n\n"
+                        yield f"id: {cursor}\ndata: {data}\n\n"
                     if len(rows) == 128:
                         continue
                     if info["status"] not in LIVE:
                         if cursor < info["sequence"]:
                             end = dict(type="run." + info["status"], timestamp=info.get("ended", info["created"]), **info)
-                            yield sse(event_frame(rid, info["sequence"], end))
+                            yield f"id: {info['sequence']}\n" + sse(event_frame(rid, info["sequence"], end))
                         yield "data: [DONE]\n\n"
                         return
                     try:

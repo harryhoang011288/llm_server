@@ -5,16 +5,16 @@ from typing import Annotated
 
 from pydantic import Field
 
-from llmserver.extract import TEXT_EXTS, _decode_text
-from llmserver.office_mcp import tool
-from llmserver.word_text import Numbers, paragraph_text
+from llmserver.office_base import require, tool
+from llmserver.raw_files import MAX_FILE_BYTES, MAX_FILE_MB, TEXT_EXTS, decode_text
 from . import _numbers
+from ._fields import FileId
 from ._mcp_archive import FileIds
-from ._mcp_files import FileId
 from ._mcp_ppt import load, slide_data
-from ._mcp_reports import blocks, pdf, word
-from ._mcp_tables import number, require, table
-from ._mcp_word import paragraphs
+from ._mcp_reports import pdf
+from ._numbers import number
+from ._tables import table, workbook
+from ._word import blocks, paragraphs, word
 
 Labels = Annotated[list[Annotated[str, Field(min_length=1, max_length=100)]], Field(min_length=1, max_length=25)]
 
@@ -26,20 +26,19 @@ def sections(store, fid):
             yield f"page {n}", page.extract_text() or ""
     elif ext == "docx":
         for n, par in enumerate(paragraphs(word(store, fid)), 1):
-            yield f"paragraph {n}", paragraph_text(par._p)
+            yield f"paragraph {n}", par.text
     elif ext == "pptx":
         for n, slide in enumerate(load(store, fid).slides, 1):
             info = slide_data(slide)
             yield f"slide {n}", info["text"] + "\n" + info["notes"]
     elif ext == "xlsx":
-        from ._mcp_tables import workbook
         with workbook(store, fid) as book:
             for sheet in book.worksheets:
                 require((sheet.max_column or 0) <= 100, "Use sheets up to 100 columns wide.")
                 for n, row in enumerate(sheet.iter_rows(values_only=True), 1):
                     yield f"{sheet.title}!{n}", " | ".join(str(v) for v in row if v is not None)
     else:
-        for n, line in enumerate(_decode_text(store.read(fid, TEXT_EXTS)).splitlines(), 1):
+        for n, line in enumerate(decode_text(store.read(fid, TEXT_EXTS)).splitlines(), 1):
             yield f"line {n}", line
 
 
@@ -53,7 +52,7 @@ def content(store, fid):
 
 def sources(store, ids):
     files = [store.get(fid) for fid in ids]
-    require(sum(f["size"] for f in files) <= 30_000_000, "Select up to 30 MB total.")
+    require(sum(f["size"] for f in files) <= MAX_FILE_BYTES, f"Select up to {MAX_FILE_MB} MB total.")
     return files
 
 
@@ -154,12 +153,10 @@ def office_check_document(store, file_id: FileId, required_sections: list[str] |
     last = 0
     if store.get(file_id)["name"].lower().endswith(".docx"):
         doc = word(store, file_id)
-        numbers = Numbers(doc)
         for n, p in enumerate(doc.paragraphs, 1):
-            level, label = re.fullmatch(r"Heading (\d+)", p.style.name), numbers(p._p)
+            level = re.fullmatch(r"Heading (\d+)", p.style.name)
             if level:
-                text = paragraph_text(p._p).strip()
-                headings |= {text.casefold(), (label + text).casefold()}
+                headings.add(p.text.strip().casefold())
                 current = int(level[1])
                 if current > last+1:
                     issues.append(f"Skipped heading level at paragraph {n}")

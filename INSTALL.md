@@ -39,7 +39,7 @@ echo 'e8191452fa67f07c5cc0cefe00e8a16a9f803ee8a4dc12fe265ff35afd529911  llm-serv
 
 ## Before you run the script
 
-- Allow internet access for the engine, Python packages and model downloads. Reserve space for several gigabytes of model files plus logs and backups. Larger presets need more space.
+- Allow internet access for the engine, Python packages and model downloads. Reserve space for several gigabytes of model files plus logs and backups. Larger presets need more space. The newest build checks the disk space, ports, folders and downloads first and changes nothing if something is wrong. Add `-CheckOnly` (Windows) or `--check-only` (Linux) to run only these checks.
 - For NVIDIA acceleration, run `nvidia-smi` first. The v1.0.0 installers check for driver major version 528 or newer on Windows and 525 or newer on Linux. With no NVIDIA tools, the installers select CPU mode. To force CPU mode, append `-Cpu` on Windows or `--cpu` on Linux.
 - On Ubuntu, use Python 3.10+ with virtual environment support. If prerequisites are missing, run the following once. Server mode can install Python and venv through apt.
 
@@ -101,12 +101,13 @@ The default program folder is `/opt/llm-server`. Omitting `--data-dir` on a new 
 1. Wait for the model to load. On the host, run `Invoke-RestMethod http://127.0.0.1:8000/health` in PowerShell or `curl -fsS http://127.0.0.1:8000/health` on Ubuntu. Expect `status` to be `ok` and `app_version` to be `1.0.0`. Substitute your configured port if different.
 2. Open local chat on a desktop. For server mode, open your HTTPS address from another device, check that the certificate is valid and sign in as **admin**.
 3. Send a short message and confirm that a reply streams. Run **Settings → Self-check** to inspect the model, engine, storage and backups.
-4. For a shared installation, add members under **Settings → Users**. For Excel workflows, enable the desired [office tools](README.md#tools), grant member access and attach a sample workbook. Current web chat offers permitted tools automatically. On v1.0.0, turn on **Tools** in chat.
+4. For a shared installation, add members under **Settings → Users**, with a [role](README.md#users-and-limits) if several need the same access. For Excel workflows, enable the desired [office tools](README.md#tools), grant member access and attach a sample workbook. Current web chat offers permitted tools automatically. On v1.0.0, turn on **Tools** in chat.
 
 ## Troubleshooting
 
 | Symptom | What to check |
 | --- | --- |
+| The installer stops with an error | Read `logs/install.log` in the data folder. If it stopped at the first checks, its last line names the log. (Newest build, not v1.0.0.) |
 | Ubuntu reports missing venv or ensurepip | Install the prerequisites above. If using a different Python version, install its matching venv package. |
 | Model fails to load or memory runs low | Check **Self-check** and the data folder's `logs`. Choose a smaller model or reduce context and parallelism. On first install, `-NoVision -NoDraft` or `--no-vision --no-draft` skips optional downloads. |
 | Local chat fails | Check the service or tray, configured port and logs. On Ubuntu server use `sudo journalctl -u llm-server -u llm-caddy -n 100`. |
@@ -118,7 +119,7 @@ See the [Windows options](README.md#windows-one-file-installer-nvidia-gpu), [Lin
 
 **Moving from v1.0.0 to current source** changes the data format from 1 to 2 even though both report `app_version` 1.0.0. Check `app/DATA_FORMAT` in the installation folder. The first write converts each legacy chat. To go back, restore the verified pre-upgrade backup into a separate format 1 installation. Application rollback cannot reverse this conversion. Keep the format 2 data separately to preserve later changes.
 
-1. The installer makes a [backup](README.md#backups) before updating; keep a copy off the machine. The server also backs up every day at 03:00 and keeps 14 (7 on a PC) by default. Model files are excluded.
+1. The installer makes a [backup](README.md#backups) before updating; keep a copy of the whole backup folder off the machine. The server also backs up every day at 03:00 and keeps 14 (7 on a PC) by default. Model files are excluded.
 2. Download the desired release and verify it against that release's checksums. Rerun the installer in the original mode with the same program and data paths. Preserve explicit options such as forced CPU mode. The installer can update the engine as well as the app.
 3. Repeat the health and chat checks. If necessary, follow [application rollback](README.md#restoring-the-previous-application). Rollback needs a compatible previous version and does not restore data; `llm_server.py restore` does ([Backups](README.md#backups)). A first installation has no previous version to restore.
 

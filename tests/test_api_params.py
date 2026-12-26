@@ -120,11 +120,7 @@ def test_bad_requests_are_client_errors(make_server):
     assert s.chat(n=1).is_success
     assert s.chat(logprobs=True).status_code == 400
     assert s.chat(response_format={"type": "xml"}).status_code == 400
-    for ask, empty in (("chat", {"message": {"role": "assistant", "content": ""}}), ("generate", {"response": ""})):
-        for more in ({}, {"messages": [], "prompt": ""}, {"stream": False, "keep_alive": 0}):   # Ollama's way to load a model
-            r = s.post(f"/api/{ask}", json=more).json()
-            assert r.pop("created_at") and r == {"model": "Qwen3-4B.gguf", **empty, "done": True, "done_reason": "load"}
-        assert s.post(f"/api/{ask}", json={"model": "remote/x"}).status_code == 404
+    assert s.post("/api/chat", json={"messages": [], "stream": False}).status_code == 400
     assert s.post("/api/chat", json={"messages": [{"role": "user", "content": "hi"}], "stream": False,
                                      "options": {"seed": 1.5}}).status_code == 400
     assert len(s.engine_requests()) == before + 1  # only the n=1 request reached the engine
@@ -161,6 +157,17 @@ def test_unpaired_surrogates_are_refused(make_server):
     assert r.is_success, r.text  # a whole pair is an ordinary emoji
 
 
+@pytest.mark.parametrize("url", ["https://pictures.example/a.png", "http://127.0.0.1:9/a.png", "file:///etc/hostname",
+                                 "data:text/plain;base64,AAAA"])
+def test_a_picture_is_sent_not_linked(make_server, url):
+    """Only the picture itself is taken, as documented."""
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
+    ask = [{"role": "user", "content": [{"type": "text", "text": "what?"}, {"type": "image_url", "image_url": {"url": url}}]}]
+    r = s.post("/v1/chat/completions", json={"messages": ask})
+    assert r.status_code == 400 and "data:image/" in r.text, r.text
+    assert not s.engine_requests()
+
+
 def test_head_requests(make_server):
     s = make_server()
     for path in ("/", "/login", "/health"):
@@ -171,3 +178,42 @@ def test_head_requests(make_server):
     r = s.client.head("/", headers=away)
     assert r.status_code == 307 and r.headers["location"] == "/login"
     assert s.client.head("/health", headers=away).status_code == s.client.get("/health", headers=away).status_code == 401
+
+
+def test_ollama_invalid_shapes_never_reach_the_engine(make_server):
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "Qwen3-4B.gguf")
+    user = {"role": "user", "content": "hello"}
+    for messages in (1, {}, [user, False], [user, {"content": []}], [user, {"images": "QUJD"}],
+                     [user, {"images": [3]}], [user, {"role": "tool", "tool_name": []}]):
+        r = s.post("/api/chat", json={"messages": messages})
+        assert r.status_code == 400, (messages, r.text)
+    for calls in (1, {}, [None], [{"function": 1}], [{"function": {}}],
+                  [{"function": {"name": "weather", "arguments": []}}],
+                  [{"function": {"name": "weather", "arguments": "invalid"}}]):
+        r = s.post("/api/chat", json={"messages": [user, {"role": "assistant", "tool_calls": calls}]})
+        assert r.status_code == 400, (calls, r.text)
+    for bad in ({"prompt": False}, {"prompt": {}}, {"system": []}, {"images": {}}, {"images": [None]}):
+        r = s.post("/api/generate", json=bad)
+        assert r.status_code == 400, (bad, r.text)
+    for path, body in (("/api/chat", {"messages": [user]}), ("/api/generate", {"prompt": "hello"})):
+        for bad in ({"stream": "false"}, {"stream": 0}, {"options": []}, {"options": False},
+                    {"options": {"num_predict": True}}, {"options": {"num_predict": 1.5}},
+                    {"options": {"num_predict": "2"}}, {"options": {"temperature": False}}):
+            r = s.post(path, json={**body, **bad})
+            assert r.status_code == 400, (path, bad, r.text)
+    assert not s.engine_requests()
+
+
+def test_ollama_load_and_optional_inputs(make_server):
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "Qwen3-4B.gguf", "--max-tokens", "512")
+    load = {"model": "alias", "prompt": None, "system": None, "images": [], "stream": None, "options": None}
+    assert s.post("/api/generate", json=load).json()["done_reason"] == "load"
+    assert s.post("/api/generate", json={**load, "model": "remote/missing"}).status_code == 404
+    assert not s.engine_requests()
+    r = s.post("/api/chat", content='{"messages":[{"content":"hi","images":null}],"stream":null}')
+    assert r.is_success and r.headers["content-type"].startswith("application/x-ndjson")
+    for n, want in ((None, 512), (-2, 512), (-1, 512), (0, 512), (17, 17)):
+        r = s.post("/api/generate", json={"prompt": "hi", "stream": False, "model": "alias",
+                                          "options": {"num_predict": n, "temperature": 0}})
+        assert r.json()["response"] == "Hello from the engine."
+        assert s.engine_requests()[-1]["max_tokens"] == want

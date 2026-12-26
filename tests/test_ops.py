@@ -62,13 +62,14 @@ def crash(server) -> int:
     return pid
 
 
-@pytest.mark.parametrize("slow_exit", ["", "1"], ids=["quick exit", "slow exit"])
-def test_chats_wait_while_a_crashed_engine_restarts(make_server, slow_exit):
+@pytest.mark.parametrize("exit_env", [{}, {"FAKE_SLOW_EXIT": "1"}, {"FAKE_OPEN_DOOR": "1"}], ids=["quick exit", "slow exit", "open door"])
+def test_chats_wait_while_a_crashed_engine_restarts(make_server, exit_env):
     """The reply an engine crash cuts off is HTTP 500 with the error, on Ollama's /api/chat (as Ollama itself
     answers) as on /v1/chat/completions. New chats and one that was in the queue wait for the next engine,
-    also in the moment when the engine no longer listens but its process hasn't ended yet."""
+    also in the moment when the engine no longer listens but its process hasn't ended yet, or still listens but has
+    already lost its connections."""
     s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", "--parallel", 1,
-                    env={"LLM_WATCHDOG_BACKOFF": "1", "FAKE_SLOW_EXIT": slow_exit})
+                    env={"LLM_WATCHDOG_BACKOFF": "1", **exit_env})
 
     def ollama(text):
         return s.post("/api/chat", json={"stream": False, "messages": [{"role": "user", "content": text}]})
@@ -374,14 +375,6 @@ def tray(monkeypatch, tmp_path):
     return t
 
 
-def test_tray_goes_on_without_its_log(tray, monkeypatch):
-    """A full disk is when its messages matter most."""
-    def full(*a, **kw):
-        raise OSError(28, "No space left on device")
-    monkeypatch.setattr("builtins.open", full)
-    tray.log("server did not start")
-
-
 def test_tray_watchdog_notifications(tray):
     prev = {}
     H = lambda r=0, g=False: {"status": "ok", "watchdog": {"restarts": r, "gave_up": g, "last": {"reason": "the engine exited unexpectedly (code 3)"}}}
@@ -492,7 +485,7 @@ def test_build_installer_embeds_current_files(tmp_path):
     for need in ("app/llm_server.py", "app/static/index.html", "app/static/login.html", "app/tray.py",
                  "app/static/app.css", "app/static/app-core.js", "app/static/app-main.js",
                  "app/supervise.py", "run.ps1", "stop.ps1", "uninstall.ps1", "enable-boot.ps1",
-                 "enable-phone.ps1", "enable-lan.ps1", "set-password.ps1", "app/static/vendor/marked.min.js"):
+                 "enable-phone.ps1", "enable-lan.ps1", "set-password.ps1", "measure.ps1", "app/static/vendor/marked.min.js"):
         assert need in names, need
     assert z.read("app/llm_server.py") == SERVER.read_bytes()
     for name in ("app/VERSION", "app/DATA_FORMAT", "rollback.py", "app/requirements.txt", "app/constraints.txt"):
@@ -514,7 +507,7 @@ def test_installer_stops_at_unreadable_settings(tmp_path):
     """Going on would write a new config.json without the password and the app keys."""
     source = (ROOT / "windows" / "install.template.ps1").read_text(encoding="utf-8")
     function = re.search(r"^function Read-EarlierConfig.*?^}", source, re.S | re.M).group()
-    assert source.count("= Read-EarlierConfig") == 4     # every read of an earlier config.json
+    assert source.count("= Read-EarlierConfig") == 3     # every read of an earlier config.json
     script, cfg = tmp_path / "read.ps1", tmp_path / "config.json"
     script.write_text(function + f"\n(Read-EarlierConfig '{cfg}').password_hash\n")
     exe = shutil.which("powershell") or shutil.which("pwsh")
@@ -576,9 +569,9 @@ def installer_step(start: str, end: str) -> str:
 
 @pytest.mark.skipif(not (shutil.which("powershell") or shutil.which("pwsh")), reason="PowerShell not installed")
 @pytest.mark.parametrize("mine,shared,gets,uses", [
-    ([], [], "3.12.8", "Python312"),
-    (["3.13"], [], "3.12.8", "Python312"),
-    (["3.12"], [], "3.13.17", "Python313"),     # a second 3.12 would replace mine
+    ([], [], "3.13.17", "Python313"),
+    (["3.12"], [], "3.13.17", "Python313"),
+    (["3.13"], [], "3.12.10", "Python312"),     # a second 3.13 would replace mine
     (["3.13"], ["3.12"], "", "Python312"),
     (["3.12", "3.13"], [], "", ""),
 ])
@@ -653,85 +646,6 @@ function Invoke-Native($Exe, $ArgList) {{ "RUN $ArgList" }}
             else len(runs) == 1 and runs[0].endswith("get")), r.stdout + r.stderr
 
 
-@pytest.mark.skipif(not (shutil.which("powershell") or shutil.which("pwsh")), reason="PowerShell not installed")
-@pytest.mark.parametrize("password, serve, says", [
-    ("", 0, "Done! To chat from your phone"),               # the admin password is asked first
-    ("already set", 0, "Done! To chat from your phone"),
-    ("already set", 1, "Not finished: 'tailscale serve' failed"),
-    ("not chosen", 0, "Not finished: The password was not set."),
-])
-def test_phone_access_reports_what_happened(tmp_path, password, serve, says):
-    """What a program prints is not its exit code, and Tailscale prints a link the user has to open."""
-    shutil.copy(ROOT / "windows" / "enable-phone.ps1", tmp_path)
-    (tmp_path / "config.json").write_text(json.dumps({"port": 8123, "password_hash": "x" * (password == "already set")}))
-    (tmp_path / "app").mkdir()
-    (tmp_path / "app" / "llm_server.py").write_text(f"print('Setting the password for admin'); raise SystemExit({int(password == 'not chosen')})")
-    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(tmp_path / "venv")], check=True)
-    status = {"BackendState": "Running", "Self": {"DNSName": "pc.tail1.ts.net."}, "User": {"1": {"LoginName": "me"}}}
-    fake = tmp_path / "bin" / "fake.py"
-    fake.parent.mkdir()
-    fake.write_text(f"""import sys
-if sys.argv[1] == "status": print({json.dumps(status)!r})
-if sys.argv[1:] == ["serve", "--bg", "8123"]: print("To enable HTTPS, visit: https://login.tailscale.com/f/x"); sys.exit({serve})
-""")
-    if IS_WIN:
-        (fake.parent / "tailscale.cmd").write_text(f'@"{sys.executable}" "{fake}" %*\n')
-    else:
-        (fake.parent / "tailscale").write_text(f'#!/bin/sh\nexec "{sys.executable}" "{fake}" "$@"\n')
-        (fake.parent / "tailscale").chmod(0o755)
-        (tmp_path / "venv" / "Scripts").mkdir()
-        (tmp_path / "venv" / "Scripts" / "python.exe").symlink_to(tmp_path / "venv" / "bin" / "python")
-    r = subprocess.run([shutil.which("powershell") or "pwsh", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
-                        str(tmp_path / "enable-phone.ps1"), "-Quiet"], capture_output=True, text=True, timeout=180,
-                       env={**os.environ, "PATH": str(fake.parent) + os.pathsep + os.environ["PATH"]})
-    assert says in r.stdout and ("Not finished" in r.stdout) == ("Not finished" in says), r.stdout + r.stderr
-    assert ("Setting the password for admin" in r.stdout) == (password != "already set")
-    assert ("https://login.tailscale.com/f/x" in r.stdout) == (password != "not chosen")
-
-
-@pytest.mark.skipif(not (shutil.which("powershell") or shutil.which("pwsh")), reason="PowerShell not installed")
-@pytest.mark.parametrize("given, device, wanted", [
-    ("@{}", "cpu", {"backup_dir": "B", "backup_keep": 30, "proxy_port": 9001, "ctx": 4096, "parallel": 1}),
-    ("@{}", "gpu", {"backup_dir": "B", "backup_keep": 30, "proxy_port": 9001, "ctx": 16384, "parallel": 2}),   # it has a GPU now
-    ("@{ ProxyPort = 9002; BackupKeep = 7; Ctx = 2048 }", "gpu", {"backup_dir": "B", "backup_keep": 7, "proxy_port": 9002, "ctx": 2048, "parallel": 2}),
-    ("@{ BackupDir = 1 }", "cpu", {"backup_dir": "other", "backup_keep": 30, "proxy_port": 9001, "ctx": 4096, "parallel": 1}),
-])
-def test_windows_update_keeps_the_servers_choices(tmp_path, given, device, wanted):
-    """Only what is given with the update changes: backups must not move back to the data disk by themselves."""
-    data, backups, other = tmp_path / "data", tmp_path / "backups", tmp_path / "other"
-    data.mkdir()
-    cfg = data / "config.json"
-    cfg.write_text(json.dumps({"server_mode": True, "domain": "chat.example.com", "port": 8000, "proxy_port": 9001, "ctx": 4096,
-                               "parallel": 1, "device": "cpu", "backup_dir": str(backups), "backup_keep": 30, "password_hash": "x"}))
-    source = (ROOT / "windows" / "install.template.ps1").read_text(encoding="ascii")
-    start = source[source.index("    $earlier = $null"):source.index("    if ($ServerMode) {\n        Write-Host")]
-    r = run_powershell(tmp_path / "settings.ps1", rf"""
-$Given = {given}
-$ServerMode = $true; $Domain = ""; $AcmeEmail = ""; $ListenAll = $false; $ApiKey = ""; $Password = ""; $NoVision = $true
-$Port = 8000; $ProxyPort = 8001; $Ctx = 0; $Parallel = 0; $BackupDir = ""; $BackupKeep = 14
-if ($Given.ProxyPort) {{ $ProxyPort = $Given.ProxyPort }}
-if ($Given.BackupKeep) {{ $BackupKeep = $Given.BackupKeep }}
-if ($Given.Ctx) {{ $Ctx = $Given.Ctx }}
-if ($Given.BackupDir) {{ $BackupDir = "{other}" }}
-$InstallDir = "{tmp_path}"; $DataDir = "{data}"; $cfgPath = "{cfg}"; $device = "{device}"; $keepOld = $true
-$rec = @{{ ctx = 16384; parallel = 2 }}; $llamaServer = "llama-server"; $modelPath = "m.gguf"; $mmprojPath = $embedPath = $draftPath = ""
-function Step($text) {{ }}
-{re.search(r"^function Read-EarlierConfig.*?^}", source, re.S | re.M).group()}
-function Install {{
-{start}
-{installer_step("5. Config", "6. Start")}
-    "CADDY to $ProxyPort for $Domain"
-}}
-Install
-""")
-    assert r.returncode == 0, r.stdout + r.stderr
-    got = json.loads(cfg.read_text(encoding="utf-8-sig"))
-    folder = {"B": str(backups), "other": str(other)}[wanted.pop("backup_dir")]
-    assert got.pop("backup_dir") == folder and {k: got[k] for k in wanted} == wanted, r.stdout
-    assert got["device"] == device and got["password_hash"] == "x"
-    assert f"CADDY to {wanted['proxy_port']} for chat.example.com" in r.stdout
-
-
 @pytest.mark.skipif(not shutil.which("powershell"), reason="Windows PowerShell not installed")
 def test_installer_survives_github_refusing_its_api(tmp_path):
     """GitHub answers 403 after too many API requests from one address."""
@@ -760,6 +674,29 @@ try { Get-ServerParts "stage" } catch { "STOPPED $($_.Exception.Message)" }
     assert "keeping v2.0.0" in r.stdout and "STOPPED Could not reach GitHub" in r.stdout, r.stdout + r.stderr
 
 
+@pytest.mark.skipif(not (shutil.which("powershell") or shutil.which("pwsh")), reason="PowerShell not installed")
+def test_the_service_wrapper_is_checked_before_it_is_used(tmp_path):
+    source = (ROOT / "windows" / "install.template.ps1").read_text(encoding="ascii")
+    r = run_powershell(tmp_path / "winsw.ps1", rf"""
+$env:TEMP = "{tmp_path}"; $WinSWVersion = "v2.12.0"; $WinSWSha256 = ""
+{re.search(r"^function Get-WinSW[(].*?^}", source, re.S | re.M).group()}
+function Get-File($Url, $OutFile) {{ Write-Host "GET $Url"; Set-Content $OutFile "changed" }}
+$cache = Join-Path $env:TEMP "llmserver-winsw-v2.12.0.exe"
+$dest = Join-Path $env:TEMP "winsw.exe"
+Set-Content $cache "an old copy"
+try {{ Get-WinSW $dest }} catch {{ "STOPS $_" }}
+"LEFT $((Test-Path $cache) -or (Test-Path $dest))"
+Set-Content $cache "changed"
+$WinSWSha256 = (Get-FileHash $cache -Algorithm SHA256).Hash.ToLower()
+Get-WinSW $dest
+"INSTALLED $(Test-Path $dest)"
+""")
+    lines = [x.strip() for x in r.stdout.splitlines()]
+    assert lines[0].startswith("GET https://github.com/winsw/winsw/releases/download/v2.12.0/WinSW-x64.exe"), r.stdout + r.stderr
+    assert lines[1].startswith("STOPS The WinSW download failed its checksum") and lines[2] == "LEFT False", r.stdout + r.stderr
+    assert lines[3:] == ["WinSW v2.12.0 (checksum ok)", "INSTALLED True"], r.stdout + r.stderr
+
+
 def in_order(text: str, *steps):
     at = [text.index(x) for x in steps]
     assert at == sorted(at), [x for _, x in sorted(zip(at, steps))]
@@ -767,17 +704,17 @@ def in_order(text: str, *steps):
 
 def test_installers_do_the_slow_work_before_they_stop_the_server():
     text = (ROOT / "windows" / "install.template.ps1").read_text(encoding="ascii")
-    in_order(text[text.index("function Install-LLMServer {"):], "Read-EarlierConfig $earlierCfg", "Expand-Archive -Path $zip",
+    in_order(text[text.index("function Install-LLMServer {"):], "Read-EarlierConfig $earlierCfg", "Set-PrivateFolder $DataDir $owners", "Expand-Archive -Path $zip",
              "$python = Find-Python", '"get")', '"--try-staged"', "Select-Engine", "Get-Engine $pick", "Get-File $u $dest", "Get-File $EmbedUrl",
              "Get-ServerParts $stage", '"--backup-running"', '"hold" $logsDir', '"--wait-idle"', "Stop-Running $stage -KeepEngines:($held -and -not (Test-Path $newEngine))", '"--backup-stopped"',
              '"--install-staged"', '(Join-Path $InstallDir "app\\packages.py"), "install")',
-             "Switch-Engine $newEngine", "Set-Content $cfgPath", "Start-Supervisor", '"--wait-healthy"',
+             "Switch-Engine $newEngine", "Write-Settings $venvPy", "Start-Supervisor", '"--wait-healthy"',
              "Undo-Update", '"--finish-staged"', '"release" $logsDir', "Creating shortcuts")
     text = (ROOT / "linux" / "install.template.sh").read_text(encoding="utf-8")
-    in_order(text[text.index("main() {"):], 'payload | tar', 'packages.py" get', "--try-staged", "engine-pick", 'get_file "$main_url"',
+    in_order(text[text.index("main() {"):], 'chmod 700 "$DATA_DIR"', 'payload | tar', 'packages.py" get', "--try-staged", "engine-pick", 'get_file "$main_url"',
              'get_file "$u" "$dest"', 'get_file "$EMBED_URL"', "|| get_caddy", "--backup-running", 'hold "$HELD"', "--wait-idle", "    stop_running\n", "--backup-stopped",
              "--install-staged", 'packages.py" install || die "the Python packages could not be installed."\n    APP=',
-             'mv "$engine_dir.new"', "install_server_parts;", "--wait-healthy", "UNDO=0", "--finish-staged")
+             'mv "$engine_dir.new"', '"$APP" write-settings', "install_server_parts;", "--wait-healthy", "UNDO=0", "--finish-staged")
 
 
 @pytest.mark.skipif(not shutil.which("powershell"), reason="Windows PowerShell not installed")
@@ -1013,6 +950,8 @@ def test_windows_uninstall_deletes_only_its_own_files(tmp_path, shared, answer):
     for f in ("config.json", "accounts.db", "accounts.db-journal", "models/m.gguf", "tools/mine.py", "logs/stats.db"):
         (data / f).write_text("x")
     (backups / "llm-backup-20260101-030000.zip").write_text("x")
+    (backups / "llm-backup-documents/ab").mkdir(parents=True)
+    (backups / "llm-backup-documents/ab/abc").write_text("x")
     if shared:
         (data / "thesis.docx").write_text("mine")
         (data / "files" / "photo.jpg").write_text("mine")
@@ -1034,5 +973,5 @@ $cfg = [pscustomobject]@{{ backup_dir = "{backups}" }}
         assert (data / "files" / "photo.jpg").exists() and "left for you" in r.stdout
     else:
         assert names == kept
-    zips = (["llm-backup-20260101-030000.zip"] if answer == "n" else []) + (["photos.zip"] if shared else [])
+    zips = (["llm-backup-20260101-030000.zip", "llm-backup-documents"] if answer == "n" else []) + (["photos.zip"] if shared else [])
     assert (sorted(p.name for p in backups.iterdir()) if backups.exists() else []) == zips

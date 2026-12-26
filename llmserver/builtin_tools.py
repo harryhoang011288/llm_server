@@ -1,9 +1,9 @@
-"""Starter tools: calculator, get_datetime, read_url."""
+"""Starter tools: calculator, get_datetime, read_url. The one for SQL Server tables is in sql_tool.py."""
 
 import re
 from typing import List
 
-from . import state as shared
+from . import sql_tool, state as shared
 from .workers import document
 from .tools import Tool
 from .websearch import html_to_text
@@ -77,7 +77,7 @@ def calculate(expr: str):
     text = text.replace("^", "**").replace("\u00d7", "*").replace("\u00f7", "/").replace("\u2212", "-")
     _check_dots(text)
     text = _drop_thousands(text)
-    text = re.sub(r"(\d+(?:\.\d+)?)\s*%(?!\s*[\d(a-z])", r"percent(\1)", text)
+    text = re.sub(r"(\d+(?:\.\d+)?)\s*%(?!\s*[\d(a-z])", r"(\1/100)", text)  # 15% -> (15/100)
     tree = ast.parse(text, mode="eval")
     if sum(1 for _ in ast.walk(tree)) > 300:
         raise ValueError("expression too complex")
@@ -91,12 +91,6 @@ def calculate(expr: str):
             raise ValueError("the result is too large")
         return v
 
-    def share(n):
-        """15%, or a sum of such numbers."""
-        if isinstance(n, ast.BinOp) and isinstance(n.op, (ast.Add, ast.Sub)):
-            return share(n.left) and share(n.right)
-        return isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "percent"
-
     def ev(n):
         if isinstance(n, ast.Expression):
             return ev(n.body)
@@ -107,11 +101,6 @@ def calculate(expr: str):
             return v if isinstance(n.op, ast.UAdd) else -v
         if isinstance(n, ast.BinOp) and type(n.op) in bins:
             a, b = ev(n.left), ev(n.right)
-            # 200 + 15% is 230 on a calculator and 200.15 in a spreadsheet. For 1 + 15% they agree.
-            if isinstance(n.op, (ast.Add, ast.Sub)) and share(n.right) and not share(n.left) and a != 1:
-                sign = "+" if isinstance(n.op, ast.Add) else "-"
-                raise ValueError(f"unclear {sign} {b * 100:.12g}%: write (...) * (1 {sign} {b:.12g}) for {b * 100:.12g}% "
-                                 f"{'more' if sign == '+' else 'less'}, or {sign} {b:.12g} for that number itself")
             if isinstance(n.op, ast.Pow):
                 if abs(b) > 10000 or (abs(a) > 1 and abs(b) * math.log10(abs(a)) > 1000):
                     raise ValueError("the result is too large")
@@ -121,8 +110,6 @@ def calculate(expr: str):
         if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and not n.keywords:
             name = n.func.id
             args = [ev(a) for a in n.args]
-            if name == "percent" and len(args) == 1:
-                return args[0] / 100
             if name in ("abs", "min", "max", "round") and args:
                 return check({"abs": abs, "min": min, "max": max, "round": round}[name](*args))
             if name in _CALC_FUNCS:
@@ -162,14 +149,21 @@ def _tool_datetime(args, ctx):
             f"({name}, {off}). ISO 8601: {now.isoformat(timespec='seconds')}")
 
 
+# "setup.py" is a file, unless it's written as a link. (.pl and .cc aren't here: they are mostly sites.)
+FILE_ENDINGS = ("md", "py", "rs", "sh", "zip", "mov")
+
+
 def hosts_in(text: str) -> set:
     """Host names mentioned in a text (links and bare domains like example.com)."""
     out = {m.group(1).strip("[]").lower() for m in re.finditer(r"(?i)\bhttps?://(\[[0-9a-f:.]+\]|[^/\s:?#\[\]\"'<>]+)", text or "")}
     # Whole runs first, then a check of each: one regex for both retries from every dot of a long run.
-    for run in re.findall(r"(?i)[a-z0-9.-]+", text or ""):
+    for run in re.findall(r"(?i)(?://)?[a-z0-9.-]+/?", text or ""):
         if "." in run and len(run) <= 300:  # a host name has at most 253 characters
             for m in re.finditer(r"(?i)\b((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62})\b", run):
-                out.add(m.group(1).lower())
+                host = m.group(1).lower()
+                link = run.startswith("//") or host.startswith("www.") or run[m.end():] == "/"
+                if link or host.rsplit(".", 1)[1] not in FILE_ENDINGS:
+                    out.add(host)
     return out
 
 
@@ -242,4 +236,5 @@ def builtin_tools() -> List[Tool]:
                  "type": "string", "description": "The full link, starting with http:// or https://"}},
               "required": ["url"]},
              _tool_read_url, timeout=20, max_output=6000, requires="web"),
+        sql_tool.tool(),
     ]

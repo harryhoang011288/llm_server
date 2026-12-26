@@ -29,6 +29,7 @@ FILES = {  # path inside the install folder -> source
     "run.sh": os.path.join(HERE, "run.sh"),
     "stop.sh": os.path.join(HERE, "stop.sh"),
     "set-password.sh": os.path.join(HERE, "set-password.sh"),
+    "measure.sh": os.path.join(HERE, "measure.sh"),
     "uninstall.sh": os.path.join(HERE, "uninstall.sh"),
 }
 
@@ -50,9 +51,11 @@ def build() -> str:
     out = template.replace("__PAYLOAD__", b64).replace("\r\n", "\n")
     os.makedirs(os.path.join(ROOT, "dist"), exist_ok=True)
     dest = os.path.join(ROOT, "dist", "install.sh")
-    with open(dest, "w", encoding="utf-8", newline="\n") as f:
+    part = f"{dest}.{os.getpid()}"      # then in one step: a test may be running the old one
+    with open(part, "w", encoding="utf-8", newline="\n") as f:
         f.write(out)
-    os.chmod(dest, 0o755)
+    os.chmod(part, 0o755)
+    os.replace(part, dest)
     return dest
 
 

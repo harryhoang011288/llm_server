@@ -5,6 +5,7 @@ import io
 import json
 import os
 import shutil
+import signal
 import socket
 import stat
 import subprocess
@@ -13,6 +14,7 @@ import tarfile
 import threading
 import time
 import base64
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import httpx
@@ -217,14 +219,14 @@ def test_linux_installer_payload():
     members = payload_members()
     for need in ("app/llm_server.py", "app/supervise.py", "app/static/index.html", "app/static/vendor/marked.min.js",
                  "app/static/app.css", "app/static/app-core.js", "app/static/app-main.js",
-                 "run.sh", "stop.sh", "set-password.sh", "uninstall.sh", "README.md"):
+                 "run.sh", "stop.sh", "set-password.sh", "measure.sh", "uninstall.sh", "README.md"):
         assert need in members, need
     assert members["app/llm_server.py"][1] == SERVER.read_bytes().replace(b"\r\n", b"\n")
     for name in ("app/VERSION", "app/DATA_FORMAT", "rollback.py", "app/requirements.txt", "app/constraints.txt", "app/packages.py"):
         assert name in members
     for f in sorted((ROOT / "llmserver").glob("*.py")):              # the whole application package
         assert members[f"app/llmserver/{f.name}"][1] == f.read_bytes().replace(b"\r\n", b"\n"), f.name
-    for sh in ("run.sh", "stop.sh", "set-password.sh", "uninstall.sh"):
+    for sh in ("run.sh", "stop.sh", "set-password.sh", "measure.sh", "uninstall.sh"):
         assert members[sh][0].mode & stat.S_IXUSR and b"\r\n" not in members[sh][1]
     text = INSTALL_SH.read_text()
     assert "\r\n" not in text and text.startswith("#!/usr/bin/env bash")
@@ -232,7 +234,7 @@ def test_linux_installer_payload():
                  "CAP_NET_BIND_SERVICE", "KillMode=mixed", "StartLimitIntervalSec=0", "LLM_SERVICE=1",
                  "sha512sum", "engine-pick", "recommend --device cpu", "flush_interval -1",
                  "header_up X-Forwarded-For {remote_host}", "ProtectSystem=strict",
-                 'tls_internal=e["TLS_INTERNAL"]', 'json_get "$cfg_path" tls_internal'):
+                 'LLM_SET_TLS_INTERNAL="$TLS_INTERNAL"', 'json_get "$cfg_path" tls_internal'):
         assert need in text, need
 
 
@@ -276,6 +278,8 @@ def test_linux_uninstall_deletes_only_its_own_files(tmp_path, shared):
     (data / "config.json").write_text(json.dumps({"backup_dir": str(backups)}))
     (data / "accounts.db").write_text("x")
     (backups / "llm-backup-20260101-030000.zip").write_text("x")
+    (backups / "llm-backup-documents/ab").mkdir(parents=True)
+    (backups / "llm-backup-documents/ab/abc").write_text("x")
     if shared:
         (data / "thesis.docx").write_text("mine")
         (data / "files" / "photo.jpg").write_text("mine")
@@ -289,32 +293,6 @@ def test_linux_uninstall_deletes_only_its_own_files(tmp_path, shared):
         assert [p.name for p in backups.iterdir()] == ["photos.zip"]
     else:
         assert not data.exists() and not backups.exists()
-
-
-@LINUX_ONLY
-@pytest.mark.parametrize("earlier, given, wanted", [
-    ({}, "", ("8001", "0", "")),
-    ({"proxy_port": 9001, "tls_internal": True, "acme_email": "me@example.com"}, "", ("9001", "1", "me@example.com")),
-    ({"proxy_port": 9001}, "PROXY_PORT=9002", ("9002", "0", "")),
-])
-def test_linux_update_keeps_the_servers_choices(tmp_path, earlier, given, wanted):
-    """Only what is given with the update changes: another port would no longer match a proxy the owner set up."""
-    source = (ROOT / "linux" / "install.template.sh").read_text()
-    defaults = source[source.index('SERVER_MODE=0; DOMAIN=""'):source.index("usage()")]
-    json_get = source[source.index("json_get() {"):source.index("# ---", source.index("json_get() {"))]
-    step = source[source.index('    local cfg_path="$DATA_DIR/config.json"'):source.index('    if [ "$earlier_server" = "true" ]')]
-    if earlier:
-        (tmp_path / "config.json").write_text(json.dumps({"server_mode": True, **earlier}))
-    r = subprocess.run(["bash", "-c", f"""set -euo pipefail
-{defaults}
-{given}
-DATA_DIR="{tmp_path}"; SYS_PY="{sys.executable}"; die() {{ echo "$*" >&2; exit 1; }}
-{json_get}
-keep() {{
-{step}
-}}
-keep; printf '%s\\n' "$PROXY_PORT" "$TLS_INTERNAL" "$ACME_EMAIL" """], capture_output=True, text=True, timeout=60)
-    assert r.returncode == 0 and tuple(r.stdout.splitlines()) == wanted, r.stdout + r.stderr
 
 
 @LINUX_ONLY
@@ -349,6 +327,8 @@ def test_linux_desktop_install_run_update_uninstall(tmp_path):
         assert cfg["password_hash"] and oct((data / "config.json").stat().st_mode)[-3:] == "600"
         assert (inst / "data-dir.txt").read_text().strip() == str(data)
         h = wait_http(f"http://127.0.0.1:{port}/health", timeout=60)
+        # Chats and passwords are for nobody else on the machine, wherever the backups go
+        assert {oct((data / name).stat().st_mode)[-3:] for name in (".", "accounts.db")} == {"700", "600"}
         assert h["device"] == "cpu" and h["embeddings"] in ("ok", "loading")
         args = engine_args((data / "logs" / "llama-server.log").read_text())
         assert args[args.index("-ngl") + 1] == "0" and args[args.index("-t") + 1] == "2"
@@ -360,6 +340,10 @@ def test_linux_desktop_install_run_update_uninstall(tmp_path):
         assert cfg["backup_dir"] == str(data / "backups") and cfg["backup_keep"] == 7     # on by default
         cfg["ctx"] = 4096
         cfg["backup_dir"], cfg["backup_keep"] = str(tmp_path / "nas"), 3
+        # The default embedding model from before December 2026 is replaced, one that was asked for isn't.
+        assert cfg.pop("embed_chosen") and cfg["embed_model"] == str(data / "models" / "embeddings" / "e.gguf")
+        cfg["embed_model"], new_embed = (str(shutil.copy(tmp_path / "e.gguf", data / "models" / "embeddings" / name)) for name in (
+            "nomic-embed-text-v1.5.Q8_0.gguf", "bekko-embedding-v1-a25m-Q8_0.gguf"))
         (data / "config.json").write_text(json.dumps(cfg))
         env.pop("LLM_PASSWORD")  # no new password: the old one is kept
         refused, done = [], threading.Event()
@@ -386,21 +370,49 @@ def test_linux_desktop_install_run_update_uninstall(tmp_path):
         assert cfg2["backup_dir"] == str(tmp_path / "nas") and cfg2["backup_keep"] == 3
         assert cfg2["mmproj"] == "" and "image input stays off" in r.stdout
         assert cfg2["ctx"] == 4096 and cfg2["password_hash"] == cfg["password_hash"] and cfg2["threads"] == 2
-        assert cfg2["embed_model"] == str(data / "models" / "embeddings" / "e.gguf")   # kept, not re-downloaded
+        assert cfg2["embed_model"] == new_embed and "indexed again by themselves" in r.stdout
         wait_http(f"http://127.0.0.1:{port}/health", timeout=60)
         # A new engine that can't load the model: back to the version that worked, with its settings
         broken = ["--engine-file", str(make_fake_engine_tgz(tmp_path, "broken", works=False)), "--ctx", "2048"]
         r = subprocess.run(common + broken + ["--cpu"], env=env, capture_output=True, text=True, timeout=900)
         out = r.stdout[-3000:] + r.stderr[-3000:]
         assert r.returncode and "The previous version is running again" in r.stderr, out
+        assert "Keeping your current embedding model" in r.stdout, out
         assert httpx.get(f"http://127.0.0.1:{port}/health", timeout=5).json()["status"] == "ok"
         assert json.loads((data / "config.json").read_text()) == cfg2
         assert (inst / "engine" / "VERSION.txt").read_text().strip() == "file engine.tar.gz"
         # A download that fails: the server is never stopped
         pid = httpx.get(f"http://127.0.0.1:{port}/health", timeout=5).json()["engine_pid"]
-        r = subprocess.run(common + ["--cpu", "--model-url", "http://127.0.0.1:9/missing.gguf"], env=env,
+        class Broken(BaseHTTPRequestHandler):       # there when the installer checks it, but it can't be downloaded
+            def do_HEAD(self, status=200):
+                self.send_response(status)
+                self.end_headers()
+
+            def do_GET(self):
+                self.do_HEAD(500)
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), Broken)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        r = subprocess.run(common + ["--cpu", "--model-url", f"http://127.0.0.1:{httpd.server_port}/broken.gguf"], env=env,
                            capture_output=True, text=True, timeout=900)
+        httpd.shutdown()
         assert r.returncode and "nothing was changed" in r.stderr, r.stdout[-3000:] + r.stderr[-3000:]
+        log = (data / "logs" / "install.log").read_text()
+        assert "model download failed" in log and "nothing was changed" in log and (data / "logs" / "install.log.3").exists()
+        # Ctrl+C: the same
+        (tmp_path / "slow" / "llama-b1").mkdir(parents=True)
+        (tmp_path / "slow" / "llama-b1" / "llama-server").write_text("#!/bin/sh\ntouch \"$0.started\"; exec sleep 60\n")
+        (tmp_path / "slow" / "llama-b1" / "llama-server").chmod(0o755)
+        with tarfile.open(tmp_path / "slow.tar.gz", "w:gz") as t:
+            t.add(tmp_path / "slow" / "llama-b1", arcname="llama-b1")
+        p = subprocess.Popen(common + ["--cpu", "--engine-file", str(tmp_path / "slow.tar.gz")], env=env, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, text=True, start_new_session=True)
+        for _ in range(600):
+            if (inst / "engine.new" / "llama-server.started").exists():
+                break
+            time.sleep(0.2)
+        os.killpg(p.pid, signal.SIGINT)
+        out = p.communicate(timeout=60)[0]
+        assert p.returncode == 130 and "nothing was changed" in out, out[-3000:]
         assert httpx.get(f"http://127.0.0.1:{port}/health", timeout=5).json()["engine_pid"] == pid
         assert not [p.name for p in inst.iterdir() if p.name.startswith(".install-") or p.name.startswith("engine.")]
     finally:

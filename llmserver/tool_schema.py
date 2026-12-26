@@ -4,68 +4,53 @@ import re
 import zipfile
 from copy import deepcopy
 
-from .extract import _decode_text
+from . import office_sorting
+from .office_intent import allow_writers
 from .tool_routing import _EXPORT, _FILTER, _VIEW, _latest
-from .table_scope import _TOTAL, sheet_mentions, resolve
-
-# These ask for a result per group, a comparison or an order. One total can't answer them.
-_GROUPS = re.compile(r"\b(?:by|per|each|every|across|among|between|versus|vs|than|which|who|whose|compar\w+|rank\w*|split|"
-                     r"break ?down|broken down|share|proportion|percent\w*|highest|lowest|largest|smallest|biggest|most|"
-                     r"least|best|worst|above|below|theo|từng|mỗi|các|giữa|nào|ai|hơn|so sánh|so với|xếp hạng|nhất|"
-                     r"t[ỷỉ] trọng|t[ỷỉ] lệ|phần trăm|chiếm|trên mức|dưới mức)\b|%")
+from .raw_files import check_zip, decode_text
+from .table_scope import sheet_mentions, resolve
 
 
 def _metadata(file, current="", prior=""):
-    """(sheets, columns and numeric columns of the sheet in question, column names of all sheets).
-    Only inspect small originals. Never expand a whole workbook for a hint."""
+    """Only inspect small originals. Never expand a whole workbook for a hint."""
     from office_tools import analyze_table as table
 
     data = file.read()
     if file.name.lower().endswith((".xlsx", ".xlsm")):
         import openpyxl
 
-        table._check_zip(file.name, data)
+        check_zip(file.name, data)
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             if sum(i.file_size for i in archive.infolist()) > 4_000_000:
-                return [], [], [], []
+                return [], [], []
         book = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True, keep_links=False)
         try:
             sheets = [ws.title for ws in book.worksheets]
             selected = sheet_mentions(sheets, current) or sheet_mentions(sheets, prior)
-            tops, headers = {}, []
-            for ws in book.worksheets[:20]:
-                ws.reset_dimensions()
-                tops[ws.title] = top = list(ws.iter_rows(max_row=11, max_col=25, values_only=True))
-                headers += _names(top)
             if len(sheets) != 1 and len(selected) != 1:
-                return sheets, [], [], headers
-            rows = tops.get(selected[0] if selected else sheets[0], [])
+                return sheets, [], []
+            ws = book[selected[0]] if selected else book.worksheets[0]
+            ws.reset_dimensions()
+            rows = list(ws.iter_rows(max_row=11, max_col=25, values_only=True))
         finally:
             book.close()
     else:
         sheets = []
-        rows, _ = table._rows_from_csv(_decode_text(data))
-        headers = _names(rows[:11])
+        rows, _ = table._rows_from_csv(decode_text(data))
     if not rows or table._header(rows) != 0:
-        return sheets, [], [], headers
+        return sheets, [], []
     header = list(rows[0])
     while header and header[-1] is None:
         header.pop()
     if (not header or len(header) > 24 or any(not isinstance(v, str) or not v.strip() for v in header)
             or any(any(v is not None for v in row[len(header):]) for row in rows[1:11])):
-        return sheets, [], [], headers
+        return sheets, [], []
     columns = [v.strip() for v in header]
     if len(set(v.casefold() for v in columns)) != len(columns):
-        return sheets, [], [], headers
+        return sheets, [], []
     numeric = [name for i, name in enumerate(columns)
-               if not re.fullmatch(r"(?i)stt|tt|số thứ tự|no\.?|#|id|(?:mã|code)\b.*|.*[ _]id", name) and any(table._num(row[i], eu) is not None for row in rows[1:11] if i < len(row) for eu in (False, True))]
-    return sheets, columns, numeric, headers
-
-
-def _names(rows):
-    from office_tools.analyze_table import _header
-
-    return [v for v in rows[_header(rows)] if isinstance(v, str) and len(v.strip()) > 1] if rows else []
+               if any(table._num(row[i], eu) is not None for row in rows[1:11] if i < len(row) for eu in (False, True))]
+    return sheets, columns, numeric
 
 
 def _enum(field, names):
@@ -83,55 +68,18 @@ def _operation(text):
         text = parts[1]
     if re.search(r"\b(then|rồi|sau đó)\b", text):
         return None
-    group = re.search(r"\b(group by|nhóm theo|theo từng(?! cột))\b", text)
+    group = re.search(r"\b(group by|nhóm theo|theo từng)\b", text)
     top = re.search(r"\btop \d+\b", text)
-    total = _TOTAL.search(text) or re.search(r"\b(count|đếm)\b", text)
+    total = re.search(r"\b(sum|total|average|count|tổng|trung bình|đếm)\b", text)
     if _FILTER.search(text) and _VIEW.search(text) and not _EXPORT.search(text):
         return None if group or top or total else "rows"
     if group and not top:
         return "group"
     if top and not (total or group):
         return "top"
-    if total and not top and not _GROUPS.search(text) and not re.search(r"\b(and|và)\b", text):
+    if total and not top and not re.search(r"\b(by|per|theo|each|mỗi|and|và)\b", text):
         return "total"
     return None
-
-
-def _inspection_spec(spec, text, files):
-    """Keep a later step's sheet name out of a whole-workbook inspection."""
-    parts = re.split(r"\b(?:then|rồi|sau đó)\b", text, maxsplit=1)
-    if len(parts) != 2 or not parts[1].strip():
-        return spec
-    first = parts[0].strip(" ,;.")
-    for file in files:
-        if not file.name.lower().endswith(".xlsx"):
-            continue
-        name = re.escape(" ".join(file.name.casefold().split()))
-        # Match the whole clause. A sheet qualifier or an unclear request
-        # leaves both fields available to the model.
-        if re.fullmatch(r"(?:(?:first )?inspect (?:the workbook )?|xem cấu trúc (?:tệp )?)"
-                        rf'["\x27]?{name}["\x27]?(?: trước)?', first):
-            fn = spec["function"]
-            schema = fn["parameters"] = deepcopy(fn["parameters"])
-            schema["properties"].pop("sheet", None)
-            fn["description"] = "Inspect the entire XLSX workbook. Return the structure of all sheets."
-            break
-    return spec
-
-
-def _template_spec(spec):
-    fn = spec["function"]
-    schema = fn["parameters"] = deepcopy(fn["parameters"])
-    props = schema.get("properties", {})
-    if "language" not in props:
-        return spec
-    props["language"]["description"] = (
-        "Language of the workbook labels. Use the requested output language, even if the user "
-        "writes in another language. Otherwise match the request (English=en, tiếng Việt=vi)."
-    )
-    if "format" in props:
-        props["format"]["description"] = "Number format. Omit unless the user specifies one."
-    return spec
 
 
 def _calculator_spec(spec, text):
@@ -185,12 +133,13 @@ def server_spec(tool, messages, ctx, scope=None):
     spec = tool.spec()
     if tool.source != "built-in":
         return spec
-    if tool.name == "excel_template":
-        return _template_spec(spec)
     if tool.name == "calculator":
         return _calculator_spec(spec, _latest(messages))
-    if tool.name == "inspect_workbook":
-        return _inspection_spec(spec, _latest(messages), getattr(ctx, "files", ()))
+    if tool.requires == "database" and messages and not allow_writers(_latest(messages)):
+        # Do not tempt the model with a file when nobody asked for one.
+        fn = spec["function"]
+        fn["parameters"] = {**fn["parameters"], "properties": {k: v for k, v in fn["parameters"]["properties"].items() if k != "excel"}}
+        return spec
     if tool.name != "analyze_table":
         return spec
     files = _files(ctx)
@@ -217,8 +166,8 @@ def server_spec(tool, messages, ctx, scope=None):
         if not op and not scope.header_hint and not re.search(r"\b(pivot|top|count|đếm|period|month|year|tháng|năm)\b", text):
             if re.search(r"\b(group by|nhóm theo)\b", text):
                 op = "group"
-            elif _TOTAL.search(text) and not _GROUPS.search(text) and not re.search(
-                    r"\b(group|nhóm|then|rồi|sau đó)\b", text):
+            elif re.search(r"\b(sum|total|average|tổng|trung bình)\b", text) and not re.search(
+                    r"\b(by|per|group|nhóm|theo từng|mỗi|then|rồi|sau đó)\b", text):
                 op = "total"
         for field in ("file", "sheet", "column"):
             _enum(props[field], scope.choices.get(field, []))
@@ -227,8 +176,7 @@ def server_spec(tool, messages, ctx, scope=None):
         if op == "group":
             required.add("by")
             # Numeric sorting cannot express a requested sequence of named groups.
-            if not re.search(r"\b(sort|rank|asc|desc|ascending|descending|lowest|highest|smallest|largest|"
-                             r"top|bottom|sắp xếp|tăng dần|giảm dần|cao nhất|thấp nhất)\b", text):
+            if not re.search(r"\b(sort|rank|sắp xếp|xếp hạng)\b", text) and not office_sorting.named(text):
                 props.pop("order", None)
         if op in ("total", "group") and not re.search(r"\b(count|đếm)\b", text):
             required.add("column")
@@ -240,7 +188,7 @@ def server_spec(tool, messages, ctx, scope=None):
         keep = set(("file sheet column where operation " + keys[op]).split())
         if scope:
             keep.update(("range", "header_rows"))
-        if op == "rows" and not re.search(r"\b(sort|order|ascending|descending|sắp xếp|tăng dần|giảm dần)\b", text):
+        if op == "rows" and not re.search(r"\b(sort|order|sắp xếp)\b", text) and not office_sorting.named(text):
             # Passing a column to the rows operation sorts the result.
             keep.difference_update(("column", "order"))
         props = schema["properties"] = {k: v for k, v in props.items() if k in keep}
@@ -256,7 +204,7 @@ def server_spec(tool, messages, ctx, scope=None):
             fn["description"] += " Use where for filters. Return matching rows without exporting a file."
     if not scope and len(files) == 1 and 0 < getattr(files[0], "size", 0) <= 512_000:
         try:
-            sheets, columns, _, _ = _metadata(files[0])
+            sheets, columns, _ = _metadata(files[0])
         except Exception:
             # Hints are optional. The actual tool reports unreadable or expired files.
             return spec

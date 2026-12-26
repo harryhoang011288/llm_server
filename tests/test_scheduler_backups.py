@@ -4,8 +4,9 @@ import threading
 
 import pytest
 
+from llmserver import scheduler as scheduling
 from llmserver.backups import Backups
-from llmserver.scheduler import QueueFull, Scheduler, _BUFFER_SIZE
+from llmserver.scheduler import QueueFull, Scheduler
 
 
 def test_zero_queue_allows_idle_slots_only():
@@ -27,15 +28,17 @@ def test_zero_queue_allows_idle_slots_only():
     asyncio.run(run())
 
 
-def test_slow_consumer_limits_production_and_close_unblocks_worker():
+def test_slow_consumer_limits_production_and_close_unblocks_worker(monkeypatch):
+    size = 64
+    monkeypatch.setattr(scheduling, "_BUFFER_SIZE", size)
     full = threading.Event()
     finished = threading.Event()
 
     class Backend:
         def stream(self, messages, cancel):
             try:
-                for i in range(_BUFFER_SIZE * 3):
-                    if i == _BUFFER_SIZE + 1:
+                for i in range(size * 3):
+                    if i == size + 1:
                         full.set()
                     yield i
             finally:
@@ -50,7 +53,7 @@ def test_slow_consumer_limits_production_and_close_unblocks_worker():
         await asyncio.wait_for(stream.aclose(), timeout=3)
         assert finished.is_set()
         assert scheduler.active == 0
-        assert [x async for x in scheduler.stream([])] == list(range(_BUFFER_SIZE * 3))
+        assert [x async for x in scheduler.stream([])] == list(range(size * 3))
 
     asyncio.run(run())
 

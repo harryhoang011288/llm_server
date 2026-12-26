@@ -31,7 +31,7 @@
 #                          install folder (desktop) or /var/lib/llm-server (server)
 #   --port <n>             default 8000 (on a server only reachable from the VM itself)
 #   --ctx <n>              context length (default: from GPU memory / RAM; kept on updates)
-#   --parallel <1|2|3|4>     replies at once (default: from GPU memory / RAM; kept on updates)
+#   --parallel <1..4|6|8>  replies at once (default: from GPU memory / RAM; kept on updates)
 #   --cpu                  run the engine on the processor even if there is an NVIDIA GPU
 #   --threads <n>          CPU threads for the engine (default: llama.cpp's choice)
 #   --model-url <url>      a different .gguf to download
@@ -51,6 +51,7 @@
 #   --no-backup            don't back up the data before an update
 #   --engine-tag <bNNNN>   a llama.cpp release tag (default: the tested release)
 #   --engine-file <tgz>    use a llama.cpp Linux build you already downloaded (no GitHub needed)
+#   --check-only           only check this machine (disk space, ports, downloads...) and change nothing
 #   Server mode:
 #   --server-mode          systemd services behind Caddy (HTTPS on ports 80/443)
 #   --domain <name>        the public name, e.g. chat.example.com (its DNS A record -> this VM)
@@ -63,21 +64,24 @@
 #   --no-systemd           don't use systemd even if it is running (start with run.sh)
 #
 # Running it again updates the server and the engine, and keeps your model and data.
+# What it prints is kept in <data>/logs/install.log, without the password and the API key.
 
 set -euo pipefail
 umask 022
 
 # ------------------------------------------------------------------ options
 
-SERVER_MODE=0; DOMAIN=""; ACME_EMAIL=""; TLS_INTERNAL=0; PROXY_PORT=""
+SERVER_MODE=0; DOMAIN=""; ACME_EMAIL=""; TLS_INTERNAL=0; PROXY_PORT=8001
 INSTALL_DIR=""; DATA_DIR=""; PORT=8000; CTX=""; PARALLEL=""; FORCE_CPU=0; THREADS=""
 MODEL_URL=""; MODEL_FILE=""; VISION_URLS=(); EMBED_FILE=""
-EMBED_URL="https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/main/nomic-embed-text-v1.5.Q8_0.gguf"
+EMBED_URL="https://huggingface.co/hotchpotch/bekko-embedding-v1-a25m-GGUF/resolve/e66a79ccc629ecce20a9c54c55bf3d5a8d7a4b13/bekko-embedding-v1-a25m-Q8_0.gguf"
+EMBED_BEFORE="nomic-embed-text-v1.5.Q8_0.gguf"   # the default until December 2026: mainly for English, so an update replaces it
 EMBED_URL_SET=0; NO_MODEL=0; NO_VISION=0; NO_DRAFT=0; NO_EMBEDDINGS=0; API_KEY=""; API_KEY_SET=0; PASSWORD="${LLM_PASSWORD:-}"
 LISTEN_ALL=0; NO_SERVICE=0; BACKUP_DIR=""; BACKUP_KEEP=""; NO_BACKUP=0; PORT_SET=0
-ENGINE_TAG=""; ENGINE_FILE=""; CADDY_VERSION=""; CADDY_FILE=""; NO_SYSTEMD=0
+ENGINE_TAG=""; ENGINE_FILE=""; CADDY_VERSION=""; CADDY_FILE=""; NO_SYSTEMD=0; CHECK_ONLY=0
+GIVEN=("$@")
 
-usage() { sed -n '2,62p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,67p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; }
 
 need_value() { [ $# -ge 2 ] && [ -n "$2" ] || { echo "Option $1 needs a value." >&2; exit 2; }; }
 while [ $# -gt 0 ]; do
@@ -115,6 +119,7 @@ while [ $# -gt 0 ]; do
         --engine-file) need_value "$@"; ENGINE_FILE="$2"; shift ;;
         --caddy-file) need_value "$@"; CADDY_FILE="$2"; shift ;;
         --no-systemd) NO_SYSTEMD=1 ;;
+        --check-only) CHECK_ONLY=1 ;;
         -h|--help) usage; exit 0 ;;
         *) echo "Unknown option: $1 (see --help)" >&2; exit 2 ;;
     esac
@@ -123,7 +128,8 @@ done
 
 # ------------------------------------------------------------------ helpers
 
-if [ -t 1 ]; then C_STEP=$'\e[36m'; C_WARN=$'\e[33m'; C_OK=$'\e[32m'; C_ERR=$'\e[31m'; C_OFF=$'\e[0m'
+TTY=0; [ ! -t 1 ] || TTY=1
+if [ "$TTY" = 1 ]; then C_STEP=$'\e[36m'; C_WARN=$'\e[33m'; C_OK=$'\e[32m'; C_ERR=$'\e[31m'; C_OFF=$'\e[0m'
 else C_STEP=""; C_WARN=""; C_OK=""; C_ERR=""; C_OFF=""; fi
 step() { echo; echo "${C_STEP}==> $*${C_OFF}"; }
 info() { echo "    $*"; }
@@ -138,7 +144,7 @@ abspath() { case "$1" in /*) printf '%s\n' "$1" ;; *) printf '%s/%s\n' "$(pwd)" 
 # Downloads with resume support; fails if the server says no.
 get_file() {
     local url="$1" out="$2" part="$2.part" show="-sS"
-    [ -t 1 ] && show="--progress-bar"
+    [ "$TTY" = 1 ] && show="--progress-bar"
     if ! curl -L --fail --retry 3 --retry-delay 2 $show -C - -o "$part" "$url"; then
         [ -s "$part" ] || { rm -f "$part"; return 1; }   # nothing came: not available
         info "Download interrupted, retrying from the start..."
@@ -191,9 +197,212 @@ print("" if v is None else (str(v).lower() if isinstance(v, bool) else v))
 PY
 }
 
+# ------------------------------------------------------------------ install log
+
+# Everything on the screen, with the time and without colors, the password, the API key and what follows "?" in a link.
+log_lines() {
+    local line secret
+    while IFS= read -r line || [ -n "$line" ]; do
+        line=${line%$'\r'}; line=${line##*$'\r'}      # a progress bar: only how it ended
+        while [[ "$line" =~ $'\e'\[[0-9\;]*m ]]; do line=${line/"${BASH_REMATCH[0]}"/}; done
+        for secret in "$PASSWORD" "$API_KEY"; do [ -z "$secret" ] || line=${line//"$secret"/"(hidden)"}; done
+        while [[ "$line" =~ (https?://[^[:space:]?]*)\?[^[:space:]]+ ]]; do line=${line/"${BASH_REMATCH[0]}"/"${BASH_REMATCH[1]}"}; done
+        printf '%(%H:%M:%S)T %s\n' -1 "$line"
+    done
+}
+
+# Ctrl+C goes to these programs too, but they have to show and log how the installer cleans up.
+log_tee() { trap '' INT TERM HUP; tee >(log_lines >> "$LOG"); wait $!; }
+
+start_log() {
+    LOG=$(mktemp /tmp/llmserver-install-XXXXXX)     # only for this user
+    local shown=() hide=0 o
+    for o in "${GIVEN[@]+"${GIVEN[@]}"}"; do
+        if [ "$hide" = 1 ]; then o="(hidden)"; hide=0; fi
+        case "$o" in --password|--api-key) hide=1 ;; esac
+        shown+=("$o")
+    done
+    {
+        printf '%(%Y-%m-%d)T, %s, %s\nOptions: %s\n' -1 "$(uname -sm)" "$(sed -n 's/^PRETTY_NAME=//p' /etc/os-release 2>/dev/null)" "${shown[*]-}"
+        [ ! -f "$0" ] || printf 'Installer SHA-256: %s\n' "$(sha256sum "$0" | cut -d' ' -f1)"
+    } | log_lines > "$LOG"
+    if [ /dev/fd/1 -ef /dev/fd/2 ]; then exec > >(log_tee) 2>&1; LOG_PIDS=($!)
+    else
+        exec 2> >(log_tee >&2); LOG_PIDS=($!)
+        exec > >(log_tee); LOG_PIDS+=($!)
+    fi
+}
+
+# Moves the log to the data folder (the last four are kept). Nothing can be printed after this.
+finish_log() {
+    [ -n "$LOG" ] || return 0
+    local dest="$DATA_DIR/logs/install.log" kept="$LOG" i pid
+    if [ -n "$STAGE" ] && [ -d "$DATA_DIR/logs" ]; then
+        for i in 2 1; do [ ! -f "$dest.$i" ] || mv -f "$dest.$i" "$dest.$((i + 1))"; done
+        [ ! -f "$dest" ] || mv -f "$dest" "$dest.1"
+        kept="$dest"
+    fi
+    info "Log of this run: $kept"
+    exec >&- 2>&-
+    for pid in "${LOG_PIDS[@]}"; do
+        for ((i = 0; i < 30; i++)); do kill -0 "$pid" || break; sleep 0.1; done     # the last lines
+    done
+    if [ "$kept" != "$LOG" ] && cp "$LOG" "$kept"; then
+        chmod 600 "$kept"; chown --reference="$DATA_DIR/logs" "$kept"; rm -f "$LOG"
+    fi
+}
+LOG=""; LOG_PIDS=()
+
+# ------------------------------------------------------------------ checks before anything changes
+
+problem() { echo "${C_ERR}    PROBLEM: $*${C_OFF}"; PROBLEMS=$((PROBLEMS + 1)); }
+
+long_enough() { local LC_ALL=C.UTF-8; [ ${#1} -ge 12 ]; }     # characters, not bytes
+has_password() { grep -qE '"password_hash": *"[^"]' "$DATA_DIR/config.json" 2>/dev/null; }
+has_terminal() { (: < /dev/tty) 2>/dev/null; }
+
+# The folder itself, or the nearest one above it that exists.
+existing() { local d="$1"; while [ ! -d "$d" ]; do d=$(dirname "$d"); done; printf '%s' "$d"; }
+
+need_space() {  # need_space <folder> <MB>: adds up per disk
+    local disk; disk=$(df --output=target "$(existing "$1")" 2>/dev/null | tail -n1) || return 0
+    NEED["$disk"]=$((${NEED["$disk"]:-0} + $2))
+}
+
+# "<HTTP status> <bytes>" of a download, 0 where unknown. Status 0: nothing answered.
+ask_url() {
+    { curl -sIL --max-time 20 --retry 2 --retry-delay 1 "$1" || true; } | tr -d '\r' \
+        | awk '/^HTTP/ {c = $2; n = 0} tolower($1) == "content-length:" {n = $2} END {printf "%d %.0f\n", c, n}'
+}
+
+# need_file <url> <folder>: 1 if it can't be downloaded, with the reason in WHY
+need_file() {
+    local file status size have=0; file="$2/$(url_file "$1")"
+    [ ! -f "$file" ] || return 0
+    read -r status size < <(ask_url "$1")
+    case "$status" in
+        0) WHY="$(printf '%s' "$1" | cut -d/ -f3) can't be reached from this machine"; return 1 ;;
+        401|403|404|410) WHY="${1%%\?*} isn't there (HTTP $status)"; return 1 ;;
+    esac
+    [ ! -f "$file.part" ] || have=$(stat -c %s "$file.part")
+    [ "$size" -gt "$have" ] || return 0
+    need_space "$2" $(((size - have) / 1048576)); DOWNLOADS=$((DOWNLOADS + (size - have) / 1048576))
+}
+
+# need_port <port> <the running copy's, before this update> <what to do>
+need_port() {
+    [ "$1" != "$2" ] || return 0
+    local busy=""
+    if command -v ss >/dev/null 2>&1; then busy=$(ss -Hltnp "sport = :$1" 2>/dev/null | awk 'NR == 1 {print " (" $4, $6 ")"}' || true)
+    elif (: < "/dev/tcp/127.0.0.1/$1") 2>/dev/null; then busy=" "; fi
+    [ -z "$busy" ] || problem "port $1 is already used by another program${busy% }. $3"
+}
+
+# What would only stop the installation after long downloads, or halfway through. Changes nothing.
+check_machine() {
+    step "Checking this machine"
+    PROBLEMS=0; DOWNLOADS=0; declare -gA NEED=()
+    local cfg_path="$DATA_DIR/config.json" models="$DATA_DIR/models" d f WHY=""
+    local app_mb=300 engine_tmp=700 engine_mb=900     # measured with llama.cpp b13528, rounded up
+    [ -x "$INSTALL_DIR/venv/bin/python" ] || app_mb=1000
+    [ "$DEVICE" = gpu ] || { engine_tmp=50; engine_mb=100; }
+
+    # --- Password
+    if [ -n "$PASSWORD" ]; then long_enough "$PASSWORD" || problem "--password (or LLM_PASSWORD) needs at least 12 characters."
+    elif [ "$SERVER_MODE" = 1 ] && ! has_password && ! has_terminal; then
+        problem "no terminal to ask for the admin password: pass --password or set LLM_PASSWORD."
+    fi
+
+    # --- Files and folders
+    for f in "$MODEL_FILE" "$EMBED_FILE"; do [ -z "$f" ] || gguf_ok "$f" || problem "$f is not a GGUF file."; done
+    [ -z "$ENGINE_FILE" ] || [ -f "$ENGINE_FILE" ] || problem "--engine-file $ENGINE_FILE doesn't exist."
+    [ -z "$CADDY_FILE" ] || "$CADDY_FILE" version >/dev/null 2>&1 || problem "--caddy-file $CADDY_FILE is not a working caddy binary."
+    if [ "$NO_MODEL" = 1 ] && [ -z "$(find "$models" -maxdepth 2 -name '*.gguf' 2>/dev/null | head -n1)" ]; then
+        problem "no .gguf model in $models. Copy one there, or leave out --no-model."
+    fi
+    local backups="$BACKUP_DIR"; [ -n "$backups" ] || backups=$(json_get "$cfg_path" backup_dir)
+    if [ -z "$backups" ] || [ "$backups" = off ]; then backups="$DATA_DIR"; else backups=$(abspath "$backups"); fi
+    while IFS= read -r d; do
+        [ -w "$(existing "$d")" ] || problem "you can't write to $d. Choose another folder, or change who may write there."
+    done < <(printf '%s\n' "$INSTALL_DIR" "$DATA_DIR" "$backups" /tmp | sort -u)
+
+    # --- Ports
+    local old_port="" old_proxy="" old_web=""
+    if [ -x "$INSTALL_DIR/stop.sh" ]; then
+        old_port=$(json_get "$cfg_path" port); old_proxy=$(json_get "$cfg_path" proxy_port); old_port=${old_port:-$PORT}
+        [ ! -x "$INSTALL_DIR/caddy/caddy" ] || old_web=yes
+    fi
+    if [ "$PORT_SET" = 1 ] || [ ! -f "$cfg_path" ]; then f="$PORT"; else f=$(json_get "$cfg_path" port); fi
+    need_port "${f:-$PORT}" "$old_port" "Stop it, or choose another port with --port."
+    if [ "$SERVER_MODE" = 1 ]; then
+        need_port "$PROXY_PORT" "$old_proxy" "Stop it, or choose another port with --proxy-port."
+        for d in 80 443; do [ -n "$old_web" ] || need_port "$d" "" "HTTPS (Caddy) needs it: stop that program, e.g. nginx or apache."; done
+        if [ "$TLS_INTERNAL" = 0 ] && ! getent ahosts "$DOMAIN" >/dev/null 2>&1; then
+            warn "$DOMAIN doesn't resolve yet. Point its DNS A record at this VM's public IP, or HTTPS won't work."
+        fi
+    fi
+
+    # --- Downloads and disk space
+    need_space "$INSTALL_DIR" $((app_mb + engine_mb)); need_space /tmp "$engine_tmp"
+    for f in "$MODEL_FILE" "$EMBED_FILE"; do [ ! -f "$f" ] || need_space "$models" $(($(stat -c %s "$f") / 1048576)); done
+    if [ -z "$SYS_PY" ]; then info "The downloads aren't checked: Python isn't installed yet."
+    else check_downloads; fi
+    local disk free
+    for disk in "${!NEED[@]}"; do
+        free=$(($(df -k --output=avail "$disk" | tail -n1) / 1024))
+        if [ "$free" -lt "${NEED[$disk]}" ]; then problem "not enough space on the disk of $disk: ${NEED[$disk]} MB needed, $free MB free."
+        else info "Disk $disk: about ${NEED[$disk]} MB needed, $free MB free"; fi
+    done
+    [ "$DOWNLOADS" = 0 ] || info "Models to download: $DOWNLOADS MB"
+    [ "$PROBLEMS" = 0 ] || die "$PROBLEMS problem(s) found (see above). If a server was running, it still is: nothing was changed."
+    info "No problems found."
+}
+
+# The models: that they are there, and how big they are. The same choices as in main, 3c to 3f.
+check_downloads() {
+    local dir rec u found="" old_model; old_model=$(json_get "$cfg_path" model)
+    if [ "$NO_MODEL$MODEL_FILE" = 0 ] && { [ -n "$MODEL_URL" ] || [ ! -f "$old_model" ]; }; then
+        dir=$(mktemp -d /tmp/llmserver-check.XXXXXX); payload | tar -xz -C "$dir"
+        if [ "$DEVICE" = cpu ]; then rec=$("$SYS_PY" "$dir/app/llm_server.py" recommend --device cpu --ram-mb "$RAM_MB" --cores "$CORES")
+        else rec=$("$SYS_PY" "$dir/app/llm_server.py" recommend --vram-mb "$VRAM_MB"); fi
+        rm -rf "$dir"
+        rec_list() { printf '%s' "$rec" | "$SYS_PY" -c 'import json,sys; r=json.load(sys.stdin); print(*(u for k in sys.argv[1:] for u in ([r[k]] if isinstance(r[k], str) else r[k]) if u))' "$@"; }
+        local models_now vision draft
+        read -r -a models_now < <(rec_list model_url fallback_url); read -r -a vision < <(rec_list vision_urls); draft=$(rec_list draft_url)
+        if [ -n "$MODEL_URL" ]; then models_now=("$MODEL_URL"); vision=(); draft=""; fi
+        [ ${#VISION_URLS[@]} -eq 0 ] || vision=("${VISION_URLS[@]}")
+        for u in "${models_now[@]}"; do
+            if need_file "$u" "$models/$(repo_folder "$u")"; then found="$u"; break; fi
+        done
+        if [ -z "$found" ]; then problem "the model can't be downloaded: $WHY."; return 0; fi
+        if [ "$NO_VISION" = 0 ]; then
+            for u in "${vision[@]+"${vision[@]}"}"; do if need_file "$u" "$models/$(repo_folder "$found")"; then break; fi; done
+        fi
+        if [ "$NO_DRAFT" = 0 ] && [ -n "$draft" ]; then need_file "$draft" "$models/$(repo_folder "$draft")" || true; fi
+    fi
+    if [ "$NO_EMBEDDINGS" = 0 ] && [ -z "$EMBED_FILE" ] && [ ! -f "$(json_get "$cfg_path" embed_model)" ]; then
+        need_file "$EMBED_URL" "$models/embeddings" || true     # an install goes on without it
+    fi
+}
+
+# Asked before the downloads, so nobody has to wait for the question.
+ask_password() {
+    local again
+    step "Choose the admin password (you sign in as 'admin' with it)"
+    info "At least 12 characters. It isn't shown while you type."
+    while true; do
+        printf '    New password: '; IFS= read -rs PASSWORD < /dev/tty; echo
+        if ! long_enough "$PASSWORD"; then info "Too short, try again."; continue; fi
+        printf '    Repeat it: '; IFS= read -rs again < /dev/tty; echo
+        [ "$again" != "$PASSWORD" ] || break
+        info "They don't match, try again."
+    done
+}
+
 # ------------------------------------------------------------------ install
 
 main() {
+    [ "$CHECK_ONLY" = 1 ] || start_log
     echo "${C_OK}LLM Server installer (Linux)${C_OFF}"
     [ "$(uname -s)" = "Linux" ] || die "this installer is for Linux (use install.ps1 on Windows)."
     case "$(uname -m)" in
@@ -214,11 +423,10 @@ main() {
     fi
 
     # Validate numbers early
-    is_int "$PORT" && is_int "${PROXY_PORT:-8001}" && is_int "${BACKUP_KEEP:-0}" || die "--port, --proxy-port and --backup-keep take numbers."
+    is_int "$PORT" && is_int "$PROXY_PORT" && is_int "${BACKUP_KEEP:-0}" || die "--port, --proxy-port and --backup-keep take numbers."
     [ -z "$CTX" ] || is_int "$CTX" || die "--ctx takes a number."
     [ -z "$THREADS" ] || is_int "$THREADS" || die "--threads takes a number."
-    case "$PARALLEL" in ""|1|2|3|4) ;; *) die "--parallel must be 1, 2, 3 or 4." ;; esac
-    [ -z "$PASSWORD" ] || [ ${#PASSWORD} -ge 12 ] || die "--password needs at least 12 characters."
+    case "$PARALLEL" in ""|1|2|3|4|6|8) ;; *) die "--parallel must be 1, 2, 3, 4, 6 or 8." ;; esac
 
     # Folders
     if [ -z "$INSTALL_DIR" ]; then
@@ -251,9 +459,7 @@ main() {
         # An update keeps the earlier HTTPS choices unless given again.
         [ "$TLS_INTERNAL" = 1 ] || [ "$(json_get "$cfg_path" tls_internal)" != "true" ] || TLS_INTERNAL=1
         [ -n "$ACME_EMAIL" ] || ACME_EMAIL=$(json_get "$cfg_path" acme_email)
-        [ -n "$PROXY_PORT" ] || PROXY_PORT=$(json_get "$cfg_path" proxy_port)
     fi
-    PROXY_PORT=${PROXY_PORT:-8001}
     if [ "$earlier_server" = "true" ] && [ "$SERVER_MODE" = 0 ]; then
         die "this is a server install. To update it, run the installer again with --server-mode (as root)."
     fi
@@ -297,6 +503,10 @@ main() {
     fi
     [ "$DEVICE" = gpu ] || info "CPU: $CORES cores, $RAM_MB MB RAM"
 
+    check_machine
+    [ "$CHECK_ONLY" = 0 ] || exit 0
+    if [ "$SERVER_MODE" = 1 ] && [ -z "$PASSWORD" ] && ! has_password; then ask_password; fi
+
     # --- 2. Python ---------------------------------------------------------------------
     step "Checking Python"
     if [ -z "$SYS_PY" ] || ! "$SYS_PY" -c 'import venv, ensurepip' >/dev/null 2>&1; then
@@ -318,6 +528,11 @@ main() {
     # Everything slow or likely to fail happens here. A failure leaves the installed server as it was.
     VENV_PY="$INSTALL_DIR/venv/bin/python"
     mkdir -p "$INSTALL_DIR/engine" "$DATA_DIR/models" "$DATA_DIR/logs" "$DATA_DIR/knowledge"
+    # Chats, passwords and keys are for nobody else on this machine. (Server mode sets the final permissions at the end.)
+    [ "$SERVER_MODE" = 1 ] || umask 077
+    if [ "$SERVER_MODE" = 0 ] || [ ! -e "$cfg_path" ]; then
+        chmod 700 "$DATA_DIR" 2>/dev/null || warn "$DATA_DIR belongs to another account: others on this machine may be able to read it."
+    fi
     STAGE=$(mktemp -d "$INSTALL_DIR/.install-XXXXXXXX")
     payload | tar -xz -C "$STAGE"
     local NEW_APP="$STAGE/app/llm_server.py"
@@ -483,7 +698,12 @@ main() {
         step "Getting the embedding model (for the knowledge base and apps)"
         mkdir -p "$models_dir/embeddings"
         if [ -z "$EMBED_FILE" ] && [ "$EMBED_URL_SET" = 0 ] && [ -n "$old_embed" ] && [ -f "$old_embed" ]; then
-            EMBED_PATH="$old_embed"; info "Keeping your current embedding model."
+            EMBED_PATH="$old_embed"
+            local new_embed; new_embed="$models_dir/embeddings/$(url_file "$EMBED_URL")"
+            if [ "$(basename "$old_embed")" != "$EMBED_BEFORE" ] || [ "$(json_get "$cfg_path" embed_chosen)" = true ]; then info "Keeping your current embedding model."
+            elif [ -f "$new_embed" ] || get_file "$EMBED_URL" "$new_embed"; then
+                EMBED_PATH="$new_embed"; info "Changed to one that knows Vietnamese and other languages. Your documents are indexed again by themselves."
+            else warn "Could not download the new embedding model; keeping the current one."; fi
         elif [ -n "$EMBED_FILE" ]; then
             [ -f "$EMBED_FILE" ] && gguf_ok "$EMBED_FILE" || die "--embed-file $EMBED_FILE is not a GGUF file."
             EMBED_PATH="$models_dir/embeddings/$(basename "$EMBED_FILE")"
@@ -538,98 +758,24 @@ main() {
 
     # --- 5. Settings ---------------------------------------------------------------------
     step "Writing settings"
-    # Daily backups are on unless turned off ("" in the settings). An update keeps the folder chosen before.
-    if [ "$BACKUP_DIR" = off ]; then
-        BACKUP_DIR=""
-    elif [ -z "$BACKUP_DIR" ] && grep -q '"backup_dir"' "$cfg_path" 2>/dev/null; then
-        BACKUP_DIR=$(json_get "$cfg_path" backup_dir)
-        [ -z "$BACKUP_DIR" ] || mkdir -p "$BACKUP_DIR" || die "the backup folder $BACKUP_DIR isn't available. Name another one with --backup-dir."
-    else
-        BACKUP_DIR=$(abspath "${BACKUP_DIR:-$DATA_DIR/backups}"); mkdir -p "$BACKUP_DIR"; chmod 700 "$BACKUP_DIR"
-    fi
     # Other devices never get in without signing in (a password) or an app key: only this computer has free access.
     if [ "$LISTEN_ALL" = 1 ] && [ -z "$API_KEY" ]; then info "--listen-all: other devices on your network can reach the server once you set a password or create an app key."; fi
-    # Keeps everything from an earlier install (password, app keys, search key, chosen model,
-    # Settings changes...) and only updates what the installer manages.
-    # Read again: Settings may have been changed while the files above were downloading.
-    if [ -f "$cfg_path" ]; then
-        cp -p "$cfg_path" "$cfg_path.before-update"
-        local now_model; now_model=$(json_get "$cfg_path" model)
-        if [ "$keep_model" = 1 ] && [ "$now_model" != "$MODEL_PATH" ] && [ -f "$now_model" ]; then
-            MODEL_PATH="$now_model"; MMPROJ_PATH=""
-            [ "$NO_VISION" = 1 ] || MMPROJ_PATH=$(json_get "$cfg_path" mmproj)
-            [ -f "$MMPROJ_PATH" ] || MMPROJ_PATH=""
-        fi
-    fi
-    CFG="$cfg_path" REC="$rec" DEVICE="$DEVICE" LLAMA_SERVER="$LLAMA_SERVER" MODEL_PATH="$MODEL_PATH" \
-    MMPROJ_PATH="$MMPROJ_PATH" EMBED_PATH="$EMBED_PATH" DRAFT_PATH="$DRAFT_PATH" PORT="$PORT" PORT_SET="$PORT_SET" CTX="$CTX" \
-    PARALLEL="$PARALLEL" THREADS="$THREADS" API_KEY="$API_KEY" API_KEY_SET="$API_KEY_SET" \
-    TLS_INTERNAL="$TLS_INTERNAL" ACME_EMAIL="$ACME_EMAIL" \
-    LISTEN_ALL="$LISTEN_ALL" SERVER_MODE="$SERVER_MODE" PROXY_PORT="$PROXY_PORT" DOMAIN="$DOMAIN" \
-    BACKUP_DIR="$BACKUP_DIR" BACKUP_KEEP="$BACKUP_KEEP" \
-    "$VENV_PY" - <<'PY'
-import json, os
-e = os.environ
-path = e["CFG"]
-try:
-    with open(path, encoding="utf-8-sig") as f:
-        cfg = json.load(f)
-except FileNotFoundError:
-    cfg = {}
-rec = json.loads(e["REC"])
-server = e["SERVER_MODE"] == "1"
-host = "0.0.0.0" if e["LISTEN_ALL"] == "1" else cfg.get("host", "127.0.0.1")
-cfg["host"] = "127.0.0.1" if server else host  # behind Caddy the server is never reachable directly
-if e["PORT_SET"] == "1" or "port" not in cfg:
-    cfg["port"] = int(e["PORT"])
-# Context and replies-at-once: keep what was chosen before unless given now; new installs use the preset.
-if e["CTX"]:
-    cfg["ctx"] = int(e["CTX"])
-elif "ctx" not in cfg or cfg.get("device", "gpu") != e["DEVICE"]:
-    cfg["ctx"] = rec["ctx"]
-if e["PARALLEL"]:
-    cfg["parallel"] = int(e["PARALLEL"])
-elif "parallel" not in cfg or cfg.get("device", "gpu") != e["DEVICE"]:
-    cfg["parallel"] = rec["parallel"]
-cfg.setdefault("max_tokens", 4096)
-cfg["device"] = e["DEVICE"]
-if e["THREADS"]:
-    cfg["threads"] = int(e["THREADS"])
-cfg["llama_server"] = e["LLAMA_SERVER"]
-cfg["model"], cfg["mmproj"], cfg["embed_model"] = e["MODEL_PATH"], e["MMPROJ_PATH"], e["EMBED_PATH"]
-if e["DRAFT_PATH"]:
-    cfg["draft_model"] = e["DRAFT_PATH"]
-if e["API_KEY_SET"] == "1" or "api_key" not in cfg:
-    cfg["api_key"] = e["API_KEY"]
-cfg["backup_dir"] = e["BACKUP_DIR"]
-if e["BACKUP_KEEP"]:
-    cfg["backup_keep"] = int(e["BACKUP_KEEP"])
-cfg.setdefault("backup_keep", 14 if server else 7)
-cfg.setdefault("backup_hour", 3)
-if server:
-    cfg.update(server_mode=True, proxy_port=int(e["PROXY_PORT"]), public_url="https://" + e["DOMAIN"],
-               domain=e["DOMAIN"], start_at_boot=True, tls_internal=e["TLS_INTERNAL"] == "1")
-    if e["ACME_EMAIL"]:
-        cfg["acme_email"] = e["ACME_EMAIL"]
-else:
-    for k in ("server_mode", "proxy_port", "public_url", "domain", "tls_internal", "acme_email"):
-        cfg.pop(k, None)
-tmp = path + ".tmp"
-with open(tmp, "w", encoding="utf-8") as f:
-    json.dump(cfg, f, indent=2)
-os.chmod(tmp, 0o600)
-os.replace(tmp, path)
-PY
-    PORT=$(json_get "$cfg_path" port)
+    [ "$LISTEN_ALL" = 0 ] || warn "This connection isn't encrypted: use it only in a network you trust."
+    # What an update keeps and what it sets again is decided in llmserver/install_settings.py, the same as on Windows.
+    # In the environment a key is in no list of processes.
+    LLM_SET_DATA_DIR="$DATA_DIR" LLM_SET_SERVER_MODE="$SERVER_MODE" LLM_SET_LISTEN_ALL="$LISTEN_ALL" \
+    LLM_SET_DEVICE="$DEVICE" LLM_SET_PRESET_CTX="$(rec_get '["ctx"]')" LLM_SET_PRESET_PARALLEL="$(rec_get '["parallel"]')" \
+    LLM_SET_PORT="$([ "$PORT_SET" = 0 ] || echo "$PORT")" LLM_SET_CTX="$CTX" LLM_SET_PARALLEL="$PARALLEL" LLM_SET_THREADS="$THREADS" \
+    LLM_SET_LLAMA_SERVER="$LLAMA_SERVER" LLM_SET_MODEL="$MODEL_PATH" LLM_SET_MMPROJ="$MMPROJ_PATH" LLM_SET_KEEP_MODEL="$keep_model" \
+    LLM_SET_NO_VISION="$NO_VISION" LLM_SET_DRAFT_MODEL="$DRAFT_PATH" LLM_SET_EMBED_MODEL="$EMBED_PATH" \
+    LLM_SET_EMBED_CHOSEN="$([ -z "$EMBED_FILE" ] && [ "$EMBED_URL_SET" = 0 ] || echo 1)" \
+    LLM_SET_API_KEY="$API_KEY" LLM_SET_API_KEY_SET="$API_KEY_SET" LLM_SET_BACKUP_DIR="$BACKUP_DIR" LLM_SET_BACKUP_KEEP="$BACKUP_KEEP" \
+    LLM_SET_DOMAIN="$DOMAIN" LLM_SET_PROXY_PORT="$PROXY_PORT" LLM_SET_ACME_EMAIL="$ACME_EMAIL" LLM_SET_TLS_INTERNAL="$TLS_INTERNAL" \
+    "$VENV_PY" "$APP" write-settings || die "the settings could not be written (see above)."
+    PORT=$(json_get "$cfg_path" port); BACKUP_DIR=$(json_get "$cfg_path" backup_dir)
     if [ -n "$PASSWORD" ]; then
         LLM_NEW_PASSWORD="$PASSWORD" "$VENV_PY" "$APP" set-password --config "$cfg_path" >/dev/null
         info "Admin password set."
-    elif [ "$SERVER_MODE" = 1 ] && [ -z "$(json_get "$cfg_path" password_hash)" ]; then
-        step "Choose the admin password (you sign in as 'admin' with it)"
-        info "At least 12 characters. It isn't shown while you type."
-        if [ -t 0 ]; then "$VENV_PY" "$APP" set-password --config "$cfg_path"
-        elif [ -r /dev/tty ]; then "$VENV_PY" "$APP" set-password --config "$cfg_path" < /dev/tty
-        else die "no terminal to ask for the admin password: pass --password or set LLM_PASSWORD."; fi
     fi
     info "Saved $cfg_path (edit it to change settings, then restart the server)"
     rm -rf "$tmp"
@@ -687,7 +833,7 @@ on_exit() {
     local rc=$?
     trap - EXIT ERR
     set +e
-    if [ "$rc" = 0 ] || [ -z "$STAGE" ]; then release_port; exit "$rc"; fi
+    if [ "$rc" = 0 ] || [ -z "$STAGE" ]; then release_port; finish_log; exit "$rc"; fi
     if [ "$SWITCHED" = 0 ]; then
         rm -rf "$STAGE" "$INSTALL_DIR/engine.new"
         echo "If a server was running, it still is: nothing was changed." >&2
@@ -696,10 +842,12 @@ on_exit() {
         else echo "${C_ERR}Going back to the previous version didn't work either; its files are in $STAGE. See $DATA_DIR/logs.${C_OFF}" >&2; fi
     fi
     release_port
+    finish_log
     exit "$rc"
 }
 STAGE=""; SWITCHED=0; UNDO=0; OLD_PORT=""; HELD=""
 trap on_exit EXIT
+trap 'echo; exit 130' INT; trap 'exit 129' HUP     # without these, on_exit sees the last command's 0 and undoes nothing
 
 # ------------------------------------------------------------------ server mode
 
@@ -801,9 +949,7 @@ install_server_parts() {
     find "$DATA_DIR" -mindepth 1 -maxdepth 1 ! -name caddy -exec chmod -R go-rwx {} +
     chown -R llmcaddy:llmcaddy "$caddy_data"; chmod -R go-rwx "$caddy_data"
     if [ -n "$BACKUP_DIR" ]; then case "$BACKUP_DIR/" in "$DATA_DIR/"*) ;; *)
-        # It may hold other files too: only ours get a new owner.
-        chown llmserver:llmserver "$BACKUP_DIR"; chmod 700 "$BACKUP_DIR"
-        find "$BACKUP_DIR" -maxdepth 1 -name 'llm-backup-*' -exec chown llmserver:llmserver {} + ;; esac; fi
+        chown -R llmserver:llmserver "$BACKUP_DIR"; chmod 700 "$BACKUP_DIR" ;; esac; fi
 
     # --- systemd services ------------------------------------------------------------------
     step "Writing the systemd services (llm-server, llm-caddy)"
@@ -901,11 +1047,6 @@ UNIT
         ufw allow 443/tcp comment 'LLM Server (Caddy)' >/dev/null
     fi
     info "Also allow TCP 80 and 443 in your cloud provider's firewall, and limit SSH to your own IP."
-    local p busy
-    for p in 80 443; do
-        busy=$(ss -Hltnp "sport = :$p" 2>/dev/null | grep -v caddy | head -n1 || true)
-        [ -z "$busy" ] || warn "Port $p is already used by another program (e.g. nginx or apache): $busy. Caddy needs it."
-    done
     if [ "$TLS_INTERNAL" = 0 ]; then
         local ips; ips=$(getent ahostsv4 "$DOMAIN" 2>/dev/null | awk '{print $1}' | sort -u | tr '\n' ' ' || true)
         if [ -n "$ips" ]; then info "$DOMAIN points at: $ips"
@@ -966,6 +1107,7 @@ Restart=on-failure
 RestartSec=10s
 KillMode=mixed
 TimeoutStopSec=45s
+UMask=0077
 
 [Install]
 WantedBy=default.target

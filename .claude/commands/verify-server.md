@@ -12,7 +12,7 @@ Fix problems in the repo, then /build-installer and have the user re-run the ins
    cloud firewall allows 80/443 and RDP only from the user's IP, the data disk is not a temporary disk.
 2. **Install**: `install.ps1 -ServerMode -Domain <domain> -DataDir D:\LLMData` as administrator.
    Watch: all-users Python (signature check), VC++ runtime, engine, the VRAM preset and its model
-   file names (27B / 35B-A3B names are unverified), Caddy checksum + `caddy validate`, WinSW
+   file names (27B / 35B-A3B: the names exist on Hugging Face, the models haven't run here yet), Caddy checksum + `caddy validate`, WinSW
    download (note its SHA-256 to pin with -WinSWSha256), `sc.exe config obj=`, icacls, firewall.
 3. **Services**: `Get-Service LLMServer, LLMCaddy` running as `NT SERVICE\...`
    (`Get-CimInstance Win32_Service -Filter "Name='LLMServer'" | Select StartName`); CUDA works under

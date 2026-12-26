@@ -10,7 +10,7 @@ from openpyxl import Workbook, load_workbook
 from llmserver.extract import extract_text
 from llmserver.office_mcp import OfficeError, execute, operations
 from llmserver.tool_files import FileStore
-from office_tools import _mcp_tables
+from office_tools import _tables
 from office_tools._excel_analysis import analyze, transform, validate_analysis, validate_query, verify_transform
 from office_tools._excel_navigation import inspect_sheets
 from office_tools._mcp_files import Store
@@ -390,9 +390,9 @@ def test_the_whole_sheet_is_read_whatever_size_the_file_gives(tmp_path, change):
     assert [(s["rows"], s["columns"], s["first_30_headers"]) for s in inspect_sheets(store, fid)["sheets"]][0] == (
         61, 2, ["Region", "Amount"])
     for area in ("", "A1:B61"):
-        headers, rows = _mcp_tables.table(store, fid, "Sheet", cell_range=area)
+        headers, rows = _tables.table(store, fid, "Sheet", cell_range=area)
         assert headers == ["Region", "Amount"] and len(rows) == 60 and sum(r[1] for r in rows) == 1830
     cells = execute(operations()["excel_read"], dict(file_id=fid, cell_range="A61:B61", sheet="Sheet"), store)
     assert cells["data"]["rows"] == [["South", 60]]
     with pytest.raises(OfficeError, match="within the worksheet"):
-        _mcp_tables.table(store, fid, "Sheet", cell_range="A1:B62")
+        _tables.table(store, fid, "Sheet", cell_range="A1:B62")

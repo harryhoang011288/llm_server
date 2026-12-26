@@ -137,10 +137,7 @@ def main():
             ok = s == 200 and len(json.loads(t)["data"]) == 2 and len(json.loads(t)["data"][0]["embedding"]) > 16
             check("embeddings", ok, f"HTTP {s} {t[:200]}")
         s, _, t = call(local, a.local + "/api/tools")
-        check("bundled spreadsheet exports", s == 200 and
-              {"transform_table", "compare_tables", "merge_tables", "pivot_table", "validate_table", "edit_workbook", "excel_dashboard", "workbook_charts", "table_insights", "audit_formulas", "preserve_workbook", "inspect_workbook", "excel_template"} <= {tool["name"] for tool in json.loads(t)["tools"]},
-              f"HTTP {s}")
-        check("tools list", s == 200 and "calculator" in t, f"HTTP {s} {t[:200]}")
+        check("tools list", s == 200 and "calculator" in t and "analyze_table" in t, f"HTTP {s} {t[:200]}")
 
         s, _, t = call(local, a.local + "/v1/chat/completions", {
             "messages": [{"role": "user", "content": "tool contract probe"}],

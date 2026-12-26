@@ -12,6 +12,21 @@ from .backends import (EmbeddingInputError, LOADING_WAIT, LlamaServerBackend, WA
                        WATCHDOG_MAX, WATCHDOG_WINDOW, crashed, ends, next_check)
 
 
+# What a model was trained to see in front of a question and of a document. Part of the file name -> (query, document).
+_PREFIXES = {
+    "nomic": ("search_query: ", "search_document: "),
+    "e5": ("query: ", "passage: "),
+    "embeddinggemma": ("task: search result | query: ", "title: none | text: "),
+    "qwen3-embedding": ("Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:", ""),
+}
+
+
+def prefixes(model: str):
+    """(before a query, before a document) for this embedding model; empty for one that needs none."""
+    name = os.path.basename(model or "").lower()
+    return next((p for part, p in _PREFIXES.items() if part in name), ("", ""))
+
+
 class EmbedHolder:
     """A second, small llama-server that turns text into vectors (for RAG apps)."""
 
@@ -108,6 +123,9 @@ class EmbedHolder:
             except httpx.ConnectError:  # it no longer listens, so it never got these texts
                 if not ends(b, self) or self._closing.is_set():
                     raise
+            except (httpx.NetworkError, httpx.RemoteProtocolError):     # cut off: see ModelHolder.stream
+                ends(b, self, seconds=2)
+                raise
             end = time.monotonic() + LOADING_WAIT
             while self.status == "loading" and time.monotonic() < end and not self._closing.is_set():
                 time.sleep(0.1)

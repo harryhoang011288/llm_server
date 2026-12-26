@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Builds dist/install.ps1: the installer template with all app files embedded."""
-import base64, io, os, textwrap, zipfile
+import base64, io, json, os, sys, textwrap, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
+sys.path.insert(0, ROOT)
+from llmserver import models  # noqa: E402  (standard library only)
 
 FILES = {  # path inside install folder -> source
     "OFFICE_MCP.md": os.path.join(ROOT, "OFFICE_MCP.md"),
@@ -18,6 +20,7 @@ FILES = {  # path inside install folder -> source
        for n in sorted(os.listdir(os.path.join(ROOT, "static"))) if os.path.isfile(os.path.join(ROOT, "static", n))},
     "enable-phone.ps1": os.path.join(HERE, "enable-phone.ps1"),
     "set-password.ps1": os.path.join(HERE, "set-password.ps1"),
+    "measure.ps1": os.path.join(HERE, "measure.ps1"),
     "enable-lan.ps1": os.path.join(HERE, "enable-lan.ps1"),
     **{f"app/static/vendor/{n}": os.path.join(ROOT, "static", "vendor", n)
        for n in sorted(os.listdir(os.path.join(ROOT, "static", "vendor")))},
@@ -33,6 +36,11 @@ FILES = {  # path inside install folder -> source
     "uninstall.ps1": os.path.join(HERE, "uninstall.ps1"),
 }
 
+def presets(rows, recommend):
+    keep = ("model_url", "fallback_url", "vision_urls", "draft_url")
+    return [{"min_gb": gb, "cores": cores, **{k: v for k, v in recommend(gb, cores).items() if k in keep}} for gb, cores in rows]
+
+
 buf = io.BytesIO()
 with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
     for arc, src in FILES.items():
@@ -44,11 +52,18 @@ with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr(info, data)
 
 b64 = "\n".join(textwrap.wrap(base64.b64encode(buf.getvalue()).decode(), 100))
+
+# For the installer's checks, which run before there is a Python to ask.
+known = {"gpu": presets([(gb, 0) for gb, _ in models.VRAM_PRESETS], lambda gb, _: models.recommend_settings(gb * 1024)),
+         "cpu": presets([row[:2] for row in models.CPU_PRESETS], lambda gb, cores: models.recommend_cpu_settings(gb * 1024, cores))}
+
 template = open(os.path.join(HERE, "install.template.ps1"), encoding="ascii").read()
-out = template.replace("__PAYLOAD__", b64).replace("\r\n", "\n").replace("\n", "\r\n")
+out = template.replace("__PRESETS__", json.dumps(known)).replace("__PAYLOAD__", b64).replace("\r\n", "\n").replace("\n", "\r\n")
 
 os.makedirs(os.path.join(ROOT, "dist"), exist_ok=True)
 dest = os.path.join(ROOT, "dist", "install.ps1")
-with open(dest, "w", encoding="ascii", newline="") as f:
+part = f"{dest}.{os.getpid()}"      # then in one step: a test may be reading the old one
+with open(part, "w", encoding="ascii", newline="") as f:
     f.write(out)
+os.replace(part, dest)
 print(f"Wrote {dest} ({len(out) // 1024} KB)")

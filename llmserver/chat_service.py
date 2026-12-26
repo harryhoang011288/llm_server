@@ -81,15 +81,17 @@ RESPONSE_FORMATS = ("text", "json_object", "json_schema")
 BAD_UNICODE = "The request contains invalid Unicode text (an unpaired surrogate)"
 
 
-def json_problem(value) -> Optional[str]:
-    """What can be read from a request but not sent on: half a surrogate pair (an emoji cut in two) and
-    numbers like 1e400, which become infinite."""
+def json_problem(value) -> str | None:
+    """Check that nested extras and schema values can travel as UTF-8 JSON to the engine."""
     try:
         json.dumps(value, ensure_ascii=False, allow_nan=False).encode()
     except UnicodeEncodeError:
         return BAD_UNICODE
     except ValueError:
-        return "The request contains a number that is infinite or not a number"
+        return "The request contains a non-finite number"
+    except RecursionError:
+        return "The request is nested too deeply"
+    return None
 
 
 def check_request_shape(req: ChatRequest, msgs: List[dict]):
@@ -103,6 +105,32 @@ def check_request_shape(req: ChatRequest, msgs: List[dict]):
         raise GenerationError(status_code=400, detail=f"Unknown message role: {', '.join(bad)}")
     if not any(m["role"] == "user" for m in msgs):
         raise GenerationError(status_code=400, detail="messages need at least one user message")
+    for i, message in enumerate(msgs):
+        content = message.get("content")
+        if message["role"] == "user" and content is None:
+            raise GenerationError(400, f"messages[{i}].content is required for a user message")
+        if isinstance(content, list):
+            for j, part in enumerate(content):
+                field = f"messages[{i}].content[{j}]"
+                if part.get("type") == "text":
+                    if not isinstance(part.get("text"), str):
+                        raise GenerationError(400, f"{field}.text must be a string")
+                elif part.get("type") == "image_url":
+                    image = part.get("image_url")
+                    if not isinstance(image, dict) or not isinstance(image.get("url"), str) or not image["url"]:
+                        raise GenerationError(400, f"{field}.image_url.url must be a nonempty string")
+                    if not image["url"].startswith("data:image/"):  # not a link or a file path
+                        raise GenerationError(400, f"{field}.image_url.url must hold the picture itself (data:image/...;base64,...)")
+                else:
+                    raise GenerationError(400, f"{field}.type must be text or image_url")
+        calls = message.get("tool_calls")
+        if calls is not None:
+            if not isinstance(calls, list):
+                raise GenerationError(400, f"messages[{i}].tool_calls must be an array")
+            for j, call in enumerate(calls):
+                fn = call.get("function") if isinstance(call, dict) else None
+                if not isinstance(fn, dict) or not isinstance(fn.get("name"), str) or not fn["name"].strip():
+                    raise GenerationError(400, f"messages[{i}].tool_calls[{j}] needs a function name")
     if req.n not in (None, 1):
         raise GenerationError(status_code=400, detail="n > 1 is not supported: send one request per answer")
     if req.logprobs:
@@ -110,6 +138,10 @@ def check_request_shape(req: ChatRequest, msgs: List[dict]):
     rf = req.response_format
     if rf is not None and rf.get("type") not in RESPONSE_FORMATS:
         raise GenerationError(status_code=400, detail="response_format type must be text, json_object or json_schema")
+    if rf and rf["type"] == "json_schema":
+        wrapper = rf.get("json_schema")
+        if not isinstance(wrapper, dict) or not isinstance(wrapper.get("schema"), dict):
+            raise GenerationError(400, "response_format.json_schema.schema must be a JSON Schema object")
 
 
 @dataclass
@@ -135,6 +167,7 @@ class GenerationContext:
     server_tools_for: Callable
     reserve: Callable
     usage_recorder: Callable
+    way_in: str  # the page, an app key or an app without one
 
 
 class GenerationService:
@@ -285,7 +318,8 @@ class GenerationService:
             opts["quota"].endpoint = endpoint
         record = context.usage_recorder(endpoint, msgs, backend.name)
         workload = "summary" if summary else "background" if context.background else "interactive"
-        generation = Generation(route, msgs, opts, str(user["id"]), workload, record, req.plan_preview)
+        generation = Generation(route, msgs, opts, f"{user['id']} {context.way_in}", workload, record, req.plan_preview,
+                                context.scopes is None or "inference:remote" in context.scopes)
         if receipt:
             await record({}, len(receipt))
         return Prepared(generation, endpoint, checker, mode, estimate, key, receipt)
