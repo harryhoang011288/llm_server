@@ -18,7 +18,7 @@ from office_tools._mcp_files import page
 from office_tools._office_print import print_pdf
 from office_tools._tables import table
 from office_tools._word import paragraphs, rewrite, save_word, word
-from office_tools.make_file import build_pptx, parse_markdown
+from office_tools.make_file import build_pptx, parse_markdown, plain, write_blocks
 
 Title = Annotated[str, Field(min_length=1, max_length=160)]
 
@@ -38,10 +38,19 @@ def word_read(store, file_id: FileId, offset: Offset = 0, limit: Chars = 4000):
     return {**page(word_text(doc), offset, limit), "inline_images": len(doc.inline_shapes)}
 
 
+def report_blocks(title, content):
+    """The blocks of a report below its title. Its headings start at level 1, whatever the model begins with."""
+    found = parse_markdown(content)
+    if title and found and found[0][0] == "heading" and plain(found[0][2]).strip().casefold() == title.strip().casefold():
+        found.pop(0)
+    top = min((b[1] for b in found if b[0] == "heading"), default=1) - 1
+    return [("heading", b[1] - top, b[2]) if b[0] == "heading" else b for b in found]
+
+
 @tool(writes=True)
 def word_create(store, title: Title, content: Body, data_file_id: str = "", chart_file_id: str = "",
                 filename: str = "Report.docx", include_heading: bool = True):
-    """Create a Word report. Write summary paragraphs in content. Embed exact results via data_file_id (summary XLSX) and chart_file_id (chart PNG)."""
+    """Create a Word report. Write summary paragraphs in content (Markdown). Embed exact results via data_file_id (summary XLSX) and chart_file_id (chart PNG)."""
     from docx import Document
     from docx.shared import Inches, Pt, RGBColor
 
@@ -54,12 +63,7 @@ def word_create(store, title: Title, content: Body, data_file_id: str = "", char
     doc.styles["Title"].font.color.rgb = RGBColor.from_string("143858")
     if include_heading:
         doc.add_heading(title, 0)
-    for line in content.splitlines():
-        if line.strip():
-            if line.startswith("## "):
-                doc.add_heading(line[3:], 1)
-            else:
-                doc.add_paragraph(line)
+    write_blocks(doc, report_blocks(title if include_heading else "", content))
     if data_file_id:
         headers, rows = table(store, data_file_id)
         require(len(rows) <= 100 and len(headers) <= 8, "Use a summary with up to 100 rows and 8 columns.")

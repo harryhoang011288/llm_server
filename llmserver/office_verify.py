@@ -14,12 +14,13 @@ from office_tools._excel_analysis import verify_transform
 from office_tools._excel_edits import verify_edit
 from office_tools._mcp_business import slide_paragraphs
 from office_tools._mcp_ppt import body_placeholder, load, shape_text, slide_data, verify_native_chart
-from office_tools._mcp_reports import pdf as read_pdf
+from office_tools._mcp_reports import pdf as read_pdf, report_blocks
 from office_tools._mcp_tables import matching_rows
 from office_tools._mcp_word import structural_target
 from office_tools._tables import data_rows, first_data_row, in_order, index, reader, table, total_row
-from office_tools._word import paragraphs, word
+from office_tools._word import blocks, paragraphs, word
 from office_tools._xlsx import values
+from office_tools.make_file import plain
 
 
 class Pending:
@@ -147,21 +148,26 @@ def _workbook(raw, store, op, args, result):
 
 def _new_report(doc, store, args):
     check(doc.core_properties.title == args["title"], "document title")
-    expected = [line[3:] if line.startswith("## ") else line for line in args["content"].splitlines()
-                if line.strip()]
-    if args.get("include_heading", True):
-        expected.insert(0, args["title"])
-    if args["chart_file_id"]:
-        expected.append("")  # python-docx puts the drawing in its own paragraph.
-    check([p.text for p in doc.paragraphs] == expected, "report content")
+    title = args["title"] if args.get("include_heading", True) else ""
+    expected, actual = [title], []
+    for kind, *parts in report_blocks(title, args["content"]):
+        if kind == "table":
+            expected += [plain(cell) for row in parts[0] for cell in row]
+        elif kind != "rule":
+            text = parts[0] if kind in ("para", "code") else parts[1]
+            expected.append(text if kind == "code" else plain(text))
+    if args["data_file_id"]:
+        cols, rows = table(store, args["data_file_id"])
+        grid = [["" if v is None else str(v) for v in row] for row in [cols, *rows]]
+        check([[cell.text for cell in row.cells] for row in doc.tables[-1].rows] == grid, "report values")
+        expected += [v for row in grid for v in row]
+    for block in blocks(doc):
+        actual += [cell.text for cell in block] if isinstance(block, list) else [block.text]
+    check(" ".join(actual).split() == " ".join(expected).split(), "report content")
     if args["chart_file_id"]:
         chart = store.read(args["chart_file_id"], {"png"})
         check(doc.inline_shapes and any(rel.reltype.endswith("/image") and rel.target_part.blob == chart
                                         for rel in doc.part.rels.values()), "embedded chart")
-    if args["data_file_id"]:
-        cols, rows = table(store, args["data_file_id"])
-        actual = [[cell.text for cell in row.cells] for row in doc.tables[0].rows]
-        check(actual == [["" if v is None else str(v) for v in row] for row in [cols, *rows]], "report values")
 
 
 def _edited_text(doc, store, args):

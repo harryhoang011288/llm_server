@@ -14,6 +14,7 @@ from .office_route import _select, declared_columns, ext
 from .office_steps import STEPS
 from office_tools import _details
 from office_tools._numbers import separator
+from office_tools.make_file import literal as exactly
 
 EXACT_PAGE = re.compile(r"\b(?:word for word|verbatim|(?:full|entire|exact) (?:text|wording)|"
                          r"transcribe|nguyên văn|toàn bộ nội dung)\b", re.I)
@@ -312,20 +313,21 @@ def _word_create(step):
     bound.update(data_file_id=summary["file_id"] if summary else "",
                  chart_file_id=results.get("chart_create", {}).get("file_id", ""))
     if summary:
-        bound["content"] = ranking_text(summary)
+        bound["content"] = exactly(ranking_text(summary))
     elif filtered is not None:
         bound["content"] = f'{filtered["saved_rows"]} rows saved from {filtered["matched_rows"]} matches.'
         if filtered["saved_rows"] <= 100 and 1 <= len(filtered.get("columns", ())) <= 8:
             bound["data_file_id"] = filtered["file_id"]
     elif (literal := office_drafts.literal_body(step.question)) is not None:
-        bound["content"] = literal
+        bound["content"] = exactly(literal)
     elif not (chat.files or results or chat.attached or chat.background.strip()):
         bound.update(office_drafts.opening_notice(step.question) or office_drafts.event_notice(step.question))
     if (summary or filtered is not None) and (title := office_plan.result_title(step.question, "word_create")):
         bound["title"] = title
     step.description = ("Supply a short title. The host has the document body." if "content" in bound else
                         "Write a Word document. Use a short title. Put the complete final text for the reader "
-                        "in content, including all requested facts. Do not describe the task or add claims.")
+                        "in content (Markdown: ## headings, - lists, | tables |), including all requested facts. "
+                        "Do not describe the task or add claims.")
 
 
 def _chart_create(step):
