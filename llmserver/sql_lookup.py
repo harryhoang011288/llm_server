@@ -55,6 +55,19 @@ def tidy(where):
     return BETWEEN.sub(r"\1 >= \2 and \1 <= \3", where)
 
 
+INNER = re.compile(r"""(?is)(?<![\w.\[\]"])(?!not\b)[\w.\[\]"]+\s+in\s*\(\s*select\s+(?:distinct\s+)?[\w.\[\]"]+\s+from\s+([\w.\[\]"]+)\s+where\s+"""
+                   r"""((?:'[^']*'|"[^"]*"|[^()'"])+)\)""")
+
+
+def linked(where):
+    """CustomerId in (select CustomerId from Customers where City = 'Huế') -> Customers.City = 'Huế'."""
+    def direct(m):
+        table = m[1].rpartition(".")[2].strip('[]"')
+        parts = re.split(r"(?i)\s+and\s+(?=[\w.\[\]]+\s*(?:[=<>!]|(?:in|is|like|contains|starts|between)\b))", m[2].strip())
+        return " and ".join(f"{table}." + re.sub(rf"(?i)^{re.escape(table)}\.", "", p) for p in parts)
+    return INNER.sub(direct, where)
+
+
 def cleaned(value):
     """A value of a filter: without control characters, which would cut the statement short."""
     text = value.replace("\x01", " ").replace("''", "'").strip()
@@ -81,6 +94,7 @@ def quarter(value):
     return dt.datetime(year, 3 * n - 2, 1), dt.datetime(year + n // 4, 3 * n % 12 + 1, 1)
 
 
+EXCEL = re.compile(r"\b(?:excel|xlsx)\b", re.I)
 OWED = re.compile(r"\b(?:overdue|past due|late|owed?|outstanding|quá hạn|trễ hạn|nợ|công nợ)\b", re.I)
 
 
@@ -262,7 +276,7 @@ class Lookup:
         self.source = source = Source(pick(tables, args.get("table")), tables)
         self.select = Select(source)
         self.conditions = []
-        if where := self.whole(str(args.get("where") or "").strip()):
+        if where := self.whole(linked(str(args.get("where") or "").strip())):
             try:
                 self.conditions = parse_where(source, tidy(source.plain(where)))
             except ValueError as exc:
@@ -341,8 +355,15 @@ class Lookup:
     def rows(self, sql, params=None):
         return self.db.rows(sql, self.select.params if params is None else params)
 
+    def file_hint(self):
+        """The 4B wrote a table of 40 rows into make_file itself, which took it more than ten minutes."""
+        last = (getattr(self.ctx, "typed_text", "").strip().splitlines() or [""])[-1]
+        if not self.file and self.args["operation"] in ("group", "top", "rows") and EXCEL.search(last):
+            self.notes.append("for the Excel file, make this call again with excel: true. It saves every row, so don't use make_file")
+
     def run(self):
         text = dict(describe=self.describe, total=self.total, group=self.group, top=self.top, rows=self.listed)[self.args["operation"]]()
+        self.file_hint()
         return text + ("\nNote: " + "; ".join(self.notes) + "." if self.notes else "")
 
     def say(self, value, column=None, limit=CELL):
@@ -431,9 +452,9 @@ class Lookup:
                                   + ". If only some of them are meant, add that to where")
 
     def bare(self, func, i):
-        """Says that an amount has no currency. The 4B puts a $ in front of it otherwise."""
+        """Says that an amount has no currency. The 4B sometimes puts a $ in front of it, more often when the note names that sign."""
         if func in ("sum", "average", "min", "max") and self.source.fields[i].column.type in ("decimal", "numeric", "money", "smallmoney"):
-            self.notes.append("amounts of money have no currency here, so write them without a sign such as $")
+            self.notes.append("the currency is not known, so write only the number")
 
     def figure(self, func, i, value):
         column = self.source.fields[i].column if i is not None and func in ("min", "max") else None
@@ -576,7 +597,7 @@ class Lookup:
         this, own = self.source.table, len(self.source.own())
         behind = [t for t in self.source.by_id.values() if any(link.table == this.id for link in t.links)]
         i, op, value = next(((i, op, value) for i, op, value in self.conditions if i < own), (None, None, None))
-        if behind and count <= 5 and op in ("=", "contains", "starts", "in"):
+        if behind and op in ("=", "contains", "starts", "in"):
             names = short_names(self.source.by_id.values())
             self.notes.append(f"for the {' or '.join(names[t.id] for t in behind)} of {'this row' if count == 1 else 'these rows'}, use that table with "
                               f"where {self.source.name}.{self.source.header[i]} {'starts with' if op == 'starts' else op} {value}")

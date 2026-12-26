@@ -308,6 +308,8 @@ def main():
     folder = Path(tempfile.mkdtemp())
     log, port, database = folder / "calls.jsonl", free_port(), localdb.start()
     fill(database)
+    import pymssql
+    awake = pymssql.connect(server="127.0.0.1", port=str(database), user=localdb.ADMIN[0], password=localdb.ADMIN[1])    # LocalDB stops when nobody is connected
     (folder / "config.json").write_text(json.dumps({"port": port}), encoding="utf-8")
     out = open(folder / "server.log", "w", encoding="utf-8")
     server = subprocess.Popen([sys.executable, __file__, "--serve", str(log), "serve", "--port", str(port), "--config", str(folder / "config.json"),
@@ -349,6 +351,7 @@ def main():
                 print("  ANSWER " + answer[:1500].replace("\n", "\n         "), flush=True)
     finally:
         server.terminate()
+        awake.close()
         localdb.stop()
     good = sum(r["state"] == "ok" for r in results)
     print(f"\n{good} right, {sum(r['state'] == 'WRONG' for r in results)} wrong, {sum(r['state'] == 'READ' for r in results)} to read. "

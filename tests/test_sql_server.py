@@ -293,8 +293,26 @@ def test_the_best_of_a_group_is_a_group(operation):
 
 
 def test_an_amount_has_no_currency():
-    assert "without a sign such as $" in looked_up(operation="total", table="Orders", column="Total")[1]
-    assert "sign" not in looked_up(operation="total", table="Orders", column="OrderDate", function="max")[1] + looked_up(operation="total", table="Orders")[1]
+    assert "write only the number" in looked_up(operation="total", table="Orders", column="Total")[1]
+    assert "currency" not in looked_up(operation="total", table="Orders", column="OrderDate", function="max")[1] + looked_up(operation="total", table="Orders")[1]
+
+
+@pytest.mark.parametrize("where,sent", [
+    ("CustomerId in (select CustomerId from Customers where City = 'Hồ Chí Minh')", "Customers.City = 'Hồ Chí Minh'"),
+    ("Paid = no AND CustomerId IN (SELECT [CustomerId] FROM dbo.Customers WHERE Customers.City = 'Huế' and TenKH like '%An%')", "Paid = no AND Customers.City = 'Huế' and Customers.TenKH like '%An%'"),
+    ("CustomerId in (1, 2)", "CustomerId in (1, 2)"), ("City in (Huế, Vinh)", "City in (Huế, Vinh)"),
+    ("CustomerId not in (select CustomerId from Customers where City = 'Huế')", "CustomerId not in (select CustomerId from Customers where City = 'Huế')")])
+def test_a_select_inside_a_filter_becomes_a_linked_column(where, sent):
+    assert sql_lookup.linked(where) == sent
+    if sent != where:
+        assert "JOIN [dbo].[Customers]" in looked_up(operation="total", table="Orders", where=where)[2][0]
+
+
+def test_an_excel_file_comes_from_the_same_tool():
+    def said(asked, **args):
+        return sql_lookup.Lookup(Sent(), [CUSTOMERS, ORDERS], dict(table="Orders", **args), ToolContext(None, None, asked)).run()
+    assert "again with excel: true" in said("Export the orders to Excel", operation="rows")
+    assert "excel: true" not in said("Show the orders", operation="rows") + said("How many rows go to Excel?", operation="total")
 
 
 def test_a_year_alone_is_a_filter_on_the_date():

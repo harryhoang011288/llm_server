@@ -73,7 +73,7 @@ def tool():
         "Look up live figures and rows in the company's database (Microsoft SQL Server), read-only. Use it for every question about "
         "the tables below instead of guessing or adding up rows yourself. operation: total (one figure), group (a figure for each value "
         "of a column, or for each month), top (highest or lowest rows), rows (matching rows), describe (a table's columns with example "
-        "values: use it when you are unsure how a value is written). Amounts have no currency here, so don't add a sign such as $. "
+        "values: use it when you are unsure how a value is written). The currency of an amount is not known: write only the number. "
         "Never look on the web for this company's customers, staff, orders or sales.",
         {"type": "object", "properties": {
             "operation": {"type": "string", "enum": ["total", "group", "top", "rows", "describe"]},
