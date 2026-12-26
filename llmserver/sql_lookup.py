@@ -95,6 +95,7 @@ def quarter(value):
 
 
 EXCEL = re.compile(r"\b(?:excel|xlsx)\b", re.I)
+COUNTED = {"count", "count(*)", "rows", "row", "number", "all", "1"}        # what models write in column to count rows
 OWED = re.compile(r"\b(?:overdue|past due|late|owed?|outstanding|quá hạn|trễ hạn|nợ|công nợ)\b", re.I)
 
 
@@ -286,6 +287,8 @@ class Lookup:
         self.where = f" where {where}" if self.conditions else ""
         if args["operation"] == "group" and args.get("by") in (None, ""):
             self.args = args = {**args, "by": self.grouping(args)}
+        if args.get("function") == "count" and folded(str(args.get("column") or "")) in COUNTED - {folded(h) for h in source.header}:
+            self.args = args = {**args, "column": None}
         if args["operation"] in ("total", "group") and args.get("column") in (None, "", "*"):
             self.args = {**args, "column": self.amount(args)}
         if args["operation"] in ("total", "top", "rows") and args.get("period"):
@@ -355,6 +358,16 @@ class Lookup:
     def rows(self, sql, params=None):
         return self.db.rows(sql, self.select.params if params is None else params)
 
+    def other_value(self):
+        """Asked without accents about "can tho", the 4B once looked for Đà Nẵng. Says so when the question names another value."""
+        typed = getattr(self.ctx, "typed_text", "")
+        words, last = (re.sub(r"\W+", " ", f" {folded(t)} ") for t in (typed, (typed.strip().splitlines() or [""])[-1]))
+        for i, op, value in self.conditions:
+            values = self.source.fields[i].column.values
+            if op == "=" and f" {folded(cleaned(value))} " not in words and folded(cleaned(value)) in {folded(v) for v in values}:
+                if meant := [v for v in values if f" {folded(v)} " in last]:
+                    self.notes.append(f"the question names {' and '.join(meant)}, not {cleaned(value)}. Ask again with that in where")
+
     def file_hint(self):
         """The 4B wrote a table of 40 rows into make_file itself, which took it more than ten minutes."""
         last = (getattr(self.ctx, "typed_text", "").strip().splitlines() or [""])[-1]
@@ -364,6 +377,7 @@ class Lookup:
     def run(self):
         text = dict(describe=self.describe, total=self.total, group=self.group, top=self.top, rows=self.listed)[self.args["operation"]]()
         self.file_hint()
+        self.other_value()
         return text + ("\nNote: " + "; ".join(self.notes) + "." if self.notes else "")
 
     def say(self, value, column=None, limit=CELL):

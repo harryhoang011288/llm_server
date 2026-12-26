@@ -1581,11 +1581,12 @@ their columns and links; from about 3,000 characters on, only the names, and `de
 - **What a small model needs** (measured, §24): the description lists the few values of a column, such as `Status (Paid/Unpaid)`, when the
   newest 2,000 rows hold at most six short ones (`Session.described()`, read when tables are picked, when their columns change and in the
   self-check), and ends with an example from the picked tables. An amount or a group that stands in the wrong place or is missing is filled
-  in where only one fits (`Lookup.amount()`, `grouping()`), and `top` with a `by` is a group: the best product, not the largest line. A key
-  comes with the name behind it, `Lê Thu Hà (2)` (`Source.name_of()`). Rows without an order show the newest first. A Vietnamese question
-  gets 344.568.000 (`Lookup.say()`), since the 4B made amounts a thousand times larger when it changed the commas itself. When not every
-  group is shown, those that are get a total of their own. Notes under a result say what goes wrong otherwise: a quarter that the filter
-  cuts off, bills counted without a look at their status, the way from a customer to the orders.
+  in where only one fits (`Lookup.amount()`, `grouping()`), and `top` with a `by` is a group: the best product, not the largest line.
+  `CustomerId in (select … from Customers where City = …)` is read as `Customers.City = …` (`linked()`). A key comes with the name behind
+  it, `Lê Thu Hà (2)` (`Source.name_of()`). Rows without an order show the newest first. A Vietnamese question gets 344.568.000
+  (`Lookup.say()`), since the 4B made amounts a thousand times larger when it changed the commas itself. When not every group is shown,
+  those that are get a total of their own. Notes under a result say what goes wrong otherwise: a quarter that the filter cuts off, bills
+  counted without a look at their status, the way from a customer to the orders.
 - **Names stay inside:** a name that a filter found in a naming column (`Customers.Name`) isn't sent to a search engine in the same reply,
   unless the member's words ask for the web (`ToolContext.inside`, `lookups.WebSearch`). The 4B searched the web for an employee's salary.
 - **The login** is checked when it is saved and before every question (`Session.writes()`): a right on the server, the database or a picked table
@@ -3053,15 +3054,18 @@ and token counts as an order of size. Speed without tools: §22.
 `Customers`) and Vietnamese ones (`HoaDon`, `KhachHang`), and asks through the chat page's request: 16 chats in each language, 34
 questions. An answer is right when it holds the known figures and names, and none of the known wrong ones.
 
-| Round | Right | What went wrong |
+| Round | Right | What went wrong, and was fixed for the next round |
 |---|---|---|
 | 1 | 17 of 29 | Amounts in the wrong field, numbers for names, no way from the customer to the orders, overdue bills with the paid ones, wrong quarters, empty replies |
 | 2 | 23 of 29 | "This year" dropped, the last order not the newest, a bare year as a filter, 2 empty replies, overdue bills |
-| 3 | 29 of 31 | The total of two years under one year's months, amounts a thousand times larger in Vietnamese |
-| 4 | 30 of 30 | One answer put a $ in front of amounts that have no currency |
+| 3 | 29 of 32 | The total of two years under one year's months, amounts a thousand times larger in Vietnamese, lines of bills called bills |
+| 4 | 33 of 33 | One answer put a $ in front of the amounts |
+| 5 | 29 of 32 | A `SELECT` inside the filter, a table of 40 rows typed into `make_file` for more than ten minutes, overdue bills listed instead of counted |
+| 6 | ROUND6 |
 
-- **Rounds:** questions that a round didn't reach, since the next one had started, aren't counted. Temperature 0.7, so another run differs a little.
-- **Time:** one to four minutes for an answer on this processor, about two on average.
+- **Rounds:** the temperature is 0.7, so the same questions go another way each time: expect a wrong answer now and then, and check
+  a figure that matters. Questions that a round didn't reach aren't counted.
+- **Time:** one to four minutes for an answer on this processor, about two and a half on average.
 - **Not measured:** a 9B model, more than five tables at once, and tables with names that say nothing.
 
 ---

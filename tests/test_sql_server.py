@@ -308,6 +308,21 @@ def test_a_select_inside_a_filter_becomes_a_linked_column(where, sent):
         assert "JOIN [dbo].[Customers]" in looked_up(operation="total", table="Orders", where=where)[2][0]
 
 
+@pytest.mark.parametrize("asked,where,noted", [
+    ("khach hang o can tho gom nhung ai", "City = 'Đà Nẵng'", True), ("Khách hàng ở Cần Thơ?", "City = 'Can Tho'", False), ("Which customers are in the south?", "City = 'Cần Thơ'", False),
+    ("Đà Nẵng?\nSo với Cần Thơ thì sao?", "City = 'Đà Nẵng'", False), ("Which customers are in Can Tho?", "City != 'Đà Nẵng'", False)])
+def test_a_filter_with_another_value_than_the_question(asked, where, noted):
+    towns = CUSTOMERS._replace(columns=(CUSTOMERS.columns[0], CUSTOMERS.columns[1]._replace(values=("Hà Nội", "Đà Nẵng", "Cần Thơ"))))
+    text = sql_lookup.Lookup(Sent(), [towns], dict(operation="total", table="Customers", where=where), ToolContext(None, None, asked)).run()
+    assert ("the question names Cần Thơ, not Đà Nẵng" in text) == noted
+
+
+def test_counting_needs_no_column():
+    assert "number of rows" in looked_up(operation="total", table="Orders", function="count", column="Count")[1]
+    with pytest.raises(ValueError, match="no column 'PaidDate'"):
+        looked_up(operation="total", table="Orders", function="count", column="PaidDate")
+
+
 def test_an_excel_file_comes_from_the_same_tool():
     def said(asked, **args):
         return sql_lookup.Lookup(Sent(), [CUSTOMERS, ORDERS], dict(table="Orders", **args), ToolContext(None, None, asked)).run()
