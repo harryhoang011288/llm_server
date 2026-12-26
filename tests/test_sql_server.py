@@ -516,6 +516,11 @@ def test_a_pasted_query_with_a_join(args):
     assert sql == plain[2] and lookup.where == "" and "SUM(v)" in sql[0]
 
 
+def test_a_date_compared_with_a_column_gets_the_date_of_today():
+    with pytest.raises(ValueError, match=f"not 'OrderDate'.* Today is {dt.date.today()}"):
+        looked_up(operation="total", table="Orders", where="OrderDate < OrderDate")
+
+
 def test_what_is_no_join_stays_in_the_filter():
     for where, left in [("Orders.CustomerId = Customers.CustomerId and City = 'Huế'", "City = 'Huế'"), ("City = 'Huế' AND Orders.CustomerId = Customers.CustomerId", "City = 'Huế'"),
                         ("City = 'a' and Orders.CustomerId = Customers.CustomerId and Paid = yes", "City = 'a' and Paid = yes"), ("Name = St.Gallen", "Name = St.Gallen"),

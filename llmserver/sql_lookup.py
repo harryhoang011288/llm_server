@@ -211,7 +211,8 @@ class Select:
     def span(name, value):
         found = quarter(value) or _date_span(value)
         if not found:
-            raise ValueError(f"write dates for {name} as YYYY-MM-DD, or YYYY-MM for a month, YYYY-Q1 for a quarter or YYYY for a year, not {value!r}")
+            raise ValueError(f"write dates for {name} as YYYY-MM-DD, or YYYY-MM for a month, YYYY-Q1 for a quarter or YYYY for a year, not {value!r}. "
+                             f"One column can't be compared with another. Today is {dt.date.today()}")
         return found
 
     def equal(self, name, kind, sql, value):
