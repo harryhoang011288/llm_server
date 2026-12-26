@@ -694,6 +694,9 @@ class Reply:
                      if n not in self.withheld and (n not in self.plugins or n in self.fitting)]
         if self.approved:
             proposed, cost = list(self.approved), {}
+        elif policy and not rnd and policy.local_json_plan(self.question_text, offer):
+            # These labels are display-only. with_plan omits them from the writer prompt.
+            proposed, cost = [], {}
         elif policy and self.calculator and arithmetic(self.question_text) is not None:
             proposed, cost = [], {}
         else:
@@ -792,7 +795,7 @@ class Reply:
         if not self.check or self.cancel.is_set():
             return DONE
         text = "".join(draft)
-        if self.stats.get("finish_reason", "stop") == "stop" and (text.strip() or fallback):
+        if self.stats.get("finish_reason", "stop") == "stop" and (text.strip() or fallback or self.deep):
             yield from self.calculate()
             missing = self.graph.missing()
             # Ask only for a skipped, authorized action. Never synthesize arguments

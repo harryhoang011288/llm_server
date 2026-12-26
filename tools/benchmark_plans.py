@@ -8,11 +8,17 @@ No search, file writes, or external tools. Requests count toward normal server u
 import argparse
 import json
 import re
+import sys
 from pathlib import Path
 from statistics import median
 from time import perf_counter
 
 import httpx
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from llmserver.plan_metrics import Sample, p95
 
 
 MODES = ("fast", "auto", "standard", "deep")
@@ -97,11 +103,18 @@ ROLE_CASES = (
 )
 
 
+def unique_object(pairs):
+    result = dict(pairs)
+    if len(pairs) != len(result):
+        raise ValueError("Duplicate JSON key")
+    return result
+
+
 def correct(answer, expected):
     text = answer.strip()
     if isinstance(expected, dict):
         try:
-            data = json.loads(text)
+            data = json.loads(text, object_pairs_hook=unique_object)
             return data == expected and all(type(data[k]) is type(v) for k, v in expected.items())
         except (ValueError, RecursionError):
             return False
@@ -116,16 +129,18 @@ def correct(answer, expected):
     return text == expected
 
 
-def run(client, case, mode, specialists=False):
+def run(client, case, mode, specialists=False, web_chat=False, seed=42):
     name, prompt, expected = case
     body = dict(messages=[{"role": "user", "content": prompt}], stream=True, temperature=0,
                 task_plan=True, planning_mode=mode, verify_answers=True, max_tokens=256, plan_specialists=specialists,
+                seed=seed, stream_options={"include_usage": True},
                 server_tools=["calculator"] if isinstance(expected, int) else False,
                 web_search=False, knowledge_base=False, chat_template_kwargs={"enable_thinking": False})
-    answer, first, selected, finish, planning, stages = "", None, None, None, 0, []
+    answer, initial, selected, finish, stages = "", None, None, None, []
     report, roles = {}, []
-    start = perf_counter()
-    with client.stream("POST", "/v1/chat/completions", json=body) as response:
+    sample = Sample(perf_counter())
+    url = "/app/v1/chat/completions" if web_chat else "/v1/chat/completions"
+    with client.stream("POST", url, json=body) as response:
         response.raise_for_status()
         for line in response.iter_lines():
             if line == "data: [DONE]":
@@ -136,26 +151,28 @@ def run(client, case, mode, specialists=False):
             if event.get("error"):
                 raise RuntimeError(event["error"])
             selected = event.get("planning_mode", selected)
-            planning = event.get("planning_ms", planning)
+            initial = initial or selected
+            sample.observe(event)
             if event.get("specialist"):
                 roles.append(event["specialist"] + (" (local)" if event.get("local") else ""))
             if event.get("stage"):
                 stages.append(event["stage"])
             report = event.get("assessment", report)
             choice = (event.get("choices") or [{}])[0]
-            finish = choice.get("finish_reason") or finish
-            delta = choice.get("delta", {}).get("content") or ""
-            if first is None and delta.strip():
-                first = round(1000 * (perf_counter() - start))
+            finish = event.get("finish_reason") or choice.get("finish_reason") or finish
+            delta = event.get("text") or choice.get("delta", {}).get("content") or ""
+            sample.observe(delta)
             answer += delta
         else:
             raise RuntimeError("Incomplete event stream")
-    if not selected or first is None or not finish:
+    measured = sample.finish(finish == "stop")
+    if not selected or measured["final_ms"] is None or not finish:
         raise RuntimeError(f"Missing mode, answer or finish reason for {name} in {mode}")
     answer = answer.rsplit("</think>", 1)[-1].strip()
     return dict(case=name, mode=mode, specialists=specialists, roles=roles, selected=selected, answer=answer, finish=finish,
-                correct=finish == "stop" and correct(answer, expected), planning_ms=planning, first_ms=first,
-                total_ms=round(1000 * (perf_counter() - start)), stages=stages,
+                initial_mode=initial, correct=finish == "stop" and correct(answer, expected), stages=stages,
+                **{k: measured[k] for k in ("planning_ms", "draft_ms", "final_ms", "first_ms", "total_ms",
+                                           "generated_tokens", "escalated", "verdict")},
                 assessment=report.get("state"), corrected=report.get("corrected", False))
 
 
@@ -165,9 +182,17 @@ def summary(rows):
         group = [r for r in rows if r["mode"] == mode]
         if not group:
             continue
-        modes[mode] = dict(correct=sum(r["correct"] for r in group), cases=len(group),
-                           accuracy=sum(r["correct"] for r in group) / len(group),
-                           **{key: median(r[key] for r in group) for key in ("planning_ms", "first_ms", "total_ms")})
+        stats = modes[mode] = dict(correct=sum(r["correct"] for r in group), cases=len(group),
+                                   accuracy=sum(r["correct"] for r in group) / len(group),
+                                   escalated=sum(r.get("escalated", 0) for r in group))
+        for key in ("planning_ms", "first_ms", "draft_ms", "final_ms", "total_ms", "generated_tokens", "calls"):
+            values = [r[key] for r in group if r.get(key) is not None]
+            stats[key] = median(values) if values else None
+            stats["p95_" + key] = p95(values)
+        for lang in ("en", "vi"):
+            subset = [r for r in group if r.get("case", "").startswith(lang + "-")]
+            if subset:
+                stats[lang] = dict(correct=sum(r["correct"] for r in subset), cases=len(subset))
     return modes
 
 
@@ -178,12 +203,17 @@ def main():
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--quick", action="store_true", help="Run the original eight prompts")
     group.add_argument("--role-cases", action="store_true", help="Run short specialist tasks with roles off and on")
+    group.add_argument("--json-cases", action="store_true", help="Run the 18 tool-free JSON prompts")
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--web-chat", action="store_true", help="Measure visible web drafts as well as final text")
     parser.add_argument("--specialists", action="store_true", help="Enable selective roles in the original suites")
     parser.add_argument("--modes", nargs="+", choices=MODES, default=MODES)
     args = parser.parse_args()
     modes = tuple(dict.fromkeys(args.modes))
     rows = []
     cases = ROLE_CASES if args.role_cases else QUICK if args.quick else CASES
+    if args.json_cases:
+        cases = [case for case in cases if isinstance(case[2], dict)]
     with httpx.Client(base_url=f"http://127.0.0.1:{args.port}", trust_env=False, timeout=180) as client:
         health = client.get("/health").raise_for_status().json()
         if health["status"] != "ok" or health["active"] or health["waiting"]:
@@ -194,12 +224,12 @@ def main():
             for mode in modes[offset:] + modes[:offset]:
                 order = (True, False) if index % 2 else (False, True)
                 for enabled in order if args.role_cases else (args.specialists,):
-                    row = run(client, case, mode, enabled)
+                    row = run(client, case, mode, enabled, args.web_chat, args.seed)
                     rows.append(row)
                     print(row["case"], mode, enabled, row["correct"], row["total_ms"], flush=True)
                     scores = ({k: summary([r for r in rows if r["specialists"] == flag])
                                for k, flag in (("off", False), ("on", True))} if args.role_cases else summary(rows))
-                    report = dict(model=health["model"], summary=scores, cases=rows)
+                    report = dict(model=health["model"], seed=args.seed, web_chat=args.web_chat, summary=scores, cases=rows)
                     args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps(scores, indent=2))
 

@@ -1263,6 +1263,13 @@ validation. The local validator supports bounded structural JSON schemas
 (objects, arrays, types, enums and basic size and value bounds). For unsupported
 schemas, including references and patterns, or an unavailable validator, the
 server retains the constrained draft and flags the unverified format.
+For verified Auto requests initially routed to Standard, an explicit JSON
+requirement and an empty tool offer allow local label generation. Set
+`LLM_LOCAL_JSON_PLANS=0` to disable this optimization. Preview, approved and
+resumed plans bypass it. Admin planning statistics include initial mode and
+outcome counts, generated tokens and separate draft and final text timings
+with nearest-rank p95. See [benchmark instructions](ANSWER_PLANS.md#measure-quality).
+
 Both an early request for missing information and a reviewer verdict of
 `waiting` produce `waiting_input`. Neither trains Auto. Durable chat turns
 retain up to eight plan versions, 32 final steps, the review and specialist

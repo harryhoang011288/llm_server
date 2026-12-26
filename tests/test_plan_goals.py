@@ -43,13 +43,14 @@ def test_approved_count_replaces_old_check_even_after_resume(tmp_path, prompt, e
     assert assessment(planned(Script("- A\n- B\n- C"), prompt, checkpoint=again))["state"] == "done"
 
 
-def test_changed_goal_does_not_resolve_failed_lookup(monkeypatch):
+@pytest.mark.parametrize("prompt", ["Find apple and pear prices.", "Tìm giá táo và lê."])
+def test_changed_goal_does_not_resolve_failed_lookup(monkeypatch, prompt):
     hits = iter([[], [result("Pears cost 12")]])
     monkeypatch.setattr("llmserver.lookups.web_search", lambda plan: next(hits))
     script = Script('["[web_search] Find apple prices","[answer] Report"]', call("web_search", query="apple prices"),
                     '["[web_search] Find pear prices","[answer] Report"]', call("web_search", query="pear prices"),
                     "Pears cost 12 [1].")
-    report = assessment(run(script, "Find apple and pear prices.", web=True))
+    report = assessment(run(script, prompt, web=True))
     assert report["state"] == "insufficient"
     assert [(s["id"], s["state"]) for s in report["steps"] if s["tool"] == "web_search"] == [
         ("1", "insufficient"), ("4", "done")]
@@ -83,7 +84,8 @@ def test_disjoint_parts_do_not_completely_cover_a_document():
     assert coverage(read, "b", 7, 4, 7, 3000)["next_part"] == 1
 
 
-def test_document_deadline_blocks_export_until_resume_covers_all_parts(tmp_path, monkeypatch):
+@pytest.mark.parametrize("text", ["Summarize the entire document Report.txt", "Tóm tắt toàn bộ tài liệu Report.txt"])
+def test_document_deadline_blocks_export_until_resume_covers_all_parts(tmp_path, monkeypatch, text):
     class Library:
         def readable(self, collections):
             return [dict(id="sales", name="Report.txt", collection="demo")]
@@ -96,7 +98,6 @@ def test_document_deadline_blocks_export_until_resume_covers_all_parts(tmp_path,
 
     monkeypatch.setattr(state, "KB", Library())
     monkeypatch.setattr("llmserver.lookups.READ_SECONDS", 0)
-    text = "Summarize the entire document Report.txt"
     cp = session(tmp_path, text=text)
 
     def read(checkpoint, backend):

@@ -189,6 +189,7 @@ class GenerationService:
         self.router = router
         self.deps = deps
         self.strategies = Strategies()
+        self.local_json = os.environ.get("LLM_LOCAL_JSON_PLANS", "1") == "1"
         self.plans = PlanStore(deps.usage_db.path)
         self.limits = {kind: (workload_limit(kind, "PROMPT_TOKENS"), workload_limit(kind, "MAX_TOKENS"))
                        for kind in ("summary", "background", "interactive")}
@@ -337,7 +338,8 @@ class GenerationService:
                                                     auto=req.planning_mode == "auto", checkpoint=checkpoint,
                                                     strategies=self.strategies, key=key, scores=scores,
                                                     seconds=req.plan_seconds, tokens=req.plan_tokens,
-                                                    specialists=req.plan_specialists, continuations=req.plan_continuations)
+                                                    specialists=req.plan_specialists, continuations=req.plan_continuations,
+                                                    local_json=self.local_json)
                     checker = None  # Worker checks the draft against the actual tool outcomes.
             else:
                 opts["task_plan"] = True

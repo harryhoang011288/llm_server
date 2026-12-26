@@ -138,7 +138,7 @@ def register(app, deps):
 
         if req.stream:
             async def events(pieces):
-                sample = Sample(started) if mode else None
+                sample = Sample(started, mode) if mode else None
                 actions = []
                 stats, ok = {}, False
                 try:
