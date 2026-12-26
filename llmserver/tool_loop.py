@@ -330,8 +330,6 @@ class Reply:
                 return
             if going == DONE:
                 break
-        if self.silent():
-            yield from self.last_word()
         if self.stats or self.total:
             if self.total:
                 usage = dict(self.stats.get("usage") or {})
@@ -357,7 +355,7 @@ class Reply:
         return (not self.cancel.is_set() and not self.handed_back and self.made_calls and any(m.get("role") == "tool" for m in self.msgs)
                 and not visible_answer("".join(self.said)).strip())
 
-    def last_word(self):
+    def last_word(self, hold):
         """A small model sometimes ends its turn right after a tool's result, or calls a tool that is no longer
         there. Then it is asked once more, without tools and without thinking."""
         opts, prompt = self.opts, list(self.msgs)
@@ -365,12 +363,18 @@ class Reply:
         prompt[last] = {**prompt[last], "content": str(prompt[last].get("content") or "") + "\n\n" + FINAL_ROUND_NOTE}
         self.opts = {**opts, "template_kwargs": {**(opts.get("template_kwargs") or {}), "enable_thinking": False}}
         try:
-            yield from self.watched(self.generate(prompt[:last + 1], {}, False, True, False))
+            self.stats = {}
+            prompt = with_plan(prompt[:last + 1], self.steps if self.guided else [], bool(self.approved or self.resuming))
+            _, draft = yield from self.generate(prompt, {}, hold, True, False)
         finally:
             self.opts = opts
         self.charge(self.stats)
-        if self.silent():
-            yield NO_ANSWER_TEXT
+        if (self.silent() and not visible_answer("".join(draft)) and not self.opts.get("response_format")
+                and self.stats.get("finish_reason", "stop") == "stop"):
+            draft = [NO_ANSWER_TEXT]
+            if not hold:
+                yield NO_ANSWER_TEXT
+        return prompt, draft
 
     def charge(self, cost):
         _add_usage(self.total, cost)
@@ -492,7 +496,7 @@ class Reply:
     def choose_checks(self):
         """How the draft of a planned reply is checked, and by which roles."""
         policy = self.policy
-        check = self.check = (AnswerCheck(self.question_text, self.calculator)
+        check = self.check = (AnswerCheck(self.question_text, self.calculator, self.opts.get("response_format"))
                               if policy and policy.verify and not self.preview else None)
         self.roles = None
         if (policy and policy.specialists and not self.preview and not self.client_tools
@@ -764,15 +768,19 @@ class Reply:
                                                   self.charge, self.continuations)
             if self.cancel.is_set():
                 return STOP
-        if not self.check:
+        fallback = (self.stats.get("finish_reason", "stop") == "stop" and self.silent()
+                    and not visible_answer("".join(draft)))
+        if fallback:
+            prompt, draft = yield from self.last_word(hold)
+        if not self.check or self.cancel.is_set():
             return DONE
         text = "".join(draft)
-        if self.stats.get("finish_reason", "stop") == "stop" and text.strip():
+        if self.stats.get("finish_reason", "stop") == "stop" and (text.strip() or fallback):
             yield from self.calculate()
             missing = self.graph.missing()
             # Ask only for a skipped, authorized action. Never synthesize arguments
             # for a write, and never replay a dispatched writer or plugin.
-            if (missing and not self.targeted and rnd + 1 < TOOL_ROUNDS and self.made_calls < TOOL_CALLS
+            if (missing and not fallback and not self.targeted and rnd + 1 < TOOL_ROUNDS and self.made_calls < TOOL_CALLS
                     and not self.cancel.is_set()):
                 file_requested = self.approved or any(w.startswith("No generated") for w in self.check.report(text))
                 self.focus = self.graph.recovery_target(schemas, file_requested)
@@ -820,6 +828,9 @@ class Reply:
         text, report = yield from check_answer(
             check, self.backend, self.cancel, text, deep or escalate, prompt, self.opts.get("max_tokens") or 4096,
             self.charge, plan_frame(self.steps)["plan"], repair=hold)
+        if not visible_answer(text) or text == NO_ANSWER_TEXT:
+            report["state"] = "insufficient"
+            report["notes"].append("No usable answer was returned.")
         if missing:
             if report["state"] != "waiting":
                 report["state"] = "insufficient"

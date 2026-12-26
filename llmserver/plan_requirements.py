@@ -57,6 +57,46 @@ def _unique_object(pairs):
     return obj
 
 
+def strict_json(text):
+    return json.loads(text, parse_constant=_reject_constant, object_pairs_hook=_unique_object)
+
+
+# Validate a bounded structural subset locally. Never resolve references, execute
+# caller-supplied regular expressions or expand recursive/combinatorial schemas.
+_STRUCTURAL = frozenset("title description type enum const properties required additionalProperties "
+                        "minProperties maxProperties items minItems maxItems minLength maxLength "
+                        "minimum maximum exclusiveMinimum exclusiveMaximum".split())
+
+
+def _structural(schema, depth=0):
+    if isinstance(schema, bool):
+        return True
+    if depth > 16 or not isinstance(schema, dict) or schema.keys() - _STRUCTURAL:
+        return False
+    properties = schema.get("properties", {})
+    return (isinstance(properties, dict) and all(_structural(v, depth + 1) for v in properties.values())
+            and all(_structural(schema[k], depth + 1) for k in ("items", "additionalProperties") if k in schema))
+
+
+def format_validator(fmt):
+    if not fmt or fmt.get("type") == "text":
+        return None
+    if fmt.get("type") == "json_object":
+        return lambda obj: isinstance(obj, dict)
+    schema = fmt.get("json_schema", {}).get("schema")
+    try:
+        if _structural(schema) and len(json.dumps(schema)) <= 16384:
+            from jsonschema import Draft202012Validator, SchemaError
+            try:
+                Draft202012Validator.check_schema(schema)
+            except SchemaError:
+                return None
+            return Draft202012Validator(schema).is_valid
+    except (ImportError, RecursionError, ValueError):
+        pass
+    return None
+
+
 @dataclass(frozen=True)
 class Requirements:
     json_output: bool = False
@@ -69,7 +109,7 @@ class Requirements:
 
     def json_issues(self, text):
         try:
-            data = json.loads(text, parse_constant=_reject_constant, object_pairs_hook=_unique_object)
+            data = strict_json(text)
         except _DuplicateKey:
             return ["Use each JSON key only once per object."]
         except (ValueError, RecursionError):

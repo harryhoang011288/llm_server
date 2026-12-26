@@ -1255,6 +1255,14 @@ A tool-free verifier sees bounded excerpts and returns
 only issue codes. A single tool-free revision can replace the draft only if a second
 review finds strictly fewer issues and no new ones. The model review skips incomplete
 answers and requests over 2,400 characters or visible drafts over 12,000 characters.
+After an empty or thinking-only response to a tool result, one tool-free writing
+attempt shares the remaining budget and goes through the same final check.
+The writer and any repair receive the native response format. Issue-code audits
+have their own format. Replacements must pass strict JSON parsing and local
+validation. The local validator supports bounded structural JSON schemas
+(objects, arrays, types, enums and basic size and value bounds). For unsupported
+schemas, including references and patterns, or an unavailable validator, the
+server retains the constrained draft and flags the unverified format.
 Local checks and model output are fallible. They do not certify a document's contents.
 
 `plan_requirements.py` extracts simple output constraints for routing, plan labels
