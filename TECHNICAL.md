@@ -1396,6 +1396,7 @@ flowchart TD
   `{"role":"tool","tool_call_id":…,"content":…}` results. Messages keep extra fields, so these
   reach the engine unchanged. Such a request (last message `tool`) is recorded as `tool result`:
   tokens count, it isn't a new message (§5.3).
+- A call that `max_tokens` cuts off is left out, and `finish_reason` is `length`. The app can ask again with more room.
 - **Pure pass-through** (app tools only, no server tools): the messages are not changed (no system
   note). With server tools too, both lists are offered together.
 - **Limits**: at most 3 server tool rounds and `TOOL_CALLS` (10) server calls per reply; further calls
@@ -1566,6 +1567,8 @@ request with `office_tools`. `None` means that `stream_with_tools()` answers it 
   (`shown_files()`, so no cut documents and no files made in the chat) and with `make_file` or
   `analyze_table`. If so, and the request is a question about a whole file (`only_asks()`) or a step is
   switched off, the result is `None`. `WHOLE_FILE` lists the wording that keeps a read exact.
+- A file that is longer than the limit for one reply (`CutOff` in `tool_contract.py`) is written again once with twice the
+  room (`more_room()`, only with a plan), in the Office steps and in normal chat. Then the reply ends with `length`.
 - If a step fails and nothing was saved, `OfficeChat.stream()` returns the tokens spent and the
   loop continues as normal chat. Approved and resumed plans never change to other tools.
 - `prompt()` sends the conversation when the model writes content (`conversation()` fits it into the
@@ -2755,6 +2758,8 @@ each with its own temporary folder, and replace external systems with fakes:
 | `test_throughput.py` | Embedding queue: combining, splitting, two calls at once, an engine that hangs, apps that hang up; prompt cache budget; database work off the event loop |
 | `test_units.py` | Helpers imported directly, no servers (~1 s): think splitting, message shapes, file extraction, chunking, DuckDuckGo parsing, host/origin/proxy checks, session tokens, password hashing, engine required |
 | `test_office_*.py` | Office steps in the chat and tools on `/mcp`: which request means which action, permissions, file scope, the private workers, results opened again |
+| `test_word_steps.py`, `test_long_files.py` | New Word reports from Markdown, templates and replaced words in the whole file, decks with a requested number of slides; files longer than the limit for one reply |
+| `test_context_size.py`, `test_reading_files.py` | Token counts of numbers and chats at the edge of the context; Word files as their reader sees them, and old Vietnamese text files |
 | `test_excel_*.py`, `test_workbook.py`, `test_table_scope.py` | Reading, filtering and changing workbooks, in English and Vietnamese, with the saved copy checked |
 | `test_plan_*.py`, `test_adaptive_plans.py`, `test_task_plan.py`, `test_verification.py` | Answer plans: order of steps, drafts, checks and corrections, recovery after a stop, roles |
 | `test_chat_tools.py`, `test_tool_*.py`, `test_tools_wait.py` | What the server knows about each tool, choosing, checking and repairing tool calls; many tools at once wait their turn; the tool benchmark |

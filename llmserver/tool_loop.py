@@ -19,13 +19,13 @@ from .chat_tools import LOOKUPS, about, exact, lookup_name, reads
 from .library import Library, any_name, is_table
 from .lookups import LOOKUP_CLASSES
 from .planning import PlanOptions, draft_task_plan, plan_frame, request_text, with_plan
-from .plan_continuation import extend_answer
+from .plan_continuation import extend_answer, more_room
 from .plan_execution import LOCAL, ExecutionPlan, independent, level, timed_call
 from .plan_runtime import Budget, LimitReached
 from .plan_roles import guide, paired_lookup, select_roles
 from .plan_evidence import missing_input, valid_output, valid_measurement
 from .quality import compact_model
-from .tool_contract import ToolProtocolError, arguments, check_choice
+from .tool_contract import CutOff, ToolProtocolError, arguments, check_choice
 from .tool_recovery import Recovery
 from .verification import AnswerCheck, arithmetic, check_answer, clarification, _generate
 from .tool_registry import ToolRegistry
@@ -140,12 +140,29 @@ def _fit(content, ctx, messages, tools, max_tokens, waiting):
     return cut_to(content, max(RESULT_MIN, room // max(1, waiting)))
 
 
-def _fitted(backend, prompt, cancel, sent, **opts):
+def _fitted(backend, prompt, cancel, sent, policy, **opts):
     """Streams a reply. If the prompt is too long, it runs again with shorter tool results, the longest first.
-    Results the app itself `sent` stay as they are."""
+    Results the app itself `sent` stay as they are. A tool call that reaches the limit runs again once with more room."""
+    spent = {}
     for attempt in range(3):
+        calls, stats = None, {}
         try:
-            yield from backend.stream(prompt, cancel, **opts)
+            for piece in backend.stream(prompt, cancel, **opts):
+                if isinstance(piece, str):
+                    yield piece
+                elif piece.get("tool_calls"):
+                    calls = piece
+                else:
+                    stats = piece
+            _add_usage(spent, stats)
+            if (calls and stats.get("finish_reason") == "length" and not cancel.is_set() and attempt < 2
+                    and (room := more_room(backend, stats, opts.get("max_tokens") or 512, policy))):
+                opts["max_tokens"], policy = room, None
+                continue
+            if calls:
+                yield calls
+            if stats:
+                yield {**stats, "usage": {**(stats.get("usage") or {}), **spent}} if spent else stats
             return
         except ContextOverflow as exc:
             ours = {i: count_tokens(m["content"]) for i, m in enumerate(prompt)
@@ -612,6 +629,11 @@ class Reply:
         self.charge(self.stats)
         if self.cancel.is_set():
             return DONE
+        if calls and self.stats.get("finish_reason") == "length":
+            if not self.client_tools:  # an app knows what "length" means
+                yield {"stage": "waiting"}
+                yield ("\n\n" if draft and not hold else "") + str(CutOff())
+            return DONE
         if not calls:
             if forced:
                 raise ToolProtocolError("Backend did not return a required tool call")
@@ -708,9 +730,9 @@ class Reply:
         return guide(prompt, "writer", self.facts, compare=roles.analyze)
 
     def generate(self, prompt, kw, hold, answering, forced):
-        """Streams the model's text. Returns its tool calls and, with a plan, the text."""
+        """Streams the model's text. Returns its tool calls and the text."""
         calls, draft, thinking, drafting = None, [], False, False
-        pieces = _fitted(self.backend, prompt, self.cancel, self.sent, **kw, **self.opts)
+        pieces = _fitted(self.backend, prompt, self.cancel, self.sent, self.policy, **kw, **self.opts)
         for piece in _without_tool_text(pieces, self.cancel) if answering else pieces:
             if isinstance(piece, dict):
                 if piece.get("tool_calls"):
@@ -728,8 +750,7 @@ class Reply:
                 if not thinking and piece.rsplit("</think>", 1)[-1].strip():
                     drafting = True
                     yield {"stage": "drafting"}
-            if self.policy:
-                draft.append(piece)
+            draft.append(piece)
             yield {"draft": piece} if hold else piece
         return calls, draft
 

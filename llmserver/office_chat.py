@@ -14,6 +14,7 @@ from . import (office_actions, office_cells, office_drafts, office_excel, office
 from .admission import estimate_tokens
 from .backends import text_only
 from .tool_files import FileStore
+from .plan_continuation import more_room
 from .plan_execution import ExecutionPlan, LOCAL
 from .office_metrics import measure
 from .office_inputs import EXACT_PAGE, preview_headers, real_totals, requested_rows
@@ -25,7 +26,7 @@ from .office_route import declared_columns, ext, prior_phrase, route
 from .office_steps import STEPS, saves
 from .planning import PlanOptions, request_text
 from .tokens import count_tokens, start_of
-from .tool_contract import ToolProtocolError, arguments
+from .tool_contract import CutOff, ToolProtocolError, arguments
 from .tool_routing import _latest
 
 # Questions about a whole file belong to normal chat, which has its text and the conversation. Office tools
@@ -447,7 +448,7 @@ class OfficeChat:
             frame.update(plan_id=cp.token, resumed=bool(cp.resume))
         return graph, frame
 
-    def select(self, backend, messages, cancel, group, opts, charge, *, planned=False):
+    def select(self, backend, messages, cancel, group, opts, charge, *, planned=None):
         if planned and group[0] in ("pdf_read", "excel_read", "pdf_inspect", "excel_inspect"):
             group = group[:1]
         names = {PUBLIC[n]: n for n in group}
@@ -471,15 +472,15 @@ class OfficeChat:
                     "function": {"name": PUBLIC[op], "arguments": "{}"}}
             return op, bound, call
         specs = [spec for spec, _ in offers.values()]
-        limit = min(opts.get("max_tokens") or 1024, 64 if bound_step else 2048)
         writing = STEPS[group[0]].in_chat and any(k in spec["function"]["parameters"]["properties"]
                                               for spec in specs for k in ("content", "slides", "rows", "body"))
-        room = ((getattr(backend, "ctx", None) or 8192) - estimate_tokens([], {"tools": specs, "max_tokens": limit})
-                if writing else None)
+        ctx = getattr(backend, "ctx", None) or 8192
+        limit = min(opts.get("max_tokens") or 1024, 64 if bound_step else max(2048, ctx // 2) if writing else 2048)
         feedback = ""
-        for _ in range(2):
+        for again in (True, False):
             calls = []
-            truncated = False
+            truncated, stats = False, {}
+            room = ctx - estimate_tokens([], {"tools": specs, "max_tokens": limit}) if writing else None
             prompt = self.prompt(group, messages, feedback, room)
             if bound_step and (feedback or group[0] in ("project_timeline", "word_apply_template", "excel_create",
                                                          "excel_write")):
@@ -488,11 +489,17 @@ class OfficeChat:
             for piece in backend.stream(prompt, cancel, tools=specs, tool_choice="required", parallel_tool_calls=False,
                                         temperature=0, max_tokens=limit, template_kwargs={"enable_thinking": False}):
                 if isinstance(piece, dict):
+                    stats.update(piece)
                     truncated |= piece.get("finish_reason") == "length"
                     calls.extend(piece.get("tool_calls") or [])
                     charge(piece)
             if cancel.is_set():
                 return None
+            if truncated and writing:
+                limit = more_room(backend, stats, limit, planned) if again else 0
+                if not limit:
+                    raise CutOff
+                continue
             try:
                 if truncated or len(calls) != 1:
                     raise ValueError("Call exactly one offered tool.")
@@ -685,11 +692,13 @@ class OfficeChat:
                 break
             try:
                 with measure("step_selection"):
-                    selected = self.select(backend, messages, cancel, group, opts, charge, planned=bool(plan))
+                    selected = self.select(backend, messages, cancel, group, opts, charge, planned=plan)
                 if selected and selected[0] == "document_translate":
                     self.translate(selected[1], backend, cancel, opts, charge)
             except ValueError as exc:
-                if hand_over():
+                if isinstance(exc, CutOff):
+                    finish = "length"  # normal chat has the same limit
+                elif hand_over():
                     return total
                 yield {"stage": "waiting"}
                 yield str(exc)

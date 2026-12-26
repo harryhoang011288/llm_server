@@ -13,7 +13,7 @@ async function changePlan(m, action, row = null) {
   // Abort frees the slot. The server commits evidence before announcing it.
   if (m._pause) await m._pause();
   if (action === "pause" || controller || m !== current?.messages.at(-1)) return;
-  await generate(null, null, {previous:m, command});
+  await generate(null, cutEarly(m) ? moreTokens() : null, {previous:m, command});
 }
 
 async function generate(cont = null, maxOverride = null, recovery = null, reconnect = null) {
@@ -372,15 +372,13 @@ function sendMessage() {
   });
 }
 
+// The limit ended the reply while the model was thinking or writing a file. It starts again with more room.
+const cutEarly = m => m.finish === "length" && (!m.answer || m.stage === "waiting");
+const moreTokens = () => Math.min((parseInt($("maxTokens").value) || 4096) * 2, 32768);
+
 function continueLast(m) {
   if (controller) return;
-  if (!m.answer) {
-    // Cut off while still thinking: there's no answer to continue, so try again with more room.
-    const more = Math.min((parseInt($("maxTokens").value) || 4096) * 2, 32768);
-    current.messages.pop();
-    generate(null, more);
-    return;
-  }
+  if (!m.answer || cutEarly(m)) { current.messages.pop(); generate(null, moreTokens()); return; }
   generate(m);
 }
 

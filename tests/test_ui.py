@@ -2083,6 +2083,25 @@ def test_pause_cancel_step_and_resume_after_reload(browser, make_server, fake_se
     assert not pg.errors
 
 
+@pytest.mark.parametrize("keep_plan, button", [(True, "Resume plan"), (False, "Continue")])
+def test_a_file_that_was_too_long_starts_again_with_more_room(browser, make_server, keep_plan, button):
+    from conftest import FAKE_ENGINE
+    from test_long_files import WORD, tries
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
+    pg = page(browser, s, width=375)
+    ready(pg)
+    pg.wait_for_function("!!current")
+    pg.evaluate("keep => { $('maxTokens').value = 304; $('keepPlan').checked = keep; }", keep_plan)
+    send(pg, WORD["Office step"])
+    pg.wait_for_selector(".msg.assistant:last-child .actions button:text-is('Retry')")
+    last = pg.locator(".msg.assistant").last
+    assert "longer than the limit for one reply" in last.inner_text() and tries(s) == [304, 608]
+    last.locator("button", has_text=button).click()  # goes on with the text otherwise, and nothing can write the file
+    pg.wait_for_selector(".downloads .dl")
+    assert tries(s) == [304, 608, 608, 1216] and pg.locator(".msg.assistant").count() == 1
+    assert not pg.errors
+
+
 def test_office_chat(browser, make_server, tmp_path):
     """Optionally run unmarked natural-language prompts against a local GGUF instead of the fake."""
     from test_office_chat import REPORT, SCRIPT, verify_files

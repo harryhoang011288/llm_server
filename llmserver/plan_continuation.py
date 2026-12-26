@@ -36,6 +36,13 @@ def _allowance(backend, messages, stats, limit, prefix):
     return min(limit, ctx - max(previous, estimate_tokens(messages, {})) - 64)
 
 
+def more_room(backend, stats, limit, policy):
+    """The new limit for a tool call that was cut off, or 0. Text goes on after its limit, a call has to start again."""
+    ctx = getattr(backend, "ctx", None) or 16384
+    room = min(2 * limit, ctx - ((stats.get("usage") or {}).get("prompt_tokens") or 0) - 64)
+    return room if policy and policy.continuations != 0 and room > limit else 0
+
+
 def _repeating(recent):
     """Detect three identical cycles of up to four short segments."""
     for size in range(1, len(recent) // 3 + 1):
