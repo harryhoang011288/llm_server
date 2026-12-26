@@ -1889,6 +1889,32 @@ The driver stops on a wrong answer, an undrained queue, a database error or an u
 restart. Use the separate `--expect-overload` run with a small queue to exercise refusal.
 Synthetic short answers do not predict throughput for long generations.
 
+To check whether a queue grows under steady traffic, replace `--spread` with
+`--rate`. For example, run a single CPU slot for 30 minutes with arrivals
+every three seconds across 13 rotating accounts.
+
+```sh
+python tools/load_peak.py --model /path/model.gguf --llama-server /path/llama-server \
+  --cpu --threads 3 --ctx 8192 --parallel 1 --users 13 --rate 0.3333333333333333 \
+  --soak-minutes 30 --output steady.jsonl
+```
+
+This submits 600 mixed operations on a fixed schedule, with a fresh
+conversation for each chat. Requests may overlap. The driver does not retry
+or wait for a wave to drain. It stops at 100 outstanding calls to bound its
+own resources. Samples report arrivals, finished calls, correct answers,
+errors and monitor counters. The final line records each operation in
+submission order, launch delay, latency from scheduled arrival and a summary.
+Check launch delay to detect an overloaded test driver. Compare queue age,
+refusals, process memory, completed calls and p95/p99 for the same traffic.
+Retest with a different slot count separately from a queue change.
+
+For a staged rollout, check the effective `max_queue` at `/health` and
+compare with `--queue 64` in the isolated load test. An explicit value in
+`config.json` overrides the new default. To roll back, drain accepted work,
+restore the previous value and restart while idle. Keep the existing
+memory, model timeout and per-caller protections during the comparison.
+
 ### More than one engine
 
 `Scheduler.others` holds a `Place` for each engine that takes the overflow. A model round goes to the first engine if it

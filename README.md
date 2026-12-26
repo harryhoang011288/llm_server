@@ -635,6 +635,15 @@ output, streaming, function calls and limitations.
 
 ## Sending bursts from one application
 
+The server queues bursts automatically. No client changes are needed for a
+burst that fits the available waiting places, memory and request deadlines.
+By default, one caller can queue 49 requests when no one else is waiting.
+An explicit `max_queue` in an installed server's `config.json` stays in effect
+after an update. Check `max_queue` at `/health` to see the effective limit.
+Longer queues do not increase model throughput.
+
+### Optional client limit for larger bursts
+
 Share a single `PacedClient` from the source checkout across the asyncio workers
 that send to one server. It keeps at most eight HTTP calls in flight, including
 open streams. Up to 64 more calls can wait locally within 64 MiB of encoded
