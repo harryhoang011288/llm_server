@@ -428,7 +428,7 @@ dialog:not([open]) { pointer-events: none; }
   .settingsNav .body { padding: 4px 10px 16px; }
   .settingsNav .cells { background: none; border-radius: 0; overflow: visible; }
   .settingsNav .cells + .cells { margin-top: 12px; }
-  .settingsNav .cells > .row { min-height: 36px; padding: 4px 8px; border-radius: 10px; font-size: .9375rem; }
+  .settingsNav .cells > .row { min-height: 36px; padding: 4px 10px; border-radius: 10px; font-size: .9375rem; }
   .settingsNav .cells > .row::before { display: none; }
   .settingsNav .row[data-pane]::after { display: none; }
   #settings .row[aria-current] { background: var(--tint); color: #fff; }

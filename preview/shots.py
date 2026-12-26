@@ -120,7 +120,7 @@ HF = {"results": [{"id": "example/Qwen3.5-4B-GGUF", "downloads": 48210}, {"id": 
                   {"id": "example/Gemma-4-12B-GGUF", "downloads": 22800}]}
 DOCS = [("So-tay-nhan-vien-2026.pdf", 2_400_000, "ready", 184), ("Quy-trinh-sao-luu.docx", 88_000, "ready", 21),
         ("Bang-gia-dich-vu-va-dieu-khoan-thanh-toan-quy-4.xlsx", 310_000, "ready", 46), ("Handbook (English).pdf", 1_900_000, "indexing", 0)]
-KB = {"collections": [{"name": "Công việc", "docs": 4}, {"name": "Manuals", "docs": 12}], "can_edit": True, "embeddings": "ok"}
+KB = {"collections": [{"name": "Công việc", "docs": 4, "can_add": True, "can_manage": True}, {"name": "Manuals", "docs": 12}], "can_edit": True, "embeddings": "ok"}
 
 
 def stats(days):

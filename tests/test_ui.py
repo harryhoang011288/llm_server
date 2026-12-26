@@ -372,6 +372,7 @@ def test_managers_in_settings(browser, make_server):
     ready(pg)
     setting(pg, "#usersBtn")
     pg.click("#rolesOpen")
+    pg.wait_for_selector("#roleStarters button")             # shown once the server has sent the roles
     assert pg.locator("#roleStarters button").all_inner_texts() == ["Staff", "Guest"]
     pg.click("#roleStarters button:has-text('Guest')")
     assert pg.input_value("#roleForm [name=name]") == "Guest" and not pg.is_checked("#roleForm [name=web]")
