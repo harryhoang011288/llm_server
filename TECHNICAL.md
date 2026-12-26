@@ -181,6 +181,7 @@ It also holds the names that the tests take from it. A script imports from the m
 | `tools.py`, `tool_files.py`, `builtin_tools.py`, `tool_registry.py` | `Tool`, `ToolContext`, `AttachedFile`, `FileStore`, `ToolRegistry` | Tool limits and context, files tools read and write, calculator / get_datetime / read_url, plugin loading (data folder + `office_tools/`). |
 | `chat_tools.py` | `TOOLS`, `about()`, `LOOKUPS` | What plans, checks, retries, saved plans and the registry know about each chat tool, one row a tool. |
 | `lookups.py` | `WebSearch`, `SearchDocuments`, `ReadDocument` | The server's tools that find sources: definition, call, what the model reads, numbered sources, errors. |
+| `sql_server.py`, `sql_tool.py`, `sql_lookup.py`, `api_database.py` | `SqlServer`, `Session`, `QueryDatabase`, `Lookup` | Read-only questions to the tables of a SQL Server: connection, login and its rights; what the model is offered; the `SELECT` and the answer; the settings (§9.5). |
 | `tool_loop.py` | `stream_with_tools()` | Dispatches permitted server tools across rounds and returns app calls as `tool_calls`. |
 | `scheduler.py` | `Scheduler`, `QueueFull` | Weighted admission, shared context, adaptive limit, thread bridge, cancellation. |
 | `extract.py`, `raw_files.py` | `extract_text()`, `table_preview()`, `check_zip()`, `FileError` | PDF (pypdf), DOCX (python-docx), XLSX (openpyxl), text/code; first rows of big sheets; zip-bomb guard. Never trust the size a sheet gives (`<dimension>`): it is optional, and some programs always write `A1`. |
@@ -202,13 +203,13 @@ It also holds the names that the tests take from it. A script imports from the m
 | `api_accounts.py`, `api_kb.py`, `api_files.py`, `api_chat.py`, `api_ollama.py`, `api_admin.py` | `register(app, deps)` each | Endpoints per area: sign-in, chats, users, keys, stats, the page; knowledge base; files; OpenAI API; Ollama API; admin areas. |
 | `cli.py` | `main()`, `serve()`, `set_password()` | `serve`, `chat`, `set-password` and the other CLI modes. |
 | `measure.py` | `run()`, `long_document()`, `at_once()` | `measure`: tries reading steps and replies at once with the real model, to choose settings by (§12). |
-| `state.py`, `paths.py` | `KB`, `TOOLS`, `FILES`, `SETTINGS`; `HERE` | Objects set at start (always `from . import state as shared`); the app folder. |
+| `state.py`, `paths.py` | `KB`, `TOOLS`, `FILES`, `DATABASE`, `SETTINGS`; `HERE` | Objects set at start (always `from . import state as shared`); the app folder. |
 
 ### 3.2 Web client (`static/`)
 
 `index.html` (markup and panels), `app.css`, and the script split into classic scripts per area
 (`app-core.js`, `app-sheets.js`, `app-experience.js`, `app-organize.js`, `app-progress.js`, `app-messages.js`, `app-memory.js`,
-`app-send.js`, `app-voice.js`, `app-export.js`, `app-settings.js`, `app-knowledge.js`, `app-tools.js`, `app-connect.js`, `app-usage.js`,
+`app-send.js`, `app-voice.js`, `app-export.js`, `app-settings.js`, `app-knowledge.js`, `app-tools.js`, `app-database.js`, `app-connect.js`, `app-usage.js`,
 `app-selfcheck.js`, `app-models.js`, `app-accounts.js`, `app-workspace.js`, `app-main.js`, loaded in the order
 `index.html` lists; one global scope, checked by `tools/check_page.js`); no build step; and `login.html`.
 Home-screen app (§14.5): `app.webmanifest` (served as `/manifest.webmanifest`), `sw.js` (served as
@@ -430,6 +431,7 @@ Admin-only paths are enforced centrally in the middleware (`ADMIN_PATHS` =
 | `uploads` | on | If off, image parts → `403`; `/v1/files/extract` → `403`. |
 | `thinking` | on | If off, `enable_thinking` forced to `false`. |
 | `tools` | all (`null`) | Server tools this member may use: `null` = every tool the admin has switched on, or a list of names. Tools with `REQUIRES = "web"` (e.g. `read_url`) also need `web`. The app's own tools (`tools` in the request) are never limited: they run in the app. |
+| `database` | off | If on, `query_database` reads every table that the admin picked (§9.5). `tools` doesn't limit it. |
 
 The gateway reserves messages, extras and token allowances before queueing. It
 serializes admission and settlement per account. Each round of inference, including
@@ -462,6 +464,7 @@ can have their own limits.
 | Sign-out | `accounts.db` `signed_out` | Holds the signature of a session that was signed out until it would have run out, so a copy of its cookie stops working too. Other devices stay signed in. |
 | Sign-out everywhere | `users.token_version` | Incremented on password change and on disabling a user. |
 | Second sign-in step | `accounts.db` `users.second_step` | Optional, per account. RFC 6238 codes (SHA-1, 6 digits, 30 s, one step early or late accepted). JSON with the secret, the last step used, so a code works once, and SHA-256 hashes of 8 recovery codes, which also work once. The secret has to be readable, so it is in `accounts.db` and its backups like the sessions' key is in `config.json`. `/login` asks for the code only after the right password. 10 wrong codes in 15 min lock the account's sign-in from every address (`code:<user id>`). Turning it on or off needs the password, except on this PC, and turning it on signs out the account's other devices. API keys and this PC never need a code. Ways back in: a recovery code, an admin (members), or `set-password` on the server, which turns it off. A version without this feature ignores the column and asks for no code. |
+| SQL Server login | `sql_server.json` | Readable, since the server has to sign in with it. A file of its own, mode 0600 on Linux, not in backups. `GET /api/database` says only that a password is set. A saved password is used only with the address and login it was saved for. |
 | API keys | `config.json` `api_keys[]` | Format `sk-local-<32 chars>`; stored as SHA-256 hex; shown once at creation; display prefix only. |
 | Brute force | `accounts.db` `login_failures` | 10 failed logins per client address (§5.1, `Auth.client_ip`) in 15 min → `429`; each failure delayed 1 s. An attempt counts before its password is checked, so parallel attempts can't pass, and at most 2 passwords are checked at a time. Stored in SQLite, so restarts don't reset it; rows older than a day are pruned. A success clears that account's failures from the address, not those for other accounts. A name that nobody has takes as long as a wrong password. `/login` takes only JSON, which a page of another website can't send. Changing a password counts wrong current passwords the same way, per account (`password:<user id>`). |
 
@@ -610,6 +613,7 @@ backups\             default folder: llm-backup-YYYYMMDD-HHMMSS.zip and llm-back
 caddy\               server mode: data\ (certificates, account keys), config\, logs\
 config.json          settings (see 16.2)
 accounts.db          users, chats, login failures, signed-out sessions
+sql_server.json      the connection to a SQL Server, its login and the picked tables (§9.5); not in backups
 ```
 
 Server-mode permissions (set by the installer with `icacls`, inheritance removed): program folder
@@ -1149,6 +1153,8 @@ An omitted, null or empty-string `format` leaves output unconstrained.
 | GET | `/api/stats?days=30` | user | Totals, by day/model/client/endpoint/user; members get only their own (`mine: true`). |
 | GET | `/api/tools` | user | The server tools this account may use (`name`, `description`, `source`). The admin (not with a key) gets every tool with `enabled`, `available`, `requires`, `parameters`, `timeout`, plus `problems` (files that failed to load) and `folder`; `can_edit` says which. |
 | POST | `/api/tools/reload` | admin | Reads the tools folder again → `{tools, problems}`. |
+| GET/PUT/DELETE | `/api/database` | admin | The connection to a SQL Server without its password / check it and save it with its `tables` / forget it (§9.5). `400` for wrong settings, `502` with the reason when SQL Server can't be reached. |
+| POST | `/api/database/check` | admin | `{server, database, username, password, encrypt}` → `{version, login, problem, tables: [{id, view}]}`. Saves nothing. |
 | PATCH | `/api/tools/{name}` | admin | `{enabled}`; saved in `config.json` `tool_settings`. `404` for an unknown tool. |
 
 ### 7.4 Knowledge base
@@ -1515,6 +1521,30 @@ request with `office_tools`. `None` means that `stream_with_tools()` answers it 
 - The sample client (`tools/office_agent.py`) shares `route()` but not this choice. Requests without a step
   use its own tool loop, limited by `protect_fallback()`.
 - Tests: `tests/test_office_split.py` sends what the page sends.
+
+### 9.5 Tables of a SQL Server (`sql_server.py`, `sql_tool.py`, `sql_lookup.py`)
+
+`query_database` is a built-in tool that is offered once an admin has saved a connection. Its description lists the picked tables with
+their columns and links; from about 3,000 characters on, only the names, and `describe` gives the columns.
+
+- **No SQL from the model.** It fills in `operation` (total, group, top, rows, describe), `table`, `column`, `by`, `where` and so on, as
+  for `analyze_table`. `Source` finds the columns, `Select` builds one statement from the names in the catalog, and every value is a
+  parameter. `Session.rows()` sends nothing that doesn't start with `SELECT`.
+- **Linked tables:** columns of a table that a foreign key leads to, up to three links away, are read as `Customers.City`. Only picked
+  tables count. There are no other joins: a view does that better than a small model.
+- **The login** is checked when it is saved and before every question (`Session.writes()`): a right on the server, the database or a picked table
+  that isn't on the list of harmless ones (`READING`), or a role such as `db_datawriter`, refuses it. The rest is in depth: only picked
+  tables are named, the transaction is rolled back, a question ends after 20 s, on SQL Server too, and waits 5 s at most for a lock.
+- **Values** come back as in the other tables: dates as YYYY-MM-DD, exact decimals, `bit` as yes and no. Vietnamese in `varchar` columns with
+  code page 1258 keeps its marks in two characters, so a filter looks for both spellings.
+- **Errors:** the member reads one plain sentence. The address, the login and SQL Server's own words are only for the admin, in Settings and
+  Self-check.
+- **Excel:** `excel: true` saves up to 50,000 rows through the file store and completes a plan's `make_file` step. The model gets
+  that option only when somebody asks for a file. A request for a new file without an attachment goes to the normal chat while a
+  database is connected, because the Office steps can't look there.
+- **Workers:** the lane `database` has four places, so slow questions don't keep the calculator waiting.
+- **Driver:** `pymssql`, one wheel for Windows and Linux with FreeTDS and OpenSSL inside. `mssql-python` and `pyodbc` need a driver or system
+  packages from Microsoft on the machine.
 
 ### 9.3 Web search and documents
 
@@ -2659,6 +2689,7 @@ each with its own temporary folder, and replace external systems with fakes:
 | `test_api_*.py`, `test_app_runs.py`, `test_key_usage.py`, `test_quota.py`, `test_usage_batch.py`, `test_settings.py` | What apps and the page send and get, background runs, keys, daily limits and their accounting, the table of settings |
 | `test_durability.py`, `test_reliability.py`, `test_robustness.py`, `test_handover.py`, `test_takeover.py`, `test_releases.py` | Faults, restarts and hostile pages; updates that keep the port open and the model loaded, and go back when they fail |
 | `test_performance.py`, `test_peak_load.py`, `test_peak_storage.py`, `test_quality.py`, `test_workflow_benchmark.py` | Speed limits with the test engine, the load driver, storage under load, and the benchmarks' own scoring |
+| `test_sql_server.py`, `test_sql_server_real.py` | The connection, its login and who may ask, with a stand-in for the driver (`tests/fakes/driver`); every operation, filter and type, and what a login can't do, on SQL Server LocalDB (Windows only, `sql-server.yml`) |
 
 Commands: `python tools/check.py` is the one check (ruff, PowerShell rules, both installer builds, `bash -n` + shellcheck,
 page script order, and the tests side by side with pytest-xdist, about 6 min on GitHub, ending with the 30 slowest); `--fast` skips slow tests, `--all` adds the
@@ -2731,6 +2762,8 @@ with `$LASTEXITCODE` checks, `ConvertTo-Json -Depth 10`, nested JSON edited via 
   server tool and an app tool, only the app's call is returned and the server call is dropped; the
   app never sees the server tool rounds. llama-server (b13528) doesn't strictly enforce
   `tool_choice: "required"` with Qwen3.5, so the server adds a one-line instruction (§9.1).
+- **SQL Server:** tried with SQL Server 2025 LocalDB, which can't encrypt, and with a stand-in. An encrypted connection, Azure SQL, a domain
+  account and an older SQL Server haven't been tried. The certificate isn't checked (`TrustServerCertificate`).
 - The server offers its own tools at `/mcp`. It doesn't connect to other MCP servers.
 - Ollama-only clients on other devices must send an API key header, which many cannot.
 - Calibrate the optional cosine floor on representative documents for each embedding model.
@@ -3035,7 +3068,7 @@ of the data, models and backups folders; warn below 10 GB, fail below 2 GB), bac
 yet; unreadable or failed ZIP integrity check; newest older than 26 h; the row offers **Back up now**), HTTPS certificate on a public server (Caddy on
 `127.0.0.1:443` asked for the public name: not answering, expired, untrusted, `tls internal`, under 14
 days left; then whether the domain resolves and reaches the server from itself, a warning only since some
-clouds block that), and tool files that failed to load. Restart and log hints follow the platform
+clouds block that), the SQL Server connection and its rights (§9.5), and tool files that failed to load. Restart and log hints follow the platform
 (services, systemd, tray, run.sh). Live numbers (queue, GPU memory, restarts over time) stay in Usage >
 Server performance (added in pull request 18); the self-check points there. The certificate is decoded with Python's
 own `ssl._ssl._test_decode_cert` (no extra package). Tests use a local TLS server with an openssl-made
@@ -3114,6 +3147,9 @@ CLAUDE.md has the short version.
 - **Limits enforced server-side**; hiding buttons in the UI is cosmetic.
 - **Knowledge base edits admin-only**; keys can search but never modify, nor manage keys/users.
 - **Chat history on the server per account** (privacy on shared browsers, PC↔phone sync).
+- **SQL Server tables ship with the server** instead of as a file in the tools folder: the driver comes with the installer, the login has a
+  settings page and a check of its rights, and members need a switch of their own (§9.5). The model fills in a form
+  because small models write SQL that runs and is wrong.
 - **Offline-capable** (vendored JS; DuckDuckGo fallback needs no key).
 - Docker support was **removed** earlier; Linux is supported natively (install.sh), not via Docker.
 - **Linux CUDA route: official prebuilt `ubuntu-cuda` tarballs** from llama.cpp releases (CUDA 13.5 with

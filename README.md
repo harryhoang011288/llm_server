@@ -973,6 +973,7 @@ The model can call tools: the server's own (they run on the server), and an app'
 
 - **make_file**: makes a **Word, Excel or PowerPoint** file from what the model wrote, with a download button under the reply. Ask for "a Word memo", "this table as an Excel file with a total row" or "5 slides on…". Excel cells hold values, never formulas copied from text; the only formulas are the Total row's sums.
 - **analyze_table**: totals, averages, counts, group-by (also by month or year), pivots, top N and filtered rows from an **Excel or CSV file you attach**. The server calculates from the selected records. Titles above the table and its total rows are recognized, so nothing is counted twice. Saved formula values may be stale. Recalculate in Excel before analysis. Vietnamese amounts such as `25.000 ₫` count as 25 thousand. If the table doesn't show what a dot means, the reply says how it was read. It never changes the file. While this tool is on, the model sees only the first 50 rows of each sheet you attach (so it answers sooner), and the tool reads the whole file; sheets too big for the model's context can then be attached too.
+- **query_database**: totals, groups, top N and rows from the live tables of a [SQL Server](#questions-about-sql-server-tables), once you connect one.
 - **convert_units**: length, weight, area, volume, temperature, speed, fuel use, data size and more.
 - **convert_currency**: today's exchange rate from a free rates feed (only for people allowed to use Web search). If the feed can't be reached, the model says so instead of guessing a rate.
 
@@ -1031,6 +1032,40 @@ If an app defines a tool with the same name as a server tool, the app's tool is 
 - **API:** `GET /api/tools` (the tools you may use; the admin sees all of them with their state), admin only: `POST /api/tools/reload`, `PATCH /api/tools/{name}` `{"enabled": false}`.
 - `config.json` `"read_url_any_link": true` lets read_url open any public link, not only pasted ones.
 
+## Questions about SQL Server tables
+
+Ask “Total sales by month this year” or “10 khách hàng có doanh thu cao nhất”, and the answer comes from the live tables of a
+Microsoft SQL Server (2012 or newer). “Export the unpaid orders to Excel” makes a file of up to 50,000 rows. It only reads, and only the tables you pick.
+
+1. **Make a login that may only read.** In SQL Server Management Studio, with your own password, database and tables:
+
+   ```sql
+   CREATE LOGIN llm_reader WITH PASSWORD = 'a long password';
+   GO
+   USE [YourDatabase];
+   CREATE USER llm_reader FOR LOGIN llm_reader;
+   GRANT SELECT ON dbo.Orders TO llm_reader;
+   GRANT SELECT ON dbo.Customers TO llm_reader;
+   ```
+
+2. **Let the login in.** SQL Server has to allow SQL logins (server properties > Security > *SQL Server and Windows Authentication
+   mode*, then restart it) and TCP/IP (SQL Server Configuration Manager), and its firewall the LLM server on port 1433.
+3. **Connect.** In the chat page, open **Settings > SQL Server**, enter the address, database, login and password, press **Connect**, tick
+   the tables and press **Save**.
+4. **Choose who may ask.** The admin can right away. For a member, switch on **SQL Server tables** in **Settings > Users**. A member
+   who has the switch can ask about every table you picked.
+
+- **Which tables:** up to 40 tables and views, and fewer give better answers from a small model. Pick tables that are linked by a
+  foreign key together, and a question can use both, such as orders by the customer's city. For tables without such a link, make a
+  view in SQL Server and pick the view.
+- **What keeps it reading:** the model can't write SQL. It fills in a form (table, column, filter), and the server builds one `SELECT`
+  from it. A login that may change one of those tables, or do more than read in the database or on the server, is refused, also
+  later when somebody gives it more rights. So text inside a table can't make it do more. A question ends after 20 seconds and waits at most 5 for a locked table.
+- **The login** is in `sql_server.json` in the data folder, which only the server's account and administrators can read on a server. It
+  isn't in backups, logs or the page, so enter it again after you restore a backup on another machine.
+- **Without a login**, the server signs in to SQL Server with the Windows account it runs under.
+- **Encrypted connection** is on. The server doesn't check SQL Server's certificate, so use this inside your own network or a VPN.
+
 ## Faster replies with a draft model
 
 A small model of the same family (Qwen3.5 0.8B for the Qwen3.5 models) guesses the next few words,
@@ -1084,7 +1119,7 @@ another drive: a broken disk takes the backups on it along. A PC keeps the newes
 `-BackupDir off` turns daily backups off. A daily backup that would leave less than 1 GB free on its drive is
 skipped, and Self-check says so. Each backup is one zip file
 with `config.json`, `accounts.db` (users and chats), `stats.db`, the index of the knowledge base and your
-tools folder (`tools/*.py`). The documents themselves lie beside the zips in the folder `llm-backup-documents`,
+tools folder (`tools/*.py`). The login for a SQL Server (`sql_server.json`) isn't in it. The documents themselves lie beside the zips in the folder `llm-backup-documents`,
 one copy of each for all backups, so copy the whole backup folder when you take backups off the machine. A
 document goes when no backup needs it any more. Databases
 are copied with SQLite's backup function, so backups taken while people are chatting are

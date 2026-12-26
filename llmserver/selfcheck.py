@@ -319,6 +319,16 @@ def check_tools(tools) -> Optional[dict]:
                 "Fix or remove the file in the tools folder, then press Reload in Tools.")
 
 
+def check_database(database) -> Optional[dict]:
+    """The connection to a SQL Server, if there is one."""
+    if not database or not database.ready:
+        return None
+    wrong = database.status()
+    if not wrong:
+        return item("database", "SQL Server", "ok", f"Connected, read-only. {len(database.known)} table(s) can be asked about.")
+    return item("database", "SQL Server", "fail", wrong, "Questions about its tables can't be answered. Look at Settings > SQL Server.")
+
+
 def run_all(checks: List[Callable[[], Optional[dict]]]) -> List[dict]:
     """Runs each check; a check that crashes becomes a warning instead of breaking the page."""
     out = []

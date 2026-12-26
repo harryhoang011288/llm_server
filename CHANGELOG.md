@@ -12,6 +12,7 @@
 - Find “hà nội” when a filter says “Hà Nội”, 25000 when it says “25.000”, and compare a column that has some empty cells or “N/A” in it.
 - Change only the formulas of the sheet itself when a sheet is renamed. Renaming Sales also broke formulas that use a sheet called NetSales.
 - Keep the results of formulas in the file after a change of its looks, so that a phone or a mail preview still shows them.
+- Answer questions from the live tables of a Microsoft SQL Server, in English and Vietnamese, and save the rows as an Excel file. An admin connects it in **Settings > SQL Server** and picks the tables. It only reads: the model can't write SQL, and a login that can change data is refused. Members can ask once you allow it for each of them.
 - Recognize more conversational Office requests in English and Vietnamese. Keep named files, row conditions, cell ranges, slide destinations and ordered PDF pages with the requested action. Ask for clarification when a calculation would drop a condition.
 - Preview filtered spreadsheet rows, calculate grouped projections and match unambiguous English and Vietnamese headers in read-only answers. Conflicting tool arguments are rejected before saving.
 - Add Excel dropdowns and live row highlights, check or clean selected fields, stack up to 20 tables and preserve supported charts and tables on compatible edits.

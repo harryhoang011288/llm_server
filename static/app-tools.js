@@ -58,7 +58,7 @@ async function renderToolsPanel(j) {
     const n = document.createElement("div"); n.className = "n";
     const b = document.createElement("strong"); b.textContent = t.name;
     const s = document.createElement("small");
-    s.textContent = `${t.source}${t.requires === "web" ? " · only for people allowed web search" : ""} · ${t.description}`;
+    s.textContent = `${t.source}${t.requires === "web" ? " · only for people allowed web search" : t.requires === "database" ? " · set up in Settings > SQL Server" : ""} · ${t.description}`;
     n.append(b, s);
     row.append(n, x); box.appendChild(row);
   }

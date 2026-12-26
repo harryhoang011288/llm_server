@@ -15,7 +15,7 @@ function openPane(name, enter = true) {
 function openSettings(pane = "") {
   openSheet("settings");
   openPane(pane || store.get("llm_settings_pane", "general"), !!pane);
-  loadMe().then(() => { applyPermissions(); renderAccount(); loadPhone(); if (isAdmin()) loadSearchSettings(); });
+  loadMe().then(() => { applyPermissions(); renderAccount(); loadPhone(); if (isAdmin()) { loadSearchSettings(); loadDatabase(); } });
 }
 // Opens another sheet from Settings. Only one shows at a time; Back on it returns to Settings as it was.
 function fromSettings(open) {
