@@ -82,6 +82,15 @@ def test_a_changed_call_that_works_keeps_the_tool():
     assert run(Script([BAD], ['{"column":"bad","operation":"describe"}'], [GOOD]))[-1]["operation"] == "describe"
 
 
+def test_calls_side_by_side_are_one_try():
+    """Asked to compare two quarters, the 4B made the same mistake in both calls. The second one closed the tool, and there was no answer."""
+    other = '{"column":"bad","where":"Quarter = 3"}'
+    script = Script([BAD, other], [GOOD, '{"column":"Amount","where":"Quarter = 3"}'])
+    assert [a["column"] for a in run(script)] == ["bad", "bad", "Amount", "Amount"] and script.offers[1]
+    assert all(json.loads(m["content"])["retry"] for m in script.history[1][-2:])
+    assert [a["column"] for a in run(Script([BAD, GOOD], [other], [GOOD]))] == ["bad", "Amount", "bad"]      # a second failure still closes it
+
+
 @pytest.mark.parametrize("name,source,error", [
     ("analyze_table", "built-in", TimeoutError("still running")),
     ("analyze_table", "built-in", ValueError("ambiguous column")),

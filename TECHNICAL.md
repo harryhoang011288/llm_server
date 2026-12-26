@@ -1647,7 +1647,8 @@ Closing Settings clears the password field. Reopening the pane waits for a pendi
 - **The login** is checked when it is saved and before every question (`Session.writes()`): a right on the server, the database or a picked table
   that isn't on the list of harmless ones (`READING`), or a role such as `db_datawriter`, refuses it. The rest is in depth: only picked
   tables are named, the transaction is rolled back, a question ends after 20 s, on SQL Server too, and waits 5 s at most for a lock.
-- **A second try:** a connection that can't be made for a question is tried once more after a second, though not with a wrong password (`SqlServer.open()`).
+- **A second try:** a connection that is refused is tried again for up to seven seconds, since SQL Server Express closes a database that
+  nobody uses. If nothing answers at all, a question tries once more and the settings page doesn't. A wrong password is never tried twice (`SqlServer.open()`).
 - **Values** come back as in the other tables: dates as YYYY-MM-DD, exact decimals, `bit` as yes and no. Vietnamese in `varchar` columns with
   code page 1258 keeps its marks in two characters, so a filter looks for both spellings.
 - **Errors:** the member reads one plain sentence. The address, the login and SQL Server's own words are only for the admin, in Settings and

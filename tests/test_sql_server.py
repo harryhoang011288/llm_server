@@ -460,6 +460,8 @@ def test_a_date_can_stand_in_the_wrong_place(args):
     ("Compare quarters 2 and 3", "OrderDate >= 2026-07-01 and OrderDate < 2026-10-01", False), ("So sánh doanh thu quý 2 và quý 3", "OrderDate >= '2026-07-01' and OrderDate <= '2026-12-31'", "OrderDate >= 2026-Q2 and OrderDate <= 2026-Q3"),
     ("So sánh doanh thu quý 2 và quý 3", "OrderDate in (2026-06, 2026-07, 2026-08, 2026-09, 2026-10, 2026-11)", "OrderDate >= 2026-Q2 and OrderDate <= 2026-Q3"),
     ("So sánh doanh thu quý 2 và quý 3", "OrderDate in (2026-04, 2026-05, 2026-06, 2026-07, 2026-08, 2026-09)", False), ("Compare Q1 and Q3", "OrderDate in (2026-Q1, 2026-Q3)", False),
+    ("So sánh doanh thu quý 2 và quý 3", "OrderDate >= 2026-05-01 and OrderDate <= 2026-06-30", "OrderDate >= 2026-Q2 and OrderDate <= 2026-Q3"), ("Doanh thu quý 1", "OrderDate >= 2026-01-01 and OrderDate < 2026-04-01", False),
+    ("Doanh thu quý 2", "OrderDate >= 2026-04 and OrderDate <= 2026-05", "OrderDate = 2026-Q2"), ("Doanh thu tháng 5 và 6 của quý 2", "OrderDate >= 2026-05 and OrderDate <= 2026-06", False), ("Doanh thu quý 2", "OrderDate = 2026-05", False),
     ("Doanh thu quý 2 năm 2025", "OrderDate >= 2026-06-01 and OrderDate <= 2026-09-30", "OrderDate = 2025-Q2"),
     ("Compare Q2 of this year", "OrderDate >= 2026-01-01 and OrderDate <= 2026-12-31", False), ("Q4 and Q1", "OrderDate >= 2025-10-01 and OrderDate <= 2026-03-31", False),
     ("Q2 against the previous quarter", "OrderDate >= 2026-01-01 and OrderDate <= 2026-03-31", False), ("Quý 2 và quý 3", "OrderDate >= 2026-04-01 and OrderDate <= 2026-09-30", False),
@@ -469,6 +471,17 @@ def test_a_quarter_has_its_own_months(asked, where, right):
     lookup, text, _ = looked_up(asked, operation="total", table="Orders", column="Total", where=where)
     assert lookup.where == f" where {right or where}" and ("so they were put right" in text) == bool(right)
     assert (lookup.args["operation"], lookup.args.get("period")) == (("group", "quarter") if right and "và" in asked + "và" * ("and" in asked) else ("total", None))
+
+
+@pytest.mark.parametrize("period,where", [("2026-Q2", "2026-Q2"), ("quý 2/2026", "quý 2/2026"), ("2026-03", "2026-03"), ("2026", "2026")])
+def test_a_quarter_can_stand_under_period(period, where):
+    """The 4B asked for the total of "period": "2026-Q2" and then of 2026-Q3, and both calls were refused."""
+    lookup, text, sql = looked_up(operation="total", table="Orders", column="Total", period=period)
+    assert lookup.conditions == [(lookup.source.find("OrderDate"), "=", where)] and lookup.args["period"] is None
+    assert "Paid = yes" in looked_up(operation="total", table="Orders", column="Total", period=period, where="Paid = yes")[0].where
+    assert looked_up(operation="group", table="Orders", column="Total", by="OrderDate", period="quý")[0].args["period"] == "quarter"
+    with pytest.raises(ValueError, match="period is day, week, month, quarter, year, not 'soon'"):
+        looked_up(operation="group", table="Orders", by="OrderDate", period="soon")
 
 
 def test_quarters_that_only_the_model_can_put_right():

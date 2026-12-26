@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from office_tools import _numbers
 from office_tools import _question
 from office_tools._tables import MAX_CELLS, create
-from office_tools.analyze_table import _date_span, md_table, parse_where, ungrouped
+from office_tools.analyze_table import PERIODS, _date_span, md_table, parse_where, ungrouped
 
 from . import state as shared
 from .sql_server import MOST, SHOWN, Source, folded, naming, people, quoted, short_names
@@ -377,8 +377,12 @@ class Lookup:
 
     def grouped(self, args):
         """What to group by can stand under across or column: "column": "OrderDate", "period": "month", "columns": ["Total"].
-        What stands under by can be a year, or the customers to count."""
-        by = str(args.get("by") or "").strip()
+        What stands under by or period can be a year or a quarter, and under by the customers to count."""
+        by, period = str(args.get("by") or "").strip(), str(args.get("period") or "").strip()
+        if period and period not in PERIODS:
+            if not (named := PERIOD_NAMES.get(folded(period))) and not quarter(period) and not _date_span(period):
+                raise ValueError(f"period is {', '.join(PERIODS)}, not {period!r}. For one of them, put it in where, such as 2026-Q2")
+            args = {**args, "period": named} if named else {**args, "period": None, "where": f"{args['where']} and {self.whole(period)}" if args.get("where") else period}
         if by and not re.search(r"[^\W\d_]{3}", by) and (quarter(by) or _date_span(by)):
             args = {**args, "by": None, "where": f"{args['where']} and {self.whole(by)}" if args.get("where") else by}
         elif by and args["operation"] == "group" and args.get("function") == "count_distinct" and args.get("column") in (None, "", "*") and not args.get("period"):
@@ -779,6 +783,7 @@ class Lookup:
         asked = {int(q) for q in re.findall(r"\b(?:quy|quarter|q) ?([1-4])\b", text) + re.findall(r"\b(?:quy|quarters?|q) ?[1-4] ?(?:va|and|&|,|voi|vs) ?([1-4])\b", text)}
         if not asked or re.search(r"\b(?:truoc|sau|previous|last|next)\b", text):
             return
+        least = 75 if re.search(r"\b(?:thang|tuan|ngay|months?|weeks?|days?)\b", text) else 45      # one month at a time is fine, May and June aren't
         for i in {c[0] for c in self.conditions if self.source.fields[c[0]].column.kind == "date"}:
             low, high = None, None
             for op, value in [c[1:] for c in self.conditions if c[0] == i and c[1] in ("<", "<=", ">", ">=")]:
@@ -787,9 +792,9 @@ class Lookup:
             for value in [c[2] for c in self.conditions if c[0] == i and c[1] == "in"]:     # June, July, ..., November
                 spans = [self.select.span(self.source.header[i], v) for v in listed(value)]
                 low, high = min((s[0] for s in spans), default=None), max((s[1] for s in spans), default=None)
-            if low and high and 75 < (high - low).days < 367 and (low.day, high.day) == (1, 1) and (
+            if low and high and least < (high - low).days < 367 and (low.day, high.day) == (1, 1) and (
                     not all(any(low <= dt.datetime(year, 3 * q - 2, 1) < high for year in (low.year, low.year + 1)) for q in asked) if (high - low).days > 125 else
-                    low.month not in {3 * q - 2 for q in asked} or (high - low).days > 93):
+                    low.month not in {3 * q - 2 for q in asked} or not 89 < (high - low).days < 93):
                 years = {int(y) for y in re.findall(r"\b20\d\d\b", text)} or {low.year}
                 by = args.get("by") in (None, "")
                 with suppress(ValueError):
