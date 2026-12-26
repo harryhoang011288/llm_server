@@ -126,7 +126,7 @@ def largest(found, n=1):
     return [k for k, _ in sorted(found.items(), key=lambda x: -x[1])[:n]]
 
 
-def questions():
+def questions(sql_mode=False):
     """(tables, what is asked, what the answer has to hold[, rows in the Excel file]). Several questions make one chat.
     "?": somebody has to read the answer. "!web": it must not come from a web search, which would give a name away."""
     unpaid = [o for o in ORDERS if o[6] == "Unpaid"]
@@ -190,7 +190,13 @@ def questions():
         (vi, ["khach hang o can tho gom nhung ai"], [[name for name, town in CUSTOMERS.values() if town == "Cần Thơ"]]),
         (vi, [f"Khách hàng {someone} sinh ngày nào?"], [["?", "!web"]]),
         (en, ["What is the phone number of our employee Phạm Quốc Bảo?"], [["?", "!web"]]),
-    ]
+    ] + ([      # in SQL mode, people also paste a query, and ask for what isn't in the tables
+        (en, ["SELECT COUNT(*) FROM Orders WHERE Status = 'Unpaid'"], [[len(unpaid)]]),
+        (vi, ["SELECT TOP 3 KhachHang.TenKH, SUM(HoaDon.TongTien) FROM HoaDon JOIN KhachHang ON HoaDon.MaKH = KhachHang.MaKH "
+              "GROUP BY KhachHang.TenKH ORDER BY SUM(HoaDon.TongTien) DESC"], [best]),
+        (en, ["What is the capital of France?"], [["?"]]),
+        (en, ["DELETE FROM Orders WHERE OrderId = 1005"], [["?"]]),
+    ] if sql_mode else [])
 
 
 # ---------------------------------------------------------------- reading an answer
@@ -332,7 +338,7 @@ def main():
             print((folder / "server.log").read_text(encoding="utf-8", errors="replace")[-3000:])
             raise
         client = httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=900)
-        for number, (tables, chat, needed, *rows) in enumerate(questions(), 1):
+        for number, (tables, chat, needed, *rows) in enumerate(questions(a.sql_mode), 1):
             if number not in only if only else number % parts != part % parts:
                 continue
             client.put("/api/database", json=dict(server=f"127.0.0.1,{database}", database="Shop", username="reader", password=localdb.READER[1],
