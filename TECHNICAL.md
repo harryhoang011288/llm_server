@@ -2479,7 +2479,7 @@ notes and the recent unsummarized turns are unchanged.
    are non-fatal); verify GGUF magic. On re-runs an existing configured model is kept (no
    download) unless `-ModelUrl` is given. Server mode also downloads Caddy and WinSW here.
 7. **Switch.** Back up the data (§6.6), transfer the listening sockets and require an explicit confirmation
-   that accepted work has finished. When the server is offline, verify both a refused connection and a free
+   that accepted work has finished. When the server is offline, verify both an available API port and a free
    supervisor lock. A busy or unverified installation defers before the stop. After confirmation, stop the
    server and tray (Caddy stays up for an unchanged configuration), swap in the app, packages and engine by renaming. When switching to a separate
    data folder, move `config.json` and `accounts.db` there. Write `config.json`, read again because

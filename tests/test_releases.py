@@ -117,6 +117,27 @@ def test_undo_a_failed_update(tmp_path):
         rollback.undo(changed, data)
 
 
+def test_stopped_checks_the_port_and_supervisor_without_a_connect_timeout(tmp_path, monkeypatch):
+    def no_connect(*args, **kwargs):
+        pytest.fail("A fresh install must not depend on a timely connection refusal")
+    monkeypatch.setattr(socket, "create_connection", no_connect)
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+        listener.listen()
+        assert not rollback.stopped(port, tmp_path)
+    assert rollback.stopped(port, tmp_path)
+    with (tmp_path / "supervisor.lock").open("w+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        assert not rollback.stopped(port, tmp_path)
+    assert rollback.stopped(port, tmp_path)
+
+
 def test_wait_for_idle_and_health(monkeypatch):
     reports = []
     monkeypatch.setattr(rollback, "health", lambda port: reports.pop(0) if len(reports) > 1 else reports[0])

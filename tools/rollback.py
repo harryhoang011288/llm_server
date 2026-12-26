@@ -284,12 +284,14 @@ def wait_idle(port, seconds=30):
 def stopped(port, logs):
     """No handover. Both the supervisor lock and API listener must be free.
     Missing or malformed health information alone never authorizes a stop."""
+    # Windows can spend more than two seconds retrying a refused connection.
+    # Test ownership directly, without connecting or accepting any traffic.
     try:
-        with socket.create_connection(("127.0.0.1", port), timeout=2):
-            return False
-    except ConnectionRefusedError:
-        pass
-    except OSError:
+        with socket.socket() as listener:
+            option = socket.SO_EXCLUSIVEADDRUSE if os.name == "nt" else socket.SO_REUSEADDR
+            listener.setsockopt(socket.SOL_SOCKET, option, 1)
+            listener.bind(("127.0.0.1", port))
+    except (OSError, OverflowError):
         return False
     try:
         with (logs / "supervisor.lock").open("rb") as f:
