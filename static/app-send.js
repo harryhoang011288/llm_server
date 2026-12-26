@@ -184,8 +184,9 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
                       {headers: headers(), signal: active.signal});
       if (r.status === 404) terminal = true;
     } else {
+      const submission = uid();
       r = await sendWhenReady(() => fetch("/app/v1/chat/completions", {
-        method: "POST", headers: headers(), signal: active.signal,
+        method: "POST", headers: {...headers(), "X-Submission-ID": submission}, signal: active.signal,
         body: JSON.stringify(request),
       }), active.signal, waiting);
     }

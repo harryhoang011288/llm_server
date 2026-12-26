@@ -202,6 +202,8 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
         clean_client_tools=api_requests.clean_client_tools, require_model=engines.require_model, do_embed=engines.do_embed)
     deps.generation = GenerationService(app.state.router, deps)
     deps.readers = [FolderWatch(shared.KB)] if shared.KB else []
+    if shared.KB:
+        shared.KB.index_busy = lambda: scheduler.interactive_pressure
     if shared.KB and getattr(args, "read_scans", True):
         deps.readers.append(ScanReader(shared.KB, backend, scheduler))
     for area in (api_monitor, api_accounts, api_roles, api_second_step, api_kb, api_admin, api_database, api_ollama, api_files, api_chat, api_responses):

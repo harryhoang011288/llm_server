@@ -16,7 +16,7 @@ class Engines:
         self.app, self.backend, self.embedder, self.batches = app, backend, embedder, batches
         self.usage, self.max_queue, self.waiting = usage, max_queue, 0
 
-    async def while_loading(self, holder):
+    async def while_loading(self, holder, expires=None):
         """An app's request that arrives while a model loads (after a start, an update or a model switch) waits
         for it, as in the queue for a busy one. The caller then checks whether the model works."""
         if getattr(holder, "status", "ok") != "loading" or self.waiting >= self.max_queue:
@@ -24,14 +24,16 @@ class Engines:
         self.waiting += 1
         try:
             end = time.monotonic() + LOADING_WAIT
+            if expires is not None:
+                end = min(end, expires - 0.25)
             while holder.status == "loading" and time.monotonic() < end and not self.app.state.draining:
-                await asyncio.sleep(0.1)
+                await asyncio.sleep(min(0.1, end - time.monotonic()))
         finally:
             self.waiting -= 1
 
-    async def require_model(self, wait: bool):
+    async def require_model(self, wait: bool, expires=None):
         if wait:
-            await self.while_loading(self.backend)
+            await self.while_loading(self.backend, expires)
         status = getattr(self.backend, "status", "ok")
         if status == "loading":
             raise AdmissionError(503, "Model is still loading, try again shortly", "model_loading", retry_after=1)
