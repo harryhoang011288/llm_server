@@ -17,7 +17,7 @@ def test_deadline_across_restart_and_main_queue():
             s.pace_restart()
             s.restart.limit = 1
             assert await s.restart.enter(Ticket())
-            t = Ticket(expires=time.monotonic() + .25)
+            t = Ticket(size=1024, expires=time.monotonic() + .25)
             async def submit():
                 async with s.slot(ticket=t):
                     pytest.fail("expired work ran")
@@ -25,10 +25,10 @@ def test_deadline_across_restart_and_main_queue():
                 await submit()
             assert exc.value.reason == "deadline" and not s.restart.size and not s.held
             s.restart.leave()
-            t = Ticket(expires=time.monotonic() + .25)
+            t = Ticket(size=1024, expires=time.monotonic() + .25)
             with pytest.raises(QueueFull):
                 await submit()
-            assert not s.waiting and not s.restart.active
+            assert not s.waiting and not s.restart.active and not s.waiting_bytes
             assert s.metrics.refusals["deadline"] == 2 and s.metrics.counts["cancelled"] == 0
         assert not s.active and not s.reserved
     asyncio.run(run())

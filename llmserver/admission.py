@@ -47,7 +47,7 @@ def estimate_tokens(messages, options):
 
 
 def request_size(messages):
-    """About how many bytes a request takes while it waits. Pictures make up nearly all of a big one."""
+    """UTF-8 bytes of queued message text and image URLs, excluding JSON and object overhead."""
     size = 0
     for message in messages:
         content = message.get("content") if isinstance(message, dict) else None
@@ -55,7 +55,8 @@ def request_size(messages):
             if isinstance(part, dict):
                 image = part.get("image_url")
                 part = image.get("url") if isinstance(image, dict) else part.get("text")
-            size += len(part) if isinstance(part, str) else 0
+            if isinstance(part, str):
+                size += len(part) if part.isascii() else len(part.encode("utf-8"))
     return size
 
 

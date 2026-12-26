@@ -2110,6 +2110,14 @@ occupied slots, queue depth and estimated tokens to explicit budgets. The defaul
 `LLM_QUEUE_PREDICTION=enforce` to refuse projected misses early. Remove it to return to
 observation. See `queue_refusals` and `queue_oldest_seconds` at `/api/monitor`.
 
+Compare `waiting - restart_waiting + queue_reserved_places` with `max_queue`
+for ordinary admission. Reservations cover the short interval while a new
+background job commits. `queue_waiting_bytes` includes these reservations.
+`restart_waiting_bytes` tracks the separate restart buffer. Both count UTF-8
+text and image URL bytes. Measure process memory separately for overhead,
+tool schemas, active work and model memory. These gauges also appear at
+`/metrics` with the `llm_server_` prefix.
+
 Set per-workload budgets with `LLM_BACKGROUND_PROMPT_TOKENS` and
 `LLM_BACKGROUND_MAX_TOKENS`. Substitute `INTERACTIVE` or `SUMMARY` for the other
 classes. Zero or unset keeps the existing model, quota and summary limits.

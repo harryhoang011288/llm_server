@@ -58,6 +58,9 @@ def test_uncapped_burst_and_another_user_gets_a_turn(make_server, options, capac
                     await asyncio.sleep(.02)
                 other = asyncio.create_task(send(999, **{"X-API-Key": key}))
                 await queued(len(jobs) - refused + 1)
+                monitor = (await client.get("/api/monitor")).json()
+                assert monitor["max_queue"] == capacity and monitor["queue_waiting_bytes"] > 0
+                assert not monitor["queue_reserved_places"] and not monitor["restart_waiting_bytes"]
             results = await asyncio.gather(*jobs, other)
             assert len(set(rid for rid, _ in results)) == 46
             assert sum(status == 503 for _, status in results) == refused and results[-1][1] == 200
@@ -66,7 +69,10 @@ def test_uncapped_burst_and_another_user_gets_a_turn(make_server, options, capac
     asyncio.run(run())
     starts = s.engine_requests()
     assert len(starts) == 47 - refused and starts[1]["extras"]["seed"] == 999
-    assert s.get("/api/monitor").json()["queue_refusals"] == ({"owner": refused} if refused else {})
+    monitor = s.get("/api/monitor").json()
+    assert monitor["queue_refusals"] == ({"owner": refused} if refused else {})
+    assert not monitor["queue_waiting_bytes"]
+    assert "llm_server_queue_waiting_bytes 0\n" in s.get("/metrics").text
 
 
 def test_reconnect_to_delayed_work_executes_one_write(make_server):
