@@ -372,6 +372,7 @@ def test_managers_in_settings(browser, make_server):
     ready(pg)
     setting(pg, "#usersBtn")
     pg.click("#rolesOpen")
+    pg.wait_for_selector("#roleStarters button")                                     # once the server has answered
     assert pg.locator("#roleStarters button").all_inner_texts() == ["Staff", "Guest"]
     pg.click("#roleStarters button:has-text('Guest')")
     assert pg.input_value("#roleForm [name=name]") == "Guest" and not pg.is_checked("#roleForm [name=web]")
@@ -398,7 +399,8 @@ def test_managers_in_settings(browser, make_server):
     lead.wait_for_url(s.url + "/")
     ready(lead)
     setting(lead, "#usersBtn")
-    lead.wait_for_selector("#usersNote:has-text('a role that you manage')")
+    lead.wait_for_selector("#userAdd")                                               # shown with the list
+    assert "a role that you manage" in lead.inner_text("#usersNote")
     assert lead.is_hidden("#rolesOpen") and lead.is_hidden("#logOpen") and lead.locator("#usersList .mrow").count() == 0
     lead.click("#userAdd")
     assert lead.locator("#userForm option").all_inner_texts() == ["Guest"] and lead.locator("#userForm [name=web]").count() == 0

@@ -150,7 +150,7 @@ function stepOff() {
 let usersData = null;
 async function openUsers() {
   for (const row of $("usersPanel").querySelectorAll("[data-admin]")) row.hidden = !isAdmin();
-  $("userAdd").hidden = !canManage("members");
+  $("userAdd").hidden = !usersData;      // its form needs what the server answers
   $("usersNote").textContent = isAdmin()
     ? "Each person signs in with their own username and password and sees only their own chats. Limits reset at midnight. On this PC you are always the admin."
     : "These are the people with a role that you manage. An admin looks after everyone else, and deletes accounts.";
@@ -160,6 +160,7 @@ async function openUsers() {
 async function renderUsers() {
   const box = $("usersList"); box.innerHTML = "";
   try { usersData = await api("/app/v1/users"); } catch (e) { box.textContent = e.message; return; }
+  $("userAdd").hidden = false;
   for (const u of usersData.users) {
     const l = u.limits || {}, t = u.usage_today;
     box.appendChild(listRow({ picture: "person", name: u.username, open: () => userForm(u),
