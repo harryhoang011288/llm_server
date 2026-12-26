@@ -153,9 +153,21 @@ def test_from_the_settings_to_an_answer(make_server, tmp_path):
     sent = s.engine_requests()[-1]
     assert "query_database" in json.dumps(sent) or "1,250.5" in answer
 
+    # SQL mode: only these tables, whatever else the request asks for, and the statement that ran
+    text, events = s.stream(question, database_only=True, web_search=True, knowledge_base=True, server_tools=True)
+    looked = [e["search"] for e in events if e.get("search", {}).get("status") == "done"]
+    assert text and [e["tool"] for e in looked] == ["query_database"]
+    assert looked[0]["sql"][0].startswith("SELECT SUM(v)") and "\nFROM [dbo].[Orders]" in looked[0]["sql"][0]
+    asked = [r for r in s.engine_requests() if "SQL mode is on" in json.dumps(r)]
+    assert asked and all(set(r["tools"]) <= {"query_database", "calculator"} for r in asked if r.get("tools"))
+    listed = next(t for t in s.get("/api/tools").json()["tools"] if t["name"] == "query_database")
+    assert listed["tables"][1] == {"name": "Orders", "columns": ["OrderId", "OrderDate", "Total", "Status"]}
+
     s.post("/api/users", json={"username": "maria", "password": "maria-password-1"}).raise_for_status()
     maria = s.login("maria", "maria-password-1")
     assert "query_database" not in maria.get("/api/tools").text
+    refused = s.chat("How many orders?", client=maria, database_only=True)
+    assert refused.status_code == 403 and "SQL mode needs" in refused.text
     for method, path in (("GET", "/api/database"), ("PUT", "/api/database"), ("DELETE", "/api/database"), ("POST", "/api/database/check")):
         assert maria.request(method, path, json=GIVEN).status_code == 403
     users = s.get("/api/users").json()
@@ -285,6 +297,11 @@ class Sent:
 
     def __init__(self):
         self.sql = []
+
+    def written(self, sql, params=()):
+        for value in params:
+            sql = sql.replace("%s", repr(value), 1)
+        return sql
 
     def rows(self, sql, params=()):
         self.sql.append(sql)
@@ -473,6 +490,57 @@ def test_a_reply_never_ends_without_a_word(database, monkeypatch, policy, silenc
     assert "".join(p for p in pieces if isinstance(p, str)).endswith("The total is 510,751,000.")
 
 
+def test_sql_mode_shows_what_ran(database, monkeypatch):
+    tools, db = ToolRegistry(None, None), Sent()
+    monkeypatch.setattr(tools.tools["query_database"], "func", lambda args, ctx: sql_lookup.Lookup(db, [NAMED_CUSTOMERS, ORDERS], args, ctx).run())
+
+    def run(ctx):
+        script = Script(call("query_database", operation="total", table="Orders", column="Total", where="Customers.TenKH = 'Kho FROM Huế'"), "None.")
+        found = list(stream_with_tools(script, [{"role": "user", "content": "Total?"}], threading.Event(), server_tools=tools.for_user({"role": "admin"}), tool_ctx=ctx))
+        return script.calls[0][0][0]["content"], [e["search"].get("sql") for e in found if isinstance(e, dict) and e.get("search", {}).get("status") == "done"]
+    note, (ran,) = run(ToolContext({"role": "admin"}, database_only=True))
+    assert "SQL mode is on" in note and "Call a tool when" not in note
+    assert ran[0].startswith("SELECT SUM(v),COUNT_BIG(*),COUNT_BIG(v)\nFROM (SELECT ") and "\nLEFT JOIN " in ran[0] and "\nWHERE " in ran[0]
+    assert "Kho FROM Huế" in ran[0] and "%s" not in ran[0]
+    note, ran = run(ToolContext({"role": "admin"}))
+    assert "SQL mode" not in note and ran == [None]
+
+
+@pytest.mark.parametrize("args", [
+    dict(by="Customers.TenKH", across="Customers.TenKH", function="sum"), dict(by="Customers.TenKH", across="Sum(Total)", where="Customers.CustomerId = Orders.CustomerId", function="sum"),
+    dict(by="Customers.TenKH", across="Total", where="1=1"),
+    dict(by="Customers.TenKH", column="SUM(Orders.Total)", where="[Orders].[CustomerId] = dbo.Customers.CustomerId")])
+def test_a_pasted_query_with_a_join(args):
+    lookup, _, sql = looked_up(operation="group", table="Orders", limit=3, order="desc", **args)
+    plain = looked_up(operation="group", table="Orders", limit=3, order="desc", by="Customers.TenKH", column="Total", function="sum")
+    assert sql == plain[2] and lookup.where == "" and "SUM(v)" in sql[0]
+
+
+def test_a_date_compared_with_a_column_gets_the_date_of_today():
+    with pytest.raises(ValueError, match=f"not 'OrderDate'.* Today is {dt.date.today()}"):
+        looked_up(operation="total", table="Orders", where="OrderDate < OrderDate")
+
+
+def test_what_is_no_join_stays_in_the_filter():
+    for where, left in [("Orders.CustomerId = Customers.CustomerId and City = 'Huế'", "City = 'Huế'"), ("City = 'Huế' AND Orders.CustomerId = Customers.CustomerId", "City = 'Huế'"),
+                        ("City = 'a' and Orders.CustomerId = Customers.CustomerId and Paid = yes", "City = 'a' and Paid = yes"), ("Name = St.Gallen", "Name = St.Gallen"),
+                        ("Customers.City = 'Orders.Total'", "Customers.City = 'Orders.Total'"), ("Name = 'Smith and Sons'", "Name = 'Smith and Sons'")]:
+        assert sql_lookup.unjoined(where, [NAMED_CUSTOMERS, ORDERS]) == left
+
+
+@pytest.mark.parametrize("where,found", [("City = 'Can Tho'", "Cần Thơ"), ("City = can tho and Name contains An", "Cần Thơ"), ("City = 'Hue'", None), ("City = 'Ho Chi Minh'", None)])
+def test_a_value_without_its_accents_is_found(where, found):
+    class Towns(Sent):
+        def rows(self, sql, params=()):
+            self.sql.append((sql, params))
+            if sql.startswith("SELECT DISTINCT TOP"):
+                return [(v,) for v in ("Cần Thơ", "Hồ Chí Minh", "HỒ CHÍ MINH", "Đà Nẵng")]
+            return [(4 if any("Cần Thơ" in str(p) for p in params) else 0,)] if sql.startswith("SELECT COUNT_BIG(") else [("Lê Đức Huy",)] * 4
+    text = sql_lookup.Lookup(Towns(), [Table("dbo", "Customers", (Column("Name", "nvarchar"), Column("City", "nvarchar")), ())],
+                             {"operation": "rows", "table": "Customers", "where": where}, None).run()
+    assert (f"{found}" in text.splitlines()[0] and "4 rows" in text and "Lê Đức Huy" in text) if found else "nothing matches" in text
+
+
 @pytest.mark.parametrize("table,columns,named", [
     ("Customers", "CustomerId Name City", ["Name"]), ("KHACH_HANG", "MA_KH TEN_KH DIA_CHI", ["TEN_KH"]), ("Employees", "LastName FirstName Title", ["FirstName+LastName", "LastName+FirstName"]),
     ("NhanVien", "MaNV Ho Ten TenPhongBan", ["Ten+Ho", "Ho+Ten"]), ("Orders", "OrderId CustomerName ProductName ShipCity", ["CustomerName"]), ("DMNCC", "Ma Ten", ["Ten"]),
@@ -578,4 +646,4 @@ def test_the_benchmark_knows_a_right_answer():
         assert benchmark_database.holds(text, needed) == []
     assert benchmark_database.holds("7,000,000 in Huế on 2026-12-01", [7_722_006_000, "Hà Nội", day]) == ["7722006000", "Hà Nội", "2026-12-11"]
     assert benchmark_database.holds("16,096,809,000 in all", [("not", 16_096_809_000)]) and not benchmark_database.holds("7,722,006,000", [("not", 16_096_809_000)])
-    assert len(benchmark_database.questions()) == 34
+    assert len(benchmark_database.questions()) == 34 and len(benchmark_database.questions(sql_mode=True)) == 38

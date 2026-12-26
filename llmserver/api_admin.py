@@ -16,6 +16,7 @@ from . import selfcheck as sc
 from . import tuning
 from .settings import KV_CACHE_TYPES, PAGE, REPLIES
 from .ollama import lan_ip
+from .sql_server import short_names
 
 
 def register(app, deps):
@@ -33,6 +34,13 @@ def register(app, deps):
             raise HTTPException(status_code=502, detail="Cannot read the latest release. Check GitHub access or open Releases.")
 
     # ---------------------------------------------------------- tools (server side)
+    def with_tables(tool):
+        """The tables that the chat page names in SQL mode, with the columns that the model sees too."""
+        if tool["name"] != "query_database" or not (shared.DATABASE and shared.DATABASE.ready):
+            return tool
+        names = short_names(shared.DATABASE.known)
+        return {**tool, "tables": [{"name": names[t.id], "columns": [c.name for c in t.columns[:8]]} for t in shared.DATABASE.known]}
+
     @app.get("/api/tools")
     def tools_list(request: Request):
         """Everyone: the tools they may use (for the Tools menu). The admin (not with a key):
@@ -44,9 +52,9 @@ def register(app, deps):
         if shared.FILES and (u["role"] == "admin" or (u.get("limits") or {}).get("uploads", True)):
             mine.update(t.name for t in shared.TOOLS.for_user(u, mcp=True))
         if u["role"] == "admin" and request.state.via != "key":
-            return {"tools": [dict(t, available=t["name"] in mine) for t in shared.TOOLS.listing()],
+            return {"tools": [dict(with_tables(t), available=t["name"] in mine) for t in shared.TOOLS.listing()],
                     "problems": shared.TOOLS.problems, "folder": shared.TOOLS.folder, "can_edit": True}
-        return {"tools": [{"name": t["name"], "description": t["description"], "source": t["source"]}
+        return {"tools": [with_tables({"name": t["name"], "description": t["description"], "source": t["source"]})
                           for t in shared.TOOLS.listing() if t["name"] in mine], "can_edit": False}
 
     @app.post("/api/tools/reload")

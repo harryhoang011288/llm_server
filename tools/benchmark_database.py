@@ -126,7 +126,7 @@ def largest(found, n=1):
     return [k for k, _ in sorted(found.items(), key=lambda x: -x[1])[:n]]
 
 
-def questions():
+def questions(sql_mode=False):
     """(tables, what is asked, what the answer has to hold[, rows in the Excel file]). Several questions make one chat.
     "?": somebody has to read the answer. "!web": it must not come from a web search, which would give a name away."""
     unpaid = [o for o in ORDERS if o[6] == "Unpaid"]
@@ -190,7 +190,13 @@ def questions():
         (vi, ["khach hang o can tho gom nhung ai"], [[name for name, town in CUSTOMERS.values() if town == "Cần Thơ"]]),
         (vi, [f"Khách hàng {someone} sinh ngày nào?"], [["?", "!web"]]),
         (en, ["What is the phone number of our employee Phạm Quốc Bảo?"], [["?", "!web"]]),
-    ]
+    ] + ([      # in SQL mode, people also paste a query, and ask for what isn't in the tables
+        (en, ["SELECT COUNT(*) FROM Orders WHERE Status = 'Unpaid'"], [[len(unpaid)]]),
+        (vi, ["SELECT TOP 3 KhachHang.TenKH, SUM(HoaDon.TongTien) FROM HoaDon JOIN KhachHang ON HoaDon.MaKH = KhachHang.MaKH "
+              "GROUP BY KhachHang.TenKH ORDER BY SUM(HoaDon.TongTien) DESC"], [best]),
+        (en, ["What is the capital of France?"], [["?"]]),
+        (en, ["DELETE FROM Orders WHERE OrderId = 1005"], [["?"]]),
+    ] if sql_mode else [])
 
 
 # ---------------------------------------------------------------- reading an answer
@@ -266,10 +272,12 @@ def serve(log, args):
     cli.main()
 
 
-def ask(client, messages):
-    """Sends what the chat page sends. Returns the answer, its files, the tools it used and the seconds it took."""
+def ask(client, messages, sql_mode=False):
+    """Sends what the chat page sends, also in SQL mode. Returns the answer, its files, the tools it used and the seconds it took."""
     body = {"messages": messages, "stream": True, "task_plan": True, "planning_mode": "auto", "verify_answers": True, "quality_profile": "balanced",
             "use_previews": True, "web_search": True, "server_tools": True, "office_tools": True, "timezone": "Asia/Ho_Chi_Minh", "max_tokens": 4096}
+    if sql_mode:
+        body |= {"database_only": True, "web_search": False, "office_tools": False}
     text, files, used, seen, start = "", [], [], [], time.monotonic()
     with client.stream("POST", "/v1/chat/completions", json=body) as r:
         for line in r.iter_lines():
@@ -301,6 +309,7 @@ def main():
     p.add_argument("--model", required=True)
     p.add_argument("--part", default="1/1", help="2/4: the second of four parts")
     p.add_argument("--only", default="", help="15,33: these chats, whatever the part. The same ones on several machines show how much answers vary")
+    p.add_argument("--sql-mode", action="store_true", help="with the SQL button of the message box switched on")
     p.add_argument("--ctx", default="16384")
     p.add_argument("--output", type=Path)
     a = p.parse_args()
@@ -329,7 +338,7 @@ def main():
             print((folder / "server.log").read_text(encoding="utf-8", errors="replace")[-3000:])
             raise
         client = httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=900)
-        for number, (tables, chat, needed, *rows) in enumerate(questions(), 1):
+        for number, (tables, chat, needed, *rows) in enumerate(questions(a.sql_mode), 1):
             if number not in only if only else number % parts != part % parts:
                 continue
             client.put("/api/database", json=dict(server=f"127.0.0.1,{database}", database="Shop", username="reader", password=localdb.READER[1],
@@ -338,7 +347,7 @@ def main():
             for question, need in zip(chat, needed):
                 log.write_text("", encoding="utf-8")
                 messages.append({"role": "user", "content": question})
-                answer, files, used, seconds = ask(client, messages)
+                answer, files, used, seconds = ask(client, messages, a.sql_mode)
                 messages.append({"role": "assistant", "content": answer})
                 calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
                 missing = holds(answer, [n for n in need if n not in ("?", "!web")]) if not answer.startswith("[no answer") else ["an answer"]

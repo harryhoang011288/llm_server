@@ -34,6 +34,7 @@ function tableToolOn() { return myTools.some(t => t.name === "analyze_table"); }
 async function loadTools() {
   try { myTools = (await api("/api/tools")).tools.filter(t => t.available !== false && (t.enabled !== false)); }
   catch { myTools = []; }
+  showSqlMode();
 }
 
 async function openToolsPanel() { openSheet("toolsPanel"); await renderToolsPanel(); }

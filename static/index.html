@@ -134,6 +134,7 @@
         <button type="button" data-prompt="Help me write code to "><b>Code</b><small>A script, a fix or a review</small></button>
         <button type="button" data-prompt="Summarize the key points of the following in bullet points.&#10;&#10;"><b>Summarize</b><small>Key points of a long text</small></button>
       </div>
+      <div id="sqlStarters" class="starters" hidden></div>
     </div>
     <div class="wrap" id="messages"></div>
   </main>
@@ -152,6 +153,7 @@
         <input id="cameraInput" type="file" accept="image/*" capture="environment" hidden>
         <button id="docs" class="pill" type="button" aria-pressed="false"
                 title="Docs: the model may search your knowledge base (uploaded documents)"></button>
+        <button id="sqlMode" class="pill" type="button" aria-pressed="false" hidden>SQL</button>
         <label class="pill preset" title="Assistant: a saved preset with its own instructions"><select aria-label="Assistant" id="assistant"></select></label>
         <button aria-label="Voice input" id="micBtn" class="round" type="button" aria-pressed="false" hidden
                 title="Speak instead of typing (press again to stop). Your browser turns speech into text; Chrome and Edge use their makers' online speech service for this."><svg class="icon" aria-hidden="true"><use href="#i-mic"/></svg></button>
