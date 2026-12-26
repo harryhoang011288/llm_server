@@ -103,6 +103,14 @@ def test_words_that_leave_nothing_out(question):
     assert "exclude" not in str(office_excel_filters.parse(question)) and row_comparison(question)["operator"] == "eq"
 
 
+def test_not_yet_is_not_contains():
+    """Without accents "chưa" (not yet) and "chứa" (contains) are one word: the unpaid rows came out as the paid ones."""
+    from llmserver.office_queries import row_comparison
+    for question in ("Lọc các dòng có Status chưa Paid và lưu ra Excel", "loc cac dong co Status chua Paid va luu ra Excel"):
+        assert "contains" not in str(office_excel_filters.parse(question)) and "contains" not in str(row_comparison(question))
+    assert "contains" in str(office_excel_filters.parse("Lọc các dòng có Status chứa Paid và lưu ra Excel"))
+
+
 @pytest.mark.parametrize("question", ["Filter the rows with Qty over 5 and remove the ones from North, save to Excel", "Filter the rows with Qty over 5, then drop the Price column",
                                       "Lọc các dòng có Qty trên 5 và bỏ các dòng North rồi lưu ra Excel", "Filter the orders where Zone is North and remove the duplicates, save to Excel"])
 def test_half_a_request_is_not_enough(question):

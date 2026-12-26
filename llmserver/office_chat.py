@@ -142,6 +142,9 @@ class OfficeChat:
             else:
                 instance.fallback = not instance.clarify and instance.chat_can(
                     messages, helper_names, {f["id"] for f in uploads})
+            # "Give me a file with the 5 lowest prices": no rule knows the rows, and an answer that asks for "the exact action" helps nobody.
+            if instance.requested == {"data_analyze"} and not (instance.advanced or instance.blocked or instance.clarify):
+                instance.fallback = instance.chat_can(messages, helper_names, {f["id"] for f in uploads})
             if instance.fallback and (instance.blocked or instance.only_asks()):
                 return None
             # What goes into the new file may be in the database, and only normal chat can look there.

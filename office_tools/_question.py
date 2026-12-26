@@ -54,7 +54,7 @@ def arrange(groups, question, args, period=None):
     limit = max(1, min(int(args.get("limit") or 20), 100))
     how = _periods(question, args.get("order"), args.get("limit"), len(groups) <= limit) if period else \
         "desc" if ranked(question, args.get("order"), args.get("limit")) else "asc"
-    by_name = sorted(groups, key=lambda x: str(x[0]))
+    by_name = sorted(groups, key=lambda x: (x[0] is not None, str(x[0])))      # rows without a date come first, as in SQL Server
     best = sorted((g for g in by_name if g[1] is not None), key=lambda x: x[1], reverse=how != "asc")
     now = dt.date.today()
     now = {"month": f"{now:%Y-%m}", "quarter": f"{now.year}-Q{(now.month + 2) // 3}", "year": f"{now.year}"}.get(period)
@@ -64,9 +64,10 @@ def arrange(groups, question, args, period=None):
         if how == "asc" and now in [g[0] for g in ordered[:limit]]:
             notes.append(unfinished)
         return ordered, ordered[:limit], notes
-    if len(best) > 2 and period and (order(question) or office_sorting.named(question)):
-        notes.append(f"highest {best[0][0]}, lowest {best[-1][0]}")
-        if best[-1][0] == now:
+    dated = [g[0] for g in best if g[0] not in (None, "(empty)")]
+    if len(dated) > 2 and period and (order(question) or office_sorting.named(question)):
+        notes.append(f"highest {dated[0]}, lowest {dated[-1]}")
+        if dated[-1] == now:
             notes.append(unfinished)
     return by_name, by_name[:limit] if how == "oldest" else by_name[-limit:], notes
 

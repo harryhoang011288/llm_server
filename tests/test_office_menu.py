@@ -158,6 +158,38 @@ def test_rows_that_should_go_are_not_the_ones_that_stay(ask, worker, name, data,
     assert "drop_rows: remove or leave out" in model.asked[0][0][0]["content"] and "value: North" in done.text
 
 
+@pytest.mark.parametrize("prompt", ["Export the unpaid orders to Excel", "Save only the orders from the north to a new Excel file", "Xuất các đơn chưa thanh toán ra Excel",
+                                    "Lưu 2 đơn lớn nhất ra file Excel mới"])
+def test_rows_of_an_attached_table_are_picked_and_not_typed_again(prompt):
+    ruled, menu = reached(prompt, ["xlsx"])
+    assert "excel_create" not in ruled and "data_filter" in ruled | menu
+    assert reached("Create an Excel file with the columns Name and Total and 3 rows", ["xlsx"])[0] == {"excel_create"}
+
+
+@pytest.mark.parametrize("prompt", ["Give me a file with the 2 lowest Revenue", "Cho tôi file 2 dòng có Revenue thấp nhất"])
+def test_a_request_without_a_rule_is_not_refused(worker, monkeypatch, prompt):
+    """The answer was "Specify the exact Excel action and target", though the chat has tools for it."""
+    store = worker[0]
+    monkeypatch.setattr(state, "FILES", store)
+    monkeypatch.setattr(state, "TOOLS", SimpleNamespace(office_operations=lambda user: dict(ALL)))
+    file = store.save("u", "Sales.xlsx", sales(), kind="upload")
+    messages = [{"role": "user", "content": f'<file name="Sales.xlsx">\n## Sheet: S\nDepartment\tRevenue\nDesign\t900\n</file>\n\n{prompt}'}]
+    office = OfficeChat.for_request({"id": "u"}, messages, [file["id"]], False, [SimpleNamespace(name="analyze_table"), SimpleNamespace(name="make_file")], [file])
+    if office:
+        steps, said = office.stream(Model("none"), messages, Event(), None, {"max_tokens": 500}, lambda total, piece: None), []
+        with pytest.raises(StopIteration) as end:
+            while True:
+                said.append(next(steps))
+        assert end.value.value is not None and not [e for e in said if isinstance(e, str)]      # normal chat goes on
+
+
+@pytest.mark.parametrize("down, kept", [(True, ["1799.9", "1700"]), (False, ["100.1", "650"])])
+def test_only_the_highest_or_lowest_rows(ask, worker, down, kept):
+    done = ask("Lưu 2 dòng có doanh thu cao nhất ra file Excel mới" if down else "Save the 2 rows with the lowest sales as a new Excel file",
+               Model("top_rows", column="Revenue", descending=down, count=2), ("Sales.xlsx", sales()))
+    assert [str(c.value) for c in book(worker[0], done.files[0]).active["B"]] == ["Revenue", *kept]
+
+
 def test_the_model_sorts_with_the_real_headers(ask, worker):
     model = Model("sort_rows", column="Revenue")
     done = ask("Biggest revenue goes first", model, ("Sales.xlsx", sales()))

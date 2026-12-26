@@ -258,7 +258,9 @@ def test_analyze_errors_and_text_fallback(at, sales):
     with pytest.raises(ValueError, match="columns are: Date, Region"):
         at.run({"operation": "total", "column": "Revenue"}, c)
     with pytest.raises(ValueError, match="'or' isn't supported"):
-        at.run({"operation": "total", "column": "Units", "where": "Region = North or Region = South"}, c)
+        at.run({"operation": "total", "column": "Units", "where": "Region = North or Product = A"}, c)
+    either = at.run({"operation": "total", "column": "Units", "where": "Region = North or Region = South"}, c)      # two values of one column
+    assert either.split("**")[1] == at.run({"operation": "total", "column": "Units", "where": "Region in North, South"}, c).split("**")[1]
     with pytest.raises(ValueError, match="no Excel or CSV file is attached"):
         at.run({"operation": "describe"}, Files(text="hello"))
     # what the web client puts in the chat when the server can't keep files
