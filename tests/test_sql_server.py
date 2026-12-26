@@ -369,7 +369,7 @@ def test_a_group_by_a_part_of_a_date(by, period):
 
 @pytest.mark.parametrize("where,sent", [
     ("YEAR(OrderDate) = 2026 AND MONTH(OrderDate) = 3", "OrderDate= 2026 AND OrderDate = 2026-03"), ("month([OrderDate]) = '12' and year([OrderDate]) = 2025", "[OrderDate] = 2025-12 and [OrderDate]= 2025"),
-    ("YEAR(OrderDate) in (2025, 2026)", "OrderDate in (2025, 2026)"), ("City = 'Year (new)'", "City = 'Year (new)'")])
+    ("YEAR(OrderDate) in (2025, 2026)", "OrderDate in (2025, 2026)"), ("YEAR(OrderDate) between 2025 and 2026", "OrderDate between 2025 and 2026"), ("City = 'Year (new)'", "City = 'Year (new)'")])
 def test_parts_of_a_date_in_a_filter(where, sent):
     assert sql_lookup.dated(where).replace(" ", "") == sent.replace(" ", "")
     if "Year (new)" not in where:
@@ -394,6 +394,15 @@ def test_what_is_paid_is_not_overdue(asked, columns, where, left_out):
     bills = Table("dbo", "Bills", (Column("BillId", "int", key=True), Column("Day", "date"), Column("Total", "money"), *(Column(n, kind, values=values) for n, kind, values in columns)))
     lookup, text, _ = looked_up(asked, [bills], operation="total", table="Bills", where=where)
     assert (left_out in lookup.where and f"the rows with {left_out.replace('!= ', '')} are left out" in text) if left_out else "!=" not in lookup.where
+
+
+def test_nobody_owes_a_cancelled_bill():
+    def left_out(*columns):
+        bills = Table("dbo", "Bills", (Column("BillId", "int", key=True), Column("Total", "money"), *(Column(n, "nvarchar", values=values) for n, values in columns)))
+        return looked_up("Hiện còn nợ bao nhiêu?", [bills], operation="total", table="Bills", column="Total")[0].where
+    assert left_out(("TrangThai", ("Đã thanh toán", "Chưa thanh toán", "Đã hủy"))) == " where TrangThai != Đã thanh toán and TrangThai != Đã hủy"
+    assert left_out(("Status", ("Open", "Cancelled")), ("PaymentState", ("Paid", "Unpaid"))) == " where Status != Cancelled and PaymentState != Paid"
+    assert left_out(("SoldBy", ("An", "Huy")), ("Status", ("Paid", "Unpaid"))) == " where Status != Paid"       # a name
 
 
 def test_a_group_with_nothing_to_group_by_is_a_total():

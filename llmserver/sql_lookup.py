@@ -80,7 +80,7 @@ def dated(where):
             raise ValueError(f"write a month with its year in where, such as {m[1]} = {today:%Y-%m}")
         return f"{m[1]} = {year}-{int(m[2]):02}"
     where = re.sub(r"(?i)\bmonth\s*\(\s*([^()]+?)\s*\)\s*=\s*'?(\d{1,2})\b'?", month, where)
-    return re.sub(r"(?i)\byear\s*\(\s*([^()]+?)\s*\)(?=\s*(?:[=<>!]|in\b))", r"\1", where)
+    return re.sub(r"(?i)\byear\s*\(\s*([^()]+?)\s*\)(?=\s*(?:[=<>!]|in\b|between\b))", r"\1", where)
 
 
 def linked(where):
@@ -136,6 +136,7 @@ OWED = re.compile(r"\b(?:overdue|past due|late (?:bills?|invoices?|payments?|pay
 SENT = re.compile(r"\b(?:deliver\w*|ship\w*|giao)\b", re.I)      # what is overdue then is no payment
 # The words for what is paid, without accents: as a value of a status, and as the name of a column with yes and no
 SETTLED = re.compile(r"(?:da |fully )?(?:paid(?: in full)?|settled|(?:thanh toan|tra|tat toan)(?: (?:du|het|xong|no))*)")
+VOID = re.compile(r"cancell?ed|void(?:ed)?|refunded|written off|(?:da |bi )?huy(?: (?:bo|don))?|(?:da )?hoan tien")      # nobody owes these
 PAID = re.compile(r"(?:is|da)?(?:fully)?(?:paid|settled|thanhtoan|tattoan|tra(?:no|du|het))|datra")
 STATE = re.compile(r"pay|paid|status|state|debt|trang ?thai|tinh ?trang|thanh ?toan|cong ?no")
 
@@ -652,10 +653,15 @@ class Lookup:
         still gave the number of all of them."""
         if not self.owed or args["operation"] == "describe":
             return
+        paid = False
         for i in self.source.own():
             column = self.source.fields[i].column
             settled = ["yes"] if column.kind == "yes/no" and PAID.fullmatch(re.sub(r"[\W_]+", "", folded(column.name))) else [
                 v for v in column.values if SETTLED.fullmatch(folded(v))]
+            settled = [] if paid else settled       # one column says what is paid, though a second may say what was cancelled
+            paid = paid or bool(settled)
+            if STATE.search(folded(f"{column.name} {' '.join(column.values)}")):        # Huy is a first name too
+                settled = settled + [v for v in column.values if VOID.fullmatch(folded(v))]
             if settled:
                 name = self.source.header[i]
                 named = any(folded(str(args.get(k) or "")) == folded(name) for k in ("by", "across"))
@@ -666,7 +672,6 @@ class Lookup:
                     left_out = " and ".join(f"{name} != {value}" for value in settled)
                     self.where += f" and {left_out}" if self.where else f" where {left_out}"
                     self.notes.append(f"the question is about what is not paid, so the rows with {name} {' or '.join(settled)} are left out")
-                return
 
     def status(self):
         """The column with the few states of a row, such as Paid and Unpaid, if the filter doesn't use it."""

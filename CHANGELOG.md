@@ -8,7 +8,7 @@
 - **Tools and web search** shows the search provider and manages the Brave key. The optional browser key moved to **Account → Advanced**, where you can replace it or clear it even if it has expired.
 
 - Name the best product, customer or month by its total, in SQL Server tables and in Excel and CSV files. “Which product sold the most?” came back with the one with the largest single line, and the weakest month was often the newest one.
-- Leave paid bills out of what is overdue or owed, and count an order once when a question goes through its lines. Revenue of a month could come out several times too large.
+- Leave paid and cancelled bills out of what is overdue or owed, and count an order once when a question goes through its lines. Revenue of a month could come out several times too large.
 - Keep two customers with the same name apart in a ranking of SQL Server tables. They were added together.
 - Read the conditions of a pasted SQL query: `N'Đã thanh toán'`, `[Total]`, `NOT`, `BETWEEN`, `LIKE`, `OR` between two values, `YEAR(…)`, `GETDATE()` and short names such as `c.Name`. `N'…'` found no row at all, and `NOT Status = 'Paid'` found the paid ones.
 - Compare quarters without a wrong period: a filter with the months of another quarter is sent back to the model.

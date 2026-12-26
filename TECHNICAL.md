@@ -1616,7 +1616,7 @@ Closing Settings clears the password field. Reopening the pane waits for a pendi
   within `NAME_SECONDS`; it isn't asked again for `QUIET` seconds then, so that a server that is off doesn't slow down every search. For
   somebody who may not ask the database nothing is checked, since a search held back would tell them that the name is in it.
 - **Close values:** when no row fits a value that differs from one in the column only by accents or capitals, `Lookup.nothing()` asks once
-  more with that one. A question about what is overdue or owed leaves the paid bills out when the values of the status tell them apart
+  more with that one. A question about what is overdue or owed leaves the paid and the cancelled bills out when the values of the status tell them apart
   (`Lookup.settle()`), and otherwise gets a figure for each status (`Lookup.owed`, `careful`). From a query that somebody pastes, `unjoined()` drops the join of two linked tables.
 - **SQL mode** (`database_only`, the SQL button of the message box in `app-database.js`): `prepare()` in `chat_service.py` leaves only
   `SQL_MODE_TOOLS`, and the system message gets `SQL_MODE` in place of the usual line about tools. `Lookup.told()` keeps the statement that
