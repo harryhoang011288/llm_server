@@ -175,12 +175,16 @@ def test_several_conditions_are_never_half_done(ask, worker):
     book_.save(made)
     text = '<file name="Orders.xlsx">\n## Sheet: Sheet\n' + "\n".join("\t".join(map(str, row)) for row in table) + "\n</file>\n\n"
     where = lambda column, comparison, value: dict(column=column, comparison=comparison, value=value)
-    prompt = text + "Export the unpaid orders over 5 million from Huế to Excel"
-    good = Model("keep_rows", conditions=[where("Status", "equal", "Unpaid"), where("City", "equal", "Huế"), where("Amount", "greater", "5 million")])
+    done = ask(text + "Export the unpaid orders over 5 million from Huế to Excel", Model("none"), ("Orders.xlsx", made.getvalue()))
+    assert [list(row) for row in book(worker[0], done.files[0]).active.values] == [table[0], table[2]]
+    assert done.text.endswith("Kept the rows where Status is Unpaid and City is Huế and Amount is over 5000000.")
+    prompt = text + "Export the unpaid orders over 5 million from Huế to Excel for Mai"        # nobody in the table: the model has a look
+    good = Model("none", conditions=[where("Status", "equal", "Unpaid"), where("City", "equal", "Huế"), where("Amount", "greater", "5 million")])
     done = ask(prompt, good, ("Orders.xlsx", made.getvalue()))
     assert [list(row) for row in book(worker[0], done.files[0]).active.values] == [table[0], table[2]] and "City is Huế" in done.text
-    half = Model("keep_rows", conditions=[where("Amount", "greater", "5000000")])
-    assert not ask(prompt, half, ("Orders.xlsx", made.getvalue())).files and "Name each condition with its column" in str(half.asked[-1])
+    for part in (where("Amount", "greater", "5000000"), where("Status", "equal", "Unpaid")):
+        half = Model("none", conditions=[part])
+        assert not ask(prompt, half, ("Orders.xlsx", made.getvalue())).files and "Give one condition for each part" in str(half.asked[-1])
 
 
 def test_a_rank_needs_a_word_for_it():

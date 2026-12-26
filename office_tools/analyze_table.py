@@ -677,7 +677,8 @@ def _best_of(question, t, rows, args):
     """What to add up the rows for, when the call asks for the single largest ones but the question for the best product or
     month. None if it's about the rows themselves."""
     if args.get("by"):
-        return dict(by=args["by"], function=args.get("function") or "sum")
+        extreme = args.get("function") in ("min", "max") and args.get("column") and _best_of(question, t, rows, {**args, "by": None})
+        return dict(by=args["by"], function="sum" if extreme else args.get("function") or "sum")
     column = find_col(t, args.get("column"), "column to sort by")
     if _question.rows(question) or _question.rate(t.header[column]) or _col_type([r[column] for r in rows]) != "number":
         return None
@@ -691,7 +692,7 @@ def _best_of(question, t, rows, args):
     period = period if kinds[found] == "date" else None
     groups = {_period(r[found], period) if period else _text(r[found]) for r in rows}
     if len(groups) < len(rows):       # Otherwise every row is a product of its own
-        return dict(by=t.header[found], period=period, function=args.get("function") or "sum")
+        return dict(by=t.header[found], period=period, function=_question.added(args.get("function")))
 
 
 def analyze(args, ctx):
@@ -710,6 +711,9 @@ def analyze(args, ctx):
            f": {len(t.rows):,} rows" + (f", {len(rows):,} match{where_txt}" if conds else "")
     notes, read = [], [c for c, _, _ in conds]  # read: the columns this result comes from
     question = _question.last(ctx)
+    if op == "group" and args.get("function") in ("min", "max") and args.get("by") and _best_of(question, t, rows, args)["function"] == "sum":
+        args = {**args, "function": "sum"}
+        notes.append(f"added up for each {args['by']}, because the question asks which one had the most or the least")
     if op == "top" and (grouping := _best_of(question, t, rows, args)):
         op, args = "group", {**args, **grouping}
         notes.append(f"added up for each {args.get('period') or args['by']}. For single rows, use operation rows with this column")

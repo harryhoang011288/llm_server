@@ -324,8 +324,12 @@ class Lookup:
         self.source = source = Source(pick(tables, args.get("table")), tables)
         self.args = args = self.grouped(args)
         if args["operation"] == "top" and args.get("by") in (None, "") and (grouping := self.best_of(args)):
-            args = {**args, **grouping, "function": args.get("function") or "sum"}
+            args = {**args, **grouping, "function": _question.added(args.get("function"))}
             self.notes.append(f"added up for each {grouping.get('period') or grouping['by']}. For single rows of {source.name}, use operation rows")
+        elif args["operation"] == "group" and args.get("function") in ("min", "max") and args.get("by") and self.best_of(args):
+            # The product that sold least isn't the one with the smallest line
+            self.args = args = {**args, "function": "sum"}
+            self.notes.append(f"added up for each {args['by']}, because the question asks which one had the most or the least")
         if args["operation"] in ("top", "total") and args.get("by") not in (None, ""):     # the best products, not the largest line of a bill
             self.args = args = {**args, "operation": "group"}
         if args["operation"] == "group" and (period := self.calendar(args.get("by"))):
@@ -351,6 +355,10 @@ class Lookup:
                     self.args = args = {**args, "column": args["across"], "across": None}
         if args.get("function") == "count" and folded(str(args.get("column") or "")) in COUNTED - {folded(h) for h in source.header}:
             self.args = args = {**args, "column": None}
+        if args["operation"] in ("total", "group") and args.get("function") in ("sum", "average") and args.get("column") not in (None, "", "*"):
+            with suppress(ValueError):      # no date can be added up
+                if source.fields[source.find(args["column"])].column.kind == "date":
+                    self.args = args = {**args, "column": None}
         if args["operation"] in ("total", "group") and args.get("column") in (None, "", "*"):
             self.args = {**args, "column": self.amount(args)}
         if args["operation"] in ("total", "top", "rows") and args.get("period"):
@@ -769,7 +777,8 @@ class Lookup:
             for op, value in [c[1:] for c in self.conditions if c[0] == i and c[1] in ("<", "<=", ">", ">=")]:
                 span = self.select.span(self.source.header[i], cleaned(value))
                 low, high = (span[op == ">"], high) if op[0] == ">" else (low, span[op == "<="])
-            if low and high and 75 < (high - low).days < 125 and (low.day, high.day) == (1, 1) and (
+            if low and high and 75 < (high - low).days < 367 and (low.day, high.day) == (1, 1) and (
+                    not all(any(low <= dt.datetime(year, 3 * q - 2, 1) < high for year in (low.year, low.year + 1)) for q in asked) if (high - low).days > 125 else
                     low.month not in {3 * q - 2 for q in asked} or (high - low).days > 93):
                 month = "January April July October".split() + "March June September December".split()
                 quarters = "; ".join(f"quarter {q} is {month[q - 1]} to {month[q + 3]}, written {self.source.header[i]} = {low.year}-Q{q}" for q in sorted(asked))

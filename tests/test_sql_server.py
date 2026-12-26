@@ -339,6 +339,19 @@ def test_the_question_names_the_amount(asked, function, column):
         assert looked_up(asked, [lines], operation="group", table="ChiTiet", by="MaHD", function=function)[0].args["column"] == column
 
 
+def test_which_one_sold_least_is_asked_of_the_sums():
+    least = dict(operation="top", table="OrderLines", column="Quantity", function="min", order="asc")
+    for args in (least, {**least, "operation": "group", "by": "SanPham.TenSP"}):
+        lookup, text, _ = looked_up("Sản phẩm nào bán được ít nhất theo số lượng?", SHOP, **{**args, "columns": ["Quantity"]})
+        assert lookup.args["function"] == "sum" and lookup.args["operation"] == "group"
+    assert looked_up("Smallest order line of each product", SHOP, **{**least, "operation": "group", "by": "SanPham.TenSP"})[0].args["function"] == "min"
+
+
+def test_a_date_is_not_added_up():
+    lookup = looked_up("Doanh thu theo quý", operation="group", table="Orders", column="OrderDate", function="sum", by="OrderDate", period="quarter")[0]
+    assert (lookup.args["column"], lookup.args["period"]) == ("Total", "quarter")
+
+
 def test_a_period_is_not_dropped():
     for operation in ("top", "total", "rows"):
         with pytest.raises(ValueError, match="put it in where, such as \"OrderDate = 20"):
@@ -434,7 +447,8 @@ def test_a_date_can_stand_in_the_wrong_place(args):
 
 @pytest.mark.parametrize("asked,where,wrong", [
     ("So sánh quý 2 và quý 3 năm 2026", "OrderDate >= 2026-06-01 and OrderDate <= 2026-09-30", True), ("Compare Q2 and Q3", "OrderDate >= 2026-10-01 and OrderDate <= 2026-12-31", True),
-    ("Compare quarters 2 and 3", "OrderDate >= 2026-07-01 and OrderDate < 2026-10-01", False),
+    ("Compare quarters 2 and 3", "OrderDate >= 2026-07-01 and OrderDate < 2026-10-01", False), ("So sánh doanh thu quý 2 và quý 3", "OrderDate >= '2026-07-01' and OrderDate <= '2026-12-31'", True),
+    ("Compare Q2 of this year", "OrderDate >= 2026-01-01 and OrderDate <= 2026-12-31", False), ("Q4 and Q1", "OrderDate >= 2025-10-01 and OrderDate <= 2026-03-31", False),
     ("Q2 against the previous quarter", "OrderDate >= 2026-01-01 and OrderDate <= 2026-03-31", False), ("Quý 2 và quý 3", "OrderDate >= 2026-04-01 and OrderDate <= 2026-09-30", False),
     ("Summer sales", "OrderDate >= 2026-06-01 and OrderDate <= 2026-08-31", False), ("Quarter 2", "OrderDate = 2026-Q2", False)])
 def test_a_quarter_has_its_own_months(asked, where, wrong):

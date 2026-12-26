@@ -48,7 +48,7 @@ PARTS = rf"(?:{_ANY}(?:\w+ )?(?:rows?|columns?|records?|entries|lines?|duplicate
 # Taking something out of a table, in words that mean nothing else there.
 TAKES_OUT = rf"{_DROP}|(?:lọc|loại|gạt|xóa|xoá) bỏ|loại trừ|xóa|xoá|bỏ (?:qua|đi|ra|các|những|hết)"
 # "Export the unpaid orders" is about rows that are there. "Create a table with two rows" makes new ones.
-PICKS_ROWS = (rf"(?:export|save|keep|extract|only|just|pull|copy) (?:[\w-]+ ){{0,5}}{_ROW}|"
+PICKS_ROWS = (rf"(?:export|save|filter|keep|extract|only|just|pull|copy) (?:[\w-]+ ){{0,5}}{_ROW}|"
               rf"(?:xuất|lưu|lọc|giữ|chỉ|lấy|tách|trích) (?:[\w-]+ ){{0,4}}{_ROW_VI}")
 # What the rows are like, in words that call a request off elsewhere: "the orders that were not paid", "các đơn đã hủy", "các đơn chưa được giao".
 _THINGS = rf"(?:{_ROW}|people|clients|members|employees|students|invoices?|bills?|cells?|names|ones)"

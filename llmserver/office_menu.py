@@ -250,6 +250,17 @@ def offered(files, tools, request=""):
     return menu
 
 
+_ELSEWHERE = re.compile(r"\b(?:pdf|word|docx|csv|tsv|charts?|biểu đồ|slides?|powerpoint|pptx|zip|e-?mails?|pivot|sort(?:ed)?|sắp xếp|highlight|colou?r|tô)\b")
+
+
+def plain_choice(request, menu):
+    """keep_rows or drop_rows for "the orders over 5 million", where the 4B sometimes chose none. None if the words don't settle it."""
+    text = mask_literals(request).casefold()
+    both = {"keep_rows", "drop_rows"} & menu.keys()
+    if len(both) == 1 and not EXCEPT.search(text) and not _ELSEWHERE.search(text) and re.search(rf"\b(?:{TAKES_OUT}|{PICKS_ROWS})\b", text):
+        return next(iter(both))
+
+
 def pick(backend, messages, question, files, menu, cancel, charge):
     """The name of one action, or None if normal chat should answer."""
     lines = [f"- {name}: {action.label} ({VIETNAMESE[name]})" for name, action in menu.items()]

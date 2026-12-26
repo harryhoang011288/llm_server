@@ -39,6 +39,11 @@ def amount(question, names):
     return found[0] if len(found) == 1 else None
 
 
+def added(function):
+    """The function for "which product sold most": the smallest line of a bill says nothing about it."""
+    return "sum" if function in (None, "", "min", "max") else function
+
+
 def counts(question):
     """Whether it asks how many there are."""
     return bool(_COUNTS.search(folded(question)))

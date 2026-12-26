@@ -3,7 +3,7 @@ import pytest
 
 from llmserver.office_chat import OfficeChat
 from llmserver.office_mcp import operations
-from llmserver.office_values import quoted, rows
+from llmserver.office_values import quoted, rows, scaled
 
 ALL = operations()
 ROWS = [["Mã", "Trạng thái", "Thành phố", "Khách", "Giá"], ["A", "Đã hủy", "Hà Nội", "Trần Văn An", "10"], ["B", "Đã thanh toán", "Huế", "Lê Hà", "9"], ["C", "Chưa thanh toán", "Đà Nẵng", "Lê Hà", "9"]]
@@ -63,10 +63,33 @@ def test_rows_named_by_their_values_need_no_model(name, request_, found, match, 
 
 @pytest.mark.parametrize("request_", [
     "Export the orders to Excel", "Export the orders that are not from Huế to Excel", "Remove everything except the orders from Huế", "Export the orders of Võ Hân from Huế to Excel",
-    "Export the orders from Huế over 5 million to Excel", "Export the orders from Huế as CSV", "Create a chart of the orders from Huế", "Don't export the orders from Huế",
+    "Export the orders from Huế over 25.000 to Excel", "Export the orders from Huế as CSV", "Create a chart of the orders from Huế", "Don't export the orders from Huế",
     "Should I export the orders from Huế to Excel?", "Which orders are from Huế?", "Xóa Lê Hà", "Export the orders of Lê Hà and Trần Văn An from Huế to Excel", "Tô vàng các đơn ở Huế"])
 def test_anything_more_is_left_to_the_other_steps(request_):
     assert rows(request_, [("a.xlsx", XLSX)]) is None
+
+
+@pytest.mark.parametrize("name", ["Đơn.xlsx", "Đơn.csv"])
+@pytest.mark.parametrize("request_, found", [
+    ("Lọc các dòng có Giá trên 5 triệu và lưu ra Excel", [("Giá", "gt", "5000000")]), ("Lọc các đơn đã hủy trên 5 triệu và lưu ra Excel", [("Trạng thái", "eq", "Đã hủy"), ("Giá", "gt", "5000000")]),
+    ("Export the orders over 5,000,000 to Excel", [("Giá", "gt", "5000000")]), ("Filter the orders of Lê Hà under 2.5 million and save to Excel", [("Khách", "eq", "Lê Hà"), ("Giá", "lt", "2500000")]),
+    ("Xuất đơn của Lê Hà từ 500k trở lên ra Excel", [("Khách", "eq", "Lê Hà"), ("Giá", "gte", "500000")]), ("Xuất các đơn 5 triệu trở xuống ra Excel", [("Giá", "lte", "5000000")])])
+def test_amounts_and_values_together(name, request_, found):
+    """"The paid orders over 5000" saved the unpaid ones too, and 5 triệu had to be written with all its digits."""
+    assert filters(request_, name) == (found, "all", False)
+
+
+@pytest.mark.parametrize("request_", [
+    "Export the customers with more than 3 orders to Excel", "Lọc khách có trên 3 đơn ra Excel", "Lọc các đơn trên 30 ngày ra Excel", "Export at least 5 orders to Excel",
+    "Export no more than 10 cancelled orders to Excel", "Remove the orders under 1 million and over 9 million, save to Excel", "Export the cancelled orders or the ones over 5 million to Excel", "Lọc các đơn của Võ Hân trên 5 triệu ra Excel"])
+def test_other_numbers_are_no_amounts(request_):
+    assert rows(scaled(request_, [("a.xlsx", XLSX)]), [("a.xlsx", XLSX)]) is None
+
+
+def test_a_table_in_millions_keeps_its_numbers():
+    table = XLSX.replace("Giá", "Giá (triệu đồng)")
+    assert scaled("Lọc các đơn trên 5 triệu", [("a.xlsx", table)]) == "Lọc các đơn trên 5 triệu" and scaled("Lọc các đơn trên 5 triệu", [("a.xlsx", XLSX)]) == "Lọc các đơn trên 5000000"
+    assert scaled("Ghi 5 triệu vào ô B2", [("a.xlsx", XLSX)]) == "Ghi 5 triệu vào ô B2"
 
 
 def test_two_sheets_are_not_mixed():

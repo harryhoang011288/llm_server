@@ -189,6 +189,8 @@ class Step:
 def spec(chat, name):
     """The tool offered for a step, with only the fields the model fills in, and the inputs that are already known."""
     question = chat.question
+    if chat.unclear:
+        raise ValueError(chat.unclear)
     refuse_unclear(chat, name)
     if chat.advanced and chat.advanced[0] == name:
         schema = {"type": "object", "properties": {}, "additionalProperties": False, "required": []}
