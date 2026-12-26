@@ -7,11 +7,11 @@ from typing import Annotated
 from pydantic import Field
 
 from llmserver.office_base import require, tool
-from llmserver.word_text import Numbers, paragraph_text
+from llmserver.word_text import FALLBACK, Numbers, all_paragraphs, paragraph_text
 from ._fields import Body, FileId
 from ._mcp_archive import archive
 from ._tables import data_rows
-from ._word import paragraphs, rewrite, save_word, word
+from ._word import FIELD, fields, paragraphs, rewrite, save_word, word
 
 Short = Annotated[str, Field(min_length=1, max_length=500)]
 
@@ -97,11 +97,13 @@ def word_compare(store, file_id: FileId, other_file_id: FileId):
 
 @tool(writes=True)
 def word_find_replace(store, file_id: FileId, find: Short, replacement: str, filename: str = "Replaced.docx"):
-    """Replace all literal occurrences across runs, body paragraphs and tables in a Word copy."""
+    """Replace all literal occurrences in a Word copy, also in tables, text boxes, headers and footers."""
     doc = word(store, file_id)
     pattern = re.compile(re.escape(find))
     budget = [10000, 500000]
-    count = sum(rewrite(p, pattern, lambda _: replacement, budget) for p in paragraphs(doc))
+    # Word keeps a second copy of a text box for its old versions.
+    count = sum(rewrite(p, pattern, lambda _: replacement, budget) * (next(p.iterancestors(FALLBACK), None) is None)
+                for p in all_paragraphs(doc))
     require(count, "No matching text found.")
     return {**save_word(store, doc, filename), "replacements": count}
 
@@ -123,9 +125,8 @@ def word_mail_merge(store, file_id: FileId, data_file_id: FileId, sheet: str = "
     headers, rows, _ = data_rows(store, data_file_id, sheet)
     require(1 <= len(rows) <= 100, "Use 1–100 nonempty records.")
     template = word(store, file_id)
-    pattern = re.compile(r"\{\{([^{}]+)\}\}")
-    fields = {key for p in paragraphs(template) for key in pattern.findall(p.text)}
-    require(fields and fields <= set(headers), "Match every {{field}} to an exact table header.")
+    found = fields(template)
+    require(found and set(found) <= set(headers), "Match every {{field}} to an exact table header.")
     buf = io.BytesIO()
     template.save(buf)
     require(len(buf.getvalue()) * len(rows) <= 60_000_000, "Use a smaller template or fewer records.")
@@ -134,11 +135,10 @@ def word_mail_merge(store, file_id: FileId, data_file_id: FileId, sheet: str = "
         for n, row in enumerate(rows, 1):
             doc = Document(io.BytesIO(buf.getvalue()))
             record = dict(zip(headers, row))
-            require(all(record[k] not in (None, "") for k in fields), f"Missing a merge value in record {n}.")
+            require(all(record[k] not in (None, "") for k in found), f"Missing a merge value in record {n}.")
             budget = [10000, 500000]
-            for p in paragraphs(doc):
-                rewrite(p, pattern, lambda m: str(record[m[1]]), budget)
-                require(not pattern.search(p.text), "A template field was not filled.")
+            for p in all_paragraphs(doc):
+                rewrite(p, FIELD, lambda m: str(record[m[1]]), budget)
             out = io.BytesIO()
             doc.save(out)
             yield f"Letter-{n:03}.docx", out.getvalue()

@@ -12,12 +12,12 @@ from pydantic import Field
 from llmserver.extract import extract_text
 from llmserver.office_base import OfficeError, require, tool
 from llmserver.raw_files import MAX_FILE_BYTES, MAX_FILE_MB
-from llmserver.word_text import Numbers, parts, word_text
+from llmserver.word_text import Numbers, all_paragraphs, parts, word_text
 from office_tools._fields import Body, Chars, FileId, Offset
 from office_tools._mcp_files import page
 from office_tools._office_print import print_pdf
 from office_tools._tables import table
-from office_tools._word import paragraphs, rewrite, save_word, word
+from office_tools._word import FIELD, fields, rewrite, save_word, word
 from office_tools.make_file import build_pptx, parse_markdown, plain, write_blocks
 
 Title = Annotated[str, Field(min_length=1, max_length=160)]
@@ -80,24 +80,16 @@ def word_create(store, title: Title, content: Body, data_file_id: str = "", char
 
 @tool(writes=True)
 def word_apply_template(store, file_id: FileId, replacements: dict[str, str], filename: str = "Filled.docx"):
-    """Fill {{name}} fields in DOCX body paragraphs and tables. Pass replacements like {"name":"Ana"}. Saves a copy."""
+    """Fill {{name}} fields in a DOCX, also in its header and footer. Pass replacements like {"name":"Ana"}. Saves a copy."""
     doc = word(store, file_id)
-    used = set()
+    found = fields(doc)
+    missing = [key for key in found if key not in replacements]
+    if missing:
+        raise OfficeError("MISSING_FIELD", f"Supply a value for {', '.join(missing[:20])}.")
+    require(found and set(found) == set(replacements), "Match every replacement key to a {{field}} in the template.")
     budget = [10000, 500000]
-
-    def replace(match):
-        key = match[1]
-        if key not in replacements:
-            raise OfficeError("MISSING_FIELD", f"Supply a value for {key}.")
-        used.add(key)
-        return replacements[key]
-
-    pattern = re.compile(r"\{\{([^{}]+)\}\}")
-    for paragraph in paragraphs(doc):
-        if "{{" in paragraph.text:
-            require("".join(r.text for r in paragraph.runs) == paragraph.text, "Use plain placeholder text.")
-            rewrite(paragraph, pattern, replace, budget)
-    require(used and used == set(replacements), "Match every replacement key to a {{field}} in the template.")
+    for p in all_paragraphs(doc):
+        rewrite(p, FIELD, lambda m: replacements[m[1]], budget)
     return save_word(store, doc, filename)
 
 

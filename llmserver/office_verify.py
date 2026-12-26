@@ -10,6 +10,7 @@ from zipfile import ZipFile
 from .office_base import OfficeError, check, equal
 from .office_steps import STEPS
 from .raw_files import MAX_FILE_BYTES
+from .word_text import all_paragraphs, paragraph_text
 from office_tools._excel_analysis import verify_transform
 from office_tools._excel_edits import verify_edit
 from office_tools._mcp_business import slide_paragraphs
@@ -186,9 +187,8 @@ def _translated_text(doc, store, args):
 
 
 def _replaced_text(doc, store, args):
-    source = word(store, args["file_id"])
-    check([p.text for p in paragraphs(doc)] == [p.text.replace(args["find"], args["replacement"]) for p in paragraphs(source)],
-          "replaced text")
+    saved, before = ([paragraph_text(p) for p in all_paragraphs(d)] for d in (doc, word(store, args["file_id"])))
+    check(saved == [text.replace(args["find"], args["replacement"]) for text in before], "replaced text")
 
 
 def _new_comment(doc, store, args):

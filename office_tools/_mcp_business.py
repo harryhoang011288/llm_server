@@ -7,6 +7,7 @@ from pydantic import Field
 
 from llmserver.office_base import require, tool
 from llmserver.office_excel_language import fold
+from llmserver.word_text import paragraph_text
 from ._fields import FileId
 from ._mcp_ppt import load, save
 from ._mcp_review import content, sources
@@ -199,7 +200,9 @@ def document_translate(store, file_id: FileId, language: Title, translations: li
         require(text.strip() and len(text) <= 6000 and re.findall(r"\d+", p.text) == re.findall(r"\d+", text),
                 "Check missing translations or changed numbers.")
         if is_word:
-            rewrite(p, re.compile(r".+", re.S), lambda _: text, [1, 6000])
+            require(paragraph_text(p._p) == p.text and not p._p.xpath(".//w:fldChar"),
+                    "Choose simple paragraphs without fields or tracked changes.")
+            rewrite(p._p, re.compile(r".+", re.S), lambda _: text, [1, 6000])
         else:
             p.runs[0].text = text
             for r in p.runs[1:]:

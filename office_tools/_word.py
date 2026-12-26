@@ -1,8 +1,14 @@
 """Opens, reads, changes and saves Word files for the Office steps."""
+from bisect import bisect_right
 import io
+from itertools import accumulate
+import re
 
 from llmserver.office_base import require
+from llmserver.word_text import all_paragraphs, paragraph_text, pieces
 from ._xlsx import package
+
+FIELD = re.compile(r"\{\{([^{}]+)\}\}")
 
 
 def word(store, file_id):
@@ -42,34 +48,43 @@ def paragraphs(doc):
 
 
 def rewrite(paragraph, pattern, replacement, budget):
-    """Edit matches back to front so text outside the matched runs retains its style."""
-    runs = paragraph.runs
-    original = "".join(run.text for run in runs)
-    changes = list(pattern.finditer(original))
-    if not changes:
-        return 0
-    require(original == paragraph.text and not paragraph._p.xpath(
-            ".//w:drawing|.//w:fldChar|.//w:fldSimple|.//w:ins|.//w:del|.//w:object|.//w:pict"),
-            "Use plain text paragraphs without embedded objects, links or fields.")
+    """Edit the matches in a paragraph element back to front. The rest stays as it is: styles, links and pictures."""
+    found = list(pieces(paragraph, []))
+    texts = [text for _, text in found]
+    changes = list(pattern.finditer("".join(texts)))
     budget[0] -= len(changes)
     require(budget[0] >= 0, "Too many replacements.")
-    offsets = []
-    start = 0
-    for run in runs:
-        offsets.append(start)
-        start += len(run.text)
-    from bisect import bisect_right
+    ends, touched = [0, *accumulate(map(len, texts))], set()
     for m in reversed(changes):
         a, b = m.span()
         text = replacement(m)
         budget[1] -= len(text)
         require(budget[1] >= 0, "Replacement output too large.")
-        i, j = bisect_right(offsets, a)-1, bisect_right(offsets, b-1)-1
-        left = runs[i].text[:a-offsets[i]]
-        right = runs[j].text[b-offsets[j]:]
-        runs[i].text = left + text + (right if i == j else "")
-        if i != j:
-            for run in runs[i+1:j]:
-                run.text = ""
-            runs[j].text = right
+        i, j = bisect_right(ends, a) - 1, bisect_right(ends, b - 1) - 1
+        right = texts[j][b - ends[j]:]
+        texts[i:j + 1] = [texts[i][:a - ends[i]] + text] + [""] * (j - i)
+        texts[j] += right
+        touched.update(range(i, j + 1))
+    for i in touched:
+        put(found[i][0], texts[i])
     return len(changes)
+
+
+def put(node, text):
+    """Write text in the place of a w:t, a tab or a line break."""
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    new = []
+    for part in filter(None, re.split(r"([\n\t])", text)):
+        new.append(OxmlElement({"\n": "w:br", "\t": "w:tab"}.get(part, "w:t")))
+        if part not in "\n\t":
+            new[-1].text = part
+            new[-1].set(qn("xml:space"), "preserve")
+    run = node.getparent()
+    at = run.index(node)
+    run[at:at + 1] = new
+
+
+def fields(doc):
+    """The names in its {{name}} fields, in their order."""
+    return list(dict.fromkeys(key for p in all_paragraphs(doc) for key in FIELD.findall(paragraph_text(p))))

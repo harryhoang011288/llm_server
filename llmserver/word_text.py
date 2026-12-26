@@ -35,6 +35,14 @@ def parts(node, numbers):
             yield from parts(child, numbers)
 
 
+def all_paragraphs(document):
+    """The paragraph elements of the whole file, also in headers, footers, text boxes and form fields."""
+    more = dict.fromkeys(r.target_part for r in document.part.rels.values()
+                         if not r.is_external and r.reltype.endswith(("/header", "/footer")))
+    for root in (document.element.body, *(part.element for part in more)):
+        yield from root.iter(W + "p")
+
+
 def paragraph_text(paragraph):
     """The text of one paragraph element, without its number."""
     return "".join(text for _, text in pieces(paragraph, []))
