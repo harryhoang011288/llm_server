@@ -458,6 +458,8 @@ def test_a_date_can_stand_in_the_wrong_place(args):
 @pytest.mark.parametrize("asked,where,right", [
     ("So sánh quý 2 và quý 3 năm 2026", "OrderDate >= 2026-06-01 and OrderDate <= 2026-09-30", "OrderDate >= 2026-Q2 and OrderDate <= 2026-Q3"), ("Compare Q2 and Q3", "OrderDate >= 2026-10-01 and OrderDate <= 2026-12-31 and Paid = yes", "Paid = yes and OrderDate >= 2026-Q2 and OrderDate <= 2026-Q3"),
     ("Compare quarters 2 and 3", "OrderDate >= 2026-07-01 and OrderDate < 2026-10-01", False), ("So sánh doanh thu quý 2 và quý 3", "OrderDate >= '2026-07-01' and OrderDate <= '2026-12-31'", "OrderDate >= 2026-Q2 and OrderDate <= 2026-Q3"),
+    ("So sánh doanh thu quý 2 và quý 3", "OrderDate in (2026-06, 2026-07, 2026-08, 2026-09, 2026-10, 2026-11)", "OrderDate >= 2026-Q2 and OrderDate <= 2026-Q3"),
+    ("So sánh doanh thu quý 2 và quý 3", "OrderDate in (2026-04, 2026-05, 2026-06, 2026-07, 2026-08, 2026-09)", False), ("Compare Q1 and Q3", "OrderDate in (2026-Q1, 2026-Q3)", False),
     ("Doanh thu quý 2 năm 2025", "OrderDate >= 2026-06-01 and OrderDate <= 2026-09-30", "OrderDate = 2025-Q2"),
     ("Compare Q2 of this year", "OrderDate >= 2026-01-01 and OrderDate <= 2026-12-31", False), ("Q4 and Q1", "OrderDate >= 2025-10-01 and OrderDate <= 2026-03-31", False),
     ("Q2 against the previous quarter", "OrderDate >= 2026-01-01 and OrderDate <= 2026-03-31", False), ("Quý 2 và quý 3", "OrderDate >= 2026-04-01 and OrderDate <= 2026-09-30", False),

@@ -213,9 +213,7 @@ class Select:
             some = f"({' OR '.join(likes)})"
             self.where.append(f"({text} IS NULL OR NOT {some})" if op == "ncontains" else some)
         elif op in ("in", "nin"):
-            listed = value[1:-1] if value[:1] + value[-1:] in ("()", "[]") else value
-            options = [v.strip().strip("'\"") for v in re.findall(r"'[^']*'|\"[^\"]*\"|[^,]+", listed)]
-            some = "(" + " OR ".join(self.equal(name, kind, sql, v) for v in options if v) + ")"
+            some = "(" + " OR ".join(self.equal(name, kind, sql, v) for v in listed(value)) + ")"
             if some == "()":
                 raise ValueError(f"list the values for {name}, like in (A, B)")
             self.where.append(f"({sql} IS NULL OR NOT {some})" if op == "nin" else some)
@@ -307,6 +305,12 @@ def cell_of(value, column=None):
     if isinstance(value, str):
         return "".join(c for c in unicodedata.normalize("NFC", value) if c in "\n\t" or unicodedata.category(c) != "Cc")
     return value
+
+
+def listed(value):
+    """The values of "in (A, 'B, C')"."""
+    inside = value[1:-1] if value[:1] + value[-1:] in ("()", "[]") else value
+    return [v for v in (v.strip().strip("'\"") for v in re.findall(r"'[^']*'|\"[^\"]*\"|[^,]+", inside)) if v]
 
 
 class Lookup:
@@ -780,11 +784,16 @@ class Lookup:
             for op, value in [c[1:] for c in self.conditions if c[0] == i and c[1] in ("<", "<=", ">", ">=")]:
                 span = self.select.span(self.source.header[i], cleaned(value))
                 low, high = (span[op == ">"], high) if op[0] == ">" else (low, span[op == "<="])
+            for value in [c[2] for c in self.conditions if c[0] == i and c[1] == "in"]:     # June, July, ..., November
+                spans = [self.select.span(self.source.header[i], v) for v in listed(value)]
+                low, high = min((s[0] for s in spans), default=None), max((s[1] for s in spans), default=None)
             if low and high and 75 < (high - low).days < 367 and (low.day, high.day) == (1, 1) and (
                     not all(any(low <= dt.datetime(year, 3 * q - 2, 1) < high for year in (low.year, low.year + 1)) for q in asked) if (high - low).days > 125 else
                     low.month not in {3 * q - 2 for q in asked} or (high - low).days > 93):
                 years = {int(y) for y in re.findall(r"\b20\d\d\b", text)} or {low.year}
-                by = args.get("by") in (None, "", self.source.header[i])
+                by = args.get("by") in (None, "")
+                with suppress(ValueError):
+                    by = by or self.source.find(args["by"]) == i
                 if len(years) == 1 and (len(asked) == 1 or by and args["operation"] in ("total", "group")):
                     name, year, first, last = self.source.header[i], min(years), min(asked), max(asked)
                     self.conditions = [c for c in self.conditions if c[0] != i] + (
