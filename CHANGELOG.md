@@ -7,6 +7,17 @@
 - **General** now holds Voice, local OCR for attachments and keyboard shortcuts. Expand **Other shortcuts** to see the fixed keys.
 - **Tools and web search** shows the search provider and manages the Brave key. The optional browser key moved to **Account → Advanced**, where you can replace it or clear it even if it has expired.
 
+- Name the best product, customer or month by its total, in SQL Server tables and in Excel and CSV files. “Which product sold the most?” came back with the one with the largest single line, and the weakest month was often the newest one.
+- Leave paid bills out of what is overdue or owed, and count an order once when a question goes through its lines. Revenue of a month could come out several times too large.
+- Keep two customers with the same name apart in a ranking of SQL Server tables. They were added together.
+- Read the conditions of a pasted SQL query: `N'Đã thanh toán'`, `[Total]`, `NOT`, `BETWEEN`, `LIKE`, `OR` between two values, `YEAR(…)`, `GETDATE()` and short names such as `c.Name`. `N'…'` found no row at all, and `NOT Status = 'Paid'` found the paid ones.
+- Compare quarters without a wrong period: a filter with the months of another quarter is sent back to the model.
+- Say that a column such as 2026 or “Order ID” is missing. The answer came from the closest name, 2025 or “Order date”.
+- Tell “chưa” (not yet) from “chứa” (contains) in filters of Excel files. “Lọc các đơn chưa thanh toán” could keep the paid ones as well.
+- Do what “Drop the rows where …”, “Remove the cancelled orders” and “Export the 5 largest orders” ask, with the rows of the attached file. The first was read as “never mind”, and for the others the model typed the table again. A request with two parts, such as “filter … and remove …”, asks which rows to keep when only one of them is clear.
+- Finish a comparison after one failed question to the tables. One try was left after an error, so the figure of the second quarter was missing.
+- Keep the **SQL** button on while the server starts again after an update.
+
 ## [1.1.0](https://github.com/harryhoang011288/llm_server/releases/tag/v1.1.0) — 2026-12-26
 
 **[Back up before upgrading from v1.0.0](INSTALL.md#updates-and-recovery).** This release uses data format 2. Restoring an older application alone cannot undo the chat conversion.
