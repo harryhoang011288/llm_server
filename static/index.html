@@ -199,7 +199,7 @@
         </section>
         <section class="cells">
           <button type="button" class="row nav" id="modelsBtn2" data-admin hidden><span class="tile indigo"><svg class="icon" aria-hidden="true"><use href="#i-cube"/></svg></span>Models</button>
-          <button type="button" class="row nav" id="kbBtn" data-admin hidden><span class="tile orange"><svg class="icon" aria-hidden="true"><use href="#i-book"/></svg></span>Knowledge base</button>
+          <button type="button" class="row nav" id="kbBtn" hidden><span class="tile orange"><svg class="icon" aria-hidden="true"><use href="#i-book"/></svg></span>Knowledge base</button>
           <button type="button" class="row nav" id="toolsBtn" data-admin hidden><span class="tile gray"><svg class="icon" aria-hidden="true"><use href="#i-tool"/></svg></span>Tools</button>
           <button type="button" class="row nav" data-pane="web" data-admin hidden><span class="tile teal"><svg class="icon" aria-hidden="true"><use href="#i-globe"/></svg></span>Web search and key</button>
           <button type="button" class="row nav" data-pane="database" data-admin hidden><span class="tile indigo"><svg class="icon" aria-hidden="true"><use href="#i-database"/></svg></span>SQL Server</button>
@@ -207,7 +207,7 @@
           <button type="button" class="row nav" data-pane="phone" data-admin hidden><span class="tile green"><svg class="icon" aria-hidden="true"><use href="#i-phone"/></svg></span>Phone access</button>
         </section>
         <section class="cells">
-          <button type="button" class="row nav" id="usersBtn" data-admin hidden><span class="tile blue"><svg class="icon" aria-hidden="true"><use href="#i-people"/></svg></span>Users</button>
+          <button type="button" class="row nav" id="usersBtn" hidden><span class="tile blue"><svg class="icon" aria-hidden="true"><use href="#i-people"/></svg></span>Users</button>
           <button type="button" class="row nav" id="usageBtn"><span class="tile green"><svg class="icon" aria-hidden="true"><use href="#i-chart"/></svg></span>Usage</button>
           <button type="button" class="row nav" data-pane="performance" data-admin hidden><span class="tile orange"><svg class="icon" aria-hidden="true"><use href="#i-gauge"/></svg></span>Performance</button>
           <button type="button" class="row nav" id="selfCheckBtn" data-admin hidden title="Check the engine, models, disk space, backups and HTTPS"><span class="tile red"><svg class="icon" aria-hidden="true"><use href="#i-pulse"/></svg></span>Self-check</button>
@@ -429,11 +429,10 @@ GRANT SELECT ON dbo.Customers TO llm_reader;</pre>
         <div id="usersList" class="cells"></div>
         <section class="cells">
           <button id="userAdd" class="row action" type="button">Add member</button>
-          <button id="rolesOpen" class="row nav" type="button">Roles</button>
-          <button id="logOpen" class="row nav" type="button">Activity</button>
+          <button id="rolesOpen" class="row nav" type="button" data-admin>Roles</button>
+          <button id="logOpen" class="row nav" type="button" data-admin>Activity</button>
         </section>
-        <p class="note">Each person signs in with their own username and password and sees only their own chats.
-          Limits reset at midnight. On this PC you are always the admin.</p>
+        <p class="note" id="usersNote"></p>
       </div>
       <div data-view="form" id="userForm" hidden></div>
       <div data-view="log" data-title="Activity" id="adminLog" hidden></div>
@@ -450,8 +449,10 @@ GRANT SELECT ON dbo.Customers TO llm_reader;</pre>
         <section class="cells">
           <button id="roleAdd" class="row action" type="button">Add role</button>
         </section>
+        <div id="roleStarters" hidden><h3>Start from</h3><section class="cells"></section></div>
         <p class="note">A role says what its members may do. Set it once, then choose it for people under Users. A change counts for
-          everyone who has the role, from their next message. Only admins can manage the server.</p>
+          everyone who has the role, from their next message. A role can also manage documents or members. The rest of the
+          server is for admins.</p>
       </div>
       <div data-view="form" id="roleForm" hidden></div>
     </div>

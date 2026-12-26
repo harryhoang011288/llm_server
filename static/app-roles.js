@@ -69,6 +69,37 @@ function limitFields(l, whose) {
   return { box, read };
 }
 
+// What a role manages for the admin: documents, and the members of other roles. Returns { box, read } like limitFields.
+function manageFields(r) {
+  const box = document.createElement("div"), m = r?.manages || { documents: [], members: [] };
+  // One that manages members itself is given out by admins only.
+  const others = usersData.roles.filter(x => x.id !== r?.id && !x.manages.members.length);
+  const checks = (picked, options) => {
+    const cells = Object.assign(document.createElement("div"), { className: "cells checks" });
+    for (const [value, name] of options) {
+      const lab = document.createElement("label"), x = document.createElement("input");
+      x.type = "checkbox"; x.value = value; x.checked = picked.includes(value);
+      lab.append(x, Object.assign(document.createElement("span"), { textContent: name })); cells.append(lab);
+    }
+    return cells;
+  };
+  const part = (title, note, key, options) => {
+    const more = Object.assign(document.createElement("details"), { className: "more", open: m[key].length > 0 });
+    more.dataset.manages = key;
+    more.append(Object.assign(document.createElement("summary"), { textContent: title }), checks(m[key], options),
+      Object.assign(document.createElement("p"), { className: "note", textContent: note }));
+    more.hidden = !options.length;
+    box.append(more);
+  };
+  part("Collections this role manages", "They add, delete and re-index documents there. New collections, and who may search them, stay with admins.",
+    "documents", usersData.collections.map(c => [c, c]));
+  part("Members this role manages", "They add people to the roles you pick here, move them between these roles, give them new passwords and disable them. "
+    + "With a new password they could also sign in as one of them. Everyone else is out of their reach.", "members", others.map(x => [x.id, x.name]));
+  // A part that isn't shown is left out, and the server keeps what the role has there.
+  const read = () => Object.fromEntries([...box.children].filter(p => !p.hidden).map(p => [p.dataset.manages, [...p.querySelectorAll("input")].filter(x => x.checked).map(x => x.value)]));
+  return { box, read };
+}
+
 // ---- named roles (admin): a sheet that Users opens
 const memberCount = n => n === 1 ? "1 member" : n + " members";
 async function openRoles() {
@@ -82,22 +113,31 @@ async function renderRoles() {
     const l = r.limits, off = [["web", "web search"], ["docs", "Docs"], ["uploads", "uploads"], ["thinking", "thinking"]].filter(([k]) => !l[k]);
     box.appendChild(listRow({ picture: "people", name: r.name, open: () => roleForm(r),
       detail: [memberCount(r.members), l.messages_per_day && `${l.messages_per_day} messages a day`,
-        l.tokens_per_day && `${fmtK(l.tokens_per_day)} tokens a day`, ...off.map(([, name]) => "no " + name), l.database && usersData.database && "SQL Server tables"].filter(Boolean).join(" · ") }));
+        l.tokens_per_day && `${fmtK(l.tokens_per_day)} tokens a day`, ...off.map(([, name]) => "no " + name), l.database && usersData.database && "SQL Server tables",
+        r.manages.documents.length && "manages documents", r.manages.members.length && "manages members"].filter(Boolean).join(" · ") }));
   }
+  const starters = usersData.role_starters.filter(s => !usersData.roles.some(r => r.name.toLowerCase() === s.name.toLowerCase()));
+  $("roleStarters").hidden = !starters.length;
+  $("roleStarters").querySelector(".cells").replaceChildren(...starters.map(s => {
+    const b = btn(s.name, () => roleForm(null, s)); b.className = "row nav";
+    return b;
+  }));
 }
 async function deleteRole(r) {
   if (!await ask({ title: `Delete the role ${r.name}?`, action: "Delete", danger: true,
-    message: r.members ? `Its ${memberCount(r.members)} can still do what they can do now, with limits of their own.` : "Nobody has it." })) return;
+    message: r.members ? `Its ${memberCount(r.members)} can still do what they can do now, with limits of their own.`
+      + (r.manages.documents.length || r.manages.members.length ? " They no longer manage anything." : "") : "Nobody has it." })) return;
   await api("/app/v1/roles/" + r.id, { method: "DELETE" });
   showView("rolesPanel", "list"); renderRoles();
 }
-function roleForm(r) {
+function roleForm(r, starter) {      // starter: a ready-made role to begin with
   const box = $("roleForm"), f = document.createElement("form"); box.innerHTML = "";
   f.innerHTML = `<section class="cells">${fieldRow("Name", "name", 'required maxlength="40" autocomplete="off" placeholder="Sales"')}</section>`;
-  const name = f.querySelector("[name=name]"), limits = limitFields(r ? r.limits : usersData.default_limits, "this role");
+  const name = f.querySelector("[name=name]"), limits = limitFields((r || starter)?.limits || usersData.default_limits, "this role");
+  const manages = manageFields(r);
   const go = Object.assign(document.createElement("button"), { type: "submit", className: "primary wide", textContent: r ? "Save" : "Create" });
-  name.value = r ? r.name : "";
-  f.append(limits.box, go);
+  name.value = (r || starter)?.name || "";
+  f.append(limits.box, manages.box, go);
   if (r) {
     const last = Object.assign(document.createElement("section"), { className: "cells" }), gone = btn("Delete role", () => deleteRole(r));
     gone.className = "row action danger";
@@ -105,7 +145,7 @@ function roleForm(r) {
   }
   f.onsubmit = async e => {
     e.preventDefault();
-    const body = JSON.stringify({ name: name.value, limits: limits.read() });
+    const body = JSON.stringify({ name: name.value, limits: limits.read(), manages: manages.read() });
     try {
       await (r ? api("/app/v1/roles/" + r.id, { method: "PATCH", body }) : api("/app/v1/roles", { method: "POST", body }));
       showView("rolesPanel", "list"); renderRoles();

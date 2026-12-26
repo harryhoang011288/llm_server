@@ -358,6 +358,12 @@ class KnowledgeBase:
         self._revision += 1
         self._vectors.pop(collection, None)
 
+    def collection_of(self, did: str) -> Optional[str]:
+        """Of exactly this document; find_doc() also follows a link to a version that was replaced."""
+        with self.lock:
+            row = self.db.execute("SELECT collection FROM docs WHERE id = ?", (did,)).fetchone()
+        return row and row[0]
+
     def delete_doc(self, did: str) -> str:
         """Returns the document's name."""
         with self.lock:
