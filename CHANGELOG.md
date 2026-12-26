@@ -66,6 +66,9 @@
 - Wait with Enter until the attachments are read. The question went out without them, and a file that was still being read ended up in the chat that was opened next.
 - Paste cells from Excel as text. The page took the picture that Excel puts beside them.
 - Use the microphone in Chrome on Android. Words came twice and more: “doanh thu doanh thu tháng”.
+- Make Word, Excel and PowerPoint files that look like the reply (**make_file**). Lines of an address or a signature were joined to one long line, `<br>`, `***`, `\*` and `_` stayed as signs, `____` for a signature disappeared, lists lost their third level, and a letter got two titles.
+- Keep `$`, `€` and `₫` in Excel files made from a reply. The amounts lost their currency.
+- Fit the text of a slide into its box. Long lists and tables ran over the slide's edge.
 - **Removed:** the 13 older Excel tools that were off by default (`transform_table`, `compare_tables`, `merge_tables`, `pivot_table`, `validate_table`, `edit_workbook`, `excel_dashboard`, `excel_template`, `inspect_workbook`, `preserve_workbook`, `audit_formulas`, `table_insights` and `workbook_charts`). The Office tools do this work now, in the chat and on `/mcp`, except blank templates and some statistics, such as outliers and correlation. If you had switched one of them on, ask with the file attached instead. Your settings stay as they are.
 - **Changed:** a script of your own that uses names of `llm_server.py`, such as `llm_server.Scheduler`, has to import them from their module now: `from llmserver.scheduler import Scheduler`. That file no longer passes on names that nothing in the project uses.
 - **Changed:** the sample client of [OFFICE_MCP.md](OFFICE_MCP.md) is run with `python tools/office_agent.py` now, and only comes with the source code. An installed server doesn't need it.
