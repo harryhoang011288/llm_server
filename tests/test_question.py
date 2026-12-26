@@ -36,6 +36,14 @@ def test_a_single_row_stays_one(question, column, first):
     assert rows[0][:2] == first and "added up" not in text
 
 
+@pytest.mark.parametrize("args", [dict(operation="top"), dict(operation="top", by="Product"), dict(operation="group", by="Product")])
+def test_the_product_that_sold_least_is_not_the_smallest_line(args):
+    """Asked which product sold least, the 4B asked for the smallest line of each one, and all of them had sold 1."""
+    rows, text = asked("Which product sold the least?", column="Revenue", function="min", order="asc", limit=1, **args)
+    assert rows[0][:2] == ["Book", "155"] and "added up for each Product" in text
+    assert asked("What is the smallest order of each product?", column="Revenue", function="min", operation="group", by="Product", order="asc")[0][0][1] == "20"
+
+
 def test_top_with_by_is_a_group():
     assert asked("Top 2 branches", operation="top", by="Branch", column="Revenue", limit=2)[0] == [["Huế", "170", "3"], ["Hà Nội", "100", "1"]]
 
