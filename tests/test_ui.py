@@ -743,9 +743,14 @@ def test_second_sign_in_step_and_activity(browser, make_server):
     pg.wait_for_selector("#stepBody .err:has-text('That code')")
     pg.fill("#stepBody [name=code]", second_step.code(secret, int(time.time()) // 30))
     pg.click("#stepBody button:has-text('Turn on')")
+    pg.wait_for_selector("#stepBody .codes", state="visible", timeout=5000)
     recovery = pg.inner_text("#stepBody .codes").split()
     assert len(recovery) == 8
+    pg.keyboard.press("Escape")
+    answer_question(pg, "Go back")
+    assert pg.is_visible("#stepBody .codes")
     pg.click("#stepBody button:has-text('I saved them')")
+    pg.wait_for_selector("#stepBody .codes", state="detached")
     account("Sign out")
     pg.wait_for_url("**/login")
 
@@ -772,6 +777,61 @@ def test_second_sign_in_step_and_activity(browser, make_server):
     pg.click("#stepBody button:has-text('Turn off')")
     pg.wait_for_selector("#stepPanel", state="hidden")
     assert s.get("/api/me").json()["user"]["second_step"] is False and pg.errors == []
+
+
+def test_authenticator_setup_on_phone(browser, make_server):
+    """A failed setup can be retried. The one-time codes fit and require a deliberate dismissal."""
+    s = make_server("--model", "echo")
+    set_password(s, "admin-pass-1")
+    ctx = browser.new_context(viewport={"width": 320, "height": 568}, is_mobile=True, has_touch=True)
+    pg = page(browser, s, ctx=ctx)
+    ready(pg)
+    pending = []
+    pg.route("**/api/me/second-step/new", lambda r: pending.append(r), times=1)
+    codes = [f"abcde-fghi{i}" for i in range(8)]
+    pg.route("**/api/me/second-step", lambda r: pending.append(r), times=1)
+    setting(pg, "account")
+    open_setup = pg.locator("#account button:has-text('Second sign-in step')")
+    with pg.expect_request("**/api/me/second-step/new"):
+        open_setup.click()
+    pg.wait_for_selector("#stepBody [role=status]:has-text('Loading')")
+    pg.click("#stepPanel .back")
+    pg.route("**/api/me/second-step/new", lambda r: r.fulfill(status=503, json={"detail": "Try later"}), times=1)
+    open_setup.click()
+    pg.wait_for_selector("#stepBody [role=status]:has-text('Try later')")
+    pg.click("#stepBody button:has-text('Retry')")
+    pg.wait_for_selector("#stepBody .qr svg")
+    assert pg.evaluate("!document.activeElement.matches('input')")   # the keyboard mustn't cover the QR code
+    pg.fill("#stepBody [name=code]", "123456")
+    with pg.expect_request_finished(lambda req: req.url.endswith("/api/me/second-step/new")):
+        pending.pop().fulfill(json={"secret": "OLD", "link": "old"})
+    with pg.expect_request("**/api/me/second-step"):
+        pg.click("#stepBody [type=submit]")
+    assert pending[0].request.post_data_json["code"] == "123456"     # the late response didn't replace the form
+    pg.click("#stepClose")
+    pg.wait_for_selector("dialog.alert:has-text('Leave setup?')")
+    pending.pop().fulfill(json={"recovery": codes})
+    pg.wait_for_selector("#stepBody .codes")
+    answer_question(pg, "Close")                 # the answer was about leaving setup, before the codes arrived
+    assert pg.is_visible("#stepBody .codes")
+    assert pg.inner_text("#stepBody .codes").split() == codes
+    assert pg.locator("#stepBody").evaluate("b => b.scrollTop === 0 && b.scrollWidth <= b.clientWidth")
+    assert pg.locator("#stepBody .codes").evaluate("c => c.scrollWidth <= c.clientWidth")
+    pg.evaluate("document.documentElement.style.fontSize = '22px'")
+    assert pg.locator("#stepBody .codes").evaluate("c => c.scrollWidth <= c.clientWidth")
+    pg.evaluate("document.documentElement.style.fontSize = ''")
+    pg.evaluate("navigator.clipboard.writeText = async text => { window.copied = text; }")
+    pg.click("#stepBody button:text-is('Copy')")
+    assert pg.evaluate("window.copied") == "\n".join(codes)
+    pg.click("#stepClose")
+    answer_question(pg, "Go back")
+    assert pg.is_visible("#stepBody .codes")
+    pg.click("#stepPanel .back")
+    answer_question(pg, "Close")
+    pg.wait_for_selector("#account")
+    pg.wait_for_selector("#stepBody .codes", state="detached")
+    assert not pg.errors
+    ctx.close()
 
 
 def test_key_limits_and_usage_on_phone(browser, make_server):
@@ -1693,6 +1753,56 @@ def test_every_sheet_fits_a_small_phone(browser, make_server):
     ctx.close()
 
 
+def test_sign_in_challenge_and_required_password_change(browser, make_server):
+    s = make_server("--model", "echo")
+    pg = page(browser, s, width=320)
+    pg.set_viewport_size({"width": 320, "height": 568})
+    pg.goto(s.url + "/login")
+    pg.route("**/login", lambda r: r.fulfill(status=401, json={"second_step": True}), times=2)
+    pg.fill("#user", "example")
+    pg.fill("#pw", "test-password")
+    for field in ("#user", "#pw"):
+        with pg.expect_request("**/login") as request:
+            pg.click("#go")
+        assert not request.value.post_data_json.get("code")
+        pg.wait_for_selector("#code")
+        assert pg.evaluate("document.activeElement.id === 'code' && !document.getElementById('code').checkValidity()")
+        assert pg.evaluate("document.documentElement.scrollHeight <= innerHeight")
+        pg.fill("#code", "abcde-fghij")
+        pg.fill(field, "different")
+        assert pg.is_hidden("#code") and pg.input_value("#code") == ""
+    pg.route("**/login", lambda r: r.fulfill(json={"must_change": True}), times=1)
+    pg.click("#go")
+    pg.wait_for_selector("#new1")
+    assert pg.is_hidden("#cur") and pg.input_value("#pw") == ""
+    pg.fill("#new1", "a-new-password-1")
+    pg.fill("#new2", "a-new-password-2")
+    pg.click("#cgo")
+    assert "don't match" in pg.inner_text("#cerr") and pg.evaluate("document.activeElement.id") == "new2"
+    pg.fill("#new2", "a-new-password-1")
+    assert not pg.inner_text("#cerr") and not pg.errors
+
+
+def test_failed_sign_out_can_be_retried(browser, make_server):
+    s = make_server("--model", "echo")
+    set_password(s, "admin-pass-1")
+    pg = page(browser, s, remote=True)
+    pg.fill("#pw", "admin-pass-1")
+    pg.click("#go")
+    pg.wait_for_url(s.url + "/")
+    ready(pg)
+    setting(pg, "account")
+    for fail in (lambda r: r.fulfill(status=503), lambda r: r.abort()):
+        pg.route("**/logout", fail, times=1)
+        pg.click("#account button:has-text('Sign out')")
+        pg.wait_for_selector("dialog.alert:has-text('sign out')", timeout=4000)
+        answer_question(pg, "OK")
+        assert pg.url == s.url + "/" and pg.is_visible("#account")
+    pg.click("#account button:has-text('Sign out')")
+    pg.wait_for_url("**/login")
+    assert not pg.errors
+
+
 def test_password_change_and_sign_in_page(browser, make_server):
     s = make_server("--model", "echo")
     set_password(s, "admin-pass-1")
@@ -1715,7 +1825,9 @@ def test_password_change_and_sign_in_page(browser, make_server):
     pg.fill("#passwordPanel [name=again]", "a-new-password-2")
     pg.click("#passwordPanel [type=submit]")
     assert "don't match" in pg.inner_text("#passwordError")
+    assert pg.evaluate("document.activeElement.name") == "again"
     pg.fill("#passwordPanel [name=again]", "a-new-password-1")
+    assert not pg.inner_text("#passwordError")
     pg.click("#passwordPanel [type=submit]")
     pg.wait_for_selector("dialog.alert:has-text('Password changed')")
     answer_question(pg, "OK")
