@@ -353,3 +353,18 @@ def test_only_select_is_sent():
     session.rows("SELECT [a%%]")
     session.rows("SELECT [%%discount%%%%s] WHERE b=%s AND c=%s", ["%s", 5])
     assert sent == [("SELECT [a%]",), ("SELECT [%discount%%s] WHERE b='%s' AND c=5",)]
+
+
+@pytest.mark.parametrize("policy", [PlanOptions("standard"), False])
+@pytest.mark.parametrize("silence", ["", "<think>The sum is there.</think>\n"])
+def test_a_reply_never_ends_without_a_word(database, monkeypatch, policy, silence):
+    """The 4B ended its turn right after the right result, and the page showed nothing."""
+    tools = ToolRegistry(None, None)
+    monkeypatch.setattr(state, "TOOLS", tools)
+    monkeypatch.setattr(tools.tools["query_database"], "func", lambda args, ctx: "Orders: 16 rows\n\nsum of Total: **510,751,000**")
+    ask = call("query_database", operation="total", table="Orders", column="Total")
+    plan = [json.dumps(["[query_database] Add up the orders", "[answer] Give the total"])] if policy else []
+    script = Script(*plan, ask, silence, "The total is 510,751,000.")
+    pieces = list(stream_with_tools(script, [{"role": "user", "content": "Total of the orders in November?"}], threading.Event(),
+                                    server_tools=tools.for_user({"role": "admin"}), task_plan=policy))
+    assert "".join(p for p in pieces if isinstance(p, str)).endswith("The total is 510,751,000.")

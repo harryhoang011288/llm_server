@@ -263,7 +263,7 @@ def ask(client, messages):
     """Sends what the chat page sends. Returns the answer, its files, the tools it used and the seconds it took."""
     body = {"messages": messages, "stream": True, "task_plan": True, "planning_mode": "auto", "verify_answers": True, "quality_profile": "balanced",
             "use_previews": True, "web_search": True, "server_tools": True, "office_tools": True, "timezone": "Asia/Ho_Chi_Minh", "max_tokens": 4096}
-    text, files, used, start = "", [], [], time.monotonic()
+    text, files, used, seen, start = "", [], [], [], time.monotonic()
     with client.stream("POST", "/v1/chat/completions", json=body) as r:
         for line in r.iter_lines():
             if time.monotonic() - start > PATIENCE:
@@ -279,11 +279,13 @@ def ask(client, messages):
             for choice in j.get("choices") or ():
                 text += (choice.get("delta") or {}).get("content") or ""
             event = j.get("search") or {}
+            seen.append({k: v for k, v in j.items() if k not in ("choices", "id", "object", "created", "model", "plan")})
             if event.get("status") == "done":
                 files += event.get("files") or []
                 used.append(event.get("tool") or event.get("kind"))
     answer = re.sub(r"(?s)<think>.*?(</think>|$)", "", text).strip()
-    return answer or f"[no answer, only: {text[-1500:]!r}]", files, used, round(time.monotonic() - start)
+    seen = [e for e in seen if e]
+    return answer or f"[no answer, only: {text[-1500:]!r} and {json.dumps(seen, ensure_ascii=False)[-3000:]}]", files, used, round(time.monotonic() - start)
 
 
 def main():
