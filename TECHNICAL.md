@@ -2519,7 +2519,7 @@ notes and the recent unsummarized turns are unchanged.
   a LAN address hides it). Interim results append to the original draft. Pressing the microphone again
   waits for a final transcript. Editing the draft manually, pressing Escape, sending or switching chats
   aborts recognition and ignores late results. The first Escape during dictation preserves an active
-  message edit. Settings > Voice > Voice input language selects the language
+  message edit. Settings > General > Voice > Voice input language selects the language
   (`llm_voiceLang`, default the device's). Chrome and Edge send the audio to Google's / Microsoft's
   speech service; nothing goes through this server.
 - **Chat menu** (`chatMenu()` in `app-messages.js`): favorite, rename, move, save and delete, from `⋯` beside a

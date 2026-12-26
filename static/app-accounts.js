@@ -15,7 +15,7 @@ function applyPermissions() {
   hide($("usersBtn"), !canManage("members"));
   hide($("checkUpdate"), !admin || me?.via === "key");
   hide($("releases"), !admin);
-  hide($("ocrInput").closest("label"), !admin && !l.uploads);
+  hide($("attachmentSettings"), !admin && !l.uploads);
   if ($("settings").open && $("settings").querySelector("[aria-current][hidden]")) openPane("general", false);
   if (!admin && me) {
     if (!l.docs) { docsOn = false; showDocs(); }

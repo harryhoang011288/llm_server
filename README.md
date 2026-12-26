@@ -94,6 +94,8 @@ from a partial answer.
   users and connections. Find usage, diagnostics and version information under **Activity and support**.
   Each account sees only the groups and controls available to it.
 - **Settings → General** includes automatic, light and dark themes and reasoning visibility.
+  Under **Attachments**, turn on local OCR to read text in PNG and JPEG files.
+  Expand **Voice** for dictation and read-aloud preferences available in this browser.
   Expand or collapse reasoning on individual messages. New messages show local times.
 - After a reply finishes, copy a code block, download it as plain text or expand
   long blocks. Highlighting waits until the reply finishes.
@@ -1189,7 +1191,7 @@ tries the previous settings and shows a warning in Settings and Self-check.
   cancels dictation and keeps each chat’s draft separate.
 - Voice input needs HTTPS or a connection on this PC and a browser with speech recognition, such as Chrome,
   Edge or Safari. Chrome and Edge use Google’s and Microsoft’s online speech services. Choose your language
-  in Settings > Voice.
+  in **Settings → General → Voice**.
 - Open a chat’s **⋯** menu to save it as **Markdown** (a .md file) or **PDF** (choose “Save as PDF” in the
   print dialog). Both formats list generated file names and link to cited documents on your server.
   The PDF expands collapsed sections of answers. Reasoning is included only if you choose it for that export.

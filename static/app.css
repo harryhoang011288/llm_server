@@ -433,7 +433,6 @@ dialog:not([open]) { pointer-events: none; }
 .settingsPane { flex: 1; }
 .settingsNav h3:not(:has(+ .cells > :not([hidden]))) { display: none; }
 .settingsNav .body h3 { color: var(--muted); font-size: var(--small); margin: 16px 16px 6px; }
-#voiceOutput:not([hidden]) + .cells { margin-top: 20px; }
 @media (min-width: 801px) {
   .settingsNav { width: 252px; flex: none; border-right: 1px solid var(--border); background: light-dark(#e9e9ee, #252528); }
   .settingsNav .head { display: flex; }
@@ -496,6 +495,7 @@ kbd { color: var(--muted); font-size: .875rem; white-space: nowrap; }
 details.more { margin-top: 20px; }
 details.more > summary { width: fit-content; padding: 6px 16px; text-wrap: pretty; color: var(--accent); font-size: .9375rem; font-weight: 500; }
 details.more > summary + * { margin-top: 8px; }
+#settings details.more > summary { min-height: var(--hit); align-content: center; }
 .ranSql { margin-top: 10px; }
 .ranSql > summary { padding: 0; color: var(--muted); font-size: .875rem; }
 .lead { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px; margin: 0 16px 8px; }

@@ -337,8 +337,10 @@ def test_page_works_with_its_own_policy(browser, make_server):
     pg.fill("#input", "Here is code\n```python\nprint('hi')\n```")
     pg.keyboard.press("Enter")
     pg.wait_for_selector(".msg.assistant pre code.hljs", timeout=30000)
-    for name in ("general", "answers", "voice", "performance", "about"):
+    for name in ("general", "answers", "performance", "about"):
         setting(pg, name)
+        if name == "general":
+            pg.click("#voiceOptions summary")
     assert pg.evaluate("refused") == [] and pg.errors == []
     ran, refused = pg.evaluate("""() => new Promise(done => {
       const script = document.createElement("script");
@@ -369,8 +371,8 @@ def test_member_sees_limited_page(browser, make_server):
     assert pg.is_visible("#usageBtn") and pg.locator("#settings [data-admin]:visible").count() == 0
     assert pg.locator(".settingsNav h3:visible").all_inner_texts() == ["Chat", "Activity and support"]
     assert pg.is_hidden("#perf")
-    setting(pg, "style")
-    assert pg.is_hidden("#ocrInput")
+    setting(pg, "general")
+    assert pg.is_hidden("#attachmentSettings")
     close_settings(pg)
     with pg.expect_request("**/app/v1/chat/completions") as request:
         send(pg, "first")
@@ -1407,6 +1409,55 @@ window.SpeechRecognition = class {
 };"""
 
 
+def test_general_restores_voice_and_handles_image_ocr(browser, make_server):
+    ctx = browser.new_context(viewport={"width": 1100, "height": 800})
+    pg = page(browser, make_server("--model", "echo"), ctx=ctx)
+    ready(pg)
+    pg.evaluate("localStorage.setItem('llm_settings_pane', 'voice')")
+    pg.click("#toggleSettings")
+    pg.wait_for_selector("#rate")
+    assert pg.inner_text("#settingsTitle") == "General"
+    assert pg.evaluate("localStorage.getItem('llm_settings_pane')") == "general"
+    assert pg.is_visible("#searchKey") and pg.is_visible("#canvasKey")
+    shortcut = pg.locator('#settings .row span:text-is("New chat")')
+    assert shortcut.is_hidden()
+    pg.click('#settings summary:text("Other shortcuts")')
+    assert shortcut.is_visible()
+    pg.fill("#rate", "1.4")
+    pg.check("#autoRead")
+    close_settings(pg)
+    pg.reload()
+    ready(pg)
+    setting(pg, "general")
+    pg.click("#voiceOptions summary")
+    assert pg.input_value("#rate") == "1.4" and pg.is_checked("#autoRead")
+    pg.check("#ocrInput")
+    close_settings(pg)
+    pg.route("**/app/v1/files/extract", lambda r: r.fulfill(json={"text": "Invoice", "tokens_estimate": 2}))
+    pg.set_input_files("#fileInput", {"name": "scan.png", "mimeType": "image/png", "buffer": b"sample"})
+    pg.wait_for_selector("#attachments .chip:not(.loading)")
+    assert pg.evaluate("pendingFiles[0].text") == "Invoice" and not pg.errors
+    ctx.close()
+
+
+def test_general_voice_capabilities(browser, make_server):
+    s = make_server("--model", "echo")
+    for can_dictate in (True, False):
+        ctx = browser.new_context()
+        ctx.add_init_script("Object.defineProperty(window, 'speechSynthesis', {value: undefined});"
+                            "window.SpeechRecognition = window.webkitSpeechRecognition = undefined;" +
+                            (FAKE_SPEECH if can_dictate else ""))
+        pg = page(browser, s, ctx=ctx)
+        ready(pg)
+        setting(pg, "general")
+        assert pg.is_visible("#voiceOptions") == can_dictate
+        if can_dictate:
+            pg.click("#voiceOptions summary")
+            assert pg.is_visible("#voiceLang") and pg.is_hidden("#voiceOutput")
+        assert not pg.errors
+        ctx.close()
+
+
 def test_voice_input_export_and_self_check(browser, make_server, tmp_path):
     s = make_server("--model", "echo")
     # No speech recognition in this browser: no microphone button
@@ -1416,7 +1467,8 @@ def test_voice_input_export_and_self_check(browser, make_server, tmp_path):
     pg.goto(s.url + "/")
     ready(pg)
     assert pg.locator("#micBtn").is_hidden()
-    setting(pg, "voice")
+    setting(pg, "general")
+    pg.click("#voiceOptions summary")
     assert pg.is_hidden("#voiceLang") and pg.is_visible("#rate")
     ctx.close()
     # With it (a stand-in, as headless browsers have no microphone): spoken words land in the message box

@@ -3,6 +3,11 @@
 "use strict";
 // Settings has a list of panes. A computer shows the list beside the pane, a phone one of the two.
 function openPane(name, enter = true) {
+  // Voice used to have a page of its own. Restore it inside General.
+  if (name === "voice") {
+    name = "general";
+    $("voiceOptions").open = !$("voiceOptions").hidden;
+  }
   const rows = $("settings").querySelectorAll("[data-pane]");
   if (![...rows].some(row => row.dataset.pane === name && !row.hidden)) name = "general";
   showView("settings", name);
@@ -241,7 +246,7 @@ function loadVoices() {
   sel.value = voices.some(v => v.voiceURI === want) ? want : "";
 }
 $("voiceOutput").hidden = !window.speechSynthesis;
-$("settings").querySelector('[data-pane="voice"]').hidden = !window.speechSynthesis && !voiceInputOk();
+$("voiceOptions").hidden = !window.speechSynthesis && !voiceInputOk();
 if (window.speechSynthesis) speechSynthesis.onvoiceschanged = loadVoices;
 loadVoices();
 $("voice").onchange = () => store.set("llm_voice", $("voice").value);
