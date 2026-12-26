@@ -338,6 +338,8 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
 }
 
 function sendMessage() {
+  // requestSubmit() from Enter can bypass a disabled submit button.
+  if ($("send").disabled) return;
   const text = $("input").value.trim();
   if (!text && !pendingImages.length && !pendingFiles.length) return;
   if (!current) newChat();
@@ -409,27 +411,42 @@ function resizeImage(file, max = 1280) {
 }
 
 async function addFiles(files) {
-  if ($("ocrInput").checked) {
-    for (const f of files) await addDocument(f);
-    return;
+  // Register the whole batch before awaiting anything. Leaving the chat or
+  // removing a chip also removes queued work from this draft.
+  const ocr = $("ocrInput").checked;
+  const batch = [];
+  let slots = MAX_IMAGES - pendingImages.length, imageError = "";
+  for (const file of files) {
+    const image = !ocr && file.type.startsWith("image/");
+    if (image && (!info.vision || slots <= 0)) {
+      imageError = info.vision ? `Up to ${MAX_IMAGES} images per message.` :
+        "This model can't read images (no vision file loaded).";
+      continue;
+    }
+    if (image) slots--;
+    const chip = { name: file.name, text: null, tokens: 0, loading: true };
+    pendingFiles.push(chip);
+    batch.push({file, image, chip});
   }
-  const imgs = files.filter(f => f.type.startsWith("image/"));
-  const docs = files.filter(f => !f.type.startsWith("image/"));
-  if (imgs.length) await addImages(imgs);
-  for (const f of docs) await addDocument(f);
+  if (imageError) showError(imageError);
+  renderAttachments();
+  for (const {file, image, chip} of batch) {
+    if (!pendingFiles.includes(chip)) continue;
+    if (image) await addImage(file, chip);
+    else await addDocument(file, chip);
+  }
 }
 
-async function addDocument(f) {
-  const chip = { name: f.name, text: null, tokens: 0, loading: true };
-  pendingFiles.push(chip); renderAttachments();
+async function addDocument(f, chip) {
   try {
     const fd = new FormData();
     fd.append("file", f);
     fd.append("keep", "true");  // the server keeps the original a few days, for tools (analyze_table)
     const h = headers(); delete h["Content-Type"];
     const r = await fetch("/app/v1/files/extract", { method: "POST", headers: h, body: fd });
-    if (needSignIn(r)) return;
+    if (!pendingFiles.includes(chip) || needSignIn(r)) return;
     const j = await r.json().catch(() => ({}));
+    if (!pendingFiles.includes(chip)) return;
     if (!r.ok) throw new Error(j.detail || r.statusText);
     const limit = info.ctx || 8192;
     // A big spreadsheet the server kept comes with a preview (its first rows): with analyze_table on,
@@ -449,6 +466,7 @@ async function addDocument(f) {
     if (j.id) chip.id = j.id;
     if (j.preview) Object.assign(chip, { preview: j.preview, previewTokens: j.preview_tokens, previewOnly: big });
   } catch (e) {
+    if (!pendingFiles.includes(chip)) return;
     pendingFiles = pendingFiles.filter(x => x !== chip);
     showError("Couldn't read " + f.name + ": " + e.message);
   }
@@ -468,13 +486,17 @@ function fileChip(f, onRemove) {
   return c;
 }
 
-async function addImages(files) {
-  if (!info.vision) { showError("This model can't read images (no vision file loaded)."); return; }
-  for (const f of files) {
-    if (!f.type.startsWith("image/")) continue;
-    if (pendingImages.length >= MAX_IMAGES) { showError(`Up to ${MAX_IMAGES} images per message.`); break; }
-    try { pendingImages.push(await resizeImage(f)); } catch (e) { showError(e.message); }
+async function addImage(file, chip) {
+  try {
+    const src = await resizeImage(file);
+    if (!pendingFiles.includes(chip)) return;
+    if (pendingImages.length >= MAX_IMAGES) throw new Error(`Up to ${MAX_IMAGES} images per message.`);
+    pendingImages.push(src);
+  } catch (e) {
+    if (!pendingFiles.includes(chip)) return;
+    showError(e.message);
   }
+  pendingFiles = pendingFiles.filter(x => x !== chip);
   renderAttachments();
 }
 
@@ -501,7 +523,7 @@ function renderAttachments() {
   $("send").disabled = !controller && pendingFiles.some(f => f.loading);
 }
 
-function view(src) { $("viewer").querySelector("img").src = src; $("viewer").classList.add("open"); }
+function view(src) { $("viewer").querySelector("img").src = src; $("viewer").showModal(); }
 
 function autoGrow() {
   const t = $("input");
@@ -539,7 +561,7 @@ chatEl.addEventListener("drop", e => {
   chatEl.classList.remove("drag");
   e.preventDefault(); addFiles([...e.dataTransfer.files]);
 });
-$("viewer").onclick = () => $("viewer").classList.remove("open");
+$("viewer").onclick = () => $("viewer").close();
 $("newChat").onclick = $("headerNew").onclick = newChat;
 $("search").oninput = onSearch;
 for (const starter of document.querySelectorAll(".starters button")) {

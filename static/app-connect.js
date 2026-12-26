@@ -23,7 +23,16 @@ function clearNewKey() {
 async function openConnect() {
   clearNewKey();
   openSheet("connect");
-  try { conn = await api("/api/connect"); } catch (e) { $("cAddr").textContent = e.message; return; }
+  return loadConnect();
+}
+const createKeyButton = $("cKeyForm").querySelector("[type=submit]");
+async function loadConnect() {
+  listStatus($("cAddr"), "Loading addresses…");
+  $("cKeys").replaceChildren();
+  createKeyButton.disabled = $("cCopyCode").disabled = true;
+  try { conn = await api("/api/connect"); }
+  catch (e) { listStatus($("cAddr"), e.message, loadConnect); return; }
+  $("cCopyCode").disabled = false;
   const a = $("cAddr"); a.innerHTML = "";
   if (conn.public_url) kvRow(a, "Internet (HTTPS)", conn.public_url);
   kvRow(a, "This PC", conn.local_url);
@@ -37,15 +46,21 @@ function renderConnectSettings() {
   const b = baseUrl(), box = $("cSettings"); box.innerHTML = "";
   kvRow(box, "OpenAI-compatible base URL", b + "/v1");
   kvRow(box, "Ollama-compatible URL", b);
-  kvRow(box, "API key", newKey || "", true, "Create one below (not needed for apps on this PC).");
+  kvRow(box, "API key", newKey?.key || "", true, "Create one below (not needed for apps on this PC).");
   kvRow(box, "Model name", conn ? conn.model : "", true, "");
   kvRow(box, "Embeddings", conn && conn.embeddings === "ok" ? b + "/v1/embeddings" : "", true,
         conn && conn.embeddings === "loading" ? "Embedding model is loading…" : "Not available (no embedding model).");
   renderCode();
 }
 async function loadKeys() {
-  const box = $("cKeys"); box.innerHTML = "";
-  let j; try { j = await api("/api/keys"); } catch (e) { box.textContent = e.message; return; }
+  const box = $("cKeys");
+  createKeyButton.disabled = true;
+  listStatus(box, "Loading keys…");
+  let j;
+  try { j = await api("/api/keys"); }
+  catch (e) { listStatus(box, e.message, loadKeys); return; }
+  box.replaceChildren();
+  createKeyButton.disabled = false;
   const scopes = $("cScopes"); scopes.replaceChildren();
   for (const name of j.scopes) {
     const label = document.createElement("label"), cb = document.createElement("input");
@@ -55,7 +70,7 @@ async function loadKeys() {
   }
   const us = $("cKeyUser"), keep = us.value; us.innerHTML = "";
   for (const u of j.users) us.appendChild(new Option(u.username, u.id));
-  if (keep) us.value = keep;
+  if (j.users.some(u => String(u.id) === keep)) us.value = keep;
   $("cKeyUserRow").hidden = j.users.length === 1 && !!us.value;
   if (!j.keys.length) box.innerHTML = '<div class="row hint">No keys yet.</div>';
   for (const k of j.keys) {
@@ -82,7 +97,13 @@ async function loadKeys() {
     detail(k.scopes ? k.scopes.join(", ") || "no permissions" : "legacy access");
     const revoke = btn("Revoke", async () => {
       if (!await ask({ title: `Revoke the key for “${k.name}”?`, message: "Apps using it stop working.", action: "Revoke", danger: true })) return;
-      await api("/api/keys/" + k.id, { method: "DELETE" }); loadKeys(); });
+      await api("/api/keys/" + k.id, { method: "DELETE" });
+      if (newKey?.name === k.name) {
+        clearNewKey();
+        renderConnectSettings();
+      }
+      loadKeys();
+    });
     revoke.className = "danger";
     row.append(revoke);
     box.appendChild(row);
@@ -90,7 +111,9 @@ async function loadKeys() {
 }
 $("cKeyForm").onsubmit = async e => {
   e.preventDefault();
+  if (createKeyButton.disabled) return;
   const name = $("cKeyName").value.trim(); if (!name) return;
+  createKeyButton.disabled = true;
   try {
     const user = $("cKeyUser").value;
     if (!user) throw new Error("Select an account for this key.");
@@ -105,7 +128,7 @@ $("cKeyForm").onsubmit = async e => {
       if (!(body.expires_at > Date.now() / 1000)) throw new Error("Choose an expiration in the future.");
     }
     const j = await api("/api/keys", { method: "POST", body: JSON.stringify(body) });
-    newKey = j.key; $("cKeyName").value = "";
+    newKey = j; $("cKeyName").value = "";
     for (const field of inputs) field.value = "";
     $("cExpires").value = ""; $("cLimits").open = false;
     const box = $("cNewKey"); box.innerHTML = "";
@@ -118,7 +141,7 @@ $("cKeyForm").onsubmit = async e => {
     box.appendChild(d);
     d.scrollIntoView({ block: "center" });
     renderConnectSettings(); loadKeys();
-  } catch (err) { say(err.message); }
+  } catch (err) { createKeyButton.disabled = false; say(err.message); }
 };
 const CODE = {
   python: (b, k, m) => `# pip install openai
@@ -158,7 +181,7 @@ function renderCode() {
     b.setAttribute("aria-pressed", String(t === codeTab));
     tabs.appendChild(b);
   }
-  $("cCode").textContent = CODE[codeTab](baseUrl(), newKey || "YOUR_API_KEY", conn ? conn.model : "local");
+  $("cCode").textContent = CODE[codeTab](baseUrl(), newKey?.key || "YOUR_API_KEY", conn ? conn.model : "local");
 }
 $("cCopyCode").onclick = e => copyText($("cCode").textContent, e.target);
 $("connectBtn").onclick = () => fromSettings(openConnect);

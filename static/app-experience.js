@@ -123,9 +123,10 @@ function codeActions(code) {
 document.addEventListener("keydown", e => {
   if (e.defaultPrevented || e.isComposing || e.repeat || e.altKey || menu || document.querySelector("dialog[open]")) return;
   const key = e.key.toLowerCase();
-  if (key === "escape" && $("viewer").classList.contains("open")) $("viewer").click();
-  else if (key === "escape" && !$("docsPop").hidden) $("docsPop").hidden = true;
-  else if (key === "escape" && $("sidebar").classList.contains("open")) closeSidebar();
+  if (key === "escape" && !$("docsPop").hidden) {
+    $("docsPop").hidden = true;
+    $("docs").focus();
+  } else if (key === "escape" && $("sidebar").classList.contains("open")) closeSidebar();
   else if (key === "escape" && controller) controller.abort();
   else if ((e.ctrlKey || e.metaKey) && key === ",") openSettings();
   else if ((e.ctrlKey || e.metaKey) && e.shiftKey && key === "o") newChat();

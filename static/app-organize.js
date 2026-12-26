@@ -3,6 +3,7 @@
 "use strict";
 const selectedChats = new Set();
 let searchTimer, searchVersion = 0, organizing = false;
+let searchStatus = "";
 function setChatFolders(names) {
   for (const select of [$("chatFilter"), $("moveChats")]) {
     const previous = select.value;
@@ -48,19 +49,30 @@ async function refreshChats() {
     if ($("chatFilter").value !== filter) return refreshChats();
     if (q || filter !== "all") searchHits = result.chats;
     else { chats = result.chats; searchHits = null; }
+    searchStatus = "";
     organizationError("");
     renderSidebar();
   } catch (e) {
-    if (version === searchVersion) organizationError(e.message);
+    if (version !== searchVersion) return;
+    searchStatus = "Couldn’t load chats.";
+    organizationError(e.message);
+    renderSidebar();
   }
 }
-function onSearch() {
+function onSearch(event) {
   clearTimeout(searchTimer);
   searchVersion++;
-  selectedChats.clear(); updateSelection();
+  organizationError("");
+  searchStatus = $("search").value.trim() ? "Searching…" : "Loading chats…";
   searchHits = [];
-  renderSidebar();
-  searchTimer = setTimeout(refreshChats, 250);
+  if (event.target === $("chatFilter")) {
+    selectMode(false);
+    refreshChats();
+  } else {
+    selectedChats.clear(); updateSelection();
+    renderSidebar();
+    searchTimer = setTimeout(refreshChats, 250);
+  }
 }
 async function organize(ids, change) {
   if (organizing || !ids.length) return;
@@ -77,7 +89,7 @@ async function organize(ids, change) {
   finally { organizing = false; updateSelection(); }
 }
 $("selectChats").onclick = () => selectMode($("bulkChats").hidden);
-$("chatFilter").onchange = () => { selectMode(false); refreshChats(); };
+$("chatFilter").onchange = onSearch;
 $("addStar").onclick = () => organize([...selectedChats], {favorite: true});
 $("removeStar").onclick = () => organize([...selectedChats], {favorite: false});
 async function moveChats(ids, value) {
@@ -125,8 +137,16 @@ function showMatch(step) {
   $("messages").querySelector(".found")?.classList.remove("found");
   target.closest(".bubble").classList.add("found");
   if (window.CSS?.highlights) CSS.highlights.set("chat-match", new Highlight(range));
-  target.scrollIntoView({block: "nearest"});
+  // A text range can sit below the fold and far across a single code line.
+  target.closest("pre.folded")?.querySelector(".code-actions [aria-expanded=false]")?.click();
+  target.scrollIntoView({block: "nearest", inline: "nearest"});
   const chat = $("chat"), rect = range.getBoundingClientRect();
+  const code = target.closest("pre > code");
+  if (code) {
+    const bounds = code.getBoundingClientRect();
+    if (rect.left < bounds.left || rect.right > bounds.right)
+      code.scrollLeft += rect.left - bounds.left - Math.max(0, (bounds.width - rect.width) / 2);
+  }
   chat.scrollTop += rect.top - chat.getBoundingClientRect().top - chat.clientHeight / 2;
   $("findCount").textContent = (matchIndex + 1) + "/" + matches.length + (matches.length === 1000 ? "+" : "");
 }

@@ -107,8 +107,9 @@ async function openRoles() {
   await renderRoles();
 }
 async function renderRoles() {
-  const box = $("rolesList"); box.innerHTML = "";
-  try { usersData = await api("/app/v1/users"); } catch (e) { box.textContent = e.message; return; }
+  const box = $("rolesList");
+  $("roleStarters").hidden = true;
+  if (!await loadUserList(box, $("roleAdd"), renderRoles)) return;
   for (const r of usersData.roles) {
     const l = r.limits, off = [["web", "web search"], ["docs", "Docs"], ["uploads", "uploads"], ["thinking", "thinking"]].filter(([k]) => !l[k]);
     box.appendChild(listRow({ name: r.name, open: () => roleForm(r),

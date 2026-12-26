@@ -39,7 +39,9 @@ async function loadTools() {
 async function openToolsPanel() { openSheet("toolsPanel"); await renderToolsPanel(); }
 async function renderToolsPanel(j) {
   const box = $("toolsList");
-  try { j = j || await api("/api/tools"); } catch (e) { box.textContent = e.message; return; }
+  if (!j) listStatus(box, "Loading tools…");
+  try { j = j || await api("/api/tools"); }
+  catch (e) { listStatus(box, e.message, renderToolsPanel); return; }
   $("toolsFolder").textContent = j.folder ? "Tools folder: " + j.folder : "";
   box.innerHTML = "";
   for (const p of j.problems || []) {

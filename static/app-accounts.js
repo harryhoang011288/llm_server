@@ -150,17 +150,34 @@ function stepOff() {
 let usersData = null;
 async function openUsers() {
   for (const row of $("usersPanel").querySelectorAll("[data-admin]")) row.hidden = !isAdmin();
-  $("userAdd").hidden = !usersData;      // its form needs what the server answers
   $("usersNote").textContent = isAdmin()
     ? "Each person signs in with their own username and password and sees only their own chats. Limits reset at midnight. On this PC you are always the admin."
     : "These are the people with a role that you manage. An admin looks after everyone else, and deletes accounts.";
   openSheet("usersPanel");
   await renderUsers();
 }
+// Users and Roles share the same snapshot. Only the latest request may replace it.
+let usersRequest = 0;
+async function loadUserList(box, add, retry) {
+  const request = ++usersRequest;
+  add.hidden = true;
+  listStatus(box, "Loading…");
+  try {
+    const data = await api("/app/v1/users");
+    if (request !== usersRequest) return false;
+    usersData = data;
+    box.replaceChildren();
+    add.hidden = false;
+    return true;
+  } catch (e) {
+    if (request !== usersRequest) return false;
+    listStatus(box, e.message, retry);
+    return false;
+  }
+}
 async function renderUsers() {
-  const box = $("usersList"); box.innerHTML = "";
-  try { usersData = await api("/app/v1/users"); } catch (e) { box.textContent = e.message; return; }
-  $("userAdd").hidden = false;
+  const box = $("usersList");
+  if (!await loadUserList(box, $("userAdd"), renderUsers)) return;
   for (const u of usersData.users) {
     const l = u.limits || {}, t = u.usage_today;
     box.appendChild(listRow({ name: u.username, open: () => userForm(u),
@@ -209,6 +226,7 @@ function userForm(u) {
   const showLimits = () => {
     const role = named(), note = f.querySelector(".note");
     limits.box.hidden = el("role").value !== "member";
+    for (const input of limits.box.querySelectorAll("input")) input.disabled = limits.box.hidden;
     // A member who manages others gave them this password, and could use it until they choose their own.
     const early = u?.must_change && u.role !== "admin" && (el("role").value === "admin" || role && (role.manages.members.length || role.manages.documents.length));
     note.hidden = !role && !early;
@@ -219,7 +237,7 @@ function userForm(u) {
   f.onsubmit = async e => {
     e.preventDefault();
     const role = named(), body = { username: el("username").value.trim(), role: role ? "member" : el("role").value, role_id: role ? role.id : null };
-    if (!role) body.limits = limits.read();
+    if (!limits.box.hidden) body.limits = limits.read();
     if (el("password").value) body.password = el("password").value;
     if (!isNew) body.disabled = el("disabled").checked;
     if (el("second_step").checked) body.second_step = false;

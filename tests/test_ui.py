@@ -2248,3 +2248,476 @@ def test_background_lost_receipt_then_next_message(browser, make_server):
     assert [m.get("answer") for m in saved["messages"][1::2]] == ["You said: first", "You said: second"]
     assert pg.evaluate("current.revision") == saved["revision"]
     assert not pg.errors
+
+
+def test_sidebar_keyboard_focus(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"), width=390)
+    ready(pg)
+    pg.focus("#menuBtn")
+    pg.keyboard.press("Enter")
+    assert pg.evaluate("document.activeElement.id") == "collapse"
+    pg.keyboard.press("Escape")
+    pg.wait_for_selector("#sidebar", state="hidden")
+    assert pg.evaluate("document.activeElement.id") == "menuBtn"
+    pg.keyboard.press("Control+k")
+    assert pg.evaluate("document.activeElement.id") == "search"
+    pg.keyboard.press("Escape")
+    pg.wait_for_selector("#sidebar", state="hidden")
+    assert pg.evaluate("document.activeElement.id") == "menuBtn"
+
+
+def test_landscape_chat_selection(browser, make_server):
+    ctx = browser.new_context(viewport={"width": 640, "height": 320}, is_mobile=True, has_touch=True)
+    pg = page(browser, make_server("--model", "echo"), ctx=ctx)
+    ready(pg)
+    send(pg, "Landscape chat")
+    pg.click("#menuBtn")
+    pg.click("#selectChats")
+    assert pg.locator("#chatList").evaluate("el => el.clientHeight") >= 80
+    pg.check("#chatList input", timeout=3000)
+    pg.click("#addStar", timeout=3000)
+    pg.wait_for_selector("#chatList .star")
+
+
+def test_sidebar_search_waits_for_results(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    held = []
+    pg.route("**/app/v1/conversations?q=missing", lambda route: held.append(route))
+    with pg.expect_request("**/app/v1/conversations?q=missing"):
+        pg.fill("#search", "missing")
+    assert pg.inner_text("#chatList") == "Searching…"
+    held[0].continue_()
+    pg.wait_for_selector("#chatList :text-is('No matching chats.')")
+    pg.route("**/app/v1/conversations?q=offline", lambda route: route.abort())
+    pg.fill("#search", "offline")
+    pg.wait_for_selector("#organizeError")
+    assert pg.inner_text("#chatList") == "Couldn’t load chats."
+    pg.fill("#search", "")
+    pg.wait_for_selector("#chatList :text-is('No saved chats yet.')")
+    assert pg.is_hidden("#organizeError")
+
+
+def test_enter_waits_for_attachment(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    held = []
+    pg.route("**/app/v1/files/extract", lambda route: held.append(route))
+    pg.set_input_files("#fileInput", {"name": "notes.txt", "mimeType": "text/plain", "buffer": b"notes"})
+    pg.wait_for_selector("#attachments .loading")
+    pg.fill("#input", "Read my notes")
+    pg.press("#input", "Enter")
+    assert pg.input_value("#input") == "Read my notes"
+    assert not pg.locator(".user").count()
+    held[0].continue_()
+    pg.wait_for_selector("#attachments .chip:not(.loading)")
+    send(pg, "Read my notes")
+    assert pg.inner_text(".user .chip .n") == "notes.txt"
+
+
+def test_attachment_batch_stays_in_original_chat(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    held = []
+    pg.route("**/app/v1/files/extract", lambda route: held.append(route))
+    pg.evaluate("""() => {
+        window.batch = addFiles(['one.txt', 'two.txt'].map(name => new File(['test'], name)));
+    }""")
+    pg.wait_for_selector("#attachments .loading")
+    pg.click("#newChat")
+    held[0].fulfill(status=400, json={"detail": "Invalid file"})
+    pg.unroute("**/app/v1/files/extract")
+    pg.evaluate("window.batch")
+    assert not pg.locator("#messages .error").count()
+    assert not pg.locator("#attachments .chip").count()
+
+
+def test_many_attachments_fit_phone(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"), width=360)
+    ready(pg)
+    pg.set_viewport_size({"width": 360, "height": 540})
+    pg.evaluate("""() => {
+        pendingFiles = Array.from({length: 12}, (_, i) => ({name: 'Meeting notes number ' + i + '.txt', tokens: 10}));
+        renderAttachments();
+    }""")
+    assert pg.locator("#form").bounding_box()["y"] > pg.locator("#bars").bounding_box()["height"]
+    pg.get_by_role("button", name="Remove Meeting notes number 11.txt").click(timeout=3000)
+    assert pg.locator("#attachments .chip").count() == 11
+
+
+def test_image_preview_by_keyboard(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    pg.evaluate("info.vision = true")
+    pg.set_input_files("#fileInput", "static/icon-192.png")
+    pg.wait_for_selector("#attachments .att img")
+    send(pg, "Photo")
+    pg.focus(".imgs button")
+    pg.keyboard.press("Enter")
+    assert pg.is_visible("#viewer")
+    assert pg.evaluate("document.activeElement.closest('#viewer') !== null")
+    pg.keyboard.press("Escape")
+    assert pg.is_hidden("#viewer")
+    assert pg.evaluate("document.activeElement.closest('.imgs') !== null")
+
+
+def test_find_reveals_folded_code(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"), width=390)
+    ready(pg)
+    pg.evaluate("""() => {
+        const code = 'line\\n'.repeat(40) + ' '.repeat(90) + 'needle';
+        current.messages.push({role:'assistant', answer:'```text\\n' + code + '\\n```'});
+        renderMessages();
+    }""")
+    pg.wait_for_selector(".md pre.folded")
+    pg.click("#findOpen")
+    pg.fill("#findQuery", "needle")
+    pg.wait_for_selector("#findCount:text-is('1/1')")
+    assert not pg.locator(".md pre.folded").count()
+    assert pg.evaluate("""() => {
+        const rect = matches[0].getBoundingClientRect();
+        const scroll = document.querySelector('.md pre code').getBoundingClientRect();
+        return rect.left >= scroll.left && rect.right <= scroll.right + 1 &&
+            rect.top >= document.querySelector('#bars').getBoundingClientRect().bottom &&
+            rect.bottom <= document.querySelector('#form').getBoundingClientRect().top;
+    }""")
+
+
+def test_settings_phone_focus_and_return(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"), width=375)
+    ready(pg)
+    setting(pg, "general")
+    assert pg.evaluate("document.activeElement.id") == "settingsBack"
+    pg.keyboard.press("Escape")
+    assert pg.evaluate("document.activeElement.dataset.pane") == "general"
+    assert pg.get_attribute('[data-pane="general"]', "aria-current") == "page"
+    pg.click("#usersBtn")
+    pg.click("#usersPanel .back")
+    assert pg.evaluate("document.activeElement.id") == "usersBtn"
+
+
+def test_admin_hidden_limits_do_not_block_role_change(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    setting(pg, "#usersBtn")
+    pg.click("#userAdd")
+    pg.fill("#userForm [name=username]", "new-user")
+    pg.fill("#userForm [name=password]", "sample-password")
+    pg.fill("#userForm [name=messages_per_day]", "0")
+    pg.select_option("#userForm [name=role]", "admin")
+    assert pg.locator("#userForm form").evaluate("form => form.checkValidity()")
+    pg.select_option("#userForm [name=role]", "member")
+    assert not pg.locator("#userForm form").evaluate("form => form.checkValidity()")
+
+
+def test_usage_period_ignores_late_response(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    pg.evaluate("""() => {
+        const original = api;
+        api = (path, ...args) => {
+            if (path.endsWith('stats?days=30')) return new Promise((resolve, reject) => {
+                window.failOld = () => reject(new Error('Old period failed'));
+            });
+            return original(path, ...args);
+        };
+    }""")
+    setting(pg, "#usageBtn")
+    pg.select_option("#uDays", "7")
+    pg.wait_for_selector("#uBody .cards")
+    pg.evaluate("failOld()")
+    assert pg.is_visible("#uBody .cards")
+    assert "Old period" not in pg.inner_text("#uBody")
+
+
+def test_admin_settings_failure_and_retry(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"), width=375)
+    ready(pg)
+    pg.route("**/app/v1/settings", lambda r: r.fulfill(status=503, json={"detail": "Server busy"}), times=1)
+    setting(pg, "performance")
+    pg.wait_for_selector('#settings [data-view=performance] :text("Server busy")', timeout=3000)
+    pg.get_by_role("button", name="Retry", exact=True).click()
+    pg.wait_for_selector("#perfParallel")
+    assert "Server busy" not in pg.inner_text(".settingsPane")
+
+
+def test_admin_web_key_requires_explicit_changes(browser, make_server):
+    s = make_server("--model", "echo")
+    pg = page(browser, s, width=375)
+    ready(pg)
+    setting(pg, "web")
+    pg.fill("#braveKey", "test-only-key")
+    pg.press("#braveKey", "Enter")
+    pg.wait_for_selector("#braveRemove:visible", timeout=3000)
+    assert s.get("/api/settings").json()["brave_key_set"]
+    assert pg.input_value("#braveKey") == ""
+    pg.press("#braveKey", "Enter")
+    pg.click("#braveRemove")
+    answer_question(pg, "Cancel")
+    assert s.get("/api/settings").json()["brave_key_set"]
+    pg.click("#braveRemove")
+    answer_question(pg, "Remove")
+    pg.wait_for_selector("#braveRemove", state="hidden")
+    assert not s.get("/api/settings").json()["brave_key_set"]
+
+
+def test_users_retry_does_not_offer_stale_roles(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    setting(pg, "#usersBtn")
+    pg.wait_for_selector("#userAdd")
+    pg.route("**/app/v1/users", lambda r: r.fulfill(status=503, json={"detail": "Try later"}), times=1)
+    pg.click("#rolesOpen")
+    pg.wait_for_selector('#rolesList:has-text("Try later")')
+    assert not pg.is_visible("#roleAdd")
+    pg.get_by_role("button", name="Retry", exact=True).click()
+    pg.click("#roleAdd")
+    assert pg.is_visible("#roleForm")
+
+
+def test_connect_retry_and_revoke_updates_examples(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"), width=375)
+    ready(pg)
+    pg.route("**/api/keys", lambda r: r.fulfill(status=503, json={"detail": "Keys offline"}), times=1)
+    setting(pg, "#connectBtn")
+    pg.wait_for_selector('#cKeys:has-text("Keys offline")', timeout=3000)
+    assert pg.is_disabled("#cKeyForm button")
+    pg.click("#cKeys button")
+    pg.fill("#cKeyName", "Example")
+    pg.click("#cKeyForm button")
+    pg.wait_for_selector("#cKeys .mrow")
+    secret = pg.text_content("#cNewKey code")
+    assert secret in pg.text_content("#cCode")
+    pg.click("#cKeys button.danger")
+    answer_question(pg, "Revoke")
+    pg.wait_for_selector('#cKeys:has-text("No keys yet")')
+    assert secret not in pg.text_content("#connect")
+    assert "YOUR_API_KEY" in pg.text_content("#cCode")
+
+
+def test_tools_retry_and_users_retry(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    pg.wait_for_function("myTools.length > 0")
+    for path, button, box, row in [
+        ("api/tools", "#toolsBtn", "#toolsList", ".trow"),
+        ("app/v1/users", "#usersBtn", "#usersList", ".mrow"),
+    ]:
+        pg.route("**/" + path, lambda r: r.fulfill(status=503, json={"detail": "Busy"}), times=1)
+        setting(pg, button)
+        pg.wait_for_selector(box + ' :text-is("Busy")', timeout=5000)
+        pg.click(box + " button")
+        pg.wait_for_selector(box + " " + row)
+        pg.click("dialog[open] .back")
+    assert not pg.errors
+
+
+def test_models_retry_and_identify_duplicate_names(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"), width=360)
+    ready(pg)
+    models = [{"name": "model.gguf", "path": folder + "/model.gguf", "folder": folder,
+               "size": 5 << 30, "active": i == 0} for i, folder in enumerate(("Alpha", "Beta"))]
+    pg.route("**/api/models", lambda r: r.fulfill(json={"models": models, "downloads": [], "can_switch": True}))
+    pg.route("**/api/models", lambda r: r.fulfill(status=503, json={"detail": "Server busy"}), times=1)
+    setting(pg, "#modelsBtn2")
+    pg.wait_for_selector('#localModels:has-text("Server busy")', timeout=3000)
+    pg.click("#localModels button")
+    pg.wait_for_selector("#localModels .mrow")
+    assert "Beta" in pg.inner_text("#localModels")
+    pg.click("#localModels .more-btn")
+    pg.click(".menu button:has-text('Delete')")
+    assert "Beta/model.gguf" in pg.inner_text("dialog.alert")
+    answer_question(pg, "Cancel")
+    assert not pg.errors
+
+
+def test_model_search_latest_query_and_back(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"), width=375)
+    ready(pg)
+    setting(pg, "#modelsBtn2")
+    pg.evaluate("""() => {
+      const original = api;
+      window.searchCalls = 0;
+      api = (path, opts) => {
+        if (path.startsWith('/api/hf/search')) {
+          searchCalls++;
+          if (path.endsWith('slow')) return new Promise(resolve => {
+            window.finishSlow = () => resolve({results: [{id:'old/slow', downloads:10}]});
+          });
+          return Promise.resolve({results: [{id:'new/fast', downloads:20}]});
+        }
+        if (path.startsWith('/api/hf/files')) return Promise.reject(new Error('File list offline'));
+        return original(path, opts);
+      };
+    }""")
+    for query in ("slow", "fast"):
+        pg.fill("#hfQuery", query)
+        pg.press("#hfQuery", "Enter")
+    pg.wait_for_selector("#hfResults .mrow")
+    pg.evaluate("finishSlow()")
+    assert "new/fast" in pg.inner_text("#hfResults")
+    pg.click("#hfResults .mrow")
+    pg.wait_for_selector('#hfResults:has-text("File list offline")')
+    pg.get_by_role("button", name="Back to search results").click()
+    assert pg.evaluate("searchCalls") == 2
+    assert pg.evaluate("document.activeElement.innerText.includes('new/fast')")
+    pg.fill("#hfQuery", "")
+    assert not pg.inner_text("#hfResults")
+    assert not pg.errors
+
+
+def test_model_download_after_cancel(browser, make_server, fake_hf, tmp_path):
+    pg = page(browser, make_server("--model", "echo", "--models-dir", tmp_path / "models",
+                                   env={"HF_ENDPOINT": fake_hf.url}), width=360)
+    ready(pg)
+    setting(pg, "#modelsBtn2")
+    pg.fill("#hfQuery", "tiny")
+    pg.press("#hfQuery", "Enter")
+    pg.click("#hfResults .mrow:has-text('tester/Tiny-GGUF')")
+    pg.uncheck("#hfResults .switch")
+    if os.environ.get("SHOTS"):
+        pg.screenshot(path=os.environ["SHOTS"] + "/models-phone.png", animations="disabled")
+    download = pg.locator("#hfResults .mrow:has-text('Tiny-Q8_0.gguf') button")
+    download.click()
+    pg.click("#downloads button:has-text('Cancel')", timeout=5000)
+    pg.wait_for_selector("#downloads .mrow", state="detached", timeout=5000)
+    assert download.is_enabled()
+    assert not pg.errors
+
+
+def test_kb_pending_search_and_collection_switch(browser, make_server):
+    s = make_server("--model", "echo")
+    for name in ("Alpha", "Beta"):
+        s.post("/api/kb/collections", json={"name": name}).raise_for_status()
+    pg = page(browser, s, width=360)
+    ready(pg)
+    setting(pg, "#kbBtn")
+    pg.wait_for_selector("#kbQuery")
+    pg.evaluate("""() => {
+      const original = api;
+      api = (path, opts) => {
+        if (path !== '/v1/kb/search') return original(path, opts);
+        return new Promise(resolve => {
+          window.finishSearch = () => resolve({results:[{doc_id:'a', name:'Alpha.txt', text:'first'}]});
+        });
+      };
+    }""")
+    pg.fill("#kbQuery", "first")
+    pg.press("#kbQuery", "Enter")
+    pg.select_option("#kbColl", "Beta")
+    pg.evaluate("finishSearch()")
+    assert not pg.inner_text("#kbFound")
+    assert pg.input_value("#kbQuery") == ""
+    pg.fill("#kbQuery", "another")
+    pg.press("#kbQuery", "Enter")
+    pg.fill("#kbQuery", "")
+    pg.evaluate("finishSearch()")
+    assert not pg.inner_text("#kbFound")
+    assert not pg.errors
+
+
+def test_kb_retry_and_no_old_file_actions(browser, make_server):
+    s = make_server("--model", "echo")
+    for name in ("Alpha", "Beta"):
+        s.post("/api/kb/collections", json={"name": name}).raise_for_status()
+    s.post("/api/kb/upload", data={"collection": "Alpha"}, files={"files": ("Alpha.txt", b"test")}).raise_for_status()
+    wait_indexed(s)
+    pg = page(browser, s)
+    ready(pg)
+    pg.route("**/app/v1/kb", lambda r: r.fulfill(status=503, json={"detail": "Server busy"}), times=1)
+    setting(pg, "#kbBtn")
+    pg.wait_for_selector('#kbDocs:has-text("Server busy")', timeout=3000)
+    assert pg.is_hidden("#kbDelColl")
+    pg.click("#kbDocs button")
+    pg.wait_for_selector('#kbDocs .mrow:has-text("Alpha.txt")')
+    held = []
+    pg.route("**/app/v1/kb", lambda r: held.append(r))
+    with pg.expect_request("**/app/v1/kb"):
+        pg.select_option("#kbColl", "Beta")
+    assert not pg.locator("#kbDocs .mrow").count()
+    assert not pg.is_visible("#kbSettings")
+    held[0].continue_()
+    pg.wait_for_selector('#kbDocs:has-text("No files")')
+    assert pg.input_value("#kbColl") == "Beta"
+    assert not pg.errors
+
+
+def test_kb_upload_feedback_and_docs_selection(browser, make_server):
+    s = make_server("--model", "echo")
+    s.post("/api/kb/collections", json={"name": "Work"}).raise_for_status()
+    pg = page(browser, s, width=360)
+    ready(pg)
+    setting(pg, "#kbBtn")
+    pg.wait_for_selector("#kbDrop")
+    held = []
+    pg.route("**/app/v1/kb/upload", lambda r: held.append(r))
+    with pg.expect_request("**/app/v1/kb/upload"):
+        pg.set_input_files("#kbFiles", {"name": "rules.txt", "mimeType": "text/plain", "buffer": b"Rules"})
+    assert pg.is_disabled("#kbDrop") and pg.is_disabled("#kbDelColl")
+    held[0].continue_()
+    pg.wait_for_selector('#kbDocs .mrow:has-text("rules.txt")')
+    assert pg.is_enabled("#kbDrop") and pg.is_enabled("#kbDelColl")
+    pg.click("#kbClose")
+    pg.click("#docs")
+    collection = pg.locator("#docsPop .cols input")
+    collection.uncheck()
+    pg.check("#docsPop .switch")
+    assert collection.is_checked()
+    assert not pg.errors
+
+
+def test_failed_model_load_can_be_retried(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"), width=360)
+    ready(pg)
+    activated = []
+    model = {"name": "Start.gguf", "path": "Start.gguf", "folder": ".", "active": True, "size": 1 << 30}
+
+    def activate(route):
+        activated.append(route.request.post_data_json)
+        route.fulfill(json={"ok": True})
+
+    pg.route("**/api/models", lambda r: r.fulfill(json={"models": [model], "downloads": [],
+                                                        "status": "ok" if activated else "error", "can_switch": True}))
+    pg.route("**/api/models/activate", activate)
+    setting(pg, "#modelsBtn2")
+    pg.wait_for_selector("#localModels .badge")
+    assert "in use" not in pg.inner_text("#localModels")
+    pg.click("#localModels button:has-text('Retry')")
+    pg.wait_for_selector('#localModels .badge:text-is("in use")')
+    assert activated == [{"path": "Start.gguf"}]
+    assert not pg.errors
+
+
+def test_docs_selection_after_collection_removed(browser, make_server):
+    s = make_server("--model", "echo")
+    for name in ("Alpha", "Beta"):
+        s.post("/api/kb/collections", json={"name": name}).raise_for_status()
+    pg = page(browser, s)
+    ready(pg)
+    pg.click("#docs")
+    pg.uncheck("#docsPop .cols label:has-text('Beta') input")
+    assert pg.is_checked("#docsPop .switch")
+    pg.keyboard.press("Escape")
+    assert pg.evaluate("document.activeElement.id") == "docs"
+    s.client.delete("/api/kb/collections/Alpha").raise_for_status()
+    pg.click("#docs")
+    pg.wait_for_selector("#docsPop .switch")
+    assert not pg.is_checked("#docsPop .switch")
+    assert not pg.is_checked("#docsPop .cols input")
+    assert pg.get_attribute("#docs", "aria-pressed") == "false"
+
+
+def test_kb_progress_refresh_keeps_keyboard_focus(browser, make_server):
+    s = make_server("--model", "echo")
+    s.post("/api/kb/collections", json={"name": "Work"}).raise_for_status()
+    pg = page(browser, s)
+    ready(pg)
+    files = [{"id": "one", "name": "One.pdf", "status": "indexing", "progress": [1, 10]},
+             {"id": "two", "name": "Two.pdf", "status": "ready", "size": 20, "chunks": 1, "search": "keywords only"}]
+    pg.route("**/app/v1/kb?collection=Work", lambda r: r.fulfill(json={"docs": files}))
+    setting(pg, "#kbBtn")
+    pg.focus("#kbDocs a[href$='/two']")
+    files[0]["progress"] = [6, 10]
+    pg.wait_for_selector('#kbDocs .st-busy:text("60%")', timeout=6000)
+    assert pg.evaluate("document.activeElement.matches('#kbDocs a[href$=\"/two\"]')")
+    assert not pg.errors
