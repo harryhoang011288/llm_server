@@ -17,6 +17,7 @@ on:
     paths:
       - "llmserver/sql_*.py"
       - "office_tools/analyze_table.py"
+      - "office_tools/_question.py"
       - "office_tools/_tables.py"
       - "tests/localdb.py"
       - "tests/test_sql_server_real.py"
