@@ -2162,6 +2162,22 @@ Compare first-text and completion p95/p99, throughput, memory, queue times,
 errors and drain after every wave. Keep one slot if the extra slot worsens
 latency or memory pressure. Reduce submissions if queues grow between waves.
 
+On an isolated installation, run the same update twice with the default
+eight calls in flight and with `--uncapped`. For example, use
+`python tools/check_continuity.py --port 8000 --report paced.json -- bash dist/install.sh --cpu`
+and put `--uncapped` before the separator with a different report path.
+The probe offers four calls per second while the installer runs. It includes
+local waiting in the 60-second budget and counts local refusals after 64
+waiting calls. The uncapped control has a 256-thread safety ceiling.
+Compare the per-call outcomes and IDs. A partial stream, duplicate response ID,
+client timeout, refusal or failed installer fails the check.
+
+Start with one producer group sharing the eight-call limit. Compare queue age,
+first text, completion and refusals with the same workload. Introduce optional
+workload limits or prediction enforcement one at a time. On missing accepted
+replies, repeated writes, growing queues or worse tail latency, stop expanding,
+drain accepted work and restore the previous settings while idle.
+
 For a repeatable GPU comparison, run `tools/load_peak.py` with the same model,
 context, queue and workload at each of `--parallel 2`, `--parallel 3` and
 `--parallel 4`. Keep batch defaults for the initial comparison. Repeat with

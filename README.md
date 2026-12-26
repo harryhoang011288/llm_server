@@ -664,6 +664,14 @@ set `stream` in the JSON and consume the events inside the block. Cancel the
 task to release its place. `LocalQueueFull` means nothing was sent. A timeout
 after dispatch may leave the result unknown. Check before repeating a write.
 
+The sender passes the remaining budget in `X-Request-Timeout-Ms`. A synchronous
+request that runs out of queue time gets `queue_timeout`. If a stream has
+already started, check for an error event even when the HTTP status is 200.
+For work that can finish later, submit to `POST /app/v1/runs` with a persistent
+`Idempotency-Key`. Save the returned `run_id` and reconnect to
+`GET /app/v1/runs/{run_id}/events` with the last received `Last-Event-ID`.
+Check for `run.completed` before counting an answer. HTTP 202 confirms admission.
+
 ## Web Chat and background work
 
 Web Chat uses the application API under `/app/v1`. Existing OpenAI, Ollama and MCP
