@@ -193,7 +193,7 @@ class Shots:
         self.opts = dict(viewport=size, device_scale_factor=2, color_scheme=theme, reduced_motion="reduce",
                          **(dict(is_mobile=True, has_touch=True) if self.phone else {}))
         self.browser, self.s, self.theme = browser, s, theme
-        self.ctx = browser.new_context(**self.opts, service_workers="block")
+        self.ctx = browser.new_context(**self.opts, service_workers="block", bypass_csp=True)
         self.ctx.add_init_script(f"localStorage.setItem('llm_theme', '{theme}')")
         mocks(self.ctx)
         self.pg = self.ctx.new_page()
@@ -234,7 +234,7 @@ def scenes(x):
     pg = x.pg
 
     def login():
-        ctx = x.browser.new_context(**x.opts, service_workers="block", extra_http_headers=REMOTE)
+        ctx = x.browser.new_context(**x.opts, service_workers="block", bypass_csp=True, extra_http_headers=REMOTE)
         p = ctx.new_page()
         p.goto(x.s.url + "/login")
         p.fill("#user", "lan.nguyen")
