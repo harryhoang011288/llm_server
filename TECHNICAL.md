@@ -449,13 +449,16 @@ endpoint then checks which collection or account it is.
 - A role can't be combined with own limits (`400`), and an admin has none.
 - `/api/roles` refuses a limit it doesn't know and a value of the wrong kind. `/api/users` still reads both as before.
 
+Collections are picked by name. So deleting or creating one takes its name out of every role and every account
+(`forget_collection()`): a new collection with the name of an earlier one starts without the people who could search or manage
+that one. Pick a collection for them after it exists.
+
 **What a role manages** (`roles.manages`, JSON): `documents`, names of collections, and `members`, ids of roles. It is read
 with the account from its role and never copied. So it ends when the account leaves the role, and an older version gives it to
 nobody. It counts for the page, not for an app's key.
 
 - `documents`: upload, delete and re-index there, and search them, so the role needs `docs`. Creating, sharing and deleting a
-  collection and following a folder stay with admins. There is no limit on how much they add. Deleting a collection takes its
-  name out of every role, so a new one with the same name starts without managers.
+  collection and following a folder stay with admins. There is no limit on how much they add.
 - `members`: list and add accounts with these roles, move them between these roles, rename and disable them, set a password and
   turn off the second step. Never `role`, `limits` or a delete.
 - A role that manages members can't be in such a list (`change_manages()`), and leaves all lists when it starts to. So admins,

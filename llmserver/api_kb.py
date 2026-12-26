@@ -64,10 +64,11 @@ def register(app, deps):
     def kb_create(body: dict, request: Request):
         owner_only(request)
         try:
-            request.state.about = kb().create_collection(body.get("name", ""), body.get("shared") is True)
-            return {"name": request.state.about}
+            name = request.state.about = kb().create_collection(body.get("name", ""), body.get("shared") is True)
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
+        deps.auth.accounts.forget_collection(name)      # picked for an earlier one, which an older version deleted
+        return {"name": name}
 
     @app.patch("/api/kb/collections/{name}")
     def kb_change_collection(name: str, body: dict, request: Request):

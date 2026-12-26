@@ -175,6 +175,19 @@ def test_after_a_rollback(tmp_path):
     db.close()
 
 
+def test_forgetting_a_collection_keeps_the_role(tmp_path):
+    db = Accounts(str(tmp_path / "accounts.db"))
+    role = db.save_role(None, "Sales", {**NARROW, "collections": ["Company", "HR"]})
+    ann = db.create("ann", "ann-password-1", role_id=role["id"])["id"]
+    ben = db.create("ben", "ben-password-1")["id"]                      # goes by what is shared
+    db.forget_collection("HR")
+    db.close()
+    db = Accounts(str(tmp_path / "accounts.db"))                        # at start, whoever doesn't match their role leaves it
+    assert db.get(ann)["role_id"] == role["id"] and db.get(ann)["limits"] == {**NARROW, "collections": ["Company"]}
+    assert db.get(ben)["limits"] == roles.DEFAULT_LIMITS
+    db.close()
+
+
 def test_a_change_to_a_role_is_all_or_nothing(accounts):
     role = accounts.save_role(None, "Guests", NARROW)
     ann = accounts.create("ann", "ann-password-1", role_id=role["id"])["id"]
@@ -353,6 +366,33 @@ def test_documents(team):
     assert found() == {"Company", "Private"}
     team.allow(docs=False)
     assert found() == set()
+
+
+def test_a_collection_with_the_name_of_a_deleted_one(team):
+    """Whoever could search the old one can't search the new one, by their role or by limits of their own."""
+    s = team.server
+    team.allow(collections=["Private", "Company"])
+    team.add("own", limits={"web": False, "collections": ["Private"]})
+    team.add("early", limits={"collections": ["Later", "Company"]})     # left over from one that an older version deleted
+    pages = {"lan": team.page, **{name: s.login(name, name + "-password-1") for name in ("own", "early")}}
+    seen = lambda: {who: [c["name"] for c in page.get("/api/kb").json()["collections"]] for who, page in pages.items()}
+    assert seen() == {"lan": ["Company", "Private"], "own": ["Private"], "early": ["Company"]}
+    s.client.delete("/api/kb/collections/Private").raise_for_status()
+    for name, text in (("Private", b"New salaries."), ("Later", b"Later secrets.")):
+        s.post("/api/kb/collections", json={"name": name}).raise_for_status()
+        s.post("/api/kb/upload", data={"collection": name}, files={"files": ("new.txt", text)}).raise_for_status()
+    wait_indexed(s)
+    assert seen() == {"lan": ["Company"], "own": [], "early": ["Company"]}
+    assert not team.app.post("/v1/kb/search", json={"query": "New salaries", "collections": ["Private"]}).json().get("results")
+    users = {u["username"]: u for u in s.get("/api/users").json()["users"]}
+    assert users["own"]["limits"]["collections"] == [] and users["own"]["limits"]["web"] is False
+    # The role and its members still agree, so a restart keeps them in it, and they can be picked again.
+    assert users["lan"]["limits"] == s.get("/api/roles").json()["roles"][0]["limits"] and users["lan"]["role_name"] == "Sales"
+    team.allow(collections=["Private"])
+    assert seen()["lan"] == ["Private"]
+    # A name that is taken changes nothing.
+    assert s.post("/api/kb/collections", json={"name": "Private"}).status_code == 400
+    assert seen()["lan"] == ["Private"]
 
 
 def test_uploads(team):

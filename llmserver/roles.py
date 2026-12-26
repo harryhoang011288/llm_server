@@ -133,8 +133,15 @@ def _drop_from_lists(db, key: str, gone: str):
 
 
 def forget_collection(db, name: str):
-    """A later collection with the name of a deleted one must not come with people who manage it."""
+    """For a collection that is deleted or new. One with the name of an earlier one must not come with the people who could
+    search or manage that one. Everyone in a role still matches it afterwards: the same text becomes the same text."""
     _drop_from_lists(db, "documents", name)
+    for table in ("roles", "users"):
+        for i, saved in db.execute(f"SELECT id, limits FROM {table}").fetchall():
+            limits = json.loads(saved or "{}")
+            if name in (limits.get("collections") or ()):
+                limits["collections"] = [c for c in limits["collections"] if c != name]     # an empty list is none, not all
+                db.execute(f"UPDATE {table} SET limits = ? WHERE id = ?", (json.dumps(limits), i))
 
 
 def save(db, rid: Optional[str], name=None, limits=None, manages=None) -> dict:
