@@ -77,6 +77,11 @@ automatic scrolling. Press the arrow above the message box to follow the reply a
 **Esc** cancels a waiting request or stops a reply. Use **Continue** to resume
 from a partial answer.
 
+- **Edit** on your last message keeps the original exchange in the chat until you send
+  the revision. **Cancel** or **Esc** leaves the conversation unchanged. After you send
+  or cancel, the message box restores any draft and attachments you had set aside.
+- **Retry** replaces the last answer. If you stop before the new reply starts,
+  the previous answer returns.
 - The page works in browsers from mid-2024 on: Chrome and Edge 123, Firefox 125 and Safari 17.5 (iOS 17.5), or newer.
 - Press **/** outside a text field to focus the composer, **Ctrl+K** to search
   chats, **Ctrl+Shift+O** to start a chat or **Ctrl+,** for Settings. On Mac, use **Cmd** for
@@ -114,6 +119,8 @@ Choose **Settings → Answers → Answer planning**. The browser remembers these
 | Deep | Review a draft for missing parts, evidence, calculations, language and formatting. Allow one correction and check it before showing the final reply. This takes longer. |
 
 Turn on **Edit and approve before running** to change labels or add and remove tools.
+Press **Enter** in a step label to move to the next label or the approval button.
+Choose **Approve and run** to start.
 Auto will also plan simple requests when review is on. Only the listed tools can run
 after approval. A listed tool can run more than once. Cancel to leave the request
 unanswered. Fast has no approval step.

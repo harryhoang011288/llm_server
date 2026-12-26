@@ -844,6 +844,88 @@ def test_drafts_theme_and_shortcuts(browser, make_server):
     assert not pg.errors
 
 
+def test_edit_last_message_keeps_history_and_draft(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"), width=360)
+    ready(pg)
+    send(pg, "Original question")
+    pg.fill("#input", "Follow-up draft")
+    pg.set_input_files("#fileInput", {"name": "later.txt", "mimeType": "text/plain", "buffer": b"notes"})
+    pg.wait_for_selector("#attachments .chip:not(.loading)")
+    edit = pg.locator('.user [aria-label="Edit"]')
+    edit.click()
+    assert pg.input_value("#input") == "Original question"
+    assert pg.locator(".msg").count() == 2 and pg.is_hidden("#attachments .chip")
+    pg.fill("#input", "Unfinished edit")
+    pg.keyboard.press("Escape")
+    assert pg.input_value("#input") == "Follow-up draft"
+    assert "later.txt" in pg.inner_text("#attachments")
+    edit.click()
+    pg.click("#cancelEdit")
+    assert pg.input_value("#input") == "Follow-up draft" and pg.locator("#input:focus").count()
+    edit.click()
+    send(pg, "Updated question")
+    assert pg.locator(".msg").count() == 2
+    assert "Updated question" in pg.inner_text(".assistant") and "later.txt" not in pg.inner_text("#messages")
+    assert pg.input_value("#input") == "Follow-up draft" and "later.txt" in pg.inner_text("#attachments")
+    pg.wait_for_function("!current._dirty")
+    edit.click()
+    pg.fill("#input", "Discard on reload")
+    pg.reload()
+    ready(pg)
+    assert pg.input_value("#input") == "Follow-up draft"
+    assert "Updated question" in pg.inner_text(".assistant")
+    assert pg.inner_text("#titleText") == "Updated question"
+    choose(pg, pg.locator("#chatTitle"), "Rename")
+    pg.fill("dialog.alert input", "My custom title")
+    answer_question(pg, "Rename")
+    pg.wait_for_selector('#titleText:text-is("My custom title")')
+    edit.click()
+    send(pg, "Final question")
+    assert pg.inner_text("#titleText") == "My custom title" and not pg.errors
+
+
+def test_copy_feedback_and_blocked_clipboard(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    send(pg, "A note")
+    pg.evaluate("""() => {
+      Object.defineProperty(navigator, "clipboard", {value: {writeText: async text => { window.copied = text; }}});
+    }""")
+    copy = pg.locator('.assistant .act[title="Copy"]')
+    copy.dblclick()
+    assert pg.evaluate("window.copied") == "You said: A note"
+    assert copy.get_attribute("aria-label") == "Copied"
+    pg.wait_for_timeout(1350)  # both clicks' feedback has expired
+    assert copy.locator("use").get_attribute("href") == "#i-copy"
+    pg.evaluate("""() => {
+      navigator.clipboard.writeText = async () => { throw new Error("denied"); };
+      document.execCommand = () => false;
+    }""")
+    copy.click()
+    assert copy.get_attribute("aria-label") == "Copy"
+    assert pg.is_visible("dialog.alert:has-text('clipboard')")
+    answer_question(pg, "OK")
+    assert copy.evaluate("b => document.activeElement === b") and not pg.errors
+
+
+def test_read_aloud_controls_and_leaving_chat(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    pg.evaluate("""() => {
+      speechSynthesis.speak = utterance => { window.reading = utterance.text; };
+      speechSynthesis.cancel = () => { window.reading = null; };
+    }""")
+    send(pg, "A personal message")
+    pg.click('.assistant [aria-label="Read"]')
+    assert "personal message" in pg.evaluate("window.reading")
+    assert pg.locator('.assistant [aria-label="Stop"]:focus').count()
+    pg.keyboard.press("Enter")
+    assert pg.evaluate("window.reading") is None and pg.locator('.assistant [aria-label="Read"]:focus').count()
+    pg.click('.assistant [aria-label="Read"]')
+    pg.click("#newChat")
+    assert pg.evaluate("window.reading") is None and not pg.errors
+
+
 def test_code_download_and_timestamps(browser, make_server):
     pg = page(browser, make_server("--model", "echo"))
     ready(pg)
@@ -1710,6 +1792,67 @@ def start_step_stream(pg, prompt):
     return emit
 
 
+def test_retry_partial_answer_replaces_it_and_stop_restores_it(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    emit = start_step_stream(pg, "Write a story")
+    emit({"type": "text.delta", "text": "Partial story"})
+    emit({"error": {"message": "Connection lost"}})
+    pg.wait_for_selector(".error:has-text('Connection lost')")
+    pg.evaluate("delete window.emitStep")
+    pg.click(".error button:text-is('Retry')")
+    pg.wait_for_function("!!window.emitStep")
+    emit({"type": "text.delta", "text": "Complete story"})
+    emit(None)
+    pg.wait_for_selector("#send.primary")
+    assert pg.locator(".assistant .md").all_inner_texts() == ["Complete story"]
+    pg.evaluate("delete window.emitStep")
+    pg.click('.assistant [aria-label="Retry"]')
+    pg.wait_for_function("!!window.emitStep")
+    pg.click("#send")
+    pg.wait_for_selector("#send.primary")
+    assert pg.locator(".assistant .md").all_inner_texts() == ["Complete story"]
+    pg.wait_for_function("!current._dirty")
+    pg.reload()
+    ready(pg)
+    assert pg.locator(".assistant .md").all_inner_texts() == ["Complete story"] and not pg.errors
+
+
+def test_chat_search_while_answering(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    emit = start_step_stream(pg, "Look for a file")
+    pg.fill("#search", "earlier chat")
+    pg.keyboard.press("Escape")
+    assert pg.input_value("#search") == "" and pg.inner_text("#send") == "Stop"
+    pg.keyboard.press("Escape")
+    assert pg.locator("#input:focus").count() and pg.inner_text("#send") == "Stop"
+    pg.fill("#search", "other")
+    emit({"type": "text.delta", "text": "Done"})
+    emit(None)
+    pg.wait_for_selector("#send.primary")
+    assert pg.locator("#search:focus").count() and pg.input_value("#search") == "other"
+    assert not pg.errors
+
+
+def test_attachment_error_during_reply_and_switching_chats(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    emit = start_step_stream(pg, "Look for news")
+    emit({"plan": ["Search news", "Summarize"], "plan_tools": ["web_search", "answer"], "plan_id": "news"})
+    pg.route("**/app/v1/files/extract", lambda r: r.fulfill(status=400, json={"detail": "Invalid file"}))
+    pg.set_input_files("#fileInput", {"name": "bad.txt", "mimeType": "text/plain", "buffer": b"bad"})
+    pg.wait_for_selector(".error:has-text('Invalid file')")
+    emit({"search": {"kind": "web", "status": "error", "query": "news", "error": "Busy"}})
+    assert pg.is_visible('.taskPlan [data-state=failed]:has-text("Failed")')
+    pg.click("#newChat")
+    pg.fill("#input", "Different draft")
+    pg.wait_for_function("!loadedChats.get(chats[0].id)._generating")
+    assert pg.input_value("#input") == "Different draft" and pg.is_hidden(".taskPlan")
+    pg.click(".chat-item")
+    pg.wait_for_selector('.taskPlan [data-state=stopped]:has-text("Stopped")')
+    assert pg.is_visible('.assistant button:text-is("Resume plan")')
+    assert pg.is_hidden('.assistant [aria-label="Copy"]') and pg.is_hidden('.assistant [aria-label="Read"]')
+    assert not pg.errors
+
+
 def test_continuing_answer_progress(browser, make_server):
     pg = page(browser, make_server("--model", "echo"), width=375)
     emit = start_step_stream(pg, "Write a long answer.")
@@ -1806,6 +1949,7 @@ def test_live_step_progress(browser, make_server):
     assert panel.locator(":scope > details ol").first.evaluate("el => getComputedStyle(el).listStyleType") == "none"
     assert panel.locator("[data-state=done]").count() == 1
     assert panel.locator("[data-state=insufficient]").count() == 1
+    assert "Insufficient evidence" in panel.inner_text()
     emit({"choices": [{"delta": {"content": "No sources were found."}}]})
     emit({"choices": [{"delta": {}, "finish_reason": "stop"}]})
     emit(None)
@@ -1827,6 +1971,32 @@ def test_live_step_progress(browser, make_server):
     assert panel.evaluate("p => p.open")
     assert panel.locator("[data-state=done]").count() == 0
     assert not pg.errors
+
+
+def test_plan_evidence_stays_open_as_answer_updates(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"), width=360)
+    emit = start_step_stream(pg, "Check a source")
+    emit({"plan": ["Find sources", "Write", "Review"], "plan_tools": ["web_search", "answer", "verify"]})
+    emit({"search": {"kind": "web", "status": "done", "query": "news",
+                     "results": [{"title": "News", "n": 1, "url": "https://example.org/"}]}})
+    evidence = pg.locator('.taskPlan li[data-state=done] details').first
+    evidence.locator("summary").click()
+    evidence.locator("a").focus()
+    emit({"type": "text.delta", "text": "An answer"})
+    emit({"type": "run.stage", "stage": "checking"})
+    pg.wait_for_selector('[data-state=active]:has-text("Review")')
+    assert evidence.locator("a:focus").count()
+    emit({"type": "answer.checked", "assessment": {"state": "done", "kind": "local checks", "notes": []}})
+    emit(None)
+    pg.wait_for_selector("#send.primary")
+    assert evidence.locator("a").is_visible() and evidence.locator("a:focus").count()
+    pg.focus("#input")
+    summary = pg.locator(".taskPlan > summary")
+    summary.click()
+    pg.evaluate("renderMessages()")
+    assert not evidence.locator("a").is_visible()
+    summary.click()
+    assert evidence.locator("a").is_visible() and not pg.errors
 
 
 def test_plan_editor_approval_and_modes(browser, make_server):
@@ -1851,14 +2021,18 @@ def test_plan_editor_approval_and_modes(browser, make_server):
     assert pg.locator("#planEditor").evaluate("d => d.scrollWidth <= d.clientWidth")
     assert len(server.engine_requests()) == 2
     assert not server.get("/health").json()["active"]
+    pg.locator("#planRows input").first.press("Enter")
+    assert pg.locator("#planEditor[open]").count() and len(server.engine_requests()) == 2
     pg.click("#cancelPlan")
     pg.wait_for_selector("#send.primary")
     assert len(server.engine_requests()) == 2
-    pg.fill("#input", "Any news?")
-    pg.press("#input", "Enter")
+    assert "Plan cancelled" in pg.locator(".user").last.inner_text()
+    pg.click('.user [aria-label="Retry"]')
     pg.wait_for_selector("#planEditor[open]")
+    assert pg.locator(".user").count() == 2 and "Plan cancelled" not in pg.inner_text("#messages")
     pg.click("#addAction")
     pg.locator("#planRows button").last.click()
+    assert pg.locator('#planRows [data-tool="answer"] input:focus').count()
     pg.locator("#planRows button").first.click()
     pg.locator('#planRows [data-tool="answer"] input').fill("Write a short response")
     with pg.expect_request("**/app/v1/chat/completions") as request:

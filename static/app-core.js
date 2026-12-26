@@ -84,6 +84,7 @@ const canManage = what => isAdmin() || !!me?.user.manages?.[what]?.length && me.
 const lim = () => (me && me.user.role !== "admin" && me.user.limits) || {};
 let current = null;      // the open chat {id, title, updated, messages}
 let controller = null;   // AbortController while generating
+let messageEdit = null;  // last message index and the unsent draft set aside while editing
 let pendingImages = [];  // data URLs waiting to be sent
 let pendingFiles = [];   // {name, text, tokens} documents waiting to be sent
 let info = { vision: false, ctx: null, model: "" };
@@ -170,20 +171,29 @@ function fenced(text, language) {
 async function copyText(text, btn) {
   try { await navigator.clipboard.writeText(text); }
   catch {  // http on a LAN address has no clipboard API
+    const focus = document.activeElement;
     const ta = document.createElement("textarea");
     ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
-    document.body.appendChild(ta); ta.select();
-    try { document.execCommand("copy"); } catch {}
+    (btn?.closest("dialog[open]") || document.body).appendChild(ta);
+    ta.select();
+    let copied = false;
+    try { copied = document.execCommand("copy"); } catch {}
     ta.remove();
+    focus.focus({preventScroll:true});
+    if (!copied) return say("Select the text and copy it manually.", "Couldn't copy to the clipboard");
   }
-  if (!btn) return;
+  if (!btn || btn._copyFeedback) return;
+  btn._copyFeedback = true;
   const use = btn.querySelector("use"), old = use ? use.getAttribute("href") : btn.textContent;
   const show = (picture, label) => {
     if (use) { use.setAttribute("href", picture); btn.setAttribute("aria-label", label); }
     else btn.textContent = label;
   };
   show("#i-check", "Copied");
-  setTimeout(() => show(old, use ? "Copy" : old), 1200);
+  setTimeout(() => {
+    show(old, use ? "Copy" : old);
+    delete btn._copyFeedback;
+  }, 1200);
 }
 
 const fmtK = n => n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, "") + "K" : String(n);
@@ -191,7 +201,7 @@ function statsText(s) {
   if (!s) return "";
   const parts = [];
   if (s.tps) parts.push(s.tps + " tok/s");
-  if (s.completion) parts.push(s.completion + " tokens");
+  if (s.completion) parts.push(s.completion + (s.completion === 1 ? " token" : " tokens"));
   return parts.join(" · ");
 }
 function updateMeter(s) {
