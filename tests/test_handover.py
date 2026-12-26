@@ -12,6 +12,26 @@ import pytest
 
 from conftest import FAKE_ENGINE, ROOT, free_port
 from llmserver import handover
+from tools import check_continuity
+
+
+def test_install_traffic_check_counts_partial_200_as_failure():
+    class Response(list):
+        status = 200
+
+    text = b'data: {"choices":[{"delta":{"content":"began"}}]}'
+    error = b'data: {"error":{"message":"Server shutting down"}}'
+    finish = b'data: {"choices":[{"finish_reason":"stop"}]}'
+    done = b'data: [DONE]'
+    for chunks in ([text, error, done], [text, done], [text, finish], [finish, done]):
+        with pytest.raises(ValueError):
+            check_continuity.completion(Response(chunks), True)
+    assert check_continuity.completion(Response([text, finish, done]), True)
+
+
+def test_install_traffic_check_does_not_hide_installer_failure(make_server):
+    s = make_server("--model", "echo")
+    assert check_continuity.run([sys.executable, "-c", "raise SystemExit(2)"], s.port, None) == 2
 
 
 def hold(server, installer=None):

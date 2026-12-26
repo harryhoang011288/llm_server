@@ -20,6 +20,10 @@ on:
       - "tools/smoke_test.py"
       - "tools/check_pause.py"
       - "tools/check_update.py"
+      - "tools/check_continuity.py"
+      - "tools/rollback.py"
+      - "llmserver/handover.py"
+      - "llmserver/server.py"
       - "tools/packages.py"
       - "requirements.txt"
       - "constraints.txt"
@@ -118,7 +122,7 @@ jobs:
           # As if it had run on a graphics card before: only what is sized for that starts again.
           cfg=/var/lib/llm-server/config.json
           sudo python3 tools/check_update.py "$cfg" before
-          sudo bash dist/install.sh --server-mode --domain llm.localhost --tls-internal --cpu --no-vision
+          python3 tools/check_continuity.py --ci-proxy -- sudo bash dist/install.sh --server-mode --domain llm.localhost --tls-internal --cpu --no-vision
           sudo python3 tools/check_update.py "$cfg" after
           python3 tools/smoke_test.py --public https://llm.localhost --password "$TEST_PASSWORD" --insecure
       - name: uninstall keeps the data
@@ -246,7 +250,7 @@ jobs:
           # As if it had run on a graphics card before: only what is sized for that starts again.
           python tools/check_update.py C:\LLMData\config.json before
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          powershell -NoProfile -ExecutionPolicy Bypass -File dist\install.ps1 -ServerMode -Domain llm.localhost -Cpu -NoVision -NoPause
+          python tools/check_continuity.py --ci-proxy -- powershell -NoProfile -ExecutionPolicy Bypass -File dist\install.ps1 -ServerMode -Domain llm.localhost -Cpu -NoVision -NoPause
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/check_update.py C:\LLMData\config.json after
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
