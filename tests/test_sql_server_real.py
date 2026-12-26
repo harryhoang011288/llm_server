@@ -301,6 +301,15 @@ def test_the_newest_rows_come_first(ask):
     assert "number of rows: **1**" in ask(operation="total", table="Orders", where="2025") and "**2**" in ask(operation="total", table="Orders", where="2026-01")
 
 
+def test_a_database_that_closes_when_nobody_uses_it(ask, shop):
+    """SQL Server Express does that. The next question opens it again."""
+    admin(shop, "ALTER DATABASE CURRENT SET AUTO_CLOSE ON")
+    try:
+        assert all("**3**" in ask(operation="total", table="Customers") for _ in range(12))
+    finally:
+        admin(shop, "ALTER DATABASE CURRENT SET AUTO_CLOSE OFF")
+
+
 def test_a_total_without_a_function(ask):
     text = ask(operation="total", table="Order Lines", where="Orders.OrderId = 10248")
     assert "number of rows: **2**" in text and "sum of Qty: **4,000,000,000**" in text

@@ -46,6 +46,30 @@ def database(monkeypatch):
     return found
 
 
+@pytest.mark.parametrize("error,tries", [
+    ((20002, b"Adaptive Server connection failed"), 2), ((18456, b"Cannot open database \"Shop\" requested by the login."), 2), ((18456, b"Login failed for user"), 1)])
+def test_a_connection_that_breaks_off_is_tried_once_more(driver, monkeypatch, error, tries):
+    import pymssql
+    database, connect, tried = SqlServer(None), pymssql.connect, []
+    database.save(GIVEN)
+
+    def broken(**given):
+        tried.append(given)
+        if len(tried) == 1 or always:
+            raise pymssql.OperationalError(error)
+        return connect(**given)
+    monkeypatch.setattr(pymssql, "connect", broken)
+    monkeypatch.setattr(sql_server.time, "sleep", lambda seconds: None)
+    for always in (False, True):
+        tried.clear()
+        try:
+            with database.asking():
+                assert tries == 2 and not always
+        except Unavailable:
+            assert tries == 1 or always
+        assert len(tried) == tries
+
+
 # ---------------------------------------------------------------- the settings
 def test_the_login_stays_in_its_own_file(driver, tmp_path):
     database = SqlServer(str(tmp_path))

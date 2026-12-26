@@ -318,20 +318,28 @@ class SqlServer:
         return s
 
     @contextmanager
-    def open(self, settings):
+    def open(self, settings, again=False):
+        """A session. `again`: a connection that breaks off is tried once more. SQL Server Express closes a database that
+        nobody uses, and can refuse the first one who comes back."""
         try:
             import pymssql
         except ImportError:
             raise Unavailable(NO_DRIVER) from None
         server, port = address(settings["server"])
-        try:
-            # Without a login, Windows signs in with the account that this server runs under.
-            connection = pymssql.connect(
-                server=server, port=port, database=settings["database"], user=settings["username"] or None,
-                password=settings["password"] or None, encryption="require" if settings["encrypt"] else "request",
-                login_timeout=LOGIN_SECONDS, timeout=QUERY_SECONDS, appname="llm_server", conn_properties=SESSION)
-        except Exception as exc:
-            raise Unavailable(refused(exc, settings["server"])) from None  # the driver's own error can hold the login
+        while True:
+            try:
+                # Without a login, Windows signs in with the account that this server runs under.
+                connection = pymssql.connect(
+                    server=server, port=port, database=settings["database"], user=settings["username"] or None,
+                    password=settings["password"] or None, encryption="require" if settings["encrypt"] else "request",
+                    login_timeout=LOGIN_SECONDS, timeout=QUERY_SECONDS, appname="llm_server", conn_properties=SESSION)
+                break
+            except Exception as exc:
+                number, text = error_of(exc)
+                if not again or number == 18456 and "open database" not in text:      # a wrong password twice could lock the login
+                    raise Unavailable(refused(exc, settings["server"])) from None  # the driver's own error can hold the login
+                again = False
+                time.sleep(1)
         try:
             yield Session(connection, lambda value: pymssql._mssql.substitute_params("%s", (value,), "UTF-8").decode())
         finally:
@@ -384,7 +392,7 @@ class SqlServer:
         s, known = self.settings, self.known
         if not known:
             raise Unavailable("No tables have been picked yet.")
-        with self.open(s) as db:
+        with self.open(s, again=True) as db:
             if problem := db.writes(s["tables"]):
                 raise Unavailable(problem)
             tables = db.tables(s["tables"])

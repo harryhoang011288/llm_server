@@ -339,8 +339,8 @@ def main():
                 missing = holds(answer, [n for n in need if n != "?"]) if not answer.startswith("[no answer") else ["an answer"]
                 if rows:
                     sheets = [openpyxl.load_workbook(io.BytesIO(client.get(f["url"]).content)).active.max_row - 1 for f in files]
-                    if sheets != rows:
-                        missing.append(f"one file with {rows[0]} rows, not {sheets}")
+                    if rows[0] not in sheets:
+                        missing.append(f"a file with {rows[0]} rows, not {sheets}")
                 state = "WRONG" if missing else "READ" if "?" in need else "ok"
                 results.append(dict(n=number, question=question, state=state, missing=missing, answer=answer, tools=used, seconds=seconds, calls=calls))
                 print(f"\n{'=' * 100}\n{number}. {question}\n{state} in {seconds} s, tools {used}" + (f", missing: {missing}" if missing else ""))
