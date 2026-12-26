@@ -1,5 +1,6 @@
 """The connection to a SQL Server: who may set it up and use it, where its login stays, and what the model is offered.
 What a real SQL Server answers is tried in test_sql_server_real.py."""
+import datetime as dt
 import json
 import os
 import threading
@@ -17,6 +18,7 @@ from llmserver.tool_registry import ToolRegistry
 from llmserver.tool_routing import shortlist
 from llmserver.tool_schema import server_spec
 from test_adaptive_plans import Script, call
+from tools import benchmark_database
 
 PASSWORD = "Reader-for-tests-1"
 GIVEN = dict(server="shop.local", database="Shop", username="reader", password=PASSWORD, tables=["dbo.Orders", "dbo.Customers"])
@@ -382,3 +384,12 @@ def test_a_reply_never_ends_without_a_word(database, monkeypatch, policy, silenc
     pieces = list(stream_with_tools(script, [{"role": "user", "content": "Total of the orders in November?"}], threading.Event(),
                                     server_tools=tools.for_user({"role": "admin"}), task_plan=policy))
     assert "".join(p for p in pieces if isinstance(p, str)).endswith("The total is 510,751,000.")
+
+
+def test_the_benchmark_knows_a_right_answer():
+    day = dt.date(2026, 12, 11)
+    for text, needed in [("Tổng là **7.722.006.000 VND**.", [7_722_006_000]), ("About 7.72 billion", [7_722_006_000]), ("khoảng 38,3 triệu đồng", [38_325_736]),
+                         ("Hanoi has 14", ["Hà Nội", 14]), ("On December 11, 2026", [day]), ("ngày 11/12/2026", [day])]:
+        assert benchmark_database.holds(text, needed) == []
+    assert benchmark_database.holds("7,000,000 in Huế on 2026-12-01", [7_722_006_000, "Hà Nội", day]) == ["7722006000", "Hà Nội", "2026-12-11"]
+    assert len(benchmark_database.questions()) == 32
