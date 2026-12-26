@@ -2493,7 +2493,9 @@ notes and the recent unsummarized turns are unchanged.
    listening sockets, including Caddy's upstream. It uses authenticated local IPC and transfers handles
    with `socket.share` on Windows and `SCM_RIGHTS` on Linux. The Linux service helper runs as
    `llmserver` and uses an abstract socket across systemd's private temporary directories. The Windows service
-   uses an authenticated loopback channel. Desktop mode uses a private pipe or Unix socket.
+   creates its own socket helper under its virtual account. The installer monitors cancellation
+   through an authenticated loopback connection, so Winsock never has to transfer a listener to
+   the administrator. Desktop mode uses a private pipe or Unix socket.
    `Door.pause` finishes pending accepts. The server retires keep-alives and checks requests through final
    delivery, durable runs and both schedulers. On timeout, incompatible protocol or lost contact before
    acknowledgement, release the helper and keep the existing server. See [update limits](INSTALL.md#live-upgrade-limits).

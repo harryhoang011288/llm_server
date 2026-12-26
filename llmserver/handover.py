@@ -199,6 +199,9 @@ def offer(logs, door, idle, changed, engines=lambda pid: {}):
     step = "contact the installer"
     try:
         note = read(logs)
+        if os.name == "nt" and note.get("launch"):
+            step = "start the service's listener helper"
+            note = service_listener(logs, note)
         with connect(note) as conn:
             step = "share the listening sockets"
             kept = {} if note.get("service") else engines(note["pid"])
@@ -218,7 +221,7 @@ def offer(logs, door, idle, changed, engines=lambda pid: {}):
                     return
             say(conn, idle=True)
             hear(conn)
-    except ERRORS as exc:
+    except (*ERRORS, subprocess.SubprocessError) as exc:
         if not given:
             # Never log the note or the authentication key.
             reason = getattr(exc, "winerror", None) or getattr(exc, "errno", None) or type(exc).__name__
@@ -328,7 +331,34 @@ def alive(pid):
         k32.CloseHandle(ctypes.c_void_p(handle))
 
 
-def keep(logs, installer, name, service=False):
+def service_listener(logs, note):
+    """Have Windows create the socket holder under the service's own account.
+    The service can share Winsock listeners with that account, but not with
+    the installing administrator. The short launcher exits before service stop.
+    """
+    subprocess.run([sys.executable, "-I", os.path.abspath(__file__), "launch", logs, note["name"]],
+                   check=True, timeout=OFFER_WITHIN, cwd=logs, creationflags=subprocess.CREATE_NO_WINDOW)
+    end = time.monotonic() + OFFER_WITHIN
+    while time.monotonic() < end:
+        current = read(logs)
+        if current.get("name") == note["name"] and not current.get("launch"):
+            return current
+        time.sleep(0.05)
+    raise TimeoutError("No listener from the Windows service")
+
+
+def service_keep(logs, name):
+    """The installer watches its own PowerShell process. We watch that connection."""
+    request = read(logs)
+    if request.get("name") != name or not request.get("launch"):
+        return
+    with connect(request) as guard:
+        say(guard, verb="guard")
+        limits = hear(guard)["limits"]
+        keep(logs, None, name, service=True, guard=guard, limits=limits)
+
+
+def keep(logs, installer, name, service=False, guard=None, limits=None):
     """The helper process: holds the port until released, the installer is gone or the time is up."""
     sockets, lock, ends = [], threading.Lock(), [time.monotonic() + OFFER_WITHIN]
     kept = {"job": None, "engines": []}     # the engines go on as long as this process has their job
@@ -348,10 +378,13 @@ def keep(logs, installer, name, service=False):
                 os.setuid(user.pw_uid)
             address = "\0llmserver-" + name
     listener = Listener(address, authkey=key, backlog=8)
-    seconds, timeout, restart = timing()
+    seconds, timeout, restart = limits or timing()
     address = listener.address.decode() if isinstance(listener.address, bytes) else listener.address
     note = {"address": address, "key": key.hex(), "pid": os.getpid(), "name": name, "held": False,
             "service": service, "seconds": seconds, "idle": False}
+    if service and os.name == "nt" and guard is None:
+        # The administrator monitors cancellation. Only the service holds sockets.
+        note["launch"] = True
     write(logs, note)
 
     def end():
@@ -371,14 +404,25 @@ def keep(logs, installer, name, service=False):
                 os._exit(0)
 
     def watch():
-        while time.monotonic() < ends[0] and alive(installer):
-            time.sleep(0.5)
-        end()
+        try:
+            while time.monotonic() < ends[0] and (not guard.poll() if guard is not None else alive(installer)):
+                time.sleep(0.5)
+        finally:
+            end()
 
     def talk(conn):
         offering = False
         try:
             ask = hear(conn)
+            if note.get("launch"):
+                if ask["verb"] != "guard":
+                    return
+                ends[0] = time.monotonic() + HOLD_AT_MOST + seconds + OFFER_WITHIN
+                try:
+                    say(conn, limits=[seconds, timeout, restart])
+                    hear(conn)  # the service helper closes this connection when it exits
+                finally:
+                    end()
             if ask["verb"] == "offer":
                 got = receive_sockets(conn, ask["count"])
                 if not ask.get("drain"):
@@ -499,6 +543,14 @@ if __name__ == "__main__":
     action, folder = sys.argv[1], os.path.abspath(sys.argv[2])
     if action == "keep":
         keep(folder, int(sys.argv[3]), sys.argv[4], sys.argv[5] == "service")
+    elif action == "launch":
+        # Start a standalone helper with a fixed command under the same service
+        # identity. It must outlive the old WinSW service during the switch.
+        subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "service", folder, sys.argv[3]],
+                         creationflags=subprocess.CREATE_NO_WINDOW, cwd=folder, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    elif action == "service":
+        service_keep(folder, sys.argv[3])
     elif action == "hold":
         sys.exit(0 if hold(folder, int(sys.argv[3]), sys.argv[4:] == ["service"]) else 1)
     elif action == "release":

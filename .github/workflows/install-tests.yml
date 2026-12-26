@@ -264,7 +264,10 @@ jobs:
           $py = Join-Path $testEnv "Scripts\python.exe"
           & $py -m pip install -q -r requirements.txt pytest -c constraints.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $py -m pytest -q tests/test_linux_cpu.py::test_windows_engines_end_with_a_killed_server tests/test_install_settings.py tests/test_releases.py::test_stopped_checks_the_port_and_supervisor_without_a_connect_timeout
+          & $py -m pytest -q tests/test_linux_cpu.py::test_windows_engines_end_with_a_killed_server tests/test_install_settings.py `
+            tests/test_releases.py::test_stopped_checks_the_port_and_supervisor_without_a_connect_timeout `
+            tests/test_handover.py::test_busy_upgrade_defers_and_resumes_without_stopping `
+            tests/test_takeover.py::test_the_model_stays_loaded_during_updates
       - name: logs (on failure)
         if: failure()
         run: |
