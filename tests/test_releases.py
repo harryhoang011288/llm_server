@@ -124,6 +124,9 @@ def test_wait_for_idle_and_health(monkeypatch):
     busy, idle = {"status": "ok", "active": 1, "waiting": 0}, {"status": "ok", "active": 0, "waiting": 0}
     reports[:] = [busy, busy, idle]
     assert rollback.wait_idle(1) and len(reports) == 1
+    for report in (busy, {**idle, "waiting": 1}, {"status": "ok"}):
+        reports[:] = [report]
+        assert not rollback.wait_idle(1, seconds=0)
     for report in (None, {"status": "error"}, {"status": "loading"}):    # nothing that worked to go back to
         reports[:] = [report]
         assert not rollback.wait_idle(1)

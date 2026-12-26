@@ -2,7 +2,6 @@
 import asyncio
 import os
 import threading
-import time
 
 import uvicorn
 
@@ -29,14 +28,21 @@ class Server(uvicorn.Server):
         self._log_started_message(sockets)
 
     def idle(self):
-        sched = self.state.scheduler
-        # Requests still being read or answered count too, but not a page's endless event stream.
-        return not (sched.active or sched.waiting or
-                    (self.server_state.tasks and time.monotonic() < self.handed_over + 5))
+        # A free model slot does not imply an answer has reached the client.
+        # Include uploads, tools, pending delivery and durable background runs.
+        return not (self.server_state.tasks or self.state.runs.tasks or any(
+            s and (s.active or s.waiting) for s in (self.state.scheduler, self.state.router.remote)))
 
     def port_changed(self, given):
         """The update's helper holds the port now: visitors who are still connected come back through it."""
-        self.handed_over = time.monotonic()
+        # Door.pause has already handed every accepted connection to the loop.
+        # Close idle keep-alives there and let active requests finish their bodies.
+        if given:
+            async def retire():
+                for connection in list(self.server_state.connections):
+                    connection.shutdown()
+                await asyncio.sleep(0)
+            asyncio.run_coroutine_threadsafe(retire(), self.door.loop).result(timeout=5)
         takeover.handed(given)
         close = (b"connection", b"close")
         for place, name in ((self.config, "encoded_headers"), (self.server_state, "default_headers")):

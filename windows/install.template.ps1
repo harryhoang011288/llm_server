@@ -351,7 +351,8 @@ function Invoke-Handover([string]$Python, [string]$Stage, [string]$Action, [stri
         Where-Object { Test-Path $_ } | Select-Object -First 1
     if (-not $tool -or -not (Test-Path $Logs)) { return $false }
     $ErrorActionPreference = "Continue"
-    & $Python -I $tool $Action $Logs $PID | Out-Host
+    $kind = if ($ServerMode) { "service" } else { "desktop" }
+    & $Python -I $tool $Action $Logs $PID $kind | Out-Host
     return ($LASTEXITCODE -eq 0)
 }
 
@@ -1204,13 +1205,16 @@ function Install-LLMServer {
     if (Test-Path $ptr) { $oldData = [IO.Path]::GetFullPath((Get-Content $ptr -Raw).Trim()) }
     $sameKind = $old -and ($oldData -eq $DataDir) -and ([bool]$old.server_mode -eq [bool]$ServerMode)
     $logsDir = Join-Path $DataDir "logs"
-    $held = $sameKind -and -not $ServerMode -and (Invoke-Handover $python $stage "hold" $logsDir)
-    $wasUp = $held -or (Test-Server $python $stage "--wait-idle" $cfgPort)
+    $held = $sameKind -and (Invoke-Handover $python $stage "hold" $logsDir)
+    if (-not $held) {
+        Invoke-Native $python @("-I", (Join-Path $stage "rollback.py"), "--wait-idle", $cfgPort, "--require-stopped", (Join-Path $oldData "logs"))
+    }
+    $wasUp = $held
     $canUndo = $wasUp -and $sameKind
     $script:Unused = @()
     try {
         # A new engine replaces the files of the running one, so that one has to end.
-        Stop-Running $stage -KeepEngines:($held -and -not (Test-Path $newEngine))
+        Stop-Running $stage -KeepEngines:($held -and -not $ServerMode -and -not (Test-Path $newEngine))
         if (-not $NoBackup) { Invoke-Native $python @("-I", (Join-Path $stage "rollback.py"), "--backup-stopped", $dataNow) }
         # Moving to a separate data folder: bring over what an earlier install kept in the install folder.
         # (Models stay where they are: config.json keeps pointing at them.)

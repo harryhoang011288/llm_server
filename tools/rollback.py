@@ -269,12 +269,39 @@ def wait_idle(port, seconds=30):
         report = health(port)
         if not report or report.get("status") != "ok":
             return False
-        if not (report.get("active") or report.get("waiting")) or time.monotonic() > end:
+        if report.get("active") == 0 and report.get("waiting") == 0:
             return True
+        if time.monotonic() >= end:
+            return False
         if not told:
             print("    Waiting for running replies to finish (up to 30 seconds)...", flush=True)
             told = True
         time.sleep(0.5)
+
+
+def stopped(port, logs):
+    """No handover. Both the supervisor lock and API listener must be free.
+    Missing or malformed health information alone never authorizes a stop."""
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=2):
+            return False
+    except ConnectionRefusedError:
+        pass
+    except OSError:
+        return False
+    try:
+        with (logs / "supervisor.lock").open("rb") as f:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return False
+    return True
 
 
 def wait_page(port, seconds=90):
@@ -326,7 +353,13 @@ if __name__ == "__main__":
         mode.add_argument(name, metavar="DATA_FOLDER", type=Path, help=argparse.SUPPRESS)
     for name in ("--wait-idle", "--wait-page", "--wait-healthy"):
         mode.add_argument(name, metavar="PORT", type=int, help=argparse.SUPPRESS)
+    parser.add_argument("--require-stopped", metavar="LOGS", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.require_stopped is not None:
+        if args.wait_idle is None or not stopped(args.wait_idle, args.require_stopped):
+            parser.exit(2, "Update deferred. The running server could not confirm that all requests finished. "
+                        "Try again when quiet. For an older version, stop it during a maintenance window.\n")
+        parser.exit(0)
     folder = Path(__file__).resolve().parent
     for wait, port in ((wait_idle, args.wait_idle), (wait_page, args.wait_page), (wait_healthy, args.wait_healthy)):
         if port is not None:

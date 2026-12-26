@@ -140,6 +140,43 @@ def test_without_a_server_the_installer_goes_on(tmp_path):
     assert handover.take(str(tmp_path / "logs"), "127.0.0.1", [free_port()]) is None
 
 
+@pytest.mark.parametrize("service", [False, True])
+def test_busy_upgrade_defers_and_resumes_without_stopping(make_server, monkeypatch, service):
+    from concurrent.futures import ThreadPoolExecutor
+    from tools.rollback import stopped
+    proxy = free_port()
+    extra = ["--proxy-port", proxy] if service else []
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", "--parallel", 1, *extra)
+    logs = s.dir / "logs"
+    monkeypatch.setenv("LLM_UPDATE_DRAIN_SECONDS", "0.25")
+
+    def ask(prompt, stream=False):
+        return httpx.post(s.url + "/v1/chat/completions", timeout=20,
+                          json={"messages": [{"role": "user", "content": prompt}], "stream": stream})
+
+    def until(field):
+        end = time.time() + 5
+        while not s.get("/health").json()[field]:
+            assert time.time() < end
+            time.sleep(0.05)
+
+    with ThreadPoolExecutor(2) as pool:
+        active = pool.submit(ask, "pause:3", True)
+        until("active")
+        queued = pool.submit(ask, "repeat:second")
+        until("waiting")
+        assert not handover.hold(str(logs), os.getpid(), service=service)
+        assert not stopped(s.port, logs)
+        assert s.get("/health").json()["engine_pid"] == s.health["engine_pid"]
+        reply = active.result()
+        assert reply.status_code == 200 and "started," in reply.text and "finished" in reply.text
+        assert "[DONE]" in reply.text and '"error"' not in reply.text
+        assert queued.result().json()["choices"][0]["message"]["content"].strip() == "second"
+    assert handover.hold(str(logs), os.getpid(), service=service)
+    release(s)
+    assert s.chat().status_code == 200
+
+
 def test_apps_wait_for_a_loading_model(make_server, tmp_path):
     gate = tmp_path / "loading"
     gate.touch()
