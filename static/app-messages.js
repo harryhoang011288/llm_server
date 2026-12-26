@@ -64,15 +64,14 @@ function renderSidebar() {
 }
 function chatMenu(c, anchor, at) {
   openMenu(anchor, [
-    { label: c.favorite ? "Remove from favorites" : "Favorite", icon: c.favorite ? "star-on" : "star",
-      run: () => organize([c.id], {favorite: !c.favorite}) },
-    { label: "Rename…", icon: "pen", run: () => renameChat(c) },
-    { label: "Move to folder…", icon: "folder", run: () => moveChat(c) },
+    { label: c.favorite ? "Remove from favorites" : "Favorite", run: () => organize([c.id], {favorite: !c.favorite}) },
+    { label: "Rename…", run: () => renameChat(c) },
+    { label: "Move to folder…", run: () => moveChat(c) },
     null,
-    { label: "Save as Markdown", icon: "download", run: () => exportChat(c, exportMarkdown), title: "A text file with the whole chat" },
-    { label: "Save as PDF…", icon: "file", run: () => exportChat(c, exportPdf), title: "Opens the print dialog: choose Save as PDF" },
+    { label: "Save as Markdown", run: () => exportChat(c, exportMarkdown), title: "A text file with the whole chat" },
+    { label: "Save as PDF…", run: () => exportChat(c, exportPdf), title: "Opens the print dialog: choose Save as PDF" },
     null,
-    { label: "Delete…", icon: "trash", danger: true, run: () => deleteChat(c) }], at);
+    { label: "Delete…", danger: true, run: () => deleteChat(c) }], at);
 }
 // The open chat's name at the top. Once the chat is saved, it opens the same menu as in the list.
 function showTitle() {
@@ -391,10 +390,10 @@ function assistantBubble(m, i) {
     acts.appendChild(iconBtn("retry", "Retry", retry, "Generate a new answer"));
   if (!controller && m.answer) {
     const more = [
-      { label: "Open in Canvas", icon: "canvas", run: () => openCanvas(i), title: "Edit a copy and preview files" },
-      { label: "Branch into a new chat", icon: "branch", run: () => branchChat(i), title: "Start a new chat through this answer" }];
+      { label: "Open in Canvas", run: () => openCanvas(i), title: "Edit a copy and preview files" },
+      { label: "Branch into a new chat", run: () => branchChat(i), title: "Start a new chat through this answer" }];
     if (last && current.messages.slice(0, i).some(x => x.role === "assistant" && x.answer))
-      more.push({ label: "Compare with an earlier answer", icon: "compare", run: () => compareAnswers(i) });
+      more.push({ label: "Compare with an earlier answer", run: () => compareAnswers(i) });
     const button = iconBtn("more", "More", b => openMenu(b, more), "Canvas, branch and compare");
     button.setAttribute("aria-haspopup", "menu");
     acts.append(button);
@@ -447,8 +446,8 @@ function assistantBubble(m, i) {
       const a = document.createElement("a");
       a.href = f.url; a.download = f.name; a.className = "dl";
       a.title = `Download ${f.name}`;
-      a.append(icon("file"), Object.assign(document.createElement("span"), { textContent: f.name }),
-        Object.assign(document.createElement("small"), { textContent: fmtBytes(f.size) }), icon("download"));
+      a.append(Object.assign(document.createElement("span"), { textContent: f.name }),
+        Object.assign(document.createElement("small"), { textContent: fmtBytes(f.size) }));
       dls.appendChild(a);
     }
     srcs.innerHTML = ""; srcs.hidden = !found.length || streaming;

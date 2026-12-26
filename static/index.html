@@ -21,7 +21,8 @@
 <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
-<!-- The page's icons. Use one with <svg class="icon"><use href="#i-name"/></svg>, or icon("name") in a script. -->
+<!-- The page's icons. Use one with <svg class="icon"><use href="#i-name"/></svg>, or icon("name") in a script.
+     A button or menu item that has words gets none. -->
 <svg id="icons" aria-hidden="true">
   <symbol id="i-sidebar" viewBox="0 0 24 24"><path d="M6 4.5h12A2.5 2.5 0 0 1 20.5 7v10a2.5 2.5 0 0 1-2.5 2.5H6A2.5 2.5 0 0 1 3.5 17V7A2.5 2.5 0 0 1 6 4.5ZM9.5 4.5v15"/></symbol>
   <symbol id="i-compose" viewBox="0 0 24 24"><path d="M11 4.5H6.5a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V13M10 14l.7-3.2 8.2-8.2a1.4 1.4 0 0 1 2 0l.5.5a1.4 1.4 0 0 1 0 2l-8.2 8.2Z"/></symbol>
@@ -35,47 +36,27 @@
   <symbol id="i-down" viewBox="0 0 24 24"><path d="m5 9 7 7 7-7"/></symbol>
   <symbol id="i-latest" viewBox="0 0 24 24"><path d="M12 4.5v15m-6.5-6.5 6.5 6.5 6.5-6.5"/></symbol>
   <symbol id="i-more" viewBox="0 0 24 24"><g fill="currentColor" stroke="none"><circle cx="5.5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="18.5" cy="12" r="1.8"/></g></symbol>
-  <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3.8 2.5 5.2 5.7.8-4.1 4 1 5.7-5.1-2.7-5.1 2.7 1-5.7-4.1-4 5.7-.8Z"/></symbol>
   <symbol id="i-star-on" viewBox="0 0 24 24"><path fill="currentColor" d="m12 3.8 2.5 5.2 5.7.8-4.1 4 1 5.7-5.1-2.7-5.1 2.7 1-5.7-4.1-4 5.7-.8Z"/></symbol>
   <symbol id="i-pen" viewBox="0 0 24 24"><path d="m4.5 15.5-1 5 5-1L20 8a1.6 1.6 0 0 0 0-2.2L18.2 4A1.6 1.6 0 0 0 16 4ZM13.5 6.5l4 4"/></symbol>
-  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 6.5h15M9.5 6V4.5a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1V6M6.5 6.5l.8 12a2 2 0 0 0 2 1.9h5.4a2 2 0 0 0 2-1.9l.8-12M10 10.5v6m4-6v6"/></symbol>
   <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11m-4.5-4 4.5 4.5 4.5-4.5M5 19.5h14"/></symbol>
-  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 8V7a2 2 0 0 1 2-2h3.7l2 2.5h7.3a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z"/></symbol>
   <symbol id="i-file" viewBox="0 0 24 24"><path d="M7 3.5h6.5L19 9v9.5a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-13a2 2 0 0 1 2-2ZM13.5 3.8V9H19M8.5 13h7m-7 3.5h4.5"/></symbol>
-  <symbol id="i-image" viewBox="0 0 24 24"><path d="M6 4.5h12A2.5 2.5 0 0 1 20.5 7v10a2.5 2.5 0 0 1-2.5 2.5H6A2.5 2.5 0 0 1 3.5 17V7A2.5 2.5 0 0 1 6 4.5ZM4 16.5l4.5-4.5 3.5 3.5 3-3 5 5M10.3 8.7a1.3 1.3 0 1 1-2.6 0 1.3 1.3 0 1 1 2.6 0"/></symbol>
-  <symbol id="i-camera" viewBox="0 0 24 24"><path d="M8.5 6.5 10 4.5h4l1.5 2h3a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2V8.5a2 2 0 0 1 2-2ZM15.5 12.5a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0"/></symbol>
   <symbol id="i-clip" viewBox="0 0 24 24"><path d="m19.5 11.5-8 8a5 5 0 0 1-7-7l8.5-8.5a3.4 3.4 0 0 1 4.8 4.8l-8.3 8.3a1.7 1.7 0 0 1-2.4-2.4l7.4-7.4"/></symbol>
   <symbol id="i-copy" viewBox="0 0 24 24"><path d="M10.5 8h7a2 2 0 0 1 2 2v8.5a2 2 0 0 1-2 2h-7a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2ZM15.5 8V5.5a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2V14a2 2 0 0 0 2 2h2"/></symbol>
   <symbol id="i-speaker" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5l4.5 4v-13l-4.5 4ZM15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a7.8 7.8 0 0 1 0 11"/></symbol>
   <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="2.5" fill="currentColor" stroke="none"/></symbol>
   <symbol id="i-retry" viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.4-5.5L19.5 9M19.5 4.5V9H15"/></symbol>
-  <symbol id="i-canvas" viewBox="0 0 24 24"><path d="M6 4.5h12A2.5 2.5 0 0 1 20.5 7v10a2.5 2.5 0 0 1-2.5 2.5H6A2.5 2.5 0 0 1 3.5 17V7A2.5 2.5 0 0 1 6 4.5ZM12 4.5v15M6.5 9h2.5m-2.5 3h2.5"/></symbol>
-  <symbol id="i-branch" viewBox="0 0 24 24"><path d="M7 8v8M7 13c0-3 10-1 10-5M9 5.5a2 2 0 1 1-4 0 2 2 0 1 1 4 0M9 18.5a2 2 0 1 1-4 0 2 2 0 1 1 4 0M19 5.5a2 2 0 1 1-4 0 2 2 0 1 1 4 0"/></symbol>
-  <symbol id="i-compare" viewBox="0 0 24 24"><path d="M5.5 4.5h3a1.5 1.5 0 0 1 1.5 1.5v12a1.5 1.5 0 0 1-1.5 1.5h-3A1.5 1.5 0 0 1 4 18V6a1.5 1.5 0 0 1 1.5-1.5ZM15.5 4.5h3A1.5 1.5 0 0 1 20 6v12a1.5 1.5 0 0 1-1.5 1.5h-3A1.5 1.5 0 0 1 14 18V6a1.5 1.5 0 0 1 1.5-1.5Z"/></symbol>
   <symbol id="i-globe" viewBox="0 0 24 24"><path d="M20.5 12a8.5 8.5 0 1 1-17 0 8.5 8.5 0 1 1 17 0M3.5 12h17M12 3.5c5 5 5 12 0 17c-5-5-5-12 0-17"/></symbol>
   <symbol id="i-book" viewBox="0 0 24 24"><path d="M12 6.5C10 5 7 4.5 3.5 4.5V18c3.5 0 6.5.5 8.5 2 2-1.5 5-2 8.5-2V4.5C17 4.5 14 5 12 6.5ZM12 6.5V20"/></symbol>
   <symbol id="i-tool" viewBox="0 0 24 24"><path d="M14.5 6.5a4 4 0 0 1 5-2.5l-2.5 2.5 1 2.5 2.5.5 0 0a4.3 4.3 0 0 1-5.8 3.2l-6.7 6.7a2 2 0 0 1-3-3l6.7-6.7a4.2 4.2 0 0 1 2.8-3.2Z"/></symbol>
   <symbol id="i-gear" viewBox="0 0 24 24"><path d="M10.3 3.5h3.4l.6 2.4 1.7 1 2.4-.7 1.7 3-1.8 1.7v2.2l1.8 1.7-1.7 3-2.4-.7-1.7 1-.6 2.4h-3.4l-.6-2.4-1.7-1-2.4.7-1.7-3 1.8-1.7v-2.2L3.9 9.2l1.7-3 2.4.7 1.7-1ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0"/></symbol>
   <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14A8.5 8.5 0 0 1 10 4a8.5 8.5 0 1 0 10 10Z"/></symbol>
   <symbol id="i-sun" viewBox="0 0 24 24"><path d="M16.2 12a4.2 4.2 0 1 1-8.4 0 4.2 4.2 0 1 1 8.4 0M12 2.8v1.7m0 15v1.7M2.8 12h1.7m15 0h1.7M5.5 5.5l1.2 1.2m10.6 10.6 1.2 1.2m-13 0 1.2-1.2M17.3 6.7l1.2-1.2"/></symbol>
-  <symbol id="i-person" viewBox="0 0 24 24"><path d="M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4.5 20c.5-4 3.5-6 7.5-6s7 2 7.5 6"/></symbol>
-  <symbol id="i-people" viewBox="0 0 24 24"><path d="M12.5 8.5a3.3 3.3 0 1 1-6.6 0 3.3 3.3 0 1 1 6.6 0M2.8 19c.3-3.5 2.8-5.2 6.4-5.2s6.1 1.7 6.4 5.2M15.5 5.5a3.2 3.2 0 0 1 0 6.1M17.5 14c2.2.6 3.5 2.3 3.7 5"/></symbol>
-  <symbol id="i-chart" viewBox="0 0 24 24"><path d="M5 19.5v-6m4.7 6v-11m4.6 11V11m4.7 8.5v-15"/></symbol>
-  <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M3 12.5h4L9.5 6l4.5 12 2.5-5.5H21"/></symbol>
   <symbol id="i-cube" viewBox="0 0 24 24"><path d="M12 3 4 7.3v9.4L12 21l8-4.3V7.3ZM4.3 7.5 12 11.7l7.7-4.2M12 11.7V21"/></symbol>
-  <symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 3.5v4.5m6-4.5v4.5M6.5 8h11v3.5a5.5 5.5 0 0 1-11 0ZM12 17v3.5"/></symbol>
   <symbol id="i-key" viewBox="0 0 24 24"><path d="M12.5 8.5a4.3 4.3 0 1 1-8.6 0 4.3 4.3 0 1 1 8.6 0M11.3 11.5l8.2 8M16.5 16.7l2.2-2.2"/></symbol>
-  <symbol id="i-database" viewBox="0 0 24 24"><path d="M4.5 6.2C4.5 4.7 7.9 3.5 12 3.5s7.5 1.2 7.5 2.7S16.1 8.9 12 8.9 4.5 7.7 4.5 6.2Zm0 0v11.6c0 1.5 3.4 2.7 7.5 2.7s7.5-1.2 7.5-2.7V6.2M4.5 12c0 1.5 3.4 2.7 7.5 2.7s7.5-1.2 7.5-2.7"/></symbol>
-  <symbol id="i-phone" viewBox="0 0 24 24"><path d="M9 3h6a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM11 18.2h2"/></symbol>
   <symbol id="i-info" viewBox="0 0 24 24"><path d="M20.5 12a8.5 8.5 0 1 1-17 0 8.5 8.5 0 1 1 17 0M12 11v5.5M12 7.7v.1"/></symbol>
   <symbol id="i-warn" viewBox="0 0 24 24"><path d="M12 4.2 3.3 19a.8.8 0 0 0 .7 1.2h16a.8.8 0 0 0 .7-1.2ZM12 10v4.5M12 17.3v.1"/></symbol>
   <symbol id="i-mic" viewBox="0 0 24 24"><path d="M9 6.5a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0ZM5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></symbol>
   <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19.5v-15M5.5 11 12 4.5 18.5 11"/></symbol>
-  <symbol id="i-spark" viewBox="0 0 24 24"><path d="M11 4c.8 4.8 2.7 6.7 7.5 7.5-4.8.8-6.7 2.7-7.5 7.5-.8-4.8-2.7-6.7-7.5-7.5C8.3 10.7 10.2 8.8 11 4ZM18.5 3.5c.3 1.6.9 2.2 2.5 2.5-1.6.3-2.2.9-2.5 2.5-.3-1.6-.9-2.2-2.5-2.5 1.6-.3 2.2-.9 2.5-2.5Z"/></symbol>
-  <symbol id="i-bulb" viewBox="0 0 24 24"><path d="M9.5 17.5c0-3-4-4.5-4-8.5a6.5 6.5 0 0 1 13 0c0 4-4 5.5-4 8.5ZM10 20.5h4"/></symbol>
-  <symbol id="i-code" viewBox="0 0 24 24"><path d="m7.5 7.5-4.5 4.5 4.5 4.5m9-9 4.5 4.5-4.5 4.5M13.7 5l-3.4 14"/></symbol>
-  <symbol id="i-lines" viewBox="0 0 24 24"><path d="M4.5 6.5h15M4.5 12h15M4.5 17.5h9"/></symbol>
-  <symbol id="i-gauge" viewBox="0 0 24 24"><path d="M5.5 18a8.5 8.5 0 1 1 13 0M12 13.5l3.5-4.5"/></symbol>
   <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12C4.5 8 8 6 12 6s7.5 2 9.5 6c-2 4-5.5 6-9.5 6s-7.5-2-9.5-6ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0"/></symbol>
 </svg>
 
@@ -85,7 +66,7 @@
     <button id="collapse" class="round" type="button" title="Hide sidebar" aria-label="Hide sidebar"><svg class="icon" aria-hidden="true"><use href="#i-sidebar"/></svg></button>
   </div>
   <div class="top">
-    <button id="newChat" type="button" title="New chat (Ctrl/⌘ + Shift + O)"><svg class="icon" aria-hidden="true"><use href="#i-compose"/></svg>New chat</button>
+    <button id="newChat" type="button" title="New chat (Ctrl/⌘ + Shift + O)">New chat</button>
     <div class="searchBox"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input id="search" aria-label="Search saved chats" type="search" placeholder="Search chats" enterkeyhint="search"></div>
     <div class="organize">
       <select id="chatFilter" aria-label="Filter chats">
@@ -108,7 +89,7 @@
     </div>
   </div>
   <div class="sideActions">
-    <button id="modelsBtn" type="button" title="Download and switch models"><svg class="icon" aria-hidden="true"><use href="#i-cube"/></svg>Models</button>
+    <button id="modelsBtn" type="button" title="Download and switch models">Models</button>
     <button id="accountBtn" type="button" hidden><span class="avatar" aria-hidden="true"></span><span class="who"></span></button>
   </div>
 </aside>
@@ -148,10 +129,10 @@
       <svg class="mark" aria-hidden="true" viewBox="0 0 46 48"><path fill-rule="evenodd" d="M12 5h22a12 12 0 0 1 12 12v9a12 12 0 0 1-12 12H20L8 48l2-10A12 12 0 0 1 0 26v-9A12 12 0 0 1 12 5ZM9 21.5a3.5 3.5 0 1 0 7 0 3.5 3.5 0 1 0-7 0M19.5 21.5a3.5 3.5 0 1 0 7 0 3.5 3.5 0 1 0-7 0M30 21.5a3.5 3.5 0 1 0 7 0 3.5 3.5 0 1 0-7 0"/></svg>
       <h2>How can I help?</h2>
       <div class="starters">
-        <button type="button" data-prompt="Help me write "><span class="tile orange"><svg class="icon" aria-hidden="true"><use href="#i-pen"/></svg></span><b>Write</b><small>An email, a post or a letter</small></button>
-        <button type="button" data-prompt="Brainstorm ideas for "><span class="tile yellow"><svg class="icon" aria-hidden="true"><use href="#i-bulb"/></svg></span><b>Brainstorm</b><small>Ideas for a plan or a name</small></button>
-        <button type="button" data-prompt="Help me write code to "><span class="tile indigo"><svg class="icon" aria-hidden="true"><use href="#i-code"/></svg></span><b>Code</b><small>A script, a fix or a review</small></button>
-        <button type="button" data-prompt="Summarize the key points of the following in bullet points.&#10;&#10;"><span class="tile green"><svg class="icon" aria-hidden="true"><use href="#i-lines"/></svg></span><b>Summarize</b><small>Key points of a long text</small></button>
+        <button type="button" data-prompt="Help me write "><b>Write</b><small>An email, a post or a letter</small></button>
+        <button type="button" data-prompt="Brainstorm ideas for "><b>Brainstorm</b><small>Ideas for a plan or a name</small></button>
+        <button type="button" data-prompt="Help me write code to "><b>Code</b><small>A script, a fix or a review</small></button>
+        <button type="button" data-prompt="Summarize the key points of the following in bullet points.&#10;&#10;"><b>Summarize</b><small>Key points of a long text</small></button>
       </div>
     </div>
     <div class="wrap" id="messages"></div>
@@ -171,7 +152,7 @@
         <input id="cameraInput" type="file" accept="image/*" capture="environment" hidden>
         <button id="docs" class="pill" type="button" aria-pressed="false"
                 title="Docs: the model may search your knowledge base (uploaded documents)"></button>
-        <label class="pill preset" title="Assistant: a saved preset with its own instructions"><svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg><select aria-label="Assistant" id="assistant"></select></label>
+        <label class="pill preset" title="Assistant: a saved preset with its own instructions"><select aria-label="Assistant" id="assistant"></select></label>
         <button aria-label="Voice input" id="micBtn" class="round" type="button" aria-pressed="false" hidden
                 title="Speak instead of typing (press again to stop). Your browser turns speech into text; Chrome and Edge use their makers' online speech service for this."><svg class="icon" aria-hidden="true"><use href="#i-mic"/></svg></button>
         <button id="send" class="primary" type="submit">Send</button>
@@ -192,26 +173,26 @@
         <div id="settingsError" class="error" role="alert" hidden></div>
         <section class="cells"><button type="button" class="row nav me" data-pane="account"><span class="avatar" aria-hidden="true"></span><span><b class="who">Account</b><small class="role"></small></span></button></section>
         <section class="cells">
-          <button type="button" class="row nav" data-pane="general"><span class="tile gray"><svg class="icon" aria-hidden="true"><use href="#i-gear"/></svg></span>General</button>
-          <button type="button" class="row nav" data-pane="answers"><span class="tile blue"><svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg></span>Answers</button>
-          <button type="button" class="row nav" data-pane="style"><span class="tile purple"><svg class="icon" aria-hidden="true"><use href="#i-lines"/></svg></span>Instructions and style</button>
-          <button type="button" class="row nav" data-pane="voice"><span class="tile pink"><svg class="icon" aria-hidden="true"><use href="#i-speaker"/></svg></span>Voice</button>
+          <button type="button" class="row nav" data-pane="general">General</button>
+          <button type="button" class="row nav" data-pane="answers">Answers</button>
+          <button type="button" class="row nav" data-pane="style">Instructions and style</button>
+          <button type="button" class="row nav" data-pane="voice">Voice</button>
         </section>
         <section class="cells">
-          <button type="button" class="row nav" id="modelsBtn2" data-admin hidden><span class="tile indigo"><svg class="icon" aria-hidden="true"><use href="#i-cube"/></svg></span>Models</button>
-          <button type="button" class="row nav" id="kbBtn" hidden><span class="tile orange"><svg class="icon" aria-hidden="true"><use href="#i-book"/></svg></span>Knowledge base</button>
-          <button type="button" class="row nav" id="toolsBtn" data-admin hidden><span class="tile gray"><svg class="icon" aria-hidden="true"><use href="#i-tool"/></svg></span>Tools</button>
-          <button type="button" class="row nav" data-pane="web" data-admin hidden><span class="tile teal"><svg class="icon" aria-hidden="true"><use href="#i-globe"/></svg></span>Web search and key</button>
-          <button type="button" class="row nav" data-pane="database" data-admin hidden><span class="tile indigo"><svg class="icon" aria-hidden="true"><use href="#i-database"/></svg></span>SQL Server</button>
-          <button type="button" class="row nav" id="connectBtn" data-admin hidden><span class="tile blue"><svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg></span>Connect an app</button>
-          <button type="button" class="row nav" data-pane="phone" data-admin hidden><span class="tile green"><svg class="icon" aria-hidden="true"><use href="#i-phone"/></svg></span>Phone access</button>
+          <button type="button" class="row nav" id="modelsBtn2" data-admin hidden>Models</button>
+          <button type="button" class="row nav" id="kbBtn" hidden>Knowledge base</button>
+          <button type="button" class="row nav" id="toolsBtn" data-admin hidden>Tools</button>
+          <button type="button" class="row nav" data-pane="web" data-admin hidden>Web search and key</button>
+          <button type="button" class="row nav" data-pane="database" data-admin hidden>SQL Server</button>
+          <button type="button" class="row nav" id="connectBtn" data-admin hidden>Connect an app</button>
+          <button type="button" class="row nav" data-pane="phone" data-admin hidden>Phone access</button>
         </section>
         <section class="cells">
-          <button type="button" class="row nav" id="usersBtn" hidden><span class="tile blue"><svg class="icon" aria-hidden="true"><use href="#i-people"/></svg></span>Users</button>
-          <button type="button" class="row nav" id="usageBtn"><span class="tile green"><svg class="icon" aria-hidden="true"><use href="#i-chart"/></svg></span>Usage</button>
-          <button type="button" class="row nav" data-pane="performance" data-admin hidden><span class="tile orange"><svg class="icon" aria-hidden="true"><use href="#i-gauge"/></svg></span>Performance</button>
-          <button type="button" class="row nav" id="selfCheckBtn" data-admin hidden title="Check the engine, models, disk space, backups and HTTPS"><span class="tile red"><svg class="icon" aria-hidden="true"><use href="#i-pulse"/></svg></span>Self-check</button>
-          <button type="button" class="row nav" data-pane="about"><span class="tile gray"><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg></span>About</button>
+          <button type="button" class="row nav" id="usersBtn" hidden>Users</button>
+          <button type="button" class="row nav" id="usageBtn">Usage</button>
+          <button type="button" class="row nav" data-pane="performance" data-admin hidden>Performance</button>
+          <button type="button" class="row nav" id="selfCheckBtn" data-admin hidden title="Check the engine, models, disk space, backups and HTTPS">Self-check</button>
+          <button type="button" class="row nav" data-pane="about">About</button>
         </section>
       </div>
     </nav>

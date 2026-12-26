@@ -551,9 +551,9 @@ $("input").addEventListener("paste", e => {
 $("attachBtn").onclick = () => {
   if (!matchMedia("(pointer: coarse)").matches || !(info.vision || $("ocrInput").checked)) return $("fileInput").click();
   openMenu($("attachBtn"), [
-    { label: "Photos", icon: "image", run: () => $("photoInput").click() },
-    { label: "Camera", icon: "camera", run: () => $("cameraInput").click() },
-    { label: "Files", icon: "folder", run: () => $("fileInput").click() }]);
+    { label: "Photos", run: () => $("photoInput").click() },
+    { label: "Camera", run: () => $("cameraInput").click() },
+    { label: "Files", run: () => $("fileInput").click() }]);
 };
 for (const id of ["fileInput", "photoInput", "cameraInput"])
   $(id).onchange = () => { addFiles([...$(id).files]); $(id).value = ""; };
