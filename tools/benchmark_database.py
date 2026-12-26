@@ -276,7 +276,8 @@ def ask(client, messages):
             if event.get("status") == "done":
                 files += event.get("files") or []
                 used.append(event.get("tool") or event.get("kind"))
-    return re.sub(r"(?s)<think>.*?</think>", "", text).strip(), files, used, round(time.monotonic() - start)
+    answer = re.sub(r"(?s)<think>.*?(</think>|$)", "", text).strip()
+    return answer or f"[no answer, only: {text[-1500:]!r}]", files, used, round(time.monotonic() - start)
 
 
 def main():

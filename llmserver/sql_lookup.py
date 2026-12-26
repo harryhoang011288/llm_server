@@ -6,6 +6,7 @@ make it do anything but read the tables that an admin picked."""
 import re
 import unicodedata
 from collections import Counter
+from contextlib import suppress
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -14,7 +15,7 @@ from office_tools._tables import MAX_CELLS, create
 from office_tools.analyze_table import _date_span, md_table, parse_where
 
 from . import state as shared
-from .sql_server import MOST, SHOWN, Source, short_names
+from .sql_server import MOST, SHOWN, Source, folded, quoted, short_names
 
 IN_FILE = 50_000          # rows in an Excel file
 SAMPLE = 500              # rows and values looked at for examples
@@ -26,11 +27,6 @@ BETWEEN = re.compile(r"(?<![\w.])(\[[^\]]+\]|(?!(?:and|or)\b)[\w.]+(?: (?!(?:and
 # Whole numbers that name something are written without separators: 2026, not 2,026.
 NAMES = re.compile(r"(?:(?<![^\W_])|(?<=[a-z])(?=[A-Z]))(?:id|no|nr|code|year|zip|phone|ma|so|nam|mã|số|năm)(?![^\W\d_])", re.I)
 TONES = "\u0300\u0301\u0303\u0309\u0323"
-
-
-def quoted(name):
-    """A name from the catalog for a SELECT. A percent sign would be a parameter's place otherwise."""
-    return "[" + name.replace("]", "]]").replace("%", "%%") + "]"
 
 
 def legacy(text):
@@ -45,12 +41,6 @@ def legacy(text):
             c = unicodedata.normalize("NFC", "".join(p for p in parts if p not in TONES)) + tone
         out.append(c)
     return "".join(out)
-
-
-def folded(text):
-    """Without capitals and accents: people type Ha Noi for Hà Nội."""
-    text = unicodedata.normalize("NFD", text.casefold().replace("đ", "d"))
-    return " ".join("".join(c for c in text if not unicodedata.combining(c)).split())
 
 
 def tidy(where):
@@ -257,9 +247,43 @@ class Lookup:
             for condition in self.conditions:
                 self.select.add(*condition)
         self.where = f" where {where}" if self.conditions else ""
+        if args["operation"] in ("total", "group") and args.get("column") in (None, "", "*"):
+            self.args = {**args, "column": self.amount(args)}
         self.limit = max(1, min(int(args.get("limit") or SHOWN), MOST))
         self.file = bool(args.get("excel"))
         self.descending = args.get("order") != "asc"
+
+    def amount(self, args):
+        """The column to add up, when the model gave it under columns or not at all. None to count rows."""
+        func, source, named = args.get("function"), self.source, []
+        for name in args.get("columns") or ():
+            with suppress(ValueError):
+                named.append(source.find(name))
+        groups = [source.find(args[k]) for k in ("by", "across") if args.get(k)]
+        named = [i for i in named if i not in groups]
+
+        def amounts(found):
+            return [i for i in found if source.fields[i].column.kind == "number" and not source.fields[i].column.key]
+        if func in ("min", "max", "count_distinct") and named:
+            return source.header[named[0]]
+        if amounts(named) and func != "count":
+            return source.header[amounts(named)[0]]
+        if func not in ("sum", "average"):
+            return None
+        own = amounts(source.own())
+        if len(own) == 1:
+            return source.header[own[0]]
+        if own:
+            raise ValueError(f'name the amount in column, such as "column": "{source.header[own[0]]}". Amounts: ' + ", ".join(source.header[i] for i in own[:20]))
+        raise ValueError(f"{source.name} has no amounts to add up. Tables: " + ", ".join(short_names(source.by_id.values()).values()))
+
+    def label(self, i):
+        """What a group is called: a number that stands for a row comes with that row's name, as in Lê Thu Hà (2)."""
+        shown, name = self.select.shown(i), self.source.name_of(i)
+        if name is None:
+            return shown, None
+        text = self.select.shown(name)
+        return f"CASE WHEN {text} IS NULL THEN CAST({shown} AS nvarchar(100)) ELSE CONCAT({text},N' (',{shown},N')') END", name
 
     def column(self, key, what=None):
         return self.source.find(self.args[key], what or key) if self.args.get(key) not in (None, "", "*") else None
@@ -339,8 +363,9 @@ class Lookup:
         inner, outer = self.select.measure(func, i)
         what = f"{func} of {self.source.header[i]}" if i is not None else "rows"
         title = self.source.header[by] + (f" ({period})" if period else "")
-        keys = f"{self.select.period(by, period)} AS k"
-        key_column = None if period else self.source.fields[by].column
+        label, named = (self.select.period(by, period), None) if period else self.label(by)
+        keys = f"{label} AS k"
+        key_column = None if period or named is not None else self.source.fields[by].column
 
         def name(v):
             return text_of(v, key_column and key_column._replace(key=True)) or "(empty)"
@@ -366,7 +391,8 @@ class Lookup:
         return text + (f"\n\nAll groups together: {text_of(total)}" if total is not None else "")
 
     def pivot(self, keys, across, inner, outer, func, i, title, name, period):
-        parts = f"(SELECT {keys},{self.select.shown(across)} AS a,{inner} AS v{self.select.body()}) q"
+        side, named = self.label(across)
+        parts = f"(SELECT {keys},{side} AS a,{inner} AS v{self.select.body()}) q"
         found = [a for a, in self.rows(f"SELECT DISTINCT TOP ({ACROSS + 1}) a FROM {parts} ORDER BY a")]
         if not found:
             return self.nothing()
@@ -375,7 +401,7 @@ class Lookup:
         rows = self.rows(f"SELECT TOP ({IN_FILE}) k,a,GROUPING(a),{outer},COUNT_BIG(*) FROM {parts} GROUP BY GROUPING SETS ((k,a),(k)) ORDER BY k")
         if len(rows) == IN_FILE:
             raise ValueError("too many groups. Filter them in where")
-        column = self.source.fields[across].column
+        column = None if named is not None else self.source.fields[across].column
         heads, lines, count = [text_of(a, column) or "(empty)" for a in found], {}, 0
         for k, a, together, value, n in rows:
             line = lines.setdefault(name(k), {})
@@ -404,6 +430,10 @@ class Lookup:
         cols = chosen or list(self.source.own())[:None if self.file else 8]
         if sort is not None and sort not in cols:
             cols = [sort, *cols[:None if chosen or self.file else 7]]
+        own = cols
+        # A customer's number says little, so the name goes beside it.
+        names = {c: n for c in cols if (n := self.source.name_of(c)) is not None and self.source.fields[n].path != self.source.fields[c].path}
+        cols = list(dict.fromkeys(x for c in cols for x in (c, names.get(c, c))))
         order = ""
         if sort is not None:
             order = f" ORDER BY {self.select.value(sort)} {'DESC' if self.descending else 'ASC'}"
@@ -421,9 +451,20 @@ class Lookup:
         shown = rows[:min(self.limit, 5) if self.file else self.limit]
         if count > len(shown):
             self.notes.append(f"showing {len(shown)} of {count:,} rows" + ("" if order else ", in no particular order"))
-        if not chosen and len(cols) < len(self.source.own()):
-            self.notes.append("more columns: " + ", ".join(self.source.header[i] for i in self.source.own() if i not in cols))
+        self.lead_on(count)
+        if not chosen and len(own) < len(self.source.own()):
+            self.notes.append("more columns: " + ", ".join(self.source.header[i] for i in self.source.own() if i not in own))
         return f"{self.head(count)}\n\n" + md_table(header, [[text_of(v, c) for v, c in zip(r, columns)] for r in shown])
+
+    def lead_on(self, count):
+        """Where to go from a customer to the orders. Small models stop at the first table otherwise."""
+        this, own = self.source.table, len(self.source.own())
+        behind = [t for t in self.source.by_id.values() if any(link.table == this.id for link in t.links)]
+        i, op, value = next(((i, op, value) for i, op, value in self.conditions if i < own), (None, None, None))
+        if behind and count <= 5 and op in ("=", "contains", "starts", "in"):
+            names = short_names(self.source.by_id.values())
+            self.notes.append(f"for the {' or '.join(names[t.id] for t in behind)} of {'this row' if count == 1 else 'these rows'}, use that table with "
+                              f"where {self.source.name}.{self.source.header[i]} {'starts with' if op == 'starts' else op} {value}")
 
     def save(self, header, rows, count):
         """The Excel file, with every row and not only those the model sees."""

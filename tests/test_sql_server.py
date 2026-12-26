@@ -249,6 +249,77 @@ def test_unclear_filters_are_refused(database, where, problem):
         sql_lookup.Lookup(None, [CUSTOMERS, ORDERS], dict(operation="rows", table="Orders", where=where), None)
 
 
+# ---------------------------------------------------------------- calls as a small model makes them (tools/benchmark_database.py)
+class Sent:
+    """Takes the place of the database: keeps what is sent, and finds nothing."""
+
+    def __init__(self):
+        self.sql = []
+
+    def rows(self, sql, params=()):
+        self.sql.append(sql)
+        return [(None, 1, 1)] if "SUM(v),COUNT_BIG(*),COUNT_BIG(v)" in sql else [(0,)] if sql.startswith("SELECT COUNT_BIG(CASE") else []
+
+
+def looked_up(**args):
+    db = Sent()
+    lookup = sql_lookup.Lookup(db, [NAMED_CUSTOMERS, ORDERS], args, None)
+    return lookup, lookup.run(), db.sql
+
+
+NAMED_CUSTOMERS = CUSTOMERS._replace(columns=(*CUSTOMERS.columns, Column("TenKH", "nvarchar")))
+
+
+@pytest.mark.parametrize("args", [dict(columns=["OrderId", "Total"], function="sum"), dict(columns=["Total"]), dict(function="sum"), dict(column="Total")])
+def test_the_amount_can_stand_in_the_wrong_place(args):
+    assert "SUM(v)" in looked_up(operation="group", table="Orders", by="CustomerId", **args)[2][0]
+
+
+def test_an_amount_is_not_guessed():
+    two = ORDERS._replace(columns=(*ORDERS.columns, Column("Fee", "money")))
+    with pytest.raises(ValueError, match='such as "column": "Total". Amounts: Total, Fee'):
+        sql_lookup.Lookup(None, [CUSTOMERS, two], dict(operation="total", table="Orders", function="sum"), None)
+    with pytest.raises(ValueError, match="Customers has no amounts to add up. Tables: Customers, Orders"):
+        sql_lookup.Lookup(None, [CUSTOMERS, ORDERS], dict(operation="total", table="Customers", function="average"), None)
+    assert "COUNT_BIG(v)" in looked_up(operation="total", table="Orders", function="count", columns=["OrderId"])[2][0]
+
+
+def test_a_number_comes_with_its_name():
+    sql = looked_up(operation="group", table="Orders", by="CustomerId", column="Total")[2][0]
+    assert "CONCAT(CAST(t1.[TenKH] AS nvarchar(4000)),N' (',t0.[CustomerId],N')')" in sql
+    source = sql_server.Source(ORDERS, [NAMED_CUSTOMERS, ORDERS])
+    assert source.header[source.name_of(source.find("CustomerId"))] == source.header[source.name_of(source.find("Customers.CustomerId"))] == "Customers.TenKH"
+    assert source.name_of(source.find("OrderId")) is None and source.name_of(source.find("Total")) is None
+
+
+def test_the_way_from_a_customer_to_the_orders():
+    lookup = looked_up(operation="rows", table="Customers", where="TenKH = Lê Thị Bình")[0]
+    lookup.lead_on(1)
+    assert lookup.notes[-1] == "for the Orders of this row, use that table with where Customers.TenKH = Lê Thị Bình"
+
+
+def test_few_values_are_named():
+    rows = [("Paid", "A", "a; b")] * 5 + [("Unpaid", "B", None)] * 4 + [(None, "C", "c")]
+    table = Table("dbo", "Bills", (Column("Id", "int", key=True), Column("Status", "nvarchar"), Column("Name", "nvarchar"), Column("Odd", "nvarchar")))
+    many = rows + [("Paid", f"N{i}", "a; b") for i in range(9)]
+    session = sql_server.Session(None, repr)
+    session.rows = lambda sql: many
+    described, = session.described([table])
+    assert [c.values for c in described.columns] == [(), ("Paid", "Unpaid"), (), ()]       # a text with a ; in it stays out
+    assert "Status (Paid/Unpaid), Name" in sql_tool.in_words([described])
+
+    def slow(sql):
+        raise ValueError("longer than 20 seconds")
+    session.rows = slow
+    assert session.described([described]) == [table]
+
+
+def test_the_example_uses_the_real_names():
+    text = sql_tool.in_words([NAMED_CUSTOMERS, ORDERS])
+    assert '"table": "Orders" with "by": "Customers.TenKH" or "where": "Customers.TenKH = ..."' in text
+    assert "linked" not in sql_tool.in_words([CUSTOMERS])
+
+
 def test_only_select_is_sent():
     sent = []
     cursor = SimpleNamespace(execute=lambda *a: sent.append(a), fetchall=lambda: [])

@@ -6,6 +6,8 @@ later, and whatever a question does is rolled back."""
 import os
 import re
 import threading
+import time
+import unicodedata
 from collections import Counter
 from contextlib import contextmanager, suppress
 from typing import NamedTuple
@@ -17,6 +19,9 @@ MAX_TABLES = 40
 LOGIN_SECONDS, QUERY_SECONDS = 8, 20
 HOPS = 3                     # Order lines > Orders > Customers > Regions
 SHOWN, MOST = 20, 100        # rows and groups in the chat
+FEW = 6                      # A column with so few texts, such as a status, is described with them
+PLAIN = re.compile(r"[^\W_][\w .+&-]{0,23}")
+NAMED = re.compile(r"name|title|label|desc|^ten|_ten|hoten|^mo ?_?ta", re.I)
 KINDS = {
     **dict.fromkeys("bigint int smallint tinyint decimal numeric money smallmoney float real".split(), "number"),
     **dict.fromkeys("date datetime datetime2 smalldatetime datetimeoffset".split(), "date"),
@@ -63,6 +68,7 @@ class Column(NamedTuple):
     type: str
     long: bool = False    # may hold more than 4,000 characters
     key: bool = False     # a number that names a row. It is written without separators
+    values: tuple = ()    # the texts in it, if they are few
 
     @property
     def kind(self):
@@ -97,6 +103,22 @@ class Field(NamedTuple):
     column: Column
 
 
+def quoted(name):
+    """A name from the catalog for a SELECT. A percent sign would be a parameter's place otherwise."""
+    return "[" + name.replace("]", "]]").replace("%", "%%") + "]"
+
+
+def folded(text):
+    """Without capitals and accents: people type Ha Noi for Hà Nội."""
+    text = unicodedata.normalize("NFD", text.casefold().replace("đ", "d"))
+    return " ".join("".join(c for c in text if not unicodedata.combining(c)).split())
+
+
+def naming(table):
+    """The column that says in words what a row is, such as Name or TenKH. None without one."""
+    return next((c for c in table.columns if c.kind == "text" and not c.long and NAMED.search(folded(c.name))), None)
+
+
 class Source:
     """A table with its own columns and those of the tables it points to, such as Customers.City for Orders."""
 
@@ -129,6 +151,15 @@ class Source:
             if "ambiguous" in str(exc):  # that word keeps the model from trying again
                 raise ValueError(str(exc).replace("ambiguous " + what, f"more than one {what} fits", 1)) from None
             raise
+
+    def name_of(self, i):
+        """The column that names what a number stands for: Employees.Name for EmployeeId. None if there is none."""
+        path, column = self.fields[i]
+        table = self.by_id[path[-1].table] if path else self.table
+        link = next((x for x in table.links if x.column == column.name), None)
+        target = (self.by_id[link.table], (*path, link)) if link else (table, path) if column.key else None
+        name = target and naming(target[0])
+        return next((n for n, f in enumerate(self.fields) if name and f == (target[1], name)), None)
 
     def plain(self, text):
         """Orders.Total -> Total, for the table asked about."""
@@ -221,6 +252,26 @@ class Session:
             out.append(Table(schema, table, tuple(c._replace(key=c.key or c.name in own) for c in columns), tuple(links.get(oid, ()))))
         return out
 
+    def described(self, tables):
+        """The tables with the few texts that a column holds, such as Paid and Unpaid. A filter is right more often with them."""
+        end, out = time.monotonic() + 2 * QUERY_SECONDS, []
+        for t in tables:
+            texts = [c for c in t.columns if c.kind == "text" and not c.long and not c.key]
+            keys = [c for c in t.columns if c.key][:1]
+            rows = []
+            if texts and time.monotonic() < end:
+                order = f" ORDER BY {quoted(keys[0].name)} DESC" if keys else ""       # the newest rows, most of the time
+                with suppress(ValueError, Unavailable):     # a slow view goes without
+                    rows = self.rows(f"SELECT TOP (2000) {','.join(f'CAST({quoted(c.name)} AS nvarchar(100))' for c in texts)}"
+                                     f" FROM {quoted(t.schema)}.{quoted(t.name)}{order}")
+            few = {}
+            for n, c in enumerate(texts):
+                found = Counter(unicodedata.normalize("NFC", r[n]).strip() for r in rows if r[n])
+                if 0 < len(found) <= FEW and len(rows) >= 3 * len(found) and all(PLAIN.fullmatch(v) for v in found):
+                    few[c.name] = tuple(v for v, _ in found.most_common())
+            out.append(t._replace(columns=tuple(c._replace(values=few.get(c.name, ())) for c in t.columns)))
+        return out
+
 
 class SqlServer:
     """The saved connection. There is none until an admin has picked tables under Settings > SQL Server."""
@@ -233,7 +284,7 @@ class SqlServer:
 
     def _known(self):
         try:
-            return [Table(schema, name, tuple(Column(*c) for c in columns), tuple(Link(*x) for x in links))
+            return [Table(schema, name, tuple(Column(*c[:4], tuple(c[4]) if len(c) > 4 else ()) for c in columns), tuple(Link(*x) for x in links))
                     for schema, name, columns, links in self.settings.get("known", ())]
         except (TypeError, ValueError):
             return []
@@ -307,8 +358,9 @@ class SqlServer:
             if problem := db.writes(chosen):
                 raise ValueError(problem)
             tables = db.tables(chosen)
-        if missing := set(chosen) - {t.id for t in tables}:
-            raise ValueError("This login can't read " + ", ".join(sorted(missing)))
+            if missing := set(chosen) - {t.id for t in tables}:
+                raise ValueError("This login can't read " + ", ".join(sorted(missing)))
+            tables = db.described(tables)
         self._keep({**s, "tables": chosen}, tables)
 
     def _keep(self, settings, tables):
@@ -338,14 +390,16 @@ class SqlServer:
             tables = db.tables(s["tables"])
             if not tables:
                 raise Unavailable("The login can't read any of the picked tables any more.")
-            if tables != self.known and self.settings is s:
-                self._keep(s, tables)
+            if tables != [t._replace(columns=tuple(c._replace(values=()) for c in t.columns)) for t in self.known] and self.settings is s:
+                self._keep(s, db.described(tables))
             yield db, tables
 
     def status(self):
         """For the self-check: what is wrong with the connection, "" if nothing."""
         try:
-            with self.asking():
+            with self.asking() as (db, tables):
+                if self.ready:
+                    self._keep(self.settings, db.described(tables))    # new values since the tables were picked
                 return ""
         except (Unavailable, ValueError) as exc:
             return getattr(exc, "detail", str(exc))

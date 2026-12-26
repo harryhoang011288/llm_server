@@ -44,14 +44,14 @@ jobs:
           PYTHONUTF8: "1"
 
   model:
-    name: a real 4B model asks, part ${{ matrix.part }} of 4
+    name: a real 4B model asks, part ${{ matrix.part }} of 8
     if: github.event_name != 'pull_request'
     runs-on: windows-2025
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4]
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -82,4 +82,4 @@ jobs:
           PYTHONUTF8: "1"
         run: |
           python tools/benchmark_database.py --llama-server "$(find "$PWD/model/engine" -name llama-server.exe | head -1)" \
-            --model model/model.gguf --part ${{ matrix.part }}/4 --output answers.json
+            --model model/model.gguf --part ${{ matrix.part }}/8 --output answers.json
