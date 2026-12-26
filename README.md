@@ -1069,6 +1069,8 @@ Microsoft SQL Server (2012 or newer). “Export the unpaid orders to Excel” ma
   view in SQL Server and pick the view.
 - **Names help:** a small model finds its way by the names of tables and columns, such as `Customers.Name` or `HoaDon.NgayLap`. For names
   like `T01.C07`, make a view with clear ones. When the values of a status change, open **Self-check** once, and the model knows the new ones.
+- **Web search:** switch it off in the chat for questions about your customers or staff. Asked for something that the tables don't hold, a small
+  model may search the web for the person's name.
 - **What keeps it reading:** the model can't write SQL. It fills in a form (table, column, filter), and the server builds one `SELECT`
   from it. A login that may change one of those tables, or do more than read in the database or on the server, is refused, also
   later when somebody gives it more rights. So text inside a table can't make it do more. A question ends after 20 seconds and waits at most 5 for a locked table.

@@ -320,6 +320,9 @@ class Lookup:
                     return self.source.header[i]
         raise ValueError(f"by is missing: the column to group by. Columns: {', '.join(self.source.header[:40])}")
 
+    def amounts(self, found):
+        return [i for i in found if self.source.fields[i].column.kind == "number" and not self.source.fields[i].column.key]
+
     def amount(self, args):
         """The column to add up, when the model gave it under columns or not at all. None to count rows."""
         func, source, named = args.get("function"), self.source, []
@@ -327,10 +330,7 @@ class Lookup:
             with suppress(ValueError):
                 named.append(source.find(name))
         groups = [source.find(args[k]) for k in ("by", "across") if args.get(k)]
-        named = [i for i in named if i not in groups]
-
-        def amounts(found):
-            return [i for i in found if source.fields[i].column.kind == "number" and not source.fields[i].column.key]
+        named, amounts = [i for i in named if i not in groups], self.amounts
         if func in ("min", "max", "count_distinct") and named:
             return source.header[named[0]]
         if amounts(named) and func != "count":
@@ -437,12 +437,16 @@ class Lookup:
             self.notes.append(f"{len(source.own()) - len(shown)} more columns: " + ", ".join(source.header[i] for i in source.own()[60:160]))
         return f"{self.head(count)}\n\n" + md_table(["Column", "Kind", f"Examples from {len(rows)} rows"], out)
 
+    def measured(self, func, i):
+        """The figure, the number of rows, and how many of them have a value."""
+        inner, outer = self.select.measure(func, i)
+        return self.rows(f"SELECT {outer},COUNT_BIG(*),COUNT_BIG(v) FROM (SELECT {inner} AS v{self.select.body()}) q")[0]
+
     def total(self):
         func, i = self.args.get("function") or ("sum" if self.args.get("column") else "count"), self.column("column")
         if i is None and func != "count":
             raise ValueError(f"column is missing: which column to {func}? Columns: {', '.join(self.source.header[:40])}")
-        inner, outer = self.select.measure(func, i)
-        value, count, filled = self.rows(f"SELECT {outer},COUNT_BIG(*),COUNT_BIG(v) FROM (SELECT {inner} AS v{self.select.body()}) q")[0]
+        value, count, filled = self.measured(func, i)
         if not count:
             return self.nothing()
         if filled < count and func != "count":
@@ -450,7 +454,11 @@ class Lookup:
         what = f"{func} of {self.source.header[i]}" if i is not None else "number of rows"
         self.shares(i is None)
         self.bare(func, i)
-        return f"{self.head(count)}\n\n{what}: **{self.figure(func, i, value) or 'none'}**"
+        text = f"{self.head(count)}\n\n{what}: **{self.figure(func, i, value) or 'none'}**"
+        own = self.amounts(self.source.own())
+        if i is None and not self.args.get("function") and len(own) == 1:      # asked for "the total" only
+            text += f"\nsum of {self.source.header[own[0]]}: **{self.say(self.measured('sum', own[0])[0]) or 'none'}**"
+        return text
 
     def shares(self, always):
         """The rows by their status, if there is one. Asked for the overdue bills, small models forget that most are paid.

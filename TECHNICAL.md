@@ -1589,6 +1589,7 @@ their columns and links; from about 3,000 characters on, only the names, and `de
   counted without a look at their status, the way from a customer to the orders.
 - **Names stay inside:** a name that a filter found in a naming column (`Customers.Name`) isn't sent to a search engine in the same reply,
   unless the member's words ask for the web (`ToolContext.inside`, `lookups.WebSearch`). The 4B searched the web for an employee's salary.
+  A search before the first question to the database isn't held back: the server doesn't know the name yet.
 - **The login** is checked when it is saved and before every question (`Session.writes()`): a right on the server, the database or a picked table
   that isn't on the list of harmless ones (`READING`), or a role such as `db_datawriter`, refuses it. The rest is in depth: only picked
   tables are named, the transaction is rolled back, a question ends after 20 s, on SQL Server too, and waits 5 s at most for a lock.
@@ -3061,7 +3062,8 @@ questions. An answer is right when it holds the known figures and names, and non
 | 3 | 29 of 32 | The total of two years under one year's months, amounts a thousand times larger in Vietnamese, lines of bills called bills |
 | 4 | 33 of 33 | One answer put a $ in front of the amounts |
 | 5 | 29 of 32 | A `SELECT` inside the filter, a table of 40 rows typed into `make_file` for more than ten minutes, overdue bills listed instead of counted |
-| 6 | ROUND6 |
+| 6 | 25 of 29 | `Count` as a column, Đà Nẵng for "can tho", a total asked for without saying of what, the web searched for an employee before the tables |
+| 7 | ROUND7 |
 
 - **Rounds:** the temperature is 0.7, so the same questions go another way each time: expect a wrong answer now and then, and check
   a figure that matters. Questions that a round didn't reach aren't counted.

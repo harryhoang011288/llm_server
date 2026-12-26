@@ -317,6 +317,12 @@ def test_a_filter_with_another_value_than_the_question(asked, where, noted):
     assert ("the question names Cần Thơ, not Đà Nẵng" in text) == noted
 
 
+def test_a_total_without_a_function_is_both():
+    text = looked_up(operation="total", table="Orders", where="2025")[1]
+    assert "number of rows: **" in text and "sum of Total: **" in text
+    assert "sum of" not in looked_up(operation="total", table="Orders", function="count")[1] + looked_up(operation="total", table="Customers")[1]
+
+
 def test_counting_needs_no_column():
     assert "number of rows" in looked_up(operation="total", table="Orders", function="count", column="Count")[1]
     with pytest.raises(ValueError, match="no column 'PaidDate'"):
