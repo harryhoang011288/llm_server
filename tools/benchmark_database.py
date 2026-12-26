@@ -21,6 +21,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
+PATIENCE = 600     # seconds for one answer. A processor needs one to five minutes
 TODAY = dt.date.today()
 YEAR = TODAY.year
 TOWNS = ["Hà Nội", "Hồ Chí Minh", "Đà Nẵng", "Cần Thơ", "Hải Phòng"]
@@ -265,6 +266,9 @@ def ask(client, messages):
     text, files, used, start = "", [], [], time.monotonic()
     with client.stream("POST", "/v1/chat/completions", json=body) as r:
         for line in r.iter_lines():
+            if time.monotonic() - start > PATIENCE:
+                text += f"\n[stopped after {PATIENCE} seconds]"
+                break
             if not line.startswith("data: {"):
                 continue
             j = json.loads(line[6:])
