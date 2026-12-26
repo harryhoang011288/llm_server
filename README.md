@@ -633,6 +633,37 @@ original messages, returned output and matching function results in `input`.
 The [Responses API guide](TECHNICAL.md#stateless-responses) covers structured
 output, streaming, function calls and limitations.
 
+## Sending bursts from one application
+
+Share a single `PacedClient` from the source checkout across the asyncio workers
+that send to one server. It keeps at most eight HTTP calls in flight, including
+open streams. Up to 64 more calls can wait locally within 64 MiB of encoded
+request bodies. Tune these limits for the workload. For multiple processes,
+divide the concurrency budget between them or send through a single producer.
+
+```python
+import asyncio
+import httpx
+from tools.paced_client import PacedClient
+
+async def main():
+    async with httpx.AsyncClient(base_url="http://127.0.0.1:8000") as http:
+        sender = PacedClient(http, limit=8)
+        async def ask(prompt):
+            body = {"messages": [{"role": "user", "content": prompt}]}
+            async with sender.stream(body, timeout=60) as response:
+                await response.aread()
+                return response.raise_for_status().json()
+        return await asyncio.gather(*(ask(f"Explain {n} squared") for n in range(12)))
+
+asyncio.run(main())
+```
+
+The timeout includes local waiting and reading the response. For streaming
+set `stream` in the JSON and consume the events inside the block. Cancel the
+task to release its place. `LocalQueueFull` means nothing was sent. A timeout
+after dispatch may leave the result unknown. Check before repeating a write.
+
 ## Web Chat and background work
 
 Web Chat uses the application API under `/app/v1`. Existing OpenAI, Ollama and MCP
