@@ -48,28 +48,38 @@ def database(monkeypatch):
     return found
 
 
-@pytest.mark.parametrize("error,tries", [
-    ((20002, b"Adaptive Server connection failed"), 2), ((18456, b"Cannot open database \"Shop\" requested by the login."), 2), ((18456, b"Login failed for user"), 1)])
-def test_a_connection_that_breaks_off_is_tried_once_more(driver, monkeypatch, error, tries):
+@pytest.mark.parametrize("error,waits", [
+    ((20002, b"Adaptive Server connection failed"), True), ((18456, b"Cannot open database \"Shop\" requested by the login."), True), ((18456, b"Login failed for user"), False)])
+def test_a_connection_that_breaks_off_is_tried_again(driver, monkeypatch, error, waits):
+    """In two of eight rounds with a real SQL Server, one more try after a second came too early for a database that was asleep."""
     import pymssql
     database, connect, tried = SqlServer(None), pymssql.connect, []
     database.save(GIVEN)
 
     def broken(**given):
         tried.append(given)
-        if len(tried) == 1 or always:
+        now[0] += seconds
+        if len(tried) < good:
             raise pymssql.OperationalError(error)
         return connect(**given)
+
+    def ask():
+        with database.asking():
+            pass
     monkeypatch.setattr(pymssql, "connect", broken)
-    monkeypatch.setattr(sql_server.time, "sleep", lambda seconds: None)
-    for always in (False, True):
-        tried.clear()
-        try:
-            with database.asking():
-                assert tries == 2 and not always
-        except Unavailable:
-            assert tries == 1 or always
-        assert len(tried) == tries
+    monkeypatch.setattr(sql_server.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(sql_server.time, "sleep", lambda pause: now.append(now.pop() + pause))
+    # Refused at once: up to four tries. No answer for 8 seconds: a question tries once more, the settings page doesn't.
+    for use, seconds, most in ((ask, 0, 4), (ask, 8, 2), (lambda: database.save(GIVEN), 0, 4), (lambda: database.check(GIVEN), 0, 4), (lambda: database.check(GIVEN), 8, 1)):
+        for good in (1, 2, 4, 9):
+            now = [100.0]
+            tried.clear()
+            try:
+                use()
+                assert good == 1 or waits and good <= most
+            except Unavailable:
+                assert good > (most if waits else 1)
+            assert len(tried) == min(good, most if waits else 1) and now[0] <= 118
 
 
 # ---------------------------------------------------------------- the settings
@@ -285,7 +295,7 @@ def test_two_links_to_one_table():
 @pytest.mark.parametrize("where,problem", [
     ("Total > 25.000", "read in two ways. Write 25000 or 25"), ("Total > many", "compare it with a plain number"), ("Total > 5%", "plain number"),
     ("OrderDate > 5/1/2026", "YYYY-MM-DD"), ("OrderDate = yesterday", "YYYY-MM-DD"), ("Paid = maybe", "yes or no"), ("Paid > 1", "yes or no"),
-    ("Nothing = 1", "no column"), ("Total", "can't read the condition"), ("Total = 1 or Total = 2", "'or' isn't supported"), ("Customers.City in ()", "list the values")])
+    ("Nothing = 1", "no column"), ("Total", "can't read the condition"), ("Total = 1 or OrderId = 2", "'or' isn't supported"), ("Customers.City in ()", "list the values")])
 def test_unclear_filters_are_refused(database, where, problem):
     with pytest.raises(ValueError, match=problem):
         sql_lookup.Lookup(None, [CUSTOMERS, ORDERS], dict(operation="rows", table="Orders", where=where), None)
@@ -308,18 +318,48 @@ class Sent:
         return [(None, 1, 1)] if ",COUNT_BIG(*),COUNT_BIG(v) FROM (" in sql else [(0,)] if sql.startswith("SELECT COUNT_BIG(CASE") else []
 
 
-def looked_up(**args):
+def looked_up(asked="", tables=(), **args):
     db = Sent()
-    lookup = sql_lookup.Lookup(db, [NAMED_CUSTOMERS, ORDERS], args, None)
+    lookup = sql_lookup.Lookup(db, tables or [NAMED_CUSTOMERS, ORDERS], args, ToolContext(None, None, asked) if asked else None)
     return lookup, lookup.run(), db.sql
 
 
 NAMED_CUSTOMERS = CUSTOMERS._replace(columns=(*CUSTOMERS.columns, Column("TenKH", "nvarchar")))
+PRODUCTS = Table("dbo", "SanPham", (Column("MaSP", "int", key=True), Column("TenSP", "nvarchar"), Column("DonGia", "money"), Column("NgayNhap", "date")))
+LINES = Table("dbo", "OrderLines", (Column("LineId", "int", key=True), Column("OrderId", "int", key=True), Column("MaSP", "int", key=True), Column("Quantity", "int"),
+                                    Column("Price", "money")), (Link("OrderId", "dbo.Orders", "OrderId"), Link("MaSP", "dbo.SanPham", "MaSP")))
+SHOP = [NAMED_CUSTOMERS, LINES, ORDERS, PRODUCTS]
 
 
 @pytest.mark.parametrize("args", [dict(columns=["OrderId", "Total"], function="sum"), dict(columns=["Total"]), dict(function="sum"), dict(column="Total")])
 def test_the_amount_can_stand_in_the_wrong_place(args):
     assert "SUM(v)" in looked_up(operation="group", table="Orders", by="CustomerId", **args)[2][0]
+
+
+@pytest.mark.parametrize("asked, function, column", [
+    ("So sánh doanh thu quý 2 và quý 3", "sum", "ThanhTien"), ("Revenue by order?", None, "ThanhTien"), ("Doanh thu là bao nhiêu?", None, "ThanhTien"), ("How many units did we sell?", "sum", "SoLuong"),
+    ("Bán được số lượng bao nhiêu?", "sum", "SoLuong"), ("How many orders brought in money?", None, None), ("Có bao nhiêu đơn có doanh thu?", None, None), ("Total?", "sum", "")])
+def test_the_question_names_the_amount(asked, function, column):
+    """The 4B left the column out and gave up after "name the amount in column"."""
+    lines = Table("dbo", "ChiTiet", (Column("MaCT", "int", key=True), Column("MaHD", "int", key=True), Column("SoLuong", "int"), Column("DonGia", "money"), Column("ThanhTien", "money")))
+    if column == "":
+        with pytest.raises(ValueError, match="name the amount in column"):
+            looked_up(asked, [lines], operation="group", table="ChiTiet", by="MaHD", function=function)
+    else:
+        assert looked_up(asked, [lines], operation="group", table="ChiTiet", by="MaHD", function=function)[0].args["column"] == column
+
+
+def test_which_one_sold_least_is_asked_of_the_sums():
+    least = dict(operation="top", table="OrderLines", column="Quantity", function="min", order="asc")
+    for args in (least, {**least, "operation": "group", "by": "SanPham.TenSP"}):
+        lookup, text, _ = looked_up("Sản phẩm nào bán được ít nhất theo số lượng?", SHOP, **{**args, "columns": ["Quantity"]})
+        assert lookup.args["function"] == "sum" and lookup.args["operation"] == "group"
+    assert looked_up("Smallest order line of each product", SHOP, **{**least, "operation": "group", "by": "SanPham.TenSP"})[0].args["function"] == "min"
+
+
+def test_a_date_is_not_added_up():
+    lookup = looked_up("Doanh thu theo quý", operation="group", table="Orders", column="OrderDate", function="sum", by="OrderDate", period="quarter")[0]
+    assert (lookup.args["column"], lookup.args["period"]) == ("Total", "quarter")
 
 
 def test_a_period_is_not_dropped():
@@ -333,6 +373,136 @@ def test_a_period_is_not_dropped():
 def test_the_best_of_a_group_is_a_group(operation):
     """Asked for the product that sells best, the 4B wrote top with by, and got the largest single line."""
     assert "GROUP BY k ORDER BY f DESC" in looked_up(operation=operation, table="Orders", by="CustomerId", column="Total", limit=1)[2][0]
+
+
+@pytest.mark.parametrize("asked,column,by", [
+    ("Sản phẩm nào bán chạy nhất?", "Quantity", "SanPham.TenSP"), ("Which order line is the largest?", "Quantity", None), ("What was the largest order?", "Quantity", None),
+    ("Which sản phẩm costs most?", "Price", None), ("Which customers buy most?", "Quantity", "Customers.TenKH"), ("Which city buys most?", "Quantity", "City"),
+    ("Tháng nào bán chạy nhất?", "Quantity", "Orders.OrderDate"), ("Show the 5 largest", "Quantity", None), ("", "Quantity", None)])
+def test_the_best_product_is_not_the_largest_line(asked, column, by):
+    lookup, text, sql = looked_up(asked, SHOP, operation="top", table="OrderLines", column=column, limit=1)
+    assert lookup.args["operation"] == ("group" if by else "top") and (not by or lookup.args["by"].endswith(by) and "SUM(v)" in sql[0] and "added up for each" in text)
+
+
+@pytest.mark.parametrize("asked,args,order", [
+    ("Which product sold least?", dict(limit=1), "ELSE 0 END, f, k"), ("Which product sold least?", dict(order="desc", limit=1), "ELSE 0 END, f, k"),
+    ("Sản phẩm bán ít nhất?", dict(order="desc"), "f DESC, k"), ("Which product sold most?", dict(order="asc", limit=3), "f DESC, k"), ("By product", dict(order="asc"), "ELSE 0 END, f, k")])
+def test_the_lowest_comes_first_when_asked_for(asked, args, order):
+    assert looked_up(asked, SHOP, operation="group", table="OrderLines", by="SanPham.TenSP", column="Quantity", **args)[2][0].endswith(order)
+
+
+def test_lines_have_the_date_of_their_order():
+    for args in (dict(where="2026"), dict(where="quý 2 2026")):
+        lookup, _, sql = looked_up("", SHOP, operation="total", table="OrderLines", column="Quantity", **args)
+        assert lookup.source.header[lookup.conditions[0][0]] == "Orders.OrderDate" and "JOIN [dbo].[Orders]" in sql[0]       # not the day a product came in
+    assert looked_up("", SHOP, operation="group", table="OrderLines", column="Quantity", period="month")[0].args["by"] == "Orders.OrderDate"
+
+
+@pytest.mark.parametrize("by,period", [("quarter", "quarter"), ("Tháng", "month"), ("YEAR(OrderDate)", "year"), ("DATEPART(quarter, OrderDate)", "quarter")])
+def test_a_group_by_a_part_of_a_date(by, period):
+    assert {k: looked_up(operation="group", table="Orders", by=by, column="Total")[0].args[k] for k in ("by", "period")} == dict(by="OrderDate", period=period)
+
+
+@pytest.mark.parametrize("where,sent", [
+    ("YEAR(OrderDate) = 2026 AND MONTH(OrderDate) = 3", "OrderDate= 2026 AND OrderDate = 2026-03"), ("month([OrderDate]) = '12' and year([OrderDate]) = 2025", "[OrderDate] = 2025-12 and [OrderDate]= 2025"),
+    ("YEAR(OrderDate) in (2025, 2026)", "OrderDate in (2025, 2026)"), ("YEAR(OrderDate) between 2025 and 2026", "OrderDate between 2025 and 2026"), ("City = 'Year (new)'", "City = 'Year (new)'")])
+def test_parts_of_a_date_in_a_filter(where, sent):
+    assert sql_lookup.dated(where).replace(" ", "") == sent.replace(" ", "")
+    if "Year (new)" not in where:
+        assert looked_up(operation="total", table="Orders", where=where)[2]
+
+
+def test_customers_with_the_same_name_stay_apart():
+    lookup, _, sql = looked_up("", SHOP, operation="group", table="Orders", by="Customers.TenKH", column="Total")
+    assert "CONCAT(CAST(t1.[TenKH] AS nvarchar(4000)),N' (',t1.[CustomerId],N')')" in sql[0]
+    assert lookup.apart(["An (1)", "An (12)", "Bình (3)", "4"]) == {"An (1)": "An (1)", "An (12)": "An (12)", "Bình (3)": "Bình", "4": "4"}
+    assert "COUNT_BIG(DISTINCT v)" in (one := looked_up("", SHOP, operation="total", table="Orders", column="Customers.TenKH", function="count_distinct")[2][0]) and "CustomerId] AS v" in one
+    assert "CONCAT" not in looked_up("", SHOP, operation="group", table="Orders", by="Customers.City", column="Total")[2][0]
+
+
+@pytest.mark.parametrize("asked,columns,where,left_out", [
+    ("Which customer owes us most?", [("Paid", "bit", ())], "", "Paid != yes"), ("How many bills are overdue?", [("State", "nvarchar", ("Paid", "Open"))], "", "State != Paid"),
+    ("Có bao nhiêu hóa đơn quá hạn?", [("TrangThai", "nvarchar", ("Đã thanh toán", "Chưa thanh toán"))], "2026", "TrangThai != Đã thanh toán"),
+    ("Which bills are overdue?", [("State", "nvarchar", ("Paid", "Open"))], "State = Paid", ""), ("Which orders are overdue for delivery?", [("Paid", "bit", ())], "", ""),
+    ("How many bills are paid?", [("Paid", "bit", ())], "", ""), ("How many bills are overdue?", [("Color", "nvarchar", ("Red", "Blue"))], "", "")])
+def test_what_is_paid_is_not_overdue(asked, columns, where, left_out):
+    """Told that most of the bills are paid, the 4B still gave the number of all of them."""
+    bills = Table("dbo", "Bills", (Column("BillId", "int", key=True), Column("Day", "date"), Column("Total", "money"), *(Column(n, kind, values=values) for n, kind, values in columns)))
+    lookup, text, _ = looked_up(asked, [bills], operation="total", table="Bills", where=where)
+    assert (left_out in lookup.where and f"the rows with {left_out.replace('!= ', '')} are left out" in text) if left_out else "!=" not in lookup.where
+
+
+def test_nobody_owes_a_cancelled_bill():
+    def left_out(*columns):
+        bills = Table("dbo", "Bills", (Column("BillId", "int", key=True), Column("Total", "money"), *(Column(n, "nvarchar", values=values) for n, values in columns)))
+        return looked_up("Hiện còn nợ bao nhiêu?", [bills], operation="total", table="Bills", column="Total")[0].where
+    assert left_out(("TrangThai", ("Đã thanh toán", "Chưa thanh toán", "Đã hủy"))) == " where TrangThai != Đã thanh toán and TrangThai != Đã hủy"
+    assert left_out(("Status", ("Open", "Cancelled")), ("PaymentState", ("Paid", "Unpaid"))) == " where Status != Cancelled and PaymentState != Paid"
+    assert left_out(("SoldBy", ("An", "Huy")), ("Status", ("Paid", "Unpaid"))) == " where Status != Paid"       # a name
+
+
+def test_a_group_with_nothing_to_group_by_is_a_total():
+    lookup, text, _ = looked_up(operation="group", table="Orders", function="sum", columns=["Total"], where="OrderDate >= '2026-04-01' and OrderDate <= '2026-06-30'")
+    assert lookup.args["operation"] == "total" and "sum of Total: **none**" in text
+
+
+@pytest.mark.parametrize("args", [
+    dict(operation="group", column="OrderDate", period="quarter", function="sum", columns=["Total"]), dict(operation="total", column="Total", period="quarter", across="OrderDate"),
+    dict(operation="group", column="Total", period="quarter", across="OrderDate"), dict(operation="group", column="Total", by="quarter")])
+def test_a_date_can_stand_in_the_wrong_place(args):
+    """The 4B asked for the second and the third quarter in all of these ways."""
+    kept = looked_up(table="Orders", **args)[0].args
+    assert (kept["operation"], kept["by"], kept["period"], kept["column"], kept.get("across")) == ("group", "OrderDate", "quarter", "Total", None)
+
+
+@pytest.mark.parametrize("asked,where,right", [
+    ("So sánh quý 2 và quý 3 năm 2026", "OrderDate >= 2026-06-01 and OrderDate <= 2026-09-30", "OrderDate >= 2026-Q2 and OrderDate <= 2026-Q3"), ("Compare Q2 and Q3", "OrderDate >= 2026-10-01 and OrderDate <= 2026-12-31 and Paid = yes", "Paid = yes and OrderDate >= 2026-Q2 and OrderDate <= 2026-Q3"),
+    ("Compare quarters 2 and 3", "OrderDate >= 2026-07-01 and OrderDate < 2026-10-01", False), ("So sánh doanh thu quý 2 và quý 3", "OrderDate >= '2026-07-01' and OrderDate <= '2026-12-31'", "OrderDate >= 2026-Q2 and OrderDate <= 2026-Q3"),
+    ("So sánh doanh thu quý 2 và quý 3", "OrderDate in (2026-06, 2026-07, 2026-08, 2026-09, 2026-10, 2026-11)", "OrderDate >= 2026-Q2 and OrderDate <= 2026-Q3"),
+    ("So sánh doanh thu quý 2 và quý 3", "OrderDate in (2026-04, 2026-05, 2026-06, 2026-07, 2026-08, 2026-09)", False), ("Compare Q1 and Q3", "OrderDate in (2026-Q1, 2026-Q3)", False),
+    ("So sánh doanh thu quý 2 và quý 3", "OrderDate >= 2026-05-01 and OrderDate <= 2026-06-30", "OrderDate >= 2026-Q2 and OrderDate <= 2026-Q3"), ("Doanh thu quý 1", "OrderDate >= 2026-01-01 and OrderDate < 2026-04-01", False),
+    ("Doanh thu quý 2", "OrderDate >= 2026-04 and OrderDate <= 2026-05", "OrderDate = 2026-Q2"), ("Doanh thu tháng 5 và 6 của quý 2", "OrderDate >= 2026-05 and OrderDate <= 2026-06", False), ("Doanh thu quý 2", "OrderDate = 2026-05", False),
+    ("Doanh thu quý 2 năm 2025", "OrderDate >= 2026-06-01 and OrderDate <= 2026-09-30", "OrderDate = 2025-Q2"),
+    ("Compare Q2 of this year", "OrderDate >= 2026-01-01 and OrderDate <= 2026-12-31", False), ("Q4 and Q1", "OrderDate >= 2025-10-01 and OrderDate <= 2026-03-31", False),
+    ("Q2 against the previous quarter", "OrderDate >= 2026-01-01 and OrderDate <= 2026-03-31", False), ("Quý 2 và quý 3", "OrderDate >= 2026-04-01 and OrderDate <= 2026-09-30", False),
+    ("Summer sales", "OrderDate >= 2026-06-01 and OrderDate <= 2026-08-31", False), ("Quarter 2", "OrderDate = 2026-Q2", False)])
+def test_a_quarter_has_its_own_months(asked, where, right):
+    """Told that these were the wrong months, the 4B gave up in one round of eight."""
+    lookup, text, _ = looked_up(asked, operation="total", table="Orders", column="Total", where=where)
+    assert lookup.where == f" where {right or where}" and ("so they were put right" in text) == bool(right)
+    assert (lookup.args["operation"], lookup.args.get("period")) == (("group", "quarter") if right and "và" in asked + "và" * ("and" in asked) else ("total", None))
+
+
+@pytest.mark.parametrize("period,where", [("2026-Q2", "2026-Q2"), ("quý 2/2026", "quý 2/2026"), ("2026-03", "2026-03"), ("2026", "2026")])
+def test_a_quarter_can_stand_under_period(period, where):
+    """The 4B asked for the total of "period": "2026-Q2" and then of 2026-Q3, and both calls were refused."""
+    lookup, text, sql = looked_up(operation="total", table="Orders", column="Total", period=period)
+    assert lookup.conditions == [(lookup.source.find("OrderDate"), "=", where)] and lookup.args["period"] is None
+    assert "Paid = yes" in looked_up(operation="total", table="Orders", column="Total", period=period, where="Paid = yes")[0].where
+    assert looked_up(operation="group", table="Orders", column="Total", by="OrderDate", period="quý")[0].args["period"] == "quarter"
+    with pytest.raises(ValueError, match="period is day, week, month, quarter, year, not 'soon'"):
+        looked_up(operation="group", table="Orders", by="OrderDate", period="soon")
+
+
+def test_quarters_that_only_the_model_can_put_right():
+    for asked, year, args in (("Compare Q2 and Q3 by city", 2026, dict(operation="group", by="CustomerId.City")), ("Q2 2025 and Q3 2026", "YYYY", dict(operation="total"))):
+        with pytest.raises(ValueError, match=f"quarter 2 is April to June, written OrderDate = {year}-Q2"):
+            looked_up(asked, table="Orders", column="Total", where="OrderDate >= 2026-06-01 and OrderDate <= 2026-08-31", **args)
+
+
+def test_a_bill_counts_once_whatever_its_lines():
+    """The total of an order, added up for its lines, was counted once for each line: August had four times its revenue."""
+    def said(**args):
+        db = Sent()
+        db.rows = lambda sql, params=(), rows=db.rows: [(9, 4)] if ",COUNT_BIG(DISTINCT t" in sql else rows(sql, params)
+        return sql_lookup.Lookup(db, SHOP, dict(table="OrderLines", **args), None).run(), db.sql
+    text, sql = said(operation="group", by="OrderDate", period="month", column="Total", where="OrderDate = 2026")
+    assert "FROM [dbo].[Orders] AS t0 WHERE" in sql[0] and "OrderLines" not in sql[0] + text
+    assert "Orders: " in said(operation="total", column="Orders.Total", function="average")[0]
+    with pytest.raises(ValueError, match="Total belongs to Orders, and several rows of OrderLines share one, .* Use a column of OrderLines: Quantity, Price"):
+        said(operation="group", by="SanPham.TenSP", column="Orders.Total")
+    assert "a row of SanPham counts once for each of its OrderLines" in said(operation="total", column="SanPham.DonGia", function="average", where="OrderDate = 2026")[0]
+    assert "OrderLines" in said(operation="total", column="Quantity")[0]
 
 
 def test_an_amount_has_no_currency():
@@ -349,6 +519,39 @@ def test_a_select_inside_a_filter_becomes_a_linked_column(where, sent):
     assert sql_lookup.linked(where) == sent
     if sent != where:
         assert "JOIN [dbo].[Customers]" in looked_up(operation="total", table="Orders", where=where)[2][0]
+
+
+def test_a_filter_as_sql_writes_it():
+    """N'Đã thanh toán' matched nothing, "not Paid = 1" meant paid, and a bracket became a part of the value: with 0 rows, or all of them."""
+    def filtered(where, tables=(NAMED_CUSTOMERS, ORDERS, LINES, PRODUCTS)):
+        lookup = looked_up("", list(tables), operation="total", table="Orders", function="count", where=where)[0]
+        return [(lookup.source.header[i], op, value) for i, op, value in lookup.conditions]
+    today = dt.date.today()
+    assert filtered("Customers.City = N'Hồ Chí Minh'") == filtered("(Customers.City = 'Hồ Chí Minh')") == filtered("WHERE c.City = N'Hồ Chí Minh';") == [("Customers.City", "=", "Hồ Chí Minh")]
+    assert filtered("Customers.City <> N'Huế' and Customers.TenKH in (N'An', N'Bình')") == [("Customers.City", "!=", "Huế"), ("Customers.TenKH", "in", "(N'An', N'Bình')".replace("N'", "'"))]
+    assert filtered("not Paid = 1") == filtered("NOT (Paid = 1)") == [("Paid", "!=", "1")] and filtered("not Total > 5") == [("Total", "<=", "5")]
+    assert filtered("(Total > 5) and (Customers.City = 'Huế (cũ)' and (Paid = 0))") == [("Total", ">", "5"), ("Customers.City", "=", "Huế (cũ)"), ("Paid", "=", "0")]
+    assert filtered("(OrderDate between '2026-01-01' and '2026-03-31') and Total != null") == [("OrderDate", ">=", "2026-01-01"), ("OrderDate", "<=", "2026-03-31"), ("Total", "notempty", "")]
+    assert filtered("OrderDate < GETDATE()") == filtered("OrderDate < CAST(GETDATE() AS date)") == filtered("o.OrderDate < CONVERT(date, SYSDATETIME())") == [("OrderDate", "<", str(today))]
+    assert filtered("YEAR(OrderDate) = YEAR(GETDATE()) - 1") == [("OrderDate", "=", str(today.year - 1))]
+    assert filtered("MONTH(o.OrderDate) = MONTH(GETDATE()) and YEAR(o.OrderDate) = YEAR(GETDATE())") == [("OrderDate", "=", f"{today:%Y-%m}"), ("OrderDate", "=", str(today.year))]
+    assert filtered("OrderDate >= DATEADD(day, -7, GETDATE())") == [("OrderDate", ">=", str(today - dt.timedelta(7)))]
+    assert filtered("OrderDate >= '20260301'") and filtered("Customers.TenKH = 'Size N' and Customers.City = 'N'") == [("Customers.TenKH", "=", "Size N"), ("Customers.City", "=", "N")]
+    assert sql_lookup.dated("OrderDate >= DATEADD(month, -1, 2026-03-31)") == "OrderDate >= 2026-02-28" and sql_lookup.dated("x < DATEADD(year, 1, 2024-02-29)") == "x < 2025-02-28"
+    for where, problem in (("not (Paid = 1 and Total > 5)", "write the conditions that hold"), ("Paid = 1 or Total > 5", "'or' isn't supported"), ("not Customers.City starts with 'H'", "without not")):
+        with pytest.raises(ValueError, match=problem):
+            filtered(where)
+
+
+def test_the_short_names_of_a_pasted_query():
+    """SELECT TOP 3 k.TenKH, SUM(o.Total) FROM Orders o JOIN Customers k ON ..."""
+    lookup = looked_up("", SHOP, operation="group", table="Orders AS o", by="k.TenKH", column="SUM(o.Total)", where="c.City = 'Huế'")[0]
+    assert (lookup.source.name, lookup.source.header[lookup.column("by")], lookup.args["column"]) == ("Orders", "Customers.TenKH", "o.Total")
+    source = sql_server.Source(LINES, SHOP)
+    assert source.plain("c.City = 'a.City' and sp.TenSP = J.Smith and x.Nothing = 1.5") == "Customers.City = 'a.City' and SanPham.TenSP = J.Smith and x.Nothing = 1.5"
+    assert source.plain("o.OrderId = 5") == "Orders.OrderId = 5" and source.plain("z.OrderId = 5") == "z.OrderId = 5"
+    with pytest.raises(ValueError, match="no table 'Orders of An'"):
+        looked_up(operation="rows", table="Orders of An")
 
 
 @pytest.mark.parametrize("asked,where,noted", [
@@ -646,4 +849,4 @@ def test_the_benchmark_knows_a_right_answer():
         assert benchmark_database.holds(text, needed) == []
     assert benchmark_database.holds("7,000,000 in Huế on 2026-12-01", [7_722_006_000, "Hà Nội", day]) == ["7722006000", "Hà Nội", "2026-12-11"]
     assert benchmark_database.holds("16,096,809,000 in all", [("not", 16_096_809_000)]) and not benchmark_database.holds("7,722,006,000", [("not", 16_096_809_000)])
-    assert len(benchmark_database.questions()) == 34 and len(benchmark_database.questions(sql_mode=True)) == 38
+    assert len(benchmark_database.questions()) == 44 and len(benchmark_database.questions(sql_mode=True)) == 48

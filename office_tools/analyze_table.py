@@ -20,7 +20,7 @@ import re
 import statistics
 
 from llmserver.raw_files import MAX_FILE_BYTES, MAX_FILE_MB, check_zip, decode_text
-from office_tools import _area, _dates, _details, _numbers, _xlsx
+from office_tools import _area, _dates, _details, _numbers, _question, _xlsx
 from office_tools._order import letters
 
 MAX_ROWS = 500_000
@@ -391,6 +391,14 @@ def _norm(s):
     return re.sub(r"[\W_]+", "", str(s).lower(), flags=re.UNICODE)
 
 
+def _mistyped(name, header):
+    """Whether one can be the other with a typing mistake. The column 2025 isn't 2026, and Order ID no Order date."""
+    ours, theirs = (re.findall(r"[^\W\d_]+|\d+", re.sub(r"(?<=[^\W\d_A-Z])(?=[A-Z])", " ", text)) for text in (name, header))
+    if [w for w in ours if w.isdigit()] != [w for w in theirs if w.isdigit()]:
+        return False
+    return len(ours) != len(theirs) or all(difflib.SequenceMatcher(None, a.lower(), b.lower()).ratio() >= .6 for a, b in zip(ours, theirs))
+
+
 def find_col(t: Table, name, what="column"):
     if name is None or str(name).strip() == "":
         raise ValueError(f"{what} is missing; columns: {', '.join(t.header)}")
@@ -418,7 +426,7 @@ def find_col(t: Table, name, what="column"):
         if hits:
             return unique(hits)
     lower = [h.lower() for h in t.header]
-    close = difflib.get_close_matches(name.lower(), lower, n=2, cutoff=0.75)
+    close = [h for h in difflib.get_close_matches(name.lower(), lower, n=6, cutoff=0.75) if _mistyped(name, t.header[lower.index(h)])][:2]
     if close:
         return unique([lower.index(h) for h in close])
     m = re.fullmatch(r"(?i)column\s*([a-z]{1,2}|\d+)", name)
@@ -435,20 +443,74 @@ _OPS = [("is not empty", "notempty"), ("is empty", "empty"), ("not contains", "n
         (">=", ">="), ("<=", "<="), ("!=", "!="), ("<>", "!="), ("==", "="), ("=", "="), (">", ">"), ("<", "<")]
 
 
+_NOT = {"=": "!=", "in": "nin", "contains": "ncontains", "empty": "notempty", ">": "<=", "<": ">="}
+_NOT |= {b: a for a, b in _NOT.items()}
+_QUOTED = r"""(?<![\w'"])(?:'(?:[^']|'')*'|"[^"]*")(?!\w)"""
+
+
+_BETWEEN = re.compile(r"(?<![\w.])(\[[^\]]+\]|(?!(?:and|or)\b)[\w.]+(?: (?!(?:and|or)\b)[\w.]+)*?)\s+between\s+(.+?)\s+and\s+(.+?)(?=\s+and\s|;|$)", re.I)
+
+
+def _tidied(where):
+    """The forms of SQL that models use, written like the ones that a filter knows."""
+    where = re.sub(r"(?i)(?:\bis\s+not|(?:!=|<>))\s+null\b", " is not empty", where)
+    where = re.sub(r"(?i)(?:\bis|=)\s+null\b", " is empty", where)
+    where = re.sub(r"(?i)\bnot\s+like\s+N?'%([^%_']+)%'", r"not contains '\1'", where)
+    where = re.sub(r"(?i)\blike\s+N?'%([^%_']+)%'", r"contains '\1'", where)
+    where = re.sub(r"(?i)\blike\s+N?'([^%_']+)%'", r"starts with '\1'", where)
+    for m in [*_BETWEEN.finditer(_masked(where))][::-1]:        # not the one in 'between 5 and 6'
+        name, low, high = (where[slice(*m.span(n))] for n in (1, 2, 3))
+        where = f"{where[:m.start()]}{name} >= {low} and {name} <= {high}{where[m.end():]}"
+    return where
+
+
+_EITHER = re.compile(r"(?i)(?:(?<=\()|^)\s*([^\s()=<>!\x02]+|\[[^\]]+\])\s*=\s*(?:\x02+|[^\s()]+)(?:\s+or\s+\1\s*=\s*(?:\x02+|[^\s()]+))+\s*(?=\)|$)")
+
+
+def _masked(where):
+    return re.sub(_QUOTED, lambda m: "\x02" * len(m[0]), where)
+
+
+def ungrouped(where):
+    """(Status = 'Paid') and (Total > 5) -> Status = 'Paid' and Total > 5. The conditions all have to hold, so brackets around
+    them say nothing. Those of a list, of a name or behind a quotation mark stay."""
+    where = re.sub(r"(?i)^\s*where\s+(?=\S+\s*[=<>!(])", "", re.sub(rf"{_QUOTED}|(?<![\w'])N(?=')", lambda m: "" if m[0] == "N" else m[0], where))      # N'Huế'
+    for m in [*_EITHER.finditer(_masked(where))][::-1]:     # Status = 'Paid' or Status = 'Open' -> Status in ('Paid', 'Open')
+        either = where[m.start():m.end()]
+        values = [either[slice(*v.span(1))] for v in re.finditer(r"=\s*(\x02+|[^\s()]+)", _masked(either))]
+        where = f"{where[:m.start()]}{either[slice(*(m.start(1) - m.start(), m.end(1) - m.start()))]} in ({', '.join(values)}){where[m.end():]}"
+    masked = _masked(where)
+    opened, gone = [], set()
+    for i, c in enumerate(masked):
+        if c == "(":
+            opened.append((i, re.search(r"(?i)(?:^|\(|;|&&|\b(?:and|or|not))\s*$", masked[:i])))
+        elif c == ")" and opened:
+            start, before = opened.pop()
+            if before:
+                if re.search(r"(?i)\bnot\s*$", before[0]) and re.search(r"(?i)\s(?:and|or)\s", masked[start:i]):
+                    raise ValueError("not (... and ...) isn't supported in where; write the conditions that hold")
+                gone |= {start, i}
+    return "".join(" " if i in gone else c for i, c in enumerate(where)).strip() if gone else where
+
+
 def parse_where(t: Table, where):
     """'Region = North and Amount > 1000' -> [(col, op, value)]."""
     if not where:
         return []
     if isinstance(where, list):
-        parts = [str(p) for p in where]
+        parts = [_tidied(ungrouped(str(p))) for p in where]
     else:
-        parts = re.split(r"(?i)\s+and\s+|;|&&", str(where))
+        whole, parts, start = _tidied(ungrouped(str(where))), [], 0
+        for m in re.finditer(r"(?i)\s+and\s+|;|&&", _masked(whole)):       # not the one in 'Smith and Sons'
+            parts.append(whole[start:m.start()])
+            start = m.end()
+        parts.append(whole[start:])
     conds = []
     for part in parts:
         p = part.strip()
         if not p:
             continue
-        if re.search(r"(?i)\s+or\s+", p) and not re.search(r"(?i)\s+in\s+", p):
+        if re.search(r"(?i)\s+or\s+", _masked(p)) and not re.search(r"(?i)\s+in\s+", p):
             raise ValueError("'or' isn't supported in where; use 'Column in A, B' or call the tool twice")
         low = p.lower()
         names = {h.lower() for h in t.header}
@@ -462,10 +524,16 @@ def parse_where(t: Table, where):
                     named = low[:k].strip(" '\"`[]") in names
                     hits.append((not named, -k if named else k, -len(text), k, text, op))
         if not hits:
-            raise ValueError(f"can't read the condition {p!r}; write it like 'Region = North' or 'Amount > 1000'")
+            raise ValueError(f"can't read the condition {p!r}; write it like 'Region = North' or 'Amount > 1000', and a name with 'and' in it in quotation marks")
         *_, k, text, op = min(hits)
-        col = find_col(t, p[:k].strip().strip("'\"`[]"), "the column in where")
-        val = p[k + len(text):].strip().strip("'\"`")
+        name = p[:k].strip()
+        if (negated := re.match(r"(?i)not\s+(?=\S)", name)) and name.strip("'\"`[]").lower() not in names:      # not Status = 'Paid'
+            if op not in _NOT:
+                raise ValueError(f"can't read the condition {p!r}; write it without not")
+            name, op = name[negated.end():], _NOT[op]
+        col = find_col(t, name.strip("'\"`[]"), "the column in where")
+        val = p[k + len(text):].strip()
+        val = val[1:-1].replace("''", "'") if op != "in" and op != "nin" and re.fullmatch(r"'(?:[^']|'')*'", val) else val.strip("'\"`")
         conds.append((col, op, val))
     return conds
 
@@ -605,6 +673,28 @@ def md_table(header, rows):
 
 # ------------------------------------------------------------------ operations
 
+def _best_of(question, t, rows, args):
+    """What to add up the rows for, when the call asks for the single largest ones but the question for the best product or
+    month. None if it's about the rows themselves."""
+    if args.get("by"):
+        extreme = args.get("function") in ("min", "max") and args.get("column") and _best_of(question, t, rows, {**args, "by": None})
+        return dict(by=args["by"], function="sum" if extreme else args.get("function") or "sum")
+    column = find_col(t, args.get("column"), "column to sort by")
+    if _question.rows(question) or _question.rate(t.header[column]) or _col_type([r[column] for r in rows]) != "number":
+        return None
+    kinds = {i: _col_type([r[i] for r in rows]) for i in range(len(t.header)) if i != column}
+    names = [[h] if kinds.get(i, "number") != "number" else [] for i, h in enumerate(t.header)]
+    found, period = _question.which(question, names), _question.period(question)
+    if found is None and period:
+        found = next((i for i, kind in kinds.items() if kind == "date"), None)
+    if found is None:
+        return None
+    period = period if kinds[found] == "date" else None
+    groups = {_period(r[found], period) if period else _text(r[found]) for r in rows}
+    if len(groups) < len(rows):       # Otherwise every row is a product of its own
+        return dict(by=t.header[found], period=period, function=_question.added(args.get("function")))
+
+
 def analyze(args, ctx):
     op = str(args.get("operation") or "describe").lower().strip()
     t = load_table(ctx, args.get("file"), args.get("sheet"),args.get("range"),int(args.get("header_rows",1)))
@@ -616,11 +706,17 @@ def analyze(args, ctx):
         t.rows, t.note = data, "; ".join(filter(None, (_details.note(totals, t.header), t.note)))
     rows = apply_where(t, conds)
     limit = max(1, min(int(args.get("limit") or (20 if op != "rows" else 30)), 100))
-    desc = str(args.get("order") or "desc").lower() != "asc"
     where_txt = f" where {args.get('where')}" if conds else ""
     head = f"{t.file}" + (f", sheet {t.sheet}" if t.sheet else "") + \
            f": {len(t.rows):,} rows" + (f", {len(rows):,} match{where_txt}" if conds else "")
     notes, read = [], [c for c, _, _ in conds]  # read: the columns this result comes from
+    question = _question.last(ctx)
+    if op == "group" and args.get("function") in ("min", "max") and args.get("by") and _best_of(question, t, rows, args)["function"] == "sum":
+        args = {**args, "function": "sum"}
+        notes.append(f"added up for each {args['by']}, because the question asks which one had the most or the least")
+    if op == "top" and (grouping := _best_of(question, t, rows, args)):
+        op, args = "group", {**args, **grouping}
+        notes.append(f"added up for each {args.get('period') or args['by']}. For single rows, use operation rows with this column")
 
     if op == "describe":
         read += range(len(t.header))
@@ -683,11 +779,8 @@ def analyze(args, ctx):
         if across is None:
             res = [(k, aggregate([r[col] for r in g] if col is not None else [1] * len(g), func), len(g))
                    for k, g in groups.items()]
-            if period:
-                res.sort(key=lambda x: x[0], reverse=False if not args.get("order") else desc)
-            else:
-                res.sort(key=lambda x: (x[1] is None, -(x[1] or 0) if desc else (x[1] or 0)))
-            shown = res[:limit] if not period else res[-limit:] if len(res) > limit and not args.get("order") else res[:limit]
+            _, shown, more = _question.arrange(res, question, args, period)
+            notes += more
             vname = f"{func} of {t.header[col]}" if col is not None else "rows"
             text = head + "\n\n" + md_table([t.header[by] + (f" ({period})" if period else ""), vname, "rows"],
                                             [[k, _fmt(v), f"{n:,}"] for k, v, n in shown])
@@ -709,10 +802,10 @@ def analyze(args, ctx):
                     cells.append(v)
                 tot = aggregate([r[col] for r in g] if col is not None else [1] * len(g), func)
                 body.append((k, cells, tot))
-            body.sort(key=lambda x: x[0] if period else (-(x[2] or 0) if desc else (x[2] or 0)))
-            shown = body[:limit]
+            _, shown, more = _question.arrange([(k, tot, cells) for k, cells, tot in body], question, args, period)
+            notes += more
             text = head + "\n\n" + md_table([t.header[by]] + cols + ["All"],
-                                            [[k] + [_fmt(v) for v in cells] + [_fmt(tot)] for k, cells, tot in shown])
+                                            [[k] + [_fmt(v) for v in cells] + [_fmt(tot)] for k, tot, cells in shown])
             text += f"\n\n(values: {func} of {t.header[col] if col is not None else 'rows'})"
             if len(body) > len(shown):
                 notes.append(f"showing {len(shown)} of {len(body):,} rows of the pivot")
@@ -724,6 +817,7 @@ def analyze(args, ctx):
             if col not in cols:
                 cols = [col] + cols[:7]
             ct = _col_type([r[col] for r in rows])
+            desc = _question.ranked(question, args.get("order"), args.get("limit"), time=ct == "date")
             if ct == "number":
                 sel = sorted([r for r in rows if _num(r[col]) is not None], key=lambda r: _num(r[col]), reverse=desc)
             else:

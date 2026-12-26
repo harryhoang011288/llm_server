@@ -8,6 +8,7 @@ import unicodedata
 from typing import Callable, NamedTuple, Optional
 
 from . import office_scope, office_sorting
+from .office_comparisons import EXCEPT, PICKS_ROWS, TAKES_OUT
 from .office_intent import LINK, action_text, mask_literals, request_parts
 from .office_route import ext
 from .tool_contract import arguments
@@ -37,6 +38,28 @@ def _change(**item):
     return {"changes": [item]}
 
 
+SCALES = {"k|nghìn|ngàn|thousand": 3, "tr|triệu|m|million": 6, "bn|tỷ|tỉ|billion": 9}
+
+
+def _amount(value):
+    """5000000 for 5 triệu. The file's columns take it from there."""
+    for words, zeros in SCALES.items():
+        if m := re.fullmatch(rf"[$€£₫]?\s*(\d{{1,6}})(?:[.,](\d{{1,2}}))?\s*(?:{words})(?:\s*(?:đ|₫|vnd|đồng|dollars?|usd))?", value.strip(), re.I):
+            return m[1] + (m[2] or "").ljust(zeros, "0")
+    return value
+
+
+def _rows(args, **more):
+    """The filter for the rows that fit. Several values of one column are alternatives, conditions on several columns hold together."""
+    conditions = args["conditions"]
+    columns = [c["column"] for c in conditions]
+    either = len(columns) > 1 and len(set(columns)) == 1 and all(c["comparison"] in ("equal", "contains") for c in conditions)
+    if len(set(columns)) > 1 and any(columns.count(c["column"]) > 1 and c["comparison"] in ("equal", "contains") for c in conditions):
+        raise ValueError("Ask for this in two steps: first the rows with one of several values, then the other condition.")
+    filters = [{"column": c["column"], "operator": COMPARE[c["comparison"]], "value": _amount(c["value"]) if c["comparison"] in ("greater", "at least", "less", "at most") else c["value"]} for c in conditions]
+    return {"query": {"kind": "filter", "filters": filters, "match": "any" if either else "all", **more}}
+
+
 def _format(args):
     name = args["column"]
     where = {"columns": name.upper()} if re.fullmatch(r"[A-Za-z]{1,2}", name) else {"column": name}
@@ -48,7 +71,7 @@ HEADER, COLUMN = "header", "column"     # become the file's real headers, and th
 # The same actions as people type them without accents, which a small model does not always recognise.
 VIETNAMESE = {
     "remove_empty_rows": "xoa dong trong", "remove_duplicate_rows": "xoa dong trung", "sort_rows": "sap xep",
-    "keep_rows": "loc", "color_cells": "to mau o", "add_calculated_column": "them cot tinh toan",
+    "keep_rows": "loc, xuat, luu cac dong co", "drop_rows": "xoa, bo cac dong co", "top_rows": "lay may dong cao nhat, thap nhat", "color_cells": "to mau o", "add_calculated_column": "them cot tinh toan",
     "add_row": "them dong", "replace_value": "doi chu trong o", "number_format": "dinh dang so, tien, ngay",
     "freeze_header": "co dinh dong dau", "hide_columns": "an cot", "show_columns": "hien lai cot",
     "rename_sheet": "doi ten sheet", "make_chart": "ve bieu do", "replace_words": "thay chu",
@@ -58,6 +81,9 @@ VIETNAMESE = {
     "fill_form": "dien form", "edit_slide": "sua slide", "slide_notes": "ghi chu slide",
     "zip_files": "nen file",
 }
+CONDITIONS = {"type": "array", "minItems": 1, "maxItems": 4, "description": "The rows that are named. One entry for each condition, and two for two cities.", "items": {
+    "type": "object", "additionalProperties": False, "required": ["column", "comparison", "value"],
+    "properties": {"column": HEADER, "comparison": {"type": "string", "enum": list(COMPARE)}, "value": _text("One value to compare with")}}}
 ACTIONS = {
     "remove_empty_rows": Action("remove or delete the empty rows", XLSX, "excel_batch", {},
                                 lambda a: _change(kind="remove_rows", rows="empty")),
@@ -66,9 +92,15 @@ ACTIONS = {
     "sort_rows": Action("sort the rows by a column, such as newest, oldest, largest or smallest first", XLSX, "excel_batch",
                         {"column": HEADER, "descending": {**FLAG, "description": "true for newest, largest or Z first"}},
                         lambda a: _change(kind="sort_rows", **a)),
-    "keep_rows": Action("filter: save only the rows where a column matches a value", XLSX | {"csv", "tsv"}, "data_filter",
-                        {"column": HEADER, "comparison": {"type": "string", "enum": list(COMPARE)}, "value": _text("The value to compare with")},
-                        lambda a: {"column": a["column"], "operation": COMPARE[a["comparison"]], "value": a["value"]}),
+    "keep_rows": Action("filter: save, export or keep only the rows where a column matches a value, such as one city, customer or status", XLSX | {"csv", "tsv"}, "data_filter",
+                        {"conditions": CONDITIONS}, _rows),
+    # Its own action, because small models forget to turn the comparison round, and then save the rows that should go.
+    "drop_rows": Action("remove or leave out the rows where a column matches a value, and save the others", XLSX | {"csv", "tsv"}, "data_filter",
+                        {"conditions": CONDITIONS}, lambda a: _rows(a, exclude=True)),
+    "top_rows": Action("save only the few rows with the highest or lowest values in a column, such as the 10 largest", XLSX | {"csv", "tsv"}, "data_filter",
+                       {"column": HEADER, "descending": {**FLAG, "description": "true for the highest, largest or newest"},
+                        "count": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "How many rows to keep"}},
+                       lambda a: {"sort_by": a["column"], "sort": "desc" if a["descending"] else "asc", "limit": a["count"]}),
     "color_cells": Action("color or highlight the cells that match a value", XLSX, "excel_batch",
                           {"column": {"optional": HEADER}, "comparison": {"type": "string", "enum": list(COMPARE)},
                            "value": _text("The value to compare with"), "color": {"type": "string", "enum": list(COLORS)}},
@@ -119,7 +151,7 @@ ACTIONS = {
 # Words for a change. Accents tell Vietnamese words apart (nối is join, nói is say; to is also an English word),
 # so words typed without them count only in phrases that leave no doubt.
 _EDIT = (
-    r"get rid of|remove|delete|drop|take (?:out|away)|cut|clean(?: up)?|sort|in order of|arrange|re-?order|"
+    r"get rid of|remove|delete|drop|take (?:out|away)|exclude|omit|discard|(?:leave|filter|throw|strip) out|skip|cut|clean(?: up)?|sort|in order of|arrange|re-?order|"
     r"rename|retitle|call (?:the|this|it|sheet)|hide|unhide|colou?r|highlight|shade|mark|paint|flag|add(?! up)|insert|append|"
     r"change|replace|swap|convert|format|merge|join|combine|stick|glue|staple|split|separate|"
     r"(?:should|must) (?:be|stay|look|say|read|have|start|end|not)|black out|blank out|redact|censor|anonymi[sz]e|annotate|translate|zip|compress|bundle|freeze|scan(?:ned)?|"
@@ -195,8 +227,8 @@ def wants_change(text, reads=False, attached=False):
     return attached and not reads and " " in flat and not _ASKS.search(flat)
 
 
-def offered(files, tools):
-    """The actions that fit these files and that this account may use."""
+def offered(files, tools, request=""):
+    """The actions that fit these files and the request, and that this account may use."""
     types = {ext(f) for f in files}
     counts = {t: sum(ext(f) == t for f in files) for t in types}
     menu = {}
@@ -206,7 +238,27 @@ def offered(files, tools):
         if name == "compare_documents" and counts.get("docx", 0) < 2 or name == "join_pdfs" and counts.get("pdf", 0) < 2:
             continue
         menu[name] = action
+    # Asked to "filter out the cancelled orders", the 4B kept them alone. With "except", either one can be meant.
+    text = mask_literals(request).casefold()
+    if not EXCEPT.search(text):
+        if re.search(rf"\b(?:{TAKES_OUT})\b", text):
+            menu.pop("keep_rows", None)
+        elif re.search(rf"\b(?:{PICKS_ROWS})\b", text):
+            menu.pop("drop_rows", None)
+    if text and named_order(request) is None and not re.search(r"\b(?:top|first|last|bottom|đầu|cuối)\b", text):
+        menu.pop("top_rows", None)      # "over 5 million" is no rank
     return menu
+
+
+_ELSEWHERE = re.compile(r"\b(?:pdf|word|docx|csv|tsv|charts?|biểu đồ|slides?|powerpoint|pptx|zip|e-?mails?|pivot|sort(?:ed)?|sắp xếp|highlight|colou?r|tô|new (?:work)?sheet|(?:sheet|trang tính) mới)\b")
+
+
+def plain_choice(request, menu):
+    """keep_rows or drop_rows for "the orders over 5 million", where the 4B sometimes chose none. None if the words don't settle it."""
+    text = mask_literals(request).casefold()
+    both = {"keep_rows", "drop_rows"} & menu.keys()
+    if len(both) == 1 and not EXCEPT.search(text) and not _ELSEWHERE.search(text) and re.search(rf"\b(?:{TAKES_OUT}|{PICKS_ROWS})\b", text):
+        return next(iter(both))
 
 
 def pick(backend, messages, question, files, menu, cancel, charge):
@@ -264,6 +316,8 @@ def spec(action, sheets, request=""):
             return {"type": "string", "enum": headers} if headers else _text("Exact column header")
         if field == COLUMN:
             return {"type": "string", "enum": list(dict.fromkeys(headers + letters))} if letters else _text("Column letter or header")
+        if "properties" in field:
+            return {**field, "properties": {k: real(v) for k, v in field["properties"].items()}}
         return {**field, "items": real(field["items"])} if "items" in field else field
 
     props, required = {}, []
@@ -297,6 +351,8 @@ def build(action, args, sheets):
 
 def summary(args):
     """The fields the model filled in, for the message under the new file."""
+    if conditions := args.get("conditions"):
+        args = {**args, "conditions": [f"{c['column']} {'is' if c['comparison'] == 'equal' else c['comparison']} {c['value']}" for c in conditions]}
     shown = [f"{key.replace('_', ' ')}: {', '.join(map(str, value)) if isinstance(value, list) else value}"
              for key, value in args.items() if isinstance(value, (str, int, float, list)) and str(value)
              and key not in ("file_id", "file_ids", "filename")]

@@ -33,7 +33,10 @@ function userZone() { try { return Intl.DateTimeFormat().resolvedOptions().timeZ
 function tableToolOn() { return myTools.some(t => t.name === "analyze_table"); }
 async function loadTools() {
   try { myTools = (await api("/api/tools")).tools.filter(t => t.available !== false && (t.enabled !== false)); }
-  catch { myTools = []; }
+  catch (e) {
+    if (e.status < 500) myTools = [];
+    else setTimeout(loadTools, 15000);      // the server is starting again: without this list, SQL mode would stay off
+  }
   showSqlMode();
 }
 

@@ -59,7 +59,7 @@ def test_repair(first):
     feedback = json.loads(script.history[1][-1]["content"])
     assert feedback["retry"] and "column" in feedback["hint"]
     assert script.history[2][-1]["content"] == "total=42"
-    assert not script.offers[-1]
+    assert script.offers[-1] == ["analyze_table"]       # a comparison may need a second figure
 
 
 def test_duplicate_and_second_failure():
@@ -70,6 +70,25 @@ def test_duplicate_and_second_failure():
     assert run(Script(["{}"], ["[]"], [GOOD])) == []
     assert run(Script([BAD], [GOOD, GOOD])) == [{"column": "bad"}, {"column": "Amount"}]
     assert run(Script([GOOD, GOOD]), name="make_file") == [{"column": "Amount"}]
+
+
+def test_a_changed_call_that_works_keeps_the_tool():
+    """After one wrong name the 4B looked at the columns, or asked for the first of two figures, and then could not go on."""
+    look, second = '{"column":"Amount","operation":"describe"}', '{"column":"Amount","where":"Year = 2026"}'
+    for then in (look, second):
+        script = Script([BAD], [then], [GOOD])
+        assert run(script) == [{"column": "bad"}, json.loads(then), {"column": "Amount"}] and script.offers[2] and not script.offers[-1]
+    assert run(Script([BAD], [second, GOOD])) == [{"column": "bad"}, json.loads(second), {"column": "Amount"}]
+    assert run(Script([BAD], ['{"column":"bad","operation":"describe"}'], [GOOD]))[-1]["operation"] == "describe"
+
+
+def test_calls_side_by_side_are_one_try():
+    """Asked to compare two quarters, the 4B made the same mistake in both calls. The second one closed the tool, and there was no answer."""
+    other = '{"column":"bad","where":"Quarter = 3"}'
+    script = Script([BAD, other], [GOOD, '{"column":"Amount","where":"Quarter = 3"}'])
+    assert [a["column"] for a in run(script)] == ["bad", "bad", "Amount", "Amount"] and script.offers[1]
+    assert all(json.loads(m["content"])["retry"] for m in script.history[1][-2:])
+    assert [a["column"] for a in run(Script([BAD, GOOD], [other], [GOOD]))] == ["bad", "Amount", "bad"]      # a second failure still closes it
 
 
 @pytest.mark.parametrize("name,source,error", [

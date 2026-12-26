@@ -141,6 +141,145 @@ def book(store, made):
         return load_workbook(io.BytesIO(file.read()))
 
 
+@pytest.mark.parametrize("name,data", [("Sales.xlsx", None), ("Sales.csv", b"Department,Revenue\nNorth,10\nSouth,20\nNorth,30\n")])
+@pytest.mark.parametrize("prompt", ["Remove the North orders and save the others to Excel", "Exclude anything from North and export to Excel", "Bỏ các đơn North rồi lưu ra Excel"])
+def test_rows_that_should_go_are_not_the_ones_that_stay(ask, worker, name, data, prompt):
+    """The rules know no column here. The model had to type the remaining rows into a new workbook, or to turn the comparison round itself."""
+    from openpyxl import Workbook
+    if not data:
+        book_, made = Workbook(), io.BytesIO()
+        for row in (["Department", "Revenue"], ["North", 10], ["South", 20], ["North", 30]):
+            book_.active.append(row)
+        book_.save(made)
+        data = made.getvalue()
+    model = Model("drop_rows", conditions=[dict(column="Department", comparison="equal", value="North")])
+    done = ask(prompt, model, (name, data))
+    assert [[str(v) for v in row] for row in book(worker[0], done.files[0]).active.values] == [["Department", "Revenue"], ["South", "20"]]
+    assert "drop_rows: remove or leave out" in model.asked[0][0][0]["content"] and "Department is North" in done.text
+
+
+@pytest.mark.parametrize("prompt", ["Export the unpaid orders to Excel", "Save only the orders from the north to a new Excel file", "Xuất các đơn chưa thanh toán ra Excel",
+                                    "Lưu 2 đơn lớn nhất ra file Excel mới"])
+def test_rows_of_an_attached_table_are_picked_and_not_typed_again(prompt):
+    ruled, menu = reached(prompt, ["xlsx"])
+    assert "excel_create" not in ruled and "data_filter" in ruled | menu
+    assert reached("Create an Excel file with the columns Name and Total and 3 rows", ["xlsx"])[0] == {"excel_create"}
+
+
+def test_several_conditions_are_never_half_done(ask, worker):
+    from openpyxl import Workbook
+    book_, made = Workbook(), io.BytesIO()
+    table = [["City", "Status", "Amount"], ["Huế", "Paid", 9], ["Huế", "Unpaid", 6_000_000], ["Vinh", "Unpaid", 7_000_000], ["Huế", "Unpaid", 5]]
+    for row in table:
+        book_.active.append(row)
+    book_.save(made)
+    text = '<file name="Orders.xlsx">\n## Sheet: Sheet\n' + "\n".join("\t".join(map(str, row)) for row in table) + "\n</file>\n\n"
+    where = lambda column, comparison, value: dict(column=column, comparison=comparison, value=value)
+    done = ask(text + "Export the unpaid orders over 5 million from Huế to Excel", Model("none"), ("Orders.xlsx", made.getvalue()))
+    assert [list(row) for row in book(worker[0], done.files[0]).active.values] == [table[0], table[2]]
+    assert done.text.endswith("Kept the rows where Status is Unpaid and City is Huế and Amount is over 5000000.")
+    prompt = text + "Export the unpaid orders over 5 million from Huế to Excel for Mai"        # nobody in the table: the model has a look
+    good = Model("none", conditions=[where("Status", "equal", "Unpaid"), where("City", "equal", "Huế"), where("Amount", "greater", "5 million")])
+    done = ask(prompt, good, ("Orders.xlsx", made.getvalue()))
+    assert [list(row) for row in book(worker[0], done.files[0]).active.values] == [table[0], table[2]] and "City is Huế" in done.text
+    either = Model("none", conditions=[where("Status", "equal", "Unpaid"), where("Amount", "greater", "5 million")])
+    assert not ask(prompt.replace("over 5 million from Huế", "or those over 5 million"), either, ("Orders.xlsx", made.getvalue())).files and "one or the other" in str(either.asked[-1])
+    for part in (where("Amount", "greater", "5000000"), where("Status", "equal", "Unpaid")):
+        half = Model("none", conditions=[part])
+        assert not ask(prompt, half, ("Orders.xlsx", made.getvalue())).files and "Give one condition for each part" in str(half.asked[-1])
+
+
+@pytest.mark.parametrize("prompt,expected,said", [
+    ("Export the paid orders to Excel sorted by Amount", [2, 7], "Kept the rows where Status is Paid."), ("Sort the unpaid orders by Amount and save to Excel", [5, 9], "Kept the rows where Status is Unpaid."),
+    ("Lọc đơn ở Huế sắp xếp theo Amount giảm dần rồi lưu ra Excel", [9, 7, 5], "Kept the rows where City is Huế."),
+    ("Remove the paid orders and sort by Amount, save to Excel", [5, 9], "Kept the rows where Status is not Paid."), ("Sort by Amount and save to Excel", [2, 5, 7, 9], "Created Filtered.xlsx."),
+    ("Export the paid orders from Huế sorted by Amount to Excel", None, "Ask for this in two steps: first the rows to keep, then their order."),
+    ("Filter the rows where Amount is over 5 and calculate the total, save to Excel", None, "Ask for this in two steps: first the rows to keep, then their total."),
+    ("Export the paid orders to PDF", None, "Ask for this in two steps: first save the rows you want"), ("Draw a chart of the paid orders in Excel", None, "Ask for this in two steps: first save the rows you want")])
+def test_the_rows_of_a_sorted_file_a_chart_or_a_pdf(ask, worker, prompt, expected, said):
+    """"Export the paid orders sorted by Amount" saved the unpaid ones as well, and a chart showed them too."""
+    from openpyxl import Workbook
+    book_, made = Workbook(), io.BytesIO()
+    table = [["City", "Status", "Amount"], ["Huế", "Unpaid", 9], ["Huế", "Paid", 7], ["Vinh", "Paid", 2], ["Huế", "Unpaid", 5]]
+    for row in table:
+        book_.active.append(row)
+    book_.save(made)
+    text = '<file name="Orders.xlsx">\n## Sheet: Sheet\n' + "\n".join("\t".join(map(str, row)) for row in table) + "\n</file>\n\n"
+    done = ask(text + prompt, Model("none", sort_by="Amount"), ("Orders.xlsx", made.getvalue()))
+    assert said in done.text and [row[2] for f in done.files for row in book(worker[0], f).active.iter_rows(min_row=2, values_only=True)] == (expected or [])
+
+
+def test_a_chart_of_everything_needs_no_other_file():
+    table = [("a.xlsx", "## Sheet: S\nCity\tStatus\tTotal\nHuế\tPaid\t5\nVinh\tUnpaid\t6\nTotal\t\t11")]
+    for prompt in ("Draw a chart of Total by City in Excel", "Create an Excel file with a chart of Total for Paid and Unpaid", "Convert a.xlsx to PDF"):
+        messages = [{"role": "user", "content": f'<file name="a.xlsx">\n{table[0][1]}\n</file>\n\n{prompt}'}]
+        assert not OfficeChat.from_inputs(messages, ALL, [dict(id="a.xlsx", name="a.xlsx", preview=table[0][1])], False).unclear
+
+
+def test_a_rank_needs_a_word_for_it():
+    """Asked for the orders over 5 million, the 4B saved the 100 largest."""
+    for prompt, offered in (("Lấy các đơn trên 5 triệu lưu ra file Excel", False), ("Lấy 5 đơn lớn nhất lưu ra file Excel", True), ("Save the top 3 orders as Excel", True)):
+        assert ("top_rows" in office_menu.offered([{"name": "Orders.xlsx"}], ALL, prompt)) == offered
+
+
+@pytest.mark.parametrize("prompt", ["Give me a file with the 2 lowest Revenue", "Cho tôi file 2 dòng có Revenue thấp nhất"])
+def test_a_request_without_a_rule_is_not_refused(worker, monkeypatch, prompt):
+    """The answer was "Specify the exact Excel action and target", though the chat has tools for it."""
+    store = worker[0]
+    monkeypatch.setattr(state, "FILES", store)
+    monkeypatch.setattr(state, "TOOLS", SimpleNamespace(office_operations=lambda user: dict(ALL)))
+    file = store.save("u", "Sales.xlsx", sales(), kind="upload")
+    messages = [{"role": "user", "content": f'<file name="Sales.xlsx">\n## Sheet: S\nDepartment\tRevenue\nDesign\t900\n</file>\n\n{prompt}'}]
+    office = OfficeChat.for_request({"id": "u"}, messages, [file["id"]], False, [SimpleNamespace(name="analyze_table"), SimpleNamespace(name="make_file")], [file])
+    if office:
+        steps, said = office.stream(Model("none"), messages, Event(), None, {"max_tokens": 500}, lambda total, piece: None), []
+        with pytest.raises(StopIteration) as end:
+            while True:
+                said.append(next(steps))
+        assert end.value.value is not None and not [e for e in said if isinstance(e, str)]      # normal chat goes on
+
+
+@pytest.mark.parametrize("prompt", [
+    "Bỏ các đơn đã hủy rồi lưu ra Excel", "Lọc các dòng có Trạng thái là Đã hủy và lưu ra Excel", "Xuất các đơn bị huỷ ra Excel", "Lọc các đơn hủy ra Excel",
+    "Lọc các đơn chưa được giao và lưu ra Excel", "Xuất các đơn hàng North chưa được thanh toán ra Excel", "Xuất danh sách hóa đơn chưa xuất ra Excel",
+    "Lọc các khách không được giảm giá ra file mới", "Export the orders that are not yet paid to Excel", "Export the rows that do not have a phone number to Excel",
+    "Save the customers who did not pay to a new Excel file", "Remove the customers who don't have an email and save to Excel", "Delete the customers who never ordered and save to Excel",
+    "Export the orders on hold to Excel", "Filter the rows where Status is On hold and save to Excel", "Remove the orders that we already exported and save to Excel",
+    "Export the customers who no longer need support to Excel", "Lọc các đơn chờ xác nhận và lưu ra Excel", "Lọc các khách đã yêu cầu hoàn tiền và lưu ra Excel", "Lọc các đơn tạm dừng ra Excel"])
+def test_what_rows_are_like_is_no_refusal(prompt):
+    """"Cancelled", "not paid" and "chưa được giao" stood for "never mind", and nothing happened."""
+    from llmserver.office_intent import allow_writers
+    from llmserver.tool_routing import _latest
+    text = _latest([{"role": "user", "content": prompt}])
+    assert office_menu.wants_change(text, attached=True) and allow_writers(text)
+
+
+@pytest.mark.parametrize("prompt", [
+    "Hủy yêu cầu này", "Tôi đã hủy yêu cầu đó", "Xuất ra Excel. À thôi, hủy nhé", "Lọc đơn North ra Excel nhưng chưa cần làm ngay", "Đơn hàng này chưa cần xuất",
+    "Đừng xuất các đơn đã hủy", "Các tệp không được mở", "Khóa các dòng không được sửa", "Don't export the orders yet", "Do not export the orders that were not paid",
+    "Don't touch the file that should not be changed", "Cancel the export of the unpaid orders",
+    "Put this on hold", "We already exported this file", "Việc này đang chờ duyệt, để sau nhé", "Chờ xác nhận rồi hãy xuất ra Excel"])
+def test_a_refusal_about_rows_stays_one(prompt):
+    from llmserver.tool_routing import _latest
+    assert not office_menu.wants_change(_latest([{"role": "user", "content": prompt}]), attached=True)
+
+
+@pytest.mark.parametrize("prompt, gone", [
+    ("Filter out the cancelled orders and save to Excel", "keep_rows"), ("Remove the cancelled orders and save the others", "keep_rows"), ("Bỏ các đơn đã hủy rồi lưu ra Excel", "keep_rows"),
+    ("Export the unpaid orders to Excel", "drop_rows"), ("Xuất các đơn ở Huế ra Excel", "drop_rows"), ("Remove everything except the paid orders", ""), ("Xóa hết, chỉ giữ các đơn đã thanh toán", "")])
+def test_the_menu_does_not_offer_the_opposite(prompt, gone):
+    """Asked to filter out the cancelled orders, the 4B saved these alone."""
+    menu = office_menu.offered([{"name": "Orders.xlsx"}], ALL, prompt)
+    assert {"keep_rows", "drop_rows"} - menu.keys() == ({gone} if gone else set())
+
+
+@pytest.mark.parametrize("down, kept", [(True, ["1799.9", "1700"]), (False, ["100.1", "650"])])
+def test_only_the_highest_or_lowest_rows(ask, worker, down, kept):
+    done = ask("Lưu 2 dòng có doanh thu cao nhất ra file Excel mới" if down else "Save the 2 rows with the lowest sales as a new Excel file",
+               Model("top_rows", column="Revenue", descending=down, count=2), ("Sales.xlsx", sales()))
+    assert [str(c.value) for c in book(worker[0], done.files[0]).active["B"]] == ["Revenue", *kept]
+
+
 def test_the_model_sorts_with_the_real_headers(ask, worker):
     model = Model("sort_rows", column="Revenue")
     done = ask("Biggest revenue goes first", model, ("Sales.xlsx", sales()))

@@ -5,6 +5,7 @@ words at the original offsets so that data, column names and tab names stay lite
 """
 from calendar import monthrange
 import re
+import unicodedata
 
 from office_tools import _dates
 from . import office_comparisons
@@ -131,7 +132,11 @@ def _clause(text, words, vi, pos, implicit, alternative):
     elif match := _AT_LEAST.match(words, pos):
         pairs = [("gte", 2)]
     elif match := _RULE.match(words, pos):
-        pairs = [(next(k for k in _OPS if match[k]), match.lastindex)]
+        op = next(k for k in _OPS if match[k])
+        # Without its accents "chưa" (not yet) reads like "chứa" (contains), and the unpaid rows would be the paid ones.
+        if op == "contains" and re.search("(?:chưa|chua)", unicodedata.normalize("NFC", text[slice(*match.span(op))]).casefold()):
+            return
+        pairs = [(op, match.lastindex)]
     elif implicit and (match := _PAIR.match(words, pos)):
         if match[1] in ("if", "when", "unless", "not", "without", "only", "neu", "khong", "dung", "no"):
             return

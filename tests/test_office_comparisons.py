@@ -78,7 +78,7 @@ def test_conditions_from_a_model():
 
 
 LEFT_OUT = [f"{verb} the rows where Zone is North and save the rest to Excel" for verb in (
-    "Filter out", "Exclude", "Remove", "Delete", "Leave out", "Omit", "Get rid of", "Take out")] + [
+    "Filter out", "Exclude", "Remove", "Delete", "Leave out", "Omit", "Get rid of", "Take out", "Drop", "Please drop", "Skip", "Ignore", "Eliminate", "Throw out")] + [
     f"{verb} các dòng có Zone là North và lưu ra Excel" for verb in (
         "Lọc bỏ", "Loại bỏ", "Loại", "Bỏ", "Bỏ qua", "Bỏ đi", "Xóa", "Xoá", "Trừ", "Không lấy", "Gạt bỏ", "Lọc và loại bỏ")] + [
     "Export everything but the rows where Zone is North to Excel", "Export all rows except where Zone is North to Excel",
@@ -101,6 +101,31 @@ def test_rows_to_leave_out(question):
 def test_words_that_leave_nothing_out(question):
     from llmserver.office_queries import row_comparison
     assert "exclude" not in str(office_excel_filters.parse(question)) and row_comparison(question)["operator"] == "eq"
+
+
+def test_not_yet_is_not_contains():
+    """Without accents "chưa" (not yet) and "chứa" (contains) are one word: the unpaid rows came out as the paid ones."""
+    from llmserver.office_queries import row_comparison
+    for question in ("Lọc các dòng có Status chưa Paid và lưu ra Excel", "loc cac dong co Status chua Paid va luu ra Excel"):
+        assert "contains" not in str(office_excel_filters.parse(question)) and "contains" not in str(row_comparison(question))
+    assert "contains" in str(office_excel_filters.parse("Lọc các dòng có Status chứa Paid và lưu ra Excel"))
+
+
+@pytest.mark.parametrize("question", ["Filter the rows with Qty over 5 and remove the ones from North, save to Excel", "Filter the rows with Qty over 5, then drop the Price column",
+                                      "Lọc các dòng có Qty trên 5 và bỏ các dòng North rồi lưu ra Excel", "Filter the orders where Zone is North and remove the duplicates, save to Excel"])
+def test_half_a_request_is_not_enough(question):
+    """The second half was left undone without a word."""
+    with pytest.raises(ValueError, match="which rows to keep"):
+        bound(question)
+    assert bound("Filter the rows with Qty over 5, remove the rest and save to Excel") == ("data_filter", "gt", "5")
+
+
+@pytest.mark.parametrize("question, change", [
+    ("Drop the rows where Zone is North", True), ("Actually, drop the last column", True), ("Skip the blank rows", True), ("Ignore the orders where Zone is North", True), ("Drop page 3", True),
+    ("Drop the chart", False), ("Drop it", False), ("Skip the chart", False), ("Skip the report for now", False), ("Ignore my last message", False), ("Drop the sales report", False)])
+def test_dropping_rows_is_a_request_and_dropping_a_request_is_not(question, change):
+    from llmserver.office_intent import action_text
+    assert bool(action_text(question.casefold())) == change
 
 
 @pytest.mark.parametrize("question", ["Rank the top 3 Zone by total Price excluding rows where Qty is under 5", "Tổng Price theo Zone, không tính các dòng có Qty dưới 5"])

@@ -112,6 +112,11 @@ def _plain_amounts(masked):
     return _AMOUNT.sub(digits, masked)
 
 
+# "... and remove the ones from North" behind a comparison. Without this, only the first half was done.
+_TAKES_MORE_OUT = re.compile(rf"(?:\s*[,;]\s*|\s+)(?:(?:and|then|và|rồi|sau đó) ){{0,2}}(?:{office_comparisons.TAKES_OUT})\b"
+                             r"(?! (?:(?:all|the|any|of|các|những|tất cả|dòng|hàng|phần|số) ){0,3}(?:rest|others?|remaining|everything else|còn lại|khác))", re.I)
+
+
 def row_comparison(question, headers=()):
     """Extract a single literal filter. Numeric operators keep decimal precision as text."""
     masked = LITERAL.sub(lambda m: "·" * len(m[0]), question)
@@ -144,7 +149,7 @@ def row_comparison(question, headers=()):
         elif op in ("eq", "ne", "contains"):
             if not re.match(r"\s*(?:[,.!?;]|$|(?:and|or|in|into|as|then|from|to|rồi|và|hoặc|thành|nhé|trong)\b)",
                             masked[m.end():], re.I):
-                raise ValueError("Please quote the complete filter value.")
+                raise ValueError("Put the whole value in quotation marks, for example \"Hà Nội\".")
         if op == "eq" and (suffix := re.match(r"\s+or (less|more|fewer)\b", tail, re.I)):
             op = "gte" if suffix[1].casefold() == "more" else "lte"
             tail = tail[suffix.end():]
@@ -156,6 +161,8 @@ def row_comparison(question, headers=()):
             value = value.replace(",", "")
         if clause or re.match(r"\s+(?:or|hoặc)\b", tail, re.I):
             raise ValueError("Use one comparison per query.")
+        if _TAKES_MORE_OUT.match(tail):
+            raise ValueError("Say in one sentence which rows to keep, for example the rows where Qty is over 5 and Zone is not North.")
         if join := re.match(r"\s+(?:and|và)\s+", tail, re.I):
             rest = tail[join.end():]
             if re.match(r"[<>!=·≤≥\d]|(?:under|over|below|above|trên|dưới)\b", rest, re.I) or (

@@ -87,7 +87,7 @@ def tool():
             "column": {"type": "string", "description": "total, group: the amount to add up, such as Total. top, rows: the column to sort by"},
             "function": {"type": "string", "enum": list(FUNCS), "description": "Default sum, or count without a column"},
             "by": {"type": "string", "description": "group: the column to group by"},
-            "period": {"type": "string", "enum": list(PERIODS), "description": "group: when 'by' is a date"},
+            "period": {"type": "string", "description": f"group: {', '.join(PERIODS)}, when 'by' is a date"},
             "across": {"type": "string", "description": "group: a second column, for a table with its values side by side"},
             "where": {"type": "string", "description": "Optional filter, e.g. Status = Paid and OrderDate >= 2026-01-01. A date can also be a "
                                                        "month (2026-03), a quarter (2026-Q2) or a year. Also contains, in (A, B), is empty"},
