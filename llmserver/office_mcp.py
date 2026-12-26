@@ -331,7 +331,7 @@ def family(name, allowed):
 
     selected = OfficeFamily(name, DESCRIPTIONS[name], public_schema(name, allowed), dispatch,
                             source="Office MCP", requires=first.requires)
-    selected.writes = first.writes
+    selected.writes, selected.most = first.writes, max(operations()[op].most for op in allowed)
     return selected
 
 
