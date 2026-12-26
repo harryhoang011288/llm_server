@@ -90,13 +90,15 @@ class ToolContext:
     """The second argument of a tool's run(args, ctx): who is asking, and a few safe helpers."""
 
     def __init__(self, user: Optional[dict] = None, timezone: Optional[str] = None, user_text: str = "",
-                 files: Optional[List[dict]] = None, typed_text: Optional[str] = None):
+                 files: Optional[List[dict]] = None, typed_text: Optional[str] = None, database_only: bool = False):
         self.user = (user or {}).get("username", "")   # who is chatting
         self.role = (user or {}).get("role", "")
         self._user_id = (user or {}).get("id")
         self.files = [AttachedFile(f) for f in (files or [])]   # originals attached in this chat
         self.made: List[dict] = []                      # files this request's tools saved
         self.inside = set()                             # people whom a question to the company's database named (sql_lookup.py)
+        self.database_only = database_only              # SQL mode: the page shows the statements that ran (sql_lookup.py)
+        self.statements: List[str] = []
         self._made_lock = threading.Lock()
         self.timezone = None                            # their time zone (from their browser), if known
         if timezone:
@@ -135,6 +137,11 @@ class ToolContext:
     def take_made(self) -> List[dict]:
         with self._made_lock:
             out, self.made = self.made, []
+        return out
+
+    def take_statements(self) -> List[str]:
+        with self._made_lock:
+            out, self.statements = self.statements, []
         return out
 
 

@@ -161,6 +161,12 @@ function renderMarkdown(el, text, streaming = false) {
   });
 }
 
+// Text as a code block in Markdown, whatever backticks it holds.
+function fenced(text, language) {
+  const fence = "`".repeat(Math.max(3, ...(text.match(/`+/g) || []).map(run => run.length + 1)));
+  return `${fence}${language}\n${text}\n${fence}`;
+}
+
 async function copyText(text, btn) {
   try { await navigator.clipboard.writeText(text); }
   catch {  // http on a LAN address has no clipboard API

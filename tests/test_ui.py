@@ -484,6 +484,46 @@ def test_connecting_a_sql_server(browser, make_server):
     assert not pg.errors
 
 
+def test_sql_mode(browser, make_server):
+    """The SQL button: only the tables are asked, and the reply shows the statement that ran."""
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", env={"PYTHONPATH": str(FAKES / "driver")})
+    pg = page(browser, s, width=390)
+    ready(pg)
+    assert pg.is_hidden("#sqlMode") and pg.is_visible("#docs")                 # nothing is connected yet
+    given = dict(server="shop.local", database="Shop", username="reader", password="Reader-for-tests-1", tables=["dbo.Orders", "dbo.Customers"])
+    s.client.put("/api/database", json=given).raise_for_status()
+    pg.reload()
+    ready(pg)
+    pg.click("#sqlMode")
+    assert pg.get_attribute("#sqlMode", "aria-pressed") == "true" and pg.is_hidden("#docs")
+    assert pg.inner_text(".welcome h2") == "Ask your database" and pg.get_attribute("#input", "placeholder") == "Ask about your data…"
+    assert pg.locator("#sqlStarters b").all_inner_texts() == ["Customers", "Orders"] and pg.locator(".starters:visible").count() == 1
+    assert pg.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    if os.environ.get("SHOTS"):
+        pg.screenshot(path=os.environ["SHOTS"] + "/sql-start.png", animations="disabled")
+    pg.click("#sqlStarters button:has-text('Orders')")
+    assert pg.input_value("#input") == "Show 10 rows of Orders"
+    with pg.expect_request("**/chat/completions") as asked:
+        send(pg, 'Total of the orders? tool:query_database {"operation": "total", "table": "Orders", "column": "Total"}')
+    body = asked.value.post_data_json
+    assert body["database_only"] is True and not (body["web_search"] or body["knowledge_base"] or body["office_tools"])
+    assert pg.locator(".ranSql").count() == 1 and not pg.is_visible(".ranSql pre")
+    pg.click(".ranSql summary")
+    assert "FROM [dbo].[Orders]" in pg.inner_text(".ranSql pre")
+    if os.environ.get("SHOTS"):
+        pg.screenshot(path=os.environ["SHOTS"] + "/sql-answer.png", animations="disabled")
+    pg.reload()                                                                # the mode stays on, and the statement with the chat
+    ready(pg)
+    pg.wait_for_selector(".ranSql summary")
+    pg.wait_for_selector("#sqlMode[aria-pressed=true]")
+    pg.click("#sqlMode")
+    with pg.expect_request("**/chat/completions") as asked:
+        send(pg, "Hello")
+    body = asked.value.post_data_json
+    assert "database_only" not in body and body["web_search"] and body["office_tools"]
+    assert pg.is_visible("#docs") and pg.is_hidden(".msg:last-child .ranSql") and not pg.errors
+
+
 def test_second_sign_in_step_and_activity(browser, make_server):
     """Turned on with the authenticator app's key, asked for at the next sign-in, listed under Activity, and turned off."""
     s = make_server("--model", "echo")

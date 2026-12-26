@@ -362,7 +362,10 @@ function assistantBubble(m, i) {
   const plan = document.createElement("details");
   plan.className = "taskPlan";
   plan.hidden = true;
-  b.append(plan, det, srch, ans, dls, srcs);
+  const sql = document.createElement("details");
+  sql.className = "more ranSql";
+  sql.innerHTML = '<summary>SQL</summary><div class="md"></div>';
+  b.append(plan, det, srch, ans, sql, dls, srcs);
   const acts = document.createElement("div");
   acts.className = "actions";
   const stats = document.createElement("span");
@@ -425,6 +428,9 @@ function assistantBubble(m, i) {
       srch.appendChild(d);
     }
     srch.hidden = !srch.childElementCount || !!m.progress?.some(row => row.result !== undefined);
+    const ran = [...new Set((m.searches || []).flatMap(x => x.sql || []))].join(";\n\n");     // in SQL mode
+    sql.hidden = !ran || streaming;
+    if (!sql.hidden) renderMarkdown(sql.lastChild, fenced(ran, "sql"), false);
     const made = (m.searches || []).flatMap(x => x.files || x.matches || []);
     dls.innerHTML = ""; dls.hidden = !made.length;
     for (const f of made) {  // generated files and explicit search results

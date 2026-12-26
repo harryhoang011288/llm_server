@@ -99,6 +99,7 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
       const guidance = "Answer straightforward questions directly. Use deeper reasoning only when the task needs it.";
       system = system ? system + "\n\n" + guidance : guidance;
     }
+    const sql = !cont && sqlMode();      // the server leaves out the web, documents and files then (app-database.js)
     const request = {
         conversation_id: chat.id, revision: chat.revision, continuation: !!cont, system,
         use_previews: tableToolOn(),
@@ -106,10 +107,11 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
         planning_mode: cont ? undefined : planning,
         verify_answers: !cont,
         ...options,
-        web_search: !cont && canSearchWeb(),
-        knowledge_base: docsOn && !cont ? (docsCols && docsCols.length ? docsCols : true) : false,
+        ...(sql && { database_only: true }),
+        web_search: !cont && !sql && canSearchWeb(),
+        knowledge_base: docsOn && !cont && !sql ? (docsCols && docsCols.length ? docsCols : true) : false,
         server_tools: !cont,
-        office_tools: !cont,
+        office_tools: !cont && !sql,
         office_file_ids: cont ? [] : officeFileIds(chat),
         timezone: userZone(),
         file_ids: chatFileIds(chat),
@@ -564,15 +566,15 @@ chatEl.addEventListener("drop", e => {
 $("viewer").onclick = () => $("viewer").close();
 $("newChat").onclick = $("headerNew").onclick = newChat;
 $("search").oninput = onSearch;
-for (const starter of document.querySelectorAll(".starters button")) {
-  starter.onclick = () => {
-    const input = $("input");
-    input.value = starter.dataset.prompt + input.value;
-    input.dispatchEvent(new Event("input"));
-    input.focus();
-    input.setSelectionRange(input.value.length, input.value.length);
-  };
-}
+document.querySelector(".welcome").onclick = e => {
+  const starter = e.target.closest(".starters button");
+  if (!starter) return;
+  const input = $("input");
+  input.value = starter.dataset.prompt + input.value;
+  input.dispatchEvent(new Event("input"));
+  input.focus();
+  input.setSelectionRange(input.value.length, input.value.length);
+};
 function showAssistant() {
   const sel = $("assistant");
   sel.innerHTML = "";

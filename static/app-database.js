@@ -1,4 +1,5 @@
-// Settings > SQL Server: the connection to a company's database, and which of its tables the chat may read.
+// Settings > SQL Server: the connection to a company's database, and which of its tables the chat may read. And SQL mode,
+// the button in the message box: while it's on, the chat answers from these tables alone (ChatRequest.database_only).
 // The chat page loads these scripts in order (see index.html); they share one global scope.
 "use strict";
 function databaseForm() {
@@ -51,4 +52,31 @@ $("dbRemove").onclick = async () => {
   if (!await ask({ title: "Remove the connection?", message: "The chat can't read these tables any more, and the saved login is deleted here. Nothing changes in SQL Server.",
                    action: "Remove", danger: true })) return;
   report(async () => { showDatabase(await api("/api/database", { method: "DELETE" })); loadTools(); });
+};
+
+let sqlOn = store.get("llm_sql", "off") === "on";
+const sqlTool = () => myTools.find(t => t.name === "query_database");
+const sqlMode = () => sqlOn && !!sqlTool();
+function showSqlMode() {
+  const on = sqlMode(), tables = sqlTool()?.tables || [], button = $("sqlMode");
+  button.hidden = !sqlTool();
+  button.setAttribute("aria-pressed", String(on));
+  button.title = on ? "SQL mode is on: answers come only from your SQL Server tables" : "SQL mode: answer only from your SQL Server tables";
+  $("form").classList.toggle("sql", on);
+  $("input").placeholder = on ? "Ask about your data…" : "Ask anything…";
+  document.querySelector(".welcome h2").textContent = on ? "Ask your database" : "How can I help?";
+  document.querySelector(".starters").hidden = on && tables.length > 0;
+  $("sqlStarters").hidden = !on || !tables.length;
+  $("sqlStarters").replaceChildren(...tables.slice(0, 4).map(t => {
+    const b = Object.assign(document.createElement("button"), { type: "button" });
+    b.dataset.prompt = `Show 10 rows of ${t.name}`;
+    b.append(Object.assign(document.createElement("b"), { textContent: t.name }),
+      Object.assign(document.createElement("small"), { textContent: t.columns.slice(0, 5).join(", ") }));
+    return b;
+  }));
+}
+$("sqlMode").onclick = () => {
+  sqlOn = !sqlOn;
+  store.set("llm_sql", sqlOn ? "on" : "off");
+  showSqlMode();
 };

@@ -27,6 +27,8 @@ YES_NO = {**dict.fromkeys(("1", "yes", "true", "y", "có", "đúng", "rồi"), 1
 BETWEEN = re.compile(r"(?<![\w.])(\[[^\]]+\]|(?!(?:and|or)\b)[\w.]+(?: (?!(?:and|or)\b)[\w.]+)*?)\s+between\s+(.+?)\s+and\s+(.+?)(?=\s+and\s|;|$)", re.I)
 # Whole numbers that name something are written without separators: 2026, not 2,026.
 NAMES = re.compile(r"(?:(?<![^\W_])|(?<=[a-z])(?=[A-Z]))(?:id|no|nr|code|year|zip|phone|ma|so|nam|mã|số|năm)(?![^\W\d_])", re.I)
+# Where a new line starts in a statement that a person reads, but not inside 'a text' or [a name]
+CLAUSE = re.compile(r"'(?:[^']|'')*'|\[(?:[^\]]|\]\])*\]|\s(FROM|(?:LEFT |INNER )?JOIN|WHERE|GROUP BY|ORDER BY)\b")
 TONES = "\u0300\u0301\u0303\u0309\u0323"
 
 
@@ -358,6 +360,12 @@ class Lookup:
     def rows(self, sql, params=None):
         return self.db.rows(sql, self.select.params if params is None else params)
 
+    def told(self, sql):
+        """The rows that the answer rests on. In SQL mode the page shows the statement, a clause to a line."""
+        if getattr(self.ctx, "database_only", False):
+            self.ctx.statements.append(CLAUSE.sub(lambda m: "\n" + m[1] if m[1] else m[0], self.db.written(sql, self.select.params))[:6000])
+        return self.rows(sql)
+
     def other_value(self):
         """Asked without accents about "can tho", the 4B once looked for Đà Nẵng. Says so when the question names another value."""
         typed = getattr(self.ctx, "typed_text", "")
@@ -440,7 +448,7 @@ class Lookup:
     def measured(self, func, i):
         """The figure, the number of rows, and how many of them have a value."""
         inner, outer = self.select.measure(func, i)
-        return self.rows(f"SELECT {outer},COUNT_BIG(*),COUNT_BIG(v) FROM (SELECT {inner} AS v{self.select.body()}) q")[0]
+        return self.told(f"SELECT {outer},COUNT_BIG(*),COUNT_BIG(v) FROM (SELECT {inner} AS v{self.select.body()}) q")[0]
 
     def total(self):
         func, i = self.args.get("function") or ("sum" if self.args.get("column") else "count"), self.column("column")
@@ -506,7 +514,7 @@ class Lookup:
         order = "k DESC" if time else f"f {'DESC' if self.descending else 'ASC'}, k"
         top = IN_FILE if self.file else self.limit
         every = "SUM(SUM(v)) OVER()" if func == "sum" else "NULL"
-        rows = self.rows(f"SELECT TOP ({top}) k,{outer} AS f,COUNT_BIG(*),COUNT_BIG(*) OVER(),SUM(COUNT_BIG(*)) OVER(),{every}"
+        rows = self.told(f"SELECT TOP ({top}) k,{outer} AS f,COUNT_BIG(*),COUNT_BIG(*) OVER(),SUM(COUNT_BIG(*)) OVER(),{every}"
                          f" FROM (SELECT {keys},{inner} AS v{self.select.body()}) q GROUP BY k ORDER BY {order}")
         if not rows:
             return self.nothing()
@@ -551,7 +559,7 @@ class Lookup:
             return self.nothing()
         if len(found) > ACROSS:
             raise ValueError(f"{self.source.header[across]} has more than {ACROSS} different values. Leave across out, or filter it in where")
-        rows = self.rows(f"SELECT TOP ({IN_FILE}) k,a,GROUPING(a),{outer},COUNT_BIG(*) FROM {parts} GROUP BY GROUPING SETS ((k,a),(k)) ORDER BY k")
+        rows = self.told(f"SELECT TOP ({IN_FILE}) k,a,GROUPING(a),{outer},COUNT_BIG(*) FROM {parts} GROUP BY GROUPING SETS ((k,a),(k)) ORDER BY k")
         if len(rows) == IN_FILE:
             raise ValueError("too many groups. Filter them in where")
         column, time = None if named is not None else self.source.fields[across].column, bool(period) and self.args.get("order") != "desc"
@@ -599,7 +607,7 @@ class Lookup:
         count = self.rows(f"SELECT COUNT_BIG({self.select.one()}){self.select.body()}")[0][0]
         if not count:
             return self.nothing()
-        rows = self.rows(f"SELECT TOP ({top}) {listed}{self.select.body()}{order}")
+        rows = self.told(f"SELECT TOP ({top}) {listed}{self.select.body()}{order}")
         columns, header = [self.source.fields[c].column for c in cols], [self.source.header[c] for c in cols]
         if self.file:
             self.save(header, [[cell_of(v, c) for v, c in zip(r, columns)] for r in rows], count)

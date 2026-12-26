@@ -153,9 +153,21 @@ def test_from_the_settings_to_an_answer(make_server, tmp_path):
     sent = s.engine_requests()[-1]
     assert "query_database" in json.dumps(sent) or "1,250.5" in answer
 
+    # SQL mode: only these tables, whatever else the request asks for, and the statement that ran
+    text, events = s.stream(question, database_only=True, web_search=True, knowledge_base=True, server_tools=True)
+    looked = [e["search"] for e in events if e.get("search", {}).get("status") == "done"]
+    assert text and [e["tool"] for e in looked] == ["query_database"]
+    assert looked[0]["sql"][0].startswith("SELECT SUM(v)") and "\nFROM [dbo].[Orders]" in looked[0]["sql"][0]
+    asked = [r for r in s.engine_requests() if "SQL mode is on" in json.dumps(r)]
+    assert asked and all(set(r["tools"]) <= {"query_database", "calculator"} for r in asked if r.get("tools"))
+    listed = next(t for t in s.get("/api/tools").json()["tools"] if t["name"] == "query_database")
+    assert listed["tables"][1] == {"name": "Orders", "columns": ["OrderId", "OrderDate", "Total", "Status"]}
+
     s.post("/api/users", json={"username": "maria", "password": "maria-password-1"}).raise_for_status()
     maria = s.login("maria", "maria-password-1")
     assert "query_database" not in maria.get("/api/tools").text
+    refused = s.chat("How many orders?", client=maria, database_only=True)
+    assert refused.status_code == 403 and "SQL mode needs" in refused.text
     for method, path in (("GET", "/api/database"), ("PUT", "/api/database"), ("DELETE", "/api/database"), ("POST", "/api/database/check")):
         assert maria.request(method, path, json=GIVEN).status_code == 403
     users = s.get("/api/users").json()
@@ -285,6 +297,11 @@ class Sent:
 
     def __init__(self):
         self.sql = []
+
+    def written(self, sql, params=()):
+        for value in params:
+            sql = sql.replace("%s", repr(value), 1)
+        return sql
 
     def rows(self, sql, params=()):
         self.sql.append(sql)
@@ -471,6 +488,22 @@ def test_a_reply_never_ends_without_a_word(database, monkeypatch, policy, silenc
     pieces = list(stream_with_tools(script, [{"role": "user", "content": "Total of the orders in November?"}], threading.Event(),
                                     server_tools=tools.for_user({"role": "admin"}), task_plan=policy))
     assert "".join(p for p in pieces if isinstance(p, str)).endswith("The total is 510,751,000.")
+
+
+def test_sql_mode_shows_what_ran(database, monkeypatch):
+    tools, db = ToolRegistry(None, None), Sent()
+    monkeypatch.setattr(tools.tools["query_database"], "func", lambda args, ctx: sql_lookup.Lookup(db, [NAMED_CUSTOMERS, ORDERS], args, ctx).run())
+
+    def run(ctx):
+        script = Script(call("query_database", operation="total", table="Orders", column="Total", where="Customers.TenKH = 'Kho FROM Huế'"), "None.")
+        found = list(stream_with_tools(script, [{"role": "user", "content": "Total?"}], threading.Event(), server_tools=tools.for_user({"role": "admin"}), tool_ctx=ctx))
+        return script.calls[0][0][0]["content"], [e["search"].get("sql") for e in found if isinstance(e, dict) and e.get("search", {}).get("status") == "done"]
+    note, (ran,) = run(ToolContext({"role": "admin"}, database_only=True))
+    assert "SQL mode is on" in note and "Call a tool when" not in note
+    assert ran[0].startswith("SELECT SUM(v),COUNT_BIG(*),COUNT_BIG(v)\nFROM (SELECT ") and "\nLEFT JOIN " in ran[0] and "\nWHERE " in ran[0]
+    assert "Kho FROM Huế" in ran[0] and "%s" not in ran[0]
+    note, ran = run(ToolContext({"role": "admin"}))
+    assert "SQL mode" not in note and ran == [None]
 
 
 @pytest.mark.parametrize("table,columns,named", [
