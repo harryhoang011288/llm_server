@@ -8,9 +8,11 @@ from openpyxl import Workbook
 
 from conftest import FAKE_ENGINE
 from llmserver import library, lookups, state
+from llmserver.backends import ContextOverflow
 from llmserver.grounding import evidence_budget
 from llmserver.knowledge import KnowledgeBase
 from llmserver.library import Library, flowing, portions
+from llmserver.tokens import count_tokens
 from llmserver.chat_tools import lookup_name
 from llmserver.tool_loop import stream_with_tools
 from llmserver.tool_registry import ToolRegistry
@@ -127,6 +129,35 @@ def test_a_document_longer_than_the_context(kb, monkeypatch):
     model = Model(("read_document", {"document": "Hợp đồng 128.txt"}), ("read_document", {"document": "Hợp đồng 128.txt", "from_part": 2}), ctx=3000)
     results, _, _ = ask(kb, monkeypatch, model)
     assert "notes from parts 1 to 1 of" in results[0] and "from_part=2" in results[0] and "notes from parts 2 to 2 of" in results[1]
+
+
+class Strict(Model):
+    """Refuses more than fits, as the engine does."""
+
+    def stream(self, messages, cancel, tools=None, **opts):
+        tokens = sum(count_tokens(str(m.get("content") or "")) for m in messages)
+        if tokens > self.ctx:
+            raise ContextOverflow(400, tokens, self.ctx)
+        yield from super().stream(messages, cancel, tools=tools, **opts)
+
+
+@pytest.mark.parametrize("lines, ctx", [(400, 8192), (100, 8192), (400, 4096)])
+def test_a_document_full_of_numbers(tmp_path, monkeypatch, lines, ctx):
+    """The model counts each digit as a token, so such a page is four times as long for it as a page of prose."""
+    statement = "\n".join(f"{n % 28 + 1:02}/03/2026 0123456{1000 + n} {n * 7919 % 900 + 100}.000.000 {n * 104729 % 900000 + 100000}.000"
+                          for n in range(lines))
+    kb = KnowledgeBase(tmp_path, None)
+    kb.create_collection("Kho")
+    kb.add_file("Kho", "Sao kê.txt", statement.encode())
+    kb.queue.join()
+    model = Strict(("read_document", {"document": "Sao kê.txt"}), ctx=ctx, notes="- 5 khoản")
+    results, events, _ = ask(kb, monkeypatch, model, text="Tóm tắt sao kê")
+    if lines == 100:
+        assert "the whole document:" in results[0] and "0123456" + str(1000 + lines - 1) in results[0]
+    else:
+        said = "\n".join(m[1]["content"] for m, _ in model.read)
+        assert len(model.read) > 1 and all(f"0123456{1000 + n}" in said for n in range(lines))
+    kb.db.close()
 
 
 def test_figures_from_a_spreadsheet(kb, monkeypatch):

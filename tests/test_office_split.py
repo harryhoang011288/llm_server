@@ -226,19 +226,20 @@ def test_the_model_writes_from_the_conversation_and_the_whole_file(decide):
     assert "The last rule is patience." in last["content"] and prompt in last["content"]
 
 
-def test_long_conversations_are_cut_before_the_request(decide):
+@pytest.mark.parametrize("line", ["word ", "25.000 "])
+def test_long_conversations_are_cut_before_the_request(decide, line):
     """Old turns go first, then the end of the attached text. Pictures and the request stay."""
     prompt = "Create a Word document from these notes."
     picture = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
-    content = [{"type": "text", "text": message(prompt, "Long.txt", text="word " * 6000)}, picture]
+    content = [{"type": "text", "text": message(prompt, "Long.txt", text=line * 6000)}, picture]
     messages = [{"role": "user", "content": "old " * 900}, {"role": "assistant", "content": "Fine."},
                 {"role": "user", "content": content}]
-    office = decide(prompt, "Long.txt", before=messages[:-1], text="word " * 6000)
+    office = decide(prompt, "Long.txt", before=messages[:-1], text=line * 6000)
     seen = shown_to(Writer(**WORD), office, messages)
     assert [m["role"] for m in seen] == ["system", "user"]
     text = seen[-1]["content"][0]["text"]
     assert "[Preview only]\n</file>\n\n" + prompt in text and picture in seen[-1]["content"]
-    assert estimate_tokens(seen, {}) < 8192 and len(text) > 8000
+    assert 5000 < estimate_tokens(seen, {}) < 8192
     assert messages[-1]["content"] is content and "[Preview only]" not in content[0]["text"]
 
 

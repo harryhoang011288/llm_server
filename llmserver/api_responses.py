@@ -15,6 +15,7 @@ from .accounts import Auth
 from .api_chat import completion_error
 from .api_generation import GenerationResponse, collect, generation_error_response, generation_error_status, prepare
 from .app_events import sse
+from .backends import ContextOverflow
 from .chat_service import ChatRequest, json_problem
 from .generation import Kind
 from .ollama import ThinkSplitter
@@ -189,8 +190,8 @@ async def stream_response(body, mid, pieces, *, save=None):
             elif item.kind == Kind.CALLS:
                 calls.extend(item.data["tool_calls"])
     except Exception as exc:
-        status = generation_error_status(exc)
-        code = {400: "invalid_prompt", 429: "rate_limit_exceeded"}.get(status, "server_error")
+        code = ("context_length_exceeded" if isinstance(exc, ContextOverflow) else
+                {400: "invalid_prompt", 429: "rate_limit_exceeded"}.get(generation_error_status(exc), "server_error"))
         error = {"code": code, "message": str(exc)}
     tail = splitter.flush()[1]
     if tail or (not parts and not calls and not error):

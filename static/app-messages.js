@@ -498,17 +498,23 @@ function memoryNote(mem) {
 }
 
 // ---- long-chat memory: summarize old messages when the prompt exceeds its budget
-const estTok = n => Math.ceil(n / 3.5);
-function msgChars(m) {
+// Models such as Qwen and Gemma write each digit as its own token. llmserver/tokens.py counts the same way.
+function estTok(text) {
+  text = text || "";
+  const count = re => (text.match(re) || []).length;
+  const digits = count(/[0-9]/g), numbers = count(/[0-9]+/g), wide = count(/[\u3000-\ud7ff]/g);
+  return Math.floor(digits + numbers + 0.6 * wide + (text.length - digits - numbers - wide) / 4) + 1;
+}
+function msgTokens(m) {
   if (m.role === "user")
-    return (m.text || "").length + (m.files || []).reduce((a, f) => a + (fileText(f) || "").length, 0) +
-           (m.images || []).length * 2100;  // an image costs very roughly 600 tokens
-  return (m.answer || "").length;
+    return estTok(m.text) + (m.files || []).reduce((a, f) => a + estTok(fileText(f)), 0) +
+           (m.images || []).length * 600;  // very roughly
+  return estTok(m.answer);
 }
 function contextEstimate(chat) {
   const from = chat.memory ? chat.memory.upto : 0;
-  return estTok(chatSystem(chat).length + (chat.memory ? chat.memory.text.length : 0) +
-                chat.messages.slice(from).reduce((a, m) => a + msgChars(m), 0)) + 300;
+  return estTok(chatSystem(chat)) + estTok(chat.memory?.text) +
+         chat.messages.slice(from).reduce((a, m) => a + msgTokens(m), 0) + 300;
 }
 
 function promptBudget(ctx) {

@@ -184,6 +184,7 @@ It also holds the names that the tests take from it. A script imports from the m
 | `sql_server.py`, `sql_tool.py`, `sql_lookup.py`, `api_database.py` | `SqlServer`, `Session`, `QueryDatabase`, `Lookup` | Read-only questions to the tables of a SQL Server: connection, login and its rights; what the model is offered; the `SELECT` and the answer; the settings (§9.5). |
 | `tool_loop.py` | `stream_with_tools()` | Dispatches permitted server tools across rounds and returns app calls as `tool_calls`. |
 | `scheduler.py` | `Scheduler`, `QueueFull` | Weighted admission, shared context, adaptive limit, thread bridge, cancellation. |
+| `tokens.py` | `count_tokens()`, `cut_to()` | How many tokens a text has, without asking the engine. The only estimate: `estTok()` in the page counts the same way. |
 | `extract.py`, `raw_files.py` | `extract_text()`, `table_preview()`, `check_zip()`, `FileError` | PDF (pypdf), DOCX (python-docx), XLSX (openpyxl), text/code; first rows of big sheets; zip-bomb guard. Never trust the size a sheet gives (`<dimension>`): it is optional, and some programs always write `A1`. |
 | `models.py` | `ModelManager`, `gpu_memory()`, `fit_label()`, presets, engine release picking | Hardware, VRAM/CPU presets, local models, Hugging Face search/files, resumable downloads. |
 | `accounts.py` | `Accounts`, `Auth`, `write_json()`, `update_json()` | Users, passwords, chats; identity (local/key/session), sessions, lockout; atomic settings writes. |
@@ -456,8 +457,9 @@ receives an error event. Embeddings and knowledge searches reserve their estimat
 usage. Cancelled waiters and rejected requests release credit. Once inference
 starts, usage is settled on the admission day and any unused credit is released.
 
-Echo has an exact prompt counter. Other engines use a conservative UTF-8 estimate
-including template and tool overhead and a 2,048 token allowance per image.
+Echo has an exact prompt counter. Other engines use the estimate of `tokens.py` plus a quarter,
+template and tool overhead and a 2,048 token allowance per image. A prompt that the engine refuses
+because it is too long costs nothing.
 Actual model usage wins at settlement. Unusual tokenizers, vision projectors and
 engines ignoring output caps may exceed estimates. The owning gateway persists
 daily quota holds before dispatch and updates them before larger rounds. After
@@ -926,7 +928,7 @@ a tool may already have changed a file. Inspect the result before replaying a ca
 | GET, DELETE | `/v1/responses/{id}` | Retrieve a [saved response](#saved-responses) as JSON or delete it (204). |
 | GET | `/v1/responses/{id}/input_items` | List the saved input with stable item IDs and cursor pagination. |
 | POST | `/v1/embeddings` | `{"input": str \| [str]}` → OpenAI embedding list + usage. `501` if no embedding model. |
-| POST | `/v1/files/extract` | Multipart `file` (+ optional `keep=true`) → `{name, text, chars, tokens_estimate, truncated}` (+ `id` when kept, for `file_ids`; `keep_error` if it couldn't be kept; for a kept spreadsheet longer than 50 rows a sheet also `preview` + `preview_tokens`: the first rows of each sheet with a note that `analyze_table` reads the whole file). Max 30 MiB, text capped at 1,000,000 chars; Word/Excel files that unpack to more than 200 MB (or hold a non-sheet part over 50 MB) are refused with `400`. |
+| POST | `/v1/files/extract` | Multipart `file` (+ optional `keep=true`) → `{name, text, chars, tokens_estimate, truncated}` (+ `id` when kept, for `file_ids`; `keep_error` if it couldn't be kept; for a kept spreadsheet with more than 50 rows a sheet, or with more tokens than a quarter of the context, also `preview` + `preview_tokens`: the first rows of each sheet with a note that `analyze_table` reads the whole file). The engine counts `tokens_estimate`, unless the text is more than twice as long as the context. Max 30 MiB, text capped at 1,000,000 chars; Word/Excel files that unpack to more than 200 MB (or hold a non-sheet part over 50 MB) are refused with `400`. |
 | POST | `/v1/kb/search` | `{query, collections?, k?=5 (max 20), min_similarity?}` → `{query, results:[{doc_id, name, collection, page, heading, text, scan, score}]}`. `heading`: the headings above the passage, `A > B`, or `""`. `scan`: read from a picture of the page, so check numbers. |
 
 Both model endpoints require `models:read` on scoped keys. Each entry has `id`,
@@ -1284,13 +1286,18 @@ Each event is `data: <json>\n\n`, ending with `data: [DONE]`.
 | n | App tool calls | `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"…","type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"Hanoi\"}"}}]}}]}` (each call complete in one delta) |
 | n+1 | Finish | `{"choices":[{"delta":{},"finish_reason":"stop"}]}` (`length` if cut off, `tool_calls` after app tool calls) |
 | n+2 | Usage (unless disabled) | `{"choices":[],"usage":{"prompt_tokens":…,"completion_tokens":…,"total_tokens":…},"tokens_per_second":41.3}` |
-| err | Error | `{"error":{"message":"…"}}` |
+| err | Error | `{"error":{"message":"…","type":"…","code":"…"}}` |
 
 With explicit `"stream_options": {"include_usage": true}`, ordinary completion
 chunks include `"usage": null` before the usage chunk. A stream interrupted by
 an error can end without usage. Check for nonempty `choices` before reading a delta.
 
 Reasoning appears inline as `<think>…</think>`. With tools there can be one block per round.
+
+**Too long for the context.** The engine refuses such a prompt before it does anything. `ContextOverflow` (`backends.py`)
+holds the two sizes, and people read "This is too long for the model: 21,300 tokens, and it can read 16,384 at once…".
+Apps get HTTP 400 with the code `context_length_exceeded`, in a stream as its error and on `/v1/responses` too. Tools
+such as coding assistants look for this code and then shorten the chat by themselves.
 
 ### 8.2 Ollama NDJSON (`/api/chat`)
 
@@ -1363,8 +1370,9 @@ flowchart TD
 - **Pure pass-through** (app tools only, no server tools): the messages are not changed (no system
   note). With server tools too, both lists are offered together.
 - **Limits**: at most 3 server tool rounds and `TOOL_CALLS` (10) server calls per reply; further calls
-  get a "not run" result. A result that would push the request past the engine's context is cut
-  (`_fit()`, at least 600 characters stay).
+  get a "not run" result. A result that would push the request past the engine's context is cut in the middle
+  (`_fit()`, at least 200 tokens stay). If the engine still refuses the prompt, `_fitted()` shortens the longest
+  results and asks again, up to twice. Results that an app sent itself are never cut.
 - **No calls left**: the last tool result then tells the model to answer now. Whenever a round offers
   no tools after tool results, a call written as text (`<tool_call>…</tool_call>`) is hidden, with a
   short notice if nothing else was written.
@@ -1718,7 +1726,7 @@ deleting the current version cancels its pending replacement.
   spreadsheets, stand in the definitions. A name also fits without accents, without its ending or in part.
   - The text is put together from the passages (`flowing()`), so it includes scanned pages and needs no document worker.
   - If it fits into what is left of the context, the model gets all of it. If not, `Reply.document` has the model make
-    notes on parts of up to `PART` = 12,000 characters, for the user's request, and those take its place. Each part is a
+    notes on parts of up to `PART` = 12,000 characters (fewer when they are full of numbers), for the user's request, and those take its place. Each part is a
     round of its own in the scheduler and counts as usage. After `READ_SECONDS` = 180 seconds it stops and
     names the part to go on with.
   - Measured on 2026-12-25 with Qwen3.5 4B on 10 questions about office files, English and Vietnamese: it chose a tool that can answer each time,
@@ -2041,7 +2049,8 @@ An asker who had no turn for 30 seconds goes first, the longest wait before the 
 last turn doesn't count. It used to: an app with 15 waiting requests then went before everybody else, since
 all of them were old. When the workflow limit is reached,
 only returning rounds are eligible. Positions are estimates that can change as requests arrive.
-The engine context counter charges estimated text (four bytes a token, but one token for each digit), tool
+The engine context counter charges estimated text (`count_tokens()` in `tokens.py`: four characters a token, but one
+token for each digit and 0.6 for each Chinese, Japanese or Korean character), tool
 schemas, 2,048 tokens per image and the reply. For the reply it counts the usual length: 1,024 tokens at first, then
 what three of the last four replies needed, at least 256 and at most `max_tokens`. A reply that gets longer reserves
 256 more at a time, and nobody else starts until there is room again. If the context runs out after all, llama.cpp
@@ -2290,7 +2299,8 @@ outline on browsers without CSS highlights. It never edits Markdown or sends the
 
 ### 14.3 Long-chat memory (client-side)
 
-Before sending, the estimated prompt size is computed (characters ÷ 3.5, +600 tokens per image).
+Before sending, the estimated prompt size is computed (`estTok()`, the same count as in `llmserver/tokens.py`, +600
+tokens per image).
 Estimates use actual file previews when applicable. Reserve 25–50% of effective context,
 based on requested reply tokens plus up to 1,536 tokens for enabled tools (one eighth of
 context at most). This is an estimate, not a tokenizer or a guarantee of available space.

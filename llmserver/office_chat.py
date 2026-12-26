@@ -24,6 +24,7 @@ from .office_queries import row_comparison
 from .office_route import declared_columns, ext, prior_phrase, route
 from .office_steps import STEPS, saves
 from .planning import PlanOptions, request_text
+from .tokens import count_tokens, start_of
 from .tool_contract import ToolProtocolError, arguments
 from .tool_routing import _latest
 
@@ -356,7 +357,7 @@ class OfficeChat:
         attached = next((p for p in parts if "</file>" in p.get("text", "")), None)
         if room < 0 and attached:
             files, end, request = attached["text"].rpartition("</file>")
-            attached["text"] = files[:4 * room] + "\n[Preview only]\n" + end + request
+            attached["text"] = start_of(files, count_tokens(files) + room) + "\n[Preview only]\n" + end + request
         parts.append({"type": "text", "text": note})
         turns = []
         for message in reversed(earlier):

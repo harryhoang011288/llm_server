@@ -431,19 +431,22 @@ async function addDocument(f) {
     if (needSignIn(r)) return;
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(j.detail || r.statusText);
-    const limit = info.ctx || 8192;
+    // The instructions, the tools and the answer need room too.
+    const ctx = info.ctx || 8192, limit = Math.floor(ctx - Math.min(ctx * 0.3, 5000));
     // A big spreadsheet the server kept comes with a preview (its first rows): with analyze_table on,
     // the model gets the preview and the tool reads the whole file. Too big for the context: preview always.
-    const big = j.tokens_estimate > limit * 0.9;
+    const big = j.tokens_estimate > limit;
     // A kept document can still be read in slices or converted by the Office tools.
     if (big && !j.preview && j.id && myTools.some(t => t.source === "Office MCP")) {
-      const chars = Math.min(3000, Math.floor(limit / 3));
-      j.text = shorten(j.text, chars) + "\n[Preview only]";
-      j.tokens_estimate = chars;
+      while (j.tokens_estimate > limit) {
+        j.text = shorten(j.text, Math.floor(j.text.length * Math.min(0.95, limit / j.tokens_estimate)));
+        j.tokens_estimate = estTok(j.text);
+      }
+      j.text += "\n[Preview only]";
       j.truncated = true;
     } else if (big && !j.preview) {
-      throw new Error(`${f.name} is about ${fmtK(j.tokens_estimate)} tokens, more than the model's ` +
-                      `${fmtK(limit)} context. Try a shorter file or a section of it.`);
+      throw new Error(`${f.name} has about ${fmtK(j.tokens_estimate)} tokens. The model can take a file of up to ` +
+                      `${fmtK(limit)}. Try a shorter file or a section of it.`);
     }
     Object.assign(chip, { text: j.text, tokens: j.tokens_estimate, truncated: j.truncated, loading: false });
     if (j.id) chip.id = j.id;
@@ -460,7 +463,8 @@ function fileChip(f, onRemove) {
   c.className = "chip" + (f.loading ? " loading" : "");
   const n = document.createElement("span"); n.className = "n"; n.textContent = f.name; n.title = f.name;
   const k = document.createElement("span"); k.className = "k";
-  k.textContent = f.loading ? "reading…" : "~" + fmtK(fileTokens(f)) + " tokens" + (usesPreview(f) ? ", first rows" : "");
+  k.textContent = f.loading ? "reading…" : "~" + fmtK(fileTokens(f)) + " tokens" +
+    (usesPreview(f) ? ", first rows" : f.truncated ? ", first part" : "");
   const text = Object.assign(document.createElement("span"), { className: "txt" });
   text.append(n, k);
   c.append(icon("file"), text);

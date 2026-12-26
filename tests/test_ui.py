@@ -13,6 +13,7 @@ import pytest
 
 from conftest import FAKE_ENGINE, FAKES, REMOTE, set_password
 from llmserver import second_step
+from llmserver.tokens import count_tokens
 from test_search_models_kb import wait_indexed
 
 pytestmark = pytest.mark.browser
@@ -1177,9 +1178,33 @@ def test_answer_settings_and_budget(browser, make_server):
     assert body["top_k"] == 0 and body["min_p"] == 0.05 and body["kb_min_similarity"] == 0.42
     assert pg.evaluate("answerOptions({assistantId:'coder'})") == {"temperature": 0.2}
     assert pg.evaluate("promptBudget(8192)") == 4096
-    assert pg.evaluate("msgChars({role:'user',files:[{text:'abcde',preview:'ab',previewOnly:true}]})") == 2
+    assert pg.evaluate("msgTokens({role:'user',files:[{text:'1'.repeat(99),preview:'25.000',previewOnly:true}]})") == 8
+    for text in ("", "Tổng: 25.000 ₫, 12/03/2026\n" * 9, "第一天签署 2026", "😀 a\u2028b"):
+        assert abs(pg.evaluate("estTok", text) - count_tokens(text)) <= 1
     pg.evaluate("loadQuality('other')")
     assert pg.evaluate("answerOptions(current)") == {"temperature": 0.7}
+    assert not pg.errors
+
+
+def test_a_file_full_of_numbers(browser, make_server):
+    """Each digit is a token, so such a file is four times as long for the model as the same text in words."""
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    pg.evaluate("info.ctx = 8192")
+    files = [{"name": n, "mimeType": "text/plain", "buffer": t.encode()} for n, t in
+             (("words.txt", "invoice " * 1250), ("numbers.txt", "1250000 " * 1250))]  # 10,000 characters each
+    pg.set_input_files("#fileInput", files)
+    pg.wait_for_function("pendingFiles.length === 2 && !pendingFiles.some(f => f.loading)")
+    words, numbers = pg.evaluate("pendingFiles")
+    assert words["text"] == ("invoice " * 1250).strip() and not words["truncated"]
+    assert numbers["text"].endswith("[Preview only]") and 4500 < numbers["tokens"] < 6000  # as much as fits
+    assert len(numbers["text"]) == pytest.approx(numbers["tokens"], rel=0.02)
+    assert pg.locator("#attachments").inner_text().count("first part") == 1
+    # Without the Office tools nothing can read the rest.
+    pg.evaluate("pendingFiles = []; myTools = myTools.filter(t => t.source !== 'Office MCP')")
+    pg.set_input_files("#fileInput", files)
+    pg.wait_for_function("document.querySelector('#messages').innerText.includes('numbers.txt has about 10K tokens')")
+    assert pg.evaluate("pendingFiles.map(f => f.name)") == ["words.txt"]
     assert not pg.errors
 
 
