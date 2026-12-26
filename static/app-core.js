@@ -23,15 +23,20 @@ const Chats = {
     return result.chats;
   },
   async get(id) { return await api("/app/v1/conversations/" + encodeURIComponent(id)); },
-  put(c) {  // saves in order, even when several saves overlap
-    c._saving = (c._saving || Promise.resolve()).catch(() => {}).then(() =>
-      api("/app/v1/conversations/" + encodeURIComponent(c.id), { method: "PUT", body: serialize(c) })
+  put(c, changes = null) {  // saves in order, even when several saves overlap
+    const previous = c._saving, dirty = c._dirty;
+    c._saving = (previous || Promise.resolve()).catch(() => {}).then(() =>
+      api("/app/v1/conversations/" + encodeURIComponent(c.id), { method: "PUT", body: serialize(changes ? {...c, ...changes} : c) })
         .then(result => { c.revision = result.revision; return result; }));
     const pending = c._saving;
     c._dirty = true;
     return pending.then(result => {
       if (pending === c._saving) { c._dirty = false; trimChats(); }
       return result;
+    }, e => {
+      // A staged edit never changed the chat. Its failure must not block the next action.
+      if (changes && pending === c._saving) { c._saving = previous; c._dirty = dirty; }
+      throw e;
     });
   },
   async del(id) { await api("/app/v1/conversations/" + encodeURIComponent(id), { method: "DELETE" }); },

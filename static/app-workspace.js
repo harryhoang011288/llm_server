@@ -88,7 +88,7 @@ function canvasTable(panel, text) {
 
 function openCanvas(i) {
   const chat = current, answer = chat.messages[i];
-  if (!answer || controller) return;
+  if (!answer?.answer || controller) return;
   closeMenu();
   const dialog = $("canvas"), editor = $("canvasText"), mode = $("canvasMode");
   const source = $("canvasSource"), panel = $("canvasPreview"), status = $("canvasStatus");
@@ -98,8 +98,16 @@ function openCanvas(i) {
   const fence = /^```[^\n]*\n([\s\S]*?)\n```\s*$/.exec(answer.answer);
   editor.value = answer.canvas?.text ?? fence?.[1] ?? answer.answer;
   mode.value = answer.canvas?.mode || (fence ? "txt" : "md");
-  status.textContent = "Original answer stays unchanged";
-  let timer, dirty = false;
+  const saveButton = $("canvasSave");
+  const snapshot = () => ({text: editor.value, mode: mode.value});
+  let saved = snapshot(), timer, saving, closing = false;
+  const changed = () => editor.value !== saved.text || mode.value !== saved.mode;
+  function showStatus(message, failed = false) {
+    status.classList.toggle("failed", failed);
+    status.textContent = message;
+  }
+  const editStatus = () => showStatus(changed() ? "Unsaved changes" : answer.canvas ? "Saved" : "Original answer stays unchanged");
+  editStatus();
   function preview() {
     panel.replaceChildren();
     const file = files[source.value];
@@ -112,22 +120,40 @@ function openCanvas(i) {
     else renderMarkdown(panel, editor.value, true);
   }
   editor.oninput = mode.onchange = () => {
-    dirty = true; status.textContent = "Unsaved changes";
+    if (!saving) editStatus();
     clearTimeout(timer); timer = setTimeout(preview, 180);
   };
   source.onchange = preview;
-  $("canvasSave").onclick = async () => {
-    const draft = { text: editor.value, mode: mode.value };
-    answer.canvas = draft;
-    await save(chat);
-    if (!dialog.open || current !== chat || answer !== chat.messages[i]) return;
-    dirty = chat._dirty || editor.value !== draft.text || mode.value !== draft.mode;
-    status.textContent = dirty ? "Changes pending" : "Saved";
+  saveButton.onclick = async () => {
+    if (saving) return;
+    // Keep edits out of the cached chat until the server accepts this version.
+    const draft = snapshot(), updated = Date.now();
+    const messages = chat.messages.slice();
+    messages[i] = {...answer, canvas: draft};
+    saveButton.disabled = true;
+    showStatus("Saving…");
+    saving = Chats.put(chat, {messages, updated});
+    try {
+      await saving;
+      answer.canvas = saved = draft;
+      chat.updated = updated;
+      updateChatList(chat);
+      editStatus();
+    } catch (e) {
+      showStatus("Couldn’t save. " + e.message, true);
+    } finally {
+      saving = null;
+      saveButton.disabled = false;
+    }
   };
   $("canvasExport").onclick = () => downloadText("canvas." + mode.value, editor.value, "text/plain;charset=utf-8");
   $("canvasClose").onclick = async () => {
-    if (!dirty || await ask({ title: "Discard your changes?", message: "They aren't saved in the chat yet.", action: "Discard",
+    if (closing) return;
+    closing = true;
+    await saving?.catch(() => {});
+    if (!changed() || await ask({ title: "Discard your changes?", message: "They aren't saved in the chat yet.", action: "Discard",
                               cancel: "Keep editing", danger: true })) dialog.close();
+    closing = false;
   };
   dialog.onclose = () => { clearTimeout(timer); editor.value = ""; panel.replaceChildren(); source.replaceChildren(); };
   preview(); dialog.showModal();

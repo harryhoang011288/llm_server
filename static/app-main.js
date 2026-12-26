@@ -13,12 +13,17 @@ if (!("popover" in HTMLElement.prototype) || !CSS.supports("color", "light-dark(
   Promise.all([model, loadTools()]).finally(setup.done);
   // Someone quick may have sent a message by now: keep that chat, and text still being typed.
   const listed = async () => {
-    const found = await Chats.list();
-    chats = [...chats.filter(c => !found.some(f => f.id === c.id)), ...found];
+    try {
+      const found = await Chats.list();
+      chats = [...chats.filter(c => !found.some(f => f.id === c.id)), ...found];
+      if (!searchVersion) { searchStatus = ""; organizationError(""); }
+    } catch (e) {
+      if (!searchVersion) chatListFailed(e);
+    }
   };
-  try { await listed(); } catch {}
+  await listed();
   const moved = await importBrowserChats();
-  if (moved) { try { await listed(); } catch {} }
+  if (moved) await listed();
   if (current) renderSidebar();
   else {
     const typed = $("input").value;

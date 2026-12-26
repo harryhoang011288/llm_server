@@ -2448,10 +2448,12 @@ SF Symbols. The rules that keep new parts in line:
 | Legacy chats (IndexedDB `llm-chat`) | Imported once into the signed-in account, then the database is deleted. |
 
 The browser retains six recently used full chats, allowing temporary overflow for
-active generations and pending or failed writes. Organization changes do not update
-chat timestamps or submit message bodies. Local find uses text ranges in rendered
-message nodes (up to 1,000 matches, within individual text nodes), with a message
-outline on browsers without CSS highlights. It never edits Markdown or sends the query.
+active generations and pending or failed writes. Renames and Canvas edits use the
+chat's save queue and update the cached copy only after the server accepts them.
+Folder and favorite changes send metadata only and preserve chat timestamps.
+Local find groups text across inline formatting within a block and maps up to 1,000
+matches back to DOM ranges. Browsers without CSS highlights outline the matching
+message. Find never edits Markdown or sends the query.
 
 ### 14.3 Long-chat memory (client-side)
 
