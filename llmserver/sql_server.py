@@ -381,8 +381,8 @@ class SqlServer:
     @contextmanager
     def asking(self):
         """(session, tables) for one question. The rights and the columns are read again, since both can have changed."""
-        s = self.settings
-        if not self.ready:
+        s, known = self.settings, self.known
+        if not known:
             raise Unavailable("No tables have been picked yet.")
         with self.open(s) as db:
             if problem := db.writes(s["tables"]):
@@ -390,16 +390,22 @@ class SqlServer:
             tables = db.tables(s["tables"])
             if not tables:
                 raise Unavailable("The login can't read any of the picked tables any more.")
-            if tables != [t._replace(columns=tuple(c._replace(values=()) for c in t.columns)) for t in self.known] and self.settings is s:
-                self._keep(s, db.described(tables))
+            if tables == [t._replace(columns=tuple(c._replace(values=()) for c in t.columns)) for t in known]:
+                tables = known      # with the few values of a column
+            else:
+                tables = db.described(tables)
+                if self.settings is s:
+                    self._keep(s, tables)
             yield db, tables
 
     def status(self):
         """For the self-check: what is wrong with the connection, "" if nothing."""
         try:
             with self.asking() as (db, tables):
-                if self.ready:
-                    self._keep(self.settings, db.described(tables))    # new values since the tables were picked
+                s = self.settings
+                tables = db.described(tables)       # new values since the tables were picked
+                if self.settings is s and self.ready:
+                    self._keep(s, tables)
                 return ""
         except (Unavailable, ValueError) as exc:
             return getattr(exc, "detail", str(exc))

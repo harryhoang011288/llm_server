@@ -1368,6 +1368,8 @@ flowchart TD
 - **No calls left**: the last tool result then tells the model to answer now. Whenever a round offers
   no tools after tool results, a call written as text (`<tool_call>…</tool_call>`) is hidden, with a
   short notice if nothing else was written.
+- **No empty reply:** a reply that would end without a visible word after a server tool's result is asked for once more, without tools
+  and without thinking (`Reply.last_word()`). The 4B did that in 2 of 29 questions about tables (§24).
 - **Untrusted results**: with server tools on, the system note says tool results are data, never
   instructions.
 - **Same name**: an app tool replaces a server tool with that name (`web_search` included).
@@ -1550,6 +1552,12 @@ their columns and links; from about 3,000 characters on, only the names, and `de
   parameter. `Session.rows()` sends nothing that doesn't start with `SELECT`.
 - **Linked tables:** columns of a table that a foreign key leads to, up to three links away, are read as `Customers.City`. Only picked
   tables count. There are no other joins: a view does that better than a small model.
+- **What a small model needs** (measured, §24): the description lists the few values of a column, such as `Status (Paid/Unpaid)`, when the newest
+  2,000 rows hold at most six short ones (`Session.described()`, read when tables are picked, when their columns change and in the
+  self-check), and ends with an example from the picked tables. An amount or a group that stands in the wrong place or is missing is
+  filled in where only one fits (`Lookup.amount()`, `grouping()`). A key comes with the name behind it, `Lê Thu Hà (2)` (`Source.name_of()`).
+  Rows without an order show the newest first. Notes under a result say what goes wrong otherwise: a quarter that the filter cuts
+  off, bills counted without a look at their status, the way from a customer to the orders.
 - **The login** is checked when it is saved and before every question (`Session.writes()`): a right on the server, the database or a picked table
   that isn't on the list of harmless ones (`READING`), or a role such as `db_datawriter`, refuses it. The rest is in depth: only picked
   tables are named, the transaction is rolled back, a question ends after 20 s, on SQL Server too, and waits 5 s at most for a lock.
@@ -2708,7 +2716,7 @@ each with its own temporary folder, and replace external systems with fakes:
 | `test_api_*.py`, `test_app_runs.py`, `test_key_usage.py`, `test_quota.py`, `test_usage_batch.py`, `test_settings.py` | What apps and the page send and get, background runs, keys, daily limits and their accounting, the table of settings |
 | `test_durability.py`, `test_reliability.py`, `test_robustness.py`, `test_handover.py`, `test_takeover.py`, `test_releases.py` | Faults, restarts and hostile pages; updates that keep the port open and the model loaded, and go back when they fail |
 | `test_performance.py`, `test_peak_load.py`, `test_peak_storage.py`, `test_quality.py`, `test_workflow_benchmark.py` | Speed limits with the test engine, the load driver, storage under load, and the benchmarks' own scoring |
-| `test_sql_server.py`, `test_sql_server_real.py` | The connection, its login and who may ask, with a stand-in for the driver (`tests/fakes/driver`); every operation, filter and type, and what a login can't do, on SQL Server LocalDB (Windows only, `sql-server.yml`) |
+| `test_sql_server.py`, `test_sql_server_real.py` | The connection, its login and who may ask, with a stand-in for the driver (`tests/fakes/driver`); every operation, filter and type, and what a login can't do, on SQL Server LocalDB (Windows only, `sql-server.yml`). `tools/benchmark_database.py` asks a real model there (§24) |
 
 Commands: `python tools/check.py` is the one check (ruff, PowerShell rules, both installer builds, `bash -n` + shellcheck,
 page script order, and the tests side by side with pytest-xdist, about 6 min on GitHub, ending with the 30 slowest); `--fast` skips slow tests, `--all` adds the
