@@ -55,11 +55,12 @@ _THINGS = rf"(?:{_ROW}|people|clients|members|employees|students|invoices?|bills
 _THINGS_VI = rf"(?:{_ROW_VI}|khách|hóa đơn|hoá đơn|phiếu|hợp đồng|nhân viên|học sinh|thành viên|người)"
 _STATED = re.compile(
     rf"\b(?P<rows>{_THINGS}(?: (?!(?:to|and|then|but|as|into)\b)[\w-]+){{0,2}}? (?:that|which|who|where|whose)(?: [\w-]+){{0,2}}?) "
-    rf"(?:(?:do|does|did|would|should|must|have|has|had|is|are|was|were)(?: not|n['’]t)(?: yet)?|never)\b|"
-    rf"\b(?P<yet>{_THINGS}(?: (?:is|are|was|were))?) not yet\b|"
+    rf"(?:(?:do|does|did|would|should|must|have|has|had|is|are|was|were)(?: not|n['’]t)(?: yet)?|never|no longer|(?:have |has )?already)\b|"
+    rf"\b(?P<yet>{_THINGS}(?: (?:that|which|who))?(?: (?:is|are|was|were))?|status(?: is)?) (?:not yet|on hold)\b|"
     r"(?<!tôi )(?<!mình )(?<!yêu cầu )(?<!việc )\b(?:đã|bị)(?: bị)? (?:hủy|huỷ|hoãn|tạm dừng)\b(?! (?:yêu cầu|việc|lệnh)\b)|\b(?:các|những|số) (?:đơn|đơn hàng|hóa đơn|dòng) (?:hủy|huỷ|hoãn)\b|"
     rf"\b(?P<vi>{_THINGS_VI}(?: (?!(?:ra|vào|rồi|nhưng|và|thì|sang|để|cho|trong|excel|file|tệp|này|kia|đó|ấy)\b)[\w-]+){{0,2}}?) "
-    r"(?:chưa (?:được|bị|phải|có|từng|bao giờ|xuất|nhập|điền|ghi|đặt|chuyển|đọc|gửi)|không (?:được|bị|cần|phải|muốn|nhập|điền|ghi))\b"
+    r"(?:chưa (?:được|bị|phải|có|từng|bao giờ|xuất|nhập|điền|ghi|đặt|chuyển|đọc|gửi)|không (?:được|bị|cần|phải|muốn|nhập|điền|ghi)|"
+    r"(?:(?:đang|còn|vẫn) )?(?:(?:chờ|đợi) (?:xác nhận|phê duyệt)|tạm dừng|hoãn)|đã yêu cầu)\b"
     r"(?! (?:sửa|xóa|xoá|đổi|mở|thay|chỉnh|động|đụng|làm)\b)", re.I)
 _BUT = (r"(?:but|except|excluding|leaving out|omitting|skipping|without(?! \w+ing\b)|other than|apart from|not including|minus)"
         r"(?: for)?")
