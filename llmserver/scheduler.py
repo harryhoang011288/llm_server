@@ -9,7 +9,7 @@ from contextlib import aclosing, asynccontextmanager, suppress
 from types import SimpleNamespace
 from typing import List
 
-from .admission import AGING_SECONDS, Rotation, Ticket, estimate_tokens, has_picture
+from .admission import AGING_SECONDS, RestartQueue, Rotation, Ticket, estimate_tokens, has_picture
 from .ollama import ThinkSplitter
 from .backends import Backend
 from . import tuning
@@ -123,6 +123,7 @@ class Scheduler:
         self.served = 0
         self.metrics = Measurements()
         self._queue = deque()
+        self.restart = None
         self._streams = set()
         self._positions = {}
         self._expired = False
@@ -143,6 +144,15 @@ class Scheduler:
     @property
     def waiting(self):
         return len(self._queue)
+
+    @property
+    def held(self):
+        return len(self.restart.waiters) if self.restart else 0
+
+    def pace_restart(self):
+        if self.max_queue and not self.held:
+            # Leave normal capacity for independent owners. A disabled queue stays disabled.
+            self.restart = RestartQueue(min(8, 1 + self.max_queue // 2), min(128, self.max_queue * 2), WAITING_BYTES)
 
     def resize(self, parallel: int):
         """Change the configured engine size while idle."""
@@ -304,6 +314,8 @@ class Scheduler:
     def expire(self):
         """End stalled work after the drain period, before Uvicorn cancels connections."""
         self._expired = True
+        if self.restart:
+            self.restart.close()
         if self._idle_timer:
             self._idle_timer.cancel()
         for ticket in (*self._returning, *self._queue):
@@ -437,11 +449,24 @@ class Scheduler:
     @asynccontextmanager
     async def slot(self, on_queue=None, ticket=None):
         ticket = ticket or Ticket()
+        ticket.since = time.monotonic()
+        restart = self.restart if self.restart and self.restart.pacing() else None
+        if restart and not await restart.enter(ticket):
+            self.metrics.counts["rejected"] += 1
+            raise QueueFull(self.retry_after())
+        try:
+            async with self._slot(on_queue, ticket):
+                yield
+        finally:
+            if restart:
+                restart.leave()
+
+    @asynccontextmanager
+    async def _slot(self, on_queue, ticket):
         self.check_capacity(ticket)
         if self._idle_timer:
             self._idle_timer.cancel()
             self._idle_timer = None
-        ticket.since = time.monotonic()
         await self._claim(ticket, notify=on_queue)
         try:
             yield

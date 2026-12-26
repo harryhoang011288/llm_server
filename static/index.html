@@ -160,7 +160,10 @@
     </form>
   </footer>
 </div>
-<div id="viewer" role="dialog" aria-label="Image"><img alt=""></div>
+<dialog id="viewer" aria-label="Image preview">
+  <button type="button" class="round glass" aria-label="Close preview" autofocus><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+  <img alt="Attached image">
+</dialog>
 <div id="docsPop" class="menu" hidden></div>
 <div id="printView"></div>
 
@@ -299,8 +302,16 @@
 
         <div data-view="web" data-title="Web search and key" hidden>
           <h3>Web search</h3>
-          <section class="cells"><label class="row stack"><span>Brave Search API key</span>
-            <input id="braveKey" type="password" autocomplete="off" placeholder="optional: without it, DuckDuckGo is used"></label></section>
+          <div class="settingsLoad" role="status"></div>
+          <form id="braveForm" hidden>
+            <section class="cells">
+              <label class="row stack"><span>Brave Search API key</span>
+                <input id="braveKey" type="password" autocomplete="off" aria-describedby="braveStatus"></label>
+              <button id="braveSave" class="row action" type="submit" disabled>Save key</button>
+              <button id="braveRemove" class="row action danger" type="button" hidden>Remove saved key</button>
+            </section>
+            <p class="note" role="status" id="braveStatus"></p>
+          </form>
           <h3>This page</h3>
           <section class="cells"><label class="row stack"><span>API key</span>
             <input id="apiKey" type="password" autocomplete="off" placeholder="if the server needs one"></label></section>
@@ -339,6 +350,7 @@ GRANT SELECT ON dbo.Customers TO llm_reader;</pre>
         </div>
 
         <div data-view="performance" data-title="Performance" hidden>
+          <div class="settingsLoad" role="status"></div>
           <div id="perf" hidden>
             <section class="cells">
               <label class="row" id="perfPresetRow" hidden><span>Performance preset</span>
@@ -468,19 +480,23 @@ GRANT SELECT ON dbo.Customers TO llm_reader;</pre>
     <div class="body">
       <div class="kbbar">
         <select id="kbColl" aria-label="Collection"></select>
-        <span id="kbOwner" class="kbbar">
+        <span id="kbOwner" class="kbbar" hidden>
           <button id="kbNewColl" type="button">New collection</button>
           <button id="kbDelColl" class="danger" type="button">Delete collection</button>
         </span>
       </div>
       <section class="cells" id="kbSettings" hidden>
         <label class="row"><span>Members may search it<small id="kbSharedText"></small></span><input type="checkbox" class="switch" id="kbShared"></label>
-        <button id="kbFolder" class="row nav" type="button"><span>Follow a folder<small id="kbFolderText"></small></span></button>
+        <button id="kbFolder" class="row nav" type="button"><span><span id="kbFolderLabel">Follow a folder</span><small id="kbFolderText"></small></span></button>
       </section>
-      <button class="drop" id="kbDrop" type="button" hidden></button>
+      <button class="drop" id="kbDrop" type="button" hidden>
+        <strong id="kbUploadStatus" aria-live="polite">Add files</strong>
+        <small>Choose or drop PDF, PNG, JPEG, Word, PowerPoint, Excel or text files here. The chat model reads scanned pages when it has time.</small>
+      </button>
       <input id="kbFiles" type="file" multiple hidden
              accept=".png,.jpg,.jpeg,.pdf,.docx,.pptx,.xlsx,.xlsm,.txt,.md,.markdown,.csv,.tsv,.json,.jsonl,.xml,.html,.htm,.yaml,.yml,.log,.ini,.cfg,.conf,.toml,.py,.js,.ts,.jsx,.tsx,.java,.kt,.swift,.c,.cc,.cpp,.h,.hpp,.m,.cs,.go,.rs,.rb,.php,.pl,.lua,.r,.sh,.ps1,.bat,.sql,.css,.scss,.tex,.rst,.srt">
-      <form class="searchBox" id="kbTry" hidden><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input id="kbQuery" type="search" placeholder="Try a search in this collection" aria-label="Try a search in this collection" maxlength="1000" enterkeyhint="search"></form>
+      <form class="searchBox" id="kbTry" hidden><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input id="kbQuery" type="search" placeholder="Search collection" aria-label="Try a search in this collection" maxlength="1000" enterkeyhint="search">
+        <button type="submit" class="primary">Search</button></form>
       <div id="kbFound" aria-live="polite"></div>
       <div id="kbDocs"></div>
       <p class="note" id="kbHint">Documents uploaded here are stored on the server. Turn on <strong>Docs</strong> in a chat

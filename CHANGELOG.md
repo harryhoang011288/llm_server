@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Busy servers can defer a planned upgrade without interrupting replies. The installer keeps the API and proxy ports open, checks the replacement model with a short reply and releases queued calls gradually. The first update from an older server requires a quiet maintenance window.
+- Linux setup checks Python and listener conflicts before downloading. Updates preserve custom proxy ports. Keeping data during Linux uninstall now protects nested data and backups.
+
 - Edit workbooks as Excel saves them. The Office steps refused almost every file from today's Excel or LibreOffice, because of parts that these programs add to each file. What an edited copy would really lose, such as links or sparklines, is now named.
 - Count nothing twice in a table with a total row. “Tổng doanh thu” over a sheet that ends with “Tổng cộng” came out twice as large in the Office steps, and **analyze_table** refused such a sheet. The answer says which row was left out.
 - Read reports with a title above the table, a total and a signature below it, and columns with formulas. These steps stopped with “First row must contain unique, nonblank headers” or “Formula or error cells found”. They use the results that Excel saved in the file.
@@ -62,13 +65,11 @@
 - Search the web for the whole subject. “Google CEO” was sent as “CEO”, and “search engine market share” as “engine market share”. A Vietnamese search for something recent gets its month in Vietnamese.
 - Ask what is meant by `1250000 + 10%` in the **calculator**: a phone gives 10% more, a spreadsheet adds 0.1. It added 0.1, so a price with VAT was wrong.
 - Answer Ollama apps that send a chat without messages to load the model in advance, as Ollama does. They got an error.
-- Keep the server's own port for Caddy (`-ProxyPort`, `--proxy-port`) on updates. An update went back to 8001, or stopped because another program used it.
 - Leave other files in the backup folder alone. Every install and update gave them a new owner (Linux) or new permissions (Windows). A backup folder next to the data folder with a name that starts the same, such as `C:\LLMData-backups`, got no permissions for the server at all.
 - Set up **phone access** on Windows. It stopped with “The password was not set” or “'tailscale serve' failed” although both had worked, and Tailscale's link for turning on HTTPS wasn't shown.
 - Keep the tray icon running when the disk is full. It stopped because it couldn't write its log.
 - Go on with a chat on another device while it is still open on the first one. The older page answered with “Could not save this chat”, and what was written there got lost. It now takes over the new messages, also when you come back to it.
 - Get a message back in the message box when you were signed out while typing, and send a message again whose saving failed.
-- Wait with Enter until the attachments are read. The question went out without them, and a file that was still being read ended up in the chat that was opened next.
 - Paste cells from Excel as text. The page took the picture that Excel puts beside them.
 - Use the microphone in Chrome on Android. Words came twice and more: “doanh thu doanh thu tháng”.
 - Make Word, Excel and PowerPoint files that look like the reply (**make_file**). Lines of an address or a signature were joined to one long line, `<br>`, `***`, `\*` and `_` stayed as signs, `____` for a signature disappeared, lists lost their third level, and a letter got two titles.

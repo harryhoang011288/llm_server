@@ -117,6 +117,27 @@ def test_undo_a_failed_update(tmp_path):
         rollback.undo(changed, data)
 
 
+def test_stopped_checks_the_port_and_supervisor_without_a_connect_timeout(tmp_path, monkeypatch):
+    def no_connect(*args, **kwargs):
+        pytest.fail("A fresh install must not depend on a timely connection refusal")
+    monkeypatch.setattr(socket, "create_connection", no_connect)
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+        listener.listen()
+        assert not rollback.stopped(port, tmp_path)
+    assert rollback.stopped(port, tmp_path)
+    with (tmp_path / "supervisor.lock").open("w+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        assert not rollback.stopped(port, tmp_path)
+    assert rollback.stopped(port, tmp_path)
+
+
 def test_wait_for_idle_and_health(monkeypatch):
     reports = []
     monkeypatch.setattr(rollback, "health", lambda port: reports.pop(0) if len(reports) > 1 else reports[0])
@@ -124,6 +145,9 @@ def test_wait_for_idle_and_health(monkeypatch):
     busy, idle = {"status": "ok", "active": 1, "waiting": 0}, {"status": "ok", "active": 0, "waiting": 0}
     reports[:] = [busy, busy, idle]
     assert rollback.wait_idle(1) and len(reports) == 1
+    for report in (busy, {**idle, "waiting": 1}, {"status": "ok"}):
+        reports[:] = [report]
+        assert not rollback.wait_idle(1, seconds=0)
     for report in (None, {"status": "error"}, {"status": "loading"}):    # nothing that worked to go back to
         reports[:] = [report]
         assert not rollback.wait_idle(1)
@@ -131,6 +155,35 @@ def test_wait_for_idle_and_health(monkeypatch):
     assert rollback.wait_healthy(1)                                      # one bad moment isn't a failure
     reports[:] = [{"status": "loading"}, {"status": "error"}]
     assert not rollback.wait_healthy(1)
+    reports[:] = [{"status": "loading"}]
+    assert not rollback.wait_healthy(1, seconds=0)
+
+
+def test_install_checks_the_configured_model_and_a_complete_reply(tmp_path, monkeypatch):
+    (tmp_path / "config.json").write_text(json.dumps({"model": str(tmp_path / "desired.gguf")}))
+    report = {"status": "ok", "model": "other.gguf"}
+    monkeypatch.setattr(rollback, "health", lambda port: report)
+    monkeypatch.setattr(rollback, "trial_completion", lambda port: True)
+    assert not rollback.wait_healthy(1, data=tmp_path)
+    report["model"] = "desired.gguf"
+    assert rollback.wait_healthy(1, data=tmp_path)
+    monkeypatch.setattr(rollback, "trial_completion", lambda port: False)
+    assert not rollback.wait_healthy(1, data=tmp_path)
+    (tmp_path / "logs").mkdir()
+    note = tmp_path / "logs/handover.json"
+    note.write_text(json.dumps({"held": True, "probe": "failed"}))
+    assert not rollback.wait_healthy(1, data=tmp_path)
+    note.write_text(json.dumps({"held": True, "probe": "ready"}))
+    assert rollback.wait_healthy(1, data=tmp_path)
+
+
+def test_private_probe_requires_text_and_finish_reason():
+    from types import SimpleNamespace
+    from llmserver.server import probe
+    stop = {"finish_reason": "stop"}
+    for chunks in (["only partial"], [stop], ["answer", {"error": "failed"}, stop], ["answer", stop]):
+        model = SimpleNamespace(stream=lambda *a, **kw: iter(chunks))
+        assert probe(model, threading.Event()) == (chunks == ["answer", stop])
 
 
 def test_refuse_incompatible_or_incomplete_release(tmp_path):

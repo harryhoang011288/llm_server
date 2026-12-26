@@ -44,10 +44,12 @@ def opener(insecure=False):
                                        urllib.request.HTTPCookieProcessor(jar))
 
 
-def call(op, url, body=None, timeout=180):
+def call(op, url, body=None, timeout=180, headers=None):
     """(status, headers, text); never raises for HTTP errors."""
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"} if data else {})
+    for name, value in (headers or {}).items():
+        req.add_header(name, value)
     try:
         with op.open(req, timeout=timeout) as r:
             return r.status, r.headers, r.read().decode("utf-8", "replace")
@@ -150,6 +152,13 @@ def main():
             check("embeddings", ok, f"HTTP {s} {t[:200]}")
         s, _, t = call(local, a.local + "/api/tools")
         check("tools list", s == 200 and "calculator" in t and "analyze_table" in t, f"HTTP {s} {t[:200]}")
+        s, _, t = call(local, a.local + "/mcp", {
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                       "clientInfo": {"name": "installation-check", "version": "1"}}},
+            headers={"Accept": "application/json, text/event-stream"})
+        check("Office MCP initializes", s == 200 and "tools" in json.loads(t).get("result", {}).get("capabilities", {}),
+              f"HTTP {s} {t[:200]}")
 
         s, _, t = call(local, a.local + "/v1/chat/completions", {
             "messages": [{"role": "user", "content": "tool contract probe"}],

@@ -17,7 +17,9 @@ function renderSidebar() {
   const shown = (searchHits || chats).slice().sort((a, b) => b.updated - a.updated).slice(0, 500);
   if (!shown.length) {
     const d = document.createElement("div");
-    d.className = "no-chats"; d.textContent = q || searchHits ? "No matching chats." : "No saved chats yet.";
+    d.className = "no-chats";
+    d.setAttribute("role", "status");
+    d.textContent = searchStatus || (q || searchHits ? "No matching chats." : "No saved chats yet.");
     list.appendChild(d); return;
   }
   let age = "";
@@ -110,7 +112,7 @@ function leaveChat() {
   if (controller) { controller.detach = true; controller.abort(); }
   controller = null;
   setBusy(false);
-  pendingImages = []; pendingFiles = []; reading = new Set(); renderAttachments();
+  pendingImages = []; pendingFiles = []; renderAttachments();
   followLatest();
 }
 
@@ -221,8 +223,11 @@ function userBubble(m, i) {
     imgs.className = "imgs";
     for (const src of m.images) {
       const im = document.createElement("img");
-      im.src = src; im.alt = "attached image"; im.onclick = () => view(src);
-      imgs.appendChild(im);
+      im.src = src; im.alt = "";
+      const preview = btn("", () => view(src));
+      preview.setAttribute("aria-label", "View attached image " + (imgs.childElementCount + 1));
+      preview.append(im);
+      imgs.append(preview);
     }
     b.appendChild(imgs);
   }
@@ -573,7 +578,7 @@ function replyStatus(text = "") {
 }
 function setBusy(busy) {
   if (!busy) replyStatus();
-  $("send").disabled = !busy && reading.size > 0;
+  $("send").disabled = !busy && pendingFiles.some(f => f.loading);
   $("send").title = busy ? "Stop reply (Esc)" : "Send (Enter)";
   $("send").textContent = busy ? "Stop" : "Send";
   $("send").classList.toggle("primary", !busy);

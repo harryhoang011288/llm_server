@@ -1,5 +1,6 @@
 """Stage installer payloads, undo a failed update and restore the previous app, using only Python's standard library."""
 import argparse
+import http.client
 import json
 import os
 from pathlib import Path
@@ -256,25 +257,55 @@ def health(port):
     """The server's status report, or None if it doesn't answer."""
     try:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with opener.open(f"http://127.0.0.1:{port}/health", timeout=3) as r:
-            return json.load(r)
-    except (OSError, ValueError):
+        with opener.open(f"http://127.0.0.1:{port}/health", timeout=2) as r:
+            report = json.load(r)
+            return report if isinstance(report, dict) else None
+    except (OSError, ValueError, http.client.HTTPException):
         return None
 
 
 def wait_idle(port, seconds=30):
-    """Lets running replies finish before an update. True if the server works, so an update can be compared to it."""
+    """A health sample alone cannot authorize a stop. This only observes the queue."""
     end, told = time.monotonic() + seconds, False
     while True:
         report = health(port)
         if not report or report.get("status") != "ok":
             return False
-        if not (report.get("active") or report.get("waiting")) or time.monotonic() > end:
+        if report.get("active") == 0 and report.get("waiting") == 0:
             return True
+        if time.monotonic() >= end:
+            return False
         if not told:
             print("    Waiting for running replies to finish (up to 30 seconds)...", flush=True)
             told = True
         time.sleep(0.5)
+
+
+def stopped(port, logs):
+    """No handover. Both the supervisor lock and API listener must be free.
+    Missing or malformed health information alone never authorizes a stop."""
+    # Windows can spend more than two seconds retrying a refused connection.
+    # Test ownership directly, without connecting or accepting any traffic.
+    try:
+        with socket.socket() as listener:
+            option = socket.SO_EXCLUSIVEADDRUSE if os.name == "nt" else socket.SO_REUSEADDR
+            listener.setsockopt(socket.SOL_SOCKET, option, 1)
+            listener.bind(("127.0.0.1", port))
+    except (OSError, OverflowError):
+        return False
+    try:
+        with (logs / "supervisor.lock").open("rb") as f:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return False
+    return True
 
 
 def wait_page(port, seconds=90):
@@ -286,20 +317,66 @@ def wait_page(port, seconds=90):
     return False
 
 
-def wait_healthy(port, seconds=300):
-    """False if the server doesn't answer or its model can't load. A slow disk isn't a failure."""
-    if not wait_page(port, 60):
+def trial_completion(port):
+    """A first install has no port helper to run the private engine check."""
+    body = {"messages": [{"role": "user", "content": "Say hello"}], "temperature": 0, "max_tokens": 12}
+    req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/chat/completions", json.dumps(body).encode(),
+                                 {"Content-Type": "application/json"})
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=30) as r:
+            reply = json.load(r)
+        choice = reply["choices"][0]
+        return bool(not reply.get("error") and choice.get("finish_reason") in ("stop", "length")
+                    and (choice["message"].get("content") or "").strip())
+    except (OSError, ValueError, LookupError, TypeError, AttributeError, http.client.HTTPException):
         return False
+
+
+def wait_healthy(port, seconds=300, data=None, restoring=False):
+    """Only a working model can commit a switch. A timeout keeps recovery files."""
+    expected, note = None, None
+    if data:
+        try:
+            expected = os.path.basename(json.loads((data / "config.json").read_text(encoding="utf-8-sig"))["model"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return False
+        note = data / "logs" / "handover.json"
     end, failures = time.monotonic() + seconds, 0
+    startup = time.monotonic() + 60
     while time.monotonic() < end:
+        state = {}
+        if note and note.exists():
+            try:
+                state = json.loads(note.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return False
+            if state.get("held") and state.get("probe") != "ready":
+                if not restoring and time.monotonic() >= state.get("rollback_at", end):
+                    print("    The new model took too long. Reserving time for rollback.", flush=True)
+                    return False
+                # During undo the old process still has to replace the failed candidate's status.
+                if state.get("probe") == "failed" and not restoring:
+                    return False
+                if not state.get("candidate") and time.monotonic() >= startup:
+                    return False
+                time.sleep(0.1)
+                continue
         report = health(port)
         if report and report.get("status") == "ok":
-            return True
-        failures = failures + 1 if not report or report.get("status") == "error" else 0
-        if failures >= 10:
+            if not data:
+                return True
+            if report.get("model") != expected:
+                return False
+            return state.get("probe") == "ready" or trial_completion(port)
+        if not report and time.monotonic() >= startup:
             return False
-        time.sleep(1)
-    return True
+        failures = failures + 1 if report and report.get("status") == "error" else 0
+        if failures >= 3:
+            return False
+        time.sleep(0.5)
+    print("    Model readiness timed out. Check the server log before retrying.", flush=True)
+    return False
 
 
 def rollback(root):
@@ -326,9 +403,19 @@ if __name__ == "__main__":
         mode.add_argument(name, metavar="DATA_FOLDER", type=Path, help=argparse.SUPPRESS)
     for name in ("--wait-idle", "--wait-page", "--wait-healthy"):
         mode.add_argument(name, metavar="PORT", type=int, help=argparse.SUPPRESS)
+    parser.add_argument("--require-stopped", metavar="LOGS", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--check-model", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--restoring", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.wait_healthy is not None:
+        parser.exit(0 if wait_healthy(args.wait_healthy, data=args.check_model, restoring=args.restoring) else 1)
+    if args.require_stopped is not None:
+        if args.wait_idle is None or not stopped(args.wait_idle, args.require_stopped):
+            parser.exit(2, "Update deferred. The running server could not confirm that all requests finished. "
+                        "Try again when quiet. For an older version, stop it during a maintenance window.\n")
+        parser.exit(0)
     folder = Path(__file__).resolve().parent
-    for wait, port in ((wait_idle, args.wait_idle), (wait_page, args.wait_page), (wait_healthy, args.wait_healthy)):
+    for wait, port in ((wait_idle, args.wait_idle), (wait_page, args.wait_page)):
         if port is not None:
             parser.exit(0 if wait(port) else 1)
     try:

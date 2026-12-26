@@ -338,9 +338,11 @@ function Switch-Engine([string]$New) {
 }
 
 # Asks rollback.py about the server: --wait-idle, --wait-page or --wait-healthy.
-function Test-Server([string]$Python, [string]$Stage, [string]$Question, [int]$Port) {
+function Test-Server([string]$Python, [string]$Stage, [string]$Question, [int]$Port, [switch]$Restoring) {
     $ErrorActionPreference = "Continue"
-    & $Python -I (Join-Path $Stage "rollback.py") $Question $Port 2>&1 | Add-ToLog | Out-Host
+    $options = @("--check-model", $DataDir)
+    if ($Restoring) { $options += "--restoring" }
+    & $Python -I (Join-Path $Stage "rollback.py") $Question $Port @options 2>&1 | Add-ToLog | Out-Host
     return ($LASTEXITCODE -eq 0)
 }
 
@@ -351,7 +353,8 @@ function Invoke-Handover([string]$Python, [string]$Stage, [string]$Action, [stri
         Where-Object { Test-Path $_ } | Select-Object -First 1
     if (-not $tool -or -not (Test-Path $Logs)) { return $false }
     $ErrorActionPreference = "Continue"
-    & $Python -I $tool $Action $Logs $PID | Out-Host
+    $kind = if ($ServerMode) { "service" } else { "desktop" }
+    & $Python -I $tool $Action $Logs $PID $kind | Out-Host
     return ($LASTEXITCODE -eq 0)
 }
 
@@ -543,6 +546,13 @@ function Test-Machine($Earlier, [string]$Device, [double]$MemoryGB, [int]$Cores)
     $portNow = $Port; $oldPort = 0; $oldProxy = 0
     if (-not $Given.ContainsKey("Port") -and $Earlier -and $Earlier.port) { $portNow = [int]$Earlier.port }
     if ($installed) { $oldPort = $Port; if ($Earlier) { $oldPort = [int]$Earlier.port; $oldProxy = [int]$Earlier.proxy_port } }
+    $worker = 8002
+    if ($env:LLM_MCP_WORKER_PORT) { $worker = [int]$env:LLM_MCP_WORKER_PORT }
+    if ($Earlier -and $null -ne $Earlier.mcp_worker_port) { $worker = [int]$Earlier.mcp_worker_port }
+    if ($worker -lt 0 -or $worker -gt 65535) { Add-Problem "The Office worker port must be between 0 and 65535." }
+    if ($worker -and ($worker -eq $portNow -or ($ServerMode -and $worker -eq $ProxyPort))) {
+        Add-Problem "Port $worker is reserved for the Office worker. Choose a different API or proxy port."
+    }
     Test-FreePort $portNow $oldPort "Stop it, or choose another port with -Port."
     if ($ServerMode) {
         Test-FreePort $ProxyPort $oldProxy "Stop it, or choose another port with -ProxyPort."
@@ -873,9 +883,10 @@ function Install-LLMServer {
     if ($earlier -and $earlier.server_mode -and -not $ServerMode) {
         throw "This is a server install. To update it, run the installer again with -ServerMode (as administrator)."
     }
+    if ($earlier -and $earlier.port -and -not $Given.ContainsKey("Port")) { $Port = [int]$earlier.port }
+    if ($earlier -and $earlier.proxy_port -and -not $Given.ContainsKey("ProxyPort")) { $ProxyPort = [int]$earlier.proxy_port }
     if ($ServerMode -and -not $Domain -and $earlier -and $earlier.domain) { $script:Domain = [string]$earlier.domain }
     if ($ServerMode -and -not $AcmeEmail -and $earlier -and $earlier.acme_email) { $script:AcmeEmail = [string]$earlier.acme_email }
-    if ($ServerMode -and -not $Given.ContainsKey("ProxyPort") -and $earlier -and $earlier.proxy_port) { $script:ProxyPort = [int]$earlier.proxy_port }
     if ($ServerMode) {
         Write-Host "Server mode: Windows services + HTTPS with Caddy at https://$Domain" -ForegroundColor Green
         if (-not (Test-Admin)) { throw "Server mode installs Windows services: run PowerShell as administrator." }
@@ -1198,13 +1209,18 @@ function Install-LLMServer {
     if (Test-Path $ptr) { $oldData = [IO.Path]::GetFullPath((Get-Content $ptr -Raw).Trim()) }
     $sameKind = $old -and ($oldData -eq $DataDir) -and ([bool]$old.server_mode -eq [bool]$ServerMode)
     $logsDir = Join-Path $DataDir "logs"
-    $held = $sameKind -and -not $ServerMode -and (Invoke-Handover $python $stage "hold" $logsDir)
-    $wasUp = $held -or (Test-Server $python $stage "--wait-idle" $cfgPort)
+    $samePorts = ($Port -eq $cfgPort) -and (-not $ServerMode -or ($old -and $ProxyPort -eq $old.proxy_port)) -and
+        (-not $ListenAll -or ($old -and $old.host -eq "0.0.0.0"))
+    $held = $sameKind -and $samePorts -and (Invoke-Handover $python $stage "hold" $logsDir)
+    if (-not $held) {
+        Invoke-Native $python @("-I", (Join-Path $stage "rollback.py"), "--wait-idle", $cfgPort, "--require-stopped", (Join-Path $oldData "logs"))
+    }
+    $wasUp = $held
     $canUndo = $wasUp -and $sameKind
     $script:Unused = @()
     try {
         # A new engine replaces the files of the running one, so that one has to end.
-        Stop-Running $stage -KeepEngines:($held -and -not (Test-Path $newEngine))
+        Stop-Running $stage -KeepEngines:($held -and -not $ServerMode -and -not (Test-Path $newEngine))
         if (-not $NoBackup) { Invoke-Native $python @("-I", (Join-Path $stage "rollback.py"), "--backup-stopped", $dataNow) }
         # Moving to a separate data folder: bring over what an earlier install kept in the install folder.
         # (Models stay where they are: config.json keeps pointing at them.)
@@ -1266,11 +1282,9 @@ function Install-LLMServer {
             Step "Starting the server"
             Start-Supervisor
         }
-        if ($wasUp) {
-            Info "Waiting for the server and its model..."
-            if (-not (Test-Server $python $stage "--wait-healthy" $Port)) { throw "The new version doesn't start or can't load the model." }
-        } elseif (-not (Test-Server $python $stage "--wait-page" $Port)) {
-            Warn "The server didn't answer yet; see $(Join-Path $DataDir 'logs') (server.err.log, watchdog.log)."
+        Info "Checking the configured model with a short reply..."
+        if (-not (Test-Server $python $stage "--wait-healthy" $Port)) {
+            throw "The model didn't pass its startup check. See $(Join-Path $DataDir 'logs') (server.err.log, watchdog.log)."
         }
     } catch {
         if (-not $canUndo) { throw }
@@ -1280,7 +1294,7 @@ function Install-LLMServer {
             if ($ServerMode) { Start-Service -Name "LLMServer" -ErrorAction SilentlyContinue } else { Start-Supervisor }
             throw "$reason The previous version could not be put back ($($_.Exception.Message)); its files are in $stage."
         }
-        if (-not (Test-Server $python $stage "--wait-healthy" $cfgPort)) {
+        if (-not (Test-Server $python $stage "--wait-healthy" $cfgPort -Restoring)) {
             throw "$reason Going back to the previous version didn't work either; its files are in $stage. See $(Join-Path $DataDir 'logs')."
         }
         Invoke-Native $python @("-I", (Join-Path $stage "rollback.py"), "--finish-staged", $DataDir)

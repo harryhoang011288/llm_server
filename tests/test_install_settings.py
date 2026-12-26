@@ -53,7 +53,7 @@ def install(request, tmp_path):
             "step() { :; }; info() { :; }; warn() { :; }; die() { echo \"FAILED $*\"; exit 1; }", "main() {",
             f"local SYS_PY='{sys.executable}' VENV_PY='{sys.executable}' APP='{inst}/app/llm_server.py' DATA_DIR='{data}'",
             f"local cfg_path='{path}' DEVICE={device} LLAMA_SERVER=engine MODEL_PATH='{models['new.gguf']}' MMPROJ_PATH=''",
-            f"local EMBED_PATH='' DRAFT_PATH='' PROXY_PORT=8001 keep_model={int(keep)}",
+            f"local EMBED_PATH='' DRAFT_PATH='' keep_model={int(keep)}",
             """rec_get() { case "$1" in *ctx*) echo 8192 ;; *) echo 1 ;; esac; }""",
             *(f"{given.get(k, k.upper())}='{int(v) if v is True else v}'" for k, v in options.items() if k != "NoModel"),
             *(f"{k}=1" for k, option in (("PORT_SET", "Port"), ("API_KEY_SET", "ApiKey")) if option in options),
@@ -160,14 +160,14 @@ TEMPLATES = {"linux": "linux/install.template.sh", "windows": "windows/install.t
     (None, None, "8001  False"), ({"proxy_port": 9001, "tls_internal": True, "acme_email": "me@example.com"}, None, "9001 me@example.com True"),
     ({"proxy_port": 9001}, 9002, "9002  False")])
 def test_an_update_keeps_the_choices_for_https(tmp_path, installer, earlier, given, wanted):
-    """Another program may have 8001, so the owner chose another port. The update went back to 8001, or stopped because it was used."""
+    """Another program may have 8001, so the owner chose another port."""
     source = (ROOT / TEMPLATES[installer]).read_text(encoding="utf-8")
     if earlier:
         (tmp_path / "config.json").write_text(json.dumps({"server_mode": True, "domain": "chat.example.com", **earlier}))
     if installer == "linux":
         out = run_part(tmp_path, installer, "\n".join([
             cut(source, 'SERVER_MODE=0; DOMAIN=""', "usage()"), cut(source, "json_get() {", "# ---"), 'die() { echo "$*" >&2; exit 1; }',
-            f'DATA_DIR="{tmp_path}"; SYS_PY="{sys.executable}"; SERVER_MODE=1; PROXY_PORT="{given or ""}"']),
+            f'DATA_DIR="{tmp_path}"; SYS_PY="{sys.executable}"; SERVER_MODE=1; PROXY_PORT={given or 8001}; PROXY_PORT_SET={int(bool(given))}']),
             cut(source, '    local cfg_path="$DATA_DIR/config.json" earlier_server', '    if [ "$earlier_server" = "true" ]'),
             'echo "$PROXY_PORT $ACME_EMAIL $([ "$TLS_INTERNAL" = 1 ] && echo True || echo False)"')
     else:
