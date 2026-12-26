@@ -31,6 +31,7 @@ ASKS = [("en", "Export the unpaid orders to Excel", lambda r: r[4] == 1), ("en",
         ("vi", "Lọc các đơn chưa thanh toán và lưu ra Excel", lambda r: r[4] == 1), ("vi", "Lọc các dòng có Trạng thái chưa thanh toán rồi lưu ra Excel", lambda r: r[4] == 1),
         ("vi", "Bỏ các đơn đã hủy rồi lưu ra Excel", lambda r: r[4] != 2), ("vi", "Xuất các đơn ở Huế ra Excel", lambda r: r[3] == "Huế"),
         ("vi", "Lọc 5 đơn có số tiền cao nhất rồi lưu ra Excel", "top5"), ("vi", "Loại bỏ đơn của Trần Văn An và lưu ra Excel", lambda r: r[2] != "Trần Văn An"),
+        ("en", "Give me an Excel file with the unpaid orders", lambda r: r[4] == 1), ("vi", "Tạo file Excel gồm các đơn đã hủy", lambda r: r[4] == 2),
         ("en", "Keep the 3 smallest orders, save as Excel", "low3"), ("vi", "xuat cac don chua thanh toan ra excel", lambda r: r[4] == 1)]
 
 
@@ -47,6 +48,8 @@ def main():
     state.TOOLS = SimpleNamespace(office_operations=lambda user: dict(operations()))
     state.OFFICE_WORKER = OfficeWorker(0, store)
     state.OFFICE_WORKER.start()
+    while state.OFFICE_WORKER.snapshot()["status"] != "ok":
+        time.sleep(.5)
     backend = LlamaServerBackend(ENGINE, MODEL, 8192, 0, log_dir=folder, parallel=1, threads=0)
     good = 0
     mine = [a for i, a in enumerate(ASKS) if i % 4 == PART]
@@ -87,4 +90,5 @@ def main():
     print(f"{CODE.name}: {good} of {len(mine)} right")
 
 
-main()
+if __name__ == "__main__":        # the Office worker is a second process that reads this file too
+    main()
