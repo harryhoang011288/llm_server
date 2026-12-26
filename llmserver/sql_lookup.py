@@ -27,6 +27,8 @@ YES_NO = {**dict.fromkeys(("1", "yes", "true", "y", "có", "đúng", "rồi"), 1
 BETWEEN = re.compile(r"(?<![\w.])(\[[^\]]+\]|(?!(?:and|or)\b)[\w.]+(?: (?!(?:and|or)\b)[\w.]+)*?)\s+between\s+(.+?)\s+and\s+(.+?)(?=\s+and\s|;|$)", re.I)
 # Whole numbers that name something are written without separators: 2026, not 2,026.
 NAMES = re.compile(r"(?:(?<![^\W_])|(?<=[a-z])(?=[A-Z]))(?:id|no|nr|code|year|zip|phone|ma|so|nam|mã|số|năm)(?![^\W\d_])", re.I)
+# Where a new line starts in a statement that a person reads, but not inside 'a text' or [a name]
+CLAUSE = re.compile(r"'(?:[^']|'')*'|\[(?:[^\]]|\]\])*\]|\s(FROM|(?:LEFT |INNER )?JOIN|WHERE|GROUP BY|ORDER BY)\b")
 TONES = "\u0300\u0301\u0303\u0309\u0323"
 
 
@@ -68,6 +70,16 @@ def linked(where):
     return INNER.sub(direct, where)
 
 
+def unjoined(where, tables):
+    """Without the likes of HoaDon.MaKH = KhachHang.MaKH, from a query that somebody pasted: how the tables are linked is known."""
+    known = {f"{name}.{c.name}".casefold() for t in tables for name in (t.name, t.id) for c in t.columns}
+
+    def drop(m):
+        return "" if {re.sub(r"[\[\]]", "", side).casefold() for side in (m[1], m[2])} <= known else m[0]
+    return re.sub(r"(?i)^(?:\s*and\b)+\s*|(?:\s+and)+\s*$|\band\s+(?=and\b)", "",
+                  JOIN.sub(drop, re.sub(r"(?i)(?<!\S)1\s*=\s*1(?=\s+and\b|\s*$)", "", where)))
+
+
 def cleaned(value):
     """A value of a filter: without control characters, which would cut the statement short."""
     text = value.replace("\x01", " ").replace("''", "'").strip()
@@ -96,7 +108,9 @@ def quarter(value):
 
 EXCEL = re.compile(r"\b(?:excel|xlsx)\b", re.I)
 COUNTED = {"count", "count(*)", "rows", "row", "number", "all", "1"}        # what models write in column to count rows
-OWED = re.compile(r"\b(?:overdue|past due|late|owed?|outstanding|quá hạn|trễ hạn|nợ|công nợ)\b", re.I)
+JOIN = re.compile(r"((?:\[?\w+\]?\.){1,2}\[?\w+\]?)\s*=\s*((?:\[?\w+\]?\.){1,2}\[?\w+\]?)(?=\s+and\b|\s*$)", re.I)
+MEASURE = re.compile(r"\s*(?:sum|avg|average|count|min|max)\s*\((.*)\)\s*", re.I)      # Sum(TongTien) for a column
+OWED = re.compile(r"\b(?:overdue|past due|late (?:bills?|invoices?|payments?|payers?)|owed?|owing|outstanding|quá hạn|trễ hạn|nợ|công nợ)\b", re.I)
 
 
 def vietnamese(typed):
@@ -197,7 +211,8 @@ class Select:
     def span(name, value):
         found = quarter(value) or _date_span(value)
         if not found:
-            raise ValueError(f"write dates for {name} as YYYY-MM-DD, or YYYY-MM for a month, YYYY-Q1 for a quarter or YYYY for a year, not {value!r}")
+            raise ValueError(f"write dates for {name} as YYYY-MM-DD, or YYYY-MM for a month, YYYY-Q1 for a quarter or YYYY for a year, not {value!r}. "
+                             f"One column can't be compared with another. Today is {dt.date.today()}")
         return found
 
     def equal(self, name, kind, sql, value):
@@ -270,14 +285,21 @@ class Lookup:
     """One call of the tool."""
 
     def __init__(self, db, tables, args, ctx):
-        self.db, self.args, self.ctx, self.notes = db, args, ctx, []
+        self.db, self.args, self.ctx, self.notes, self.careful, self.meant = db, args, ctx, [], "", None
         self.dots = vietnamese(getattr(ctx, "typed_text", ""))
+        if m := MEASURE.fullmatch(str(args.get("across") or "")):
+            args = {**args, "across": None, "column": args.get("column") or m[1]}
+        if m := MEASURE.fullmatch(str(args.get("column") or "")):
+            args = {**args, "column": m[1]}
+        if args.get("across") and args["across"] == args.get("by"):
+            args = {**args, "across": None}
+        self.args = args
         if args["operation"] in ("top", "total") and args.get("by") not in (None, ""):     # the best products, not the largest line of a bill
             self.args = args = {**args, "operation": "group"}
         self.source = source = Source(pick(tables, args.get("table")), tables)
         self.select = Select(source)
         self.conditions = []
-        if where := self.whole(linked(str(args.get("where") or "").strip())):
+        if where := self.whole(unjoined(linked(str(args.get("where") or "").strip()), tables)):
             try:
                 self.conditions = parse_where(source, tidy(source.plain(where)))
             except ValueError as exc:
@@ -287,6 +309,10 @@ class Lookup:
         self.where = f" where {where}" if self.conditions else ""
         if args["operation"] == "group" and args.get("by") in (None, ""):
             self.args = args = {**args, "by": self.grouping(args)}
+        if args.get("across") and args.get("column") in (None, "", "*"):
+            with suppress(ValueError):      # side by side are Paid and Unpaid, not a hundred amounts
+                if self.amounts([source.find(args["across"])]):
+                    self.args = args = {**args, "column": args["across"], "across": None}
         if args.get("function") == "count" and folded(str(args.get("column") or "")) in COUNTED - {folded(h) for h in source.header}:
             self.args = args = {**args, "column": None}
         if args["operation"] in ("total", "group") and args.get("column") in (None, "", "*"):
@@ -358,6 +384,12 @@ class Lookup:
     def rows(self, sql, params=None):
         return self.db.rows(sql, self.select.params if params is None else params)
 
+    def told(self, sql):
+        """The rows that the answer rests on. In SQL mode the page shows the statement, a clause to a line."""
+        if getattr(self.ctx, "database_only", False):
+            self.ctx.statements.append(CLAUSE.sub(lambda m: "\n" + m[1] if m[1] else m[0], self.db.written(sql, self.select.params))[:6000])
+        return self.rows(sql)
+
     def other_value(self):
         """Asked without accents about "can tho", the 4B once looked for Đà Nẵng. Says so when the question names another value."""
         typed = getattr(self.ctx, "typed_text", "")
@@ -375,9 +407,20 @@ class Lookup:
             self.notes.append("for the Excel file, make this call again with excel: true. It saves every row, so don't use make_file")
 
     def run(self):
+        if self.owed and self.args["operation"] == "total" and (i := self.status()) is not None:
+            # A figure for each status in place of one: small models gave the number of all bills, although told that most are paid.
+            own = self.amounts(self.source.own())
+            amount = {"column": self.source.header[own[0]], "function": "sum"} if len(own) == 1 and not self.args.get("column") and not self.args.get("function") else {}
+            self.args = {**self.args, **amount, "operation": "group", "by": self.source.header[i], "across": None, "period": None}
+            self.careful = f"One row for each {self.source.header[i]}. What is paid isn't overdue or owed: answer only with the row for what is not paid."
         text = dict(describe=self.describe, total=self.total, group=self.group, top=self.top, rows=self.listed)[self.args["operation"]]()
+        if self.meant:      # Can Tho is written Cần Thơ
+            return Lookup(self.db, list(self.source.by_id.values()), {**self.args, "where": self.meant}, self.ctx).run()
         self.file_hint()
         self.other_value()
+        if self.careful:        # without the number of all rows
+            text = f"{self.source.name}{self.where}\n{self.careful}\n" + text.partition("\n")[2].partition("\n\nAll groups together")[0]
+            self.notes = [n for n in self.notes if not n.startswith("showing ")]
         return text + ("\nNote: " + "; ".join(self.notes) + "." if self.notes else "")
 
     def say(self, value, column=None, limit=CELL):
@@ -402,7 +445,7 @@ class Lookup:
                 yield cleaned(value)
 
     def nothing(self):
-        """No row fits. Shows how the values are really written."""
+        """No row fits. Takes the value that differs only in accents or capitals, or shows how the values are really written."""
         for i, op, value in self.conditions[:4]:
             if op in ("=", "in", "contains", "starts") and self.source.fields[i].column.kind == "text":
                 select = Select(self.source)
@@ -410,7 +453,11 @@ class Lookup:
                 found = [self.say(v, limit=60) for v, in self.rows(
                     f"SELECT DISTINCT TOP ({SAMPLE}) CAST(LEFT({sql},60) AS nvarchar(60)){select.body()}"
                     f"{' AND ' if select.where else ' WHERE '}{sql} IS NOT NULL", ())]
-                asked = folded(cleaned(value))
+                asked, where = folded(cleaned(value)), str(self.args["where"])
+                same = [v for v in found if folded(v) == asked and v != cleaned(value) and len(v) < 60]
+                if op == "=" and len(same) == 1 and where.count(cleaned(value)) == 1:
+                    self.meant = where.replace(cleaned(value), same[0])
+                    return ""
                 near = [v for v in found if folded(v) and (folded(v) in asked or asked in folded(v))]
                 shown = near or found
                 self.notes.append(f"{self.source.header[i]} has {'values like ' if len(shown) > 8 or near else 'only '}" + ", ".join(shown[:8]))
@@ -440,7 +487,7 @@ class Lookup:
     def measured(self, func, i):
         """The figure, the number of rows, and how many of them have a value."""
         inner, outer = self.select.measure(func, i)
-        return self.rows(f"SELECT {outer},COUNT_BIG(*),COUNT_BIG(v) FROM (SELECT {inner} AS v{self.select.body()}) q")[0]
+        return self.told(f"SELECT {outer},COUNT_BIG(*),COUNT_BIG(v) FROM (SELECT {inner} AS v{self.select.body()}) q")[0]
 
     def total(self):
         func, i = self.args.get("function") or ("sum" if self.args.get("column") else "count"), self.column("column")
@@ -452,7 +499,8 @@ class Lookup:
         if filled < count and func != "count":
             self.notes.append(f"{self.many(count - filled)} rows have no {self.source.header[i]}")
         what = f"{func} of {self.source.header[i]}" if i is not None else "number of rows"
-        self.shares(i is None)
+        if i is None:       # sales are the paid and the unpaid bills
+            self.shares(True)
         self.bare(func, i)
         text = f"{self.head(count)}\n\n{what}: **{self.figure(func, i, value) or 'none'}**"
         own = self.amounts(self.source.own())
@@ -460,18 +508,28 @@ class Lookup:
             text += f"\nsum of {self.source.header[own[0]]}: **{self.say(self.measured('sum', own[0])[0]) or 'none'}**"
         return text
 
+    @property
+    def owed(self):
+        """Whether somebody asks for what is overdue or not paid yet."""
+        return bool(OWED.search((getattr(self.ctx, "typed_text", "").strip().splitlines() or [""])[-1]))
+
+    def status(self):
+        """The column with the few states of a row, such as Paid and Unpaid, if the filter doesn't use it."""
+        used = {c[0] for c in self.conditions}
+        return next((i for i in self.source.own() if 2 <= len(self.source.fields[i].column.values) <= 4 and i not in used), None)
+
     def shares(self, always):
         """The rows by their status, if there is one. Asked for the overdue bills, small models forget that most are paid.
-        A sum and a file get this only when somebody asks for what is owed: sales are the paid and the unpaid bills."""
-        if not always and not OWED.search(getattr(self.ctx, "typed_text", "")):
-            return
-        own, used = self.source.own(), {c[0] for c in self.conditions}
-        i = next((i for i in own if 2 <= len(self.source.fields[i].column.values) <= 4 and i not in used), None)
-        if i is not None and self.conditions:
+        A file gets this only when somebody asks for what is owed."""
+        i = self.status()
+        if i is not None and self.conditions and (always or self.owed):
             rows = self.rows(f"SELECT TOP (5) k,COUNT_BIG(*) FROM (SELECT {self.select.shown(i)} AS k{self.select.body()}) q GROUP BY k ORDER BY COUNT_BIG(*) DESC")
             if len(rows) > 1:
-                self.notes.append(f"by {self.source.header[i]} these are " + ", ".join(f"{self.many(n)} {self.say(k) or '(empty)'}" for k, n in rows)
-                                  + ". If only some of them are meant, add that to where")
+                split = f"by {self.source.header[i]} these are " + ", ".join(f"{self.many(n)} {self.say(k) or '(empty)'}" for k, n in rows)
+                if self.owed:       # above the table: below 40 rows, the 4B didn't heed it
+                    self.careful = f"Careful, {split}. What is paid isn't overdue or owed: count only the others. To list them alone, add {self.source.header[i]} to where."
+                else:
+                    self.notes.append(split + ". If only some of them are meant, add that to where")
 
     def bare(self, func, i):
         """Says that an amount has no currency. The 4B sometimes puts a $ in front of it, more often when the note names that sign."""
@@ -506,7 +564,7 @@ class Lookup:
         order = "k DESC" if time else f"f {'DESC' if self.descending else 'ASC'}, k"
         top = IN_FILE if self.file else self.limit
         every = "SUM(SUM(v)) OVER()" if func == "sum" else "NULL"
-        rows = self.rows(f"SELECT TOP ({top}) k,{outer} AS f,COUNT_BIG(*),COUNT_BIG(*) OVER(),SUM(COUNT_BIG(*)) OVER(),{every}"
+        rows = self.told(f"SELECT TOP ({top}) k,{outer} AS f,COUNT_BIG(*),COUNT_BIG(*) OVER(),SUM(COUNT_BIG(*)) OVER(),{every}"
                          f" FROM (SELECT {keys},{inner} AS v{self.select.body()}) q GROUP BY k ORDER BY {order}")
         if not rows:
             return self.nothing()
@@ -551,7 +609,7 @@ class Lookup:
             return self.nothing()
         if len(found) > ACROSS:
             raise ValueError(f"{self.source.header[across]} has more than {ACROSS} different values. Leave across out, or filter it in where")
-        rows = self.rows(f"SELECT TOP ({IN_FILE}) k,a,GROUPING(a),{outer},COUNT_BIG(*) FROM {parts} GROUP BY GROUPING SETS ((k,a),(k)) ORDER BY k")
+        rows = self.told(f"SELECT TOP ({IN_FILE}) k,a,GROUPING(a),{outer},COUNT_BIG(*) FROM {parts} GROUP BY GROUPING SETS ((k,a),(k)) ORDER BY k")
         if len(rows) == IN_FILE:
             raise ValueError("too many groups. Filter them in where")
         column, time = None if named is not None else self.source.fields[across].column, bool(period) and self.args.get("order") != "desc"
@@ -599,7 +657,7 @@ class Lookup:
         count = self.rows(f"SELECT COUNT_BIG({self.select.one()}){self.select.body()}")[0][0]
         if not count:
             return self.nothing()
-        rows = self.rows(f"SELECT TOP ({top}) {listed}{self.select.body()}{order}")
+        rows = self.told(f"SELECT TOP ({top}) {listed}{self.select.body()}{order}")
         columns, header = [self.source.fields[c].column for c in cols], [self.source.header[c] for c in cols]
         if self.file:
             self.save(header, [[cell_of(v, c) for v, c in zip(r, columns)] for r in rows], count)

@@ -379,7 +379,8 @@ footer::before { content: ""; position: absolute; inset: -18px 14px 0 0; z-index
 @media (hover: hover) { .tools .pill:hover, .tools .round:hover:not(:disabled) { background: var(--fill); color: var(--text); } }
 #docs .st { overflow: hidden; max-width: 12em; margin-left: -6px; text-overflow: ellipsis; white-space: nowrap; }
 #docs[aria-pressed=false] .st { display: none; }
-#docs[aria-pressed=true] { background: var(--user); color: var(--accent); }
+#docs[aria-pressed=true], #sqlMode[aria-pressed=true] { background: var(--user); color: var(--accent); }
+#form.sql #docs { display: none; }
 .preset { position: relative; }
 .preset:focus-within { outline: 2px solid var(--accent); }
 #assistant { height: 100%; min-height: 0; max-width: 150px; margin: 0 -12px; padding: 0 28px 0 12px; background-color: transparent; border-radius: 999px; font-weight: 500; outline: none; }
@@ -486,6 +487,8 @@ kbd { color: var(--muted); font-size: .875rem; white-space: nowrap; }
 details.more { margin-top: 20px; }
 details.more > summary { width: fit-content; padding: 6px 16px; text-wrap: pretty; color: var(--accent); font-size: .9375rem; font-weight: 500; }
 details.more > summary + * { margin-top: 8px; }
+.ranSql { margin-top: 10px; }
+.ranSql > summary { padding: 0; color: var(--muted); font-size: .875rem; }
 .lead { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px; margin: 0 16px 8px; }
 .lead h3 { margin: 0; }
 .lead:has(> .round) { flex-wrap: nowrap; align-items: center; justify-content: flex-start; margin: 14px 0 8px; }

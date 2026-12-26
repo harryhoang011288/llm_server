@@ -1103,6 +1103,10 @@ Microsoft SQL Server (2012 or newer). “Export the unpaid orders to Excel” ma
 4. **Choose who may ask.** The admin can right away. For a member, switch on **SQL Server tables** in **Settings > Users**, or in
    the member's role. A member who has the switch can ask about every table you picked.
 
+**SQL mode:** press **SQL** in the message box, and the chat answers only from these tables: no web search, documents or files, and no answer
+from what the model knows. Each reply can then show the SQL query that ran. The button is there for everybody who may ask the tables, and
+stays on until you press it again. It doesn't run SQL that you write yourself.
+
 - **Which tables:** up to 40 tables and views, and fewer give better answers from a small model. Pick tables that are linked by a
   foreign key together, and a question can use both, such as orders by the customer's city. For tables without such a link, make a
   view in SQL Server and pick the view.

@@ -17,6 +17,7 @@ from .plan_store import Checkpoint, PlanStore
 from .planning import PlanOptions, approved_steps, choose_mode, request_text
 from .quality import PROFILES, Sampling, apply_profile
 from .scopes import check_features
+from .sql_tool import SQL_MODE_TOOLS
 from .tool_contract import check_choice
 from .tools import ToolContext, typed_text
 from .verification import AnswerCheck
@@ -69,6 +70,7 @@ class ChatRequest(Sampling):
     parallel_tool_calls: Optional[bool] = None
     max_completion_tokens: Optional[int] = Field(None, ge=1)  # newer OpenAI name for max_tokens
     server_tools: Union[bool, List[str]] = False  # our extension: True = all the user may use, or names
+    database_only: bool = False  # our extension: SQL mode, answers from the company's SQL Server tables alone (sql_tool.py)
     office_tools: bool = False  # web chat opts in, separate from external client tools
     office_file_ids: Optional[List[str]] = Field(None, max_length=20)
     timezone: Optional[str] = None  # our extension: the user's IANA time zone (for get_datetime)
@@ -192,6 +194,8 @@ class GenerationService:
 
     async def prepare(self, req: ChatRequest, context: GenerationContext) -> Prepared:
         deps = self.deps
+        if req.database_only:
+            req.web_search, req.knowledge_base, req.office_tools, req.server_tools = False, False, False, list(SQL_MODE_TOOLS)
         check_features(context.scopes, req)
         if req.quality_profile is not None and req.quality_profile not in PROFILES:
             raise GenerationError(status_code=400, detail="Unknown quality profile")
@@ -249,6 +253,9 @@ class GenerationService:
             names = await asyncio.to_thread(context.allowed_collections)
             kb_colls = names if req.knowledge_base is True else [c for c in req.knowledge_base if c in names]
         srv_tools = context.server_tools_for(req.server_tools)
+        if req.database_only and not summary and not any(t.name == "query_database" for t in srv_tools):
+            raise GenerationError(403, "SQL mode needs the SQL Server tables, but they aren't connected or this account may not ask them. "
+                                       "Switch SQL off to go on.")
         client_tools = deps.clean_client_tools(req.tools)
         verify = (req.verify_answers or review or (req.task_plan and req.planning_mode == "deep")) and not (
             summary or follow_up or client_tools)
@@ -269,7 +276,7 @@ class GenerationService:
                     tool_choice=req.tool_choice, parallel_tool_calls=req.parallel_tool_calls,
                     **({"response_format": req.response_format}
                        if req.response_format and req.response_format.get("type") != "text" else {}),
-                    tool_ctx=ToolContext(user, req.timezone, deps.user_text(msgs), files, typed_text(msgs)))
+                    tool_ctx=ToolContext(user, req.timezone, deps.user_text(msgs), files, typed_text(msgs), req.database_only))
         if (req.office_tools and req.server_tools is True and shared.TOOLS and shared.FILES
                 and not client_tools and not summary and req.tool_choice in (None, "auto")
                 and msgs and msgs[-1]["role"] == "user" and (not lim or lim.get("uploads"))):

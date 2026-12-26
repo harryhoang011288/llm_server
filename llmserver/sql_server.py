@@ -232,12 +232,15 @@ class Session:
     def __init__(self, connection, literal):
         self.connection, self.literal = connection, literal     # literal(value) writes a value the way SQL wants it
 
+    def written(self, sql, params=()):
+        """The statement with its values. The driver fills in %s too, but it also takes the start of a column like [%discount] for a place."""
+        values = iter(params)
+        return re.sub("%[%s]", lambda m: "%" if m[0] == "%%" else self.literal(next(values)), sql)
+
     def rows(self, sql, params=()):
         if not sql.startswith("SELECT "):
             raise RuntimeError("Only SELECT may be sent")
-        # The driver fills in %s too, but it also takes the start of a column like [%discount] for a place to fill in.
-        values = iter(params)
-        sql = re.sub("%[%s]", lambda m: "%" if m[0] == "%%" else self.literal(next(values)), sql)
+        sql = self.written(sql, params)
         cursor = self.connection.cursor()
         try:
             cursor.execute(sql)
