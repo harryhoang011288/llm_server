@@ -20,7 +20,8 @@ import re
 import statistics
 
 from llmserver.raw_files import MAX_FILE_BYTES, MAX_FILE_MB, check_zip, decode_text
-from office_tools import _dates, _numbers, _xlsx
+from office_tools import _area, _dates, _details, _numbers, _xlsx
+from office_tools._order import letters
 
 MAX_ROWS = 500_000
 MAX_CELLS = 5_000_000
@@ -111,7 +112,7 @@ def _sheets(name, data, text, area=None, selected=None):
                         continue
                     flags=_xlsx.markers(wb._archive,ws._worksheet_path)
                     ws.reset_dimensions()
-                    rows,problems=[],[]
+                    rows,problems,every=[],[],[]
                     gap=ambiguous=False
                     cached=0
                     for i,record in enumerate(ws.iter_rows(**bounds),1):
@@ -128,6 +129,7 @@ def _sheets(name, data, text, area=None, selected=None):
                             else:
                                 cached+=bool(mark)
                                 row.append(_xlsx.displayed(cell))
+                        every.append(row)
                         if any(v is not None and str(v).strip() for v in row):
                             if gap and len(rows)>1 and sum(v not in ("",None) for v in row)>=2:
                                 ambiguous=True
@@ -136,6 +138,11 @@ def _sheets(name, data, text, area=None, selected=None):
                         elif rows:
                             gap=True
                     note="Saved formula values may be stale. Verify in Excel." if cached else ""
+                    if not area and ambiguous:      # titles above the table, or a second table
+                        found=_area.area(every,_xlsx.merged(wb._archive.read(ws._worksheet_path)))
+                        if found.top and found.rows and "" not in found.names and not found.note:
+                            rows=[found.names]+[[every[i][c] if c<len(every[i]) else None for c in found.columns] for i in found.rows]
+                            ambiguous=False
                     if not area and ambiguous:
                         note="INCOMPLETE: separated tables. Select one explicit range."
                     if problems:
@@ -244,8 +251,6 @@ def load_table(ctx, file=None, sheet=None, area=None, header_rows=1) -> Table:
         note="INCOMPLETE: possible adjacent tables. Select an explicit range. "+note
     if repeated:
         note+=f" Removed {len(repeated)} repeated headers."
-    if any(re.fullmatch(r"(?i)(?:grand total|subtotal|total|tổng cộng|tổng|cộng)",str(next((v for v in r if v not in (None,"")),"")).strip()) for r in data):
-        note="INCOMPLETE: possible total rows. Select a detail-only range. "+note
     if chosen[1] is None:
         note+=" Extracted text only. Formula status unverified."
     if any(isinstance(v,str) and ("[formula result unavailable]" in v or "[Excel error]" in v) for r in data for v in r):
@@ -606,6 +611,9 @@ def analyze(args, ctx):
     if t.note.startswith("INCOMPLETE"):
         return t.note + " No complete result can be reported."
     conds = parse_where(t, args.get("where"))
+    data, totals = _details.split(t.rows, lambda _, v: None if isinstance(v, (bool, _dt.date)) else _num(v))
+    if totals and not any(_details.asked(v, totals) for _, _, val in conds for v in (val if isinstance(val, (list, tuple)) else [val])):
+        t.rows, t.note = data, "; ".join(filter(None, (_details.note(totals, t.header), t.note)))
     rows = apply_where(t, conds)
     limit = max(1, min(int(args.get("limit") or (20 if op != "rows" else 30)), 100))
     desc = str(args.get("order") or "desc").lower() != "asc"
@@ -689,7 +697,7 @@ def analyze(args, ctx):
                 total = aggregate([r[col] for r in rows] if col is not None else [1] * len(rows), func)
                 text += f"\n\nAll groups together: {_fmt(total)}"
         else:
-            cols = sorted({_text(r[across]) or "(empty)" for r in rows})
+            cols = sorted({_text(r[across]) or "(empty)" for r in rows}, key=letters)
             if len(cols) > 12:
                 raise ValueError(f"{t.header[across]} has {len(cols)} different values; pivot needs 12 or fewer")
             body = []
@@ -719,7 +727,7 @@ def analyze(args, ctx):
             if ct == "number":
                 sel = sorted([r for r in rows if _num(r[col]) is not None], key=lambda r: _num(r[col]), reverse=desc)
             else:
-                sel = sorted(rows, key=lambda r: _text(r[col]).lower(), reverse=desc)
+                sel = sorted(rows, key=lambda r: letters(_text(r[col])), reverse=desc)
         read += cols
         shown = sel[:limit]
         text = head + "\n\n" + md_table([t.header[c] for c in cols], [[_fmt(_num(r[c])) if isinstance(r[c], (int, float)) else _text(r[c]) for c in cols] for r in shown])

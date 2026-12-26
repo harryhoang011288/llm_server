@@ -14,6 +14,15 @@ ERROR = "[Excel error]"
 MAX_CELLS = 100_000
 
 
+class Broken(str):
+    """A formula that the file holds no result for."""
+
+    def __new__(cls, cell, problem=""):
+        self = super().__new__(cls, UNKNOWN)
+        self.problem = problem or f"Formula in {cell} has no saved result. Open the file in Excel, save it and attach it again."
+        return self
+
+
 def xml(data):
     if b"<!DOCTYPE" in data or b"<!ENTITY" in data or b"\x00" in data:
         raise ValueError("Unsupported workbook XML")
@@ -54,6 +63,13 @@ def displayed(cell):
     if type(v) is int and v >= 0 and re.fullmatch("0{2,64}", cell.number_format or ""):
         return str(v).zfill(len(cell.number_format))
     return v
+
+
+def merged(raw):
+    """(left, top, right, bottom) of the merged cells of a sheet, counted from 1"""
+    from openpyxl.utils import range_boundaries
+
+    return [range_boundaries(node.get("ref")) for node in xml(raw).iter(MAIN + "mergeCell")]
 
 
 def size(raw):
@@ -113,6 +129,57 @@ def blocks(points):
     return result
 
 
+_FORMULA = re.compile(rb'<c r="([A-Z]+\d+)"([^>]*)>(<f\b[^>]*>.*?</f>)<v\s*(?:/>|></v>)</c>', re.S)
+_TYPE = re.compile(rb'\s+t="\w*"')
+
+
+def saved_results(parts):
+    """[{cell: (type, text)}] for each worksheet: the results of its formulas, as the file writes them."""
+    paths = {r.get("Id"): r.get("Target", "") for r in xml(parts["xl/_rels/workbook.xml.rels"])}
+    found = []
+    for sheet in xml(parts["xl/workbook.xml"]).iter(MAIN + "sheet"):
+        path = paths.get(sheet.get("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"), "")
+        raw = parts.get(path.lstrip("/") if path.startswith("/") else "xl/" + path, b"")
+        found.append({c.get("r"): (c.get("t", "n"), c.findtext(MAIN + "v") or "") for c in (xml(raw).iter(MAIN + "c") if raw else ())
+                      if c.find(MAIN + "f") is not None and (c.findtext(MAIN + "v") or c.get("t") == "str")})
+    return found
+
+
+def with_results(parts, sheets):
+    """A package that openpyxl made, with the results of its formulas (see saved_results). It leaves them out, and then a
+    phone, a mail preview or Excel's Protected View shows empty cells. Excel still calculates them again."""
+    from xml.sax.saxutils import escape
+
+    def filled(m):
+        kind, text = results.get(m[1].decode(), (None, ""))
+        if kind is None:
+            return m[0]
+        mark = b"" if kind == "n" else f' t="{kind}"'.encode()
+        return b'<c r="%s"%s%s>%s<v>%s</v></c>' % (m[1], _TYPE.sub(b"", m[2]), mark, m[3], escape(text).encode())
+
+    parts = dict(parts)
+    for n, results in enumerate(sheets, 1):
+        path = f"xl/worksheets/sheet{n}.xml"
+        if results and path in parts:
+            parts[path] = _FORMULA.sub(filled, parts[path])
+    return parts
+
+
+def kept(numbers):
+    """{cell: number} as with_results takes it"""
+    return {cell: ("n", f"{n:.15g}") for cell, n in numbers.items()}
+
+
+def pack(parts):
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for path, raw in parts.items():
+            z.writestr(path, raw)
+    if out.tell() > MAX_FILE_BYTES:
+        raise ValueError("Output too large")
+    return out.getvalue()
+
+
 def layout(raw, max_cells):
     """The tables and merged cells of one sheet, from its XML: read-only worksheets don't show them."""
     from openpyxl.utils import coordinate_to_tuple
@@ -132,4 +199,4 @@ def layout(raw, max_cells):
 
 def values(row):
     """A row as an answer can hold it: dates and other types as text."""
-    return [v if isinstance(v, (int, float, str, type(None))) else str(v) for v in row]
+    return [v if isinstance(v, (int, float, str, type(None))) else str(v).removesuffix(" 00:00:00") for v in row]

@@ -110,7 +110,7 @@ def apply(ws, item):
     _xlsx.address(area)
     parts = []
     for clause in item["filters"]:
-        index = _excel_rows.column(ws, clause["column"])
+        index = _excel_rows.Table(ws).column(clause["column"])
         ref = "$" + get_column_letter(index) + "2"
         # Excel compares text and numbers by type. Reject uncertain numeric/date
         # criteria rather than generating a visually plausible but wrong rule.

@@ -6,7 +6,7 @@ import re
 from llmserver.office_base import require
 from . import _dates, _excel_headers, _numbers
 from ._numbers import number
-from ._tables import MIXED, PERCENT, index, table
+from ._tables import MIXED, PERCENT, details, fits, index, table
 
 COMPARISONS = {"eq": operator.eq, "ne": operator.ne, "lt": operator.lt, "lte": operator.le,
                "gt": operator.gt, "gte": operator.ge}
@@ -115,7 +115,24 @@ def condition(clause, locale, columns=None):
     expected = typed(literal, kind, wanted)
     if kind == "date" and columns:
         locale = columns.dates(clause["column"])
-    return lambda v: v not in BLANK and COMPARISONS[op](typed(v, kind, locale), expected)
+
+    def test(v):
+        # "N/A" among amounts or dates is neither above nor below anything.
+        if v in BLANK or kind != "text" and isinstance(v, str) and not re.search(r"\d", v):
+            return False
+        return COMPARISONS[op](typed(v, kind, locale), expected)
+    return test
+
+
+def _hits(clause, q, columns, rows):
+    """For each row whether it meets the clause."""
+    test, pos = condition(clause, q.get("locale"), columns), index(columns.headers, clause["column"])
+    if clause["operator"] in ("eq", "ne") and "type" not in clause and not q.get("locale"):
+        # Without a type or a locale, the column shows how to read it.
+        same, note = fits(columns.headers, rows, clause["column"], clause["operator"], clause["value"])
+        columns.notes.append(note)
+        return [hit and row[pos] not in BLANK for hit, row in zip(same, rows)]
+    return [test(row[pos]) for row in rows]
 
 
 def check_cells(rows, headers=()):
@@ -137,11 +154,13 @@ def load_source(store, file_id, sheet, q, prefix="", *, resolve_headers=False):
         options["arithmetic"] = True
     headers, rows = table(store, file_id, sheet, **options)
     check_cells(rows, headers)
+    rows, left_out = details(headers, rows, *(c.get("value") for c in q.get("filters", ())))
     columns = Columns(headers, rows, q.get("locale", ""), q.get("vietnamese", False))
+    columns.notes.append(left_out)
     if resolve_headers:
         q = _excel_headers.resolve(headers, q, columns.notes)
     if "filters" in q:
-        rules = [(index(headers, c["column"]), condition(c, q.get("locale"), columns)) for c in q["filters"]]
+        rules = [_hits(clause, q, columns, rows) for clause in q["filters"]]
         match = any if q.get("match") == "any" else all
-        rows = [r for r in rows if match(test(r[pos]) for pos, test in rules) != q.get("exclude", False)]
+        rows = [row for row, *hits in zip(rows, *rules) if match(hits) != q.get("exclude", False)]
     return headers, rows, columns, q

@@ -4,13 +4,12 @@ import io
 import math
 import re
 from collections import defaultdict
-from functools import partial
 from typing import Annotated, Literal
 
 from pydantic import Field
 
 from llmserver.office_base import require, tool
-from office_tools import _dates, _numbers
+from office_tools import _numbers
 from office_tools._excel_analysis import analyze, transform
 from office_tools._excel_arithmetic import read_rows
 from office_tools._excel_edits import audit, edit, preview
@@ -18,7 +17,7 @@ from office_tools._excel_navigation import inspect_sheets
 from office_tools._fields import FileId
 from office_tools._mcp_reports import font_path
 from office_tools._numbers import number
-from office_tools._tables import PERCENT, create, in_order, index, noted, put, reader, save_book, table, workbook, worksheet
+from office_tools._tables import Day, create, data_rows, fits, in_order, index, noted, put, reader, save_book, workbook, worksheet
 from office_tools._xlsx import values
 
 Rows = Annotated[list[Annotated[list[str | int | float | bool | None], Field(min_length=1, max_length=100)]],
@@ -50,9 +49,9 @@ def excel_read(store, file_id: FileId, cell_range: str, sheet: str = "", arithme
 
 
 @tool(writes=True)
-def excel_create(store, rows: Rows, filename: str = "Workbook.xlsx", sheet: str = "Data"):
-    """Create XLSX from a matrix of literal values. Include column headers as the first row."""
-    return create(store, rows, filename, sheet)
+def excel_create(store, rows: Rows, filename: str = "Workbook.xlsx", sheet: str = "Data", totals: bool = False):
+    """Create XLSX from a matrix of literal values. Include column headers as the first row. totals adds a row with real sums."""
+    return create(store, rows, filename, sheet, totals)
 
 
 @tool(writes=True)
@@ -83,12 +82,13 @@ def data_analyze(store, file_id: FileId, analysis: dict, sheet: str = ""):
 @tool
 def data_profile(store, file_id: FileId, sheet: str = ""):
     """Profile an XLSX sheet or CSV/TSV with headers. Count missing and numeric values per column."""
-    headers, rows = table(store, file_id, sheet)
+    headers, rows, left_out = data_rows(store, file_id, sheet)
     dots = _numbers.Dots(headers, rows)
     thousands = [dots.column(i)[0] for i in range(len(headers))]
     return {"rows": len(rows), "columns": [
         {"name": name, "missing": sum(r[i] in (None, "") for r in rows),
-         "numeric": sum(number(r[i], thousands[i]) is not None for r in rows)} for i, name in enumerate(headers)]}
+         "numeric": sum(number(r[i], thousands[i]) is not None for r in rows)} for i, name in enumerate(headers)],
+        **noted(left_out)}
 
 
 @tool(writes=True)
@@ -98,11 +98,11 @@ def data_filter(store, file_id: FileId, column: str = "",
                 sort_by: str = "", sort: Literal["ascending", "descending", "asc", "desc"] = "ascending",
                 limit: Annotated[int, Field(ge=1, le=100)] | None = None,
                 query: dict | None = None, other_file_id: FileId = ""):
-    """Filter XLSX/CSV/TSV rows by one column. Comparisons gt/lt/gte/lte are numeric. Return a new XLSX file_id."""
+    """Filter XLSX/CSV/TSV rows by one column. gt/lt/gte/lte compare numbers or dates. Return a new XLSX file_id."""
     if query is not None:
         return transform(store, file_id, sheet, filename, query, other_file_id)
-    headers, rows = table(store, file_id, sheet)
-    notes = []
+    headers, rows, left_out = data_rows(store, file_id, sheet, value)
+    notes = [left_out]
     if column or value is not None:
         require(column and value is not None, "Supply a filter column and value.")
         filtered, note = matching_rows(headers, rows, column, operation, value)
@@ -124,30 +124,9 @@ def data_filter(store, file_id: FileId, column: str = "",
 
 
 def matching_rows(headers, rows, column, operation, value):
-    """(the rows, a note if an amount was unclear)"""
-    import operator
-    pos = index(headers, column)
-    note, limit = "", None
-    if operation in ("gt", "lt", "gte", "lte"):
-        day_first, note = _dates.Order(headers, rows).column(pos)
-        limit = _dates.read(value, day_first)
-        read = partial(_dates.read, day_first=day_first)
-        if limit is None:
-            thousands, note = _numbers.Dots(headers, rows).column(pos, value)
-            limit = number(value, isinstance(value, str) and _numbers.typed(value, thousands))
-            read = partial(number, thousands=thousands)
-            require(not _numbers.unclear_percent((r[pos] for r in rows), value), PERCENT)
-
-    def matches(v):
-        if operation == "contains":
-            return str(value).casefold() in str(v if v is not None else "").casefold()
-        if operation in ("eq", "ne"):
-            return (str(v) == str(value)) == (operation == "eq")
-        n = read(v)
-        require(n is not None and limit is not None, "Comparison needs numeric values or dates.")
-        return {"gt": operator.gt, "lt": operator.lt, "gte": operator.ge, "lte": operator.le}[operation](n, limit)
-
-    return [r for r in rows if matches(r[pos])], note
+    """(the rows, a note if an amount or a date could be read in two ways)"""
+    hits, note = fits(headers, rows, column, operation, value)
+    return [row for row, hit in zip(rows, hits) if hit], note
 
 
 @tool(writes=True)
@@ -156,9 +135,9 @@ def data_aggregate(store, file_id: FileId, group_by: str, column: str,
                    sheet: str = "", limit: Annotated[int, Field(ge=1, le=100)] = 100,
                    order: Literal["desc", "asc"] = "desc", filename: str = "Summary.xlsx", filter: dict | None = None):
     """Group XLSX/CSV/TSV by one header and rank numeric results. Set limit=5 for top five. Pass returned file_id to chart_create and word_create."""
-    headers, rows = table(store, file_id, sheet)
+    headers, rows, left_out = data_rows(store, file_id, sheet, (filter or {}).get("value"))
     read, note = reader(headers, rows, column) if operation != "count" else (number, "")
-    notes = [note]
+    notes = [note, left_out]
     if filter:
         require(set(filter) == {"column", "operator", "value"} and isinstance(filter["column"], str)
                 and filter["operator"] in ("eq", "ne", "gt", "lt", "gte", "lte", "contains")
@@ -166,7 +145,7 @@ def data_aggregate(store, file_id: FileId, group_by: str, column: str,
         rows, note = matching_rows(headers, rows, filter["column"], filter["operator"], filter["value"])
         notes.append(note)
     key, metric = index(headers, group_by), index(headers, column)
-    groups = defaultdict(list)
+    groups, labels = defaultdict(list), {}
     for row in rows:
         require(row[key] not in ("", None), "Missing group label. Filter blank labels first.")
         value = row[metric]
@@ -175,13 +154,18 @@ def data_aggregate(store, file_id: FileId, group_by: str, column: str,
         n = 1 if operation == "count" else read(value)
         require(n is not None, f"Column {column} contains non-numeric values.")
         groups[str(row[key])].append(n)
+        labels[str(row[key])] = row[key]
     require(groups, "No nonblank values to aggregate.")
     reduce = {"sum": sum, "min": min, "max": max, "mean": lambda a: sum(a)/len(a), "count": len}[operation]
     results = sorted(((label, reduce(v)) for label, v in groups.items()), key=lambda r: r[1], reverse=order == "desc")
     top = [[label, int(n) if n == int(n) else float(n)] for label, n in results[:limit]]
     columns = [group_by, operation.title() + " of " + column]
     require(len(str(columns)) < 500 and all(len(label) <= 200 for label, _ in top), "Shorten headers or group labels.")
-    return {**create(store, [columns, *top], filename), "sheet": "Data", "columns": columns, "rows": top[:10],
+    saved = _numbers.Header(columns)
+    if headers.formats and operation != "count":
+        saved.formats = [None, headers.formats[metric]]
+    days = [[labels[label] if isinstance(labels[label], Day) else label, n] for label, n in top]
+    return {**create(store, [saved, *days], filename), "sheet": "Data", "columns": columns, "rows": top[:10],
             "groups": len(groups), "saved_rows": len(top), "preview_truncated": len(top) > 10, **noted(*notes)}
 
 
@@ -191,7 +175,7 @@ def chart_create(store, file_id: FileId, title: str, label_column: str = "", val
     """Make a PNG bar chart from an XLSX/CSV/TSV (1–20 rows). For data_aggregate output, pass only file_id and title."""
     from PIL import Image, ImageDraw, ImageFont
 
-    headers, rows = table(store, file_id, sheet)
+    headers, rows, left_out = data_rows(store, file_id, sheet)
     require(len(headers) >= 2 and 1 <= len(rows) <= 20, "Use query_data for 1–20 rows.")
     x, y = index(headers, label_column or headers[0]), index(headers, value_column or headers[1])
     read, note = reader(headers, rows, headers[y])
@@ -222,4 +206,4 @@ def chart_create(store, file_id: FileId, title: str, label_column: str = "", val
         draw.text((1245, cy), amount, anchor="rm", font=font, fill="#143858")
     buf = io.BytesIO()
     image.save(buf, "PNG")
-    return {**store.save(filename, "png", buf.getvalue()), **noted(note)}
+    return {**store.save(filename, "png", buf.getvalue()), **noted(note, left_out)}

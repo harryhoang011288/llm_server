@@ -229,6 +229,7 @@ and Windows Server: weekly, and when installer files change), `newest.yml` and `
 - Shared objects (`KB`, `TOOLS`, `FILES`, `DATABASE`): always `from . import state as shared` and `shared.KB`, never `from .state import KB`.
 - Read numbers in tables only through `office_tools/_numbers.py`: it knows that 25.000 is 25 thousand in Vietnamese. Read dates
   only through `_dates.py`, which knows that 5/1/2026 is in January there, and sort rows with `in_order()` (`_tables.py`).
+- Calculate only with `data_rows()` (`_tables.py`): it leaves out a table's own total rows, which `table()` still has.
 - The page's scripts share one global scope and load in the order of `index.html`. Code that runs while a file loads may only use
   names from files above it (`tools/check_page.js` checks).
 - Ollama endpoints parse JSON without requiring a Content-Type (clients omit it).

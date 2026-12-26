@@ -12,6 +12,7 @@ from .office_pool import PUBLIC
 from .office_queries import row_comparison
 from .office_route import _select, declared_columns, ext
 from .office_steps import STEPS
+from office_tools import _details
 from office_tools._numbers import separator
 
 EXACT_PAGE = re.compile(r"\b(?:word for word|verbatim|(?:full|entire|exact) (?:text|wording)|"
@@ -111,6 +112,22 @@ def requested_rows(rows, question):
                     if isinstance(value, str) and re.fullmatch(r"-?(?:0|[1-9]\d{0,14})", value):
                         row[i] = int(value)
     return rows
+
+
+_TOTALS = re.compile(r"\btotals? (?:row|line)\b|\b(?:add|include|with|plus) (?:a |the )?(?:grand )?totals?(?= (?:at|in|below)\b|[.,;!]|$)|"
+                     r"\b(?:dòng|hàng) tổng\b|\b(?:thêm|có|kèm) tổng cộng\b", re.I)
+
+
+def real_totals(rows, question):
+    """Whether the total row of a new workbook gets real sums: the request asks for one, or the model wrote one. It adds up
+    in its head and is often a bit off. A total that the request itself gives stays as it is."""
+    if _TOTALS.search(question):
+        return True
+    own = _details.own_total(rows[1:], lambda _, v: v if type(v) in (int, float) else None)[1]
+    if own is None:
+        return False
+    given = re.sub(r"(?<=\d)[.,\s](?=\d{3}\b)", "", question)
+    return not all(f"{v:.15g}" in given for v in rows[own + 1] if type(v) in (int, float))
 
 
 class Step:
@@ -277,6 +294,7 @@ def _excel_inspect(step):
 
 
 def _excel_create(step):
+    step.fields.pop("totals")       # see real_totals
     if "data_profile" in step.results:
         columns = step.results["data_profile"]["columns"]
         step.bound["rows"] = [["Column", "Missing", "Numeric"], *[[c["name"], c["missing"], c["numeric"]] for c in columns]]

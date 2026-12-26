@@ -15,7 +15,7 @@ from ._fields import FileId
 from ._mcp_pdf import recognize_page
 from ._mcp_reports import pdf
 from ._mcp_review import sources
-from ._tables import create, noted, put, save_book, table
+from ._tables import create, data_rows, noted, put, save_book, table
 
 
 def amount(value, currency="", thousands=None):
@@ -99,7 +99,7 @@ def invoice_extract(store, file_ids: Annotated[list[FileId], Field(min_length=1,
 
 
 def ledger(store, fid, split_payments=False):
-    headers, records = table(store, fid)
+    headers, records, left_out = data_rows(store, fid)
     columns = [" ".join(fold(unicodedata.normalize("NFC", h)).split()) for h in headers]
 
     def column(options, label, optional=False):
@@ -135,7 +135,7 @@ def ledger(store, fid, split_payments=False):
         if isinstance(cell, str) and money is not None and str(money) != cell.strip().replace(",", ""):
             cell = int(money) if money == int(money) else str(money)  # Do not round through binary floating point.
         grouped[code].append((cell, money, currency, note))
-    return grouped, unclear
+    return grouped, ". ".join(filter(None, (unclear, left_out)))
 
 
 @tool(writes=True)

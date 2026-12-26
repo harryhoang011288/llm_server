@@ -1442,7 +1442,7 @@ problem). Each can be switched off in Manage tools and limited per member like a
 
 | Tool | File | What it does | Needs |
 |---|---|---|---|
-| `make_file` | `make_file.py` | `format` docx / xlsx / pptx, `title`, `content` (Markdown), `file_name`, `totals` (Excel). Word: headings, paragraphs, bullet/numbered lists (nested), bold/italic/code, links as "text (url)", tables, code blocks. Excel: one sheet per Markdown table (sheet named after the `##` heading above it), else CSV/TSV text; numbers, money, percents and ISO dates become real values with formats (codes with a leading zero, `+` phone numbers and numbers of 16+ digits stay text); bold header, frozen first row, filter, widths; `totals` adds a Total row of `=SUM()` for columns that are mostly numbers (not percents). PowerPoint 16:9: title slide, one slide per `#`/`##` heading ("Slide 2:" prefixes dropped), 14 lines per slide (then "(cont.)"), tables on their own slide, `Notes: …` → speaker notes. Result to the model: "Saved X (size, summary). The user now sees a download button…". | python-docx, openpyxl, python-pptx; `ctx.save_file` |
+| `make_file` | `make_file.py` | `format` docx / xlsx / pptx, `title`, `content` (Markdown), `file_name`, `totals` (Excel). Word: headings, paragraphs, bullet/numbered lists (nested), bold/italic/code, links as "text (url)", tables, code blocks. Excel: one sheet per Markdown table (sheet named after the `##` heading above it), else CSV/TSV text; numbers, money, percents and ISO dates become real values with formats (codes with a leading zero, `+` phone numbers and numbers of 16+ digits stay text); bold header, frozen first row, filter, widths; `totals` adds a Total row of `=SUM()` for columns that are mostly numbers (not percents), and a total row that the model wrote gets real sums too. PowerPoint 16:9: title slide, one slide per `#`/`##` heading ("Slide 2:" prefixes dropped), 14 lines per slide (then "(cont.)"), tables on their own slide, `Notes: …` → speaker notes. Result to the model: "Saved X (size, summary). The user now sees a download button…". | python-docx, openpyxl, python-pptx; `ctx.save_file` |
 | `analyze_table` | `analyze_table.py` | `operation` describe / total / group / top / rows; `column`, `function` (sum, average, count, min, max, median, count_distinct), `by`, `period` (day…year for a date column), `across` (pivot, ≤12 columns), `where` (`Region = North and Amount > 1000`; `>= <= != > < = contains, not contains, starts with, in A, B, is empty`; a date covers its whole day, month or year, `> 2026-03` = after March; empty and non-number cells never match `<`/`>`; unclear dates and text compared with numbers are errors; no `or`), `order`, `limit` (≤100), `columns`, `file`, `sheet`. Header row found among the first 10 rows; column names matched loosely ("amount" → "Amount (USD)"); text numbers parsed per column (`1,234.5`, `1.234,5` or `25.000` when the table shows that style, see "What a dot marks" below, `$`, `₫`, `%`, `(5)`). Reads `ctx.files` (kept originals: whole file) or, without them, the `<file name=…>` text the web client put in the chat (Excel: first 5,000 rows per sheet, and the result says so). `range` (`B3:F90`, with its header) and `header_rows` (1 to 3) pick one table of a sheet. Formula cells without a saved result and errors block a total, saved results are called possibly stale, repeated headers are left out, and rows that look like totals ask for a smaller range. Caps: 30 MB, 500,000 rows, 5,000,000 cells. Read-only. | openpyxl |
 | `convert_units` | `convert.py` | `value`, `from_unit`, `to_unit`; pint plus aliases (°C/°F, sq ft, m2, kph, mph, L/100km ↔ mpg, GB…). Takes only the powers that units have (`_plain_powers()`), because pint works out any. `Mb`/`Gb` are bits, `MB`/`GB` and all-lowercase `mb`/`gb` bytes. | pint |
 | `convert_currency` | `convert.py` | `amount`, `from_currency`, `to_currency` (codes or common names: dollar, euro, yen, dong…). Rates from open.er-api.com, then the jsDelivr currency-api as fallback (both free, no key), via `ctx.fetch` (public addresses only), cached 6 h per base currency; the answer names the rate date and source and that banks add a margin. If no feed answers, the error tells the model not to give a rate from memory. `REQUIRES = "web"`. | web access |
@@ -1468,6 +1468,23 @@ the table tools, `make_file`, the Office steps and the checks of their results. 
 - `number()` and the table tool know the same amounts: `1,200`, `$900`, `12 USD`, `12%` as 0.12, `(40)` as -40. Two
   currencies in one column get a note, because nothing converts them. A limit of `5` for cells like `12%` is refused.
 - The language of a request (`vietnamese` in a `query`) settles only a guess. What the file shows wins.
+
+**Where a table is and which rows are totals.** Reports have titles above the header, a total row and signatures. One set of
+functions finds the data for the table tool and all Office steps:
+
+- `area()` in `office_tools/_area.py` finds the header, the rows and the columns. A first row that names every column is the
+  header of everything below it. Two header rows under merged cells become `Số lượng / Nhập`. If a second table follows, only
+  the first one is read, and the result says so.
+- `split()` in `_details.py` separates the total rows. A clear label is enough (`Tổng cộng`, `Grand Total`). Any other row
+  is a total only if its numbers are the sum of the rows above, so a customer called "Tổng công ty Điện" stays data. `data_rows()` in
+  `_tables.py` reads a table without them and gives the note for the user. Use it for every calculation, and `table()` only to show a table.
+- `sums()` in `_details.py` makes the total row of a new file (`make_file`, `write_excel` in mode `create` with `totals`). A model
+  adds up in its head and is often a bit off, so a total close to the real sum becomes a formula. One that is further off is an
+  average or something else and stays. Years, codes and unit prices beside an amount are not added up.
+- Formulas are read with the results that the file holds (`saved_rows()`). openpyxl saves none, so `with_results()` in `_xlsx.py`
+  writes them into files whose formulas still have the same result. Phones and mail previews show only those.
+- `fits()` in `_tables.py` is the one way to compare a column with a value, `letters()` in `_order.py` the order of words:
+  a ă â b c d đ e ê, where tones only matter between words that are the same without them.
 
 **What a date in text means.** `5/1/2026` is 5 January in Vietnam and May 1 in the United States. `office_tools/_dates.py`
 reads it for the same tools and for `project_timeline`. Real Excel dates need none of this.
@@ -2665,6 +2682,8 @@ each with its own temporary folder, and replace external systems with fakes:
 | `test_ops.py` | Engine watchdog (crash, chats that wait for the restart, crash loop, freeze — POSIX/slow), no orphan engines, supervisor, tray notifications, engine update + rollback, installer build, PowerShell checks (real parser on Windows) |
 | `test_ui.py` | Playwright: rendering, member view + limit, document citations, phone header, voice input (stand-in recognizer), Markdown/PDF export, self-check panel |
 | `test_number_styles.py` | What a dot marks (`25.000`) in the table tools, `make_file`, Office steps, filters, cell edits and the calculator; phone numbers, IDs and IP addresses stay text |
+| `test_report_tables.py` | Reports with titles, total rows and formulas: sums count nothing twice, dates keep their look, words sort in Vietnamese order, new files get real sums |
+| `test_real_excel.py` | Edits of workbooks as Excel and LibreOffice save them, and the saved results of their formulas |
 | `test_typed_tables.py` | Dates and amounts that a table holds as text: the same totals, groups, filters and order in the table tool and the Office steps |
 | `test_office_comparisons.py`, `test_office_sorting.py` | Every way to say a comparison, an order or rows to leave out, in both languages |
 | `test_install_settings.py` | What an update keeps in `config.json`: the rules, and each installer's own step |

@@ -37,13 +37,6 @@ def _change(**item):
     return {"changes": [item]}
 
 
-def _typed(value):
-    """A number typed as text becomes a number, as in Excel. A leading zero marks a code or a phone number."""
-    if isinstance(value, str) and re.fullmatch(r"-?(?:0|[1-9]\d{0,14})(?:\.\d+)?", value.strip()):
-        return float(value) if "." in value else int(value)
-    return value
-
-
 def _format(args):
     name = args["column"]
     where = {"columns": name.upper()} if re.fullmatch(r"[A-Za-z]{1,2}", name) else {"column": name}
@@ -88,7 +81,7 @@ ACTIONS = {
     "add_row": Action("add a new row at the end", XLSX, "excel_batch",
                       {"values": {"type": "array", "items": {"type": ["string", "number", "null"]}, "minItems": 1, "maxItems": 100,
                                   "description": "One value for each column, in order"}},
-                      lambda a: _change(kind="append", rows=[[_typed(v) for v in a["values"]]])),
+                      lambda a: _change(kind="add_row", values=a["values"])),
     "replace_value": Action("replace one cell text with another, everywhere in the sheet", XLSX, "excel_batch",
                             {"old": _text("The text now"), "new": {"type": "string", "description": "The new text"}},
                             lambda a: _change(kind="replace", range=a["used"], old=a["old"], new=a["new"])),

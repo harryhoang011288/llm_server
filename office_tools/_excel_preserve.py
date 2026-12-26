@@ -4,15 +4,17 @@ from hashlib import sha256
 from io import BytesIO
 import posixpath
 import re
-import zipfile
+from xml.etree import ElementTree
 
-from llmserver.office_base import require
-from llmserver.raw_files import MAX_FILE_BYTES
+from llmserver.office_base import OfficeError, require
 from . import _xlsx
 
 RID = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
 PART = re.compile(r"xl/(?:drawings/(?:drawing\d+\.xml|_rels/drawing\d+\.xml\.rels)|"
                   r"charts/chart\d+\.xml|tables/table\d+\.xml)")
+EXTRAS = re.compile(r"xl/calcChain\.xml|xl/printerSettings/[\w.]+|docProps/(?:custom\.xml|thumbnail\.\w+)|"
+                    r"customXml/[\w./]+|xl/persons/[\w.]+|__MACOSX/.*")
+_EXTRA_LINKS = re.compile(r"/(?:calcChain|printerSettings|custom-properties|thumbnail|customXml|person)$")
 SHEET_RELS = re.compile(r"xl/worksheets/_rels/sheet\d+\.xml\.rels")
 
 
@@ -79,7 +81,7 @@ def inspect(parts, changes):
     return signature(parts)
 
 
-def restore(book, source, expected):
+def restore(book, source, expected, results=()):
     """openpyxl can rewrite chart styling. Keep the source objects if the package still points to them."""
     buf = BytesIO()
     book.save(buf)
@@ -87,7 +89,7 @@ def restore(book, source, expected):
     require(_links(parts) == expected[0] and _objects(parts).keys() == expected[1].keys(),
             "The drawing or table layout changed. Use a simpler workbook.")
     parts.update(_objects(source))
-    return pack(parts)
+    return _xlsx.pack(_xlsx.with_results(parts, results))
 
 
 def guard_tables(ws, changes):
@@ -106,15 +108,33 @@ def guard_tables(ws, changes):
     return protected
 
 
+def without_extras(parts):
+    """The package without what Excel adds to every file and writes anew: the order of calculation, printer settings,
+    document properties. Nothing on a sheet depends on them."""
+    kept = {path: raw for path, raw in parts.items() if not EXTRAS.fullmatch(path)}
+    for path in [p for p in kept if p.endswith(".rels")]:
+        rels = _xlsx.xml(kept[path])
+        links = [r for r in rels if not _EXTRA_LINKS.search(r.get("Type", ""))]
+        if len(links) < len(rels):
+            for r in set(rels) - set(links):
+                rels.remove(r)
+            if links:
+                kept[path] = ElementTree.tostring(rels)
+            else:
+                del kept[path]
+    return kept
+
+
 def safe_parts(data):
-    parts = _xlsx.package(data)
+    parts = without_extras(_xlsx.package(data))
     for path, raw in parts.items():
         if re.search(
             r"vba|externalLinks|macrosheet|activeX|embeddings|signature|connections|queryTable|calcChain|pivotCache|customUI|\.bin$|\.\.|\\",
             path,
             re.I,
         ):
-            raise ValueError("Unsupported active, signed, cached or linked package")
+            raise OfficeError("INVALID_ARGUMENT", "This workbook has macros, links to other files or embedded objects, "
+                              "which an edited copy would lose. Use a copy without them.")
         if path.endswith(".rels"):
             for r in _xlsx.xml(raw):
                 if (
@@ -122,7 +142,8 @@ def safe_parts(data):
                     or ":" in r.get("Target", "")
                     or r.get("Target", "").startswith("//")
                 ):
-                    raise ValueError("External relationships unsupported")
+                    raise OfficeError("INVALID_ARGUMENT", "This workbook has links to web pages or other files, which an "
+                                      "edited copy would lose. Use a copy without them.")
         if path.endswith(".xml"):
             if raw.count(b"<") > 300000 or len(raw) > 8_000_000:
                 raise ValueError("Part too large to edit")
@@ -131,7 +152,8 @@ def safe_parts(data):
                 if tag in ("sheetProtection", "externalReferences", "oleObjects", "controls") or (
                     tag == "workbookProtection" and n.attrib
                 ):
-                    raise ValueError("Protected or linked workbook")
+                    raise OfficeError("INVALID_ARGUMENT", "This workbook is protected or linked to other files. Remove "
+                                      "the protection in Excel first.")
                 if tag in ("f", "definedName", "formula", "formula1", "formula2") and re.search(
                     r"[|]|(?:WEBSERVICE|DDE|RTD|HYPERLINK|CALL|REGISTER|EXEC|IMAGE|STOCKHISTORY)\s*\(",
                     n.text or "",
@@ -141,13 +163,3 @@ def safe_parts(data):
     if b"macroenabled" in parts["[Content_Types].xml"].lower():
         raise ValueError("Macro workbook unsupported")
     return parts
-
-
-def pack(parts):
-    out = BytesIO()
-    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-        for path, raw in parts.items():
-            z.writestr(path, raw)
-    if out.tell() > MAX_FILE_BYTES:
-        raise ValueError("Output too large")
-    return out.getvalue()
