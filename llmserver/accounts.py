@@ -15,9 +15,10 @@ import time
 import uuid
 from typing import List, Optional
 
-from . import audit, chat_search, chat_store, second_step
+from . import audit, chat_search, chat_store, roles, second_step
 from .db_metrics import DbMetrics
 from .paths import HERE
+from .roles import DEFAULT_LIMITS, clean_limits
 from .settings import PAGE
 
 
@@ -131,9 +132,6 @@ def update_json(path: str, change, *, snapshot=False) -> dict:
         return cfg
 
 
-DEFAULT_LIMITS = {"messages_per_day": 100, "tokens_per_day": 200000, "web": True, "docs": True,
-                  "collections": None, "uploads": True, "thinking": True, "tools": None, "database": False,
-                  "chats_mb": chat_store.MEMBER_MB}
 # Requests that count as a message. "tool result" (an app sending back its tools' results) doesn't:
 # it continues the same question. Its tokens still count.
 MESSAGE_ENDPOINTS = ("chat", "web search chat", "documents chat", "tools chat", "ollama chat", "ollama generate")
@@ -181,13 +179,14 @@ class Accounts:
                 CREATE INDEX IF NOT EXISTS idx_login_failures ON login_failures(ip, t);
                 CREATE TABLE IF NOT EXISTS signed_out (session TEXT PRIMARY KEY, expires REAL);
             """)
-            self.db.executescript(chat_store.SCHEMA + chat_search.SCHEMA + audit.SCHEMA)
+            self.db.executescript(chat_store.SCHEMA + chat_search.SCHEMA + audit.SCHEMA + roles.SCHEMA)
             self._init_chat_metadata()
             cols = [r[1] for r in self.db.execute("PRAGMA table_info(users)")]
             if "must_change" not in cols:  # added for public servers (short old passwords)
                 self.db.execute("ALTER TABLE users ADD COLUMN must_change INTEGER DEFAULT 0")
             if "second_step" not in cols:  # what second_step.py keeps, as JSON
                 self.db.execute("ALTER TABLE users ADD COLUMN second_step TEXT")
+            roles.prepare(self.db)
             if "account" not in [r[1] for r in self.db.execute("PRAGMA table_info(login_failures)")]:
                 self.db.execute("ALTER TABLE login_failures ADD COLUMN account TEXT DEFAULT ''")
             if not self.db.execute("SELECT 1 FROM users").fetchone():
@@ -207,12 +206,13 @@ class Accounts:
 
     # ---- users
     COLS = ["id", "username", "role", "pw_hash", "created", "disabled", "limits", "token_version", "must_change",
-            "second_step"]
+            "second_step", "role_id"]
+    SELECT = f"SELECT {','.join(COLS)}, (SELECT r.name FROM roles r WHERE r.id = users.role_id) FROM users"
 
     def _row(self, r) -> Optional[dict]:
         if not r:
             return None
-        u = dict(zip(self.COLS, r))
+        u = dict(zip((*self.COLS, "role_name"), r))
         u["limits"] = {**DEFAULT_LIMITS, **json.loads(u["limits"] or "{}")} if u["role"] != "admin" else {}
         u["disabled"] = bool(u["disabled"])
         u["must_change"] = bool(u["must_change"])
@@ -221,17 +221,15 @@ class Accounts:
 
     def get(self, uid: Optional[str]) -> Optional[dict]:
         with self.lock:
-            return self._row(self.db.execute(f"SELECT {','.join(self.COLS)} FROM users WHERE id = ?", (uid,)).fetchone())
+            return self._row(self.db.execute(self.SELECT + " WHERE id = ?", (uid,)).fetchone())
 
     def by_name(self, name: str) -> Optional[dict]:
         with self.lock:
-            return self._row(self.db.execute(f"SELECT {','.join(self.COLS)} FROM users WHERE username = ?",
-                                             (name.strip(),)).fetchone())
+            return self._row(self.db.execute(self.SELECT + " WHERE username = ?", (name.strip(),)).fetchone())
 
     def admin(self) -> dict:
         with self.lock:
-            return self._row(self.db.execute(f"SELECT {','.join(self.COLS)} FROM users WHERE role = 'admin' "
-                                             "ORDER BY created LIMIT 1").fetchone())
+            return self._row(self.db.execute(self.SELECT + " WHERE role = 'admin' ORDER BY created LIMIT 1").fetchone())
 
     def has_password(self) -> bool:
         with self.lock:
@@ -241,11 +239,11 @@ class Accounts:
     def all(self) -> List[dict]:
         with self.lock:
             return [self._row(r) for r in self.db.execute(
-                f"SELECT {','.join(self.COLS)} FROM users ORDER BY role, username COLLATE NOCASE").fetchall()]
+                self.SELECT + " ORDER BY role, username COLLATE NOCASE").fetchall()]
 
     @staticmethod
     def public(u: dict) -> dict:
-        return {k: u[k] for k in ("id", "username", "role", "created", "disabled", "limits")} | \
+        return {k: u[k] for k in ("id", "username", "role", "role_id", "role_name", "created", "disabled", "limits")} | \
                {"has_password": bool(u.get("pw_hash")), "must_change": bool(u.get("must_change")),
                 "second_step": bool(u.get("second_step"))}
 
@@ -261,39 +259,22 @@ class Accounts:
         if not isinstance(password, str) or len(password) < MIN_PASSWORD:
             raise ValueError(f"Passwords need at least {MIN_PASSWORD} characters")
 
-    @staticmethod
-    def clean_limits(lim: Optional[dict]) -> dict:
-        lim = lim or {}
-        if not isinstance(lim, dict):
-            raise ValueError("Limits must be an object")
-        out = {}
-        for k in ("messages_per_day", "tokens_per_day", "chats_mb"):
-            v = lim.get(k, DEFAULT_LIMITS[k])
-            try:
-                out[k] = None if v in (None, "", 0) else max(1, int(v))
-            except (TypeError, ValueError, OverflowError):
-                raise ValueError(f"{k} must be a number") from None
-        for k in ("web", "docs", "uploads", "thinking", "database"):
-            out[k] = bool(lim.get(k, DEFAULT_LIMITS[k]))
-        c = lim.get("collections")
-        out["collections"] = [str(x) for x in c] if isinstance(c, list) else None
-        t = lim.get("tools")  # server tools this person may use: None = all the admin has switched on
-        out["tools"] = [str(x) for x in t] if isinstance(t, list) else None
-        json.dumps(out, ensure_ascii=False).encode()  # half an emoji in a name: the user list could never be shown
-        return out
-
-    def create(self, username: str, password: str, role: str = "member", limits: Optional[dict] = None) -> dict:
+    def create(self, username: str, password: str, role: str = "member", limits: Optional[dict] = None,
+               role_id: Optional[str] = None) -> dict:
+        """role: the kind of account, admin or member. role_id: the named role of a member (roles.py), in place of limits."""
         username = self.check_username(username)
         self.check_new_password(password)
         if role not in ("admin", "member"):
             raise ValueError("Role must be admin or member")
+        if role == "admin" and role_id is not None:
+            raise ValueError("An admin has no limits, and so no role")
         uid, pw_hash = uuid.uuid4().hex[:10], hash_password(password)
         with self.lock:
             if self.by_name(username):
                 raise ValueError("That username is taken")
-            self.db.execute("INSERT INTO users (id, username, role, pw_hash, created, limits) VALUES (?, ?, ?, ?, ?, ?)",
-                            (uid, username, role, pw_hash, time.time(),
-                             json.dumps(self.clean_limits(limits))))
+            saved = roles.limits_for(self.db, role_id, limits) or json.dumps(clean_limits(None))
+            self.db.execute("INSERT INTO users (id, username, role, pw_hash, created, limits, role_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                            (uid, username, role, pw_hash, time.time(), saved, role_id))
             self.db.commit()
         return self.get(uid)
 
@@ -309,10 +290,8 @@ class Accounts:
             if other and other["id"] != uid:
                 raise ValueError("That username is taken")
             sets.append("username = ?"); args.append(name)
-        if "limits" in f:
-            sets.append("limits = ?"); args.append(json.dumps(self.clean_limits(f["limits"])))
+        role = f.get("role", u["role"])
         if "role" in f or "disabled" in f:
-            role = f.get("role", u["role"])
             disabled = bool(f.get("disabled", u["disabled"]))
             if u["role"] == "admin" and (role != "admin" or disabled):
                 admins = [x for x in self.all() if x["role"] == "admin" and not x["disabled"]]
@@ -323,11 +302,34 @@ class Accounts:
             sets += ["role = ?", "disabled = ?"]; args += [role, int(disabled)]
             if disabled:
                 sets.append("token_version = token_version + 1")  # signs them out
+        if f.keys() & {"role", "role_id", "limits"}:
+            role_id = f.get("role_id", None if role == "admin" else u["role_id"])
+            if role == "admin" and role_id is not None:
+                raise ValueError("An admin has no limits, and so no role")
+            sets.append("role_id = ?"); args.append(role_id)
+            saved = roles.limits_for(self.db, role_id, (f["limits"] or {}) if "limits" in f else None)
+            if saved:
+                sets.append("limits = ?"); args.append(saved)
         if sets:
             with self.lock:
                 self.db.execute(f"UPDATE users SET {', '.join(sets)} WHERE id = ?", (*args, uid))
                 self.db.commit()
         return self.get(uid)
+
+    # ---- named roles: see roles.py
+    @_locked
+    def all_roles(self) -> List[dict]:
+        return roles.listing(self.db)
+
+    @_locked
+    def save_role(self, rid: Optional[str], name=None, limits=None) -> dict:
+        with self.db:
+            return roles.save(self.db, rid, name, limits)
+
+    @_locked
+    def delete_role(self, rid: str) -> dict:
+        with self.db:
+            return roles.delete(self.db, rid)
 
     def set_password(self, uid: str, password: Optional[str]):
         if password is not None:

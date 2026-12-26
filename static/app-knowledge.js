@@ -88,7 +88,7 @@ async function renderKb(select) {
   $("kbTry").hidden = !kbCollections.length;
   const coll = kbCollections.find(c => c.name === sel.value);
   $("kbShared").checked = !!coll?.shared;
-  $("kbSharedText").textContent = coll?.shared ? "All members who may use documents" : "Only admins, and members you picked it for under Users";
+  $("kbSharedText").textContent = coll?.shared ? "All members who may use documents" : "Only admins, and the members and roles you picked it for under Users";
   $("kbFolderText").textContent = folderText(coll?.folder);
   const box = $("kbDocs");
   if (!kbCollections.length) {

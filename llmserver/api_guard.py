@@ -12,7 +12,7 @@ from .api_errors import error_response, public_api
 
 MAX_BODY = 64 * 1024 * 1024  # one request: fits a 40 MB chat or a 30 MB file
 ADMIN_PATHS = ("/api/monitor", "/metrics", "/api/models", "/api/downloads", "/api/hf/", "/api/settings", "/api/remote",
-               "/api/connect", "/api/keys", "/api/users", "/api/backups", "/api/tools/", "/api/database",
+               "/api/connect", "/api/keys", "/api/users", "/api/roles", "/api/backups", "/api/tools/", "/api/database",
                "/api/selfcheck")
 # What a user who must choose a new password can still reach.
 CHANGE_PATHS = ("/api/me", "/api/me/password", "/health")

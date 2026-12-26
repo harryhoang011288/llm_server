@@ -307,6 +307,60 @@ def test_member_sees_limited_page(browser, make_server):
     assert pg.errors == []
 
 
+def test_roles_in_settings(browser, make_server):
+    """An admin makes a role, gives it to a member, and deletes it. The member's page follows."""
+    s = make_server("--model", "echo")
+    set_password(s, "admin-pass-1")
+    s.post("/api/users", json={"username": "maria", "password": "maria-pass-1"}).raise_for_status()
+    maria = lambda: next(u for u in s.get("/api/users").json()["users"] if u["username"] == "maria")
+    pg = page(browser, s)
+    ready(pg)
+    setting(pg, "#usersBtn")
+    pg.click("#rolesOpen")
+    pg.click("#roleAdd")
+    pg.fill("#roleForm [name=name]", "Sales")
+    pg.fill("#roleForm [name=messages_per_day]", "20")
+    pg.uncheck("#roleForm [name=uploads]")
+    pg.click("#roleForm summary")
+    pg.uncheck("#roleForm input[value=calculator]")
+    pg.click("#roleForm [type=submit]")
+    pg.wait_for_selector("#rolesList .mrow:has-text('0 members · 20 messages a day')")
+    pg.click("#roleAdd")
+    pg.fill("#roleForm [name=name]", "sales")
+    pg.click("#roleForm [type=submit]")
+    pg.wait_for_selector("dialog.alert:has-text('already a role with that name')")
+    answer_question(pg, "OK")
+    pg.click("#rolesPanel .back")                           # to the list of roles
+    pg.click("#rolesPanel .back")                           # and from there to Users
+    pg.click("#usersList .mrow:has-text('maria')")
+    assert pg.is_visible("#userForm [name=web]")
+    pg.select_option("#userForm [name=role]", label="Sales")
+    assert pg.is_hidden("#userForm [name=web]") and "The role Sales" in pg.inner_text("#userForm .note")
+    pg.click("#userForm [type=submit]")
+    pg.wait_for_selector("#usersList .mrow:has-text('maria') .badge:text-is('Sales')")
+    limits = maria()["limits"]
+    assert limits["messages_per_day"] == 20 and not limits["uploads"] and limits["web"] and "calculator" not in limits["tools"]
+
+    member = page(browser, s, remote=True)
+    member.fill("#user", "maria")
+    member.fill("#pw", "maria-pass-1")
+    member.click("#go")
+    member.wait_for_url(s.url + "/")
+    ready(member)
+    assert member.is_hidden("#attachBtn")
+    setting(member, "account")
+    member.wait_for_selector("#settings .me .role:text-is('Sales')")
+
+    pg.click("#rolesOpen")
+    pg.click("#rolesList .mrow")
+    pg.click("#roleForm button:has-text('Delete role')")
+    pg.wait_for_selector("dialog.alert:has-text('Its 1 member can still do what they can do now')")
+    answer_question(pg, "Delete")
+    pg.wait_for_selector("#rolesList .mrow", state="detached")
+    assert maria()["role_id"] is None and maria()["limits"] == limits
+    assert not pg.errors and not member.errors
+
+
 def test_connecting_a_sql_server(browser, make_server):
     s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", env={"PYTHONPATH": str(FAKES / "driver")})
     set_password(s, "admin-pass-1")
@@ -1031,6 +1085,14 @@ def test_every_sheet_fits_a_small_phone(browser, make_server):
             fits("a user")
             pg.click(sheet + " .back")
             assert pg.is_visible("#usersList")
+            pg.click("#rolesOpen")                           # a sheet of its own, and Back leads to Users again
+            pg.click("#roleAdd")
+            pg.click("#roleForm summary")
+            fits("a role")
+            pg.click("#rolesPanel .back")
+            assert pg.is_visible("#rolesList + section")
+            pg.click("#rolesPanel .back")
+            pg.wait_for_selector("#usersList .mrow")
         pg.click(sheet + " .back")
         pg.wait_for_selector(sheet, state="hidden")
         assert pg.is_visible("#settings")

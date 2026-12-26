@@ -371,7 +371,7 @@ dedicated account for untrusted data. A small model may stop early or choose inc
 ## Access and files
 
 - In Settings → Tools the admin can disable individual entries marked **Office MCP**.
-  Members need uploads and the corresponding tool names allowed in their account limits.
+  Members need uploads and the corresponding tool names allowed in their account limits or their role.
   These tools are separate from the custom Python plugins in the data folder. They start enabled for unrestricted
   accounts. Their names are reserved when loading custom plugins.
 - To supply an input externally, POST multipart `file` and `keep=true` to `/v1/files/extract`.

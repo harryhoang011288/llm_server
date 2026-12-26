@@ -25,7 +25,7 @@ function applyPermissions() {
     box.querySelector(".who").textContent = name || "Account";
     box.querySelector(".avatar").textContent = name.slice(0, 1).toUpperCase();
   }
-  $("settings").querySelector(".me .role").textContent = !me ? "" : !admin ? "Member" : me.local ? "Admin on this PC" : "Admin";
+  $("settings").querySelector(".me .role").textContent = !me ? "" : !admin ? me.user.role_name || "Member" : me.local ? "Admin on this PC" : "Admin";
 }
 $("accountBtn").onclick = () => openSettings("account");
 
@@ -159,7 +159,7 @@ async function renderUsers() {
       detail: u.role === "admin" ? `${t.messages} messages today · no limits · ${u.chats} chats`
         : `today ${t.messages}${l.messages_per_day ? "/" + l.messages_per_day : ""} msgs · ` +
           `${fmtK(t.tokens)}${l.tokens_per_day ? "/" + fmtK(l.tokens_per_day) : ""} tokens · ${u.chats} chats`,
-      badges: [u.role === "admin" && ["admin", "active"], u.second_step && "second step", u.disabled && ["disabled", "toobig"]] }));
+      badges: [u.role === "admin" && ["admin", "active"], u.role_name, u.second_step && "second step", u.disabled && ["disabled", "toobig"]] }));
   }
 }
 async function deleteUser(u) {
@@ -170,96 +170,44 @@ async function deleteUser(u) {
 function userForm(u) {
   const box = $("userForm"); box.innerHTML = "";
   const isNew = !u, l = (u && u.limits && Object.keys(u.limits).length ? u.limits : usersData.default_limits);
-  const f = document.createElement("form");
-  const field = (label, name, rest, kind = "") => `<label class="row ${kind}"><span>${label}</span><input name="${name}" ${rest}></label>`;
-  const choice = (label, name, kind = "") => field(label, name, 'type="checkbox" class="switch"', kind);
+  const f = document.createElement("form"), limits = limitFields(l, "this person");
   f.innerHTML = `
     <section class="cells">
-      ${field("Username", "username", 'required maxlength="32" autocapitalize="none" autocomplete="off"')}
-      ${field(isNew ? "Password" : "New password", "password", `type="password" ${isNew ? "required" : ""} minlength="12" autocomplete="new-password" placeholder="${isNew ? "At least 12 characters" : "Leave empty to keep"}"`)}
-      <label class="row"><span>Role</span><select name="role"><option value="member">Member</option><option value="admin">Admin (no limits, manages everything)</option></select></label>
+      ${fieldRow("Username", "username", 'required maxlength="32" autocapitalize="none" autocomplete="off"')}
+      ${fieldRow(isNew ? "Password" : "New password", "password", `type="password" ${isNew ? "required" : ""} minlength="12" autocomplete="new-password" placeholder="${isNew ? "At least 12 characters" : "Leave empty to keep"}"`)}
+      <label class="row"><span>Role</span><select name="role"><option value="member">Member with own limits</option><option value="admin">Admin (no limits, manages everything)</option></select></label>
     </section>
+    <p class="note"></p>
     <section class="cells">
-      ${choice("Disabled <small>Can't sign in.</small>", "disabled", "dis")}
-      ${choice("Turn off the second sign-in step <small>They lost their phone.</small>", "second_step", "stp")}
+      ${switchRow("Disabled <small>Can't sign in.</small>", "disabled", "dis")}
+      ${switchRow("Turn off the second sign-in step <small>They lost their phone.</small>", "second_step", "stp")}
     </section>
-    <div class="lim">
-      <h3>Limits</h3>
-      <section class="cells">
-        ${field("Messages per day", "messages_per_day", 'type="number" min="1" placeholder="No limit"')}
-        ${field("Tokens per day", "tokens_per_day", 'type="number" min="1" step="any" placeholder="No limit"')}
-        ${field("Saved chats in MB", "chats_mb", 'type="number" min="1" placeholder="No limit"')}
-      </section>
-      <h3>May use</h3>
-      <section class="cells">
-        ${choice("Web search", "web")}${choice("Docs (knowledge base)", "docs")}${choice("Upload files and images", "uploads")}${choice("Thinking", "thinking")}
-        ${choice("SQL Server tables <small>All that are picked in Settings.</small>", "database", "sql")}
-      </section>
-    </div>
-    <div class="lim colls"></div>
-    <div class="lim tls"></div>
     <button type="submit" class="primary wide">${isNew ? "Create" : "Save"}</button>`;
+  f.querySelector("[type=submit]").before(limits.box);
   if (!isNew && u.id !== me.user.id) {
     const gone = btn("Delete user", () => deleteUser(u)); gone.className = "row action danger";
     const last = Object.assign(document.createElement("section"), { className: "cells" });
     last.append(gone); f.append(last);
   }
   const el = n => f.querySelector(`[name="${n}"]`);
+  const named = () => usersData.roles.find(r => r.id === el("role").value);
+  for (const r of usersData.roles) el("role").add(new Option(r.name, r.id), el("role").options.length - 1);   // Admin stays last
   el("username").value = u ? u.username : "";
-  el("role").value = u ? u.role : "member";
+  el("role").value = u ? u.role_id || u.role : "member";
   el("disabled").checked = !!(u && u.disabled);
   f.querySelector(".dis").hidden = isNew;
   f.querySelector(".stp").hidden = !u?.second_step || u.id === me.user.id;
-  el("messages_per_day").value = l.messages_per_day ?? "";
-  el("tokens_per_day").value = l.tokens_per_day ?? "";
-  el("chats_mb").value = l.chats_mb ?? "";
-  for (const k of ["web", "docs", "uploads", "thinking", "database"]) el(k).checked = !!l[k];
-  f.querySelector(".sql").hidden = !usersData.database;
-  const colls = f.querySelector(".colls");
-  if (usersData.collections.length) {
-    colls.innerHTML = '<h3>Collections this person may search</h3><div class="cells checks"></div>';
-    for (const c of usersData.collections) {
-      const lab = document.createElement("label"), x = document.createElement("input");
-      x.type = "checkbox"; x.value = c; x.checked = l.collections ? l.collections.includes(c) : usersData.shared_collections.includes(c);
-      lab.append(x, Object.assign(document.createElement("span"), { textContent: c })); colls.querySelector(".checks").appendChild(lab);
-    }
-  }
-  const tls = f.querySelector(".tls");
-  if ((usersData.tools || []).length) {
-    tls.innerHTML = '<details class="more"><summary>Tools this person may use</summary><div class="cells checks"></div></details>';
-    for (const name of usersData.tools) {
-      const lab = document.createElement("label"), x = document.createElement("input");
-      const modes = usersData.office_modes?.[name];
-      const grant = name === "web_research" && modes ? "web_research:*" : name;
-      const scoped = Object.entries(modes || {}).filter(([, op]) => l.tools?.includes(op));
-      x.type = "checkbox"; x.value = grant; x.checked = !l.tools || l.tools.includes(grant);
-      const caption = Object.assign(document.createElement("span"), { textContent: name });
-      if (!x.checked && scoped.length) {
-        // Preserve the exact legacy subset until the admin explicitly toggles this family.
-        x.indeterminate = true;
-        x.dataset.grants = JSON.stringify(scoped.map(([, op]) => op));
-        caption.textContent += " (" + scoped.map(([mode]) => mode).join(", ") + ")";
-        x.onchange = () => { caption.textContent = name; };
-      }
-      lab.append(x, caption); tls.querySelector(".checks").appendChild(lab);
-    }
-  }
-  const showLimits = () => f.querySelectorAll(".lim").forEach(x => x.hidden = el("role").value === "admin");
+  const showLimits = () => {
+    const role = named(), note = f.querySelector(".note");
+    limits.box.hidden = el("role").value !== "member";
+    note.hidden = !role;
+    note.textContent = role ? `The role ${role.name} says what this person may do. Change it under Roles, for everyone who has it.` : "";
+  };
   el("role").onchange = showLimits; showLimits();
   f.onsubmit = async e => {
     e.preventDefault();
-    const picked = [...colls.querySelectorAll("input")].filter(x => x.checked).map(x => x.value);
-    const toolInputs = [...tls.querySelectorAll("input")];
-    const pickedTools = toolInputs.flatMap(x => x.indeterminate ? JSON.parse(x.dataset.grants) : x.checked ? [x.value] : []);
-    const body = { username: el("username").value.trim(), role: el("role").value,
-      limits: { messages_per_day: el("messages_per_day").value ? +el("messages_per_day").value : null,
-                tokens_per_day: el("tokens_per_day").value ? +el("tokens_per_day").value : null,
-                chats_mb: el("chats_mb").value ? +el("chats_mb").value : null,
-                web: el("web").checked, docs: el("docs").checked, uploads: el("uploads").checked, thinking: el("thinking").checked,
-                database: el("database").checked,
-                // As shared now means: also the ones that are shared later.
-                collections: String(picked) === String(usersData.shared_collections) ? null : picked,
-                tools: toolInputs.every(x => x.checked) ? null : pickedTools } };
+    const role = named(), body = { username: el("username").value.trim(), role: role ? "member" : el("role").value, role_id: role ? role.id : null };
+    if (!role) body.limits = limits.read();
     if (el("password").value) body.password = el("password").value;
     if (!isNew) body.disabled = el("disabled").checked;
     if (el("second_step").checked) body.second_step = false;
