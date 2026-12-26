@@ -17,6 +17,8 @@ def test_app_transcript_and_revision(make_server):
     rev = s.client.put(url, json=data).raise_for_status().json()["revision"]
     before = s.get(url).json()
     assert before["revision"] == rev
+    assert s.get(url, params={"known": rev}).json() == {"id": "one", "revision": rev}      # the page has it already
+    assert s.get(url, params={"known": "older"}).json() == before
     request = {"conversation_id": "one", "revision": rev, "stream": True}
     events = frames(s.post("/app/v1/chat/completions", json=request))
     assert all("choices" not in e for e in events)

@@ -88,12 +88,13 @@ def register(app, deps):
 
     @app.get("/app/v1/conversations/{cid}")
     @app.get("/api/chats/{cid}")
-    def get_chat(cid: str, request: Request):
+    def get_chat(cid: str, request: Request, known: Optional[str] = None):
         c = auth.accounts.get_chat(user_of(request)["id"], cid)
         if c is None:
             raise HTTPException(status_code=404, detail="Chat not found")
         if request.url.path.startswith("/app/"):
-            c.setdefault("revision", "legacy")
+            if c.setdefault("revision", "legacy") == known:
+                return {"id": cid, "revision": known}  # the page has it already
         else:
             c.pop("revision", None)
         return c

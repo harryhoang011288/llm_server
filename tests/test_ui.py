@@ -373,6 +373,7 @@ def test_managers_in_settings(browser, make_server):
     ready(pg)
     setting(pg, "#usersBtn")
     pg.click("#rolesOpen")
+    pg.wait_for_selector("#roleStarters button")
     assert pg.locator("#roleStarters button").all_inner_texts() == ["Staff", "Guest"]
     pg.click("#roleStarters button:has-text('Guest')")
     assert pg.input_value("#roleForm [name=name]") == "Guest" and not pg.is_checked("#roleForm [name=web]")
@@ -2263,3 +2264,174 @@ def test_background_lost_receipt_then_next_message(browser, make_server):
     assert [m.get("answer") for m in saved["messages"][1::2]] == ["You said: first", "You said: second"]
     assert pg.evaluate("current.revision") == saved["revision"]
     assert not pg.errors
+
+
+def asked(pg):
+    """The messages of the open chat: questions as they are, "-" for a reply."""
+    return pg.evaluate("current.messages.map(m => m.role === 'user' ? m.text : m.answer ? '-' : '')")
+
+
+def test_a_chat_goes_on_on_another_device(browser, make_server):
+    """The phone went on with a chat that is still open on the PC."""
+    s = make_server("--model", "echo")
+    pc, phone = page(browser, s), page(browser, s, width=390)
+    ready(pc)
+    send(pc, "one")
+    chat = "current && current.messages.length"
+    phone.reload()
+    ready(phone)
+    phone.evaluate("openChat(chats[0])")
+    phone.wait_for_function(chat)
+    send(phone, "two")
+    # A message on the older page is added after the phone's.
+    send(pc, "three")
+    assert asked(pc) == ["one", "-", "two", "-", "three", "-"]
+    assert pc.locator(".msg.user").all_inner_texts()[1].startswith("two")
+    assert pc.locator("#messages .error").all_inner_texts() == []
+    # The phone's page catches up when it is looked at again.
+    phone.evaluate("looked = 0; document.dispatchEvent(new Event('visibilitychange'))")
+    phone.wait_for_function(chat + " === 6")
+    assert phone.locator(".msg.user").count() == 3
+    # Asking again for a reply that is no longer the last one: nothing gets lost.
+    send(phone, "four")
+    pc.locator(".msg.assistant button", has_text="Retry").last.click()
+    pc.wait_for_function(chat + " === 8 && !controller")
+    assert "changed on another device" in pc.inner_text("#messages .error") and not pc.locator("#messages .error button").count()
+    assert asked(pc) == asked(phone)
+    # A new name on one page, a new message on the other.
+    send(phone, "five")
+    pc.evaluate("void renameChat(chats[0])")
+    pc.fill("dialog.alert input", "Invoices")
+    answer_question(pc, "Rename")
+    pc.wait_for_function(chat + " === 10")
+    pc.wait_for_function("!current._dirty")
+    saved = s.get("/app/v1/conversations/" + pc.evaluate("current.id")).json()
+    assert saved["title"] == "Invoices" and len(saved["messages"]) == 10
+    # Deleted on the phone while the PC goes on with it.
+    phone.evaluate("void deleteChat(chats[0])")
+    answer_question(phone, "Delete")
+    phone.wait_for_function("!chats.length")
+    send(pc, "six")
+    assert asked(pc) == ["one", "-", "two", "-", "three", "-", "four", "-", "five", "-", "six", "-"]
+    assert len(s.get("/app/v1/conversations/" + pc.evaluate("current.id")).json()["messages"]) == 12
+    assert not pc.errors and not phone.errors
+
+
+def test_a_message_that_could_not_be_saved(browser, make_server):
+    s = make_server("--model", "echo")
+    pg = page(browser, s)
+    ready(pg)
+    pg.route("**/app/v1/conversations/*", lambda r: r.abort() if r.request.method == "PUT" else r.continue_())
+    pg.fill("#input", "keep this")
+    pg.keyboard.press("Enter")
+    pg.wait_for_selector("#messages .error button")
+    pg.wait_for_function("!current._dirty || current._saving.then(() => 0, () => 1)")
+    assert pg.locator("#messages .error").count() == 1
+    pg.unroute("**/app/v1/conversations/*")
+    pg.evaluate("window.dispatchEvent(new Event('online'))")
+    pg.wait_for_function("!current._dirty")
+    assert s.get("/app/v1/conversations/" + pg.evaluate("current.id")).json()["messages"][0]["text"] == "keep this"
+    pg.click("#messages .error button")
+    pg.wait_for_function("current.messages.length === 2 && !controller")
+    assert asked(pg) == ["keep this", "-"]
+    assert pg.evaluate("takeUnsent()") == []
+
+
+def test_signed_out_while_typing(browser, make_server):
+    """After signing in again, the message is back in the message box."""
+    s = make_server("--model", "echo")
+    s.post("/api/users", json={"username": "reader", "password": "reader-test-123"})
+    pg = page(browser, s, remote=True)
+
+    def sign_in():
+        pg.fill("#user", "reader")
+        pg.fill("#pw", "reader-test-123")
+        pg.click("#go")
+        ready(pg)
+    sign_in()
+    for text in ("first message", "second message"):
+        pg.context.clear_cookies()
+        pg.fill("#input", text)
+        pg.keyboard.press("Enter")
+        pg.wait_for_selector("#go")
+        sign_in()
+        assert pg.input_value("#input") == text
+        send(pg, text)
+        pg.reload()
+        ready(pg)
+        assert pg.input_value("#input") == ""
+    assert asked(pg) == ["first message", "-", "second message", "-"]
+
+
+def test_enter_waits_for_attachments(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    held = []
+    pg.route("**/app/v1/files/extract", lambda route: held.append(route))
+    file = {"name": "a.txt", "mimeType": "text/plain", "buffer": b"The code is 4711."}
+    pg.set_input_files("#fileInput", [file, {**file, "name": "b.txt"}])
+    pg.fill("#input", "What is the code?")
+    pg.wait_for_function("pendingFiles.length === 1")
+    pg.keyboard.press("Enter")
+    assert pg.input_value("#input") == "What is the code?" and pg.is_disabled("#send")
+    held.pop().continue_()
+    pg.wait_for_function("pendingFiles.length === 2")
+    # The rest belongs to this chat, not to the one opened next.
+    pg.click("#newChat")
+    held.pop().continue_()
+    pg.wait_for_timeout(300)
+    assert pg.evaluate("pendingFiles.length") == 0
+    pg.unroute("**/app/v1/files/extract")
+    pg.set_input_files("#fileInput", file)
+    pg.wait_for_function("!document.querySelector('#send').disabled")
+    send(pg, "What is the code?")
+    assert "4711" in pg.evaluate("current.messages[0].files[0].text")
+    assert not pg.errors
+
+
+def test_paste_and_drop(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    pg.evaluate("""window.moved = (type, where, parts) => {
+      const data = new DataTransfer();
+      for (const [kind, value] of Object.entries(parts))
+        kind === "file" ? data.items.add(new File([value], value, {type: value.endsWith("png") ? "image/png" : "text/plain"}))
+                        : data.setData(kind, value);
+      const init = {bubbles: true, cancelable: true};
+      const event = type === "paste" ? new ClipboardEvent(type, {...init, clipboardData: data})
+                                     : new DragEvent(type, {...init, dataTransfer: data});
+      document.querySelector(where).dispatchEvent(event);
+      return event.defaultPrevented;
+    }; window.added = []; addFiles = async files => added.push(...files.map(f => f.name)); 0""")
+
+    def moved(*args):
+        return pg.evaluate("a => [moved(...a), added.splice(0)]", list(args))
+    cells = {"text/plain": "Hà Nội\t1000", "text/html": "<table><tr><td>Hà Nội</td></tr></table>"}
+    assert moved("paste", "#input", {**cells, "file": "image.png"}) == [False, []]  # Excel: the browser pastes the text
+    assert moved("paste", "#input", {"file": "image.png"}) == [True, ["image.png"]]
+    assert moved("paste", "#input", {"text/html": "<img src=x>", "file": "image.png"}) == [True, ["image.png"]]
+    assert moved("paste", "#input", {**cells, "file": "notes.txt"}) == [True, ["notes.txt"]]
+    assert moved("drop", "#input", {"text/plain": "some words"}) == [False, []]
+    assert moved("drop", "#input", {"file": "notes.txt"}) == [True, ["notes.txt"]]
+    assert moved("drop", "#sidebar", {"file": "notes.txt"}) == [True, []]  # must not open in place of the page
+    assert not pg.errors
+
+
+def test_voice_input_on_android(browser, make_server):
+    """Chrome on Android sends every guess as a final result, with confidence 0."""
+    ctx = browser.new_context(user_agent="Mozilla/5.0 (Linux; Android 14; Pixel 8) Chrome/140.0 Mobile Safari/537.36")
+    ctx.add_init_script("""window.SpeechRecognition = class {
+      start() { window.heard = said => this.onresult({results: said.map(([transcript, confidence]) =>
+        Object.assign([{transcript, confidence}], {isFinal: true}))}); }
+      abort() {}
+    };""")
+    pg = page(browser, make_server("--model", "echo"), ctx=ctx)
+    ready(pg)
+    pg.click("#micBtn")
+    said = [["doanh thu", 0], ["doanh thu tháng", 0], ["doanh thu tháng ba", 0.9]]
+    for n, text in enumerate(["doanh thu", "doanh thu tháng", "doanh thu tháng ba"], 1):
+        pg.evaluate("heard", said[:n])
+        assert pg.input_value("#input") == text
+    pg.evaluate("heard", [*said, [" so với", 0], [" so với tháng hai", 0]])
+    assert pg.input_value("#input") == "doanh thu tháng ba so với tháng hai"
+    ctx.close()

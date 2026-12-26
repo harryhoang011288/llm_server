@@ -1958,7 +1958,7 @@ another machine with its own storage. Do not share a SQLite folder across hosts.
 |---|---|
 | `GET /app/v1/models` | Local and configured peer capabilities, including context size when known |
 | `GET, PATCH /app/v1/conversations` | Same list filters and batch organization as `/api/chats` |
-| `GET, PUT, DELETE /app/v1/conversations/{id}` | GET and PUT return a revision. Omit it for creation and include the last revision in each subsequent PUT. A stale save returns 409. Legacy `/api/chats` writes remain unconditional and invalidate existing revisions. |
+| `GET, PUT, DELETE /app/v1/conversations/{id}` | GET and PUT return a revision. GET with `known=<revision>` leaves out the messages when that is still the current one. Omit the revision for creation and include the last revision in each subsequent PUT. A stale save returns 409. Legacy `/api/chats` writes remain unconditional and invalidate existing revisions. |
 | `POST /app/v1/chat/completions` | Send messages or a conversation ID and revision. Foreground only. Non-streaming replies expose `text`, `finish_reason` and `usage`. Preview plans separately. |
 | `POST /app/v1/runs` | Submit a background run with the same input. Saved conversations gain an assistant reply automatically. Raw messages produce a standalone journal entry. |
 | `POST /app/v1/conversations/{cid}/runs` | Append a user message and start a turn. Returns HTTP 202 and a run ID. With `background: false`, stream the response and cancel on disconnect. |
@@ -2325,6 +2325,15 @@ chat timestamps or submit message bodies. Local find uses text ranges in rendere
 message nodes (up to 1,000 matches, within individual text nodes), with a message
 outline on browsers without CSS highlights. It never edits Markdown or sends the query.
 
+**One chat open on two devices.** The page keeps what the server has of a chat (`_stored`). When a save or a reply is refused
+with `409`, or the page becomes visible or online again, `catchUp()` fetches the chat, takes over what the server has and puts
+this page's own new messages after it. `GET /app/v1/conversations/{id}?known=<revision>` answers without the messages when
+nothing changed. Retry on an outdated page shows the current state and sends nothing. A chat deleted on the other device but
+still in use here is saved as a new one.
+
+**A sent message** stays in `sessionStorage` until the server has it (`keepUnsent()`), so it is back in the message box after
+signing in again. The reply is made from the saved chat: `generate()` waits for the save and tries a failed one again.
+
 ### 14.3 Long-chat memory (client-side)
 
 Before sending, the estimated prompt size is computed (`estTok()`, the same count as in `llmserver/tokens.py`, +600
@@ -2369,12 +2378,16 @@ notes and the recent unsummarized turns are unchanged.
   answer later on, the page keeps the account it knows.
 - Markdown via marked → DOMPurify (`REPLY_HTML`, §5.7) → highlight.js; links open in a new tab; code blocks get Copy.
 - Images resized to ≤1280 px JPEG (q 0.85) before upload; max 4 per message.
+- Send and Enter wait until every attachment is ready (`reading`). Files that become ready after another chat was opened are dropped.
+- Cells copied in Excel come with a picture of them: the text is pasted, not the picture. Files can be dropped on the chat; beside
+  it nothing happens, as the browser would open the file in place of the page.
 - Reasoning shown collapsed/expanded/hidden; history sent back to the model contains answers only.
 - Read aloud: Markdown stripped, split into ≤220-character chunks for `speechSynthesis`.
 - **Voice input** (`app-voice.js`): a microphone button beside Send when the browser has `SpeechRecognition`
   (Chrome, Edge, Safari; not Firefox) and the page is a secure context (HTTPS or this PC; plain http on
   a LAN address hides it). Interim results fill the message box (appended to what was typed); press
-  again to stop; Send stops it and ignores late results. Language: Settings > Voice > Voice input language
+  again to stop; Send stops it and ignores late results. Chrome on Android marks every guess as final, with confidence 0, and
+  each one repeats the words before it: only the newest counts. Language: Settings > Voice > Voice input language
   (`llm_voiceLang`, default the device's). Chrome and Edge send the audio to Google's / Microsoft's
   speech service; nothing goes through this server.
 - **Chat menu** (`chatMenu()` in `app-messages.js`): favorite, rename, move, save and delete, from `⋯` beside a

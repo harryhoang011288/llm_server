@@ -58,6 +58,15 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
   };
   // The server shows some answers as a draft while it checks them. The checked text then takes its place.
   let raw = "", draft = "", t0 = 0, pieces = 0, usage = null, tps = null, failed = null, timer = null, finish = null;
+  let outdated = false;
+  const refused = async (status, detail) => {
+    if (status === 409 && chat.revision) {  // e.g. Retry on a page that still shows an older state
+      outdated = true; recovery = null;
+      await catchUp(chat);
+      return new Error("This chat changed on another device. Here is its current state.");
+    }
+    return new Error(detail);
+  };
   const apply = () => {
     const p = splitThink(raw || draft);
     if (!raw && draft) m._draft = true; else delete m._draft;
@@ -87,7 +96,9 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
     // Right after the page opened, what this account may use isn't known yet. Stop ends the wait.
     // Use the committed revision even if several saves were queued in this tab.
     const cancelled = new Promise(resolve => active.signal.addEventListener("abort", resolve));
-    await sayIfHeld(Promise.race([Promise.all([setup.known, chat._saving]), cancelled]), active.signal, waiting);
+    // The server answers from the saved chat, so a save that failed is tried again.
+    const saved = (chat._saving || Promise.resolve()).catch(() => Chats.put(chat));
+    await sayIfHeld(Promise.race([Promise.all([setup.known, saved]), cancelled]), active.signal, waiting);
     if (active.signal.aborted) return;
     let system = chatSystem(chat);
     const options = answerOptions(chat);
@@ -162,7 +173,7 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
           const result = await created.json();
           if (!created.ok) {
             if (created.status < 500) store.set(pendingKey, "");
-            throw new Error(result.detail || "Cannot start background work");
+            throw await refused(created.status, result.detail || "Cannot start background work");
           }
           return result;
         };
@@ -175,7 +186,7 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
         if (!result) return;
         durable = true;
         m.runId = m.messageId = m.backgroundRun = result.run_id;
-        chat.revision = result.revision;
+        stored(chat, result.revision);
         store.set(pendingKey, "");
       }
       r = await fetch("/app/v1/runs/" + encodeURIComponent(m.backgroundRun) + "/events",
@@ -191,7 +202,7 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
     if (!r.ok) {
       let msg = r.status + " " + r.statusText;
       try { msg = (await r.json()).detail || msg; } catch {}
-      throw new Error(msg);
+      throw await refused(r.status, msg);
     }
     const reader = r.body.getReader();
     const decoder = new TextDecoder();
@@ -214,7 +225,7 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
         if (j.status && j.type === "run." + j.status) {
           terminal = true;
           m.status = j.status;
-          if (j.revision) chat.revision = j.revision;
+          if (j.revision) stored(chat, j.revision);
           if (!["completed", "incomplete", "waiting_input"].includes(j.status))
             throw new Error(failed || "Background run " + j.status);
         }
@@ -287,7 +298,7 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
       try {
         const action = paused ? "/pause" : "/cancel";
         const stoppedRun = await api("/app/v1/runs/" + encodeURIComponent(m.backgroundRun) + action, {method: "POST"});
-        if (stoppedRun.revision) chat.revision = stoppedRun.revision;
+        if (stoppedRun.revision) stored(chat, stoppedRun.revision);
         m.status = stoppedRun.status;
         terminal = true;
       } catch (e) { failed = "Could not confirm cancellation. Reopen this chat to check progress."; }
@@ -329,18 +340,19 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
       renderMessages();
       if (raw) updateMeter(m.stats);
       if (raw && !active.signal.aborted && !failed && $("autoRead").checked && m.answer) toggleRead(m);
-      if (failed) showError(failed, !m.backgroundRun);
+      if (failed) showError(failed, !m.backgroundRun && !outdated);
       if (followReply) $("input").focus({ preventScroll: true });
     }
     setBusy(false);
-    if (!durable && !store.get(pendingKey, "")) await save(chat);
+    if (!durable && !outdated && !store.get(pendingKey, "")) await save(chat, !!failed);
   }
 }
 
 function sendMessage() {
   const text = $("input").value.trim();
-  if (!text && !pendingImages.length && !pendingFiles.length) return;
+  if (reading.size || (!text && !pendingImages.length && !pendingFiles.length)) return;
   if (!current) newChat();
+  keepUnsent(current.id, text);
   $("input").value = ""; saveDraft(); autoGrow();
   followLatest();
   current.messages.push({ role: "user", createdAt: Date.now(), text, images: pendingImages.slice(), files: pendingFiles.slice() });
@@ -350,7 +362,7 @@ function sendMessage() {
   const chat = current;
   const prep = controller = new AbortController();
   setBusy(true);
-  save();
+  save(chat, true);  // generate() waits for it and reports a failure
   renderMessages();
   ensureMemory(chat, prep.signal).finally(() => {
     if (controller !== prep) return;
@@ -403,20 +415,21 @@ function resizeImage(file, max = 1280) {
       URL.revokeObjectURL(url);
       res(c.toDataURL("image/jpeg", 0.85));
     };
-    img.onerror = () => { URL.revokeObjectURL(url); rej(new Error("Could not read image")); };
+    img.onerror = () => { URL.revokeObjectURL(url); rej(new Error(`Couldn't read ${file.name}. Try it as a JPEG or PNG picture.`)); };
     img.src = url;
   });
 }
 
+let reading = new Set();  // attachments of the open chat that aren't ready yet
 async function addFiles(files) {
-  if ($("ocrInput").checked) {
-    for (const f of files) await addDocument(f);
-    return;
-  }
-  const imgs = files.filter(f => f.type.startsWith("image/"));
-  const docs = files.filter(f => !f.type.startsWith("image/"));
-  if (imgs.length) await addImages(imgs);
-  for (const f of docs) await addDocument(f);
+  const mine = reading, job = {};
+  const image = f => f.type.startsWith("image/") && !$("ocrInput").checked;
+  const imgs = files.filter(image), docs = files.filter(f => !image(f));
+  mine.add(job); renderAttachments();
+  try {
+    if (imgs.length) await addImages(imgs);
+    for (const f of docs) if (mine === reading) await addDocument(f);  // else another chat is open now
+  } finally { mine.delete(job); renderAttachments(); }
 }
 
 async function addDocument(f) {
@@ -477,7 +490,12 @@ async function addImages(files) {
   for (const f of files) {
     if (!f.type.startsWith("image/")) continue;
     if (pendingImages.length >= MAX_IMAGES) { showError(`Up to ${MAX_IMAGES} images per message.`); break; }
-    try { pendingImages.push(await resizeImage(f)); } catch (e) { showError(e.message); }
+    const mine = reading;
+    try {
+      const picture = await resizeImage(f);
+      if (mine !== reading) return;  // another chat is open now
+      pendingImages.push(picture);
+    } catch (e) { showError(e.message); }
   }
   renderAttachments();
 }
@@ -502,7 +520,7 @@ function renderAttachments() {
     box.appendChild(n);
   }
   box.classList.toggle("has", pendingImages.length + pendingFiles.length > 0);
-  $("send").disabled = !controller && pendingFiles.some(f => f.loading);
+  $("send").disabled = !controller && reading.size > 0;
 }
 
 function view(src) { $("viewer").querySelector("img").src = src; $("viewer").classList.add("open"); }
@@ -523,8 +541,11 @@ $("input").addEventListener("keydown", e => {
 });
 $("input").addEventListener("input", autoGrow);
 $("input").addEventListener("paste", e => {
-  const files = [...(e.clipboardData?.files || [])];
-  if (files.length) { e.preventDefault(); addFiles(files); }
+  const data = e.clipboardData, files = [...(data?.files || [])];
+  // Cells copied in Excel come with a picture of them. The model needs the text.
+  const copied = data?.getData("text/plain").trim() && ["text/html", "text/rtf"].some(t => data.types.includes(t));
+  if (!files.length || (copied && files.every(f => f.type.startsWith("image/")))) return;
+  e.preventDefault(); addFiles(files);
 });
 // A phone's file picker shows folders first, so offer its photos and camera as well.
 $("attachBtn").onclick = () => {
@@ -537,12 +558,16 @@ $("attachBtn").onclick = () => {
 for (const id of ["fileInput", "photoInput", "cameraInput"])
   $(id).onchange = () => { addFiles([...$(id).files]); $(id).value = ""; };
 const chatEl = $("col");
-chatEl.addEventListener("dragover", e => { e.preventDefault(); chatEl.classList.add("drag"); });
-chatEl.addEventListener("dragleave", () => chatEl.classList.remove("drag"));
-chatEl.addEventListener("drop", e => {
-  chatEl.classList.remove("drag");
-  e.preventDefault(); addFiles([...e.dataTransfer.files]);
+for (const type of ["dragover", "drop"]) document.addEventListener(type, e => {
+  // Dragged text goes into the message box as usual.
+  if (e.defaultPrevented || !e.dataTransfer?.types.includes("Files")) return;
+  const here = chatEl.contains(e.target);
+  e.preventDefault();  // beside the chat, the browser would open the file in place of this page
+  if (!here) e.dataTransfer.dropEffect = "none";
+  chatEl.classList.toggle("drag", here && type === "dragover");
+  if (here && type === "drop") addFiles([...e.dataTransfer.files]);
 });
+chatEl.addEventListener("dragleave", () => chatEl.classList.remove("drag"));
 $("viewer").onclick = () => $("viewer").classList.remove("open");
 $("newChat").onclick = $("headerNew").onclick = newChat;
 $("search").oninput = onSearch;

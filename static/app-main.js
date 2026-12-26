@@ -11,19 +11,17 @@ if (!("popover" in HTMLElement.prototype) || !CSS.supports("color", "light-dark(
   await loadMe();
   applyPermissions();
   Promise.all([model, loadTools()]).finally(setup.done);
-  // Someone quick may have sent a message by now: keep that chat, and text still being typed.
-  const listed = async () => {
-    const found = await Chats.list();
-    chats = [...chats.filter(c => !found.some(f => f.id === c.id)), ...found];
-  };
-  try { await listed(); } catch {}
+  try { await listChats(); } catch {}
   const moved = await importBrowserChats();
-  if (moved) { try { await listed(); } catch {} }
+  if (moved) { try { await listChats(); } catch {} }
+  // Someone quick may have sent a message by now: keep that chat, and text still being typed.
   if (current) renderSidebar();
   else {
-    const typed = $("input").value;
-    const last = chats.find(c => c.id === store.get("llm_open", ""));
+    const [chat, unsent] = takeUnsent();
+    let typed = $("input").value;
+    const last = chats.find(c => c.id === (chat || store.get("llm_open", "")));
     if (last) await openChat(last); else newChat();
+    if (unsent !== current.messages[lastIndex("user")]?.text) typed ||= unsent;
     if (typed && !$("input").value) { $("input").value = typed; autoGrow(); }
   }
   if (moved) {

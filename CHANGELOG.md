@@ -61,6 +61,11 @@
 - Leave other files in the backup folder alone. Every install and update gave them a new owner (Linux) or new permissions (Windows). A backup folder next to the data folder with a name that starts the same, such as `C:\LLMData-backups`, got no permissions for the server at all.
 - Set up **phone access** on Windows. It stopped with “The password was not set” or “'tailscale serve' failed” although both had worked, and Tailscale's link for turning on HTTPS wasn't shown.
 - Keep the tray icon running when the disk is full. It stopped because it couldn't write its log.
+- Go on with a chat on another device while it is still open on the first one. The older page answered with “Could not save this chat”, and what was written there got lost. It now takes over the new messages, also when you come back to it.
+- Get a message back in the message box when you were signed out while typing, and send a message again whose saving failed.
+- Wait with Enter until the attachments are read. The question went out without them, and a file that was still being read ended up in the chat that was opened next.
+- Paste cells from Excel as text. The page took the picture that Excel puts beside them.
+- Use the microphone in Chrome on Android. Words came twice and more: “doanh thu doanh thu tháng”.
 - **Removed:** the 13 older Excel tools that were off by default (`transform_table`, `compare_tables`, `merge_tables`, `pivot_table`, `validate_table`, `edit_workbook`, `excel_dashboard`, `excel_template`, `inspect_workbook`, `preserve_workbook`, `audit_formulas`, `table_insights` and `workbook_charts`). The Office tools do this work now, in the chat and on `/mcp`, except blank templates and some statistics, such as outliers and correlation. If you had switched one of them on, ask with the file attached instead. Your settings stay as they are.
 - **Changed:** a script of your own that uses names of `llm_server.py`, such as `llm_server.Scheduler`, has to import them from their module now: `from llmserver.scheduler import Scheduler`. That file no longer passes on names that nothing in the project uses.
 - **Changed:** the sample client of [OFFICE_MCP.md](OFFICE_MCP.md) is run with `python tools/office_agent.py` now, and only comes with the source code. An installed server doesn't need it.

@@ -84,7 +84,7 @@ $("chatTitle").onclick = () => {
   if (saved) chatMenu(saved, $("chatTitle"));
 };
 
-async function save(chat = current) {
+async function save(chat = current, quiet = false) {
   if (!chat || chat._deleted || !chat.messages.length) return;
   chat.updated = Date.now();
   chat._dirty = true;
@@ -97,7 +97,7 @@ async function save(chat = current) {
   if (chat === current) store.set("llm_open", chat.id);
   renderSidebar();
   try { await Chats.put(chat); }
-  catch (e) { showError("Could not save this chat: " + e.message); }
+  catch (e) { if (!quiet) showError("Could not save this chat: " + e.message); }
 }
 
 // Reuse formatted replies only while viewing this chat.
@@ -111,7 +111,7 @@ function leaveChat() {
   if (controller) { controller.detach = true; controller.abort(); }
   controller = null;
   setBusy(false);
-  pendingImages = []; pendingFiles = []; renderAttachments();
+  pendingImages = []; pendingFiles = []; reading = new Set(); renderAttachments();
   followLatest();
 }
 
@@ -129,10 +129,10 @@ function newChat() {
 async function openChat(meta) {
   const token = ++opening;
   let c = loadedChats.get(meta.id);
-  if (!c || (!c._dirty && (c.messages.at(-1)?.backgroundRun || store.get("llm_run_" + meta.id, "")))) {
+  const kept = c && (c._dirty || !(c.messages.at(-1)?.backgroundRun || store.get("llm_run_" + meta.id, "")));
+  if (!kept) {
     try { c = await Chats.get(meta.id); }
     catch (e) { showError("Couldn't open this chat: " + e.message); return; }
-    c.messages = c.messages || [];
   }
   if (token !== opening) return;
   leaveChat();
@@ -144,7 +144,27 @@ async function openChat(meta) {
   updateMeter(last && last.stats);
   const run = c.messages.at(-1)?.backgroundRun;
   if (run && c.messages.at(-1).role === "assistant") void generate(null, null, null, run);
+  else if (kept) void lookAgain(true);
 }
+
+// Another device may have gone on with this account's chats while this page was out of sight.
+let looked = Date.now();
+async function lookAgain(chatOnly = false) {
+  if (document.hidden || controller || !current || !(chatOnly || Date.now() - looked > 5000)) return;
+  looked = Date.now();
+  const chat = current;
+  try {
+    if (!chatOnly) { await listChats(); renderSidebar(); }
+    if (chat !== current || controller) return;
+    if (chat._dirty) return await save(chat, true);
+    if (!chat.revision) return;
+    await catchUp(chat);
+    const run = chat.messages.at(-1)?.backgroundRun;
+    if (run && chat === current && !controller) void generate(null, null, null, run);
+  } catch {}  // offline, or deleted on the other device
+}
+document.addEventListener("visibilitychange", () => lookAgain());
+window.addEventListener("online", () => lookAgain(true));
 
 async function renameChat(meta) {
   const t = await ask({title: "Rename chat", action: "Rename", field: {value: meta.title, max: 80}});
@@ -337,7 +357,7 @@ async function recoverRun(m, action) {
     const result = await r.json();
     if (!r.ok) throw new Error(result.detail || "Cannot recover this run");
     if (controller || chat !== current || chat.messages.at(-1) !== m) return;
-    chat.revision = result.revision;
+    stored(chat, result.revision);
     await generate(null, null, null, result.run_id);
   } catch (e) { showError(e.message, false); }
 }
@@ -454,16 +474,15 @@ function assistantBubble(m, i) {
       ans.textContent = streaming && isThinking && mode === "hide" ? "Thinking…" : "";
       if (streaming && !isThinking) ans.innerHTML = '<span class="typing" aria-hidden="true"><i></i><i></i><i></i></span>';
     }
-    stats.textContent = streaming ? (m._draft ? "Draft, still being checked" : "") : statsText(m.stats) +
-      (!streaming && Array.isArray(m.verification) && m.verification.length ? " · " + m.verification.join(" · ") : "") +
-      (Number.isFinite(m.stats?.elapsedMs) ? " · " + (m.stats.elapsedMs / 1000).toFixed(1) + " s total" : "") +
-      (Number.isFinite(m.stats?.firstMs) ? " · " + m.stats.firstMs + " ms to first output" : "") +
-      (m.stats?.autoReason ? " · automatic reasoning" : "") +
-      (m.stats?.repeated ? " · repeated ending detected" : "") +
-      (m.status && m.status !== "completed" ? " · " + m.status.replaceAll("_", " ") : "") +
-      (m.finish === "error" ? " · incomplete reply" : "") +
-      (m.finish === "stopped" ? " · stopped" : "") +
-      (m.finish === "length" ? (m.stats ? " · " : "") + "cut off at max tokens" : "");
+    const checked = Array.isArray(m.verification) ? m.verification : [];
+    stats.textContent = streaming ? (m._draft ? "Draft, still being checked" : "") : [statsText(m.stats), ...checked,
+      Number.isFinite(m.stats?.elapsedMs) && (m.stats.elapsedMs / 1000).toFixed(1) + " s total",
+      Number.isFinite(m.stats?.firstMs) && m.stats.firstMs + " ms to first output",
+      m.stats?.autoReason && "automatic reasoning",
+      m.stats?.repeated && "repeated ending detected",
+      m.status && m.status !== "completed" && m.status.replaceAll("_", " "),
+      { error: "incomplete reply", stopped: "stopped", length: "cut off at max tokens" }[m.finish],
+    ].filter(Boolean).join(" · ");
   };
   wrap._update(false, false);
   return wrap;
@@ -555,7 +574,7 @@ function replyStatus(text = "") {
 }
 function setBusy(busy) {
   if (!busy) replyStatus();
-  $("send").disabled = !busy && pendingFiles.some(f => f.loading);
+  $("send").disabled = !busy && reading.size > 0;
   $("send").title = busy ? "Stop reply (Esc)" : "Send (Enter)";
   $("send").textContent = busy ? "Stop" : "Send";
   $("send").classList.toggle("primary", !busy);
