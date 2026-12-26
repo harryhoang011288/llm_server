@@ -203,6 +203,8 @@ and Windows Server: weekly, and when installer files change), `newest.yml` and `
   installers into `dist/`, which stays out of Git). A new module in `llmserver/` is picked up by both builds automatically.
 - **A new address is open to every member until the guard knows it.** For admins, start it with a prefix in `ADMIN_PATHS`
   (`api_guard.py`). For everybody, add it to the list in `tests/test_access.py`, which fails for an address in neither.
+- **Write to a database** inside `with self.lock, self.db:`, which commits or takes everything back. After `commit()` alone, a write
+  that fails keeps the file locked for everybody.
 - **A new change that admins can make** needs a name in `ACTIONS` (`audit.py`) for the admin log.
 - **A new limit** for members goes into `NUMBERS`, `SWITCHES` or `LISTS` (`roles.py`), into the fields in `static/app-roles.js` and the
   table in TECHNICAL.md §5.3. Check it where the server acts, from the `limits` of the account that asks: a role's limits are there too.

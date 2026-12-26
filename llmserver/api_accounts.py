@@ -155,6 +155,8 @@ def register(app, deps):
             raise HTTPException(status_code=400, detail="Turn off your own second step in Settings, with your password")
         try:
             fields = {k: body[k] for k in ("username", "limits", "role", "role_id", "disabled") if k in body}
+            if body.get("password"):
+                Accounts.check_new_password(body["password"])   # all of it is saved, or nothing
             auth.accounts.update(uid, **fields)
             if body.get("password"):
                 auth.accounts.set_password(uid, body["password"])

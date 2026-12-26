@@ -855,7 +855,8 @@ that doesn't know this folder refuses to restore such a zip and changes nothing.
 replaces doesn't know the folder.
 
 SQLite files are copied with SQLite's online backup API (`Connection.backup`), so a backup taken
-while the server is writing is consistent. Models are left out (they can be downloaded again).
+while the server is writing is consistent. It copies 2,000 pages at a time, so chats can be saved in between. SQLite then
+starts the copy again, and the fourth try copies everything in one go. Writes wait up to 30 s for it. Models are left out (they can be downloaded again).
 Schedule: a thread runs one backup a day at `backup_hour` (local time, default 03:00), and one
 shortly after start if the newest is more than 26 hours old. The daily backup is refused if it would leave less
 than 1 GB free (`SPARE`; its size is taken from the newest one, plus the documents that aren't stored yet). Retention: newest `backup_keep`
@@ -1664,7 +1665,8 @@ deleting the current version cancels its pending replacement.
     between words, and the next passage repeats up to 150 characters. Short sections on the same page share a
     passage of up to 400 characters, with their headings in the text. Page headers and footers of a PDF are kept once.
   - Raise `LAYOUT` when passages change: documents split by an older version (`docs.layout`) are indexed again at
-    start, one after another, and stay searchable meanwhile.
+    start, one after another, and stay searchable meanwhile. So are documents that were indexed while the embedding
+    model was away (keywords only), as soon as it is back.
   - Measured on 2026-12-25 with 13 office files made for it (handbooks, price lists, contracts; English and
     Vietnamese) and 177 questions, nomic-embed v1.5: the right passage was among the five for 122 questions with
     the older splitting and for all 177 now. As PDFs: 161 and 172. 1,200 questions on Wikipedia articles: 78% and 81%.
