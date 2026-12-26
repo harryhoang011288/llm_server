@@ -88,7 +88,7 @@ class OfficeChat:
     fallback = False  # Normal chat can take over when a step fails.
     blocked = False
     clarify = False
-    advanced = None
+    advanced = condition = None
     chosen = unclear = told = ""
     tables = named = ()  # What the attached tables show, and the values of them that the request names
     menu = rule = action = sheets = None  # No rule fits: the model picks from the menu, or the rule's reading step runs.
@@ -186,6 +186,29 @@ class OfficeChat:
                 return False
         return True
 
+    def half_done(self, name, table):
+        """These steps take one condition or none, and dropped the rest without a word: "the paid orders over 5000", "the paid orders sorted
+        by amount", "a chart of the paid orders". Binds the one, or says to ask in two steps. False if the menu can do it."""
+        text = mask_literals(self.question)
+        found, rest = office_values.conditions(office_values.scaled(text if name == "chart_create" else self.question, table), table)
+        if name != "data_filter":
+            if found and len({f["column"] for f in found}) == len(found):      # Paid and Unpaid in a chart are what it compares
+                self.unclear = "Ask for this in two steps: first save the rows you want as a new Excel file, then ask for the rest with that file."
+        elif any(f["column"] for f in found) and re.search(r"\b(?:sort(?:ed)?|sắp xếp)\b", text, re.I):
+            drop = office_values.leaves_out(text)
+            if len(found) == 1 and (not drop or found[0]["operator"] == "eq"):
+                self.condition = {**found[0], "operator": "ne"} if drop else found[0]
+                self.told = office_values.said([self.condition])
+            else:
+                self.unclear = "Ask for this in two steps: first the rows to keep, then their order."
+        elif found and re.search(r"\b(?:tính tổng|calculate|compute|sum up|add up|the (?:total|sum) of)\b", text, re.I):
+            self.unclear = "Ask for this in two steps: first the rows to keep, then their total."
+        elif len(found) > 1 or found and any(       # a name that the shown rows don't have
+                c.isupper() for c in re.findall(r"(?<!\w)(?i:of|from|for|by|in|của|từ|ở|tại|cho) (\w)", rest)):
+            with suppress(ValueError):      # it asks by itself
+                return not row_comparison(self.question)
+        return True
+
     def only_asks(self):
         """A question about a whole file or table, or about no file. Not a request for a file or an exact part."""
         if not self.files:
@@ -253,23 +276,15 @@ class OfficeChat:
                     instance.question, xlsx=any(ext(f) == "xlsx" for f in instance.files)))
                 and advanced[0] == stages[0][0]):
             instance.advanced = advanced
-            instance.told = office_values.said(rows) if rows else ""
+            instance.told = office_values.said(**rows[1]["query"]) if rows else ""
             if advanced[1].get("query", {}).get("kind") in ("pivot", "aggregate"):
                 instance.blocked |= "data_aggregate" not in tools
             if advanced[1].get("query", {}).get("kind") == "result":
                 instance.blocked |= "data_analyze" not in tools
             if advanced[1].get("detail", {}).get("header_row", 1) != 1:
                 instance.blocked |= "excel_read" not in tools
-        elif stages == [("data_filter",)] and one:
-            # The rule knows one comparison. The rest of "the paid orders over 5000" was dropped without a word.
-            found, rest = office_values.conditions(office_values.scaled(instance.question, one), one)
-            if len(found) > 1 or found and any(  # a name that the shown rows don't have
-                    c.isupper() for c in re.findall(r"(?<!\w)(?i:of|from|for|by|in|của|từ|ở|tại|cho) (\w)", rest)):
-                with suppress(ValueError):      # it asks by itself
-                    if row_comparison(instance.question):
-                        if not re.search(r"\b(?:sort(?:ed)?|sắp xếp)\b", text):
-                            return None         # the menu takes several conditions
-                        instance.unclear = "Ask for this in two steps: first the rows to keep, then their order."
+        elif one and stages in ([("data_filter",)], [("chart_create",)], [("file_convert",)]) and not instance.half_done(stages[0][0], one):
+            return None         # the menu takes several conditions
         instance.correction = quoted_correction(history, current) if history and stages == [("excel_write",)] else None
         if history and stages == [("office_search_content",)]:
             instance.prior_query = prior_phrase(instance.background, instance.question)
@@ -334,7 +349,7 @@ class OfficeChat:
 
     def choose(self, backend, messages, cancel, charge):
         """The model's pick from the menu becomes the only step. False if none fits."""
-        name = office_menu.plain_choice(self.question, self.menu) if office_values.conditions(office_values.scaled(self.question, self.tables), self.tables)[0] else None
+        name = office_menu.plain_choice(self.question, self.menu) if office_values.only_rows(office_values.scaled(self.question, self.tables), self.tables) else None
         name = name or office_menu.pick(backend, messages, self.question, self.files, self.menu, cancel, charge)
         if not name:
             return False

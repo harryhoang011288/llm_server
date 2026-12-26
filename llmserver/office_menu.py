@@ -250,7 +250,7 @@ def offered(files, tools, request=""):
     return menu
 
 
-_ELSEWHERE = re.compile(r"\b(?:pdf|word|docx|csv|tsv|charts?|biểu đồ|slides?|powerpoint|pptx|zip|e-?mails?|pivot|sort(?:ed)?|sắp xếp|highlight|colou?r|tô)\b")
+_ELSEWHERE = re.compile(r"\b(?:pdf|word|docx|csv|tsv|charts?|biểu đồ|slides?|powerpoint|pptx|zip|e-?mails?|pivot|sort(?:ed)?|sắp xếp|highlight|colou?r|tô|new (?:work)?sheet|(?:sheet|trang tính) mới)\b")
 
 
 def plain_choice(request, menu):

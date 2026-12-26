@@ -187,6 +187,33 @@ def test_several_conditions_are_never_half_done(ask, worker):
         assert not ask(prompt, half, ("Orders.xlsx", made.getvalue())).files and "Give one condition for each part" in str(half.asked[-1])
 
 
+@pytest.mark.parametrize("prompt,expected,said", [
+    ("Export the paid orders to Excel sorted by Amount", [2, 7], "Kept the rows where Status is Paid."), ("Sort the unpaid orders by Amount and save to Excel", [5, 9], "Kept the rows where Status is Unpaid."),
+    ("Lọc đơn ở Huế sắp xếp theo Amount giảm dần rồi lưu ra Excel", [9, 7, 5], "Kept the rows where City is Huế."),
+    ("Remove the paid orders and sort by Amount, save to Excel", [5, 9], "Kept the rows where Status is not Paid."), ("Sort by Amount and save to Excel", [2, 5, 7, 9], "Created Filtered.xlsx."),
+    ("Export the paid orders from Huế sorted by Amount to Excel", None, "Ask for this in two steps: first the rows to keep, then their order."),
+    ("Filter the rows where Amount is over 5 and calculate the total, save to Excel", None, "Ask for this in two steps: first the rows to keep, then their total."),
+    ("Export the paid orders to PDF", None, "Ask for this in two steps: first save the rows you want"), ("Draw a chart of the paid orders in Excel", None, "Ask for this in two steps: first save the rows you want")])
+def test_the_rows_of_a_sorted_file_a_chart_or_a_pdf(ask, worker, prompt, expected, said):
+    """"Export the paid orders sorted by Amount" saved the unpaid ones as well, and a chart showed them too."""
+    from openpyxl import Workbook
+    book_, made = Workbook(), io.BytesIO()
+    table = [["City", "Status", "Amount"], ["Huế", "Unpaid", 9], ["Huế", "Paid", 7], ["Vinh", "Paid", 2], ["Huế", "Unpaid", 5]]
+    for row in table:
+        book_.active.append(row)
+    book_.save(made)
+    text = '<file name="Orders.xlsx">\n## Sheet: Sheet\n' + "\n".join("\t".join(map(str, row)) for row in table) + "\n</file>\n\n"
+    done = ask(text + prompt, Model("none", sort_by="Amount"), ("Orders.xlsx", made.getvalue()))
+    assert said in done.text and [row[2] for f in done.files for row in book(worker[0], f).active.iter_rows(min_row=2, values_only=True)] == (expected or [])
+
+
+def test_a_chart_of_everything_needs_no_other_file():
+    table = [("a.xlsx", "## Sheet: S\nCity\tStatus\tTotal\nHuế\tPaid\t5\nVinh\tUnpaid\t6\nTotal\t\t11")]
+    for prompt in ("Draw a chart of Total by City in Excel", "Create an Excel file with a chart of Total for Paid and Unpaid", "Convert a.xlsx to PDF"):
+        messages = [{"role": "user", "content": f'<file name="a.xlsx">\n{table[0][1]}\n</file>\n\n{prompt}'}]
+        assert not OfficeChat.from_inputs(messages, ALL, [dict(id="a.xlsx", name="a.xlsx", preview=table[0][1])], False).unclear
+
+
 def test_a_rank_needs_a_word_for_it():
     """Asked for the orders over 5 million, the 4B saved the 100 largest."""
     for prompt, offered in (("Lấy các đơn trên 5 triệu lưu ra file Excel", False), ("Lấy 5 đơn lớn nhất lưu ra file Excel", True), ("Save the top 3 orders as Excel", True)):

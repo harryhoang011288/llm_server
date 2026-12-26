@@ -48,28 +48,38 @@ def database(monkeypatch):
     return found
 
 
-@pytest.mark.parametrize("error,tries", [
-    ((20002, b"Adaptive Server connection failed"), 2), ((18456, b"Cannot open database \"Shop\" requested by the login."), 2), ((18456, b"Login failed for user"), 1)])
-def test_a_connection_that_breaks_off_is_tried_once_more(driver, monkeypatch, error, tries):
+@pytest.mark.parametrize("error,waits", [
+    ((20002, b"Adaptive Server connection failed"), True), ((18456, b"Cannot open database \"Shop\" requested by the login."), True), ((18456, b"Login failed for user"), False)])
+def test_a_connection_that_breaks_off_is_tried_again(driver, monkeypatch, error, waits):
+    """In two of eight rounds with a real SQL Server, one more try after a second came too early for a database that was asleep."""
     import pymssql
     database, connect, tried = SqlServer(None), pymssql.connect, []
     database.save(GIVEN)
 
     def broken(**given):
         tried.append(given)
-        if len(tried) == 1 or always:
+        now[0] += seconds
+        if len(tried) < good:
             raise pymssql.OperationalError(error)
         return connect(**given)
+
+    def ask():
+        with database.asking():
+            pass
     monkeypatch.setattr(pymssql, "connect", broken)
-    monkeypatch.setattr(sql_server.time, "sleep", lambda seconds: None)
-    for always in (False, True):
-        tried.clear()
-        try:
-            with database.asking():
-                assert tries == 2 and not always
-        except Unavailable:
-            assert tries == 1 or always
-        assert len(tried) == tries
+    monkeypatch.setattr(sql_server.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(sql_server.time, "sleep", lambda pause: now.append(now.pop() + pause))
+    # Refused at once: up to four tries. No answer for 8 seconds: a question tries once more, the settings page doesn't.
+    for use, seconds, most in ((ask, 0, 4), (ask, 8, 2), (lambda: database.save(GIVEN), 0, 4), (lambda: database.check(GIVEN), 0, 4), (lambda: database.check(GIVEN), 8, 1)):
+        for good in (1, 2, 4, 9):
+            now = [100.0]
+            tried.clear()
+            try:
+                use()
+                assert good == 1 or waits and good <= most
+            except Unavailable:
+                assert good > (most if waits else 1)
+            assert len(tried) == min(good, most if waits else 1) and now[0] <= 118
 
 
 # ---------------------------------------------------------------- the settings
@@ -445,18 +455,24 @@ def test_a_date_can_stand_in_the_wrong_place(args):
     assert (kept["operation"], kept["by"], kept["period"], kept["column"], kept.get("across")) == ("group", "OrderDate", "quarter", "Total", None)
 
 
-@pytest.mark.parametrize("asked,where,wrong", [
-    ("So sánh quý 2 và quý 3 năm 2026", "OrderDate >= 2026-06-01 and OrderDate <= 2026-09-30", True), ("Compare Q2 and Q3", "OrderDate >= 2026-10-01 and OrderDate <= 2026-12-31", True),
-    ("Compare quarters 2 and 3", "OrderDate >= 2026-07-01 and OrderDate < 2026-10-01", False), ("So sánh doanh thu quý 2 và quý 3", "OrderDate >= '2026-07-01' and OrderDate <= '2026-12-31'", True),
+@pytest.mark.parametrize("asked,where,right", [
+    ("So sánh quý 2 và quý 3 năm 2026", "OrderDate >= 2026-06-01 and OrderDate <= 2026-09-30", "OrderDate >= 2026-Q2 and OrderDate <= 2026-Q3"), ("Compare Q2 and Q3", "OrderDate >= 2026-10-01 and OrderDate <= 2026-12-31 and Paid = yes", "Paid = yes and OrderDate >= 2026-Q2 and OrderDate <= 2026-Q3"),
+    ("Compare quarters 2 and 3", "OrderDate >= 2026-07-01 and OrderDate < 2026-10-01", False), ("So sánh doanh thu quý 2 và quý 3", "OrderDate >= '2026-07-01' and OrderDate <= '2026-12-31'", "OrderDate >= 2026-Q2 and OrderDate <= 2026-Q3"),
+    ("Doanh thu quý 2 năm 2025", "OrderDate >= 2026-06-01 and OrderDate <= 2026-09-30", "OrderDate = 2025-Q2"),
     ("Compare Q2 of this year", "OrderDate >= 2026-01-01 and OrderDate <= 2026-12-31", False), ("Q4 and Q1", "OrderDate >= 2025-10-01 and OrderDate <= 2026-03-31", False),
     ("Q2 against the previous quarter", "OrderDate >= 2026-01-01 and OrderDate <= 2026-03-31", False), ("Quý 2 và quý 3", "OrderDate >= 2026-04-01 and OrderDate <= 2026-09-30", False),
     ("Summer sales", "OrderDate >= 2026-06-01 and OrderDate <= 2026-08-31", False), ("Quarter 2", "OrderDate = 2026-Q2", False)])
-def test_a_quarter_has_its_own_months(asked, where, wrong):
-    if wrong:
-        with pytest.raises(ValueError, match="quarter 2 is April to June, written OrderDate = 2026-Q2"):
-            looked_up(asked, operation="total", table="Orders", column="Total", where=where)
-    else:
-        assert looked_up(asked, operation="total", table="Orders", column="Total", where=where)[2]
+def test_a_quarter_has_its_own_months(asked, where, right):
+    """Told that these were the wrong months, the 4B gave up in one round of eight."""
+    lookup, text, _ = looked_up(asked, operation="total", table="Orders", column="Total", where=where)
+    assert lookup.where == f" where {right or where}" and ("so they were put right" in text) == bool(right)
+    assert (lookup.args["operation"], lookup.args.get("period")) == (("group", "quarter") if right and "và" in asked + "và" * ("and" in asked) else ("total", None))
+
+
+def test_quarters_that_only_the_model_can_put_right():
+    for asked, year, args in (("Compare Q2 and Q3 by city", 2026, dict(operation="group", by="CustomerId.City")), ("Q2 2025 and Q3 2026", "YYYY", dict(operation="total"))):
+        with pytest.raises(ValueError, match=f"quarter 2 is April to June, written OrderDate = {year}-Q2"):
+            looked_up(asked, table="Orders", column="Total", where="OrderDate >= 2026-06-01 and OrderDate <= 2026-08-31", **args)
 
 
 def test_a_bill_counts_once_whatever_its_lines():

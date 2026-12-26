@@ -359,8 +359,10 @@ def main():
         for number, (tables, chat, needed, *rows) in enumerate(questions(a.sql_mode), 1):
             if number not in only if only else number % parts != part % parts:
                 continue
-            client.put("/api/database", json=dict(server=f"127.0.0.1,{database}", database="Shop", username="reader", password=localdb.READER[1],
-                                                  encrypt=False, tables=ENGLISH if tables == "English" else VIETNAMESE)).raise_for_status()
+            saved = client.put("/api/database", json=dict(server=f"127.0.0.1,{database}", database="Shop", username="reader", password=localdb.READER[1],
+                                                  encrypt=False, tables=ENGLISH if tables == "English" else VIETNAMESE))
+            if saved.is_error:
+                raise SystemExit(f"{number}: the tables were not saved. {saved.text}")
             messages = []
             for question, need in zip(chat, needed):
                 log.write_text("", encoding="utf-8")

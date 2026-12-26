@@ -69,14 +69,16 @@ _FILLER = re.compile(
     r"bị|đã|được|và|rồi|sau|đó|vào|sang|thành|tệp|bảng|tính|mới|một|giúp|cho|tôi|mình|nhé|hãy|vui|lòng|bạn|phần|số|còn|danh|sách|người|tạo|lập|gồm|chứa|đính|kèm|này)(?!\w)|[^\w]+", re.I)
 
 
-def named(request, tables, headers):
+def named(request, tables, headers, used=()):
     """[(header, value)] for the values of the table that the request names, and the words that are left without them:
     "Export the unpaid orders from Huế" -> [(Status, Unpaid), (City, Huế)], ""."""
     columns, asked = {h: {} for h in headers if h.strip()}, _plain(request).casefold()
+    heads = {_plain(h).casefold() for h in columns}     # "Total" in front of the last row is no value where a column has that name
     for name, text in tables:
         found = _columns(name, text)
         for h in columns:
-            columns[h].update((v.casefold(), v) for v in found.get(_plain(h).casefold(), ()) if v.casefold() in asked and len(v) > 1 and _FILLER.sub("", v))
+            columns[h].update((v.casefold(), v) for v in found.get(_plain(h).casefold(), ()) if v.casefold() in asked and len(v) > 1 and _FILLER.sub("", v)
+                              and _plain(v).casefold() not in heads)
     masked, pairs = unicodedata.normalize("NFC", LITERAL.sub(lambda m: " " + m[0][1:-1] + " ", request)), []
     every = {v for values in columns.values() for v in values.values()}
 
@@ -87,7 +89,8 @@ def named(request, tables, headers):
         pairs.extend(p for p in homes if p not in pairs)
         return " "
     rest = re.sub(rf"(?<!\w)(?:{_one_of(every)})(?!\w)", take, masked, flags=re.I) if every else masked
-    return pairs, " ".join(_FILLER.sub(" ", re.sub(rf"(?<!\w)(?:{_one_of(columns)})(?!\w)", " ", rest, flags=re.I) if columns else rest).split())
+    used = {h for h, _ in pairs} | {h for h in used if h}
+    return pairs, " ".join(_FILLER.sub(" ", re.sub(rf"(?<!\w)(?:{_one_of(used)})(?!\w)", " ", rest, flags=re.I) if used else rest).split())
 
 
 def _header(rows):
@@ -119,15 +122,19 @@ def conditions(request, tables):
     if len(sheets) != 1 or not (header := _header(sheets[0])) or len(set(header)) != len(header):
         return [], ""
     measured, rest = _measured(unicodedata.normalize("NFC", request), header, sheets[0][sheets[0].index(header)+1:])
-    pairs, rest = named(rest, tables, header)
+    pairs, rest = named(rest, tables, header, [f["column"] for f in measured])
     return [dict(column=h, operator="eq", value=v) for h, v in pairs] + measured, rest
+
+
+def leaves_out(text):
+    return bool(re.search(rf"\b(?:{office_comparisons.TAKES_OUT})\b", text, re.I))
 
 
 def rows(request, tables):
     """The step for a request that names the rows of a new file by values of the attached table, by amounts, and by nothing else: "Export the
     unpaid orders from Huế". The model isn't asked, since a small one types the rows again, or saves those that should go. None for any other."""
     text = LITERAL.sub(" ", request).casefold()
-    drop, keep = (re.search(rf"\b(?:{words})\b", text) for words in (office_comparisons.TAKES_OUT, rf"{office_comparisons.PICKS_ROWS}|{_NEW_FILE}"))
+    drop, keep = leaves_out(text), re.search(rf"\b(?:{office_comparisons.PICKS_ROWS}|{_NEW_FILE})\b", text)
     if drop and re.search(r"\b(?:only|just|keep|chỉ|giữ|filter(?! out)|lọc(?! bỏ))\b", text) or not (       # "filter ... and remove ..." are two
             keep and _OUTPUT.search(request) or drop and (_OUTPUT.search(request) or office_comparisons.ROW_WORDS.search(text))):
         return None
@@ -144,12 +151,17 @@ def rows(request, tables):
     return "data_filter", dict(sheet="", query=query), ()
 
 
-def said(step):
-    """What rows() understood, for the message with the file."""
-    query = step[1]["query"]
-    signs = dict(eq="is", gt="is over", gte="is at least", lt="is under", lte="is at most")
-    names = [f"{f['column']} {signs[f['operator']]} {f['value']}" for f in query["filters"]]
-    return f"{'Left out' if query.get('exclude') else 'Kept'} the rows where {(' or ' if query['match'] == 'any' else ' and ').join(names)}."
+def said(filters, match="all", exclude=False, **_):
+    """What was understood without the model, for the message with the file."""
+    signs = dict(eq="is", ne="is not", gt="is over", gte="is at least", lt="is under", lte="is at most")
+    names = [f"{f['column']} {signs[f['operator']]} {f['value']}" for f in filters]
+    return f"{'Left out' if exclude else 'Kept'} the rows where {(' or ' if match == 'any' else ' and ').join(names)}."
+
+
+def only_rows(request, tables):
+    """Whether a request names rows by the table's values or by amounts, and no other column, as "with only Code and Amount" would."""
+    found, rest = conditions(request, tables)
+    return bool(found) and not any(re.search(rf"(?<!\w){re.escape(h)}(?!\w)", rest, re.I) for name, body in tables for h in _columns(name, body))
 
 
 def amounts(request, tables):

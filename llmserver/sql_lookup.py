@@ -340,10 +340,12 @@ class Lookup:
                 self.conditions = parse_where(source, source.plain(where))
             except ValueError as exc:
                 raise ValueError(str(exc).replace("ambiguous", "unclear")) from None
+            if right := self.right_quarter(args):
+                self.args = args = right
+                where = " and ".join(f"{source.header[i]} {op} {' or '.join(v) if isinstance(v, (list, tuple)) else v}" for i, op, v in self.conditions)
             for condition in self.conditions:
                 self.select.add(*condition)
         self.where = f" where {where}" if self.conditions else ""
-        self.right_quarter()
         self.settle(args)
         if args["operation"] == "group" and args.get("by") in (None, ""):
             by = self.grouping(args)
@@ -766,8 +768,9 @@ class Lookup:
         # Small models count a list of thirteen customers as twelve.
         return text + (f"\n\nAll groups together: {self.say(total)}" if total is not None else "") + ("" if period or groups < 4 else f"\n{self.many(groups)} different {title}")
 
-    def right_quarter(self):
-        """Asked for the second quarter in Vietnamese, the 4B wrote June to September, and gave that figure."""
+    def right_quarter(self, args):
+        """Asked for the second quarter in Vietnamese, the 4B wrote June to September, and gave that figure. Told about it, it
+        sometimes gave up. So the months are put right here: the call to go on with, or None if nothing was wrong."""
         text = folded(self.asked)
         asked = {int(q) for q in re.findall(r"\b(?:quy|quarter|q) ?([1-4])\b", text) + re.findall(r"\b(?:quy|quarters?|q) ?[1-4] ?(?:va|and|&|,|voi|vs) ?([1-4])\b", text)}
         if not asked or re.search(r"\b(?:truoc|sau|previous|last|next)\b", text):
@@ -780,8 +783,16 @@ class Lookup:
             if low and high and 75 < (high - low).days < 367 and (low.day, high.day) == (1, 1) and (
                     not all(any(low <= dt.datetime(year, 3 * q - 2, 1) < high for year in (low.year, low.year + 1)) for q in asked) if (high - low).days > 125 else
                     low.month not in {3 * q - 2 for q in asked} or (high - low).days > 93):
+                years = {int(y) for y in re.findall(r"\b20\d\d\b", text)} or {low.year}
+                by = args.get("by") in (None, "", self.source.header[i])
+                if len(years) == 1 and (len(asked) == 1 or by and args["operation"] in ("total", "group")):
+                    name, year, first, last = self.source.header[i], min(years), min(asked), max(asked)
+                    self.conditions = [c for c in self.conditions if c[0] != i] + (
+                        [(i, "=", f"{year}-Q{first}")] if first == last else [(i, ">=", f"{year}-Q{first}"), (i, "<=", f"{year}-Q{last}")])
+                    self.notes.append("the months in where were of another quarter, so they were put right: " + ", ".join(f"{year}-Q{q}" for q in sorted(asked)))
+                    return args if first == last else {**args, "operation": "group", "by": name, "period": "quarter"}
                 month = "January April July October".split() + "March June September December".split()
-                quarters = "; ".join(f"quarter {q} is {month[q - 1]} to {month[q + 3]}, written {self.source.header[i]} = {low.year}-Q{q}" for q in sorted(asked))
+                quarters = "; ".join(f"quarter {q} is {month[q - 1]} to {month[q + 3]}, written {self.source.header[i]} = {low.year if len(years) == 1 else 'YYYY'}-Q{q}" for q in sorted(asked))
                 raise ValueError(f"these are the wrong months: {quarters}. Correct where")
 
     def cut_off(self, by, period):

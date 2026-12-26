@@ -1625,7 +1625,7 @@ Closing Settings clears the password field. Reopening the pane waits for a pendi
   puts the groups in the order asked for. The result says what was changed and how to get the other one.
 - **Nothing is counted twice:** an order's total that a call adds up for the order's lines is asked from the table of the orders, or refused
   with a hint when the filter needs the lines (`Lookup.once()`). Two people with one name are two groups, told apart by their key
-  (`namesakes()`, `apart()`). A quarter whose filter holds other months is refused (`right_quarter()`).
+  (`namesakes()`, `apart()`). Other months than those of the quarter that the question names are put right, or refused when only the model can tell (`right_quarter()`).
 - **Conditions of a pasted query:** `analyze_table`'s `parse_where()` reads `N'…'`, brackets, `NOT`, `BETWEEN`, `LIKE` and `OR` between
   values of one column. `Lookup.dates()` turns `YEAR(…)`, `MONTH(…)`, `GETDATE()`, `DATEADD` and `CAST` into periods, and `Source.plain()`
   the short names of its tables (`c.Name`) into real ones.

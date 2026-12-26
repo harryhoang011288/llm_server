@@ -81,8 +81,9 @@ def test_amounts_and_values_together(name, request_, found):
 
 @pytest.mark.parametrize("request_", [
     "Export the customers with more than 3 orders to Excel", "Lọc khách có trên 3 đơn ra Excel", "Lọc các đơn trên 30 ngày ra Excel", "Export at least 5 orders to Excel",
-    "Export no more than 10 cancelled orders to Excel", "Remove the orders under 1 million and over 9 million, save to Excel", "Export the cancelled orders or the ones over 5 million to Excel", "Lọc các đơn của Võ Hân trên 5 triệu ra Excel"])
-def test_other_numbers_are_no_amounts(request_):
+    "Export no more than 10 cancelled orders to Excel", "Remove the orders under 1 million and over 9 million, save to Excel", "Export the cancelled orders or the ones over 5 million to Excel", "Lọc các đơn của Võ Hân trên 5 triệu ra Excel",
+    "Export the cancelled orders to Excel with only Mã and Giá"])
+def test_what_is_not_a_condition(request_):
     assert rows(scaled(request_, [("a.xlsx", XLSX)]), [("a.xlsx", XLSX)]) is None
 
 
