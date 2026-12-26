@@ -31,7 +31,7 @@ THINGS = re.compile(SORTS.pattern + r"|title|city|country|province|region|distri
                     r"tinh$|tinhthanh|thanhpho|quanhuyen|phuongxa|diachi|phongban|chucvu|nganhang|sanpham|khuvuc")
 CALLED = re.compile(r"names?$|^ten|ten$|hovaten")
 HALVES = (("firstname", "lastname"), ("ten", "ho"), ("ten", "hodem"), ("ten", "holot"))
-LOOSE = "Latin1_General_100_CI_AI"     # compares without capitals and accents
+LOOSE, EXACT = "Latin1_General_100_CI_AI", "Latin1_General_100_BIN2"     # compares without capitals and accents, and byte by byte
 KINDS = {
     **dict.fromkeys("bigint int smallint tinyint decimal numeric money smallmoney float real".split(), "number"),
     **dict.fromkeys("date datetime datetime2 smalldatetime datetimeoffset".split(), "date"),
@@ -280,19 +280,18 @@ class Session:
 
     def names_in(self, tables, text):
         """The people and companies of these tables that a text names, with their full names of two words or more."""
-        def loose(sql):
-            return f"CAST({sql} AS nvarchar(2000)) COLLATE {LOOSE}"
-
-        def plain(sql):     # to a collation, these are letters of their own and not accents
-            return f"REPLACE(REPLACE(REPLACE({sql},N'đ',N'd'),N'ư',N'u'),N'ơ',N'o')"
+        def whole(columns):     # as Unicode, whatever the columns are, and compared byte by byte, which is faster
+            both = ",N' ',".join(f"CAST({quoted(c)} AS nvarchar(2000)) COLLATE {EXACT}" for c in columns)
+            return f"LTRIM(RTRIM({both if len(columns) == 1 else f'CONCAT({both})'}))"
         found = []
         for t in tables:
             for columns in people(t):
-                both = ",N' ',".join(loose(quoted(c)) for c in columns)
-                name = f"LTRIM(RTRIM({both if len(columns) == 1 else f'CONCAT({both})'}))"
-                found.append(f"SELECT DISTINCT TOP (50) {name} AS n FROM {quoted(t.schema)}.{quoted(t.name)} WHERE LEN({name}) BETWEEN 5 AND 200"
-                             + "".join(f" AND LEN({quoted(c)})>0" for c in columns) + f" AND CHARINDEX(N' ',{name})>0 AND CHARINDEX({plain(name)},{plain(loose('%s'))})>0")
-        return [n for n, in self.rows(f"SELECT n FROM ({' UNION '.join(found)}) q", [text] * len(found))] if found else []
+                name = whole(columns)
+                # To a collation, đ is a letter of its own and not a d with an accent. The text comes without accents already.
+                found.append(f"SELECT DISTINCT TOP (50) {name} AS n FROM {quoted(t.schema)}.{quoted(t.name)} WHERE LEN({name}) BETWEEN 5 AND 200 AND CHARINDEX(N' ',{name})>0"
+                             + "".join(f" AND LEN({quoted(c)})>0" for c in columns) +
+                             f" AND CHARINDEX(REPLACE(REPLACE({name},N'đ',N'd'),N'Đ',N'd') COLLATE {LOOSE},CAST(%s AS nvarchar(2000)) COLLATE {LOOSE})>0")
+        return [n for n, in self.rows(f"SELECT n FROM ({' UNION '.join(found)}) q", [folded(text)] * len(found))] if found else []
 
     def described(self, tables):
         """The tables with the few texts that a column holds, such as Paid and Unpaid. A filter is right more often with them."""

@@ -301,7 +301,7 @@ def test_the_newest_rows_come_first(ask):
     assert "number of rows: **1**" in ask(operation="total", table="Orders", where="2025") and "**2**" in ask(operation="total", table="Orders", where="2026-01")
 
 
-def test_names_of_people_in_a_search(shop, tmp_path):
+def test_names_of_people_in_a_search(shop, tmp_path, capsys):
     admin(shop, "CREATE TABLE dbo.Staff(Id int IDENTITY PRIMARY KEY, FirstName nvarchar(40) COLLATE Latin1_General_BIN2, LastName varchar(40) COLLATE Vietnamese_CI_AS, Title nvarchar(40))",
           f"INSERT dbo.Staff(FirstName,LastName,Title) VALUES (N'Hà',N'Lê Thu',N'Sales manager'),(N'Đức',N'{sql_lookup.legacy('Võ')}',N'Trưởng phòng'),(N'Mỹ',N'{sql_lookup.legacy('Trương')}',NULL),(N'50%',N'[off]_now',NULL),(NULL,N'Nguyễn Văn',NULL),(N'',N'',N'')",
           "CREATE TABLE dbo.NhaCungCap(Ma int PRIMARY KEY, TenNCC nchar(60) COLLATE Latin1_General_BIN, ThanhPho nvarchar(40))",
@@ -324,8 +324,11 @@ def test_names_of_people_in_a_search(shop, tmp_path):
         assert not wrong
         admin(shop, "INSERT dbo.NhaCungCap SELECT TOP (200000) 99+ROW_NUMBER() OVER(ORDER BY a.object_id),CONCAT(N'Công ty ',a.name),N'Huế' FROM sys.all_columns a CROSS JOIN sys.all_objects b")
         start = time.monotonic()
-        assert database.knows("Lê Thu Hà salary", "What does Lê Thu Hà earn?") and time.monotonic() - start < lookups.NAME_SECONDS / 2
-        print(f"200,000 names in {time.monotonic() - start:.2f} s")
+        assert database.knows("Lê Thu Hà salary", "What does Lê Thu Hà earn?")
+        spent = time.monotonic() - start
+        with capsys.disabled():
+            print(f"200,000 names in {spent:.2f} s")
+        assert spent < lookups.NAME_SECONDS / 2
     finally:
         admin(shop, "DROP TABLE dbo.Staff", "DROP TABLE dbo.NhaCungCap")
 
