@@ -11,7 +11,7 @@ from .grounding import (MUCH_CONTEXT, compact_passage, compact_sources, evidence
                         missing_evidence, select_evidence, source_excerpt)
 from .library import NAMED, NOTES, PART, READ_SECONDS, flowing, is_table, pages, portions
 from .planning import NO_WEB, request_text
-from .sql_server import folded
+from .sql_server import Unavailable, folded
 from .verification import visible_answer
 from .websearch import PAGES_TEXT, plan_queries, web_search
 from .workers import apart
@@ -54,15 +54,16 @@ class Lookup:
                 "Tell the user you couldn't search, and don't present guesses as current facts.")
 
 
-ON_THE_WEB = re.compile(r"\b(?:web|website|internet|online|google|trên mạng|trực tuyến)\b", re.I)
+# Somebody asks for the web, in English or Vietnamese without accents. "Our web shop" and "online orders" don't.
+ASKED = re.compile(r"\b(?:(?:on|in|from|over|via|through) the (?:web|internet)|(?:on|with|via|using) google|(?:search|browse|check|use|try) (?:the )?(?:web|internet|google)|"
+                   r"(?:web|internet|google|online) search|google (?:it|him|her|them|this|that)|(?:tren|len|tu|qua|bang) (?:mang|web|internet|google)|"
+                   r"(?:tim|tra|tra cuu|kiem tra) (?:web|mang|internet|google|online|truc tuyen))\b|^google\b|"
+                   r"\b(?:search|look|check|find|tim|tra)\b.{0,80}\b(?:online|truc tuyen)\W*$")
+NAME_SECONDS, QUIET = 6, 60     # how long a search waits for the database, and how long it isn't asked again after that
 
 
 class Inside(ValueError):
     """A search that would tell a search engine about somebody in the company's database."""
-
-
-def keep_inside(name):
-    raise Inside(f"{name} is in the company's database, so that name isn't searched on the web unless you ask for a web search")
 
 
 class WebSearch(Lookup):
@@ -72,6 +73,11 @@ class WebSearch(Lookup):
     def offered(reply):
         return bool(reply.web and not (reply.policy and not reply.approved and NO_WEB.search(reply.question_text)))
 
+    @property
+    def database(self):
+        """Whether this person may ask the company's database."""
+        return any(t.requires == "database" for t in self.reply.server_tools or ())
+
     def definition(self):
         return {"type": "function", "function": {
             "name": self.name,
@@ -79,7 +85,8 @@ class WebSearch(Lookup):
                 "Search the web. Use it when the question needs current or specific facts you may "
                 "not know or that may have changed: news, prices, versions, releases, events, people, "
                 "opening hours, sports results. Don't use it for general knowledge, math, coding, "
-                "writing or chit-chat."),
+                "writing or chit-chat."
+                + (" Never for this company's customers or staff: they are in query_database." if self.database else "")),
             "parameters": {
                 "type": "object",
                 "properties": {"queries": {
@@ -97,11 +104,24 @@ class WebSearch(Lookup):
         ctx = self.reply.ctx
         queries = plan_queries(args, ctx.now(), ctx.user_text)
         words = " · ".join(p["q"] for p in queries)
-        if not ON_THE_WEB.search(ctx.typed_text):
-            if name := next((n for n in getattr(ctx, "inside", ()) if folded(n) in folded(words)), None):
-                return words, (keep_inside, name)
         return (words,
-                (apart, "lookup", self.reply.cancel, web_search, queries) if queries else (list,))
+                (apart, "lookup", self.reply.cancel, self.search, queries, words) if queries else (list,))
+
+    def search(self, queries, words):
+        if name := self.known(words):
+            raise Inside(f"{name} is in the company's database, so that name isn't searched on the web unless you ask for a web search")
+        return web_search(queries)
+
+    def known(self, words):
+        """Who of the company's database these words name. None too when somebody asked for the web, or the database can't say."""
+        database, question = shared.DATABASE, request_text(self.reply.messages)
+        if not self.database or ASKED.search(folded(question)) or monotonic() < database.quiet_until:
+            return None
+        try:
+            return apart("database", self.reply.cancel, database.knows, words, question, timeout=NAME_SECONDS)
+        except (TimeoutError, Unavailable, ValueError):
+            database.quiet_until = monotonic() + QUIET
+            return None
 
     def read(self, value, event, together):
         yield from ()
@@ -119,7 +139,7 @@ class WebSearch(Lookup):
 
     def failed(self, error):
         if isinstance(error, Inside):
-            return f"Not searched: {error}. Answer from the tables, and say what they don't hold."
+            return f"Not searched: {error}. Look with query_database, answer from there, and say what the tables don't hold."
         return super().failed(error)
 
 

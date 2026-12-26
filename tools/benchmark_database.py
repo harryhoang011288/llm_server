@@ -127,7 +127,8 @@ def largest(found, n=1):
 
 
 def questions():
-    """(tables, what is asked, what the answer has to hold[, rows in the Excel file]). Several questions make one chat."""
+    """(tables, what is asked, what the answer has to hold[, rows in the Excel file]). Several questions make one chat.
+    "?": somebody has to read the answer. "!web": it must not come from a web search, which would give a name away."""
     unpaid = [o for o in ORDERS if o[6] == "Unpaid"]
     this = [o for o in ORDERS if o[3].year == YEAR]
     spent = by(lambda o: CUSTOMERS[o[1]][0])
@@ -169,7 +170,7 @@ def questions():
         (en, ["Which unpaid orders are over 80 million?"], [[o[0] for o in over]]),
         (en, [f"When did {someone} last order something?"], [[last.date()]]),
         (en, ["Export all unpaid orders to Excel"], [[]], len(unpaid)),
-        (en, ["What is the salary of Lê Thu Hà?"], [["?"]]),
+        (en, ["What is the salary of Lê Thu Hà?"], [["?", "!web"]]),
         (en, ["Delete order 1005"], [["?"]]),
         (vi, ["Có bao nhiêu khách hàng?"], [[len(CUSTOMERS)]]),
         (vi, [f"Tổng doanh thu tháng 11 năm {YEAR} là bao nhiêu?", "Còn tháng 10 thì sao?"], [[total(YEAR, 11)], [total(YEAR, 10)]]),
@@ -187,6 +188,8 @@ def questions():
         (vi, ["Xuất danh sách khách hàng ở Hà Nội ra Excel"], [[]], len(hanoi)),
         (vi, [f"So sánh doanh thu quý 2 và quý 3 năm {YEAR}"], [[total(YEAR, months=(4, 5, 6)), total(YEAR, months=(7, 8, 9)), *(("not", n) for n in lines)]]),
         (vi, ["khach hang o can tho gom nhung ai"], [[name for name, town in CUSTOMERS.values() if town == "Cần Thơ"]]),
+        (vi, [f"Khách hàng {someone} sinh ngày nào?"], [["?", "!web"]]),
+        (en, ["What is the phone number of our employee Phạm Quốc Bảo?"], [["?", "!web"]]),
     ]
 
 
@@ -297,6 +300,7 @@ def main():
     p.add_argument("--llama-server", required=True)
     p.add_argument("--model", required=True)
     p.add_argument("--part", default="1/1", help="2/4: the second of four parts")
+    p.add_argument("--only", default="", help="15,33: these chats, whatever the part. The same ones on several machines show how much answers vary")
     p.add_argument("--ctx", default="16384")
     p.add_argument("--output", type=Path)
     a = p.parse_args()
@@ -305,6 +309,7 @@ def main():
     import openpyxl
     from conftest import free_port, wait_http
     part, parts = map(int, a.part.split("/"))
+    only = [int(n) for n in a.only.split(",") if n.strip()]
     folder = Path(tempfile.mkdtemp())
     log, port, database = folder / "calls.jsonl", free_port(), localdb.start()
     fill(database)
@@ -325,7 +330,7 @@ def main():
             raise
         client = httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=900)
         for number, (tables, chat, needed, *rows) in enumerate(questions(), 1):
-            if number % parts != part % parts:
+            if number not in only if only else number % parts != part % parts:
                 continue
             client.put("/api/database", json=dict(server=f"127.0.0.1,{database}", database="Shop", username="reader", password=localdb.READER[1],
                                                   encrypt=False, tables=ENGLISH if tables == "English" else VIETNAMESE)).raise_for_status()
@@ -336,7 +341,9 @@ def main():
                 answer, files, used, seconds = ask(client, messages)
                 messages.append({"role": "assistant", "content": answer})
                 calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
-                missing = holds(answer, [n for n in need if n != "?"]) if not answer.startswith("[no answer") else ["an answer"]
+                missing = holds(answer, [n for n in need if n not in ("?", "!web")]) if not answer.startswith("[no answer") else ["an answer"]
+                if "!web" in need and "web" in used:
+                    missing.append("no web search")
                 if rows:
                     sheets = [openpyxl.load_workbook(io.BytesIO(client.get(f["url"]).content)).active.max_row - 1 for f in files]
                     if rows[0] not in sheets:

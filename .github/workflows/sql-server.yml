@@ -5,6 +5,10 @@ name: sql server
 
 on:
   workflow_dispatch:
+    inputs:
+      only:
+        description: "Chats of tools/benchmark_database.py that every machine asks, such as 15,33. Empty: all, divided among them"
+        default: ""
   pull_request:
     paths:
       - "llmserver/sql_*.py"
@@ -78,6 +82,7 @@ jobs:
         shell: bash
         env:
           PYTHONUTF8: "1"
+          ONLY: ${{ inputs.only }}
         run: |
           python tools/benchmark_database.py --llama-server "$(find "$PWD/model/engine" -name llama-server.exe | head -1)" \
-            --model model/model.gguf --part ${{ matrix.part }}/8 --output answers.json
+            --model model/model.gguf --part ${{ matrix.part }}/8 --only "$ONLY" --output answers.json

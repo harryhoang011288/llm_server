@@ -4,14 +4,16 @@ import datetime as dt
 import json
 import os
 import threading
+import time
 import zipfile
+from contextlib import contextmanager
 from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
 
 from conftest import FAKE_ENGINE, FAKES, set_password
-from llmserver import office_chat, sql_lookup, sql_server, sql_tool, state
+from llmserver import lookups, office_chat, sql_lookup, sql_server, sql_tool, state
 from llmserver.planning import PlanOptions
 from llmserver.sql_server import Column, Link, SqlServer, Table, Unavailable, address
 from llmserver.tool_loop import stream_with_tools
@@ -471,21 +473,93 @@ def test_a_reply_never_ends_without_a_word(database, monkeypatch, policy, silenc
     assert "".join(p for p in pieces if isinstance(p, str)).endswith("The total is 510,751,000.")
 
 
-@pytest.mark.parametrize("asked,where,searched", [
-    ("What is the salary of Lê Thu Hà?", "TenKH = 'Lê Thu Hà'", False), ("Find Lê Thu Hà on the internet too", "TenKH = 'Lê Thu Hà'", True),
-    ("Orders in Huế, and its weather?", "City = Huế", True)])
-def test_a_name_from_the_database_stays_inside(database, monkeypatch, asked, where, searched):
-    """Asked for a salary that no table holds, the 4B searched the web for the employee."""
-    tools, looked = ToolRegistry(None, None), []
+@pytest.mark.parametrize("table,columns,named", [
+    ("Customers", "CustomerId Name City", ["Name"]), ("KHACH_HANG", "MA_KH TEN_KH DIA_CHI", ["TEN_KH"]), ("Employees", "LastName FirstName Title", ["FirstName+LastName", "LastName+FirstName"]),
+    ("NhanVien", "MaNV Ho Ten TenPhongBan", ["Ten+Ho", "Ho+Ten"]), ("Orders", "OrderId CustomerName ProductName ShipCity", ["CustomerName"]), ("DMNCC", "Ma Ten", ["Ten"]),
+    ("Suppliers", "CompanyName ContactName Country BankName", ["CompanyName", "ContactName"]), ("Products", "ProductId Name", []), ("TinhThanh", "Ma Ten", []),
+    ("CustomerGroups", "Id Name", []), ("NhomKhachHang", "Ma Ten", []), ("SanPham", "MaSP TenSP", [])])
+def test_which_columns_name_people(table, columns, named):
+    found = sql_server.people(Table("dbo", table, tuple(Column(c, "nvarchar") for c in columns.split()), ()))
+    assert sorted("+".join(c) for c in found) == sorted(named)
+
+
+@pytest.mark.parametrize("asked,wanted", [
+    ("Search the web for Lê Thu Hà", True), ("Find Lê Thu Hà on the internet", True), ("google Lê Thu Hà", True), ("Look up Lê Thu Hà online.", True),
+    ("Tìm Lê Thu Hà trên mạng", True), ("Tra Google về Lê Thu Hà", True), ("Tìm thông tin Lê Thu Hà trực tuyến", True),
+    ("What is the salary of Lê Thu Hà?", False), ("Check the online orders of Lê Thu Hà", False), ("How much did Lê Thu Hà sell in our web shop?", False),
+    ("Doanh thu online của Lê Thu Hà", False), ("Lương của Lê Thu Hà là bao nhiêu?", False)])
+def test_asking_for_the_web(asked, wanted):
+    assert bool(lookups.ASKED.search(sql_server.folded(asked))) == wanted
+
+
+NAMES = ["Lê Thu Hà", "Nguyễn Văn An"]
+
+
+class Knowing:
+    """Takes the place of a session: finds the names as SQL Server does, without accents."""
+    asked = 0
+
+    def names_in(self, tables, text):
+        self.asked += 1
+        return [n for n in NAMES if sql_server.folded(n) in sql_server.folded(text)]
+
+
+@pytest.fixture
+def web(database, monkeypatch):
+    """web(question, query, ...): the queries that reached the search engine, and what the model read after its last call."""
+    tools, looked, session = ToolRegistry(None, None), [], Knowing()
     monkeypatch.setattr(state, "TOOLS", tools)
-    monkeypatch.setattr("llmserver.lookups.web_search", lambda queries: looked.append(queries) or [{"title": "T", "url": "https://t.example", "snippet": "Found"}])
-    monkeypatch.setattr(tools.tools["query_database"], "func", lambda args, ctx: sql_lookup.Lookup(Sent(), [NAMED_CUSTOMERS, ORDERS], args, ctx).head(1))
-    script = Script(call("query_database", operation="rows", table="Customers", where=where), call("web_search", queries=["Le Thu Ha salary", "Hue weather"]), "Done.")
-    pieces = list(stream_with_tools(script, [{"role": "user", "content": asked}], threading.Event(), server_tools=tools.for_user({"role": "admin"}),
-                                    web=True, tool_ctx=ToolContext({"role": "admin"}, None, asked)))
-    last = script.calls[-1][0][-1]["content"]
-    assert bool(looked) == searched and ("Found" in last if searched else "Not searched: Lê Thu Hà is in the company's database" in last)
-    assert "".join(p for p in pieces if isinstance(p, str)) == "Done."
+    monkeypatch.setattr("llmserver.lookups.web_search", lambda queries: looked.extend(q["q"] for q in queries) or [{"title": "T", "url": "https://t.example", "snippet": "Found"}])
+    monkeypatch.setattr(database, "asking", lambda: contextmanager(lambda: (yield session, database.known))())
+    database.known = [NAMED_CUSTOMERS, ORDERS]
+
+    def run(asked, *queries, user=None, before=()):
+        looked.clear()
+        script = Script(call("web_search", queries=list(queries)), "Done.")
+        messages = [*before, {"role": "user", "content": asked}]
+        pieces = list(stream_with_tools(script, messages, threading.Event(), server_tools=tools.for_user(user or {"role": "admin"}), web=True,
+                                        tool_ctx=ToolContext(user or {"role": "admin"}, None, asked)))
+        assert "".join(p for p in pieces if isinstance(p, str)) == "Done."
+        return list(looked), script.calls[-1][0][-1]["content"]
+    run.session = session
+    return run
+
+
+@pytest.mark.parametrize("asked,query,held", [
+    ("What is the salary of Lê Thu Hà?", "Lê Thu Hà salary", True), ("What is the salary of Lê Thu Hà?", "Thu Ha Le salary Vietnam", True),
+    ("What is Lê Thu Hà's job?", "average salary in Vietnam 2026", False), ("Lương của le thu ha?", "lương le thu ha", True),
+    ("Search the web for Lê Thu Hà", "Lê Thu Hà", False), ("Weather in Hà Nội?", "Hà Nội weather", False)])
+def test_a_name_from_the_database_stays_inside(web, asked, query, held):
+    """Asked for a salary that no table holds, the 4B searched the web for the employee."""
+    looked, read = web(asked, query)
+    assert (not looked and "Not searched: Lê Thu Hà is in the company's database" in read) if held else (looked and "Found" in read)
+
+
+def test_a_name_from_earlier_in_the_chat_stays_inside(web):
+    before = [{"role": "user", "content": "Search the web for the weather"}, {"role": "assistant", "content": "Sunny."}, {"role": "user", "content": "Who is Nguyễn Văn An?"},
+              {"role": "assistant", "content": "A customer."}]
+    assert web("What does he earn?", "Nguyễn Văn An income", before=before)[0] == []
+
+
+def test_who_may_not_ask_the_database_learns_nothing(web):
+    """That a name is in it would be an answer from the database."""
+    looked, read = web("Who is Lê Thu Hà?", "Lê Thu Hà", user=dict(role="member", limits=dict(web=True, tools=None, database=False)))
+    assert looked and "Found" in read and not web.session.asked
+
+
+@pytest.mark.parametrize("trouble", ["slow", "gone"])
+def test_a_search_does_not_wait_for_a_database_that_is_silent(web, database, monkeypatch, trouble):
+    def names_in(tables, text):
+        web.session.asked += 1
+        if trouble == "gone":
+            raise Unavailable("No SQL Server answers")
+        time.sleep(1)
+        return NAMES
+    monkeypatch.setattr(web.session, "names_in", names_in)
+    monkeypatch.setattr(lookups, "NAME_SECONDS", .1)
+    assert web("Who is Lê Thu Hà?", "Lê Thu Hà")[0] and web("Who is Lê Thu Hà?", "Lê Thu Hà")[0] and web.session.asked == 1
+    database._keep(database.settings, database.known)       # an admin has saved the connection again
+    assert web("Who is Lê Thu Hà?", "Lê Thu Hà")[0] and web.session.asked == 2
 
 
 def test_the_benchmark_knows_a_right_answer():
@@ -495,4 +569,4 @@ def test_the_benchmark_knows_a_right_answer():
         assert benchmark_database.holds(text, needed) == []
     assert benchmark_database.holds("7,000,000 in Huế on 2026-12-01", [7_722_006_000, "Hà Nội", day]) == ["7722006000", "Hà Nội", "2026-12-11"]
     assert benchmark_database.holds("16,096,809,000 in all", [("not", 16_096_809_000)]) and not benchmark_database.holds("7,722,006,000", [("not", 16_096_809_000)])
-    assert len(benchmark_database.questions()) == 32
+    assert len(benchmark_database.questions()) == 34

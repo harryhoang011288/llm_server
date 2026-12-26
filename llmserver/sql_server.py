@@ -22,6 +22,16 @@ SHOWN, MOST = 20, 100        # rows and groups in the chat
 FEW = 6                      # A column with so few texts, such as a status, is described with them
 PLAIN = re.compile(r"[^\W_][\w .+&-]{0,23}")
 NAMED = re.compile(r"name|title|label|desc|^ten|_ten|hoten|^mo ?_?ta", re.I)
+# Tables and columns with people and companies, as programs name them in English and Vietnamese, without accents, spaces and _
+PEOPLE = re.compile(r"customer|client|employee|staff|person|people|contact|member|patient|student|teacher|supplier|vendor|partner|accountobject|users?$|"
+                    r"fullname|khachhang|nhanvien|nhansu|nhacungcap|doitac|doituong|nguoi|hocsinh|sinhvien|benhnhan|giaovien|thanhvien|lienhe|congnhan|"
+                    r"hoten|hovaten|dmdt$|(?:^|dm|ten)(?:kh|nv|ncc)$")
+SORTS = re.compile(r"group|type|categor|segment|status|level|role|nhom|loai")      # customer groups aren't customers
+THINGS = re.compile(SORTS.pattern + r"|title|city|country|province|region|district|street|address|bank|product|item|department|position|filename|"
+                    r"tinh$|tinhthanh|thanhpho|quanhuyen|phuongxa|diachi|phongban|chucvu|nganhang|sanpham|khuvuc")
+CALLED = re.compile(r"names?$|^ten|ten$|hovaten")
+HALVES = (("firstname", "lastname"), ("ten", "ho"), ("ten", "hodem"), ("ten", "holot"))
+LOOSE = "Latin1_General_100_CI_AI"     # compares without capitals and accents
 KINDS = {
     **dict.fromkeys("bigint int smallint tinyint decimal numeric money smallmoney float real".split(), "number"),
     **dict.fromkeys("date datetime datetime2 smalldatetime datetimeoffset".split(), "date"),
@@ -117,6 +127,22 @@ def folded(text):
 def naming(table):
     """The column that says in words what a row is, such as Name or TenKH. None without one."""
     return next((c for c in table.columns if c.kind == "text" and not c.long and NAMED.search(folded(c.name))), None)
+
+
+def people(table):
+    """The columns that name a person or a company: [("TenKH",)], or [("FirstName", "LastName"), ("LastName", "FirstName")]."""
+    def plain(name):
+        return re.sub(r"[\W_]+", "", folded(name))
+    about = PEOPLE.search(plain(table.name)) and not SORTS.search(plain(table.name))
+    texts = {plain(c.name): c.name for c in table.columns if c.kind == "text" and not c.long}
+    halves = [(texts[a], texts[b]) for a, b in HALVES if a in texts and b in texts]
+    part = {"firstname", "lastname", "middlename"} | {n.casefold() for pair in halves for n in pair}       # half a name fits too many people
+    return [(name,) for p, name in texts.items() if CALLED.search(p) and not THINGS.search(p) and (about or PEOPLE.search(p))
+            and p not in part and name.casefold() not in part] + halves + [(b, a) for a, b in halves]
+
+
+def words(text):
+    return set(re.findall(r"\w+", folded(text)))
 
 
 class Source:
@@ -252,6 +278,19 @@ class Session:
             out.append(Table(schema, table, tuple(c._replace(key=c.key or c.name in own) for c in columns), tuple(links.get(oid, ()))))
         return out
 
+    def names_in(self, tables, text):
+        """The people and companies of these tables that a text names, with their full names of two words or more."""
+        def plain(sql):
+            return f"REPLACE({sql} COLLATE {LOOSE},N'đ',N'd')"
+        found = []
+        for t in tables:
+            for columns in people(t):
+                both = ",N' ',".join(map(quoted, columns))
+                name = f"LTRIM(RTRIM({both if len(columns) == 1 else f'CONCAT({both})'}))"
+                found.append(f"SELECT TOP (50) CAST({name} AS nvarchar(200)) COLLATE DATABASE_DEFAULT AS n FROM {quoted(t.schema)}.{quoted(t.name)} WHERE LEN({name}) BETWEEN 5 AND 200"
+                             + "".join(f" AND LEN({quoted(c)})>0" for c in columns) + f" AND CHARINDEX(N' ',{name})>0 AND CHARINDEX({plain(name)},{plain('%s')})>0")
+        return [n for n, in self.rows(f"SELECT DISTINCT n FROM ({' UNION ALL '.join(found)}) q", [text] * len(found))] if found else []
+
     def described(self, tables):
         """The tables with the few texts that a column holds, such as Paid and Unpaid. A filter is right more often with them."""
         end, out = time.monotonic() + 2 * QUERY_SECONDS, []
@@ -281,6 +320,7 @@ class SqlServer:
         self.lock = threading.Lock()
         self.settings = read_json(self.path)
         self.known = self._known()     # the tables as they were last seen, for the tool's description
+        self.quiet_until = 0           # after a question that got no answer in time, web searches don't wait for one (lookups.py)
 
     def _known(self):
         try:
@@ -373,7 +413,7 @@ class SqlServer:
 
     def _keep(self, settings, tables):
         with self.lock:
-            self.settings, self.known = {**settings, "known": tables}, tables
+            self.settings, self.known, self.quiet_until = {**settings, "known": tables}, tables, 0
             if self.path:
                 if not os.path.exists(self.path):  # write_json keeps these rights
                     os.close(os.open(self.path, os.O_CREAT | os.O_WRONLY, 0o600))
@@ -405,6 +445,13 @@ class SqlServer:
                 if self.settings is s:
                     self._keep(s, tables)
             yield db, tables
+
+    def knows(self, search, question):
+        """The person or company of the picked tables that a web search would give away, None if there is none."""
+        if not any(map(people, self.known)):
+            return None
+        with self.asking() as (db, tables):
+            return next((n for n in db.names_in(tables, f"{search} {question}"[:2000]) if words(n) <= words(search)), None)
 
     def status(self):
         """For the self-check: what is wrong with the connection, "" if nothing."""
