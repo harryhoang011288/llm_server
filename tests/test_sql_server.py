@@ -506,6 +506,19 @@ def test_sql_mode_shows_what_ran(database, monkeypatch):
     assert "SQL mode" not in note and ran == [None]
 
 
+@pytest.mark.parametrize("where,found", [("City = 'Can Tho'", "Cần Thơ"), ("City = can tho and Name contains An", "Cần Thơ"), ("City = 'Hue'", None), ("City = 'Ho Chi Minh'", None)])
+def test_a_value_without_its_accents_is_found(where, found):
+    class Towns(Sent):
+        def rows(self, sql, params=()):
+            self.sql.append((sql, params))
+            if sql.startswith("SELECT DISTINCT TOP"):
+                return [(v,) for v in ("Cần Thơ", "Hồ Chí Minh", "HỒ CHÍ MINH", "Đà Nẵng")]
+            return [(4 if any("Cần Thơ" in str(p) for p in params) else 0,)] if sql.startswith("SELECT COUNT_BIG(") else [("Lê Đức Huy",)] * 4
+    text = sql_lookup.Lookup(Towns(), [Table("dbo", "Customers", (Column("Name", "nvarchar"), Column("City", "nvarchar")), ())],
+                             {"operation": "rows", "table": "Customers", "where": where}, None).run()
+    assert (f"{found}" in text.splitlines()[0] and "4 rows" in text and "Lê Đức Huy" in text) if found else "nothing matches" in text
+
+
 @pytest.mark.parametrize("table,columns,named", [
     ("Customers", "CustomerId Name City", ["Name"]), ("KHACH_HANG", "MA_KH TEN_KH DIA_CHI", ["TEN_KH"]), ("Employees", "LastName FirstName Title", ["FirstName+LastName", "LastName+FirstName"]),
     ("NhanVien", "MaNV Ho Ten TenPhongBan", ["Ten+Ho", "Ho+Ten"]), ("Orders", "OrderId CustomerName ProductName ShipCity", ["CustomerName"]), ("DMNCC", "Ma Ten", ["Ten"]),

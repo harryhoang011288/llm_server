@@ -236,6 +236,7 @@ def test_figures(ask):
     ("Total > 1000", 3), ("Total > 1.000.000", 2), ("Total = 1000.1", 1), ("Total is empty", 1), ("Discount % >= 10", 2), ("%discount is empty and OrderId > 1", 5), ("Odd]Name = 5", 1),
     ("Notes contains 50%", 1), ("Notes contains [off]_", 1), ("Notes contains 5%[", 0), ("Notes = 'O''Brien'", 1), ("Notes starts with O'", 1), ("Old = cũ", 1),
     ("Customers.City = Hà Nội", 2), ("City = Đà Nẵng", 1), ("City contains Nội", 2), ("City starts with Đà", 1), ("City in (Hà Nội, Đà Nẵng)", 3), ("City is empty", 2),
+    ("City = ha noi", 2), ("Customers.City = 'DA NANG' and Total > 0", 1), ("Status = da giao", 2), ("Status = 'Da giao xong'", 0),
     ("Customers.Name = 'Smith and Sons'", 1), ("Orders.Total > 1000 and Customers.Name contains Ánh", 2), ("dbo.Orders.Status = Chờ", 1), ("CustomerId = 1", 2)])
 def test_filters(ask, where, count):
     text = ask(operation="total", table="Orders", where=where)

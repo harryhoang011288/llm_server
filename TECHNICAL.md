@@ -1596,6 +1596,8 @@ their columns and links; from about 3,000 characters on, only the names, and `de
   (`ToolContext.inside`). The search goes out when the latest message asks for the web (`ASKED`), and when the database gives no answer
   within `NAME_SECONDS`; it isn't asked again for `QUIET` seconds then, so that a server that is off doesn't slow down every search. For
   somebody who may not ask the database nothing is checked, since a search held back would tell them that the name is in it.
+- **Close values:** when no row fits a value that differs from one in the column only by accents or capitals, `Lookup.nothing()` asks once
+  more with that one. For a question about what is overdue or owed, the rows by their status stand above the table (`Lookup.careful`).
 - **SQL mode** (`database_only`, the SQL button of the message box in `app-database.js`): `prepare()` in `chat_service.py` leaves only
   `SQL_MODE_TOOLS`, and the system message gets `SQL_MODE` in place of the usual line about tools. `Lookup.told()` keeps the statement that
   the figures come from, with its values, and the event of the call carries it as `sql`. The page shows it under the reply, and it is saved

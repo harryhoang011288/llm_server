@@ -272,7 +272,7 @@ class Lookup:
     """One call of the tool."""
 
     def __init__(self, db, tables, args, ctx):
-        self.db, self.args, self.ctx, self.notes, self.careful = db, args, ctx, [], ""
+        self.db, self.args, self.ctx, self.notes, self.careful, self.meant = db, args, ctx, [], "", None
         self.dots = vietnamese(getattr(ctx, "typed_text", ""))
         if args["operation"] in ("top", "total") and args.get("by") not in (None, ""):     # the best products, not the largest line of a bill
             self.args = args = {**args, "operation": "group"}
@@ -384,6 +384,8 @@ class Lookup:
 
     def run(self):
         text = dict(describe=self.describe, total=self.total, group=self.group, top=self.top, rows=self.listed)[self.args["operation"]]()
+        if self.meant:      # Can Tho is written Cần Thơ
+            return Lookup(self.db, list(self.source.by_id.values()), {**self.args, "where": self.meant}, self.ctx).run()
         self.file_hint()
         self.other_value()
         if self.careful:
@@ -413,7 +415,7 @@ class Lookup:
                 yield cleaned(value)
 
     def nothing(self):
-        """No row fits. Shows how the values are really written."""
+        """No row fits. Takes the value that differs only in accents or capitals, or shows how the values are really written."""
         for i, op, value in self.conditions[:4]:
             if op in ("=", "in", "contains", "starts") and self.source.fields[i].column.kind == "text":
                 select = Select(self.source)
@@ -421,7 +423,11 @@ class Lookup:
                 found = [self.say(v, limit=60) for v, in self.rows(
                     f"SELECT DISTINCT TOP ({SAMPLE}) CAST(LEFT({sql},60) AS nvarchar(60)){select.body()}"
                     f"{' AND ' if select.where else ' WHERE '}{sql} IS NOT NULL", ())]
-                asked = folded(cleaned(value))
+                asked, where = folded(cleaned(value)), str(self.args["where"])
+                same = [v for v in found if folded(v) == asked and v != cleaned(value) and len(v) < 60]
+                if op == "=" and len(same) == 1 and where.count(cleaned(value)) == 1:
+                    self.meant = where.replace(cleaned(value), same[0])
+                    return ""
                 near = [v for v in found if folded(v) and (folded(v) in asked or asked in folded(v))]
                 shown = near or found
                 self.notes.append(f"{self.source.header[i]} has {'values like ' if len(shown) > 8 or near else 'only '}" + ", ".join(shown[:8]))
