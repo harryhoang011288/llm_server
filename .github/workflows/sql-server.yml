@@ -90,5 +90,4 @@ jobs:
           PYTHONUTF8: "1"
         run: |
           code="$PWD"
-          if [ ${{ matrix.part }} -le 4 ]; then git fetch -q --depth 1 origin main; git worktree add -q ../main-code FETCH_HEAD; code="$(cd ../main-code && pwd -W)"; fi
-          python tools/try_rows.py "$code" "$(find "$PWD/model/engine" -name llama-server.exe | head -1)" model/model.gguf $(( (${{ matrix.part }} - 1) % 4 ))
+          python tools/try_rows.py "$code" "$(find "$PWD/model/engine" -name llama-server.exe | head -1)" model/model.gguf $(( ${{ matrix.part }} - 1 ))

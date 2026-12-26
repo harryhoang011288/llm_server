@@ -32,6 +32,12 @@ ASKS = [("en", "Export the unpaid orders to Excel", lambda r: r[4] == 1), ("en",
         ("vi", "Bỏ các đơn đã hủy rồi lưu ra Excel", lambda r: r[4] != 2), ("vi", "Xuất các đơn ở Huế ra Excel", lambda r: r[3] == "Huế"),
         ("vi", "Lọc 5 đơn có số tiền cao nhất rồi lưu ra Excel", "top5"), ("vi", "Loại bỏ đơn của Trần Văn An và lưu ra Excel", lambda r: r[2] != "Trần Văn An"),
         ("en", "Give me an Excel file with the unpaid orders", lambda r: r[4] == 1), ("vi", "Tạo file Excel gồm các đơn đã hủy", lambda r: r[4] == 2),
+        ("en", "Export the orders that are not yet paid to Excel", lambda r: r[4] == 1), ("en", "Remove the customers from Huế and Cần Thơ, save the others to Excel", lambda r: r[3] not in ("Huế", "Cần Thơ")),
+        ("en", "Save only the paid orders to a new workbook", lambda r: r[4] == 0), ("en", "Export the orders over 5,000,000 to Excel", lambda r: r[5] > 5_000_000),
+        ("vi", "Lọc các đơn đã hủy và lưu ra Excel", lambda r: r[4] == 2), ("vi", "Lọc các đơn chưa được thanh toán ra file Excel", lambda r: r[4] == 1),
+        ("vi", "Xóa các đơn bị hủy rồi lưu lại", lambda r: r[4] != 2), ("vi", "Lấy các đơn trên 5 triệu lưu ra file Excel", lambda r: r[5] > 5_000_000),
+        ("vi", "Lưu các đơn của Phạm Thu Giang ra file Excel mới", lambda r: r[2] == "Phạm Thu Giang"), ("vi", "Lấy 3 đơn nhỏ nhất lưu ra file Excel", "low3"),
+        ("vi", "Lọc các đơn từ tháng 7 trở đi và lưu ra Excel", lambda r: r[1] >= "2026-07"), ("en", "Export the orders of the first quarter to Excel", lambda r: r[1] < "2026-04"),
         ("en", "Keep the 3 smallest orders, save as Excel", "low3"), ("vi", "xuat cac don chua thanh toan ra excel", lambda r: r[4] == 1)]
 
 
@@ -52,7 +58,7 @@ def main():
         time.sleep(.5)
     backend = LlamaServerBackend(ENGINE, MODEL, 8192, 0, log_dir=folder, parallel=1, threads=0)
     good = 0
-    mine = [a for i, a in enumerate(ASKS) if i % 4 == PART]
+    mine = [a for i, a in enumerate(ASKS) if i % 8 == PART]
     try:
         for lang, ask, wanted in mine:
             head, table = dict(en=EN, vi=VI)[lang], rows(lang)
