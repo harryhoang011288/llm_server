@@ -1575,14 +1575,14 @@ their columns and links; from about 3,000 characters on, only the names, and `de
   parameter. `Session.rows()` sends nothing that doesn't start with `SELECT`.
 - **Linked tables:** columns of a table that a foreign key leads to, up to three links away, are read as `Customers.City`. Only picked
   tables count. There are no other joins: a view does that better than a small model.
-- **What a small model needs** (measured, §24): the description lists the few values of a column, such as `Status (Paid/Unpaid)`, when the newest
-  2,000 rows hold at most six short ones (`Session.described()`, read when tables are picked, when their columns change and in the
-  self-check), and ends with an example from the picked tables. An amount or a group that stands in the wrong place or is missing is
-  filled in where only one fits (`Lookup.amount()`, `grouping()`), and `top` with a `by` is a group: the best product, not the largest line. A key comes with the name behind it, `Lê Thu Hà (2)` (`Source.name_of()`).
-  Rows without an order show the newest first. A Vietnamese question gets 344.568.000 (`Lookup.say()`), since the 4B made amounts a
-  thousand times larger when it changed the commas itself. When not every group is shown, those that are get a total of their own.
-  Notes under a result say what goes wrong otherwise: a quarter that the filter cuts off, bills counted without a look at their
-  status, the way from a customer to the orders.
+- **What a small model needs** (measured, §24): the description lists the few values of a column, such as `Status (Paid/Unpaid)`, when the
+  newest 2,000 rows hold at most six short ones (`Session.described()`, read when tables are picked, when their columns change and in the
+  self-check), and ends with an example from the picked tables. An amount or a group that stands in the wrong place or is missing is filled
+  in where only one fits (`Lookup.amount()`, `grouping()`), and `top` with a `by` is a group: the best product, not the largest line. A key
+  comes with the name behind it, `Lê Thu Hà (2)` (`Source.name_of()`). Rows without an order show the newest first. A Vietnamese question
+  gets 344.568.000 (`Lookup.say()`), since the 4B made amounts a thousand times larger when it changed the commas itself. When not every
+  group is shown, those that are get a total of their own. Notes under a result say what goes wrong otherwise: a quarter that the filter
+  cuts off, bills counted without a look at their status, the way from a customer to the orders.
 - **Names stay inside:** a name that a filter found in a naming column (`Customers.Name`) isn't sent to a search engine in the same reply,
   unless the member's words ask for the web (`ToolContext.inside`, `lookups.WebSearch`). The 4B searched the web for an employee's salary.
 - **The login** is checked when it is saved and before every question (`Session.writes()`): a right on the server, the database or a picked table

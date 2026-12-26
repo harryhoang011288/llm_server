@@ -1,11 +1,10 @@
 # Tries the tool for SQL Server tables on a real SQL Server: the LocalDB that comes with Visual Studio on GitHub's
-# Windows machines. The other tests of the tool run everywhere, in check.yml.
+# Windows machines. The other tests of the tool run everywhere, in check.yml. Started by hand, it also lets a real 4B model
+# ask (tools/benchmark_database.py): read the answers in the logs, since a model isn't the same every time.
 name: sql server
 
 on:
   workflow_dispatch:
-  push:
-    branches: [claude/sql-server-4b]
   pull_request:
     paths:
       - "llmserver/sql_*.py"
