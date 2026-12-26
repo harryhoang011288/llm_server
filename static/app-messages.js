@@ -262,7 +262,15 @@ function markWords(element, text, query) {
     element.append(terms.has(flat(word)) ? Object.assign(document.createElement("mark"), { textContent: word }) : word);
 }
 
-// Resolve plain citation text only after Markdown sanitization. Keep code and links intact.
+// Saved copies and the live chat use the same sources and citation numbers.
+function sourcesOf(m) {
+  return (m.searches || []).flatMap(x => x.results || [])
+    .filter(r => typeof r.url === "string" && /^(https?:\/\/|\/api\/kb\/file\/)/i.test(r.url));
+}
+function usedSearch(m) {
+  return (m.searches || []).some(x => x.kind !== "tool" || x.results?.length);
+}
+
 function passageLink(link, source) {
   if (!source?.passage || !source.url.startsWith("/api/kb/file/")) return;
   link.addEventListener("click", e => {
@@ -285,12 +293,9 @@ function passageLink(link, source) {
   });
 }
 
+// Resolve plain citation text only after Markdown sanitization. Keep code and links intact.
 function linkCitations(root, sources) {
-  const urls = new Map();
-  for (const r of sources) {
-    if (typeof r.url === "string" && /^(https?:\/\/|\/api\/kb\/file\/)/i.test(r.url))
-      urls.set(String(r.n), r.url);
-  }
+  const urls = new Map(sources.map(r => [String(r.n), r.url]));
   // A model-supplied numeric Markdown link cannot override a returned source.
   for (const a of root.querySelectorAll("a")) {
     if (!a.closest("pre, code") && /^\[?\d+\]?$/.test(a.textContent))
@@ -447,7 +452,7 @@ function assistantBubble(m, i) {
         det.dataset.init = "1";
       }
     }
-    const found = (m.searches || []).flatMap(x => x.results || []);
+    const found = sourcesOf(m);
     srch.innerHTML = "";
     for (const x of m.searches || []) {
       const d = document.createElement("div");
@@ -477,18 +482,16 @@ function assistantBubble(m, i) {
     srcs.innerHTML = ""; srcs.hidden = !found.length || streaming;
     for (const r of found) {
       const a = document.createElement("a");
-      if (!/^(https?:\/\/|\/api\/kb\/file\/)/i.test(r.url)) continue;
       a.href = r.url; a.target = "_blank"; a.rel = "noopener noreferrer";
       passageLink(a, r);
       a.textContent = `[${r.n}] ${r.title}`; a.title = r.url;
       srcs.appendChild(a);
     }
-    const searched = (m.searches || []).some(x => x.kind !== "tool" || x.results?.length);
     const linked = m.answer;
     if (m.answer) {
       if (streaming || formatted.get(m)?.text !== linked) {
         renderMarkdown(ans, linked, streaming);
-        if (!streaming && searched) linkCitations(ans, found);
+        if (!streaming && usedSearch(m)) linkCitations(ans, found);
         if (streaming) formatted.delete(m);
         else formatted.set(m, { node: ans, text: linked });
       }

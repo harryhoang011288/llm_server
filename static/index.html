@@ -148,6 +148,7 @@
         <button id="cancelEdit" type="button" title="Cancel edit (Esc)">Cancel</button>
       </div>
       <div id="attachments"></div>
+      <div id="voiceStatus" role="status"></div>
       <textarea id="input" rows="1" aria-label="Message" placeholder="Ask anything…" title="Enter to send, Shift+Enter for a new line"></textarea>
       <div class="tools">
         <button id="attachBtn" class="round" type="button" title="Attach files (PDF, Word, Excel, text, code) or images. You can also paste or drop them." aria-label="Attach files"><svg class="icon" aria-hidden="true"><use href="#i-clip"/></svg></button>
@@ -159,7 +160,7 @@
                 title="Docs: the model may search your knowledge base (uploaded documents)"></button>
         <button id="sqlMode" class="pill" type="button" aria-pressed="false" hidden>SQL</button>
         <label class="pill preset" title="Assistant: a saved preset with its own instructions"><select aria-label="Assistant" id="assistant"></select></label>
-        <button aria-label="Voice input" id="micBtn" class="round" type="button" aria-pressed="false" hidden
+        <button aria-label="Voice input" id="micBtn" class="round" type="button" aria-pressed="false" aria-describedby="voiceStatus" hidden
                 title="Speak instead of typing (press again to stop). Your browser turns speech into text; Chrome and Edge use their makers' online speech service for this."><svg class="icon" aria-hidden="true"><use href="#i-mic"/></svg></button>
         <button id="send" class="primary" type="submit">Send</button>
       </div>
@@ -324,7 +325,7 @@
         </div>
 
         <div data-view="database" data-title="SQL Server" hidden>
-          <form id="dbForm">
+          <form id="dbForm" hidden>
             <section class="cells">
               <label class="row stack"><span>Address</span><input id="dbServer" required autocapitalize="none" autocomplete="off" spellcheck="false" placeholder="server, server\instance or server,1433"></label>
               <label class="row stack"><span>Database</span><input id="dbName" required autocapitalize="none" autocomplete="off" spellcheck="false" placeholder="its name in SQL Server"></label>
@@ -336,11 +337,17 @@
             <button id="dbConnect" type="submit" class="primary wide">Connect</button>
           </form>
           <p id="dbState" class="note" role="status"></p>
+          <button id="dbRetry" type="button" class="wide" hidden>Retry</button>
           <div id="dbPick" hidden>
-            <h3>Tables that may be read</h3>
-            <div id="dbTables" class="cells checks"></div>
+            <h3 id="dbHeading">Tables that may be read</h3>
+            <div id="dbSearch" class="searchBox" hidden>
+              <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+              <input type="search" id="dbFilter" placeholder="Filter tables and views" aria-label="Filter tables and views" aria-controls="dbTables">
+            </div>
+            <div id="dbTables" class="cells checks" role="group" aria-labelledby="dbHeading"></div>
+            <p id="dbCount" class="note" role="status"></p>
             <p class="note">The fewer tables, the better the answers. Members can't ask about them until you allow it in Users, for a member or a role.</p>
-            <button id="dbSave" type="button" class="primary wide">Save</button>
+            <button id="dbSave" type="button" class="primary wide" aria-describedby="dbCount" disabled>Save</button>
           </div>
           <details class="more">
             <summary>Make a read-only login</summary>

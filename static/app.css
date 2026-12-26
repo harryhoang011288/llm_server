@@ -389,8 +389,9 @@ footer::before { content: ""; position: absolute; inset: -18px 14px 0 0; z-index
 .preset { position: relative; }
 .preset:focus-within { outline: 2px solid var(--accent); }
 #assistant { height: 100%; min-height: 0; max-width: 150px; margin: 0 -12px; padding: 0 28px 0 12px; background-color: transparent; border-radius: 999px; font-weight: 500; outline: none; }
-#micBtn.on { background: var(--err); color: #fff; animation: mic 1.4s ease-in-out infinite; }
-@keyframes mic { 50% { opacity: .65; } }
+#voiceStatus { padding-inline: 12px; color: var(--text); font-size: .875rem; }
+#voiceStatus:not(:empty)::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--err); margin-right: 6px; }
+#micBtn.on { background: var(--err); color: var(--bg); }
 #send { width: max(calc(var(--hit) - 4px), 36px); height: max(calc(var(--hit) - 4px), 36px); min-height: 0; padding: 0; flex: none; background: var(--text); color: var(--bg); font-size: 0; }
 #send.primary { background: var(--tint); color: #fff; }
 #send::before { content: ""; width: 13px; height: 13px; border-radius: 3px; background: currentColor; }
@@ -538,6 +539,11 @@ button.mrow { justify-content: flex-start; border-radius: 0; background: none; c
 .checks { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 2px 12px; padding: 8px 16px; }
 .checks > label { display: flex; align-items: center; gap: 10px; min-height: max(var(--hit), 30px); font-size: .9375rem; overflow-wrap: anywhere; }
 .checks > label::before { display: none !important; }
+#dbPick { scroll-margin-block-end: 12px; }
+#dbSearch { margin-bottom: 8px; }
+#dbTables { max-height: min(38dvh, 22rem); overflow-y: auto; }
+#dbTables > label { padding-block: 6px; border-bottom: 1px solid var(--border); }
+#dbCount { color: var(--text); }
 .logline { display: grid; grid-template-columns: 1fr auto; gap: 1px 12px; padding: 9px 16px; }
 .logline .n { grid-column: 1 / -1; overflow-wrap: anywhere; }
 #adminLog > button { display: flex; margin: 16px auto 0; }
@@ -757,22 +763,24 @@ dialog.alert { width: min(320px, calc(100vw - 48px)); padding: 0; border: 0; bor
 @media print {
   body.printing > *:not(#printView) { display: none !important; }
   body.printing { display: block; height: auto; overflow: visible; background: #fff; color: #000; }
-  body.printing #printView { display: block; font-size: 11pt; line-height: 1.45; color-scheme: light; }
+  body.printing #printView { display: block; font-size: 11pt; line-height: 1.45; color-scheme: light; overflow-wrap: anywhere; }
   #printView h1 { margin: 0 0 2pt; font-size: 18pt; }
   #printView .pv-sub { margin-bottom: 14pt; color: #555; font-size: 9pt; }
-  #printView .pv-msg { margin: 0 0 12pt; break-inside: auto; }
+  #printView .pv-msg { margin: 0 0 12pt; max-width: none; break-inside: auto; }
   #printView .pv-who { margin-bottom: 3pt; color: #0058b0; font-size: 10pt; font-weight: 700; break-after: avoid; }
   #printView .user .pv-text { padding: 6pt 8pt; border-radius: 6pt; background: #f2f2f7; white-space: pre-wrap; }
   #printView img { display: block; max-width: 60%; max-height: 220pt; margin: 4pt 0; }
   #printView .pv-note, #printView .pv-reasoning { margin-bottom: 4pt; color: #555; font-size: 9.5pt; white-space: pre-wrap; }
+  #printView .md + .pv-note { margin-top: 6pt; }
   #printView .pv-reasoning { padding-left: 6pt; border-left: 2pt solid #ccc; }
-  #printView .code-actions { display: none; }
+  #printView summary { list-style: none; font-weight: 600; }
   #printView pre { padding: 6pt; border-radius: 6pt; background: #f5f5f7; }
-  #printView pre, #printView pre code { max-height: none; overflow: visible; -webkit-mask: none; mask: none; overflow-wrap: anywhere; white-space: pre-wrap; }
+  #printView pre code { padding: 0; }
+  #printView pre, #printView pre code { overflow: visible; white-space: pre-wrap; }
   #printView a { color: #000; }
   #printView .pv-sources { color: #333; font-size: 9pt; word-break: break-all; }
-  #printView table { display: table; border-collapse: collapse; }
-  #printView :is(td, th) { padding: 2pt 4pt; border: 1px solid #ccc; color: #000; }
+  #printView table { display: table; width: 100%; overflow: visible; }
+  #printView :is(td, th) { min-width: 0; padding: 2pt 4pt; border: 1px solid #ccc; color: #000; white-space: normal; overflow-wrap: anywhere; }
 }
 
 /* ---- people's own display settings */
@@ -786,7 +794,7 @@ dialog.alert { width: min(320px, calc(100vw - 48px)); padding: 0; border: 0; bor
   .cells, .menu, dialog.alert, .panel { box-shadow: 0 0 0 1px var(--border); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .typing i, #micBtn.on, .taskPlan :is([data-state=active], [data-state=retrying]) > .stepBadge circle { animation: none; }
+  .typing i, .taskPlan :is([data-state=active], [data-state=retrying]) > .stepBadge circle { animation: none; }
   * { transition-duration: .01ms !important; }
 }
 @media (forced-colors: active) {

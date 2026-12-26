@@ -555,6 +555,123 @@ def test_connecting_a_sql_server(browser, make_server):
     assert not pg.errors
 
 
+def database_page(browser, make_server, width=1100):
+    pg = page(browser, make_server("--model", "echo"), width=width)
+    ready(pg)
+    saved = {"server": "shop.local", "database": "Shop", "username": "reader", "password_set": True,
+             "set_up": True, "encrypt": True, "tables": ["dbo.Orders"]}
+    pg.route("**/api/database", lambda route: route.fulfill(json=saved))
+    setting(pg, "database")
+    pg.wait_for_selector("#dbState:has-text('In use')")
+    return pg
+
+
+def test_database_edits_clear_old_tables_and_ignore_a_late_check(browser, make_server):
+    pg = database_page(browser, make_server)
+    pg.evaluate("""() => {
+      const check = {version:'SQL Server', login:'reader', tables:[{id:'dbo.Orders'}]};
+      const original = api;
+      api = (path, ...args) => {
+        if (path !== '/api/database/check') return original(path, ...args);
+        if (window.finishCheck) return Promise.resolve(check);
+        return new Promise(resolve => { window.finishCheck = () => resolve(check); });
+      };
+    }""")
+    pg.click("#dbConnect")
+    pg.fill("#dbName", "Archive")
+    pg.evaluate("finishCheck()")
+    assert pg.is_hidden("#dbPick") and pg.is_enabled("#dbConnect")
+    assert "Connected" not in pg.inner_text("#dbState")
+    assert "Saved" in pg.get_attribute("#dbPassword", "placeholder")
+    pg.click("#dbConnect")
+    pg.wait_for_selector("#dbPick")
+    assert not pg.is_checked("#dbTables input") and pg.is_disabled("#dbSave")
+    pg.check("#dbTables input")
+    pg.fill("#dbServer", "other.local")
+    assert pg.is_hidden("#dbPick") and not pg.locator("#dbTables input").count()
+    assert "Saved" not in pg.get_attribute("#dbPassword", "placeholder")
+    assert pg.locator("#dbPassword").evaluate("x => x.required")
+    pg.fill("#dbServer", "shop.local")
+    pg.click("#dbConnect")
+    pg.wait_for_selector("#dbPick")
+    pg.uncheck("#dbEncrypt")
+    assert pg.is_hidden("#dbPick")
+    assert not pg.errors
+
+
+def test_database_retry_without_stale_settings(browser, make_server):
+    pg = database_page(browser, make_server, width=375)
+    pg.fill("#dbPassword", "unsaved-test-value")
+    close_settings(pg)
+    pg.route("**/api/database", lambda r: r.fulfill(status=503, json={"detail": "Offline"}), times=1)
+    setting(pg, "database")
+    pg.wait_for_selector("#dbState:has-text('Offline')")
+    assert not pg.input_value("#dbPassword") and not pg.input_value("#dbServer")
+    assert pg.is_hidden("#dbRemove") and pg.is_hidden("#dbForm")
+    pg.click('[data-view="database"] button:text-is("Retry")')
+    pg.wait_for_selector("#dbState:has-text('In use')")
+    assert pg.input_value("#dbName") == "Shop" and pg.is_visible("#dbRemove")
+    assert not pg.errors
+
+
+def test_database_table_filter_selection_and_save(browser, make_server):
+    from llmserver.sql_server import MAX_TABLES
+    pg = database_page(browser, make_server, width=320)
+    names = ["dbo.Orders"] + [f"dbo.Items{i}" for i in range(MAX_TABLES)]
+    pg.route("**/api/database/check", lambda r: r.fulfill(json={
+        "version": "SQL Server", "login": "reader", "tables": [{"id": name} for name in names]}))
+    pg.click("#dbConnect")
+    pg.wait_for_selector("#dbPick")
+    assert pg.is_visible("#dbFilter")
+    pg.fill("#dbFilter", "ITEMS12")
+    assert pg.locator("#dbTables label:visible").all_inner_texts() == ["dbo.Items12"]
+    pg.check("#dbTables input[value='dbo.Items12']")
+    pg.fill("#dbFilter", "nothing")
+    assert "No matching" in pg.inner_text("#dbPick") and "2 selected" in pg.inner_text("#dbPick")
+    pg.fill("#dbFilter", "")
+    assert pg.is_checked("#dbTables input[value='dbo.Orders']")
+    pg.locator("#dbTables input").evaluate_all("rows => rows.slice(0, -1).forEach(x => { if (!x.checked) x.click(); })")
+    assert pg.locator("#dbTables input").last.is_disabled()
+    assert pg.locator("#dbPick").evaluate("el => el.scrollWidth <= el.clientWidth")
+    pg.locator("#dbTables input").first.uncheck()
+    assert pg.locator("#dbTables input").last.is_enabled()
+    held = []
+    pg.route("**/api/database", lambda route: held.append(route), times=1)
+    with pg.expect_request("**/api/database"):
+        pg.click("#dbSave")
+    assert pg.is_disabled("#dbSave") and pg.is_disabled("#dbRemove") and pg.is_disabled("#dbConnect")
+    assert held[0].request.post_data_json["tables"] == names[1:-1]
+    held[0].fulfill(status=503, json={"detail": "Could not save"})
+    pg.wait_for_selector("dialog.alert:has-text('Could not save')")
+    answer_question(pg, "OK")
+    assert pg.is_enabled("#dbSave") and pg.locator("#dbTables input:checked").count() == MAX_TABLES - 1
+    assert not pg.errors
+
+
+def test_database_reopen_during_a_save(browser, make_server):
+    pg = database_page(browser, make_server)
+    pg.route("**/api/database/check", lambda r: r.fulfill(json={
+        "version": "SQL Server", "login": "reader", "tables": [{"id": "dbo.Stock"}]}))
+    pg.fill("#dbName", "Warehouse")
+    pg.click("#dbConnect")
+    pg.check("#dbTables input")
+    held = []
+    pg.route("**/api/database", lambda route: held.append(route), times=1)
+    with pg.expect_request("**/api/database"):
+        pg.click("#dbSave")
+    saved = {**held[0].request.post_data_json, "set_up": True, "password_set": True}
+    del saved["password"]
+    close_settings(pg)
+    pg.route("**/api/database", lambda r: r.fulfill(json=saved), times=1)
+    setting(pg, "database")
+    assert pg.is_hidden("#dbForm") and pg.is_hidden("#dbRemove")
+    held[0].fulfill(json=saved)
+    pg.wait_for_selector("#dbState:has-text('In use: dbo.Stock.')")
+    assert pg.input_value("#dbName") == "Warehouse"
+    assert pg.is_enabled("#dbConnect") and pg.is_enabled("#dbRemove")
+    assert not pg.errors
+
+
 def test_sql_mode(browser, make_server):
     """The SQL button: only the tables are asked, and the reply shows the statement that ran."""
     s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", env={"PYTHONPATH": str(FAKES / "driver")})
@@ -1167,15 +1284,17 @@ def test_voice_input_export_and_self_check(browser, make_server, tmp_path):
     ctx.close()
 
 
+MANUAL_SPEECH = """window.SpeechRecognition = class {
+  start() { window.lastSpeech = this; window.lateResult = this.onresult; window.lateEnd = this.onend; this.onstart?.(); }
+  stop() { this.stopped = true; }
+  abort() { this.aborted = true; }
+};"""
+
+
 def test_late_voice_result_cannot_replace_another_chat_draft(browser, make_server):
-    s = make_server("--model", "echo")
     ctx = browser.new_context()
-    ctx.add_init_script("""window.SpeechRecognition = class {
-      start() { window.lastSpeech = this; window.lateResult = this.onresult; window.lateEnd = this.onend; }
-      abort() { this.aborted = true; }
-    };""")
-    pg = ctx.new_page()
-    pg.goto(s.url + "/")
+    ctx.add_init_script(MANUAL_SPEECH)
+    pg = page(browser, make_server("--model", "echo"), ctx=ctx)
     ready(pg)
     send(pg, "First conversation")
     pg.fill("#input", "Original text")
@@ -1191,6 +1310,71 @@ def test_late_voice_result_cannot_replace_another_chat_draft(browser, make_serve
     assert pg.get_attribute("#micBtn", "aria-pressed") == "true"
     pg.click(".chat-item")
     assert pg.input_value("#input") == "Original text"
+    ctx.close()
+
+
+def test_dictation_preserves_manual_edits_and_search_focus(browser, make_server):
+    ctx = browser.new_context(viewport={"width": 320, "height": 568}, is_mobile=True, has_touch=True)
+    ctx.add_init_script(MANUAL_SPEECH)
+    pg = page(browser, make_server("--model", "echo"), ctx=ctx)
+    ready(pg)
+    pg.fill("#input", "Draft")
+    pg.click("#micBtn")
+    pg.evaluate("lateResult({results:[[{transcript:'one'}]]})")
+    pg.evaluate("lateResult({results:[[{transcript:'two'}]]})")
+    assert pg.input_value("#input") == "Draft two"
+    assert pg.inner_text("#voiceStatus") == "Listening…"
+    assert pg.locator("#form").evaluate("el => el.scrollWidth <= el.clientWidth")
+    pg.fill("#input", "Corrected by hand")
+    pg.evaluate("lateResult({results:[[{transcript:'three'}]]})")
+    assert pg.input_value("#input") == "Corrected by hand"
+    assert pg.evaluate("lastSpeech.aborted") and pg.get_attribute("#micBtn", "aria-pressed") == "false"
+    pg.click("#micBtn")
+    pg.click("#micBtn")
+    assert pg.evaluate("lastSpeech.stopped")
+    assert "Finishing" in pg.inner_text("#voiceStatus")
+    pg.click("#findOpen")
+    pg.evaluate("lateResult({results:[[{transcript:'final'}]]}); lateEnd()")
+    assert pg.input_value("#input") == "Corrected by hand final"
+    assert not pg.inner_text("#voiceStatus")
+    assert pg.evaluate("document.activeElement.id") == "findQuery"
+    assert not pg.errors
+    ctx.close()
+
+
+def test_voice_error_releases_the_microphone(browser, make_server):
+    ctx = browser.new_context()
+    ctx.add_init_script(MANUAL_SPEECH)
+    pg = page(browser, make_server("--model", "echo"), ctx=ctx)
+    ready(pg)
+    pg.fill("#input", "My text")
+    pg.click("#micBtn")
+    pg.evaluate("lastSpeech.onerror({error:'not-allowed'})")
+    pg.wait_for_selector("dialog.alert:has-text('microphone is blocked')")
+    assert pg.get_attribute("#micBtn", "aria-pressed") == "false" and not pg.inner_text("#voiceStatus")
+    answer_question(pg, "OK")
+    pg.evaluate("lateResult({results:[[{transcript:'old'}]]})")
+    assert pg.input_value("#input") == "My text"
+    assert not pg.errors
+    ctx.close()
+
+
+def test_escape_stops_dictation_without_cancelling_the_edit(browser, make_server):
+    ctx = browser.new_context()
+    ctx.add_init_script(MANUAL_SPEECH)
+    pg = page(browser, make_server("--model", "echo"), ctx=ctx)
+    ready(pg)
+    send(pg, "Original")
+    pg.fill("#input", "Next question")
+    pg.click(".user .act[aria-label=Edit]")
+    pg.click("#micBtn")
+    pg.evaluate("lateResult({results:[[{transcript:'correction'}]]})")
+    pg.keyboard.press("Escape")
+    assert pg.is_visible("#editBar") and pg.input_value("#input") == "Original correction"
+    assert pg.get_attribute("#micBtn", "aria-pressed") == "false"
+    pg.keyboard.press("Escape")
+    assert pg.is_hidden("#editBar") and pg.input_value("#input") == "Next question"
+    assert not pg.errors
     ctx.close()
 
 
@@ -1228,6 +1412,93 @@ def test_export_fidelity_and_reasoning_consent(browser, make_server):
     assert not any(word in text for word in ("PRIVATE", "Download", "Expand"))
     pg.evaluate("document.getElementById('reasoning').value = 'hide'")
     assert "PRIVATE" not in pg.evaluate("chatMarkdown(current, true)")
+    assert not pg.errors
+
+
+def test_export_uses_the_chat_loaded_for_consent(browser, make_server):
+    s = make_server("--model", "echo")
+    pg = page(browser, s)
+    ready(pg)
+    pg.evaluate("""() => {
+      chats = [{id:'other', title:'Saved elsewhere', updated:Date.now()}];
+      renderSidebar();
+    }""")
+    requests = []
+
+    def load_chat(route):
+        requests.append(route.request.url)
+        route.fulfill(json={"id": "other", "title": "Saved elsewhere", "messages": [{
+            "role": "assistant", "answer": "See [1]", "reasoning": f"Read {len(requests)}",
+            "searches": [{"kind": "docs", "results": [{"n": 1, "title": "Guide", "url": "/api/kb/file/doc#page=4"}]}]
+        }]})
+
+    pg.route("**/app/v1/conversations/other", load_chat)
+    chat_menu(pg, "Save as Markdown")
+    with pg.expect_download() as download:
+        answer_question(pg, "Include reasoning")
+    md = download.value.path().read_text(encoding="utf-8")
+    assert len(requests) == 1 and "Read 1" in md
+    assert f"[Guide]({s.url}/api/kb/file/doc#page=4)" in md
+    assert pg.inner_text("#titleText") == "New chat"
+    assert not pg.errors
+
+
+def test_export_retry_and_print_failure_cleanup(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    title = pg.title()
+    pg.evaluate("""() => {
+      chats = [{id:'other', title:'Older chat', updated:Date.now()}];
+      renderSidebar();
+      window.print = () => { throw new Error('Printing disabled'); };
+    }""")
+    path = "**/app/v1/conversations/other"
+    chat = {"id": "other", "title": "Older chat", "messages": [{"role": "assistant", "answer": "Private reply"}]}
+    pg.route(path, lambda r: r.fulfill(json=chat), times=1)
+    pg.route(path, lambda r: r.fulfill(status=503, json={"detail": "Offline"}), times=1)
+    chat_menu(pg, "Save as PDF")
+    pg.click("dialog.alert:has-text('Offline') button:text-is('Retry')")
+    pg.wait_for_selector("dialog.alert:has-text('Printing disabled')")
+    assert pg.title() == title and not pg.text_content("#printView")
+    assert not pg.evaluate("document.body.classList.contains('printing')")
+    answer_question(pg, "OK")
+    assert not pg.errors
+
+
+def test_printed_chat_keeps_details_files_and_long_cells(browser, make_server):
+    import io
+    from pypdf import PdfReader
+
+    s = make_server("--model", "echo")
+    pg = page(browser, s)
+    ready(pg)
+    title = pg.title()
+    answer = ("<details><summary>Notes</summary>Inside the answer</details>\n\n"
+              "~~~js\nconst example = 42;\n~~~\n\nSee [1](https://wrong.example/)\n\n"
+              "| Name | Total |\n| --- | ---: |\n| Value | " + "1" * 180 + "CELLLAST |")
+    pg.evaluate("""answer => {
+      current.messages = [{role:'user',text:'a'.repeat(200)+'QUESTIONLAST'},
+        {role:'assistant',answer, searches:[
+          {kind:'docs', results:[{n:1,title:'Guide',url:'/api/kb/file/ref#page=3'}]},
+          {kind:'tool',files:[{name:'totals.csv'}]}]}];
+      loadedChats.set(current.id, current);
+      chats = [current]; renderSidebar(); renderMessages(); window.print = () => { window.printed = true; };
+    }""", answer)
+    chat_menu(pg, "Save as PDF")
+    pg.wait_for_function("window.printed")
+    pg.emulate_media(media="print")
+    # Chromium dispatches afterprint when pdf() finishes, clearing the print view.
+    assert pg.locator("#printView").evaluate("el => el.scrollWidth <= el.clientWidth")
+    assert pg.locator("#printView pre code").evaluate("el => getComputedStyle(el).color === getComputedStyle(document.body).color")
+    pdf = PdfReader(io.BytesIO(pg.pdf()))
+    text = "".join("".join(page.extract_text().split()) for page in pdf.pages)
+    for part in ("Insidetheanswer", "QUESTIONLAST", "CELLLAST", "totals.csv"):
+        assert part in text
+    links = [a.get_object()["/A"].get("/URI") for p in pdf.pages for a in p.get("/Annots", []) if "/A" in a.get_object()]
+    assert s.url + "/api/kb/file/ref#page=3" in links and "https://wrong.example/" not in links
+    pg.emulate_media(media="screen")
+    assert pg.title() == title and not pg.text_content("#printView")
+    assert not pg.locator("#messages .md details").evaluate("el => el.open")
     assert not pg.errors
 
 

@@ -13,6 +13,7 @@ function openPane(name, enter = true) {
     else other.removeAttribute("aria-current");
   }
   if (enter && narrow.matches) $("settingsBack").focus();
+  if (name === "database" && !databaseRequest) loadDatabase();
   store.set("llm_settings_pane", name);
 }
 function openSettings(pane = "") {
@@ -20,7 +21,7 @@ function openSettings(pane = "") {
   settingsLoading("Loading settings…");
   openSheet("settings");
   openPane(pane || store.get("llm_settings_pane", "general"), !!pane);
-  loadMe().then(() => { applyPermissions(); renderAccount(); loadPhone(); if (isAdmin()) { loadSearchSettings(); loadDatabase(); } });
+  loadMe().then(() => { applyPermissions(); renderAccount(); loadPhone(); if (isAdmin()) loadSearchSettings(); });
 }
 // Opens another sheet from Settings. Only one shows at a time; Back on it returns to Settings as it was.
 function fromSettings(open) {

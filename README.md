@@ -1118,8 +1118,9 @@ Microsoft SQL Server (2012 or newer). “Export the unpaid orders to Excel” ma
 
 2. **Let the login in.** SQL Server has to allow SQL logins (server properties > Security > *SQL Server and Windows Authentication
    mode*, then restart it) and TCP/IP (SQL Server Configuration Manager), and its firewall the LLM server on port 1433.
-3. **Connect.** In the chat page, open **Settings > SQL Server**, enter the address, database, login and password, press **Connect**, tick
-   the tables and press **Save**.
+3. **Connect.** In **Settings > SQL Server**, enter the address, database, login and password. Press **Connect**,
+   select 1 to 40 tables or views and press **Save**. For long lists, filter by name. Checked tables stay selected
+   when you filter. If you edit the connection details, press **Connect** again to refresh the list.
 4. **Choose who may ask.** The admin can right away. For a member, switch on **SQL Server tables** in **Settings > Users**, or in
    the member's role. A member who has the switch can ask about every table you picked.
 
@@ -1177,13 +1178,16 @@ tries the previous settings and shows a warning in Settings and Self-check.
 
 ## Voice input and saving a chat
 
-- The **microphone** next to Send types what you say into the message box; press it again to stop, then Send as
-  usual. It appears in browsers that support speech recognition (Chrome, Edge, Safari; not Firefox) and
-  only over HTTPS or on this PC. The browser turns speech into text: Chrome and Edge use Google's and
-  Microsoft's online speech services for that. Pick the language in Settings > Voice.
-- A chat's **⋯** menu saves it as **Markdown** (a .md file) or as **PDF** (the print
-  dialog opens: choose "Save as PDF"). If the chat holds reasoning, the page asks whether to include it.
-  With reasoning hidden in Settings, it is left out without asking. Switching chats cancels dictation and keeps each chat’s draft separate.
+- Press the **microphone** next to Send to dictate. Press it again to finish, then review the text and press Send.
+  Typing a correction or pressing Escape stops dictation and keeps the text in the box. Switching chats
+  cancels dictation and keeps each chat’s draft separate.
+- Voice input needs HTTPS or a connection on this PC and a browser with speech recognition, such as Chrome,
+  Edge or Safari. Chrome and Edge use Google’s and Microsoft’s online speech services. Choose your language
+  in Settings > Voice.
+- Open a chat’s **⋯** menu to save it as **Markdown** (a .md file) or **PDF** (choose “Save as PDF” in the
+  print dialog). Both formats list generated file names and link to cited documents on your server.
+  The PDF expands collapsed sections of answers. Reasoning is included only if you choose it for that export.
+  With reasoning hidden in Settings, the page leaves it out without asking.
 
 ## Backups
 

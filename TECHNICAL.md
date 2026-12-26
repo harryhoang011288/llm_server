@@ -1575,6 +1575,11 @@ request with `office_tools`. `None` means that `stream_with_tools()` answers it 
 `query_database` is a built-in tool that is offered once an admin has saved a connection. Its description lists the picked tables with
 their columns and links; from about 3,000 characters on, only the names, and `describe` gives the columns.
 
+The SQL Server pane loads the connection on first use in Settings. Changing a connection field cancels any pending
+check and clears its table list. A saved password applies to the same address and login. Preselection also requires
+the same database. Filtering by name keeps checked tables in the selection, up to the server’s 40-table limit.
+Closing Settings clears the password field. Reopening the pane waits for a pending save or removal before reloading.
+
 - **No SQL from the model.** It fills in `operation` (total, group, top, rows, describe), `table`, `column`, `by`, `where` and so on, as
   for `analyze_table`. `Source` finds the columns, `Select` builds one statement from the names in the catalog, and every value is a
   parameter. `Session.rows()` sends nothing that doesn't start with `SELECT`.
@@ -2503,8 +2508,10 @@ notes and the recent unsummarized turns are unchanged.
   Leaving the chat or replacing the spoken answer stops playback.
 - **Voice input** (`app-voice.js`): a microphone button beside Send when the browser has `SpeechRecognition`
   (Chrome, Edge, Safari; not Firefox) and the page is a secure context (HTTPS or this PC; plain http on
-  a LAN address hides it). Interim results fill the message box (appended to what was typed); press
-  again to stop; Send stops it and ignores late results. Language: Settings > Voice > Voice input language
+  a LAN address hides it). Interim results append to the original draft. Pressing the microphone again
+  waits for a final transcript. Editing the draft manually, pressing Escape, sending or switching chats
+  aborts recognition and ignores late results. The first Escape during dictation preserves an active
+  message edit. Settings > Voice > Voice input language selects the language
   (`llm_voiceLang`, default the device's). Chrome and Edge send the audio to Google's / Microsoft's
   speech service; nothing goes through this server.
 - **Chat menu** (`chatMenu()` in `app-messages.js`): favorite, rename, move, save and delete, from `⋯` beside a
@@ -2513,7 +2520,10 @@ notes and the recent unsummarized turns are unchanged.
   browser (You/Assistant headings, attachments named, images noted not embedded, reasoning in a
   collapsed `<details>` if you choose to include it, sources as a numbered list). **PDF** lays the
   chat out in `#printView` (print CSS shows only it) and opens the print dialog: "Save as PDF" on
-  desktop, Android and iOS. No PDF library; the suggested file name is the chat title.
+  desktop, Android and iOS. The export uses the same chat loaded for the reasoning prompt. Both formats
+  list generated files and use absolute links for knowledge base sources. The print copy expands answer
+  details, wraps long table cells and uses plain code without the chat theme or controls. PDF citations
+  use the same source numbers and links as the chat. The suggested file name is the chat title.
 - **Self-check** (Settings > Self-check, admin): runs `GET /api/selfcheck` and lists each check with
   what to do; the Backups row has **Back up now**.
 - Permissions: admin-only controls and disallowed features are hidden for members (cosmetic;
