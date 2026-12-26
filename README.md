@@ -599,6 +599,10 @@ See `CLAUDE.md` for the architecture: the request path, the engine lifecycle, th
 - Save the response's `X-Request-ID` for troubleshooting. If a 429 or 503 response includes `Retry-After`, wait that many seconds before trying again. Stop automatic retries on `X-Should-Retry: false`. After partial output or a lost connection, check whether tools already ran before resubmitting.
 - Apps on the PC itself need no key (browser apps from other websites do, see below).
 - Apps on other devices need a key, sent as `Authorization: Bearer <key>` or `X-API-Key`. Create a key for each app in the chat page under **Settings > Apps and devices**, which also shows ready-to-copy settings and examples. Keys are stored only as hashes and can be revoked. A key can't be used to create other keys.
+- The chat page normally uses your sign-in or local access. If you previously set a key for the page,
+  choose your name in **Settings → Account → Advanced** to replace or clear it. This key is stored
+  in the browser, so avoid using it on shared devices. Scoped app keys cannot sign in to web chat.
+  Clearing the browser key reloads the page and leaves the original app key valid.
 - Until a password or key exists, only the PC itself can use the server.
 - Browser apps on other sites can call the API with a key (CORS is on and cookies are never sent). Turn this off with `--no-cors`. This holds on the PC too: a web page or app from another site never gets the PC's no-login admin access, so it needs a key.
 - **Embeddings** are served by a second, small llama-server running `bekko-embedding-v1-a25m` (Q8, about 140 MB, 384 numbers per text) from `models/embeddings/`. It knows Vietnamese, English and other languages and needs no prefixes. Vectors from two different models can't be compared: after a change of model, an app must make its stored ones again. `--embed-url` (Windows: `-EmbedUrl`) picks another model, and updates keep it.
@@ -1013,7 +1017,7 @@ The server owner keeps a knowledge base in the chat page under **Settings > Know
 web chat. Attach a workbook with Department and Revenue columns and ask “Rank the top five
 departments by total revenue. Create a bar chart, a Word report and a PDF copy.” A tool-capable
 model can work through the steps and return downloads in the chat. Ask “How many pages are
-in the latest PDF?” to use the result. Admins can manage the tools in Settings → Tools.
+in the latest PDF?” to use the result. Admins can manage the tools in Settings → Tools and web search.
 Web chat runs 62 operations, grouped under 35 names in Settings, and gives the model only the
 fields that a step needs. Try “Filter Sales.xlsx to Revenue over 1000 and rank departments by total Revenue.”
 
@@ -1057,7 +1061,7 @@ The model can call tools: the server's own (they run on the server), and an app'
 
 Attachments and made files are kept on the server for 7 days, then deleted (`files_keep_days`), at most 200 MB per person (`files_quota_mb`; the oldest go first). Each person can download only their own files. In the API, send `"keep": "true"` with `/v1/files/extract` to get an `id`, put it in `"file_ids"` in the chat request, and read made files from the `files` list (`GET /api/files/{id}`).
 
-**Manage tools** (admin, Settings > Tools): switch each tool on or off for everyone, see tools that failed to load, and reload the tools folder. In **Users**, choose which tools a member or a role may use. Only switched-on tools that someone may use are offered to the model. Small models (4B, 9B) choose better from a short list.
+**Manage tools** (admin, Settings > Tools and web search): switch each tool on or off for everyone, see tools that failed to load, and reload the tools folder. In **Users**, choose which tools a member or a role may use. Only switched-on tools that someone may use are offered to the model. Small models (4B, 9B) choose better from a short list.
 
 **Your own tools**: put a Python file in the `tools` folder in the data folder (next to `config.json`: `%LOCALAPPDATA%\LLMServer\tools`, `C:\LLMData\tools` on a server, `/var/lib/llm-server/tools` or `~/.local/share/llm-server/tools` on Linux), then press **Reload** in Manage tools. `README.txt` in that folder shows the format:
 
@@ -1243,7 +1247,9 @@ Send `"web_search": true` with a chat request. The model gets a `web_search` too
 
 Each call can carry one or two short queries (`{"queries": [...]}`; the older `{"query": "..."}` also works). The server tidies them (drops request words such as "search the web for", outer quotes and a trailing question mark), adds the month and year to a query that asks for something recent (news, latest, today, current, tin tức, mới nhất, ...) but names no year, runs both queries side by side and merges the results (at most 6, no address twice). If a dated query finds nothing, it is tried once without the date. The event's `query` shows the queries as searched, joined by ` · `.
 
-The search provider is set with `POST /api/settings {"brave_api_key": "..."}` (an empty value means DuckDuckGo), or with the `BRAVE_API_KEY` environment variable.
+Open **Settings → Tools and web search** to see the active provider. Expand **Web search** to
+save, replace or remove the Brave Search key. Removing it switches searches to DuckDuckGo.
+Admins can also use `POST /api/settings {"brave_api_key": "..."}` or the `BRAVE_API_KEY` environment variable.
 
 ## Phone access (Tailscale + password)
 

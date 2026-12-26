@@ -2418,7 +2418,7 @@ give-up.
 
 `index.html` (markup), `app.css` and the `app-*.js` scripts (§3.2). Beside or over the chat: the
 sidebar (chats, search). Under it: the message box with its controls (attach, Docs, assistant, voice).
-Everything else opens in a *sheet*: Settings, Models, Knowledge base, Tools, Users, Apps and devices,
+Everything else opens in a *sheet*: Settings, Models, Knowledge base, Tools and web search, Users, Apps and devices,
 Usage, Self-check, Assistants, the second sign-in step, the password, the plan editor and Canvas.
 
 **Look and behaviour** follow Apple's Human Interface Guidelines, with this project's own name, logo and
@@ -2453,6 +2453,7 @@ SF Symbols. The rules that keep new parts in line:
 | Chats | Server (`/app/v1/conversations`), saved after each message/reply; saves per chat are serialized with a promise chain; client-only fields start with `_`. |
 | Unsent text | The tab's `sessionStorage` uses a key per account and chat. Editing the last message preserves the ordinary draft. Pending attachments and the edit itself stay in memory until you send, cancel or leave the chat. |
 | Preferences (toggles, voice, assistants, settings fields) | `localStorage` (wrapped in try/catch). |
+| Optional browser API key | Account > Advanced keeps the existing `llm_apiKey` in local storage. The tab uses the same key until reload. Replacements require a successful key-authenticated `/api/me` check and confirmation. Clearing it removes only the browser copy. |
 | Legacy chats (IndexedDB `llm-chat`) | Imported once into the signed-in account, then the database is deleted. |
 
 The browser retains six recently used full chats, allowing temporary overflow for
@@ -2544,8 +2545,9 @@ notes and the recent unsummarized turns are unchanged.
   controls collection search. Continue skips automatic server tools and web search.
   Ordinary replies leave reasoning to the model when permitted. Continue and accounts
   without thinking permission explicitly disable it. Display settings control visibility.
-  The admin's Settings > Tools switches tools on/off, shows load problems
-  and the folder, and reloads it. The forms of a user and a role have the tools they may use.
+  Settings > Tools and web search lets an admin switch tools on or off, inspect load
+  problems and reload the folder. Search provider settings load independently of
+  the tool list. The forms of a user and a role have the tools they may use.
 - **Big spreadsheets**: when the server kept an attached xlsx/csv and returned a `preview`, the model
   gets only the first rows of each sheet while `analyze_table` is on (it reads the whole file); with
   the tool off it gets the whole text. A sheet too big for the context is attached with its preview

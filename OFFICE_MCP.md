@@ -370,7 +370,7 @@ dedicated account for untrusted data. A small model may stop early or choose inc
 
 ## Access and files
 
-- In Settings → Tools the admin can disable individual entries marked **Office MCP**.
+- In Settings → Tools and web search the admin can disable individual entries marked **Office MCP**.
   Members need uploads and the corresponding tool names allowed in their account limits or their role.
   These tools are separate from the custom Python plugins in the data folder. They start enabled for unrestricted
   accounts. Their names are reserved when loading custom plugins.
@@ -494,7 +494,7 @@ operation runs. For example, `edit_word` with `find` and `replace_with` replaces
   pages. A PDF output filename also selects a single PDF unless explicitly overridden.
   Incompatible options fail before saving. Supply both `find` and `replace_with` for Word
   replacements. To delete matching text, use classic replace with an empty replacement.
-- **Permissions** stay with the [older names](#tool-catalog) in Settings → Tools and in member limits. A tool shows
+- **Permissions** stay with the [older names](#tool-catalog) in Settings → Tools and web search and in member limits. A tool shows
   only the fields and choices that the account may use.
 
 Use the classic tools for several changes in one call, previews of edits, a header below row 1,

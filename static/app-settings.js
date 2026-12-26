@@ -22,11 +22,10 @@ function openPane(name, enter = true) {
   store.set("llm_settings_pane", name);
 }
 function openSettings(pane = "") {
-  $("braveKey").value = "";
   settingsLoading("Loading settings…");
   openSheet("settings");
   openPane(pane || store.get("llm_settings_pane", "general"), !!pane);
-  loadMe().then(() => { applyPermissions(); renderAccount(); if (isAdmin()) loadSearchSettings(); });
+  loadMe().then(() => { applyPermissions(); renderAccount(); if (canAdminister()) loadServerSettings(); });
 }
 // Opens another sheet from Settings. Only one shows at a time; Back on it returns to Settings as it was.
 function fromSettings(open) {
@@ -82,7 +81,7 @@ $("assistantsBtn").onclick = () => fromSettings(openAssistants);
 
 async function refreshEngineSettings() {
   await loadInfo(() => {
-    if (isAdmin() && $("settings").open) loadSearchSettings();
+    if (canAdminister() && $("settings").open) loadServerSettings();
   });
 }
 
@@ -136,16 +135,16 @@ $("perfApply").onclick = async () => {
 
 function settingsLoading(message, retry = false) {
   $("perf").hidden = $("braveForm").hidden = !!message;
-  for (const box of $("settings").querySelectorAll(".settingsLoad")) {
+  for (const box of document.querySelectorAll(".settingsLoad")) {
     box.hidden = !message;
     box.replaceChildren();
     if (message) box.append(Object.assign(document.createElement("p"), {className: "note", textContent: message}));
-    if (retry) box.append(btn("Retry", loadSearchSettings));
+    if (retry) box.append(btn("Retry", loadServerSettings));
   }
 }
 
 let settingsRequest = 0;
-async function loadSearchSettings() {
+async function loadServerSettings() {
   const request = ++settingsRequest;
   settingsLoading("Loading settings…");
   try {
@@ -199,10 +198,10 @@ $("draftOn").onchange = async () => {
     await api("/app/v1/settings", { method: "POST", body: JSON.stringify({ draft: $("draftOn").checked }) });
     engineChanging("restarting", refreshEngineSettings);
   } catch (e) { say(e.message); }
-  loadSearchSettings();
+  loadServerSettings();
 };
 function showBraveKey(saved) {
-  $("braveStatus").textContent = saved ? "Key saved. Web search uses Brave." : "No key saved. Web search uses DuckDuckGo.";
+  $("braveStatus").textContent = saved ? "Brave" : "DuckDuckGo";
   $("braveKey").placeholder = saved ? "Enter a replacement key" : "Optional";
   $("braveRemove").hidden = !saved;
   $("braveSave").textContent = saved ? "Replace key" : "Save key";
@@ -226,6 +225,10 @@ async function saveBraveKey(key) {
   finally { input.disabled = false; updateKeyActions(); }
 }
 $("braveKey").oninput = updateKeyActions;
+$("toolsPanel").addEventListener("close", () => {
+  $("braveKey").value = "";
+  updateKeyActions();
+});
 $("braveForm").onsubmit = e => {
   e.preventDefault();
   const key = $("braveKey").value.trim();

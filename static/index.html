@@ -191,8 +191,7 @@
         <h3 id="toolSettings">Tools and data</h3>
         <section class="cells" aria-labelledby="toolSettings">
           <button type="button" class="row nav" id="kbBtn" hidden>Knowledge base</button>
-          <button type="button" class="row nav" id="toolsBtn" data-admin hidden>Tools</button>
-          <button type="button" class="row nav" data-pane="web" data-admin hidden>Web search and key</button>
+          <button type="button" class="row nav" id="toolsBtn" data-admin hidden>Tools and web search</button>
           <button type="button" class="row nav" data-pane="database" data-admin hidden>SQL Server</button>
         </section>
         <h3 id="serverSettings">Server</h3>
@@ -305,23 +304,6 @@
           </details>
         </div>
 
-        <div data-view="web" data-title="Web search and key" hidden>
-          <h3>Web search</h3>
-          <div class="settingsLoad" role="status"></div>
-          <form id="braveForm" hidden>
-            <section class="cells">
-              <label class="row stack"><span>Brave Search API key</span>
-                <input id="braveKey" type="password" autocomplete="off" aria-describedby="braveStatus"></label>
-              <button id="braveSave" class="row action" type="submit" disabled>Save key</button>
-              <button id="braveRemove" class="row action danger" type="button" hidden>Remove saved key</button>
-            </section>
-            <p class="note" role="status" id="braveStatus"></p>
-          </form>
-          <h3>This page</h3>
-          <section class="cells"><label class="row stack"><span>API key</span>
-            <input id="apiKey" type="password" autocomplete="off" placeholder="if the server needs one"></label></section>
-        </div>
-
         <div data-view="database" data-title="SQL Server" hidden>
           <form id="dbForm" hidden>
             <section class="cells">
@@ -395,7 +377,21 @@ GRANT SELECT ON dbo.Customers TO llm_reader;</pre>
           </div>
         </div>
 
-        <div data-view="account" data-title="Account" hidden><div id="account"></div></div>
+        <div data-view="account" data-title="Account" hidden>
+          <div id="account"></div>
+          <details id="accountAdvanced" class="more" hidden>
+            <summary>Advanced</summary>
+            <form id="browserKeyForm">
+              <section class="cells">
+                <label class="row stack"><span>API key for this browser</span>
+                  <input id="apiKey" type="password" autocomplete="off" aria-describedby="browserKeyHint" required></label>
+                <button id="browserKeySave" class="row action" type="submit" disabled>Save browser key</button>
+                <button id="browserKeyClear" class="row action danger" type="button" hidden>Clear browser key</button>
+              </section>
+              <p class="note" id="browserKeyHint">Usually you can leave this blank. A saved key selects the account for chat requests in this browser. Changes reload the page.</p>
+            </form>
+          </details>
+        </div>
 
         <div data-view="about" data-title="About" hidden>
           <div class="hero"><svg class="mark" aria-hidden="true" viewBox="0 0 46 48"><path fill-rule="evenodd" d="M12 5h22a12 12 0 0 1 12 12v9a12 12 0 0 1-12 12H20L8 48l2-10A12 12 0 0 1 0 26v-9A12 12 0 0 1 12 5ZM9 21.5a3.5 3.5 0 1 0 7 0 3.5 3.5 0 1 0-7 0M19.5 21.5a3.5 3.5 0 1 0 7 0 3.5 3.5 0 1 0-7 0M30 21.5a3.5 3.5 0 1 0 7 0 3.5 3.5 0 1 0-7 0"/></svg><strong id="appVersion">LLM Server</strong></div>
@@ -412,9 +408,23 @@ GRANT SELECT ON dbo.Customers TO llm_reader;</pre>
 
 <dialog id="toolsPanel" class="sheet" aria-labelledby="toolsTitle">
   <div class="panel">
-    <div class="head"><button id="toolsClose" class="round close" type="button" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button><h2 id="toolsTitle">Tools</h2>
+    <div class="head"><button id="toolsClose" class="round close" type="button" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button><h2 id="toolsTitle">Tools and web search</h2>
       <div class="end"><button id="toolsReload" class="round" type="button" title="Read the tools folder again" aria-label="Reload"><svg class="icon" aria-hidden="true"><use href="#i-retry"/></svg></button></div></div>
     <div class="body">
+      <div class="settingsLoad" role="status"></div>
+      <form id="braveForm" hidden>
+        <details id="webSearch" class="more">
+          <summary class="row">Web search<span class="value" id="braveStatus" role="status"></span></summary>
+          <section class="cells">
+            <label class="row stack"><span>Brave Search API key</span>
+              <input id="braveKey" type="password" autocomplete="off" aria-describedby="braveHint"></label>
+            <button id="braveSave" class="row action" type="submit" disabled>Save key</button>
+            <button id="braveRemove" class="row action danger" type="button" hidden>Remove saved key</button>
+          </section>
+          <p class="note" id="braveHint">Save a Brave key to use Brave Search for everyone with web access. Without a key, searches use DuckDuckGo.</p>
+        </details>
+      </form>
+      <h3>Tools</h3>
       <p class="note">Chat automatically offers the model every enabled tool the user may access. Choose what a member or a role may use in Users.</p>
       <div id="toolsList" class="cells"></div>
       <p class="note">Apps can request these tools with <code>server_tools</code>. Add your own: put a Python file in the tools folder

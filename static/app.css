@@ -496,6 +496,9 @@ details.more { margin-top: 20px; }
 details.more > summary { width: fit-content; padding: 6px 16px; text-wrap: pretty; color: var(--accent); font-size: .9375rem; font-weight: 500; }
 details.more > summary + * { margin-top: 8px; }
 #settings details.more > summary { min-height: var(--hit); align-content: center; }
+#webSearch { margin-top: 0; }
+#webSearch > summary { width: 100%; background: var(--cell); border-radius: 14px; color: var(--text); }
+#webSearch > summary::after { flex: none; margin-left: 0; }
 .ranSql { margin-top: 10px; }
 .ranSql > summary { padding: 0; color: var(--muted); font-size: .875rem; }
 .lead { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px; margin: 0 16px 8px; }

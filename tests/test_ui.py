@@ -367,6 +367,7 @@ def test_member_sees_limited_page(browser, make_server):
     assert vis == {"web": False, "thinking": False, "attachBtn": False, "docs": True}
     setting(pg, "account")
     pg.wait_for_selector("#account:has-text('Signed in as maria')")  # filled in after Settings opens
+    assert pg.is_hidden("#accountAdvanced")
     pg.click("#settingsBack")
     assert pg.is_visible("#usageBtn") and pg.locator("#settings [data-admin]:visible").count() == 0
     assert pg.locator(".settingsNav h3:visible").all_inner_texts() == ["Chat", "Activity and support"]
@@ -391,6 +392,10 @@ def test_settings_groups_follow_access(browser, make_server):
     pg.wait_for_selector("#perfParallel")
     groups = pg.locator(".settingsNav h3:visible")
     assert groups.all_inner_texts() == ["Chat", "Tools and data", "Server", "Activity and support"]
+    assert pg.locator(".settingsNav .row:visible").all_inner_texts()[1:] == [
+        "General", "Answers", "Instructions and style", "Knowledge base", "Tools and web search", "SQL Server",
+        "Models", "Performance", "Users", "Apps and devices", "Usage", "Self-check", "About"]
+    assert pg.locator(".settingsNav .body").evaluate("e => e.scrollHeight <= e.clientHeight")
     close_settings(pg)
 
     # A remembered admin page must close if the account can no longer access it.
@@ -3455,12 +3460,23 @@ def test_admin_web_key_requires_explicit_changes(browser, make_server):
     s = make_server("--model", "echo")
     pg = page(browser, s, width=375)
     ready(pg)
-    setting(pg, "web")
+    pg.wait_for_function("myTools.length > 0")
+    pg.route("**/api/tools", lambda r: r.fulfill(status=503, json={"detail": "Tools offline"}))
+    setting(pg, "#toolsBtn")
+    pg.wait_for_selector('#toolsList :text("Tools offline")')
+    sync_api.expect(pg.locator("#braveStatus")).to_have_text("DuckDuckGo")
+    pg.click("#webSearch summary")
     pg.fill("#braveKey", "test-only-key")
     pg.press("#braveKey", "Enter")
     pg.wait_for_selector("#braveRemove:visible", timeout=3000)
     assert s.get("/api/settings").json()["brave_key_set"]
+    assert pg.inner_text("#braveStatus") == "Brave"
+    assert pg.evaluate("localStorage.getItem('llm_apiKey')") is None
     assert pg.input_value("#braveKey") == ""
+    pg.fill("#braveKey", "test-replacement-key")
+    assert pg.is_disabled("#braveRemove")
+    pg.click("#braveSave")
+    sync_api.expect(pg.locator("#braveKey")).to_have_value("")
     pg.press("#braveKey", "Enter")
     pg.click("#braveRemove")
     answer_question(pg, "Cancel")
@@ -3469,6 +3485,61 @@ def test_admin_web_key_requires_explicit_changes(browser, make_server):
     answer_question(pg, "Remove")
     pg.wait_for_selector("#braveRemove", state="hidden")
     assert not s.get("/api/settings").json()["brave_key_set"]
+    assert pg.inner_text("#braveStatus") == "DuckDuckGo" and not pg.errors
+
+
+def test_browser_key_changes_only_on_confirmation(browser, make_server):
+    s = make_server("--model", "echo")
+    member = s.post("/api/users", json={"username": "reader", "password": "reader-password"}).json()
+    key = s.post("/api/keys", json={"name": "Browser", "user": member["id"]}).json()["key"]
+    pg = page(browser, s)
+    ready(pg)
+    setting(pg, "account")
+    pg.click("#accountAdvanced summary")
+    pg.fill("#apiKey", "sk-local-invalid")
+    pg.click("#browserKeySave")
+    answer_question(pg, "OK")
+    pg.fill("#apiKey", key)
+    pg.click("#browserKeySave")
+    pg.wait_for_selector('dialog.alert:has-text("reader")')
+    answer_question(pg, "Cancel")
+    assert pg.evaluate("!headers().Authorization && !localStorage.getItem('llm_apiKey')")
+    pg.click("#browserKeySave")
+    with pg.expect_navigation():
+        pg.click('dialog.alert button:text-is("Save and reload")')
+    ready(pg)
+    setting(pg, "account")
+    pg.wait_for_selector("#account:has-text('Signed in as reader')")
+    assert pg.is_hidden("#connectBtn") and pg.is_hidden("#toolsBtn")
+    pg.click("#accountAdvanced summary")
+    assert pg.input_value("#apiKey") == ""
+    assert pg.evaluate("headers().Authorization") == "Bearer " + key
+    pg.click("#browserKeyClear")
+    with pg.expect_navigation():
+        pg.click('dialog.alert button:text-is("Clear and reload")')
+    ready(pg)
+    setting(pg, "account")
+    pg.wait_for_selector("#connectBtn")
+    assert pg.evaluate("localStorage.getItem('llm_apiKey')") is None
+    assert len(s.get("/api/keys").json()["keys"]) == 1 and not pg.errors
+
+
+def test_revoked_browser_key_can_be_cleared(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    pg.evaluate("localStorage.setItem('llm_apiKey', 'sk-local-revoked')")
+    pg.reload()
+    ready(pg)
+    setting(pg, "account")
+    pg.wait_for_selector("#browserKeyClear")
+    assert pg.is_hidden("#modelsBtn2")
+    pg.click("#browserKeyClear")
+    with pg.expect_navigation():
+        pg.click('dialog.alert button:text-is("Clear and reload")')
+    ready(pg)
+    setting(pg, "performance")
+    pg.wait_for_selector("#perfParallel")
+    assert not pg.errors
 
 
 def test_users_retry_does_not_offer_stale_roles(browser, make_server):
