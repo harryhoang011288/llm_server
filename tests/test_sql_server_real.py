@@ -306,6 +306,7 @@ def test_names_of_people_in_a_search(shop, tmp_path):
           f"INSERT dbo.Staff(FirstName,LastName,Title) VALUES (N'Hà',N'Lê Thu',N'Sales manager'),(N'Đức',N'{sql_lookup.legacy('Võ')}',N'Trưởng phòng'),(N'Mỹ',N'{sql_lookup.legacy('Trương')}',NULL),(N'50%',N'[off]_now',NULL),(NULL,N'Nguyễn Văn',NULL),(N'',N'',N'')",
           "CREATE TABLE dbo.NhaCungCap(Ma int PRIMARY KEY, TenNCC nchar(60) COLLATE Latin1_General_BIN, ThanhPho nvarchar(40))",
           "INSERT dbo.NhaCungCap VALUES (1,N'Công ty Giấy Bãi Bằng',N'Phú Thọ'),(2,N'Vinamilk',N'Hồ Chí Minh')",
+          "INSERT dbo.NhaCungCap SELECT TOP (60) 2+ROW_NUMBER() OVER(ORDER BY object_id),N'Công ty An Phát',N'Huế' FROM sys.all_objects",
           "GRANT SELECT ON dbo.Staff TO reader", "GRANT SELECT ON dbo.NhaCungCap TO reader")
     database = SqlServer(str(tmp_path))
     database.save(given(shop, tables=["dbo.Staff", "dbo.NhaCungCap", "dbo.Customers", "dbo.Orders"]))
@@ -315,13 +316,13 @@ def test_names_of_people_in_a_search(shop, tmp_path):
                 ("Lê Thu Hà salary", "", "Hà Lê Thu"), ("lương le thu ha", "", "Hà Lê Thu"), ("Hà Lê Thu", "", "Hà Lê Thu"), ("Thu Hà Lê salary", "What does Lê Thu Hà earn?", "Hà Lê Thu"),
                 ("VO DUC facebook", "", "Đức Võ"), ("Võ Đức", "", "Đức Võ"), ("truong my", "", "Mỹ Trương"), ("Trương Mỹ sinh năm nào", "", "Mỹ Trương"), ("công ty giấy bãi bằng địa chỉ", "", "Công ty Giấy Bãi Bằng"), ("Nguyễn Văn Ánh", "", "Nguyễn Văn Ánh"),
                 ("smith and sons ltd", "", "Smith and Sons"), ("50% [off]_now", "", "50% [off]_now"), ("O'Brien '); DROP TABLE dbo.Staff --", "", None),
-                ("Vinamilk stock price", "", None), ("Nguyễn Văn Cừ street", "", None), ("weather Phú Thọ", "", None), ("giấy bãi bằng địa chỉ", "Địa chỉ Công ty Giấy Bãi Bằng?", "Công ty Giấy Bãi Bằng"), ("công ty là gì", "Địa chỉ Công ty Giấy Bãi Bằng?", None),
+                ("Vinamilk stock price", "", None), ("Nguyễn Văn Cừ street", "", None), ("weather Phú Thọ", "", None), ("giấy bãi bằng địa chỉ", "Địa chỉ Công ty Giấy Bãi Bằng?", "Công ty Giấy Bãi Bằng"), ("công ty giấy bãi bằng", "So sánh công ty An Phát và công ty giấy Bãi Bằng", "Công ty Giấy Bãi Bằng"), ("công ty là gì", "Địa chỉ Công ty Giấy Bãi Bằng?", None),
                 ("sales manager salary", "Lê Thu Hà", None), ("", "", None)]:
             found = database.knows(search, question)
             if (found and sql_server.words(found)) != (name and sql_server.words(name)):
                 wrong.append((search, name, found))
         assert not wrong
-        admin(shop, "INSERT dbo.NhaCungCap SELECT TOP (200000) 9+ROW_NUMBER() OVER(ORDER BY a.object_id),CONCAT(N'Công ty ',a.name),N'Huế' FROM sys.all_columns a CROSS JOIN sys.all_objects b")
+        admin(shop, "INSERT dbo.NhaCungCap SELECT TOP (200000) 99+ROW_NUMBER() OVER(ORDER BY a.object_id),CONCAT(N'Công ty ',a.name),N'Huế' FROM sys.all_columns a CROSS JOIN sys.all_objects b")
         start = time.monotonic()
         assert database.knows("Lê Thu Hà salary", "What does Lê Thu Hà earn?") and time.monotonic() - start < lookups.NAME_SECONDS / 2
         print(f"200,000 names in {time.monotonic() - start:.2f} s")

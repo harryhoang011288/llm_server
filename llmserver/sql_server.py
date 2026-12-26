@@ -287,9 +287,9 @@ class Session:
             for columns in people(t):
                 both = ",N' ',".join(map(quoted, columns))
                 name = f"LTRIM(RTRIM({both if len(columns) == 1 else f'CONCAT({both})'}))"
-                found.append(f"SELECT TOP (50) CAST({name} AS nvarchar(200)) COLLATE DATABASE_DEFAULT AS n FROM {quoted(t.schema)}.{quoted(t.name)} WHERE LEN({name}) BETWEEN 5 AND 200"
+                found.append(f"SELECT DISTINCT TOP (50) CAST({name} AS nvarchar(200)) COLLATE DATABASE_DEFAULT AS n FROM {quoted(t.schema)}.{quoted(t.name)} WHERE LEN({name}) BETWEEN 5 AND 200"
                              + "".join(f" AND LEN({quoted(c)})>0" for c in columns) + f" AND CHARINDEX(N' ',{name})>0 AND CHARINDEX({plain(name)},{plain('%s')})>0")
-        return [n for n, in self.rows(f"SELECT DISTINCT n FROM ({' UNION ALL '.join(found)}) q", [text] * len(found))] if found else []
+        return [n for n, in self.rows(f"SELECT n FROM ({' UNION '.join(found)}) q", [text] * len(found))] if found else []
 
     def described(self, tables):
         """The tables with the few texts that a column holds, such as Paid and Unpaid. A filter is right more often with them."""
