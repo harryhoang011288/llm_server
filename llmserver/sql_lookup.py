@@ -262,6 +262,10 @@ class Lookup:
             self.args = args = {**args, "by": self.grouping(args)}
         if args["operation"] in ("total", "group") and args.get("column") in (None, "", "*"):
             self.args = {**args, "column": self.amount(args)}
+        if args["operation"] in ("total", "top", "rows") and args.get("period"):
+            dates = self.dates()
+            if dates and dates[0] not in {c[0] for c in self.conditions}:       # "this year" must not become every year
+                raise ValueError(f'period is for group only. For one year or month, put it in where, such as "{self.source.header[dates[0]]} = {dt.date.today().year}"')
         self.limit = max(1, min(int(args.get("limit") or SHOWN), MOST))
         self.file = bool(args.get("excel"))
         self.descending = args.get("order") != "asc"
@@ -404,7 +408,8 @@ class Lookup:
         if not period and self.source.fields[by].column.kind == "date":
             period = "day"
         inner, outer = self.select.measure(func, i)
-        what = f"{func} of {self.source.header[i]}" if i is not None else "rows"
+        counted = f"rows of {self.source.name}"      # 370 lines of bills are not 370 bills
+        what = f"{func} of {self.source.header[i]}" if i is not None else counted
         title = self.source.header[by] + (f" ({period})" if period else "")
         label, named = (self.select.period(by, period), None) if period else self.label(by)
         keys = f"{label} AS k"
@@ -427,10 +432,10 @@ class Lookup:
         groups, count, total = rows[0][3], rows[0][4], rows[0][5]
         shown = rows[-self.limit:] if time else rows[:self.limit]
         if self.file:
-            self.save([title, what, "rows"], [[name(r[0]), cell_of(r[1]), r[2]] for r in rows], groups)
+            self.save([title, what, counted], [[name(r[0]), cell_of(r[1]), r[2]] for r in rows], groups)
         self.cut_off(by, period)
         width = 3 if i is not None else 2       # how many rows is said once
-        text = f"{self.head(count)}\n\n" + md_table([title, what, "rows"][:width], [[name(r[0]), self.figure(func, i, r[1]), f"{r[2]:,}"][:width] for r in shown])
+        text = f"{self.head(count)}\n\n" + md_table([title, what, counted][:width], [[name(r[0]), self.figure(func, i, r[1]), f"{r[2]:,}"][:width] for r in shown])
         if groups > len(shown):
             self.notes.append(f"showing {len(shown)} of {groups:,} groups")
         return text + (f"\n\nAll groups together: {text_of(total)}" if total is not None else "")
@@ -461,15 +466,15 @@ class Lookup:
         rows = self.rows(f"SELECT TOP ({IN_FILE}) k,a,GROUPING(a),{outer},COUNT_BIG(*) FROM {parts} GROUP BY GROUPING SETS ((k,a),(k)) ORDER BY k")
         if len(rows) == IN_FILE:
             raise ValueError("too many groups. Filter them in where")
-        column = None if named is not None else self.source.fields[across].column
+        column, time = None if named is not None else self.source.fields[across].column, bool(period) and self.args.get("order") != "desc"
         heads, lines, count = [text_of(a, column) or "(empty)" for a in found], {}, 0
         for k, a, together, value, n in rows:
             line = lines.setdefault(name(k), {})
             line["All" if together else text_of(a, column) or "(empty)"] = value
             count += n if together else 0
         order = sorted(lines.items(), key=lambda x: (x[1]["All"] is not None, x[1]["All"] or 0), reverse=self.descending) \
-            if not period or self.args.get("order") else list(lines.items())
-        shown = order[-self.limit:] if period and not self.args.get("order") else order[:self.limit]
+            if not time else list(lines.items())
+        shown = order[-self.limit:] if time else order[:self.limit]
         columns = [title, *heads, "All"]
         if self.file:
             self.save(columns, [[k, *(cell_of(line.get(h)) for h in columns[1:])] for k, line in order], len(order))

@@ -275,6 +275,20 @@ def test_the_amount_can_stand_in_the_wrong_place(args):
     assert "SUM(v)" in looked_up(operation="group", table="Orders", by="CustomerId", **args)[2][0]
 
 
+def test_a_period_is_not_dropped():
+    for operation in ("top", "total", "rows"):
+        with pytest.raises(ValueError, match="put it in where, such as \"OrderDate = 20"):
+            looked_up(operation=operation, table="Orders", column="Total", function="sum", period="year")
+    assert looked_up(operation="top", table="Orders", column="Total", period="year", where="OrderDate = 2026")
+
+
+def test_a_year_alone_is_a_filter_on_the_date():
+    lookup = looked_up(operation="total", table="Orders", where="2026")[0]
+    assert [(lookup.source.header[c[0]], c[1]) for c in lookup.conditions][0][0] == "OrderDate"
+    with pytest.raises(ValueError, match="can't read the condition"):
+        looked_up(operation="total", table="Customers", where="2026")
+
+
 def test_an_amount_is_not_guessed():
     two = ORDERS._replace(columns=(*ORDERS.columns, Column("Fee", "money")))
     with pytest.raises(ValueError, match='such as "column": "Total". Amounts: Total, Fee'):
