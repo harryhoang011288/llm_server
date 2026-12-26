@@ -88,6 +88,36 @@ def test_where_the_table_is():
         saved(xlsx([["Tên", None, "Ghi chú"], ["An", "x", "y"], ["Bình", "z", "x"]]), sort_by="Tên")
 
 
+def csv(rows):
+    return "\n".join(",".join("" if v is None else str(v) for v in row) for row in rows).encode()
+
+
+NAMES, LAST = ["Chi nhánh", "Doanh thu", "Chi phí"], ["Tổng cộng", 6000, 2100]
+MONTHS = [["Hà Nội", 1000, 500], ["Huế", 2000, 700], ["Hà Nội", 3000, 900]]
+COMPANY, TITLE = ["CÔNG TY TNHH ABC"], ["BÁO CÁO DOANH THU THÁNG 3/2026"]
+
+
+@pytest.mark.parametrize("save", [xlsx, csv])
+@pytest.mark.parametrize("rows", [
+    [NAMES, *MONTHS, LAST], [TITLE, NAMES, *MONTHS, LAST], [COMPANY, TITLE, NAMES, *MONTHS, LAST],
+    [COMPANY, TITLE, [], NAMES, *MONTHS, LAST, [], [None, None, "Hà Nội, ngày 31 tháng 3"], ["Người lập", None, "Giám đốc"]],
+    [NAMES, *MONTHS, [], LAST], [[], NAMES, *MONTHS[:2], [], MONTHS[2], [], LAST],
+], ids=["plain", "title", "two titles", "signatures", "blank row above the total", "groups"])
+def test_the_chat_tool_finds_the_table_too(rows, save):
+    """It took the title for the header and answered "no numbers in that column", or refused the blank rows."""
+    raw = save(rows)
+    file = SimpleNamespace(files=[SimpleNamespace(name="Report." + save.__name__, read=lambda: raw)])
+    text = analyze_table.run(dict(operation="total", column="Doanh thu"), file)
+    assert "3 rows" in text and "**6,000**" in text and "INCOMPLETE" not in text, text
+    text = analyze_table.run(dict(operation="group", by="Chi nhánh", column="Doanh thu"), file)
+    assert "| Hà Nội | 4,000 | 2 |" in text and "| Huế | 2,000 | 1 |" in text, text
+
+
+@pytest.mark.parametrize("above", [[], [[]], [TITLE], [TITLE, []]])
+def test_two_tables_on_a_sheet_are_not_added_up(above):
+    assert "INCOMPLETE: separated tables" in ask(xlsx([*above, NAMES, *MONTHS, [], NAMES, *MONTHS]), operation="total", column="Doanh thu")
+
+
 FORMULAS = [["Hàng", "SL", "Giá", "Tiền"], ["Bút", 10, 5000, "=B2*C2"], ["Vở", 4, 12000, "=B3*C3"], ["Tổng", None, None, "=SUM(D2:D3)"]]
 
 

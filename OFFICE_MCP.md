@@ -138,6 +138,11 @@ try “Show rows here where Units > 5” or “Cho mình xem các dòng có Unit
 “Show total Units by Region after a 12% increase” and “Tổng Units theo Region sau khi
 tăng 12%” return projected group totals. These questions leave the attachment unchanged.
 
+Ask for one figure in your own words: “Tổng doanh thu trong file này là bao nhiêu?”, “What is
+the average unit price?” or “What would the total be if Sales rose 10%?”. Capitals don't
+matter, but use the whole name of the column. If your question has a condition, such as “Tổng
+doanh thu của Hà Nội”, the model answers it with **analyze_table**.
+
 For a dropdown, give a range and quote each item, as in “Add a dropdown to C2:C20
 with "New", "Done".” or “Tạo danh sách thả xuống cho C2:C20 gồm "Mới", "Xong".”
 Use “Highlight rows in red where Units > 5” or “Tô vàng cả dòng khi Units > 20”.

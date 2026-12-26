@@ -159,6 +159,11 @@ def _is_name(name):
     return not (_JOINED.search(low) or name.isascii() and _JOINED_PLAIN.search(low) or _NO_NAME.fullmatch(low))
 
 
+def names_someone(end, text):
+    """"cho Minh" is about a person and "for US" about a country, "cho mình" and "for us" are polite. Capitals alone tell."""
+    return not text.isupper() and bool(re.search(r"\b(?:Anh|Em|Minh|Chi|Chị|US)\b", end))
+
+
 def _frame(text):
     """(start, end) of a question without its polite words."""
     low = _lower(text)
@@ -169,9 +174,7 @@ def _frame(text):
     start, end = len(low) - len(low.lstrip(" ,.:")), len(low.rstrip(" .!?"))
     while m := lead.match(low, start):
         start = m.end()
-    # "cho Anh biết": a capital letter makes it a person.
-    while (m := tail.search(low[start:end])) and (
-            text.isupper() or not re.search(r"\b(?:Anh|Em|Minh|Chi|Chị)\b", text[start+m.start():end])):
+    while (m := tail.search(low[start:end])) and not names_someone(text[start+m.start():end], text):
         end = start + m.start()
     return start, end
 

@@ -22,7 +22,7 @@ _NUMBERING = re.compile(r"(?i)stt|tt|số thứ tự|no\.?|#|id|(?:mã|code)\b.*
 def _metadata(file, current="", prior=""):
     """(sheets, columns and numeric columns of the sheet in question, column names of all sheets).
     Only inspect small originals. Never expand a whole workbook for a hint."""
-    from office_tools import analyze_table as table
+    from office_tools import _area, analyze_table as table
 
     data = file.read()
     if file.name.lower().endswith((".xlsx", ".xlsm")):
@@ -50,7 +50,7 @@ def _metadata(file, current="", prior=""):
         sheets = []
         rows, _ = table._rows_from_csv(decode_text(data))
         headers = _names(rows[:11])
-    if not rows or table._header(rows) != 0:
+    if not rows or _area.header(rows) != 0:
         return sheets, [], [], headers
     header = list(rows[0])
     while header and header[-1] is None:
@@ -67,9 +67,10 @@ def _metadata(file, current="", prior=""):
 
 
 def _names(rows):
-    from office_tools.analyze_table import _header
+    from office_tools._area import area
 
-    return [v for v in rows[_header(rows)] if isinstance(v, str) and len(v.strip()) > 1] if rows else []
+    found = area(rows)
+    return [name for name in found.names if len(name) > 1] if found else []
 
 
 def _enum(field, names):
