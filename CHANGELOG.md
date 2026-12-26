@@ -24,6 +24,7 @@
 - Read “5 triệu”, “500k” and “5 million” in filters of Excel and CSV files. The request came back with “Write the amount with all its digits”.
 - Hand a request such as “Give me a file with the 5 lowest prices” to the chat. The answer was “Specify the exact Excel action and target”.
 - Finish a comparison after one failed question to the tables. One try was left after an error, so the figure of the second quarter was missing.
+- Answer everybody who connects in the moment before an update takes over. A request that was still on its way got cut off.
 - Keep the **SQL** button on while the server starts again after an update.
 
 ## [1.1.0](https://github.com/harryhoang011288/llm_server/releases/tag/v1.1.0) — 2026-12-26

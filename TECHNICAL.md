@@ -2675,7 +2675,7 @@ notes and the recent unsummarized turns are unchanged.
    creates its own socket helper under its virtual account. The installer monitors cancellation
    through an authenticated loopback connection, so Winsock never has to transfer a listener to
    the administrator. Desktop mode uses a private pipe or Unix socket.
-   `Door.pause` finishes pending accepts. The server retires keep-alives and checks requests through final
+   `Door.pause` finishes pending accepts. The server retires keep-alives, waits up to a second for the first request of a new connection, and checks requests through final
    delivery, durable runs and both schedulers. On timeout, incompatible protocol or lost contact before
    acknowledgement, release the helper and keep the existing server. See [update limits](INSTALL.md#live-upgrade-limits).
    New connections wait in the OS backlog. The replacement inherits the listeners but does not accept until

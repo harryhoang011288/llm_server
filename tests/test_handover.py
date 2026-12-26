@@ -140,6 +140,32 @@ def test_no_request_fails_while_servers_are_replaced(make_server):
     assert not visitors.failed, visitors.failed[:3]
 
 
+def test_a_visitor_who_just_connected_is_answered(make_server):
+    """The request of a connection from the moment before the switch was still on its way when the server closed it."""
+    s = make_server("--model", "echo", name="live")
+    body = json.dumps({"messages": [{"role": "user", "content": "hi"}]}).encode()
+    request = b"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(body) + body
+    silent = socket.create_connection(("127.0.0.1", s.port), timeout=20)        # such as one that a browser opens in advance
+    visitors, held = [], []
+    installer = threading.Thread(target=lambda: held.append(hold(s)))
+    installer.start()
+    while not handover.read(str(s.dir / "logs")).get("held"):
+        visitors.append(socket.create_connection(("127.0.0.1", s.port), timeout=20))
+        time.sleep(0.02)
+    taken = time.time()
+    for visitor in visitors[-10:]:
+        visitor.sendall(request)
+    installer.join(30)
+    assert held == [True] and time.time() - taken < 6
+    s.stop()
+    new = make_server("--model", "echo", name="live", port=s.port)
+    release(new)
+    answers = [visitor.recv(65536) for visitor in visitors[-10:]]
+    assert all(answer.startswith(b"HTTP/1.1 200") for answer in answers), answers
+    for visitor in (silent, *visitors):
+        visitor.close()
+
+
 def test_an_update_that_goes_back_keeps_the_port_too(make_server):
     old = make_server("--model", "echo", name="live")
     assert hold(old)
