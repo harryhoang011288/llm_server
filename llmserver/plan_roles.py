@@ -5,6 +5,8 @@ import json
 import re
 import time
 
+from .plan_requirements import routing_text
+
 
 _PAIR = re.compile(r"([^\W\d_][\w-]{0,31})\s*[:=]\s*([+-]?\d{1,15}(?:\.\d{1,8})?)")
 _ORDER = re.compile(
@@ -137,7 +139,7 @@ def select_roles(prompt, mode, edited=False):
     target = None if edited else label_target(prompt)
     if target:
         return Roles(False, True, target)
-    text = prompt[:6000].casefold()
+    text = routing_text(prompt[:6000])
     research = bool(_RESEARCH.search(text))
     analysis = _ANALYZE.findall(text)
     multi = bool(_MULTI.search(text) or len(analysis) > 1 or

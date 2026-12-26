@@ -4,6 +4,22 @@ import json
 import re
 
 
+_NO_WEB = re.compile(r"\b(?:(?:do not|don['’]t|never) (?:search(?: the web| online)?|look up online|use the web)|"
+                     r"no web(?: search)?|without (?:web(?: search)?|search(?:ing the web)?)|"
+                     r"không (?:tìm(?: kiếm)?|tra cứu) (?:trên web|trực tuyến))\b", re.I)
+_WEB = re.compile(r"\b(?:search the web|look up online|online research|tìm trên web|tra cứu trực tuyến)\b", re.I)
+
+
+def web_intent(text):
+    if _NO_WEB.search(text):
+        return "excluded"
+    return "required" if _WEB.search(text) else "allowed"
+
+
+def routing_text(text):
+    return _NO_WEB.sub(" ", text).casefold()
+
+
 _JSON = re.compile(
     r"\b(?:json only|only (?:valid )?json|(?:return|give|output|produce|write|reply|respond) "
     r"(?:(?:in|with|as) )?(?:valid )?json(?=\s*(?:[.!?,:]|$|with\b|only\b))|"
@@ -57,6 +73,46 @@ def _unique_object(pairs):
     return obj
 
 
+def strict_json(text):
+    return json.loads(text, parse_constant=_reject_constant, object_pairs_hook=_unique_object)
+
+
+# Validate a bounded structural subset locally. Never resolve references, execute
+# caller-supplied regular expressions or expand recursive/combinatorial schemas.
+_STRUCTURAL = frozenset("title description type enum const properties required additionalProperties "
+                        "minProperties maxProperties items minItems maxItems minLength maxLength "
+                        "minimum maximum exclusiveMinimum exclusiveMaximum".split())
+
+
+def _structural(schema, depth=0):
+    if isinstance(schema, bool):
+        return True
+    if depth > 16 or not isinstance(schema, dict) or schema.keys() - _STRUCTURAL:
+        return False
+    properties = schema.get("properties", {})
+    return (isinstance(properties, dict) and all(_structural(v, depth + 1) for v in properties.values())
+            and all(_structural(schema[k], depth + 1) for k in ("items", "additionalProperties") if k in schema))
+
+
+def format_validator(fmt):
+    if not fmt or fmt.get("type") == "text":
+        return None
+    if fmt.get("type") == "json_object":
+        return lambda obj: isinstance(obj, dict)
+    schema = fmt.get("json_schema", {}).get("schema")
+    try:
+        if _structural(schema) and len(json.dumps(schema)) <= 16384:
+            from jsonschema import Draft202012Validator, SchemaError
+            try:
+                Draft202012Validator.check_schema(schema)
+            except SchemaError:
+                return None
+            return Draft202012Validator(schema).is_valid
+    except (ImportError, RecursionError, ValueError):
+        pass
+    return None
+
+
 @dataclass(frozen=True)
 class Requirements:
     json_output: bool = False
@@ -69,7 +125,7 @@ class Requirements:
 
     def json_issues(self, text):
         try:
-            data = json.loads(text, parse_constant=_reject_constant, object_pairs_hook=_unique_object)
+            data = strict_json(text)
         except _DuplicateKey:
             return ["Use each JSON key only once per object."]
         except (ValueError, RecursionError):
@@ -106,6 +162,17 @@ class Requirements:
                 if not any(line == label or line.partition(":")[0].rstrip(" *_") == label for line in lines):
                     notes.append(f"Requested section {i} is missing.")
         return notes
+
+
+def set_bullets(text, count):
+    """Replace the one explicit count, leaving examples in code fences alone."""
+    if not count or not requirements(text).bullets:
+        return text
+    spans = [m.span() for m in _FENCE.finditer(text)]
+    for match in _BULLETS.finditer(text):
+        if not any(a <= match.start() < b for a, b in spans):
+            return text[:match.start(1)] + str(count) + text[match.end(1):]
+    return text
 
 
 def requirements(prompt):

@@ -134,17 +134,18 @@ def register(app, deps):
                 raise HTTPException(status_code=503, detail="Plan preview unavailable")
             plan = result.plan
             return {**plan_frame(plan["plan"]), "available": plan["available"], "steps": plan["steps"],
-                    "mode": mode, "usage": result.stats.get("usage")}
+                    "mode": mode, "bullets": plan.get("bullets", 0), "usage": result.stats.get("usage")}
 
         if req.stream:
             async def events(pieces):
-                sample = Sample(started) if mode else None
+                sample = Sample(started, mode) if mode else None
                 actions = []
                 stats, ok = {}, False
                 try:
                     yield frame("run.started", role="assistant")
                     if mode:
-                        yield frame("plan.mode", planning_mode=mode, estimate_ms=estimate)
+                        yield frame("plan.mode", planning_mode=mode, estimate_ms=estimate,
+                                    approved=bool(req.approved_plan), plan_specialists=req.plan_specialists)
                     async for item in pieces:
                         piece = item.data
                         if item.kind == Kind.DRAFT:  # only the page shows drafts: apps get the checked answer
