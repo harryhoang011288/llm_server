@@ -1588,9 +1588,14 @@ their columns and links; from about 3,000 characters on, only the names, and `de
   (`Lookup.say()`), since the 4B made amounts a thousand times larger when it changed the commas itself. When not every group is shown,
   those that are get a total of their own. Notes under a result say what goes wrong otherwise: a quarter that the filter cuts off, bills
   counted without a look at their status, the way from a customer to the orders.
-- **Names stay inside:** a name that a filter found in a naming column (`Customers.Name`) isn't sent to a search engine in the same reply,
-  unless the member's words ask for the web (`ToolContext.inside`, `lookups.WebSearch`). The 4B searched the web for an employee's salary.
-  A search before the first question to the database isn't held back: the server doesn't know the name yet.
+- **Names stay inside:** the 4B searched the web for an employee's salary, often before it looked in the tables. So `WebSearch.known()`
+  (`lookups.py`) asks the database first (`SqlServer.knows()`): one `SELECT` over the columns that name people and companies (`people()`,
+  by the names of tables and columns), whether a full name of two words or more is in the search or the question. SQL Server compares
+  without accents and capitals, and the search is held back when it has most words of the name, in any order. The model reads why,
+  and to look with `query_database`. A part of a name that a filter found in such a column is held back too, in the same reply
+  (`ToolContext.inside`). The search goes out when the latest message asks for the web (`ASKED`), and when the database gives no answer
+  within `NAME_SECONDS`; it isn't asked again for `QUIET` seconds then, so that a server that is off doesn't slow down every search. For
+  somebody who may not ask the database nothing is checked, since a search held back would tell them that the name is in it.
 - **The login** is checked when it is saved and before every question (`Session.writes()`): a right on the server, the database or a picked table
   that isn't on the list of harmless ones (`READING`), or a role such as `db_datawriter`, refuses it. The rest is in depth: only picked
   tables are named, the transaction is rolled back, a question ends after 20 s, on SQL Server too, and waits 5 s at most for a lock.
@@ -3133,10 +3138,10 @@ and token counts as an order of size. Speed without tools: §22.
 
 **Questions about SQL Server tables** (§9.5), measured on 2026-12-26 with the same model and engine on GitHub's Windows machines
 (4 vCPU) and SQL Server 2025 LocalDB. `tools/benchmark_database.py` makes up a shop of 420 orders with English tables (`Orders`,
-`Customers`) and Vietnamese ones (`HoaDon`, `KhachHang`), and asks through the chat page's request: 16 chats in each language, 34
+`Customers`) and Vietnamese ones (`HoaDon`, `KhachHang`), and asks through the chat page's request: 17 chats in each language, 36
 questions. An answer is right when it holds the known figures and names, and none of the known wrong ones.
 
-| Round | Right | What went wrong. Fixed for the next round, but for the web search |
+| Round | Right | What went wrong |
 |---|---|---|
 | 1 | 17 of 29 | Amounts in the wrong field, numbers for names, no way from the customer to the orders, overdue bills with the paid ones, wrong quarters, empty replies |
 | 2 | 23 of 29 | "This year" dropped, the last order not the newest, a bare year as a filter, 2 empty replies, overdue bills |
@@ -3144,8 +3149,11 @@ questions. An answer is right when it holds the known figures and names, and non
 | 4 | 33 of 33 | One answer put a $ in front of the amounts |
 | 5 | 29 of 32 | A `SELECT` inside the filter, a table of 40 rows typed into `make_file` for more than ten minutes, overdue bills listed instead of counted |
 | 6 | 25 of 29 | `Count` as a column, Đà Nẵng for "can tho", a total asked for without saying of what, the web searched for an employee before the tables |
-| 7, the finished version | 32 of 34 | The web searched for the employee before the tables. Once the database didn't answer; a connection is tried twice since then |
+| 7 | 32 of 34 | The web searched for the employee before the tables. Once the database didn't answer; a connection is tried twice since then |
+| 8, names looked up first | 33 of 36 | The largest single line for the product that sold most, overdue bills with the paid ones, a comparison of quarters given up after a wrong filter |
 
+- **Names and the web:** in rounds 1, 3, 6 and 7 the web was searched for the employee whose salary was asked. Since names are looked up first
+  and the model is told where people are, no answer of round 8 did, nor any of 24 more about an employee's or a customer's details.
 - **Rounds:** the temperature is 0.7, so the same questions go another way each time: expect a wrong answer now and then, and check
   a figure that matters. Questions that a round didn't reach aren't counted.
 - **Time:** one to four minutes for an answer on this processor, about two and a half on average.
