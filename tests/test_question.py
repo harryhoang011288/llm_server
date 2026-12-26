@@ -70,6 +70,17 @@ def test_a_filter_in_the_words_of_sql():
         "", operation="total", column="Revenue", where="(Branch = N'Huế') and (Product = 'Book')")[1]
 
 
+@pytest.mark.parametrize("where,total", [
+    ("Customer = 'Smith and Sons'", 10), ("Customer = 'Black or White' and Amount > 5", 40), ("Customer = 'R&D; Co'", 50), ("Customer = 'O''Brien'", 20), ("Customer = O'Brien", 20),
+    ("(Customer = Huế (cũ))", 30), ("Note = 'between 5 and 6'", 10), ("Amount between 20 and 40 and Region != North", 60), ("Day between '2026-02-01' and '2026-03-31'", 50),
+    ("Region like 'Nor%'", 40), ("Note is null", 30), ("Note IS NOT NULL", 120), ("Region in ('North', 'East')", 90)])
+def test_names_and_forms_that_a_filter_has_to_know(where, total):
+    rows = ["Customer,Region,Amount,Note,Day", "Smith and Sons,North,10,between 5 and 6,2026-01-05", '"O\'Brien",South,20,late,2026-02-05', "Huế (cũ),North,30,,2026-03-05",
+            "Black or White,South,40,a=b,2026-04-05", "R&D; Co,East,50,new,2026-05-05"]
+    file = SimpleNamespace(name="s.csv", read=lambda: "\n".join(rows).encode())
+    assert f"**{total}**" in analyze_table.run(dict(operation="total", column="Amount", where=where), SimpleNamespace(files=[file], typed_text=""))
+
+
 def test_a_column_that_is_not_there_is_no_other_one():
     """Asked for 2026, a file with 2025 answered with that year's figures."""
     table = SimpleNamespace(header=["Region", "2025", "Order ID", "Q1 sales", "Revenue"])

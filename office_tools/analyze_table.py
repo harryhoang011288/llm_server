@@ -448,11 +448,31 @@ _NOT |= {b: a for a, b in _NOT.items()}
 _QUOTED = r"""(?<![\w'"])(?:'(?:[^']|'')*'|"[^"]*")(?!\w)"""
 
 
+_BETWEEN = re.compile(r"(?<![\w.])(\[[^\]]+\]|(?!(?:and|or)\b)[\w.]+(?: (?!(?:and|or)\b)[\w.]+)*?)\s+between\s+(.+?)\s+and\s+(.+?)(?=\s+and\s|;|$)", re.I)
+
+
+def _tidied(where):
+    """The forms of SQL that models use, written like the ones that a filter knows."""
+    where = re.sub(r"(?i)(?:\bis\s+not|(?:!=|<>))\s+null\b", " is not empty", where)
+    where = re.sub(r"(?i)(?:\bis|=)\s+null\b", " is empty", where)
+    where = re.sub(r"(?i)\bnot\s+like\s+N?'%([^%_']+)%'", r"not contains '\1'", where)
+    where = re.sub(r"(?i)\blike\s+N?'%([^%_']+)%'", r"contains '\1'", where)
+    where = re.sub(r"(?i)\blike\s+N?'([^%_']+)%'", r"starts with '\1'", where)
+    for m in [*_BETWEEN.finditer(_masked(where))][::-1]:        # not the one in 'between 5 and 6'
+        name, low, high = (where[slice(*m.span(n))] for n in (1, 2, 3))
+        where = f"{where[:m.start()]}{name} >= {low} and {name} <= {high}{where[m.end():]}"
+    return where
+
+
+def _masked(where):
+    return re.sub(_QUOTED, lambda m: "\x02" * len(m[0]), where)
+
+
 def ungrouped(where):
     """(Status = 'Paid') and (Total > 5) -> Status = 'Paid' and Total > 5. The conditions all have to hold, so brackets around
     them say nothing. Those of a list, of a name or behind a quotation mark stay."""
     where = re.sub(r"(?i)^\s*where\s+(?=\S+\s*[=<>!(])", "", re.sub(rf"{_QUOTED}|(?<![\w'])N(?=')", lambda m: "" if m[0] == "N" else m[0], where))      # N'Huế'
-    masked = re.sub(_QUOTED, lambda m: "\x02" * len(m[0]), where)
+    masked = _masked(where)
     opened, gone = [], set()
     for i, c in enumerate(masked):
         if c == "(":
@@ -471,15 +491,19 @@ def parse_where(t: Table, where):
     if not where:
         return []
     if isinstance(where, list):
-        parts = [ungrouped(str(p)) for p in where]
+        parts = [_tidied(ungrouped(str(p))) for p in where]
     else:
-        parts = re.split(r"(?i)\s+and\s+|;|&&", ungrouped(str(where)))
+        whole, parts, start = _tidied(ungrouped(str(where))), [], 0
+        for m in re.finditer(r"(?i)\s+and\s+|;|&&", _masked(whole)):       # not the one in 'Smith and Sons'
+            parts.append(whole[start:m.start()])
+            start = m.end()
+        parts.append(whole[start:])
     conds = []
     for part in parts:
         p = part.strip()
         if not p:
             continue
-        if re.search(r"(?i)\s+or\s+", p) and not re.search(r"(?i)\s+in\s+", p):
+        if re.search(r"(?i)\s+or\s+", _masked(p)) and not re.search(r"(?i)\s+in\s+", p):
             raise ValueError("'or' isn't supported in where; use 'Column in A, B' or call the tool twice")
         low = p.lower()
         names = {h.lower() for h in t.header}
@@ -493,7 +517,7 @@ def parse_where(t: Table, where):
                     named = low[:k].strip(" '\"`[]") in names
                     hits.append((not named, -k if named else k, -len(text), k, text, op))
         if not hits:
-            raise ValueError(f"can't read the condition {p!r}; write it like 'Region = North' or 'Amount > 1000'")
+            raise ValueError(f"can't read the condition {p!r}; write it like 'Region = North' or 'Amount > 1000', and a name with 'and' in it in quotation marks")
         *_, k, text, op = min(hits)
         name = p[:k].strip()
         if (negated := re.match(r"(?i)not\s+(?=\S)", name)) and name.strip("'\"`[]").lower() not in names:      # not Status = 'Paid'
@@ -501,7 +525,8 @@ def parse_where(t: Table, where):
                 raise ValueError(f"can't read the condition {p!r}; write it without not")
             name, op = name[negated.end():], _NOT[op]
         col = find_col(t, name.strip("'\"`[]"), "the column in where")
-        val = p[k + len(text):].strip().strip("'\"`")
+        val = p[k + len(text):].strip()
+        val = val[1:-1].replace("''", "'") if op != "in" and op != "nin" and re.fullmatch(r"'(?:[^']|'')*'", val) else val.strip("'\"`")
         conds.append((col, op, val))
     return conds
 

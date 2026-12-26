@@ -25,7 +25,6 @@ ACROSS = 12
 CELL, LONG = 200, 4000    # characters of a text in the chat, and in a file
 YES_NO = {**dict.fromkeys(("1", "yes", "true", "y", "có", "đúng", "rồi"), 1), **dict.fromkeys(("0", "no", "false", "n", "không", "sai", "chưa"), 0)}
 # "Order date between 2026-01-01 and 2026-01-31"
-BETWEEN = re.compile(r"(?<![\w.])(\[[^\]]+\]|(?!(?:and|or)\b)[\w.]+(?: (?!(?:and|or)\b)[\w.]+)*?)\s+between\s+(.+?)\s+and\s+(.+?)(?=\s+and\s|;|$)", re.I)
 # Whole numbers that name something are written without separators: 2026, not 2,026.
 NAMES = re.compile(r"(?:(?<![^\W_])|(?<=[a-z])(?=[A-Z]))(?:id|no|nr|code|year|zip|phone|ma|so|nam|mã|số|năm)(?![^\W\d_])", re.I)
 # Where a new line starts in a statement that a person reads, but not inside 'a text' or [a name]
@@ -45,17 +44,6 @@ def legacy(text):
             c = unicodedata.normalize("NFC", "".join(p for p in parts if p not in TONES)) + tone
         out.append(c)
     return "".join(out)
-
-
-def tidy(where):
-    """Writes the forms of SQL that models use like the ones that a filter knows."""
-    where = re.sub(r"'(?:[^']|'')*'", lambda m: re.sub(r"(?i)\s+(and|or)\s+", "\x01\\1\x01", m[0]), where)  # 'Smith and Sons'
-    where = re.sub(r"(?i)(?:\bis\s+not|(?:!=|<>))\s+null\b", " is not empty", where)
-    where = re.sub(r"(?i)(?:\bis|=)\s+null\b", " is empty", where)
-    where = re.sub(r"(?i)\bnot\s+like\s+N?'%([^%_']+)%'", r"not contains '\1'", where)
-    where = re.sub(r"(?i)\blike\s+N?'%([^%_']+)%'", r"contains '\1'", where)
-    where = re.sub(r"(?i)\blike\s+N?'([^%_']+)%'", r"starts with '\1'", where)
-    return BETWEEN.sub(r"\1 >= \2 and \1 <= \3", where)
 
 
 INNER = re.compile(r"""(?is)(?<![\w.\[\]"])(?!not\b)[\w.\[\]"]+\s+in\s*\(\s*select\s+(?:distinct\s+)?[\w.\[\]"]+\s+from\s+([\w.\[\]"]+)\s+where\s+"""
@@ -116,7 +104,7 @@ def unjoined(where, tables):
 
 def cleaned(value):
     """A value of a filter: without control characters, which would cut the statement short."""
-    text = value.replace("\x01", " ").replace("''", "'").strip()
+    text = value.replace("''", "'").strip()
     return unicodedata.normalize("NFC", "".join(c for c in text if unicodedata.category(c) != "Cc"))
 
 
@@ -344,7 +332,7 @@ class Lookup:
         self.select = Select(source)
         if where := self.whole(unjoined(linked(dated(ungrouped(str(args.get("where") or "").strip()))), tables)):
             try:
-                self.conditions = parse_where(source, tidy(source.plain(where)))
+                self.conditions = parse_where(source, source.plain(where))
             except ValueError as exc:
                 raise ValueError(str(exc).replace("ambiguous", "unclear")) from None
             for condition in self.conditions:
