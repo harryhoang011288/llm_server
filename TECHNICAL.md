@@ -3058,10 +3058,10 @@ questions. An answer is right when it holds the known figures and names, and non
 | 1 | 17 of 29 | Amounts in the wrong field, numbers for names, no way from the customer to the orders, overdue bills with the paid ones, wrong quarters, empty replies |
 | 2 | 23 of 29 | "This year" dropped, the last order not the newest, a bare year as a filter, 2 empty replies, overdue bills |
 | 3 | 29 of 31 | The total of two years under one year's months, amounts a thousand times larger in Vietnamese |
-| 4 | ROUND4 |
+| 4 | 30 of 30 | One answer put a $ in front of amounts that have no currency |
 
 - **Rounds:** questions that a round didn't reach, since the next one had started, aren't counted. Temperature 0.7, so another run differs a little.
-- **Time:** TIME on this processor, thinking included.
+- **Time:** one to four minutes for an answer on this processor, about two on average.
 - **Not measured:** a 9B model, more than five tables at once, and tables with names that say nothing.
 
 ---
