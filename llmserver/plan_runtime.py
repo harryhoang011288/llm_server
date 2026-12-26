@@ -7,10 +7,11 @@ import threading
 import time
 
 from .chat_tools import LOOKUPS, exact
+from .plan_requirements import routing_text
 
 
 def task_type(text):
-    text = text.casefold()
+    text = routing_text(text)
     for name, pattern in (
         ("file", r"\b(?:export|xlsx|pptx|powerpoint|excel|docx|xuất|trình chiếu)\b"),
         ("research", r"\b(?:research|web|sources?|search|documents?|news|nghiên cứu|nguồn|tìm|tài liệu)\b"),

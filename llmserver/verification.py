@@ -9,7 +9,7 @@ import httpx
 from .builtin_tools import calculate
 from .office_intent import action_text
 from .plan_evidence import evidence_report
-from .plan_requirements import format_validator, requirements, strict_json
+from .plan_requirements import format_validator, requirements, strict_json, web_intent
 from .tool_routing import _latest
 
 
@@ -108,14 +108,15 @@ class AnswerCheck:
         event = piece.get("search", {})
         self.files.extend(f["name"] for f in event.get("files", []) if f.get("name") and f.get("url"))
         name = event.get("tool") or event.get("kind")
+        goal = f"{name}#{event['step_id']}" if event.get("step_id") else name
         if event.get("status") == "error":
-            self.failed.add(name)
+            self.failed.add(goal)
         elif event.get("status") == "done":
-            self.failed.discard(name)
-            if event.get("outcome") == "insufficient":
-                self.missing.add(name)
-            elif event.get("retry"):
-                self.missing.discard(name)
+            self.failed.discard(goal)
+            if event.get("outcome") in ("insufficient", "partial"):
+                self.missing.add(goal)
+            elif event.get("retry") or event.get("step_id"):
+                self.missing.discard(goal)
             if event.get("summary"):
                 self.results.append(event["summary"][:350])
                 if name == "convert_units" and " = " in event["summary"]:
@@ -193,7 +194,7 @@ class AnswerCheck:
         _, flags = evidence_report(self, text)
         notes.extend(flags)
         if not self.looked:
-            if re.search(r"\b(?:search the web|look up online|cite (?:your |the )?sources|tìm trên web|trích dẫn nguồn)\b", prompt):
+            if web_intent(prompt) == "required" or re.search(r"\b(?:cite (?:your |the )?sources|trích dẫn nguồn)\b", prompt):
                 notes.append("No sources were retrieved for the requested lookup.")
             return notes
         if not self.sources:

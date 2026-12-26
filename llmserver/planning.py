@@ -7,11 +7,10 @@ from dataclasses import dataclass
 from .backends import text_only
 from .chat_tools import LOOKUPS, about
 from .office_intent import action_text
-from .plan_requirements import requirements
+from .plan_requirements import requirements, routing_text, set_bullets, web_intent
 from .verification import arithmetic
 
 
-NO_WEB = re.compile(r"\b(?:do not search|no web|without (?:web|search)|không (?:tìm|tra cứu) trên web)\b", re.I)
 _INSTRUCTIONS = (
     "Create a public task plan. Return ONLY a JSON array of 1 to 4 short action labels "
     "in the user's language. Use one step for simple requests. No answers, explanations, private "
@@ -107,7 +106,7 @@ def choose_mode(messages, mode, files=False, review=False):
     """Auto is a local decision. Do not spend a generation deciding whether to plan."""
     if mode != "auto":
         return mode
-    text = request_text(messages).casefold()
+    text = routing_text(request_text(messages))
     simple = "standard" if review else "fast"
     if re.search(r"\b(?:long[- ]form|long (?:answer|article|story|essay|report)|detailed (?:guide|tutorial|report)|"
                  r"bài viết dài|hướng dẫn chi tiết|(?:\d{3,}|\d{1,3}(?:[,.]\d{3})+)[ -]?(?:words?|từ)|"
@@ -225,7 +224,8 @@ class PlanOptions:
         """Bind display actions only to tools actually offered this round."""
         vi = bool(re.search(r"[đăâêôơưạ-ỹ]|\b(tính|hãy|dịch|và|là|cho|của)\b", question.casefold()))
         text = question.casefold()
-        output = output_labels(requirements(question), vi)
+        requested = requirements(question)
+        output = output_labels(requested, vi)
         if output:
             prepare, answer, verify = output
         else:
@@ -240,7 +240,7 @@ class PlanOptions:
                 if not output or (len(label.split()) > 1 and label.casefold() not in
                                   {"write the answer", "answer the question", "check the request",
                                    "trả lời yêu cầu", "trả lời câu hỏi"}):
-                    answer = label
+                    answer = set_bullets(label, requested.bullets)
             elif tool in tools or (tool == "prepare" and not actions and not gap):
                 actions.append(f"[{tool}] {label}")
         if not gap:
@@ -251,7 +251,7 @@ class PlanOptions:
                 actions.insert(int(bool(actions and actions[0].startswith("[prepare]"))),
                                "[search_documents] " + ("Tìm tài liệu liên quan" if vi else "Find relevant passages"))
             if ("web_search" in tools and "web_search" not in names and
-                    re.search(r"\b(?:search the web|online research|tìm trên web|tra cứu trực tuyến)\b", text)):
+                    web_intent(text) == "required"):
                 actions.insert(int(bool(actions and actions[0].startswith("[prepare]"))),
                                "[web_search] " + ("Tra cứu nguồn trực tuyến" if vi else "Find online sources"))
             if ("make_file" in tools and not any(about(n).saves for n in names) and
@@ -261,7 +261,7 @@ class PlanOptions:
                 actions.append("[make_file] " + ("Tạo tệp để tải xuống" if vi else "Create the downloadable file"))
         # Preserve explicitly distinct lookups while removing redundant steps.
         actions = list(dict.fromkeys(actions))
-        if NO_WEB.search(text):
+        if web_intent(text) == "excluded":
             actions = [a for a in actions if not a.startswith("[web_search]")]
         if self.scores and len(self.scores) > 1:
             positions = [i for i, a in enumerate(actions) if a[1:].partition("]")[0] in self.scores]
@@ -313,7 +313,18 @@ def approved_steps(rows):
     return tuple(steps)
 
 
-def with_plan(messages, steps, approved=False):
+def approved_count(steps, original):
+    """Only explicitly approved output steps may override the user's exact total."""
+    if not steps or not original:
+        return 0
+    counts = {requirements(step).bullets for step in steps if step.startswith(("[answer]", "[verify]"))}
+    changed = counts - {0, original}
+    if len(changed) > 1:
+        raise ValueError("Use one bullet count for the answer and its check.")
+    return next(iter(changed), 0)
+
+
+def with_plan(messages, steps, approved=False, bullets=0):
     """Keep suggestions out of saved history, tool routing and privileged instructions."""
     if not steps:
         return messages
@@ -330,6 +341,8 @@ def with_plan(messages, steps, approved=False):
              "Suggested task steps. Adapt to the original request and results. ") +
             "Do not repeat the plan. Never claim a tool ran or a file exists without a result. "
             "Use the requested language and format. Steps: " + json.dumps(steps, ensure_ascii=False))
+    if approved and bullets:
+        note += f" The approved total of {bullets} bullet points supersedes the original count."
     content = last["content"]
     if isinstance(content, list):
         content = [{"type": "text", "text": note}, *content]

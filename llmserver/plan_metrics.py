@@ -27,7 +27,7 @@ class Sample:
         event = piece.get("search")
         if event and event["status"] != "searching" and not event.get("reused"):
             self.tools += 1
-            self.successes += int(event["status"] == "done" and event.get("outcome") != "insufficient"
+            self.successes += int(event["status"] == "done" and event.get("outcome") not in ("insufficient", "partial")
                                   and (event["kind"] == "tool" or bool(event.get("results"))))
         if piece.get("stage") == "waiting":
             self.waiting = True

@@ -4,6 +4,22 @@ import json
 import re
 
 
+_NO_WEB = re.compile(r"\b(?:(?:do not|don['’]t|never) (?:search(?: the web| online)?|look up online|use the web)|"
+                     r"no web(?: search)?|without (?:web(?: search)?|search(?:ing the web)?)|"
+                     r"không (?:tìm(?: kiếm)?|tra cứu) (?:trên web|trực tuyến))\b", re.I)
+_WEB = re.compile(r"\b(?:search the web|look up online|online research|tìm trên web|tra cứu trực tuyến)\b", re.I)
+
+
+def web_intent(text):
+    if _NO_WEB.search(text):
+        return "excluded"
+    return "required" if _WEB.search(text) else "allowed"
+
+
+def routing_text(text):
+    return _NO_WEB.sub(" ", text).casefold()
+
+
 _JSON = re.compile(
     r"\b(?:json only|only (?:valid )?json|(?:return|give|output|produce|write|reply|respond) "
     r"(?:(?:in|with|as) )?(?:valid )?json(?=\s*(?:[.!?,:]|$|with\b|only\b))|"
@@ -146,6 +162,17 @@ class Requirements:
                 if not any(line == label or line.partition(":")[0].rstrip(" *_") == label for line in lines):
                     notes.append(f"Requested section {i} is missing.")
         return notes
+
+
+def set_bullets(text, count):
+    """Replace the one explicit count, leaving examples in code fences alone."""
+    if not count or not requirements(text).bullets:
+        return text
+    spans = [m.span() for m in _FENCE.finditer(text)]
+    for match in _BULLETS.finditer(text):
+        if not any(a <= match.start() < b for a, b in spans):
+            return text[:match.start(1)] + str(count) + text[match.end(1):]
+    return text
 
 
 def requirements(prompt):

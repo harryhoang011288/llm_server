@@ -134,7 +134,7 @@ def register(app, deps):
                 raise HTTPException(status_code=503, detail="Plan preview unavailable")
             plan = result.plan
             return {**plan_frame(plan["plan"]), "available": plan["available"], "steps": plan["steps"],
-                    "mode": mode, "usage": result.stats.get("usage")}
+                    "mode": mode, "bullets": plan.get("bullets", 0), "usage": result.stats.get("usage")}
 
         if req.stream:
             async def events(pieces):

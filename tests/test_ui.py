@@ -2741,6 +2741,15 @@ def test_plan_editor_approval_and_modes(browser, make_server):
     pg.reload()
     ready(pg)
     assert pg.input_value("#planningMode") == "standard" and pg.is_checked("#reviewPlan")
+    pg.fill("#input", "Summarize caching in 2 bullets.")
+    pg.press("#input", "Enter")
+    pg.wait_for_selector("#planEditor[open]")
+    pg.locator('#planRows [data-tool="answer"] input').fill("Write 3 bullet points")
+    assert "asked for 2" in pg.inner_text("#planCount")
+    assert "Approve 3 bullets" in pg.inner_text("#approvePlan")
+    pg.locator('#planRows [data-tool="verify"] input').fill("Check 4 bullets")
+    assert pg.is_disabled("#approvePlan")
+    pg.click("#cancelPlan")
     assert not pg.errors
 
 

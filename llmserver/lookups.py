@@ -10,7 +10,8 @@ from .chat_tools import about
 from .grounding import (MUCH_CONTEXT, compact_passage, compact_sources, evidence_budget, focused_sources, local_query,
                         missing_evidence, select_evidence, source_excerpt)
 from .library import NAMED, NOTES, PART, READ_SECONDS, flowing, is_table, pages, portions
-from .planning import NO_WEB, request_text
+from .planning import request_text
+from .plan_requirements import web_intent
 from .sql_server import Unavailable, folded, words as named
 from .verification import visible_answer
 from .websearch import PAGES_TEXT, plan_queries, web_search
@@ -73,7 +74,7 @@ class WebSearch(Lookup):
 
     @staticmethod
     def offered(reply):
-        return bool(reply.web and not (reply.policy and not reply.approved and NO_WEB.search(reply.question_text)))
+        return bool(reply.web and not (reply.policy and web_intent(reply.question_text) == "excluded"))
 
     @property
     def database(self):
@@ -216,6 +217,25 @@ class SearchDocuments(Lookup):
                                       "Do not invent a citation."), results
 
 
+def coverage(previous, document, total, start, end, size):
+    """Merge actual ranges. Starting near the end cannot fill an earlier hole."""
+    previous = previous or {}
+    identity = dict(document=document, total=total, part_size=size)
+    spans = []
+    if all(previous.get(k) == v for k, v in identity.items()):
+        spans.extend(previous["ranges"])
+    if 1 <= start <= end <= total:
+        spans.append([start, end])
+    merged = []
+    for a, b in sorted(spans):
+        if merged and a <= merged[-1][1] + 1:
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+    next_part = merged[0][1] + 1 if merged and merged[0][0] == 1 else 1
+    return dict(identity, ranges=merged, next_part=next_part if next_part <= total else None)
+
+
 class ReadDocument(Lookup):
     name = "read_document"
     whole = True
@@ -252,32 +272,51 @@ class ReadDocument(Lookup):
         ctx = ctx if isinstance(ctx, int) and ctx > 0 else 16_384
         room = ctx - min(reply.opts.get("max_tokens") or 512, ctx // 4) - estimate_tokens(reply.msgs, {"tools": reply.own + reply.client_tools})
         room = max(room - 300, 400) // max(1, together)   # tokens for this result
+        chunk = min(PART, max(2000, (ctx - 1200) * 2))
+        previous = next((s.coverage for s in reply.graph.steps if s.id == event.get("step_id")), None) if reply.graph else None
+
+        def covered(total, end):
+            data = coverage(previous, doc["id"], total, value.start, end, chunk)
+            if reply.policy:
+                event["coverage"] = data
+            return data["next_part"]
+
         if len(whole) <= room * 5 // 2 and value.start == 1:
+            covered(1, int(bool(whole.strip())))
             return f"{title}, the whole document:\n{whole}", [source]
         if is_table(doc):
             lines = whole.split("\n")
             top = "\n".join(lines[:30])[:room * 2]
+            covered(1, int(top == whole))
             return (f"{title}, a table of about {len(lines):,} lines. Its first ones:\n{top}\n\nUse analyze_table for figures about "
                     "all rows, or for the rows that match something."), [source]
-        parts = portions(flow, min(PART, max(2000, (ctx - 1200) * 2)))
+        parts = portions(flow, chunk)
         total, notes, end, n = len(parts), [], monotonic() + READ_SECONDS, value.start - 1
         if n >= total:
+            covered(max(1, total), 0)
             return f"{title} has only {total} parts.", [source]
         size = max(100, min(800, (room - 100) // (total - n)))   # tokens of notes on one part
         request = request_text(reply.messages)[-1500:]
-        while n < total and (not notes or monotonic() < end) and size * (len(notes) + 1) <= room and not reply.cancel.is_set():
+        while n < total and (n == value.start - 1 or monotonic() < end) and size * (len(notes) + 1) <= room and not reply.cancel.is_set():
             first, last, text = parts[n]
             n += 1
             yield {"search": {**event, "status": "searching", "part": f"{n} of {total}"}}
             said = self.take_notes([{"role": "system", "content": NOTES.format(i=n, n=total, request=request)},
                                     {"role": "user", "content": source_excerpt(text)}], size)
-            if said and said.strip(".* ") != "NOTHING":
+            if not said:
+                n -= 1
+                break
+            if said.strip(".* ") != "NOTHING":
                 notes.append(f"Part {n}{pages(first, last)}:\n{said}")
-            elif said:
+            else:
                 notes.append(f"Part {n}{pages(first, last)}: nothing about the request.")
+        next_part = covered(total, n)
+        source["passage"] = "\n\n".join(notes)[:1800]
         done = f"notes from all {total} parts" if n == total and value.start == 1 else f"notes from parts {value.start} to {n} of {total}"
-        more = (f"\n\nParts {n + 1} to {total} are not read yet. Say so in the answer. To go on, call read_document with from_part={n + 1}."
-                if n < total else "")
+        if not notes:
+            done = "no usable notes"
+        more = (f"\n\nPart {next_part} is not read yet. Say so in the answer. To go on, call read_document with from_part={next_part}."
+                if next_part else "")
         return f"{title}, {done}:\n" + "\n\n".join(notes) + more, [source]
 
     def take_notes(self, messages, size):

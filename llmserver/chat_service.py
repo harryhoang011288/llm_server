@@ -12,6 +12,7 @@ from . import state as shared
 from .admission import estimate_tokens
 from .generation import Generation, GenerationError
 from .plan_runtime import Strategies, task_type
+from .plan_requirements import web_intent
 from .plan_roles import label_target
 from .plan_store import Checkpoint, PlanStore
 from .planning import PlanOptions, approved_steps, choose_mode, request_text
@@ -253,6 +254,10 @@ class GenerationService:
             names = await asyncio.to_thread(context.allowed_collections)
             kb_colls = names if req.knowledge_base is True else [c for c in req.knowledge_base if c in names]
         srv_tools = context.server_tools_for(req.server_tools)
+        if (req.task_plan and req.planning_mode and not follow_up and not summary and msgs
+                and web_intent(request_text(msgs)) == "excluded"):
+            req.web_search = False
+            srv_tools = [t for t in srv_tools or () if t.requires != "web"]
         if req.database_only and not summary and not any(t.name == "query_database" for t in srv_tools):
             raise GenerationError(403, "SQL mode needs the SQL Server tables, but they aren't connected or this account may not ask them. "
                                        "Switch SQL off to go on.")

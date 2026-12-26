@@ -101,9 +101,10 @@ class Checkpoint:
         self.locked = set()
         self.cancelled = set()
         self.graph = None
+        self.bullets = 0
 
     def save(self):
-        self.store.save(self.token, self.owner, dict(scope=self.scope,
+        self.store.save(self.token, self.owner, dict(scope=self.scope, bullets=self.bullets,
                         steps=[asdict(s) for s in self.graph.steps], locked=sorted(self.locked),
                         cancelled=sorted(self.cancelled), records=self.records))
 
@@ -117,8 +118,13 @@ class Checkpoint:
             self.save()
 
     def result(self, step, event, content, *, office_data=None):
-        if step.state == "done":
-            self.records[step.id] = dict(event=event, text=str(content)[:6000], ts=time.time())
+        if step.state in ("done", "partial"):
+            ts = time.time()
+            if step.coverage and (prior := self.records.get(step.id)):
+                ts = prior["ts"]  # continuing a read cannot refresh the oldest evidence
+                event = {**event, "results": (prior["event"]["results"] + event["results"])[-8:]}
+                content = prior["text"][:3000] + "\n" + str(content)
+            self.records[step.id] = dict(event=event, text=str(content)[:6000], ts=ts)
             if office_data is not None:  # bounded, structured inputs for a later Office step
                 self.records[step.id]["office_data"] = office_data
         self.save()
@@ -131,6 +137,7 @@ class Checkpoint:
         data = self.store.read(self.token, self.owner)
         if data["scope"] != self.scope:
             raise ToolProtocolError("The request, files or document access changed. Start a new plan.")
+        self.bullets = data.get("bullets", 0)
         self.records = data["records"]
         self.locked, self.cancelled = set(data["locked"]), set(data["cancelled"])
         graph.steps = [Step(**row) for row in data["steps"]]
@@ -160,8 +167,14 @@ class Checkpoint:
         for s in sorted(graph.steps, key=lambda x: level(x.tool)):
             if any(p.id in invalid for p in graph.prerequisites(s.tool)):
                 invalid.add(s.id)
+            if s.id not in invalid and s.coverage and s.id in self.records and s.state != "done":
+                s.state = "pending"
+                continue
             if s.id in invalid or s.state != "done":
                 self.records.pop(s.id, None)
+                s.coverage = None
+                if s.id in invalid and s.id not in self.cancelled:
+                    s.subject = ""
                 if s.id in self.cancelled:
                     s.state = "skipped"
                 elif s.id in self.locked:
