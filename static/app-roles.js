@@ -111,7 +111,7 @@ async function renderRoles() {
   try { usersData = await api("/app/v1/users"); } catch (e) { box.textContent = e.message; return; }
   for (const r of usersData.roles) {
     const l = r.limits, off = [["web", "web search"], ["docs", "Docs"], ["uploads", "uploads"], ["thinking", "thinking"]].filter(([k]) => !l[k]);
-    box.appendChild(listRow({ picture: "people", name: r.name, open: () => roleForm(r),
+    box.appendChild(listRow({ name: r.name, open: () => roleForm(r),
       detail: [memberCount(r.members), l.messages_per_day && `${l.messages_per_day} messages a day`,
         l.tokens_per_day && `${fmtK(l.tokens_per_day)} tokens a day`, ...off.map(([, name]) => "no " + name), l.database && usersData.database && "SQL Server tables",
         r.manages.documents.length && "manages documents", r.manages.members.length && "manages members"].filter(Boolean).join(" · ") }));

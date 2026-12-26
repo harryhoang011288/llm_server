@@ -2287,8 +2287,9 @@ SF Symbols. The rules that keep new parts in line:
 - **Translucent glass** (`.glass`) is only for what floats over the chat: the header's buttons, the message
   box, menus and questions. The messages scroll under these bars; `app-experience.js` measures them into
   `--head` and `--foot`.
-- **Icons** are `<symbol>`s at the top of `index.html`, used with `icon("name")` in scripts. An icon alone on
-  a button needs a label (`iconBtn`).
+- **Icons** are `<symbol>`s at the top of `index.html`, used with `icon("name")` in scripts. A button or menu item
+  has words or an icon, never both. An icon alone on a button needs a label (`iconBtn`). What says something else
+  than the words stays beside them: the small arrow of what opens a menu or a page, a tick, a person's initial.
 - **Sheets** (`app-sheets.js`) are `<dialog class="sheet">`: a window on a computer, from the bottom edge on
   a phone, where a pull down on the title closes them. One shows at a time: a row in Settings closes
   Settings and opens the other sheet with a Back button (`fromSettings`). Pages inside a sheet are its

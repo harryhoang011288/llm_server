@@ -163,7 +163,7 @@ async function renderUsers() {
   $("userAdd").hidden = false;
   for (const u of usersData.users) {
     const l = u.limits || {}, t = u.usage_today;
-    box.appendChild(listRow({ picture: "person", name: u.username, open: () => userForm(u),
+    box.appendChild(listRow({ name: u.username, open: () => userForm(u),
       detail: u.role === "admin" ? `${t.messages} messages today · no limits · ${u.chats} chats`
         : `today ${t.messages}${l.messages_per_day ? "/" + l.messages_per_day : ""} msgs · ` +
           `${fmtK(t.tokens)}${l.tokens_per_day ? "/" + fmtK(l.tokens_per_day) : ""} tokens · ${u.chats} chats`,
