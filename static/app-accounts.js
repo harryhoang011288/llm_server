@@ -7,16 +7,18 @@ async function loadMe() {
 }
 
 function applyPermissions() {
-  const admin = isAdmin(), l = lim();
+  const admin = canAdminister(), l = lim();
   const hide = (el, h) => { if (el) el.hidden = h; };
   hide($("modelsBtn"), !admin);
-  for (const row of $("settings").querySelectorAll("[data-admin]"))
-    if (row.dataset.pane !== "phone" || !admin) hide(row, !admin);      // loadPhone() shows that one
+  for (const row of $("settings").querySelectorAll("[data-admin]")) hide(row, !admin);
   hide($("kbBtn"), !canManage("documents"));
   hide($("usersBtn"), !canManage("members"));
-  hide($("checkUpdate"), !admin || me?.via === "key");
+  hide($("checkUpdate"), !admin);
   hide($("releases"), !admin);
-  if (!admin && me) {
+  hide($("accountAdvanced"), !admin && !browserKey);
+  hide($("attachmentSettings"), !isAdmin() && !l.uploads);
+  if ($("settings").open && $("settings").querySelector("[aria-current][hidden]")) openPane("general", false);
+  if (!isAdmin() && me) {
     if (!l.docs) { docsOn = false; showDocs(); }
     hide($("docs"), !l.docs);
     hide($("attachBtn"), !l.uploads);
@@ -27,17 +29,22 @@ function applyPermissions() {
     box.querySelector(".who").textContent = name || "Account";
     box.querySelector(".avatar").textContent = name.slice(0, 1).toUpperCase();
   }
-  $("settings").querySelector(".me .role").textContent = !me ? "" : !admin ? me.user.role_name || "Member" : me.local ? "Admin on this PC" : "Admin";
+  $("settings").querySelector(".me .role").textContent = browserKey ? "Browser API key" :
+    !me ? "" : !admin ? me.user.role_name || "Member" : me.local ? "Admin on this PC" : "Admin";
 }
 $("accountBtn").onclick = () => openSettings("account");
 
 function renderAccount() {
   const box = $("account"); box.innerHTML = "";
+  if (!me && browserKey) {
+    box.textContent = "Couldn’t load this account. Check the server or clear the browser key under Advanced.";
+    $("accountAdvanced").open = true;
+  }
   if (!me) return;
   const u = me.user, l = lim(), t = me.usage_today || { messages: 0, tokens: 0 };
   const hero = document.createElement("div"); hero.className = "hero";
   hero.append(Object.assign(document.createElement("span"), { className: "avatar", textContent: u.username.slice(0, 1).toUpperCase() }),
-    Object.assign(document.createElement("strong"), { textContent: me.local && u.role === "admin" ? "On this PC you're the admin" : `Signed in as ${u.username}` }));
+    Object.assign(document.createElement("strong"), { textContent: me.local && canAdminister() ? "On this PC you're the admin" : `Signed in as ${u.username}` }));
   if (u.role !== "admin") {
     const use = document.createElement("div"); use.className = "use";
     use.textContent = "Today: " + [l.messages_per_day ? `${t.messages}/${l.messages_per_day} messages` : `${t.messages} messages`,
@@ -63,6 +70,48 @@ function renderAccount() {
   }));
   box.append(hero, rows, out);
 }
+
+// The saved key never goes into the editable field. Check a replacement before changing accounts.
+function browserKeyActions() {
+  const input = $("apiKey");
+  $("browserKeySave").disabled = input.disabled || !input.value.trim();
+  $("browserKeyClear").disabled = input.disabled || !!input.value.trim();
+}
+$("apiKey").placeholder = browserKey ? "Enter a replacement key" : "Optional";
+$("apiKey").oninput = browserKeyActions;
+$("browserKeyClear").hidden = !browserKey;
+$("settings").addEventListener("close", () => {
+  $("apiKey").value = "";
+  browserKeyActions();
+});
+async function changeBrowserKey(key) {
+  const input = $("apiKey");
+  if (input.disabled) return;
+  input.disabled = true;
+  browserKeyActions();
+  try {
+    let message = "Chat will reload using your sign-in or this PC’s local access.";
+    if (key) {
+      const result = await fetch("/api/me", { headers: { Authorization: "Bearer " + key } });
+      if (!result.ok) throw new Error("This key can’t access web chat. Check the key and its permissions.");
+      const account = await result.json();
+      if (account.via !== "key") throw new Error("The server didn’t recognize this key.");
+      message = `Chat will reload as ${account.user.username}. This browser will remember the key.`;
+    }
+    if (!$("settings").open || !await ask({ title: key ? "Save browser key?" : "Clear browser key?",
+      message, action: key ? "Save and reload" : "Clear and reload" })) return;
+    if (key) localStorage.setItem("llm_apiKey", key);
+    else localStorage.removeItem("llm_apiKey");
+    location.reload();
+  } catch (e) { say(e.message); }
+  finally { input.disabled = false; browserKeyActions(); }
+}
+$("browserKeyForm").onsubmit = e => {
+  e.preventDefault();
+  const key = $("apiKey").value.trim();
+  if (key) changeBrowserKey(key);
+};
+$("browserKeyClear").onclick = () => changeBrowserKey("");
 
 function accountForm(form, save) {
   const error = form.querySelector(".err"), go = form.querySelector("[type=submit]"), label = go.textContent;

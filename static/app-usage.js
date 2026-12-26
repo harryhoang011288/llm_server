@@ -5,7 +5,7 @@ let monitorSession = 0;
 function openUsage() {
   $("usageTitle").textContent = isAdmin() ? "Usage" : "Your usage";
   openSheet("usage");
-  $("liveMonitor").hidden = !isAdmin() || !!$("apiKey").value;
+  $("liveMonitor").hidden = !canAdminister() || !!browserKey;
   $("liveBody").replaceChildren();
   $("liveStatus").textContent = "Loading…";
   monitorSession++;

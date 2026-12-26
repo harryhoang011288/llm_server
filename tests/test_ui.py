@@ -337,8 +337,10 @@ def test_page_works_with_its_own_policy(browser, make_server):
     pg.fill("#input", "Here is code\n```python\nprint('hi')\n```")
     pg.keyboard.press("Enter")
     pg.wait_for_selector(".msg.assistant pre code.hljs", timeout=30000)
-    for name in ("general", "answers", "voice", "performance", "about"):
+    for name in ("general", "answers", "performance", "about"):
         setting(pg, name)
+        if name == "general":
+            pg.click("#voiceOptions summary")
     assert pg.evaluate("refused") == [] and pg.errors == []
     ran, refused = pg.evaluate("""() => new Promise(done => {
       const script = document.createElement("script");
@@ -365,9 +367,13 @@ def test_member_sees_limited_page(browser, make_server):
     assert vis == {"web": False, "thinking": False, "attachBtn": False, "docs": True}
     setting(pg, "account")
     pg.wait_for_selector("#account:has-text('Signed in as maria')")  # filled in after Settings opens
+    assert pg.is_hidden("#accountAdvanced")
     pg.click("#settingsBack")
     assert pg.is_visible("#usageBtn") and pg.locator("#settings [data-admin]:visible").count() == 0
+    assert pg.locator(".settingsNav h3:visible").all_inner_texts() == ["Chat", "Activity and support"]
     assert pg.is_hidden("#perf")
+    setting(pg, "general")
+    assert pg.is_hidden("#attachmentSettings")
     close_settings(pg)
     with pg.expect_request("**/app/v1/chat/completions") as request:
         send(pg, "first")
@@ -376,6 +382,37 @@ def test_member_sees_limited_page(browser, make_server):
     send(pg, "second")
     assert "limit of 1 messages" in pg.locator("#messages .error").last.inner_text()
     assert pg.errors == []
+
+
+def test_settings_groups_follow_access(browser, make_server):
+    s = make_server("--model", "echo")
+    pg = page(browser, s)
+    ready(pg)
+    setting(pg, "performance")
+    pg.wait_for_selector("#perfParallel")
+    groups = pg.locator(".settingsNav h3:visible")
+    assert groups.all_inner_texts() == ["Chat", "Tools and data", "Server", "Activity and support"]
+    assert pg.locator(".settingsNav .row:visible").all_inner_texts()[1:] == [
+        "General", "Answers", "Instructions and style", "Knowledge base", "Tools and web search", "SQL Server",
+        "Models", "Performance", "Users", "Apps and devices", "Usage", "Self-check", "About"]
+    assert pg.locator(".settingsNav .body").evaluate("e => e.scrollHeight <= e.clientHeight")
+    close_settings(pg)
+
+    # A remembered admin page must close if the account can no longer access it.
+    account = s.get("/api/me").json()
+    account["user"].update(role="member", manages={"documents": ["Company"]})
+    pg.route("**/api/me", lambda r: r.fulfill(json=account))
+    pg.click("#toggleSettings")
+    pg.wait_for_selector("#theme")
+    assert groups.all_inner_texts() == ["Chat", "Tools and data", "Activity and support"]
+    assert pg.is_visible("#kbBtn") and pg.is_hidden("#usersBtn")
+    assert pg.get_attribute('[data-pane="general"]', "aria-current") == "page"
+    close_settings(pg)
+    account["user"]["manages"] = {"members": ["staff"]}
+    pg.click("#toggleSettings")
+    pg.wait_for_selector("#usersBtn")
+    assert groups.all_inner_texts() == ["Chat", "Server", "Activity and support"]
+    assert pg.is_hidden("#kbBtn") and not pg.errors
 
 
 def test_roles_in_settings(browser, make_server):
@@ -857,8 +894,15 @@ def test_tailscale_switch_and_phone_qr(browser, make_server, tmp_path):
                                             "FAKE_TS_FILE": str(tmp_path / "serve.json")})
     pg = page(browser, s)
     ready(pg)
+    requests = []
+    pg.on("request", lambda r: requests.append(r.url))
+    setting(pg, "general")
+    pg.wait_for_selector('#settings [data-pane="performance"]')
+    assert not pg.locator('[data-pane="phone"]').count()
     setting(pg, "#connectBtn")
     toggle = pg.locator("#tailscaleAccess")
+    pg.wait_for_selector("#sharingPassword")
+    assert requests.count(s.url + "/api/connect") == 1 and s.url + "/api/remote" not in requests
     toggle.click()
     sync_api.expect(pg.locator("#lanError")).to_contain_text("password")
     sync_api.expect(toggle).not_to_be_checked()
@@ -866,17 +910,46 @@ def test_tailscale_switch_and_phone_qr(browser, make_server, tmp_path):
     toggle.click()
     sync_api.expect(pg.locator("#cAddr")).to_contain_text("https://gaming-pc.tail1234.ts.net")
     assert toggle.is_checked() and not pg.is_checked("#lanAccess")
-    pg.click("#connect .back")
-    setting(pg, "phone")
     pg.wait_for_selector("#phone .qr svg")
-    assert pg.is_checked("#phoneAccess")
-    pg.click("#phoneAccess")
-    sync_api.expect(pg.locator("#phone .qr")).to_have_count(0)
-    assert not pg.is_checked("#phoneAccess")
+    assert pg.get_attribute("#phoneLink", "href") == "https://gaming-pc.tail1234.ts.net"
+    assert pg.is_hidden("#sharingPassword")
+    pg.click("#connect .back")
     setting(pg, "#connectBtn")
-    sync_api.expect(toggle).to_be_visible()
+    pg.wait_for_selector("#phone .qr svg")
+    assert toggle.is_checked()
+    toggle.click()
+    sync_api.expect(toggle).to_be_enabled()
+    assert pg.is_hidden("#phone") and not pg.get_attribute("#phoneLink", "href")
     assert not toggle.is_checked() and "gaming-pc" not in pg.inner_text("#cAddr")
     assert not pg.errors
+
+
+def test_sharing_status_refresh_and_remote_admin(browser, make_server):
+    s = make_server("--model", "echo")
+    set_password(s, "test-admin-password")
+    pg = page(browser, s)
+    ready(pg)
+    info = s.get("/api/connect").json()
+    info["tailscale"].update(installed=False, problem="Install Tailscale and refresh.")
+    pg.route("**/api/connect", lambda r: r.fulfill(json=info))
+    setting(pg, "#connectBtn")
+    pg.wait_for_selector("#tailscaleRefresh")
+    assert pg.is_disabled("#tailscaleAccess") and "Enable phone access" in pg.inner_text("#tailscaleHint")
+    info["tailscale"].update(installed=True, problem=None)
+    pg.click("#tailscaleRefresh")
+    sync_api.expect(pg.locator("#tailscaleAccess")).to_be_enabled()
+    assert pg.is_hidden("#tailscaleRefresh") and pg.is_hidden("#phone")
+
+    remote = page(browser, s, remote=True)
+    remote.fill("#user", "admin")
+    remote.fill("#pw", "test-admin-password")
+    remote.click("#go")
+    remote.wait_for_url(s.url + "/")
+    ready(remote)
+    setting(remote, "#connectBtn")
+    sync_api.expect(remote.locator("#cKeyForm button")).to_be_enabled()
+    assert remote.is_hidden("#lanControls") and remote.is_hidden("#phone")
+    assert not remote.errors and not pg.errors
 
 
 def test_key_limits_and_usage_on_phone(browser, make_server):
@@ -1086,7 +1159,7 @@ def test_settings_opened_before_the_page_knows_who_you_are(browser, make_server)
     pg.click("#toggleSettings")
     pg.wait_for_timeout(300)
     assert not pg.is_visible('#settings [data-pane="performance"]')
-    with pg.expect_request("**/api/remote"):    # phone access
+    with pg.expect_request("**/app/v1/settings"):
         answer()
     setting(pg, "performance")
     pg.wait_for_selector("#perfParallel", timeout=10000)
@@ -1341,6 +1414,55 @@ window.SpeechRecognition = class {
 };"""
 
 
+def test_general_restores_voice_and_handles_image_ocr(browser, make_server):
+    ctx = browser.new_context(viewport={"width": 1100, "height": 800})
+    pg = page(browser, make_server("--model", "echo"), ctx=ctx)
+    ready(pg)
+    pg.evaluate("localStorage.setItem('llm_settings_pane', 'voice')")
+    pg.click("#toggleSettings")
+    pg.wait_for_selector("#rate")
+    assert pg.inner_text("#settingsTitle") == "General"
+    assert pg.evaluate("localStorage.getItem('llm_settings_pane')") == "general"
+    assert pg.is_visible("#searchKey") and pg.is_visible("#canvasKey")
+    shortcut = pg.locator('#settings .row span:text-is("New chat")')
+    assert shortcut.is_hidden()
+    pg.click('#settings summary:text("Other shortcuts")')
+    assert shortcut.is_visible()
+    pg.fill("#rate", "1.4")
+    pg.check("#autoRead")
+    close_settings(pg)
+    pg.reload()
+    ready(pg)
+    setting(pg, "general")
+    pg.click("#voiceOptions summary")
+    assert pg.input_value("#rate") == "1.4" and pg.is_checked("#autoRead")
+    pg.check("#ocrInput")
+    close_settings(pg)
+    pg.route("**/app/v1/files/extract", lambda r: r.fulfill(json={"text": "Invoice", "tokens_estimate": 2}))
+    pg.set_input_files("#fileInput", {"name": "scan.png", "mimeType": "image/png", "buffer": b"sample"})
+    pg.wait_for_selector("#attachments .chip:not(.loading)")
+    assert pg.evaluate("pendingFiles[0].text") == "Invoice" and not pg.errors
+    ctx.close()
+
+
+def test_general_voice_capabilities(browser, make_server):
+    s = make_server("--model", "echo")
+    for can_dictate in (True, False):
+        ctx = browser.new_context()
+        ctx.add_init_script("Object.defineProperty(window, 'speechSynthesis', {value: undefined});"
+                            "window.SpeechRecognition = window.webkitSpeechRecognition = undefined;" +
+                            (FAKE_SPEECH if can_dictate else ""))
+        pg = page(browser, s, ctx=ctx)
+        ready(pg)
+        setting(pg, "general")
+        assert pg.is_visible("#voiceOptions") == can_dictate
+        if can_dictate:
+            pg.click("#voiceOptions summary")
+            assert pg.is_visible("#voiceLang") and pg.is_hidden("#voiceOutput")
+        assert not pg.errors
+        ctx.close()
+
+
 def test_voice_input_export_and_self_check(browser, make_server, tmp_path):
     s = make_server("--model", "echo")
     # No speech recognition in this browser: no microphone button
@@ -1350,6 +1472,9 @@ def test_voice_input_export_and_self_check(browser, make_server, tmp_path):
     pg.goto(s.url + "/")
     ready(pg)
     assert pg.locator("#micBtn").is_hidden()
+    setting(pg, "general")
+    pg.click("#voiceOptions summary")
+    assert pg.is_hidden("#voiceLang") and pg.is_visible("#rate")
     ctx.close()
     # With it (a stand-in, as headless browsers have no microphone): spoken words land in the message box
     ctx = browser.new_context(viewport={"width": 1100, "height": 800})
@@ -1759,8 +1884,6 @@ def test_every_sheet_fits_a_small_phone(browser, make_server):
     pg.wait_for_selector("#sidebar", state="hidden")
     panes = pg.locator("#settings [data-pane]").evaluate_all("rows => rows.map(r => r.dataset.pane)")
     for pane in panes:
-        if pane == "phone":                                  # only on the PC itself, and only with Tailscale
-            continue
         setting(pg, pane)
         assert pg.is_hidden("#settings .settingsNav")
         for more in pg.locator("#settings details:visible > summary").all():
@@ -3337,12 +3460,23 @@ def test_admin_web_key_requires_explicit_changes(browser, make_server):
     s = make_server("--model", "echo")
     pg = page(browser, s, width=375)
     ready(pg)
-    setting(pg, "web")
+    pg.wait_for_function("myTools.length > 0")
+    pg.route("**/api/tools", lambda r: r.fulfill(status=503, json={"detail": "Tools offline"}))
+    setting(pg, "#toolsBtn")
+    pg.wait_for_selector('#toolsList :text("Tools offline")')
+    sync_api.expect(pg.locator("#braveStatus")).to_have_text("DuckDuckGo")
+    pg.click("#webSearch summary")
     pg.fill("#braveKey", "test-only-key")
     pg.press("#braveKey", "Enter")
     pg.wait_for_selector("#braveRemove:visible", timeout=3000)
     assert s.get("/api/settings").json()["brave_key_set"]
+    assert pg.inner_text("#braveStatus") == "Brave"
+    assert pg.evaluate("localStorage.getItem('llm_apiKey')") is None
     assert pg.input_value("#braveKey") == ""
+    pg.fill("#braveKey", "test-replacement-key")
+    assert pg.is_disabled("#braveRemove")
+    pg.click("#braveSave")
+    sync_api.expect(pg.locator("#braveKey")).to_have_value("")
     pg.press("#braveKey", "Enter")
     pg.click("#braveRemove")
     answer_question(pg, "Cancel")
@@ -3351,6 +3485,61 @@ def test_admin_web_key_requires_explicit_changes(browser, make_server):
     answer_question(pg, "Remove")
     pg.wait_for_selector("#braveRemove", state="hidden")
     assert not s.get("/api/settings").json()["brave_key_set"]
+    assert pg.inner_text("#braveStatus") == "DuckDuckGo" and not pg.errors
+
+
+def test_browser_key_changes_only_on_confirmation(browser, make_server):
+    s = make_server("--model", "echo")
+    member = s.post("/api/users", json={"username": "reader", "password": "reader-password"}).json()
+    key = s.post("/api/keys", json={"name": "Browser", "user": member["id"]}).json()["key"]
+    pg = page(browser, s)
+    ready(pg)
+    setting(pg, "account")
+    pg.click("#accountAdvanced summary")
+    pg.fill("#apiKey", "sk-local-invalid")
+    pg.click("#browserKeySave")
+    answer_question(pg, "OK")
+    pg.fill("#apiKey", key)
+    pg.click("#browserKeySave")
+    pg.wait_for_selector('dialog.alert:has-text("reader")')
+    answer_question(pg, "Cancel")
+    assert pg.evaluate("!headers().Authorization && !localStorage.getItem('llm_apiKey')")
+    pg.click("#browserKeySave")
+    with pg.expect_navigation():
+        pg.click('dialog.alert button:text-is("Save and reload")')
+    ready(pg)
+    setting(pg, "account")
+    pg.wait_for_selector("#account:has-text('Signed in as reader')")
+    assert pg.is_hidden("#connectBtn") and pg.is_hidden("#toolsBtn")
+    pg.click("#accountAdvanced summary")
+    assert pg.input_value("#apiKey") == ""
+    assert pg.evaluate("headers().Authorization") == "Bearer " + key
+    pg.click("#browserKeyClear")
+    with pg.expect_navigation():
+        pg.click('dialog.alert button:text-is("Clear and reload")')
+    ready(pg)
+    setting(pg, "account")
+    pg.wait_for_selector("#connectBtn")
+    assert pg.evaluate("localStorage.getItem('llm_apiKey')") is None
+    assert len(s.get("/api/keys").json()["keys"]) == 1 and not pg.errors
+
+
+def test_revoked_browser_key_can_be_cleared(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    pg.evaluate("localStorage.setItem('llm_apiKey', 'sk-local-revoked')")
+    pg.reload()
+    ready(pg)
+    setting(pg, "account")
+    pg.wait_for_selector("#browserKeyClear")
+    assert pg.is_hidden("#modelsBtn2")
+    pg.click("#browserKeyClear")
+    with pg.expect_navigation():
+        pg.click('dialog.alert button:text-is("Clear and reload")')
+    ready(pg)
+    setting(pg, "performance")
+    pg.wait_for_selector("#perfParallel")
+    assert not pg.errors
 
 
 def test_users_retry_does_not_offer_stale_roles(browser, make_server):

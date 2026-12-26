@@ -1,4 +1,4 @@
-// Connect an app: addresses, API keys and code samples.
+// Apps and devices: addresses, API keys and code samples.
 // The chat page loads these scripts in order (see index.html); they share one global scope.
 "use strict";
 let conn = null, newKey = null, codeTab = "python";
@@ -22,24 +22,59 @@ function clearNewKey() {
 }
 async function openConnect() {
   clearNewKey();
-  sharingError("lanError");
   openSheet("connect");
   $("connect").querySelector(".body").scrollTop = 0;
   return loadConnect();
 }
 const createKeyButton = $("cKeyForm").querySelector("[type=submit]");
 async function loadConnect() {
+  sharingError();
   $("lanControls").hidden = true;
   listStatus($("cAddr"), "Loading addresses…");
   $("cKeys").replaceChildren();
   createKeyButton.disabled = $("cCopyCode").disabled = true;
   if (await refreshAddresses()) loadKeys();
 }
+function sharingError(message = "") {
+  $("lanError").textContent = message;
+  $("lanError").hidden = !message;
+}
+function showTailscale(info) {
+  $("tailscaleAccess").checked = info.enabled;
+  $("tailscaleAccess").disabled = !!info.problem;
+  $("tailscaleRefresh").hidden = !info.problem;
+  $("tailscaleHint").textContent = info.problem || "Share chat and API over private HTTPS. Home network access can stay off.";
+  if (!info.installed) $("tailscaleHint").textContent += " On Windows, choose Start → LLM Server → Enable phone access.";
+  $("sharingPassword").hidden = info.password_set;
+  if (!info.enabled || !info.url) return;
+  $("phoneLink").href = info.url;
+  const box = $("phone").querySelector(".qr");
+  box.hidden = !window.qrcode;
+  if (window.qrcode) {
+    const qr = qrcode(0, "M");
+    qr.addData(info.url);
+    qr.make();
+    box.innerHTML = qr.createSvgTag({ cellSize: 4, margin: 2 });
+  }
+  $("phone").hidden = false;
+}
+let addressRequest = 0;
 async function refreshAddresses() {
+  const request = ++addressRequest;
   $("lanAccess").disabled = $("tailscaleAccess").disabled = $("tailscaleRefresh").disabled = true;
-  try { conn = await api("/api/connect"); }
-  catch (e) {
+  $("sharingPassword").hidden = $("phone").hidden = true;
+  $("phoneLink").removeAttribute("href");
+  $("phone").querySelector(".qr").replaceChildren();
+  try {
+    const info = await api("/api/connect");
+    if (request !== addressRequest) return false;
+    conn = info;
+  } catch (e) {
+    if (request !== addressRequest) return false;
     $("lanControls").hidden = true;
+    $("cSettings").replaceChildren();
+    $("cCode").replaceChildren();
+    $("cCopyCode").disabled = true;
     listStatus($("cAddr"), e.message, loadConnect);
     return false;
   }
@@ -47,13 +82,7 @@ async function refreshAddresses() {
   $("cCopyCode").disabled = false;
   $("lanControls").hidden = !conn.lan_editable;
   $("lanAccess").checked = conn.lan_enabled;
-  if (conn.tailscale) {
-    showTailscale("tailscale", conn.tailscale);
-    // The back button restores the existing Settings sheet, including its QR code.
-    ++phoneRequest;
-    sharingError("phoneError");
-    renderPhone(conn.tailscale);
-  }
+  if (conn.tailscale) showTailscale(conn.tailscale);
   const a = $("cAddr"); a.innerHTML = "";
   if (conn.public_url) kvRow(a, "Internet (HTTPS)", conn.public_url);
   kvRow(a, "This PC", conn.local_url);
@@ -62,9 +91,21 @@ async function refreshAddresses() {
   renderConnectSettings();
   return true;
 }
-$("tailscaleAccess").onchange = e => changeSharing(e.currentTarget, "tailscale", "lanError", refreshAddresses);
-$("lanAccess").onchange = e => changeSharing(e.currentTarget, "lan", "lanError", refreshAddresses);
-$("tailscaleRefresh").onclick = () => { sharingError("lanError"); refreshAddresses(); };
+async function changeSharing(toggle, service) {
+  const request = addressRequest;
+  $("lanAccess").disabled = $("tailscaleAccess").disabled = $("tailscaleRefresh").disabled = true;
+  sharingError();
+  try {
+    await api("/api/connect/" + service, { method: "POST", body: JSON.stringify({ enabled: toggle.checked }) });
+  } catch (error) {
+    if (request === addressRequest) sharingError(error.message);
+  }
+  if (!$("connect").open || request !== addressRequest) return;
+  if (await refreshAddresses() && !toggle.disabled) toggle.focus({ preventScroll: true });
+}
+$("tailscaleAccess").onchange = e => changeSharing(e.currentTarget, "tailscale");
+$("lanAccess").onchange = e => changeSharing(e.currentTarget, "lan");
+$("tailscaleRefresh").onclick = () => { sharingError(); refreshAddresses(); };
 function baseUrl() { return (conn && (conn.public_url || conn.lan_url || conn.tailscale_url || conn.local_url)) || location.origin; }
 function renderConnectSettings() {
   const b = baseUrl(), box = $("cSettings"); box.innerHTML = "";

@@ -84,8 +84,9 @@ let me = null;           // {user: {username, role, limits}, local, usage_today}
 const setup = {};        // setup.known: resolved once the page has asked for the model, your account and your tools
 setup.known = new Promise(done => { setup.done = done; });
 const isAdmin = () => !!(me && me.user.role === "admin");
+const canAdminister = () => isAdmin() && me.via !== "key";
 // An admin, or a member whose role manages "documents" or "members". An app's key manages nothing.
-const canManage = what => isAdmin() || !!me?.user.manages?.[what]?.length && me.via !== "key";
+const canManage = what => canAdminister() || !!me?.user.manages?.[what]?.length && me.via !== "key";
 const lim = () => (me && me.user.role !== "admin" && me.user.limits) || {};
 let current = null;      // the open chat {id, title, updated, messages}
 let controller = null;   // AbortController while generating
@@ -111,14 +112,16 @@ if (!Array.isArray(assistants) || !assistants.length) assistants = DEFAULT_ASSIS
 const getAssistant = id => assistants.find(a => a.id === id) || assistants.find(a => a.id === "default") || DEFAULT_ASSISTANTS[0];
 const saveAssistants = () => store.set("llm_assistants", JSON.stringify(assistants));
 
-for (const id of ["system", "temperature", "maxTokens", "apiKey", "reasoning"]) {
+for (const id of ["system", "temperature", "maxTokens", "reasoning"]) {
   $(id).value = store.get("llm_" + id, $(id).value);
   $(id).addEventListener("change", () => { store.set("llm_" + id, $(id).value); if (id === "reasoning") renderMessages(); });
 }
 
+// Keep this tab's requests tied to the same account until a confirmed change reloads it.
+const browserKey = store.get("llm_apiKey", "");
 function headers() {
   const h = { "Content-Type": "application/json" };
-  if ($("apiKey").value) h["Authorization"] = "Bearer " + $("apiKey").value;
+  if (browserKey) h["Authorization"] = "Bearer " + browserKey;
   return h;
 }
 
@@ -260,7 +263,7 @@ async function loadInfo(afterLoad = null) {
   let state = "offline";
   try {
     const hr = await fetch("/health", { cache: "no-store", signal: request.signal });
-    if (needSignIn(hr)) return;
+    if (needSignIn(hr, false)) return;
     if (!hr.ok) throw new Error("Health check failed");
     const j = await hr.json();
     if (request !== healthRequest) return;
@@ -345,8 +348,9 @@ async function sendWhenReady(send, signal, status) {
   }
 }
 
-function needSignIn(r) {
-  if (r.status === 401) { location.href = "/login"; return true; }
+function needSignIn(r, usingKey = !!browserKey) {
+  // Signing in cannot fix a revoked browser key. Keep Account accessible to clear it.
+  if (r.status === 401 && !usingKey) { location.href = "/login"; return true; }
   if (r.status === 403 && r.headers.get("x-password-change") === "1") { location.href = "/login?change=1"; return true; }
   return false;
 }

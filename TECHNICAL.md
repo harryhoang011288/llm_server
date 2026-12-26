@@ -2418,7 +2418,7 @@ give-up.
 
 `index.html` (markup), `app.css` and the `app-*.js` scripts (§3.2). Beside or over the chat: the
 sidebar (chats, search). Under it: the message box with its controls (attach, Docs, assistant, voice).
-Everything else opens in a *sheet*: Settings, Models, Knowledge base, Tools, Users, Connect an app,
+Everything else opens in a *sheet*: Settings, Models, Knowledge base, Tools and web search, Users, Apps and devices,
 Usage, Self-check, Assistants, the second sign-in step, the password, the plan editor and Canvas.
 
 **Look and behaviour** follow Apple's Human Interface Guidelines, with this project's own name, logo and
@@ -2453,6 +2453,7 @@ SF Symbols. The rules that keep new parts in line:
 | Chats | Server (`/app/v1/conversations`), saved after each message/reply; saves per chat are serialized with a promise chain; client-only fields start with `_`. |
 | Unsent text | The tab's `sessionStorage` uses a key per account and chat. Editing the last message preserves the ordinary draft. Pending attachments and the edit itself stay in memory until you send, cancel or leave the chat. |
 | Preferences (toggles, voice, assistants, settings fields) | `localStorage` (wrapped in try/catch). |
+| Optional browser API key | Account > Advanced keeps the existing `llm_apiKey` in local storage. The tab uses the same key until reload. Replacements require a successful key-authenticated `/api/me` check and confirmation. Clearing it removes only the browser copy. |
 | Legacy chats (IndexedDB `llm-chat`) | Imported once into the signed-in account, then the database is deleted. |
 
 The browser retains six recently used full chats, allowing temporary overflow for
@@ -2519,7 +2520,7 @@ notes and the recent unsummarized turns are unchanged.
   a LAN address hides it). Interim results append to the original draft. Pressing the microphone again
   waits for a final transcript. Editing the draft manually, pressing Escape, sending or switching chats
   aborts recognition and ignores late results. The first Escape during dictation preserves an active
-  message edit. Settings > Voice > Voice input language selects the language
+  message edit. Settings > General > Voice > Voice input language selects the language
   (`llm_voiceLang`, default the device's). Chrome and Edge send the audio to Google's / Microsoft's
   speech service; nothing goes through this server.
 - **Chat menu** (`chatMenu()` in `app-messages.js`): favorite, rename, move, save and delete, from `⋯` beside a
@@ -2534,8 +2535,9 @@ notes and the recent unsummarized turns are unchanged.
   use the same source numbers and links as the chat. The suggested file name is the chat title.
 - **Self-check** (Settings > Self-check, admin): runs `GET /api/selfcheck` and lists each check with
   what to do; the Backups row has **Back up now**.
-- Permissions: admin-only controls and disallowed features are hidden for members (cosmetic;
-  the server enforces).
+- Settings groups chat preferences, tools and data, server controls, and activity and support.
+  A heading disappears when all its rows are hidden. If an account loses access to the
+  current pane, Settings returns to General. The server enforces permissions independently.
 - Phone and narrow windows (800 px or less): the sidebar lies over the chat, sheets come from the bottom
   edge, and Settings shows its list or one page. Below 480 px the theme button gives way to Settings > General.
 - **Automatic tools**. For ordinary replies, `app-send.js` requests server tools and
@@ -2543,8 +2545,9 @@ notes and the recent unsummarized turns are unchanged.
   controls collection search. Continue skips automatic server tools and web search.
   Ordinary replies leave reasoning to the model when permitted. Continue and accounts
   without thinking permission explicitly disable it. Display settings control visibility.
-  The admin's Settings > Tools switches tools on/off, shows load problems
-  and the folder, and reloads it. The forms of a user and a role have the tools they may use.
+  Settings > Tools and web search lets an admin switch tools on or off, inspect load
+  problems and reload the folder. Search provider settings load independently of
+  the tool list. The forms of a user and a role have the tools they may use.
 - **Big spreadsheets**: when the server kept an attached xlsx/csv and returned a `preview`, the model
   gets only the first rows of each sheet while `analyze_table` is on (it reads the whole file); with
   the tool off it gets the whole text. A sheet too big for the context is attached with its preview
@@ -2703,8 +2706,9 @@ server mode: `-ServerMode -Domain -AcmeEmail -ProxyPort -WinSWVersion -WinSWSha2
 
 - `enable-phone.ps1`: ensures an admin password, installs Tailscale (winget) if missing, runs
   `tailscale up` if not signed in, then `tailscale serve --bg <port>`; `-Off` runs
-  `tailscale serve --https=443 off`. The Settings panel shows the `https://<host>.<tailnet>.ts.net`
-  URL and a QR code (read via `tailscale serve status --json`).
+  `tailscale serve --https=443 off`. Settings > Apps and devices requests `/api/connect` on
+  entry. It shows the `https://<host>.<tailnet>.ts.net` URL and, for a local desktop
+  admin, a QR code and switches for Tailscale and LAN access.
 - `enable-lan.ps1`: says that this way isn't encrypted (plain HTTP), ensures a password, adds the firewall rule (elevated), warns if the network
   profile is Public, sets `host` to `0.0.0.0`, restarts the server, prints the LAN URL; `-Off`
   reverts.
@@ -2790,7 +2794,7 @@ each has the option's name with underscores (`--max-queue` is `max_queue`).
 | `--max-tokens` | 1024 | Default reply limit (installer: 4096) |
 | `--no-cors` | off | Disable CORS |
 | `--proxy-port` | — | Second listener on `127.0.0.1:<port>` for the HTTPS proxy (§5.1); needs a loopback `--host` |
-| `--public-url` | — | Public `https://` address, shown in Connect an app |
+| `--public-url` | — | Public `https://` address, shown in Apps and devices |
 | `--backup-dir` | — (off) | Daily backups folder (§6.6) |
 | `--backup-keep` | 14 | Backups kept |
 | `--backup-hour` | 3 | Hour of the daily backup (local time) |
@@ -2951,7 +2955,7 @@ with `$LASTEXITCODE` checks, `ConvertTo-Json -Depth 10`, nested JSON edited via 
 | Engine restarted by itself | `logs\llama-server.log.1` | What the engine said before it crashed or hung; Self-check names the reason. |
 | "Model failed to load" | `logs\llama-server.log` | Out of VRAM (lower context, 1 slot, `-NoVision`), unsupported architecture (update engine), wrong file. |
 | Stuck on "loading model" | `logs\llama-server.log` | Large model still loading; engine may have stalled — watchdog restarts after ~2 min. |
-| Phone can't connect | Settings > Phone access | Tailscale not signed in on phone/PC, HTTPS not enabled for the tailnet, PC asleep. |
+| Phone can't connect | Settings > Apps and devices | Tailscale not signed in on phone/PC, HTTPS not enabled for the tailnet, PC asleep. |
 | LAN device can't connect | Windows network profile | Network set to Public; firewall rule missing; IP changed (reserve it in the router). |
 | "Only this PC can use the server" | — | No password or key yet: Start menu > Set password, or create a key. |
 | `403` "Requests from other websites don't get this PC's admin access" | — | A browser/Electron app on the PC sent a foreign `Origin`, or the page was opened by a name other than `127.0.0.1`/`localhost` (§5.6) → open it at `http://127.0.0.1:<port>`, or give the app an API key. |
@@ -3013,7 +3017,7 @@ with `$LASTEXITCODE` checks, `ConvertTo-Json -Depth 10`, nested JSON edited via 
    `-Parallel`. When asked, choose the **admin password** (12+ characters).
 5. **First sign-in.** Open `https://chat.example.com` (the first visit may take a minute while the
    certificate is issued), sign in as **admin** with that password. Then Settings > Users to add
-   members, Settings > Connect an app for API keys.
+   members, Settings > Apps and devices for API keys.
 6. **Updates.** Run the same command again (as administrator); `-Domain` can be left out.
    Settings, accounts, models and backups are kept.
 7. **Operations.** `Get-Service LLMServer, LLMCaddy`; `Restart-Service LLMServer` after editing

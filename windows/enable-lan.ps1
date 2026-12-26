@@ -100,7 +100,7 @@ function Main {
     Write-Host "Done! On a phone, tablet or laptop on the same Wi-Fi:" -ForegroundColor Green
     if ($ip) { Write-Host "  Chat:  http://${ip}:$port   (sign in as 'admin', or with a member account)" }
     else { Write-Host "  Chat:  http://<this PC's IP address>:$port" }
-    Write-Host "  Apps:  create an API key in the chat page: Settings > Connect an app."
+    Write-Host "  Apps:  create an API key in the chat page: Settings > Apps and devices."
     Write-Host ""
     Write-Host "Tip: your router may give this PC a new address after a restart; reserve it in the router to keep it."
 }

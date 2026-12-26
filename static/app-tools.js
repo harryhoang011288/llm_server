@@ -37,7 +37,11 @@ async function loadTools() {
   showSqlMode();
 }
 
-async function openToolsPanel() { openSheet("toolsPanel"); await renderToolsPanel(); }
+async function openToolsPanel() {
+  openSheet("toolsPanel");
+  $("toolsPanel").querySelector(".body").scrollTop = 0;
+  await renderToolsPanel();
+}
 async function renderToolsPanel(j) {
   const box = $("toolsList");
   if (!j) listStatus(box, "Loading tools…");

@@ -428,17 +428,19 @@ dialog:not([open]) { pointer-events: none; }
 .sheet.small .body { flex: 0 1 auto; }
 
 /* Settings: the list beside the page it shows */
-#settings .panel { flex-direction: row; width: min(820px, calc(100vw - 48px)); height: min(680px, calc(100dvh - 48px)); }
+#settings .panel { flex-direction: row; width: min(820px, calc(100vw - 48px)); }
 .settingsNav, .settingsPane { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .settingsPane { flex: 1; }
+.settingsNav h3:not(:has(+ .cells > :not([hidden]))) { display: none; }
+.settingsNav .body h3 { color: var(--muted); font-size: var(--small); margin: 16px 16px 6px; }
 @media (min-width: 801px) {
   .settingsNav { width: 252px; flex: none; border-right: 1px solid var(--border); background: light-dark(#e9e9ee, #252528); }
   .settingsNav .head { display: flex; }
   .settingsNav .head::after { display: none; }
   .settingsNav .body { padding: 4px 10px 16px; }
   .settingsNav .cells { background: none; border-radius: 0; overflow: visible; }
-  .settingsNav .cells + .cells { margin-top: 12px; }
-  .settingsNav .cells > .row { min-height: 36px; padding: 4px 10px; border-radius: 10px; font-size: .9375rem; }
+  .settingsNav .body h3 { margin: 11px 10px 4px; }
+  .settingsNav .cells > .row { min-height: max(var(--hit), 34px); padding: 4px 10px; border-radius: 10px; font-size: .9375rem; }
   .settingsNav .cells > .row::before { display: none; }
   .settingsNav .row[data-pane]::after { display: none; }
   #settings .row[aria-current] { background: var(--tint); color: #fff; }
@@ -493,6 +495,10 @@ kbd { color: var(--muted); font-size: .875rem; white-space: nowrap; }
 details.more { margin-top: 20px; }
 details.more > summary { width: fit-content; padding: 6px 16px; text-wrap: pretty; color: var(--accent); font-size: .9375rem; font-weight: 500; }
 details.more > summary + * { margin-top: 8px; }
+#settings details.more > summary { min-height: var(--hit); align-content: center; }
+#webSearch { margin-top: 0; }
+#webSearch > summary { width: 100%; background: var(--cell); border-radius: 14px; color: var(--text); }
+#webSearch > summary::after { flex: none; margin-left: 0; }
 .ranSql { margin-top: 10px; }
 .ranSql > summary { padding: 0; color: var(--muted); font-size: .875rem; }
 .lead { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px; margin: 0 16px 8px; }
@@ -571,7 +577,7 @@ button.mrow { justify-content: flex-start; border-radius: 0; background: none; c
 .newkey p { margin: 2px 0 10px; color: var(--muted); font-size: .875rem; }
 .newkey code { display: block; margin-bottom: 12px; padding: 10px 12px; border-radius: 10px; background: var(--fill); font-size: .875rem; overflow-wrap: anywhere; }
 #connect .body { overflow-anchor: none; }
-#phone .cells.link, #lanError + #cAddr { margin-top: 16px; }
+#lanError + #cAddr { margin-top: 16px; }
 .cells.link { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 18px 16px; text-align: center; overflow-wrap: anywhere; }
 .cells.link > ::before { display: none !important; }
 .qr { padding: 6px; border-radius: 12px; background: #fff; line-height: 0; }
