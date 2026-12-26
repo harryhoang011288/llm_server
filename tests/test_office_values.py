@@ -64,7 +64,7 @@ def test_rows_named_by_their_values_need_no_model(name, request_, found, match, 
 @pytest.mark.parametrize("request_", [
     "Export the orders to Excel", "Export the orders that are not from Huế to Excel", "Remove everything except the orders from Huế", "Export the orders of Võ Hân from Huế to Excel",
     "Export the orders from Huế over 25.000 to Excel", "Export the orders from Huế as CSV", "Create a chart of the orders from Huế", "Don't export the orders from Huế",
-    "Should I export the orders from Huế to Excel?", "Which orders are from Huế?", "Xóa Lê Hà", "Export the orders of Lê Hà and Trần Văn An from Huế to Excel", "Tô vàng các đơn ở Huế"])
+    "Should I export the orders from Huế to Excel?", "Which orders are from Huế?", "Xóa Lê Hà", "Tô vàng các đơn ở Huế"])
 def test_anything_more_is_left_to_the_other_steps(request_):
     assert rows(request_, [("a.xlsx", XLSX)]) is None
 
@@ -81,10 +81,20 @@ def test_amounts_and_values_together(name, request_, found):
 
 @pytest.mark.parametrize("request_", [
     "Export the customers with more than 3 orders to Excel", "Lọc khách có trên 3 đơn ra Excel", "Lọc các đơn trên 30 ngày ra Excel", "Export at least 5 orders to Excel",
-    "Export no more than 10 cancelled orders to Excel", "Remove the orders under 1 million and over 9 million, save to Excel", "Export the cancelled orders or the ones over 5 million to Excel", "Lọc các đơn của Võ Hân trên 5 triệu ra Excel",
+    "Export no more than 10 cancelled orders to Excel", "Lọc các đơn của Võ Hân trên 5 triệu ra Excel",
     "Export the cancelled orders to Excel with only Mã and Giá"])
 def test_what_is_not_a_condition(request_):
     assert rows(scaled(request_, [("a.xlsx", XLSX)]), [("a.xlsx", XLSX)]) is None
+
+
+@pytest.mark.parametrize("request_,together", [
+    ("Export the Đã hủy orders or the ones over 5 million to Excel", "any"), ("Remove the orders under 1 million and over 9 million, save to Excel", "any"), ("Lọc các đơn dưới 1 triệu hoặc trên 9 triệu ra Excel", "any"),
+    ("Remove the Đã hủy orders and the orders from Huế, save to Excel", "any"), ("Export the orders from Huế or Hà Nội to Excel", "any"), ("Export the orders over 1 million and under 9 million to Excel", "all"),
+    ("Export the Đã hủy orders from Huế over 5 million to Excel", "all"), ("Export the Đã hủy orders from Huế or Hà Nội to Excel", None), ("Lọc các đơn ở Huế và Hà Nội trên 5 triệu ra Excel", None), ("Export the orders of Lê Hà and Trần Văn An from Huế to Excel", None)])
+def test_and_or(request_, together):
+    """The 4B wrote both conditions for "the unpaid orders or the ones over 5 million", and the file had 7 of the 44 rows."""
+    step = rows(scaled(request_, [("a.xlsx", XLSX)]), [("a.xlsx", XLSX)])
+    assert step[1]["query"]["match"] == together if together else step.startswith("Ask for this in two steps")
 
 
 def test_a_table_in_millions_keeps_its_numbers():

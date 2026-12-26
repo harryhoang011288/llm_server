@@ -119,7 +119,7 @@ A request that names its rows by values of the attached table and by amounts, su
 “Export the unpaid orders from Huế over 5 million”, needs no model (`office_values.rows()`).
 An amount without a column goes to the only column that holds amounts, and “5 triệu” and
 “5 million” become 5000000 unless a header has its own unit, such as “(million)”. The reply
-lists the conditions. With any other word the model fills in up to four conditions. Each value
+lists the conditions. A mix such as “the paid orders from Huế or Hà Nội” takes two requests. With any other word the model fills in up to four conditions. Each value
 that the request takes from the table and each amount has to be among them.
 
 ### Selecting spreadsheet actions

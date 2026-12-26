@@ -204,7 +204,7 @@ class OfficeChat:
         elif found and re.search(r"\b(?:tính tổng|calculate|compute|sum up|add up|the (?:total|sum) of)\b", text, re.I):
             self.unclear = "Ask for this in two steps: first the rows to keep, then their total."
         elif len(found) > 1 or found and any(       # a name that the shown rows don't have
-                c.isupper() for c in re.findall(r"(?<!\w)(?i:of|from|for|by|in|của|từ|ở|tại|cho) (\w)", rest)):
+                name[0].isupper() and name in rest.split() for name in re.findall(r"(?<!\w)(?i:of|from|for|by|in|của|từ|ở|tại|cho) (\w+)", text)):
             with suppress(ValueError):      # it asks by itself
                 return not row_comparison(self.question)
         return True
@@ -271,7 +271,9 @@ class OfficeChat:
         question = office_values.quoted(office_values.scaled(request_text(messages), tables), tables)
         # The request selects the steps and their inputs. The model still sees the facts stated before it.
         instance.background, instance.question = request_parts(question)
-        if (len(stages) == 1 and stages[0][0] in ("excel_batch", "excel_inspect", "data_analyze", "data_filter")
+        if isinstance(rows, str):
+            instance.unclear = rows
+        elif (len(stages) == 1 and stages[0][0] in ("excel_batch", "excel_inspect", "data_analyze", "data_filter")
                 and (advanced := follow or rows or office_excel.parse(
                     instance.question, xlsx=any(ext(f) == "xlsx" for f in instance.files)))
                 and advanced[0] == stages[0][0]):
@@ -392,6 +394,9 @@ class OfficeChat:
         if "conditions" in args and (missing := set(office_values.amounts(self.question, self.tables)) - {
                 re.sub(r"[.,\s]", "", f["value"]) for f in given["query"]["filters"]}):
             raise ValueError(f"Give one condition for each part of the request. {', '.join(sorted(missing))} is missing.")
+        if "conditions" in args and len(given["query"]["filters"]) > 1 and given["query"]["match"] == "all" and (
+                office_values.together(given["query"]["filters"], mask_literals(self.question)) != "all"):
+            raise ValueError("Give one condition only. This action can't do one or the other.")
         return (given,
                 {k: v for k, v in bound.items() if k not in known})
 

@@ -182,6 +182,8 @@ def test_several_conditions_are_never_half_done(ask, worker):
     good = Model("none", conditions=[where("Status", "equal", "Unpaid"), where("City", "equal", "Huế"), where("Amount", "greater", "5 million")])
     done = ask(prompt, good, ("Orders.xlsx", made.getvalue()))
     assert [list(row) for row in book(worker[0], done.files[0]).active.values] == [table[0], table[2]] and "City is Huế" in done.text
+    either = Model("none", conditions=[where("Status", "equal", "Unpaid"), where("Amount", "greater", "5 million")])
+    assert not ask(prompt.replace("over 5 million from Huế", "or those over 5 million"), either, ("Orders.xlsx", made.getvalue())).files and "one or the other" in str(either.asked[-1])
     for part in (where("Amount", "greater", "5000000"), where("Status", "equal", "Unpaid")):
         half = Model("none", conditions=[part])
         assert not ask(prompt, half, ("Orders.xlsx", made.getvalue())).files and "Give one condition for each part" in str(half.asked[-1])

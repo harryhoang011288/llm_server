@@ -126,28 +126,46 @@ def conditions(request, tables):
     return [dict(column=h, operator="eq", value=v) for h, v in pairs] + measured, rest
 
 
+_EITHER = re.compile(r"(?<!\w)(?:or|hoặc)(?!\w)", re.I)
+_BOTH_KINDS = re.compile(rf"(?<!\w)(?:and|và)\s+(?:also\s+|cả\s+)?(?:(?:the|those|all|any|các|những)\s+)*(?:ones|{office_comparisons.ROW_WORDS.pattern})(?!\w)", re.I)
+
+
+def together(filters, text):
+    """"all" or "any" for several conditions, None if only a mix of both says what the text means: paid, and from one of two cities."""
+    columns = [f["column"] for f in filters]
+    same = [f["column"] for f in filters if f["operator"] == "eq"]
+    several, either = len(set(same)) < len(same), len(_EITHER.findall(text)) + len(_BOTH_KINDS.findall(text))
+    amount = lambda f: float(re.sub(r"[^\d.-]|\.(?=\d{3}(?:\.|$))", "", str(f["value"])) or 0)
+    apart = any(low["column"] == high["column"] and low["operator"] in ("lt", "lte") and high["operator"] in ("gt", "gte") and amount(low) <= amount(high)
+                for low in filters for high in filters)       # under 1 and over 9 is never both
+    if several and len(same) == len(filters) and len(set(same)) == 1 or not several and (either == len(filters) - 1 > 0 or apart and len(filters) == 2):
+        return "any"
+    return None if several or either or apart or len(columns) != len(set(zip(columns, (f["operator"] for f in filters)))) else "all"
+
+
 def leaves_out(text):
     return bool(re.search(rf"\b(?:{office_comparisons.TAKES_OUT})\b", text, re.I))
 
 
 def rows(request, tables):
     """The step for a request that names the rows of a new file by values of the attached table, by amounts, and by nothing else: "Export the
-    unpaid orders from Huế". The model isn't asked, since a small one types the rows again, or saves those that should go. None for any other."""
+    unpaid orders from Huế". The model isn't asked, since a small one types the rows again, or saves those that should go. None for any other,
+    and what to say if no filter can do it."""
     text = LITERAL.sub(" ", request).casefold()
     drop, keep = leaves_out(text), re.search(rf"\b(?:{office_comparisons.PICKS_ROWS}|{_NEW_FILE})\b", text)
     if drop and re.search(r"\b(?:only|just|keep|chỉ|giữ|filter(?! out)|lọc(?! bỏ))\b", text) or not (       # "filter ... and remove ..." are two
             keep and _OUTPUT.search(request) or drop and (_OUTPUT.search(request) or office_comparisons.ROW_WORDS.search(text))):
         return None
     filters, rest = conditions(request, tables)
-    columns = [f["column"] for f in filters]
-    same = [f["column"] for f in filters if f["operator"] == "eq"]
-    ranges = [f["column"] for f in filters if f["operator"] != "eq"]
-    if not filters or rest or None in columns or drop and len(set(ranges)) < len(ranges) or len(set(same)) < len(same) < len(columns) or 1 < len(set(same)) < len(same):
-        return None         # also for one of two cities, and paid, or without those under 5 and over 9: no filter says that
-    query = dict(kind="filter", filters=filters, match="any" if len(same) > len(set(same)) else "all")
+    if not filters or _EITHER.sub("", rest).strip() or any(f["column"] is None for f in filters):
+        return None
+    match = together(filters, text)
+    if not match:
+        return "Ask for this in two steps: first save the rows that fit one part, then ask for the other part with that file."
+    query = dict(kind="filter", filters=filters, match=match)
     query |= {"exclude": True} if drop else {}
     query |= {"arithmetic": True} if tables[0][0].casefold().endswith(".xlsx") else {}
-    query |= {"vietnamese": True} if len(same) < len(filters) and _numbers.VIETNAMESE.search(request) else {}
+    query |= {"vietnamese": True} if any(f["operator"] != "eq" for f in filters) and _numbers.VIETNAMESE.search(request) else {}
     return "data_filter", dict(sheet="", query=query), ()
 
 
