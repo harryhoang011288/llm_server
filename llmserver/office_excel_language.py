@@ -4,6 +4,7 @@ import re
 import unicodedata
 
 from .office_intent import LITERAL, mask_literals
+from .tool_routing import NOT_A_TOTAL
 
 
 def fold(text):
@@ -30,19 +31,17 @@ _LABEL = r"""(?:'[^']+'|"[^"]+"|“[^”]+”|[\w-]+)"""
 _REF = re.compile(rf"(?<![\w.:])(?:({_LABEL})!)?({_CELL}(?:\s*:\s*{_CELL})?)(?![\w:]|\.\w)")
 _TAB = re.compile(rf"\b(?:on|from|in|of|at|trong|tren|cua|tai|o|vao) (?:the )?"
                   rf"(?:(?:sheet|tab|worksheet|trang tinh|trang) ({_LABEL})|({_LABEL}) (?:sheet|worksheet|tab))\b")
-_COL = re.compile(rf"\b(?:column|cot) ({_LABEL})")
-_BEFORE_COL = re.compile(rf"(?<!\w)({_LABEL}) column\b")
 _NO_VALUE = re.compile(r"^(?:the|each|a|my|this|is|la|co|bay|and|nay|cac|of|in|so|for|total|what|moi|ten|"
                        r"be|would|new|was|are|every|all|any|nhom|our|of|in|the|their|these|on|my|its|value|values|trong|nay|nhat|cong|la|gia|so|tien|theo|them|"
-                       r"if|on|of|to|with|for|one|two|another|first|second|final|last|nhe|rows?|column|trong|tat|toan|nay|cua|sheet|here|cells?|gia|du|do|voi|only|used)$")
+                       r"if|on|of|to|with|for|one|two|another|first|second|final|last|nhe|rows?|column|trong|tat|toan|nay|cua|sheet|here|cells?|gia|du|do|voi|only|used|grand|overall)$")
 _STATS = {
     "median": r"median|trung vi",
-    "mean": r"average|avg|mean|trung binh|binh quan",
+    "mean": r"average|avg|mean|trung binh(?: cong)?|binh quan",
     "min": r"min(?:imum)?|least|lowest|shortest|smallest|cheapest|re nhat|ngan nhat|nho nhat|thap nhat|it nhat",
     "max": r"max(?:imum)?|highest|longest|dai nhat|largest|biggest|lon nhat|cao nhat|nhieu nhat",
     "distinct": r"unique|distinct|different (?:values|names|items|entries)|khac nhau|rieng biet|duy nhat|khong trung",
     "duplicates": r"duplicates?|repeated|reused|recur|repeats?|more than once|twice|bi lap|(?<!khong )trung lap|bi trung|lap lai|nhieu lan",
-    "sum": r"subtotal|total(?:s|led|ed)?|sum|add (?:those [a-z]+ together|[a-z]+[0-9]+)|add(?: it| them| these| those)? up|altogether|combined|in all|tong(?: cong)?|"
+    "sum": r"subtotal|(?:grand |overall )?total(?:s|led|ed)?|sum|add (?:those [a-z]+ together|[a-z]+[0-9]+)|add(?: it| them| these| those)? up|altogether|combined|in all|tong(?: cong)?|"
            r"cong (?:ca|cot|don|lai|het|tat ca|giup|ho|cho|cac|tu|vung|rieng)",
     "count": r"non[ -]?blank|non[ -]?empty|filled cells|o co (?:du lieu|gia tri)|khong trong",
 }
@@ -109,39 +108,151 @@ def _name(text, match):
     return text[match.start(n):match.end(n)].strip("'“”\"")
 
 
-_CHANGE_HEADER = r"\b(?:increas(?:e|ed|ing)|decreas(?:e|ed|ing)|cut|raise|raised|reduce|reduced|tang|giam) (?:the )?"
-_HEADER_CUES = (
-    r"\b(?:total|sum|average|mean|median|min|max|minimum|maximum|combined|lowest|highest|largest|"
-    r"smallest|distinct|unique|tong(?: cong)?|trung binh|trung vi|cong) (?:of |for |in |cua )?",
-    r"\b(?:use|based on|according to|dua vao|trong|in|from|of|each|moi|tung|if|neu|gia su|cot|ma) ",
-)
-_AFTER_HEADER = re.compile(r" (?:values?|figures?|come to|(?:goes|went) (?:up|down)|tang|giam|rose|fell|grows|cao nhat|thap nhat|"
-                           r"lon nhat|nho nhat|trung binh|trung vi|co gia tri|khac nhau|khong trung|bi lap)\b")
+# A question about one column is made of polite words, a calculation and the column's name. Whatever is neither of the
+# first two belongs to the name. So "Tổng doanh thu của Hà Nội" asks for a column that doesn't exist, and normal chat
+# answers it, instead of a total that ignores the condition.
+_FILE = (r"(?:files?|sheet|table|spreadsheet|workbook|document|attachment|data|excel|csv|tệp|bảng tính|bảng|trang tính|"
+         r"dữ liệu|số liệu|danh sách)")
+_ME = r"(?:tôi|mình|em|anh|chị)"
+_LEAD = (
+    r"hi|hello|please|now|then|and|so|the|my|our|(?:what|how) about|(?:can|could|would|will) you|"
+    r"i (?:want|need|would like)(?: you)? to(?: know| see)?|i need|(?:tell|give|show) me|get|find|calculate|compute|"
+    r"(?:the )?same (?:file|sheet|table|workbook)|"
+    r"work out|figure out|report|show|list|what(?:['’]?s| is| are| was| were)?|how much (?:is|are|was|were)|"
+    r"how much (?:money )?did (?:we|i) [a-z ]{2,30}\?|"
+    rf"(?:in|from|using) (?:(?:the|this|my|attached) )*{_FILE}(?: file)?",
+    r"xin|hãy|còn|vui lòng|làm ơn|nhờ|bạn|có thể|bây giờ|giờ|liệt kê|cần|"
+    rf"(?:tính|tìm|xem|báo)(?: (?:giúp|giùm|hộ|cho)(?: {_ME})?)?|(?:cho|giúp|giùm|hộ|nhờ) {_ME}|{_ME} (?:cần|muốn)|biết|hỏi|"
+    rf"(?:trong|từ|ở|theo|dựa vào) {_FILE}(?: {_FILE})?(?: (?:này|đó|đính kèm|trên))*")
+_TAIL = (
+    r"please|thanks|thank you|here|now|for me|overall|is|are|column|(?:in|as) (?:the )?(?:chat|text)|"
+    r"(?:and|then) (?:tell me|let me know|answer|reply|report(?: it)?)|"
+    rf"(?:in|from|of|on) (?:(?:the|this|that|my|our|attached) )*{_FILE}(?: file)?",
+    r"(?:là |hết |bằng |được )?bao nhiêu|thì sao|được không|thôi|nhé|luôn|bằng chữ|(?:ở|tại) đây|trong (?:đoạn )?chat|"
+    rf"(?:giúp|giùm)(?: {_ME})?|cho {_ME} (?:biết|xem)|(?:rồi|và) (?:báo|cho)(?: lại)?(?: {_ME})?(?: biết)?(?: (?:tổng|kết quả))?|"
+    rf"(?:trong|từ|của|ở|trên) {_FILE}(?: {_FILE})?(?: (?:này|đó|đính kèm|trên))*")
+_PARTICLES = rf"nha|ạ|à|với|đi|hộ(?: {_ME})?|cho {_ME}"  # without accents these can be nhà, vòi, họ or the name Minh
+_LINK = r"(?: (?:of|cua|for|cho|the|all|cac|values (?:of|in)|gia tri (?:cua|trong)|cot|column)(?= ))*"
+_COLUMN = r"""(?:'[^']+'|"[^"]+"|“[^”]+”|[^\W_](?:[^?!;:,"“”\n.]|\.(?=\S))*)"""
+# Words that join a condition, a group or a second column to the name. Other steps and normal chat handle those.
+_JOINED = re.compile(
+    r"\b(?:and|or|then|by|per|each|with|without|for|on|in|of|from|to|at|than|only|not|except|excluding|where|when|which|"
+    r"who|whose|why|how|if|it|them|this|that|these|those|is|are|was|were|sheet|tab|file|và|hoặc|rồi|theo|từng|mỗi|với|cho|"
+    r"của|trong|trên|ở|tại|từ|đến|chỉ|riêng|trừ|khi|nếu|có|không|là|nào|ai|gì|này|đó|(?:các|những) (?:dòng|hàng|ô)|"
+    r"trang (?=\S)|goes)\b|[=<>*]")
+_JOINED_PLAIN = re.compile(r"\b(?:va|hoac|roi|theo|tung|moi|voi|cho|cua|trong|tren|tu|den|rieng|khi|neu|co|khong|la|nao)\b")
+_NO_NAME = re.compile(r"(?:rows?|cells?|columns?|records?|dòng|hàng|cột|ô)(?: \d+)?|grand|overall|[\W\d]+|"
+                      # "Lớn nhất lên đầu" sorts
+                      r"(?:.* )?(?:first|last|(?:lên|len) (?:đầu|dau|trên|tren|trước|truoc)|(?:xuống|xuong) (?:cuối|cuoi|dưới|duoi))"
+                      r"|trước|truoc|sau|đầu(?: tiên)?|dau(?: tien)?|cuối(?: cùng)?|cuoi(?: cung)?")
 
 
-def _header(text, body):
-    # Resolve a single named operand only. Unknown labels fail the worker's exact-header check.
-    # Prefer the explicitly changed quantity over a later description of the result.
-    cues = _HEADER_CUES
-    if _PROJECTION.search(body):
-        cues = (_CHANGE_HEADER, r"\b(?:each|every|tung(?: gia tri)?|moi) ", *cues)
-    for pattern in (*cues, r"\b"):
-        found = []
-        for m in re.finditer(pattern + r"([a-z][\w-]*)\b", body):
-            # A row unit ("each order", "mỗi đơn") is not a named metric.
-            if (re.search(r"\b(?:each|every|moi|tung) $", body[:m.start(1)]) and
-                    m[1] in ("order", "item", "record", "row", "don", "hang", "dong", "san")):
-                continue
-            if _NO_VALUE.fullmatch(m[1]) or m[1] in {
-                    "it", "what", "all", "just", "this", "chat", "price", "numbers", "data", "excel", "range",
-                    "number", "that", "which", "how", "nao", "go", "before", "if", "with", "chi", "vung", "trung", "ca", "nhung",
-                    "day", "ban", "ket", "tong", "bao", "at", "se", "suc", "ma", "tabs", "sheets", "worksheets", "lien", "minh", "toi", "file", "record", "dung", "cong"}:
-                continue
-            if pattern == r"\b" and not _AFTER_HEADER.match(body, m.end()):
-                continue
-            found.append((text[m.start(1):m.end(1)], m.span(1)))
-        if len({v.casefold() for v, _ in found}) == 1:
-            return found[0]
+_NOT_A_SUM = re.compile(rf"\bcông\b|\b{NOT_A_TOTAL}")  # "công nợ" (debt) isn't "cộng" (add)
+
+
+def _lower(text):
+    return "".join(c.lower()[:1] for c in text)
+
+
+def _is_name(name):
+    low = _lower(name)
+    return not (_JOINED.search(low) or name.isascii() and _JOINED_PLAIN.search(low) or _NO_NAME.fullmatch(low))
+
+
+def _frame(text):
+    """(start, end) of a question without its polite words."""
+    low = _lower(text)
+    plain = low.isascii()
+    lead, tail = ("|".join((en, fold(vi) if plain else vi)) for en, vi in (_LEAD, _TAIL))
+    lead = re.compile(rf"(?:{lead})(?:[ ,.:!]+|$)")
+    tail = re.compile(rf"(?:^|[ ,.!?]+)(?:{tail if plain else tail + '|' + _PARTICLES})[ .!?]*$")
+    start, end = len(low) - len(low.lstrip(" ,.:")), len(low.rstrip(" .!?"))
+    while m := lead.match(low, start):
+        start = m.end()
+    # "cho Anh biết": a capital letter makes it a person.
+    while (m := tail.search(low[start:end])) and (
+            text.isupper() or not re.search(r"\b(?:Anh|Em|Minh|Chi|Chị)\b", text[start+m.start():end])):
+        end = start + m.start()
+    return start, end
+
+
+def _without_wrong_sums(text, words):
+    """The words, where "công" and "tổng quan" no longer look like "cộng" and "tổng". Every position stays."""
+    body = list(words)
+    for m in _NOT_A_SUM.finditer(_lower(text)):
+        body[m.start()+1] = "\1"
+    return "".join(body)
+
+
+def _match(pattern, text, words):
+    """Match a question without its polite words. The groups of the result are spans in `text`."""
+    start, end = _frame(text)
+    m = re.fullmatch(pattern, _without_wrong_sums(text, words)[start:end])
+    return m and {k: (start + m.start(k), start + m.end(k)) for k, v in m.groupdict().items() if v}
+
+
+_ANY_METRIC = "|".join(_STATS.values())
+
+
+def _two_readings(text, words):
+    """Without accents "tong cong no" can be "tổng cộng nợ" or "tổng công nợ"."""
+    return text.isascii() and re.search(r"\b(?:tong|binh) cong\b(?! cot\b)", words)
+
+
+def _operand(text, words):
+    """Where the only column of a question is: (start, end)"""
+    first = _match(rf"(?:{_ANY_METRIC})(?P<link>{_LINK}) (?P<name>{_COLUMN})", text, words)
+    last = _match(rf"(?:(?:cot|column|the) )?(?P<name>{_COLUMN})(?<! the)(?<! an)(?: column)? (?!tong$)(?:{_ANY_METRIC})", text, words)
+    if first and last and not re.search(r"cot|column", words[slice(*first["link"])] if "link" in first else ""):
+        return  # "tổng doanh thu trung bình"
+    if _two_readings(text, words):
+        return
+    found = first or last
+    return found and found["name"]
+
+
+def one_sum(question):
+    """Whether it asks for nothing but one sum or average, with or without the name of a column."""
+    text = unicodedata.normalize("NFC", question).strip()
+    words = fold(text)
+    if _match(rf"{_STATS['sum']}|{_STATS['mean']}", text, words) is not None:
+        return True
+    span = _operand(text, words)
+    name = span and _cut(text, span).casefold()
+    return bool(name) and _is_name(name) and not re.match(r"số (?!tiền|lượng)", name)  # "tổng số nhân viên" is a count
+
+
+_IF = re.compile(r"\b(?:if|suppose|assuming|neu|gia su)(?: that)? (?:(?:the|all|every|each|cot|column|moi|tung|cac) )*")
+_AROUND = re.compile(r"(?:(?:what|would|will|happens?|be|is|the|new|to|it|by|then|please|here|thi|con|la|bao nhieu|sao|se|"
+                     r"ra sao|the nao|nhe|nha|tinh|(?:on|for|cho|tren) (?:each|every|all|moi|tung|tat ca) (?:order|item|row|record|"
+                     r"don(?: hang)?|dong|hang)s?)(?: +|$))*")
+_WE = re.compile(r"(?:we|i|they|minh|toi|ta|chung (?:ta|toi|minh))? *")
+_CHANGED_BY = re.compile(r" (?:(?:the|all|cot|column) )*(.+?)(?: column)?(?: (?:by|them|di|len|xuong|khoang|about))* (?=\d)")
+
+
+def _changed(words):
+    """Where the column is in "What would the total be if Sales rose 10%?" and "What if we cut Sales by 10%?": (start, end)"""
+    cue = _IF.search(words)
+    verb = min((m.span() for p in (_UP, _DOWN) for m in p.finditer(words, cue.end())), default=None) if cue else None
+    if not verb:
+        return
+    start, end = cue.end(), verb[1]
+    if _WE.fullmatch(words, start, verb[0]):
+        if not (m := _CHANGED_BY.match(words, end)):
+            return
+        (start, end), name = m.span(1), m[1]
+    else:
+        name = re.sub(r"(?: (?:column|values?|is|are|was|were|would|will|goes|went|se|duoc|bi|to))*$", "", words[start:verb[0]].rstrip())
+    rest = words[:cue.start()] + " " + words[end:]
+    for pattern in (_PROJECTION, *_METRICS.values()):
+        rest = pattern.sub(" ", rest)
+    if re.fullmatch(_COLUMN, name) and not re.search(r"(?<!\w)\d", name) and _AROUND.fullmatch(
+            " ".join(re.sub(r"[.,?!]", " ", rest).split())):
+        return start, start + len(name)
+
+
+def _cut(text, span):
+    return text[slice(*span)].strip("'“”\" ")
 
 
 def _target(text, words):
@@ -181,22 +292,14 @@ def _target(text, words):
             sheet = _name(text, tab)
             body = body[:tab.start()] + " "*len(tab[0]) + body[tab.end():]
     if not area:
-        cols = [m for m in _COL.finditer(body) if not _NO_VALUE.fullmatch(m[1])]
-        if not cols:
-            cols = list(_BEFORE_COL.finditer(body))
-        if len(cols) == 1:
-            col, = cols
-            column = _name(text, col)
-            start, end = col.span()
-            if body[:start].endswith("theo "):
-                start -= 5
-        elif not cols and (found := _header(text, body)):
-            column, (start, end) = found
-        else:
+        shown = "".join(t if w != " " else " " for t, w in zip(text, body))  # without the sheet
+        span = _changed(body) if _PROJECTION.search(body) else _operand(shown, body)
+        if not span:
             return
-        if _NO_VALUE.fullmatch(fold(column)) or len(column) == 1 and not LITERAL.fullmatch(text[start:end]):
+        column = _cut(text, span)
+        if not (LITERAL.fullmatch(text[slice(*span)]) or len(column) > 1 and _is_name(column)):
             return
-        body = body[:start] + " "* (end-start) + body[end:]
+        body = body[:span[0]] + " " * (span[1] - span[0]) + body[span[1]:]
     return sheet, area, column, " ".join(body.split())
 
 
@@ -227,26 +330,27 @@ _GROUP = re.compile(
     r"\b(sum|total|average|mean|median|cong|tong|trung binh|trung vi) (?:of |cot )?([\w-]+) "
     r"(?:per|by|for each|theo(?: tung)?|cho moi) ([\w-]+)\b|"
     r"\b([\w-]+) (trung binh|trung vi) (?:cua|cho) moi ([\w-]+)\b")
+_PER = re.compile(r"\b(?:per|by|for each|theo|(?:cua|cho) (?:moi|tung))\b")
+_SUM_OR_MEAN = r"(?P<metric>sum|total|average|mean|median|cong|tong|trung binh|trung vi)"
+_EACH = r"(?:(?:per|by|for each|theo(?: tung)?|(?:cua|cho) (?:moi|tung)) (?:cot |column )?)"
 
 
 def _grouped(text, words):
     """One named summary per header, explicitly requested inline."""
     if not re.search(r"\b(?:in chat|here|as text|trong chat|tai day|o day|cuoc tro chuyen|bang chu)\b", words):
         return
-    matches = list(_GROUP.finditer(words))
-    if len(matches) != 1:
+    if len(_PER.findall(words)) != 1:
         return
-    m, = matches
-    remaining = words[:m.start()] + " " + words[m.end():]
-    if _UNSUPPORTED.search(remaining) or re.search(
-            r"\d|\b(?:sheet|trang|except|unless|if|where|filter|only|chi|dong|group|each|moi|tung)\b", remaining):
+    m = (_match(rf"{_SUM_OR_MEAN}{_LINK} (?P<name>{_COLUMN}) {_EACH}(?P<group>{_COLUMN})", text, words) or
+         _match(rf"(?P<name>{_COLUMN}) {_SUM_OR_MEAN} {_EACH}(?P<group>{_COLUMN})", text, words))
+    if not m:
         return
-    op, col, group = (1, 2, 3) if m[1] else (5, 4, 6)
-    if _NO_VALUE.fullmatch(m[col]) or _NO_VALUE.fullmatch(m[group]) or m[col] == m[group]:
+    column, group = _cut(text, m["name"]), _cut(text, m["group"])
+    if min(len(column), len(group)) < 2 or not (_is_name(column) and _is_name(group)) or (
+            column.casefold() == group.casefold()):
         return
     metric = {"average": "mean", "mean": "mean", "trung binh": "mean", "median": "median", "trung vi": "median"}
-    analysis = dict(kind=metric.get(m[op], "sum"), column=text[slice(*m.span(col))],
-                    group_by=[text[slice(*m.span(group))]], arithmetic=True)
+    analysis = dict(kind=metric.get(words[slice(*m["metric"])], "sum"), column=column, group_by=[group], arithmetic=True)
     return Request("data_analyze", "", dict(analysis=analysis)).plan()
 
 
@@ -299,6 +403,9 @@ _REPLY = re.compile(
 def _summary(text, words):
     """Bind one complete column calculation, including a group or a row condition."""
     from .office_excel_filters import predicates
+    if _two_readings(text, words):
+        return
+    words = _without_wrong_sums(text, words)
     end = len(words.rstrip("?!., "))
     options = {}
     vi = bool(re.search(r"\b(?:dong|hang|cot|khi|voi|tinh|neu|don)\b", words))
@@ -361,7 +468,7 @@ def conversational(question):
     """A calculation or review must have a single explicit operand and preserve its qualifiers."""
     if len(question) > 1800:
         return
-    text = spoken_range(read_clause(question.strip()))
+    text = spoken_range(read_clause(unicodedata.normalize("NFC", question).strip()))
     words = intent_words(text)
     if exclusion(text):
         return
@@ -377,16 +484,6 @@ def conversational(question):
             r"\b(?:where|when(?! you add )|(?<!truoc )khi|voi dieu kien|cac don co|nhung don co)\b", words)) and not (
             _FORMULA.search(words) or _PROJECTION.search(words)):
         return
-    # A bare multiword metric needs one complete operand; never
-    # strip additional words which could be a condition or a second metric.
-    if m := re.fullmatch(
-            r"(?:(?:please |can you |could you )?(?:what is |calculate |show me |tell me |tinh |cho (?:toi|minh) biet )?)"
-            r"(?:the )?(sum|total|mean|average|median|tong(?: cong)?|trung binh|trung vi) "
-            r"(?:of |cua )?(?:the )?(?:column |cot )?"
-            r"(doanh thu|chi phi|so luong|loi nhuan|don gia|so tien|unit price)"
-            r"(?: la bao nhieu| bang bao nhieu| trong bang nay| in this workbook)?[.?!]?", words):
-        kind = next(name for name, pattern in _METRICS.items() if pattern.fullmatch(m[1]))
-        return Request("data_analyze", "", dict(analysis=dict(kind=kind, column=text[slice(*m.span(2))], arithmetic=True))).plan()
     if not (_FORMULA.search(words) or _PROJECTION.search(words) or _GROUP.search(words) or any(p.search(words) for p in _METRICS.values())):
         return
     if _PROJECTION.search(words):

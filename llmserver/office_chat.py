@@ -143,12 +143,15 @@ class OfficeChat:
                 simple_group = (analysis.get("group_by") and analysis.keys() <= {"kind", "column", "group_by", "arithmetic"}
                                 and not instance.advanced[2] and not instance.advanced[1].get("sheet")
                                 and analysis["kind"] in ("sum", "mean"))
-                if (not instance.blocked and (not instance.advanced or simple_group) and len(files) == 1
+                if (not instance.blocked and len(files) == 1
                         and "analyze_table" in helper_names and (simple_group or not allow_writers(_latest(messages)))
                         and not office_scope.PREVIEW.search(_latest(messages))
                         and not office_cells.ranges(mask_literals(instance.question))
                         and instance.chat_can(messages, helper_names, {f["id"] for f in uploads})):
-                    return None
+                    if not instance.advanced or simple_group:
+                        return None
+                    # "Tổng thực thu" names no column when the header says "Thực thu tháng 3".
+                    instance.fallback = "column" in analysis
             else:
                 instance.fallback = not instance.clarify and instance.chat_can(
                     messages, helper_names, {f["id"] for f in uploads})
