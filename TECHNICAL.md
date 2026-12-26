@@ -3056,7 +3056,7 @@ and token counts as an order of size. Speed without tools: §22.
 `Customers`) and Vietnamese ones (`HoaDon`, `KhachHang`), and asks through the chat page's request: 16 chats in each language, 34
 questions. An answer is right when it holds the known figures and names, and none of the known wrong ones.
 
-| Round | Right | What went wrong, and was fixed for the next round |
+| Round | Right | What went wrong. Fixed for the next round, but for the web search |
 |---|---|---|
 | 1 | 17 of 29 | Amounts in the wrong field, numbers for names, no way from the customer to the orders, overdue bills with the paid ones, wrong quarters, empty replies |
 | 2 | 23 of 29 | "This year" dropped, the last order not the newest, a bare year as a filter, 2 empty replies, overdue bills |
@@ -3064,7 +3064,7 @@ questions. An answer is right when it holds the known figures and names, and non
 | 4 | 33 of 33 | One answer put a $ in front of the amounts |
 | 5 | 29 of 32 | A `SELECT` inside the filter, a table of 40 rows typed into `make_file` for more than ten minutes, overdue bills listed instead of counted |
 | 6 | 25 of 29 | `Count` as a column, Đà Nẵng for "can tho", a total asked for without saying of what, the web searched for an employee before the tables |
-| 7 | ROUND7 |
+| 7, the finished version | 32 of 34 | The web searched for the employee before the tables. Once the database didn't answer; a connection is tried twice since then |
 
 - **Rounds:** the temperature is 0.7, so the same questions go another way each time: expect a wrong answer now and then, and check
   a figure that matters. Questions that a round didn't reach aren't counted.
