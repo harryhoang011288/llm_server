@@ -338,9 +338,11 @@ function Switch-Engine([string]$New) {
 }
 
 # Asks rollback.py about the server: --wait-idle, --wait-page or --wait-healthy.
-function Test-Server([string]$Python, [string]$Stage, [string]$Question, [int]$Port) {
+function Test-Server([string]$Python, [string]$Stage, [string]$Question, [int]$Port, [switch]$Restoring) {
     $ErrorActionPreference = "Continue"
-    & $Python -I (Join-Path $Stage "rollback.py") $Question $Port 2>&1 | Add-ToLog | Out-Host
+    $options = @("--check-model", $DataDir)
+    if ($Restoring) { $options += "--restoring" }
+    & $Python -I (Join-Path $Stage "rollback.py") $Question $Port @options 2>&1 | Add-ToLog | Out-Host
     return ($LASTEXITCODE -eq 0)
 }
 
@@ -1276,11 +1278,9 @@ function Install-LLMServer {
             Step "Starting the server"
             Start-Supervisor
         }
-        if ($wasUp) {
-            Info "Waiting for the server and its model..."
-            if (-not (Test-Server $python $stage "--wait-healthy" $Port)) { throw "The new version doesn't start or can't load the model." }
-        } elseif (-not (Test-Server $python $stage "--wait-page" $Port)) {
-            Warn "The server didn't answer yet; see $(Join-Path $DataDir 'logs') (server.err.log, watchdog.log)."
+        Info "Checking the configured model with a short reply..."
+        if (-not (Test-Server $python $stage "--wait-healthy" $Port)) {
+            throw "The model didn't pass its startup check. See $(Join-Path $DataDir 'logs') (server.err.log, watchdog.log)."
         }
     } catch {
         if (-not $canUndo) { throw }
@@ -1290,7 +1290,7 @@ function Install-LLMServer {
             if ($ServerMode) { Start-Service -Name "LLMServer" -ErrorAction SilentlyContinue } else { Start-Supervisor }
             throw "$reason The previous version could not be put back ($($_.Exception.Message)); its files are in $stage."
         }
-        if (-not (Test-Server $python $stage "--wait-healthy" $cfgPort)) {
+        if (-not (Test-Server $python $stage "--wait-healthy" $cfgPort -Restoring)) {
             throw "$reason Going back to the previous version didn't work either; its files are in $stage. See $(Join-Path $DataDir 'logs')."
         }
         Invoke-Native $python @("-I", (Join-Path $stage "rollback.py"), "--finish-staged", $DataDir)

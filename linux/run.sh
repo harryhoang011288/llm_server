@@ -13,7 +13,7 @@ PY="$DIR/venv/bin/python"
 PORT=$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1])).get("port", 8000))' "$DATA/config.json" 2>/dev/null || echo 8000)
 
 # During an update the port is open without a server behind it (handover.py): never wait for an answer for long.
-up() { curl -fsS --max-time 2 -o /dev/null "http://127.0.0.1:$PORT/health" 2>/dev/null; }
+up() { [ "${LLM_INSTALL_START:-}" != 1 ] && curl -fsS --max-time 2 -o /dev/null "http://127.0.0.1:$PORT/health" 2>/dev/null; }
 systemd_on() { [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; }
 
 if [ -f "$DIR/server-mode" ]; then
@@ -49,6 +49,8 @@ elif ! up; then
     fi
 fi
 
+# The installer checks model readiness itself, including a private handover with no public HTTP yet.
+[ "${LLM_INSTALL_START:-}" != 1 ] || exit 0
 # The web page comes up in a few seconds; the model keeps loading after that.
 for _ in $(seq 1 60); do up && break; sleep 0.5; done
 if up; then echo "LLM server is running: http://127.0.0.1:$PORT"

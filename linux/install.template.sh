@@ -809,12 +809,9 @@ main() {
     rm -rf "$tmp"; ENGINE_TMP=""
 
     if [ "$SERVER_MODE" = 1 ]; then install_server_parts; else install_desktop_parts; fi
-    if [ "$was_up" = 1 ]; then
-        info "Waiting for the server and its model..."
-        "$SYS_PY" -I "$STAGE/rollback.py" --wait-healthy "$PORT" || die "the new version doesn't start or can't load the model."
-    elif ! "$SYS_PY" -I "$STAGE/rollback.py" --wait-page "$PORT"; then
-        warn "The server didn't answer yet; see $DATA_DIR/logs (server.err.log, watchdog.log)."
-    fi
+    info "Checking the configured model with a short reply..."
+    "$SYS_PY" -I "$STAGE/rollback.py" --wait-healthy "$PORT" --check-model "$DATA_DIR" \
+        || die "the model didn't pass its startup check. See $DATA_DIR/logs/server.err.log and watchdog.log."
     UNDO=0
     "$SYS_PY" -I "$STAGE/rollback.py" --finish-staged "$DATA_DIR"
     if [ "$SERVER_MODE" = 1 ]; then show_server_done; else show_desktop_done; fi
@@ -841,8 +838,8 @@ undo_update() {
             || warn "The Python packages could not be put back; the previous version runs with the new ones."
     fi
     if [ "$SERVER_MODE" = 1 ]; then chown -R root:root "$INSTALL_DIR"; fi
-    "$INSTALL_DIR/run.sh" >/dev/null || true
-    "$SYS_PY" -I "$STAGE/rollback.py" --wait-healthy "$OLD_PORT" || return 1
+    LLM_INSTALL_START=1 "$INSTALL_DIR/run.sh" >/dev/null || true
+    "$SYS_PY" -I "$STAGE/rollback.py" --wait-healthy "$OLD_PORT" --check-model "$DATA_DIR" --restoring || return 1
     "$SYS_PY" -I "$STAGE/rollback.py" --finish-staged "$DATA_DIR"
 }
 
@@ -1092,7 +1089,7 @@ UNIT
         warn "systemd isn't running here (a container?). The services are written to /etc/systemd/system but"
         warn "not used: starting the same commands with run.sh instead (no restart after a crash or reboot)."
         if [ "$caddy_changed" = 1 ]; then "$INSTALL_DIR/stop.sh" --all >/dev/null 2>&1 || true; fi
-        "$INSTALL_DIR/run.sh" >/dev/null
+        LLM_INSTALL_START=1 "$INSTALL_DIR/run.sh" >/dev/null
     fi
 }
 
@@ -1149,7 +1146,7 @@ UNIT
         [ "$NO_SERVICE" = 1 ] || info "No systemd user session here: start the server with $INSTALL_DIR/run.sh"
     fi
     step "Starting the server"
-    "$INSTALL_DIR/run.sh" >/dev/null || true   # what went wrong is found out below
+    LLM_INSTALL_START=1 "$INSTALL_DIR/run.sh" >/dev/null || true   # what went wrong is found out below
 }
 
 show_desktop_done() {

@@ -134,6 +134,35 @@ def test_wait_for_idle_and_health(monkeypatch):
     assert rollback.wait_healthy(1)                                      # one bad moment isn't a failure
     reports[:] = [{"status": "loading"}, {"status": "error"}]
     assert not rollback.wait_healthy(1)
+    reports[:] = [{"status": "loading"}]
+    assert not rollback.wait_healthy(1, seconds=0)
+
+
+def test_install_checks_the_configured_model_and_a_complete_reply(tmp_path, monkeypatch):
+    (tmp_path / "config.json").write_text(json.dumps({"model": str(tmp_path / "desired.gguf")}))
+    report = {"status": "ok", "model": "other.gguf"}
+    monkeypatch.setattr(rollback, "health", lambda port: report)
+    monkeypatch.setattr(rollback, "trial_completion", lambda port: True)
+    assert not rollback.wait_healthy(1, data=tmp_path)
+    report["model"] = "desired.gguf"
+    assert rollback.wait_healthy(1, data=tmp_path)
+    monkeypatch.setattr(rollback, "trial_completion", lambda port: False)
+    assert not rollback.wait_healthy(1, data=tmp_path)
+    (tmp_path / "logs").mkdir()
+    note = tmp_path / "logs/handover.json"
+    note.write_text(json.dumps({"held": True, "probe": "failed"}))
+    assert not rollback.wait_healthy(1, data=tmp_path)
+    note.write_text(json.dumps({"held": True, "probe": "ready"}))
+    assert rollback.wait_healthy(1, data=tmp_path)
+
+
+def test_private_probe_requires_text_and_finish_reason():
+    from types import SimpleNamespace
+    from llmserver.server import probe
+    stop = {"finish_reason": "stop"}
+    for chunks in (["only partial"], [stop], ["answer", {"error": "failed"}, stop], ["answer", stop]):
+        model = SimpleNamespace(stream=lambda *a, **kw: iter(chunks))
+        assert probe(model, threading.Event()) == (chunks == ["answer", stop])
 
 
 def test_refuse_incompatible_or_incomplete_release(tmp_path):

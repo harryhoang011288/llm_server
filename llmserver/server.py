@@ -8,9 +8,23 @@ import uvicorn
 from . import handover, takeover
 
 
+def probe(model, cancel):
+    """One small inference on the actual engine, without tools, chat history or user charges."""
+    text, finish = [], None
+    for piece in model.stream([{"role": "user", "content": "Say hello"}], cancel,
+                              max_tokens=12, temperature=0, template_kwargs={"enable_thinking": False}):
+        if isinstance(piece, str):
+            text.append(piece)
+        elif piece.get("error"):
+            return False
+        else:
+            finish = piece.get("finish_reason", finish)
+    return bool("".join(text).strip() and finish in ("stop", "length"))
+
+
 class Server(uvicorn.Server):
     """uvicorn, with sockets that an update can take over and a stop that waits for replies."""
-    door = asked = None
+    door = asked = checking = None
 
     def __init__(self, config, args, backend, embedder):
         super().__init__(config)
@@ -24,8 +38,35 @@ class Server(uvicorn.Server):
         def protocol():
             return self.config.http_protocol_class(config=self.config, server_state=self.server_state,
                                                    app_state=self.lifespan.state, _loop=loop)
-        self.door = handover.Door(sockets, protocol, loop)
+        note = handover.read(self.args.log_dir) if self.args.log_dir else {}
+        pending = note.get("candidate") == os.getpid()
+        self.door = handover.Door(sockets, protocol, loop, paused=pending)
+        if pending:
+            self.checking = loop.create_task(self.verify(note))
         self._log_started_message(sockets)
+
+    async def verify(self, note):
+        """Only a verified model may accept from the inherited listeners."""
+        cancel = threading.Event()
+        ok = False
+        try:
+            while self.backend.status == "loading":
+                await asyncio.sleep(0.1)
+            if self.backend.status == "ok" and self.backend.name == os.path.basename(self.args.model):
+                ok = await asyncio.wait_for(asyncio.to_thread(probe, self.backend, cancel), 30)
+                ok = ok and self.backend.status == "ok"
+        except Exception as exc:
+            print(f"Model check failed: {exc}", flush=True)
+        finally:
+            cancel.set()
+        try:
+            await asyncio.to_thread(handover.checked, note, ok)
+        except handover.ERRORS:
+            pass  # installer closed, this process still owns the sockets
+        if ok:
+            self.door.open()
+        else:
+            print("Model failed its update check. Waiting for rollback.", flush=True)
 
     def idle(self):
         # A free model slot does not imply an answer has reached the client.
@@ -49,6 +90,9 @@ class Server(uvicorn.Server):
             setattr(place, name, [h for h in getattr(place, name) if h != close] + [close] * given)
 
     async def shutdown(self, sockets=None):
+        if self.checking:
+            self.checking.cancel()
+            await asyncio.gather(self.checking, return_exceptions=True)
         if self.door:
             await asyncio.to_thread(self.door.close)
         self.state.draining = True

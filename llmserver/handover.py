@@ -62,10 +62,11 @@ class Door:
     Not asyncio's own server: Windows ties a listening socket for good to the first event loop that uses
     it, so the next server process could never accept from it."""
 
-    def __init__(self, sockets, protocol, loop):
+    def __init__(self, sockets, protocol, loop, paused=False):
         self.sockets, self.protocol, self.loop = sockets, protocol, loop
         self.thread, self.closed = None, False
-        self.open()
+        if not paused:
+            self.open()
 
     def open(self):
         if self.closed:
@@ -240,6 +241,13 @@ def take(logs, host, ports):
     return None
 
 
+def checked(note, ready):
+    """The candidate reports over the private channel, while callers still wait."""
+    with connect(note) as conn:
+        say(conn, verb="checked", pid=os.getpid(), ready=ready)
+        return hear(conn).get("ok")
+
+
 def take_engines(logs):
     """The starting server: (handle of the engines' job, what is known about each), or (None, [])."""
     note = read(logs)
@@ -376,9 +384,19 @@ def keep(logs, installer, name, service=False):
                     write(logs, note)
                 hear(conn)  # keeps the connection until that server ends
             elif ask["verb"] == "take":
+                with lock:
+                    note.update(candidate=ask["pid"], probe="loading")
+                    write(logs, note)
                 say(conn, count=len(sockets))
                 send_sockets(conn, sockets, ask["pid"])
                 hear(conn)  # until it has them
+            elif ask["verb"] == "checked":
+                with lock:
+                    if note.get("candidate") != ask["pid"]:
+                        return
+                    note["probe"] = "ready" if ask["ready"] else "failed"
+                    write(logs, note)
+                say(conn, ok=True)
             elif ask["verb"] == "engines" and not service:
                 with lock:
                     job, engines = kept["job"], kept["engines"]
