@@ -514,9 +514,9 @@ def web(database, monkeypatch):
     monkeypatch.setattr(database, "asking", lambda: contextmanager(lambda: (yield session, database.known))())
     database.known = [NAMED_CUSTOMERS, ORDERS]
 
-    def run(asked, *queries, user=None, before=()):
+    def run(asked, *queries, user=None, before=(), first=None):
         looked.clear()
-        script = Script(call("web_search", queries=list(queries)), "Done.")
+        script = Script(*[first] * bool(first), call("web_search", queries=list(queries)), "Done.")
         messages = [*before, {"role": "user", "content": asked}]
         pieces = list(stream_with_tools(script, messages, threading.Event(), server_tools=tools.for_user(user or {"role": "admin"}), web=True,
                                         tool_ctx=ToolContext(user or {"role": "admin"}, None, asked)))
@@ -540,6 +540,14 @@ def test_a_name_from_earlier_in_the_chat_stays_inside(web):
     before = [{"role": "user", "content": "Search the web for the weather"}, {"role": "assistant", "content": "Sunny."}, {"role": "user", "content": "Who is Nguyễn Văn An?"},
               {"role": "assistant", "content": "A customer."}]
     assert web("What does he earn?", "Nguyễn Văn An income", before=before)[0] == []
+
+
+@pytest.mark.parametrize("where,query,held", [
+    ("TenKH contains Thu Hà", "Thu Hà salary", True), ("Customers.TenKH = 'Thu Hà'", "thu ha facebook", True), ("City = 'Cần Thơ'", "Cần Thơ weather", False), ("TenKH contains Hà", "Hà Nội weather", False)])
+def test_a_part_of_a_name_that_was_found_stays_inside(web, where, query, held):
+    state.TOOLS.tools["query_database"].func = lambda args, ctx: sql_lookup.Lookup(Sent(), [NAMED_CUSTOMERS, ORDERS], args, ctx).head(1)
+    looked, read = web("What is Thu Hà's salary?", query, first=call("query_database", operation="rows", table="Orders" if "." in where else "Customers", where=where))
+    assert (not looked and "Not searched: Thu Hà is in" in read) if held else looked
 
 
 def test_who_may_not_ask_the_database_learns_nothing(web):

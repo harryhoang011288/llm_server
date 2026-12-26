@@ -1591,7 +1591,8 @@ their columns and links; from about 3,000 characters on, only the names, and `de
   (`lookups.py`) asks the database first (`SqlServer.knows()`): one `SELECT` over the columns that name people and companies (`people()`,
   by the names of tables and columns), whether a full name of two words or more is in the search or the question. SQL Server compares
   without accents and capitals, and the search is held back when it has most words of the name, in any order. The model reads why,
-  and to look with `query_database`. It goes out when the latest message asks for the web (`ASKED`), and when the database gives no answer
+  and to look with `query_database`. A part of a name that a filter found in such a column is held back too, in the same reply
+  (`ToolContext.inside`). The search goes out when the latest message asks for the web (`ASKED`), and when the database gives no answer
   within `NAME_SECONDS`; it isn't asked again for `QUIET` seconds then, so that a server that is off doesn't slow down every search. For
   somebody who may not ask the database nothing is checked, since a search held back would tell them that the name is in it.
 - **The login** is checked when it is saved and before every question (`Session.writes()`): a right on the server, the database or a picked table

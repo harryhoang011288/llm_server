@@ -11,7 +11,7 @@ from .grounding import (MUCH_CONTEXT, compact_passage, compact_sources, evidence
                         missing_evidence, select_evidence, source_excerpt)
 from .library import NAMED, NOTES, PART, READ_SECONDS, flowing, is_table, pages, portions
 from .planning import NO_WEB, request_text
-from .sql_server import Unavailable, folded
+from .sql_server import Unavailable, folded, words as named
 from .verification import visible_answer
 from .websearch import PAGES_TEXT, plan_queries, web_search
 from .workers import apart
@@ -117,7 +117,11 @@ class WebSearch(Lookup):
     def known(self, words):
         """Who of the company's database these words name. None too when somebody asked for the web, or the database can't say."""
         database, question = shared.DATABASE, request_text(self.reply.messages)
-        if not self.database or ASKED.search(folded(question)) or monotonic() < database.quiet_until:
+        if not self.database or ASKED.search(folded(question)):
+            return None
+        if name := next((n for n in getattr(self.reply.ctx, "inside", ()) if len(named(n)) > 1 and named(n) <= named(words)), None):
+            return name
+        if monotonic() < database.quiet_until:
             return None
         try:
             return apart("database", self.reply.cancel, database.knows, words, question, timeout=NAME_SECONDS)

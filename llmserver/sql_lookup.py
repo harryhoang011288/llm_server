@@ -16,7 +16,7 @@ from office_tools._tables import MAX_CELLS, create
 from office_tools.analyze_table import _date_span, md_table, parse_where
 
 from . import state as shared
-from .sql_server import MOST, SHOWN, Source, folded, quoted, short_names
+from .sql_server import MOST, SHOWN, Source, folded, people, quoted, short_names
 
 IN_FILE = 50_000          # rows in an Excel file
 SAMPLE = 500              # rows and values looked at for examples
@@ -390,7 +390,16 @@ class Lookup:
         return f"{count:,}".translate(_numbers.SWAP) if self.dots else f"{count:,}"
 
     def head(self, count):
+        if count and hasattr(self.ctx, "inside"):
+            self.ctx.inside.update(self.names())
         return f"{self.source.name}{self.where}: {self.many(count)} row{'' if count == 1 else 's'}"
+
+    def names(self):
+        """The people and companies that the filter names, maybe by a part of the name. They don't go to a search engine (lookups.WebSearch)."""
+        for i, op, value in self.conditions:
+            path, column = self.source.fields[i]
+            if op in ("=", "contains", "starts") and (column.name,) in people(self.source.by_id[path[-1].table] if path else self.source.table):
+                yield cleaned(value)
 
     def nothing(self):
         """No row fits. Shows how the values are really written."""

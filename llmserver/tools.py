@@ -96,6 +96,7 @@ class ToolContext:
         self._user_id = (user or {}).get("id")
         self.files = [AttachedFile(f) for f in (files or [])]   # originals attached in this chat
         self.made: List[dict] = []                      # files this request's tools saved
+        self.inside = set()                             # people whom a question to the company's database named (sql_lookup.py)
         self._made_lock = threading.Lock()
         self.timezone = None                            # their time zone (from their browser), if known
         if timezone:

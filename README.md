@@ -1072,8 +1072,8 @@ Microsoft SQL Server (2012 or newer). “Export the unpaid orders to Excel” ma
 - **Names stay out of web searches:** a small model may search the web for a customer or an employee before it looks in the tables. So the
   server looks first, and doesn't send a search that names a person or a company from the picked tables. Ask for the web in your message,
   such as "search the web for …", to send it all the same. The server knows such columns by their names, like `Customers.Name`,
-  `NhanVien.HoTen` or `FirstName` with `LastName`. It doesn't hold back names of one word, products and cities, nor any search while the
-  database takes longer than 6 seconds to answer. When no name may ever leave, switch web search off in the chat.
+  `NhanVien.HoTen` or `FirstName` with `LastName`. It holds back full names of two words or more, but not a first name alone, products or
+  cities, and nothing while the database takes longer than 6 seconds to answer. When no name may ever leave, switch web search off in the chat.
 - **What keeps it reading:** the model can't write SQL. It fills in a form (table, column, filter), and the server builds one `SELECT`
   from it. A login that may change one of those tables, or do more than read in the database or on the server, is refused, also
   later when somebody gives it more rights. So text inside a table can't make it do more. A question ends after 20 seconds and waits at most 5 for a locked table.
