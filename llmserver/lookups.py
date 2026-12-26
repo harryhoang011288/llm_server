@@ -1,5 +1,6 @@
 """The server's own tools that find sources: a web search, passages of documents, whole documents. One class a tool, with
 all that a reply does with it. Its row is in chat_tools.py, the words that the page shows in static/app-tools.js."""
+import re
 from time import monotonic
 from typing import Tuple
 
@@ -10,6 +11,7 @@ from .grounding import (MUCH_CONTEXT, compact_passage, compact_sources, evidence
                         missing_evidence, select_evidence, source_excerpt)
 from .library import NAMED, NOTES, PART, READ_SECONDS, flowing, is_table, pages, portions
 from .planning import NO_WEB, request_text
+from .sql_server import folded
 from .tokens import count_tokens, start_of
 from .verification import visible_answer
 from .websearch import PAGES_TEXT, plan_queries, web_search
@@ -53,6 +55,17 @@ class Lookup:
                 "Tell the user you couldn't search, and don't present guesses as current facts.")
 
 
+ON_THE_WEB = re.compile(r"\b(?:web|website|internet|online|google|trên mạng|trực tuyến)\b", re.I)
+
+
+class Inside(ValueError):
+    """A search that would tell a search engine about somebody in the company's database."""
+
+
+def keep_inside(name):
+    raise Inside(f"{name} is in the company's database, so that name isn't searched on the web unless you ask for a web search")
+
+
 class WebSearch(Lookup):
     name = "web_search"
 
@@ -82,8 +95,13 @@ class WebSearch(Lookup):
         return "You can call web_search when a question needs current or specific facts from the internet."
 
     def call(self, args):
-        queries = plan_queries(args, self.reply.ctx.now(), self.reply.ctx.user_text)
-        return (" · ".join(p["q"] for p in queries),
+        ctx = self.reply.ctx
+        queries = plan_queries(args, ctx.now(), ctx.user_text)
+        words = " · ".join(p["q"] for p in queries)
+        if not ON_THE_WEB.search(ctx.typed_text):
+            if name := next((n for n in getattr(ctx, "inside", ()) if folded(n) in folded(words)), None):
+                return words, (keep_inside, name)
+        return (words,
                 (apart, "lookup", self.reply.cancel, web_search, queries) if queries else (list,))
 
     def read(self, value, event, together):
@@ -99,6 +117,11 @@ class WebSearch(Lookup):
                             **({"passage": body[:PAGES_TEXT + 300]} if self.reply.policy else {})})
         return "\n\n".join(parts) or ("No results found. Say the search provided no evidence. "
                                       "Do not invent a citation."), results
+
+    def failed(self, error):
+        if isinstance(error, Inside):
+            return f"Not searched: {error}. Answer from the tables, and say what they don't hold."
+        return super().failed(error)
 
 
 class SearchDocuments(Lookup):

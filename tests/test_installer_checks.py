@@ -76,7 +76,7 @@ def test_linux_checks_the_disk_with_the_size_of_the_downloads(tmp_path, web):
 def test_linux_log_has_the_errors_but_no_secrets(tmp_path):
     """Stops at the checks: the log stays in /tmp and holds what the screen showed."""
     r = linux(tmp_path, "--password", SECRET, "--api-key", KEY, "--engine-file", "/no/engine.tgz", "--no-embeddings",
-              "--port", str(free_port()), "--model-url", "http://127.0.0.1:9/m.gguf?token=abc")
+              "--port", str(free_port()), "--model-url", "http://127.0.0.1:9/m.gguf?token=not-hex")
     log = re.search(r"Log of this run: (/tmp/llmserver-install-\w+)", r.stdout).group(1)
     try:
         with open(log, encoding="utf-8") as f:
@@ -86,7 +86,7 @@ def test_linux_log_has_the_errors_but_no_secrets(tmp_path):
         os.remove(log)
     assert "--password (hidden) --api-key (hidden)" in text and "Installation failed: 2 problem(s)" in text
     assert "127.0.0.1:9 can't be reached" in text
-    assert not any(s in text for s in (SECRET, KEY, "abc")), text
+    assert not any(s in text for s in (SECRET, KEY, "not-hex")), text
 
 
 @LINUX
@@ -185,7 +185,7 @@ def test_windows_log_has_the_errors_but_no_secrets(tmp_path, web):
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
 $Given = @{{ Password = $Password; ApiKey = $ApiKey; Port = 8000 }}
 Start-Log
-Info "https://a.b/m.gguf?token=abc {SECRET} {KEY}"
+Info "https://a.b/m.gguf?token=not-hex {SECRET} {KEY}"
 $caught = ""
 $out = try {{ Invoke-Native "{sys.executable}" @("{program}") }} catch {{ $caught = "$_" }}
 Move-Log "{tmp_path / 'logs'}"
@@ -196,7 +196,7 @@ Info "after"
     assert "failed (exit code 3)" in r.stdout and "ENCODING []" in r.stdout and "went wrong" in r.stdout, r.stdout + r.stderr
     for part in ("-Password (hidden)", "-Port 8000", "out Thượng", "went wrong", "https://a.b/m.gguf (hidden) (hidden)", "after"):
         assert part in log, (part, log)
-    assert not any(s in log for s in (SECRET, KEY, "abc")), log
+    assert not any(s in log for s in (SECRET, KEY, "not-hex")), log
     assert [(tmp_path / "logs" / f"install.log.{i}").read_text() for i in (1, 2, 3)] == ["install.log", "install.log.1", "install.log.2"]
 
 

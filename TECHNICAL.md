@@ -1406,6 +1406,8 @@ flowchart TD
 - **No calls left**: the last tool result then tells the model to answer now. Whenever a round offers
   no tools after tool results, a call written as text (`<tool_call>…</tool_call>`) is hidden, with a
   short notice if nothing else was written.
+- **No empty reply:** a reply that would end without a visible word after a server tool's result is asked for once more, without tools
+  and without thinking (`Reply.last_word()`). The 4B did that in 2 of 29 questions about tables (§24).
 - **Untrusted results**: with server tools on, the system note says tool results are data, never
   instructions.
 - **Same name**: an app tool replaces a server tool with that name (`web_search` included).
@@ -1600,9 +1602,22 @@ their columns and links; from about 3,000 characters on, only the names, and `de
   parameter. `Session.rows()` sends nothing that doesn't start with `SELECT`.
 - **Linked tables:** columns of a table that a foreign key leads to, up to three links away, are read as `Customers.City`. Only picked
   tables count. There are no other joins: a view does that better than a small model.
+- **What a small model needs** (measured, §24): the description lists the few values of a column, such as `Status (Paid/Unpaid)`, when the
+  newest 2,000 rows hold at most six short ones (`Session.described()`, read when tables are picked, when their columns change and in the
+  self-check), and ends with an example from the picked tables. An amount or a group that stands in the wrong place or is missing is filled
+  in where only one fits (`Lookup.amount()`, `grouping()`), and `top` with a `by` is a group: the best product, not the largest line.
+  `CustomerId in (select … from Customers where City = …)` is read as `Customers.City = …` (`linked()`). A key comes with the name behind
+  it, `Lê Thu Hà (2)` (`Source.name_of()`). Rows without an order show the newest first. A Vietnamese question gets 344.568.000
+  (`Lookup.say()`), since the 4B made amounts a thousand times larger when it changed the commas itself. When not every group is shown,
+  those that are get a total of their own. Notes under a result say what goes wrong otherwise: a quarter that the filter cuts off, bills
+  counted without a look at their status, the way from a customer to the orders.
+- **Names stay inside:** a name that a filter found in a naming column (`Customers.Name`) isn't sent to a search engine in the same reply,
+  unless the member's words ask for the web (`ToolContext.inside`, `lookups.WebSearch`). The 4B searched the web for an employee's salary.
+  A search before the first question to the database isn't held back: the server doesn't know the name yet.
 - **The login** is checked when it is saved and before every question (`Session.writes()`): a right on the server, the database or a picked table
   that isn't on the list of harmless ones (`READING`), or a role such as `db_datawriter`, refuses it. The rest is in depth: only picked
   tables are named, the transaction is rolled back, a question ends after 20 s, on SQL Server too, and waits 5 s at most for a lock.
+- **A second try:** a connection that can't be made for a question is tried once more after a second, though not with a wrong password (`SqlServer.open()`).
 - **Values** come back as in the other tables: dates as YYYY-MM-DD, exact decimals, `bit` as yes and no. Vietnamese in `varchar` columns with
   code page 1258 keeps its marks in two characters, so a filter looks for both spellings.
 - **Errors:** the member reads one plain sentence. The address, the login and SQL Server's own words are only for the admin, in Settings and
@@ -2781,7 +2796,7 @@ each with its own temporary folder, and replace external systems with fakes:
 | `test_api_*.py`, `test_app_runs.py`, `test_key_usage.py`, `test_quota.py`, `test_usage_batch.py`, `test_settings.py` | What apps and the page send and get, background runs, keys, daily limits and their accounting, the table of settings |
 | `test_durability.py`, `test_reliability.py`, `test_robustness.py`, `test_handover.py`, `test_takeover.py`, `test_releases.py` | Faults, restarts and hostile pages; updates that keep the port open and the model loaded, and go back when they fail |
 | `test_performance.py`, `test_peak_load.py`, `test_peak_storage.py`, `test_quality.py`, `test_workflow_benchmark.py` | Speed limits with the test engine, the load driver, storage under load, and the benchmarks' own scoring |
-| `test_sql_server.py`, `test_sql_server_real.py` | The connection, its login and who may ask, with a stand-in for the driver (`tests/fakes/driver`); every operation, filter and type, and what a login can't do, on SQL Server LocalDB (Windows only, `sql-server.yml`) |
+| `test_sql_server.py`, `test_sql_server_real.py` | The connection, its login and who may ask, with a stand-in for the driver (`tests/fakes/driver`); every operation, filter and type, and what a login can't do, on SQL Server LocalDB (Windows only, `sql-server.yml`). `tools/benchmark_database.py` asks a real model there (§24) |
 
 Commands: `python tools/check.py` is the one check (ruff, PowerShell rules, both installer builds, `bash -n` + shellcheck,
 page script order, and the tests side by side with pytest-xdist, about 6 min on GitHub, ending with the 30 slowest); `--fast` skips slow tests, `--all` adds the
@@ -3080,6 +3095,26 @@ and token counts as an order of size. Speed without tools: §22.
   still guess, so an answer without sources deserves care.
 - **Forced calls:** a model that must call a tool it can't fill invents an argument (New York for "hello"). Apps should
   force a call only when it makes sense. Easy arithmetic it sometimes does itself, correctly.
+
+**Questions about SQL Server tables** (§9.5), measured on 2026-12-26 with the same model and engine on GitHub's Windows machines
+(4 vCPU) and SQL Server 2025 LocalDB. `tools/benchmark_database.py` makes up a shop of 420 orders with English tables (`Orders`,
+`Customers`) and Vietnamese ones (`HoaDon`, `KhachHang`), and asks through the chat page's request: 16 chats in each language, 34
+questions. An answer is right when it holds the known figures and names, and none of the known wrong ones.
+
+| Round | Right | What went wrong. Fixed for the next round, but for the web search |
+|---|---|---|
+| 1 | 17 of 29 | Amounts in the wrong field, numbers for names, no way from the customer to the orders, overdue bills with the paid ones, wrong quarters, empty replies |
+| 2 | 23 of 29 | "This year" dropped, the last order not the newest, a bare year as a filter, 2 empty replies, overdue bills |
+| 3 | 29 of 32 | The total of two years under one year's months, amounts a thousand times larger in Vietnamese, lines of bills called bills |
+| 4 | 33 of 33 | One answer put a $ in front of the amounts |
+| 5 | 29 of 32 | A `SELECT` inside the filter, a table of 40 rows typed into `make_file` for more than ten minutes, overdue bills listed instead of counted |
+| 6 | 25 of 29 | `Count` as a column, Đà Nẵng for "can tho", a total asked for without saying of what, the web searched for an employee before the tables |
+| 7, the finished version | 32 of 34 | The web searched for the employee before the tables. Once the database didn't answer; a connection is tried twice since then |
+
+- **Rounds:** the temperature is 0.7, so the same questions go another way each time: expect a wrong answer now and then, and check
+  a figure that matters. Questions that a round didn't reach aren't counted.
+- **Time:** one to four minutes for an answer on this processor, about two and a half on average.
+- **Not measured:** a 9B model, more than five tables at once, and tables with names that say nothing.
 
 ---
 

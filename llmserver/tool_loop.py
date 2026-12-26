@@ -27,7 +27,7 @@ from .plan_evidence import missing_input, valid_output, valid_measurement
 from .quality import compact_model
 from .tool_contract import CutOff, ToolProtocolError, arguments, check_choice
 from .tool_recovery import Recovery
-from .verification import AnswerCheck, arithmetic, check_answer, clarification, _generate
+from .verification import AnswerCheck, arithmetic, check_answer, clarification, visible_answer, _generate
 from .tool_registry import ToolRegistry
 from .tool_routing import shortlist
 from .tool_schema import analysis_scope, server_spec, tool_hint
@@ -332,6 +332,7 @@ class Reply:
         self.facts = {}
         self.sent = {m.get("tool_call_id") for m in messages if m.get("role") == "tool"}  # results from the app
         self.recovery = Recovery()
+        self.said, self.handed_back = [], False
 
     def run(self):
         if self.office:
@@ -358,17 +359,52 @@ class Reply:
         if self.resuming:
             yield from self.resume()
         for rnd in range(TOOL_ROUNDS + 1):
-            going = yield from self.round(rnd)
+            going = yield from self.watched(self.round(rnd))
             if going == STOP:
                 return
             if going == DONE:
                 break
+        if self.silent():
+            yield from self.last_word()
         if self.stats or self.total:
             if self.total:
                 usage = dict(self.stats.get("usage") or {})
                 usage.pop("prompt_tokens_details", None)
                 self.stats = {**self.stats, "usage": {**usage, **self.total}}
             yield self.stats
+
+    def watched(self, pieces):
+        """Passes a round on, and keeps its text."""
+        while True:
+            try:
+                piece = next(pieces)
+            except StopIteration as end:
+                return end.value
+            if isinstance(piece, str):
+                self.said.append(piece)
+            elif "tool_calls" in piece:
+                self.handed_back = True
+            yield piece
+
+    def silent(self):
+        """Whether the reply would end without a word, though a tool brought something."""
+        return (not self.cancel.is_set() and not self.handed_back and self.made_calls and any(m.get("role") == "tool" for m in self.msgs)
+                and not visible_answer("".join(self.said)).strip())
+
+    def last_word(self):
+        """A small model sometimes ends its turn right after a tool's result, or calls a tool that is no longer
+        there. Then it is asked once more, without tools and without thinking."""
+        opts, prompt = self.opts, list(self.msgs)
+        last = next(n for n in range(len(prompt) - 1, -1, -1) if prompt[n].get("role") == "tool")
+        prompt[last] = {**prompt[last], "content": str(prompt[last].get("content") or "") + "\n\n" + FINAL_ROUND_NOTE}
+        self.opts = {**opts, "template_kwargs": {**(opts.get("template_kwargs") or {}), "enable_thinking": False}}
+        try:
+            yield from self.watched(self.generate(prompt[:last + 1], {}, False, True, False))
+        finally:
+            self.opts = opts
+        self.charge(self.stats)
+        if self.silent():
+            yield NO_ANSWER_TEXT
 
     def charge(self, cost):
         _add_usage(self.total, cost)

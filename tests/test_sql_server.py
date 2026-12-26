@@ -1,9 +1,11 @@
 """The connection to a SQL Server: who may set it up and use it, where its login stays, and what the model is offered.
 What a real SQL Server answers is tried in test_sql_server_real.py."""
+import datetime as dt
 import json
 import os
 import threading
 import zipfile
+from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
@@ -16,7 +18,9 @@ from llmserver.tool_loop import stream_with_tools
 from llmserver.tool_registry import ToolRegistry
 from llmserver.tool_routing import shortlist
 from llmserver.tool_schema import server_spec
+from llmserver.tools import ToolContext
 from test_adaptive_plans import Script, call
+from tools import benchmark_database
 
 PASSWORD = "Reader-for-tests-1"
 GIVEN = dict(server="shop.local", database="Shop", username="reader", password=PASSWORD, tables=["dbo.Orders", "dbo.Customers"])
@@ -40,6 +44,30 @@ def database(monkeypatch):
     found._keep({"server": "shop.local", "tables": ["dbo.Customers", "dbo.Orders"]}, [CUSTOMERS, ORDERS])
     monkeypatch.setattr(state, "DATABASE", found)
     return found
+
+
+@pytest.mark.parametrize("error,tries", [
+    ((20002, b"Adaptive Server connection failed"), 2), ((18456, b"Cannot open database \"Shop\" requested by the login."), 2), ((18456, b"Login failed for user"), 1)])
+def test_a_connection_that_breaks_off_is_tried_once_more(driver, monkeypatch, error, tries):
+    import pymssql
+    database, connect, tried = SqlServer(None), pymssql.connect, []
+    database.save(GIVEN)
+
+    def broken(**given):
+        tried.append(given)
+        if len(tried) == 1 or always:
+            raise pymssql.OperationalError(error)
+        return connect(**given)
+    monkeypatch.setattr(pymssql, "connect", broken)
+    monkeypatch.setattr(sql_server.time, "sleep", lambda seconds: None)
+    for always in (False, True):
+        tried.clear()
+        try:
+            with database.asking():
+                assert tries == 2 and not always
+        except Unavailable:
+            assert tries == 1 or always
+        assert len(tried) == tries
 
 
 # ---------------------------------------------------------------- the settings
@@ -249,6 +277,173 @@ def test_unclear_filters_are_refused(database, where, problem):
         sql_lookup.Lookup(None, [CUSTOMERS, ORDERS], dict(operation="rows", table="Orders", where=where), None)
 
 
+# ---------------------------------------------------------------- calls as a small model makes them (tools/benchmark_database.py)
+class Sent:
+    """Takes the place of the database: keeps what is sent, and finds nothing."""
+
+    def __init__(self):
+        self.sql = []
+
+    def rows(self, sql, params=()):
+        self.sql.append(sql)
+        return [(None, 1, 1)] if ",COUNT_BIG(*),COUNT_BIG(v) FROM (" in sql else [(0,)] if sql.startswith("SELECT COUNT_BIG(CASE") else []
+
+
+def looked_up(**args):
+    db = Sent()
+    lookup = sql_lookup.Lookup(db, [NAMED_CUSTOMERS, ORDERS], args, None)
+    return lookup, lookup.run(), db.sql
+
+
+NAMED_CUSTOMERS = CUSTOMERS._replace(columns=(*CUSTOMERS.columns, Column("TenKH", "nvarchar")))
+
+
+@pytest.mark.parametrize("args", [dict(columns=["OrderId", "Total"], function="sum"), dict(columns=["Total"]), dict(function="sum"), dict(column="Total")])
+def test_the_amount_can_stand_in_the_wrong_place(args):
+    assert "SUM(v)" in looked_up(operation="group", table="Orders", by="CustomerId", **args)[2][0]
+
+
+def test_a_period_is_not_dropped():
+    for operation in ("top", "total", "rows"):
+        with pytest.raises(ValueError, match="put it in where, such as \"OrderDate = 20"):
+            looked_up(operation=operation, table="Orders", column="Total", function="sum", period="year")
+    assert looked_up(operation="top", table="Orders", column="Total", period="year", where="OrderDate = 2026")
+
+
+@pytest.mark.parametrize("operation", ["top", "total"])
+def test_the_best_of_a_group_is_a_group(operation):
+    """Asked for the product that sells best, the 4B wrote top with by, and got the largest single line."""
+    assert "GROUP BY k ORDER BY f DESC" in looked_up(operation=operation, table="Orders", by="CustomerId", column="Total", limit=1)[2][0]
+
+
+def test_an_amount_has_no_currency():
+    assert "write only the number" in looked_up(operation="total", table="Orders", column="Total")[1]
+    assert "currency" not in looked_up(operation="total", table="Orders", column="OrderDate", function="max")[1] + looked_up(operation="total", table="Orders")[1]
+
+
+@pytest.mark.parametrize("where,sent", [
+    ("CustomerId in (select CustomerId from Customers where City = 'Hồ Chí Minh')", "Customers.City = 'Hồ Chí Minh'"),
+    ("Paid = no AND CustomerId IN (SELECT [CustomerId] FROM dbo.Customers WHERE Customers.City = 'Huế' and TenKH like '%An%')", "Paid = no AND Customers.City = 'Huế' and Customers.TenKH like '%An%'"),
+    ("CustomerId in (1, 2)", "CustomerId in (1, 2)"), ("City in (Huế, Vinh)", "City in (Huế, Vinh)"),
+    ("CustomerId not in (select CustomerId from Customers where City = 'Huế')", "CustomerId not in (select CustomerId from Customers where City = 'Huế')")])
+def test_a_select_inside_a_filter_becomes_a_linked_column(where, sent):
+    assert sql_lookup.linked(where) == sent
+    if sent != where:
+        assert "JOIN [dbo].[Customers]" in looked_up(operation="total", table="Orders", where=where)[2][0]
+
+
+@pytest.mark.parametrize("asked,where,noted", [
+    ("khach hang o can tho gom nhung ai", "City = 'Đà Nẵng'", True), ("Khách hàng ở Cần Thơ?", "City = 'Can Tho'", False), ("Which customers are in the south?", "City = 'Cần Thơ'", False),
+    ("Đà Nẵng?\nSo với Cần Thơ thì sao?", "City = 'Đà Nẵng'", False), ("Which customers are in Can Tho?", "City != 'Đà Nẵng'", False)])
+def test_a_filter_with_another_value_than_the_question(asked, where, noted):
+    towns = CUSTOMERS._replace(columns=(CUSTOMERS.columns[0], CUSTOMERS.columns[1]._replace(values=("Hà Nội", "Đà Nẵng", "Cần Thơ"))))
+    text = sql_lookup.Lookup(Sent(), [towns], dict(operation="total", table="Customers", where=where), ToolContext(None, None, asked)).run()
+    assert ("the question names Cần Thơ, not Đà Nẵng" in text) == noted
+
+
+def test_a_total_without_a_function_is_both():
+    text = looked_up(operation="total", table="Orders", where="2025")[1]
+    assert "number of rows: **" in text and "sum of Total: **" in text
+    assert "sum of" not in looked_up(operation="total", table="Orders", function="count")[1] + looked_up(operation="total", table="Customers")[1]
+
+
+def test_counting_needs_no_column():
+    assert "number of rows" in looked_up(operation="total", table="Orders", function="count", column="Count")[1]
+    with pytest.raises(ValueError, match="no column 'PaidDate'"):
+        looked_up(operation="total", table="Orders", function="count", column="PaidDate")
+
+
+def test_an_excel_file_comes_from_the_same_tool():
+    def said(asked, **args):
+        return sql_lookup.Lookup(Sent(), [CUSTOMERS, ORDERS], dict(table="Orders", **args), ToolContext(None, None, asked)).run()
+    assert "again with excel: true" in said("Export the orders to Excel", operation="rows")
+    assert "excel: true" not in said("Show the orders", operation="rows") + said("How many rows go to Excel?", operation="total")
+
+
+def test_a_year_alone_is_a_filter_on_the_date():
+    lookup = looked_up(operation="total", table="Orders", where="2026")[0]
+    assert [(lookup.source.header[c[0]], c[1]) for c in lookup.conditions][0][0] == "OrderDate"
+    with pytest.raises(ValueError, match="can't read the condition"):
+        looked_up(operation="total", table="Customers", where="2026")
+
+
+@pytest.mark.parametrize("asked,dots", [
+    ("Doanh thu theo từng tháng trong năm 2026", True), ("Tổng số hóa đơn?\nCòn tháng 10 thì sao?", True), ("Total sales by month", False), ("", False),
+    ("When did Lê Thị Bình last order?", False), ("Khách hàng Lê Thị Bình đã mua bao nhiêu?", True)])
+def test_a_vietnamese_question_gets_vietnamese_numbers(asked, dots):
+    lookup = sql_lookup.Lookup(Sent(), [CUSTOMERS, ORDERS], dict(operation="total", table="Orders"), ToolContext(None, None, asked))
+    said = [lookup.say(v) for v in (344_568_000, Decimal("38325735.7143"), 2026, "1,5 kg", True)] + [lookup.many(1045)]
+    assert said == (["344.568.000", "38.325.735,7143", "2026", "1,5 kg", "yes", "1.045"] if dots else ["344,568,000", "38,325,735.7143", "2026", "1,5 kg", "yes", "1,045"])
+
+
+def test_an_amount_is_not_guessed():
+    two = ORDERS._replace(columns=(*ORDERS.columns, Column("Fee", "money")))
+    with pytest.raises(ValueError, match='such as "column": "Total". Amounts: Total, Fee'):
+        sql_lookup.Lookup(None, [CUSTOMERS, two], dict(operation="total", table="Orders", function="sum"), None)
+    with pytest.raises(ValueError, match="Customers has no amounts to add up. Tables: Customers, Orders"):
+        sql_lookup.Lookup(None, [CUSTOMERS, ORDERS], dict(operation="total", table="Customers", function="average"), None)
+    assert "COUNT_BIG(v)" in looked_up(operation="total", table="Orders", function="count", columns=["OrderId"])[2][0]
+
+
+@pytest.mark.parametrize("args,by", [(dict(period="quarter"), "OrderDate"), (dict(columns=["CustomerId", "Total"]), "CustomerId"), (dict(columns=["Total", "Paid"]), "Paid")])
+def test_the_group_can_stand_in_the_wrong_place(args, by):
+    assert looked_up(operation="group", table="Orders", **args)[0].args["by"] == by
+
+
+def test_a_group_without_a_column_is_asked_back():
+    with pytest.raises(ValueError, match="by is missing"):
+        looked_up(operation="group", table="Orders", column="Total")
+
+
+@pytest.mark.parametrize("text,low,high", [("2026-Q2", "2026-04-01", "2026-07-01"), ("Q4 2026", "2026-10-01", "2027-01-01"), ("quý 3/2026", "2026-07-01", "2026-10-01"),
+                                           ("Quarter 1 2026", "2026-01-01", "2026-04-01"), ("2026-Q5", None, None), ("2026", None, None)])
+def test_a_quarter_in_a_filter(text, low, high):
+    found = sql_lookup.quarter(text)
+    assert found is None if low is None else [f"{d:%Y-%m-%d}" for d in found] == [low, high]
+
+
+def test_a_quarter_that_is_cut_off_is_named():
+    lookup = looked_up(operation="group", table="Orders", column="Total", period="quarter", where="OrderDate >= 2025-06-01 and OrderDate <= 2025-09-30")[0]
+    lookup.cut_off(lookup.source.find("OrderDate"), "quarter")
+    assert lookup.notes == ["2025-Q2 isn't whole, because of where OrderDate >= 2025-06-01. For all of it, write 2025-Q2 there"]
+
+
+def test_a_number_comes_with_its_name():
+    sql = looked_up(operation="group", table="Orders", by="CustomerId", column="Total")[2][0]
+    assert "CONCAT(CAST(t1.[TenKH] AS nvarchar(4000)),N' (',t0.[CustomerId],N')')" in sql
+    source = sql_server.Source(ORDERS, [NAMED_CUSTOMERS, ORDERS])
+    assert source.header[source.name_of(source.find("CustomerId"))] == source.header[source.name_of(source.find("Customers.CustomerId"))] == "Customers.TenKH"
+    assert source.name_of(source.find("OrderId")) is None and source.name_of(source.find("Total")) is None
+
+
+def test_the_way_from_a_customer_to_the_orders():
+    lookup = looked_up(operation="rows", table="Customers", where="TenKH = Lê Thị Bình")[0]
+    lookup.lead_on(1)
+    assert lookup.notes[-1] == "for the Orders of this row, use that table with where Customers.TenKH = Lê Thị Bình"
+
+
+def test_few_values_are_named():
+    rows = [("Paid", "A", "a; b")] * 5 + [("Unpaid", "B", None)] * 4 + [(None, "C", "c")]
+    table = Table("dbo", "Bills", (Column("Id", "int", key=True), Column("Status", "nvarchar"), Column("Name", "nvarchar"), Column("Odd", "nvarchar")))
+    many = rows + [("Paid", f"N{i}", "a; b") for i in range(9)]
+    session = sql_server.Session(None, repr)
+    session.rows = lambda sql: many
+    described, = session.described([table])
+    assert [c.values for c in described.columns] == [(), ("Paid", "Unpaid"), (), ()]       # a text with a ; in it stays out
+    assert "Status (Paid/Unpaid), Name" in sql_tool.in_words([described])
+
+    def slow(sql):
+        raise ValueError("longer than 20 seconds")
+    session.rows = slow
+    assert session.described([described]) == [table]
+
+
+def test_the_example_uses_the_real_names():
+    text = sql_tool.in_words([NAMED_CUSTOMERS, ORDERS])
+    assert '"table": "Orders" with "by": "Customers.TenKH" or "where": "Customers.TenKH = ..."' in text
+    assert "linked" not in sql_tool.in_words([CUSTOMERS])
+
+
 def test_only_select_is_sent():
     sent = []
     cursor = SimpleNamespace(execute=lambda *a: sent.append(a), fetchall=lambda: [])
@@ -259,3 +454,45 @@ def test_only_select_is_sent():
     session.rows("SELECT [a%%]")
     session.rows("SELECT [%%discount%%%%s] WHERE b=%s AND c=%s", ["%s", 5])
     assert sent == [("SELECT [a%]",), ("SELECT [%discount%%s] WHERE b='%s' AND c=5",)]
+
+
+@pytest.mark.parametrize("policy", [PlanOptions("standard"), False])
+@pytest.mark.parametrize("silence", ["", "<think>The sum is there.</think>\n"])
+def test_a_reply_never_ends_without_a_word(database, monkeypatch, policy, silence):
+    """The 4B ended its turn right after the right result, and the page showed nothing."""
+    tools = ToolRegistry(None, None)
+    monkeypatch.setattr(state, "TOOLS", tools)
+    monkeypatch.setattr(tools.tools["query_database"], "func", lambda args, ctx: "Orders: 16 rows\n\nsum of Total: **510,751,000**")
+    ask = call("query_database", operation="total", table="Orders", column="Total")
+    plan = [json.dumps(["[query_database] Add up the orders", "[answer] Give the total"])] if policy else []
+    script = Script(*plan, ask, silence, "The total is 510,751,000.")
+    pieces = list(stream_with_tools(script, [{"role": "user", "content": "Total of the orders in November?"}], threading.Event(),
+                                    server_tools=tools.for_user({"role": "admin"}), task_plan=policy))
+    assert "".join(p for p in pieces if isinstance(p, str)).endswith("The total is 510,751,000.")
+
+
+@pytest.mark.parametrize("asked,where,searched", [
+    ("What is the salary of Lê Thu Hà?", "TenKH = 'Lê Thu Hà'", False), ("Find Lê Thu Hà on the internet too", "TenKH = 'Lê Thu Hà'", True),
+    ("Orders in Huế, and its weather?", "City = Huế", True)])
+def test_a_name_from_the_database_stays_inside(database, monkeypatch, asked, where, searched):
+    """Asked for a salary that no table holds, the 4B searched the web for the employee."""
+    tools, looked = ToolRegistry(None, None), []
+    monkeypatch.setattr(state, "TOOLS", tools)
+    monkeypatch.setattr("llmserver.lookups.web_search", lambda queries: looked.append(queries) or [{"title": "T", "url": "https://t.example", "snippet": "Found"}])
+    monkeypatch.setattr(tools.tools["query_database"], "func", lambda args, ctx: sql_lookup.Lookup(Sent(), [NAMED_CUSTOMERS, ORDERS], args, ctx).head(1))
+    script = Script(call("query_database", operation="rows", table="Customers", where=where), call("web_search", queries=["Le Thu Ha salary", "Hue weather"]), "Done.")
+    pieces = list(stream_with_tools(script, [{"role": "user", "content": asked}], threading.Event(), server_tools=tools.for_user({"role": "admin"}),
+                                    web=True, tool_ctx=ToolContext({"role": "admin"}, None, asked)))
+    last = script.calls[-1][0][-1]["content"]
+    assert bool(looked) == searched and ("Found" in last if searched else "Not searched: Lê Thu Hà is in the company's database" in last)
+    assert "".join(p for p in pieces if isinstance(p, str)) == "Done."
+
+
+def test_the_benchmark_knows_a_right_answer():
+    day = dt.date(2026, 12, 11)
+    for text, needed in [("Tổng là **7.722.006.000 VND**.", [7_722_006_000]), ("About 7.72 billion", [7_722_006_000]), ("khoảng 38,3 triệu đồng", [38_325_736]),
+                         ("Hanoi has 14", ["Hà Nội", 14]), ("On December 11, 2026", [day]), ("ngày 11/12/2026", [day])]:
+        assert benchmark_database.holds(text, needed) == []
+    assert benchmark_database.holds("7,000,000 in Huế on 2026-12-01", [7_722_006_000, "Hà Nội", day]) == ["7722006000", "Hà Nội", "2026-12-11"]
+    assert benchmark_database.holds("16,096,809,000 in all", [("not", 16_096_809_000)]) and not benchmark_database.holds("7,722,006,000", [("not", 16_096_809_000)])
+    assert len(benchmark_database.questions()) == 32
