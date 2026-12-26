@@ -8,6 +8,7 @@ import unicodedata
 from typing import Callable, NamedTuple, Optional
 
 from . import office_scope, office_sorting
+from .office_comparisons import EXCEPT, PICKS_ROWS, TAKES_OUT
 from .office_intent import LINK, action_text, mask_literals, request_parts
 from .office_route import ext
 from .tool_contract import arguments
@@ -48,7 +49,7 @@ HEADER, COLUMN = "header", "column"     # become the file's real headers, and th
 # The same actions as people type them without accents, which a small model does not always recognise.
 VIETNAMESE = {
     "remove_empty_rows": "xoa dong trong", "remove_duplicate_rows": "xoa dong trung", "sort_rows": "sap xep",
-    "keep_rows": "loc", "drop_rows": "xoa, bo cac dong co", "top_rows": "lay may dong cao nhat, thap nhat", "color_cells": "to mau o", "add_calculated_column": "them cot tinh toan",
+    "keep_rows": "loc, xuat, luu cac dong co", "drop_rows": "xoa, bo cac dong co", "top_rows": "lay may dong cao nhat, thap nhat", "color_cells": "to mau o", "add_calculated_column": "them cot tinh toan",
     "add_row": "them dong", "replace_value": "doi chu trong o", "number_format": "dinh dang so, tien, ngay",
     "freeze_header": "co dinh dong dau", "hide_columns": "an cot", "show_columns": "hien lai cot",
     "rename_sheet": "doi ten sheet", "make_chart": "ve bieu do", "replace_words": "thay chu",
@@ -66,7 +67,7 @@ ACTIONS = {
     "sort_rows": Action("sort the rows by a column, such as newest, oldest, largest or smallest first", XLSX, "excel_batch",
                         {"column": HEADER, "descending": {**FLAG, "description": "true for newest, largest or Z first"}},
                         lambda a: _change(kind="sort_rows", **a)),
-    "keep_rows": Action("filter: save only the rows where a column matches a value", XLSX | {"csv", "tsv"}, "data_filter",
+    "keep_rows": Action("filter: save, export or keep only the rows where a column matches a value, such as one city, customer or status", XLSX | {"csv", "tsv"}, "data_filter",
                         {"column": HEADER, "comparison": {"type": "string", "enum": list(COMPARE)}, "value": _text("The value to compare with")},
                         lambda a: {"column": a["column"], "operation": COMPARE[a["comparison"]], "value": a["value"]}),
     # Its own action, because small models forget to turn the comparison round, and then save the rows that should go.
@@ -204,8 +205,8 @@ def wants_change(text, reads=False, attached=False):
     return attached and not reads and " " in flat and not _ASKS.search(flat)
 
 
-def offered(files, tools):
-    """The actions that fit these files and that this account may use."""
+def offered(files, tools, request=""):
+    """The actions that fit these files and the request, and that this account may use."""
     types = {ext(f) for f in files}
     counts = {t: sum(ext(f) == t for f in files) for t in types}
     menu = {}
@@ -215,6 +216,13 @@ def offered(files, tools):
         if name == "compare_documents" and counts.get("docx", 0) < 2 or name == "join_pdfs" and counts.get("pdf", 0) < 2:
             continue
         menu[name] = action
+    # Asked to "filter out the cancelled orders", the 4B kept them alone. With "except", either one can be meant.
+    text = mask_literals(request).casefold()
+    if not EXCEPT.search(text):
+        if re.search(rf"\b(?:{TAKES_OUT})\b", text):
+            menu.pop("keep_rows", None)
+        elif re.search(rf"\b(?:{PICKS_ROWS})\b", text):
+            menu.pop("drop_rows", None)
     return menu
 
 

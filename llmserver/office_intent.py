@@ -3,7 +3,7 @@ import re
 from typing import NamedTuple
 
 from . import office_scope
-from .office_comparisons import PARTS
+from .office_comparisons import PARTS, without_states
 
 
 ANALYZE_ONLY = "analyze spreadsheet only"
@@ -493,7 +493,7 @@ def action_text(text):
                 r"\b(?:create|export|save|write|change|edit|update|insert|put|set|enter|fill|"
                 r"tạo|lưu|xuất|ghi|nhập|viết|điền|đổi|thay|đặt|sửa|chèn|cập nhật)\b", lookup):
             text = lookup
-    if _DECLINED.search(text):
+    if _DECLINED.search(without_states(text)):
         return ""
     if re.search(r"%|\b(?:percent|phần trăm|phan tram|formula[s]?|công thức|cong thuc)\b", text):
         from .office_excel_language import conversational
@@ -586,7 +586,7 @@ def allow_writers(prompt):
         return False
     if _CANCELLED.search(text):
         return False
-    text = _NO_FILE.sub(" ", text).strip()
+    text = _NO_FILE.sub(" ", without_states(text)).strip()
     if _HOW_TO.match(text) or office_scope._LOOKUP.match(text):
         # "Explain X and put it in a Word file" still asks for one.
         return any(office_scope._CHANGE.search(part) for part in _THEN.split(text)[1:])
