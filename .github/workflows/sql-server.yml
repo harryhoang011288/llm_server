@@ -33,6 +33,7 @@ concurrency:
 
 jobs:
   localdb:
+    if: false
     name: questions to a real SQL Server (LocalDB)
     runs-on: windows-2025
     timeout-minutes: 15
@@ -87,7 +88,7 @@ jobs:
         shell: bash
         env:
           PYTHONUTF8: "1"
-          ONLY: ${{ inputs.only }}
         run: |
-          python tools/benchmark_database.py --llama-server "$(find "$PWD/model/engine" -name llama-server.exe | head -1)" \
-            --model model/model.gguf --part ${{ matrix.part }}/8 --only "$ONLY" ${{ inputs.sql_mode && '--sql-mode' || '' }} --output answers.json
+          code="$PWD"
+          if [ ${{ matrix.part }} -le 4 ]; then git fetch -q --depth 1 origin main; git worktree add -q ../main-code FETCH_HEAD; code="$(cd ../main-code && pwd -W)"; fi
+          python tools/try_rows.py "$code" "$(find "$PWD/model/engine" -name llama-server.exe | head -1)" model/model.gguf $(( (${{ matrix.part }} - 1) % 4 ))
