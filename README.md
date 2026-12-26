@@ -956,7 +956,7 @@ runs first and repeat in pairs to reduce bias from cached prompts and variable r
 
 The server owner keeps a knowledge base in the chat page under **Settings > Knowledge base**. The owner is anyone on the PC itself, or signed in with the password. A role can let members look after the documents of a collection too (see [Users and limits](#users-and-limits)).
 
-- Create **collections** (for example "Work" or "Manuals") and drop files into them: PDF, Word (.docx), PowerPoint (.pptx), Excel (.xlsx), text, Markdown, CSV or code, up to 30 MiB each. Files and their index are stored on the server in `knowledge/`.
+- Create **collections** (for example "Work" or "Manuals") and drop files into them: PDF, Word (.docx), PowerPoint (.pptx), Excel (.xlsx), text, Markdown, CSV or code, up to 30 MiB each. Save a file of an old Office version (.doc, .xls, .ppt) in the new format first, and one with a password without it. Files and their index are stored on the server in `knowledge/`.
 - **Who can search it:** only admins at first. Turn on **Members may search it** to share a collection with all members who may use documents, or pick it for one member or a role under **Settings > Users**. If you delete a collection and make a new one with the same name, pick it for them again. Collections from before this setting stay as they were.
 - **Follow a folder:** a collection can keep itself in step with a folder on the server's machine, with the folders below it. The server looks once a minute, adds new and changed files and takes out documents whose file is gone. It only reads the folder. If the folder can't be reached or is suddenly empty, such as a drive that is off, all documents stay. Choose the folder in the page on the machine itself, at `http://127.0.0.1:8000`. From elsewhere, use an SSH tunnel: `ssh -L 8000:127.0.0.1:8000 <server>`. The server needs the right to read the folder. As a Linux service it can't see `/home`, so use a place like `/srv`.
 - **Try a search** in the box above the files. It shows the passages the model would get, without asking the model.
@@ -1026,6 +1026,8 @@ The model can call tools: the server's own (they run on the server), and an app'
 - **convert_currency**: today's exchange rate from a free rates feed (only for people allowed to use Web search). If the feed can't be reached, the model says so instead of guessing a rate.
 
 **To change a workbook or save a new one from your tables**, attach the files and ask. The [Office MCP](OFFICE_MCP.md) tools above filter, group, stack, join and compare tables, check and clean them, edit cells and formulas, and add charts and dashboards. They always save a copy. See [Navigate an Excel workbook](OFFICE_MCP.md#navigate-an-excel-workbook), [Export a query or combine workbooks](OFFICE_MCP.md#export-a-query-or-combine-workbooks) and [Preview and save a batch of Excel changes](OFFICE_MCP.md#preview-and-save-a-batch-of-excel-changes) for examples and limits.
+
+**To translate a Word or PowerPoint file**, attach it and ask, for example “Translate this file into English”. You get a copy with the same layout, links, tables and lines to fill in. A line whose numbers or days of the week came out changed stays as it was, and the reply names it. See [workflow formats and limitations](OFFICE_MCP.md#research-and-professional-workflows).
 
 Attachments and made files are kept on the server for 7 days, then deleted (`files_keep_days`), at most 200 MB per person (`files_quota_mb`; the oldest go first). Each person can download only their own files. In the API, send `"keep": "true"` with `/v1/files/extract` to get an `id`, put it in `"file_ids"` in the chat request, and read made files from the `files` list (`GET /api/files/{id}`).
 
@@ -1257,7 +1259,7 @@ When llama-server is started with `--mmproj <vision file>`, the API accepts Open
 `{"role":"user","content":[{"type":"text","text":"What is this?"},{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,..."}}]}`.
 In the web page, use the **+ Image** button, or paste or drop images. Pictures are shrunk to at most 1280 px before sending.
 
-Chats are saved on the server, each account's own, so you find them on every device where you sign in.
+Chats are saved on the server, each account's own, so you find them on every device where you sign in. You can go on with a chat on one device while it is still open on another.
 
 ## What's next
 

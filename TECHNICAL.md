@@ -2442,7 +2442,8 @@ outline on browsers without CSS highlights. It never edits Markdown or sends the
 with `409`, or the page becomes visible or online again, `catchUp()` fetches the chat, takes over what the server has and puts
 this page's own new messages after it. `GET /app/v1/conversations/{id}?known=<revision>` answers without the messages when
 nothing changed. Retry on an outdated page shows the current state and sends nothing. A chat deleted on the other device but
-still in use here is saved as a new one.
+still in use here is saved as a new one. The `409` “Already submitted” is about the request, not the chat: its reply was lost in a
+restart, and the page shows these words with **Retry**.
 
 **A sent message** stays in `sessionStorage` until the server has it (`keepUnsent()`), so it is back in the message box after
 signing in again. The reply is made from the saved chat: `generate()` waits for the save and tries a failed one again.
@@ -2491,7 +2492,8 @@ notes and the recent unsummarized turns are unchanged.
   answer later on, the page keeps the account it knows.
 - Markdown via marked → DOMPurify (`REPLY_HTML`, §5.7) → highlight.js; links open in a new tab; code blocks get Copy.
 - Images resized to ≤1280 px JPEG (q 0.85) before upload; max 4 per message.
-- Send and Enter wait until every attachment is ready (`reading`). Files that become ready after another chat was opened are dropped.
+- Send and Enter wait until every attachment is ready. Each file has its chip from the start (`loading`), so one that is read after
+  another chat was opened is dropped.
 - Cells copied in Excel come with a picture of them: the text is pasted, not the picture. Files can be dropped on the chat; beside
   it nothing happens, as the browser would open the file in place of the page.
 - Reasoning shown collapsed/expanded/hidden; history sent back to the model contains answers only.
