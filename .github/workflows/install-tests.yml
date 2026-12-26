@@ -255,7 +255,7 @@ jobs:
           # As if it had run on a graphics card before: only what is sized for that starts again.
           python tools/check_update.py C:\LLMData\config.json before
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tools/check_continuity.py --ci-proxy -- powershell -NoProfile -ExecutionPolicy Bypass -File dist\install.ps1 -ServerMode -Domain llm.localhost -Cpu -NoVision -NoPause
+          python tools/check_continuity.py --ci-proxy --uncapped -- powershell -NoProfile -ExecutionPolicy Bypass -File dist\install.ps1 -ServerMode -Domain llm.localhost -Cpu -NoVision -NoPause
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/check_update.py C:\LLMData\config.json after
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

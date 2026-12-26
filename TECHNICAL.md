@@ -2215,9 +2215,11 @@ eight calls in flight and with `--uncapped`. For example, use
 and put `--uncapped` before the separator with a different report path.
 The probe offers four calls per second while the installer runs. It includes
 local waiting in the 60-second budget and counts local refusals after 64
-waiting calls. The uncapped control has a 256-thread safety ceiling.
-Compare the per-call outcomes and IDs. A partial stream, duplicate response ID,
-client timeout, refusal or failed installer fails the check.
+waiting calls in the paced run. Both Windows and Linux installer CI use
+`--uncapped` so the test driver's local queue cannot hide requests from
+the server. The 256-thread ceiling covers a full minute of arrivals plus
+the four final calls. Compare the per-call outcomes and IDs. A partial stream,
+duplicate response ID, client timeout, refusal or failed installer fails the check.
 
 Start with one producer group sharing the eight-call limit. Compare queue age,
 first text, completion and refusals with the same workload. Introduce optional
