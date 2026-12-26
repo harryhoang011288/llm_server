@@ -330,12 +330,12 @@ def main():
                 answer, files, used, seconds = ask(client, messages)
                 messages.append({"role": "assistant", "content": answer})
                 calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
-                missing = holds(answer, [n for n in need if n != "?"])
+                missing = holds(answer, [n for n in need if n != "?"]) if not answer.startswith("[no answer") else ["an answer"]
                 if rows:
                     sheets = [openpyxl.load_workbook(io.BytesIO(client.get(f["url"]).content)).active.max_row - 1 for f in files]
                     if sheets != rows:
                         missing.append(f"one file with {rows[0]} rows, not {sheets}")
-                state = "READ" if "?" in need else "ok" if not missing else "WRONG"
+                state = "WRONG" if missing else "READ" if "?" in need else "ok"
                 results.append(dict(n=number, question=question, state=state, missing=missing, answer=answer, tools=used, seconds=seconds, calls=calls))
                 print(f"\n{'=' * 100}\n{number}. {question}\n{state} in {seconds} s, tools {used}" + (f", missing: {missing}" if missing else ""))
                 for call in calls:
