@@ -372,6 +372,7 @@ def test_managers_in_settings(browser, make_server):
     ready(pg)
     setting(pg, "#usersBtn")
     pg.click("#rolesOpen")
+    pg.wait_for_selector("#roleStarters button")             # shown once the server has sent the roles
     assert pg.locator("#roleStarters button").all_inner_texts() == ["Staff", "Guest"]
     pg.click("#roleStarters button:has-text('Guest')")
     assert pg.input_value("#roleForm [name=name]") == "Guest" and not pg.is_checked("#roleForm [name=web]")
@@ -398,7 +399,8 @@ def test_managers_in_settings(browser, make_server):
     lead.wait_for_url(s.url + "/")
     ready(lead)
     setting(lead, "#usersBtn")
-    lead.wait_for_selector("#usersNote:has-text('a role that you manage')")
+    lead.wait_for_selector("#userAdd")                                               # shown with the list
+    assert "a role that you manage" in lead.inner_text("#usersNote")
     assert lead.is_hidden("#rolesOpen") and lead.is_hidden("#logOpen") and lead.locator("#usersList .mrow").count() == 0
     lead.click("#userAdd")
     assert lead.locator("#userForm option").all_inner_texts() == ["Guest"] and lead.locator("#userForm [name=web]").count() == 0
@@ -1119,12 +1121,19 @@ def test_every_sheet_fits_a_small_phone(browser, make_server):
         small = pg.evaluate("""() => [...document.querySelectorAll('dialog[open] :is(button, select), header button, #form .tools button')]
             .map(e => [e.id || e.textContent.trim(), e.getBoundingClientRect()]).filter(([n, r]) => r.width && n !== 'chatTitle' && (r.height < 32 || r.width < 32)).map(([n]) => n)""")
         assert not small, (where, small)
+        both = pg.evaluate("""() => [...document.querySelectorAll('button:has(.icon), a:has(.icon), label:has(.icon)')]
+            .filter(e => e.offsetParent && e.id !== 'chatTitle' && e.innerText.trim() && getComputedStyle(e).fontSize !== '0px').map(e => e.id || e.innerText)""")
+        assert not both, (where, both)                       # words or an icon, never both
     fits("chat")
     foot = pg.evaluate("""() => { const last = document.querySelector('#messages').lastElementChild.getBoundingClientRect();
         return document.querySelector('#form').getBoundingClientRect().top - last.bottom; }""")
     assert foot > 0                                          # the end of the answer isn't under the message box
     pg.click("#menuBtn")
     fits("chat list")
+    pg.locator(".chat-item .chat-more").first.click()
+    fits("a chat's menu")
+    pg.keyboard.press("Escape")
+    pg.wait_for_selector(".menu[popover]", state="detached")
     pg.keyboard.press("Escape")
     pg.wait_for_selector("#sidebar", state="hidden")
     panes = pg.locator("#settings [data-pane]").evaluate_all("rows => rows.map(r => r.dataset.pane)")
@@ -1138,6 +1147,7 @@ def test_every_sheet_fits_a_small_phone(browser, make_server):
         fits(pane)
         pg.keyboard.press("Escape")
         assert pg.is_visible("#settings .settingsNav")       # back at the list
+    fits("Settings")
     for row, sheet in (("#modelsBtn2", "#models"), ("#kbBtn", "#kbPanel"), ("#toolsBtn", "#toolsPanel"), ("#connectBtn", "#connect"),
                        ("#usersBtn", "#usersPanel"), ("#usageBtn", "#usage"), ("#selfCheckBtn", "#selfCheck")):
         setting(pg, row)

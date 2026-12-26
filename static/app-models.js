@@ -35,9 +35,9 @@ async function refreshModels() {
     if (m.folder !== ".") row.querySelector(".n").title = m.folder;
     if (!m.active) {
       if (j.can_switch) row.appendChild(btn("Use", () => useModel(m)));
-      const items = [{ label: "Delete…", icon: "trash", danger: true, run: () => deleteModel(m) }];
-      if (m.draft) items.unshift({ label: "Stop using as draft", icon: "stop", run: () => setDraftModel(""), title: "Stop using it as the draft model" });
-      else if (canDraft(m)) items.unshift({ label: "Use as draft", icon: "gauge", run: () => setDraftModel(m.path),
+      const items = [{ label: "Delete…", danger: true, run: () => deleteModel(m) }];
+      if (m.draft) items.unshift({ label: "Stop using as draft", run: () => setDraftModel(""), title: "Stop using it as the draft model" });
+      else if (canDraft(m)) items.unshift({ label: "Use as draft", run: () => setDraftModel(m.path),
         title: "Let this small model guess ahead for the model in use, so replies come faster (it must be the same family)" });
       row.appendChild(moreBtn("More about " + m.name, items));
     }
@@ -93,7 +93,7 @@ async function hfSearch(q) {
     if (!j.results.length) { box.innerHTML = '<div class="hint">No GGUF models found.</div>'; return; }
     const found = Object.assign(document.createElement("div"), { className: "cells" });
     for (const r of j.results)
-      found.appendChild(listRow({ picture: "cube", name: r.id, detail: `${fmtK(r.downloads)} downloads`, open: () => hfFiles(r.id) }));
+      found.appendChild(listRow({ name: r.id, detail: `${fmtK(r.downloads)} downloads`, open: () => hfFiles(r.id) }));
     box.appendChild(found);
   } catch (e) { box.innerHTML = ""; box.appendChild(Object.assign(document.createElement("div"),
                   { className: "hint", textContent: e.message })); }

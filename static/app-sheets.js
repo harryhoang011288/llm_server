@@ -10,7 +10,7 @@ function icon(name) {
   svg.append(use);
   return svg;
 }
-// A button that shows an icon. Its label stays in it as text (hidden by the .act and .round styles) for screen readers.
+// A button that shows an icon alone. Its label stays in it as text (hidden by the .act and .round styles) for screen readers.
 function iconBtn(name, label, fn, title) {
   const b = btn(label, fn, title || label);
   b.className = "act";
@@ -103,8 +103,8 @@ for (const sheet of document.querySelectorAll("dialog.sheet")) {
   });
 }
 
-// A row of a list in a sheet: an icon, a name with a line of detail and badges. The caller adds its buttons.
-// badges: a text, or [text, class]. With `open` the whole row is a button.
+// A row of a list in a sheet: a name with a line of detail and badges. The caller adds its buttons.
+// badges: a text, or [text, class]. With `open` the whole row is a button. picture: an icon, for a list whose rows aren't.
 function listRow({ picture, name, detail = "", kind = "", badges = [], open = null }) {
   const span = (className, textContent) => Object.assign(document.createElement("span"), { className, textContent });
   const row = document.createElement(open ? "button" : "div"), text = span("txt", ""), meta = span("meta", "");
@@ -170,7 +170,7 @@ function ask({ title, message, action = "OK", cancel = "Cancel", danger = false,
 }
 const say = (message, title) => ask({ title, message: String(message), cancel: "" });
 
-// ---- menus. items: {label, icon, run, danger, checked, title}, or null for a line between groups
+// ---- menus. items: {label, run, danger, checked, title}, or null for a line between groups
 let menu = null, menuClosed = { anchor: null, at: 0 };
 function closeMenu() { menu?.hidePopover(); }
 function openMenu(anchor, items, at = null) {
@@ -190,7 +190,7 @@ function openMenu(anchor, items, at = null) {
     if (item.checked !== undefined) row.setAttribute("aria-checked", String(item.checked));
     if (item.title) row.title = item.title;
     row.append(Object.assign(document.createElement("span"), { textContent: item.label }));
-    row.append(icon(item.checked ? "check" : item.checked === false ? "none" : item.icon));
+    if (item.checked) row.append(icon("check"));
     row.onclick = () => { pop._picked = true; closeMenu(); report(async () => item.run()); };
     pop.append(row);
   }

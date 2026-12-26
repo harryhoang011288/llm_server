@@ -37,6 +37,7 @@
 - Set access once for several people with **roles** (Settings > Users > Roles): messages and tokens per day, space for chats, web search, documents, uploads, thinking, SQL Server tables and which tools. A change counts for everyone who has the role from their next message. After the update everybody has the same access as before.
 - Let a role manage something for you. People in it can look after the documents of the collections you pick, or the members of the roles you pick: add them, give them a new password, disable them. They can't reach admins, each other or anyone else, and no role manages anything until you say so.
 - Start from a ready-made **Staff** or **Guest** role under Settings > Users > Roles.
+- Start a new collection without the people who were picked for a deleted one of the same name. They could search the new one too.
 - **Changed:** `/login` takes only JSON (`Content-Type: application/json`). A script that signs in with a form has to send JSON.
 - **Changed:** a picture in an API request has to be in the request itself (`data:image/...;base64,...`), as documented. Links to pictures are refused with a 400.
 - Keep the shared key of `config.json` off the server's command line.
@@ -213,6 +214,7 @@
 - Save background replies without an open browser. Web Chat can recover lost acknowledgements and distinguish waiting, interrupted and incomplete runs. Add conversation turn submission, run history, approval, pause and checkpoint recovery.
 - Version Web Chat streaming events and return a direct answer object for non-streaming application requests. OpenAI and Ollama clients retain their existing response formats.
 - Redesign the chat page and the sign-in page after Apple's design guidelines, in light and dark, for phones and computers. Buttons are easier to hit with a finger, text has more contrast, and the page follows the device's settings for less motion, less transparency and more contrast.
+- Show only words on buttons and in menus of the chat page. An icon stays where a button has no words.
 - Show whole chat names in the list, grouped by date. Favorite, rename, move, save and delete are in one menu: ⋯ beside the chat, a right click or long press, or the chat's name at the top of the page.
 - Split Settings into pages with a list, as on a phone's own settings. The keyboard shortcuts are listed there too, and Ctrl+, opens it.
 - Ask in the page's own windows before deleting something and for new names. A changed password is typed twice, hidden, on a page of its own.

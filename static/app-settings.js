@@ -63,7 +63,7 @@ function openAssistants() { openSheet("assistants"); renderAssistants(); }
 function renderAssistants() {
   const box = $("alist"); box.innerHTML = "";
   for (const a of assistants)
-    box.appendChild(listRow({ picture: "spark", name: a.name, detail: a.builtin ? "Uses Settings > Instructions and style" : "Temperature " + a.temp,
+    box.appendChild(listRow({ name: a.name, detail: a.builtin ? "Uses Settings > Instructions and style" : "Temperature " + a.temp,
       open: a.builtin ? null : () => editAssistant(a) }));
 }
 function editAssistant(a) {
