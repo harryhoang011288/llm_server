@@ -196,12 +196,15 @@ def offer(logs, door, idle, changed, engines=lambda pid: {}):
     if the helper is gone and this server accepts again. `engines(pid)`: what the helper, that process, gets to
     keep the engines (takeover.py). Runs in its own thread."""
     given = False
+    step = "contact the installer"
     try:
         note = read(logs)
         with connect(note) as conn:
+            step = "share the listening sockets"
             kept = {} if note.get("service") else engines(note["pid"])
             say(conn, verb="offer", count=len(door.sockets), drain=True, **kept)
             send_sockets(conn, door.sockets, note["pid"])
+            step = "confirm the socket transfer"
             hear(conn)
             door.pause()
             given = True
@@ -215,8 +218,11 @@ def offer(logs, door, idle, changed, engines=lambda pid: {}):
                     return
             say(conn, idle=True)
             hear(conn)
-    except ERRORS:
-        pass
+    except ERRORS as exc:
+        if not given:
+            # Never log the note or the authentication key.
+            reason = getattr(exc, "winerror", None) or getattr(exc, "errno", None) or type(exc).__name__
+            print(f"Update could not {step} ({reason}). Still serving requests.", file=sys.stderr, flush=True)
     finally:
         if given:
             changed(False)
@@ -459,16 +465,24 @@ def hold(logs, installer, service=False):
                                "service" if service else "desktop"],
                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                               cwd=logs, **group)
-    told, started = False, time.monotonic()
+    told, started, seen = False, time.monotonic(), False
     while helper.poll() is None:
         note = read(logs)
-        if note.get("name") == name and note.get("held"):
+        if note.get("name") != name:
+            time.sleep(0.1)
+            continue
+        seen = True
+        if note.get("held"):
             if note.get("idle"):
                 return True
             if not told and time.monotonic() - started > 2:
                 print(f"    New requests wait. Letting running replies finish (up to {note['seconds']:g} seconds)...", flush=True)
                 told = True
         time.sleep(0.1)
+    if seen:
+        print("    No confirmed drain. See server.err.log for listener transfer errors.", flush=True)
+    elif helper.returncode:
+        print("    Could not start the listener helper. Check access to the logs folder.", flush=True)
     return False
 
 
