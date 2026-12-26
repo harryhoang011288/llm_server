@@ -353,7 +353,7 @@ cues and retain original identifiers and values. A formula assignment needs an e
 destination. Grouped calculations and exports share the typed predicate parser in
 `office_excel_filters.py`, with the words for a comparison and for rows to leave out from
 `office_comparisons.py`. A CSV file takes the same filters. The words for an order come from `office_sorting.py`. Values and
-headers of several words get their quotation marks from the attached table (`office_values.py`: Thành phố là Hà Nội). A plain
+headers of several words get their quotation marks from the attached table (`office_values.py`: Thành phố là Hà Nội), and “trên 5 triệu” is read as 5000000. A plain
 group total or mean on a fully shown upload can still use normal chat’s table helper. Filtered groups stay in the Office planner.
 Single-sheet calculations can evaluate supported arithmetic with the bounded Excel
 reader. Direct MCP clients still opt in to arithmetic explicitly.

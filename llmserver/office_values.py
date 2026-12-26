@@ -52,6 +52,12 @@ def _one_of(texts):
     return "|".join(re.sub(r"\\? ", r"\\s+", re.escape(t)) for t in sorted(texts, key=len, reverse=True))
 
 
+_MORE_OR_LESS = {op: words for op, words in _OPS.items() if op in ("gte", "lte", "gt", "lt")}
+_WHOLE = r"\d{1,3}(?:,\d{3})+|\d{1,3}(?:\.\d{3}){2,}|\d+"
+_ZEROS = [("nghìn|ngàn|k|thousand", 3), ("triệu|tr|million", 6), ("tỷ|tỉ|bn|billion", 9)]
+_SCALES = re.compile(r"\b(?:nghìn|ngàn|triệu|tỷ|tỉ|thousands?|millions?|billions?)\b", re.I)
+_NO_AMOUNT = re.compile(r"\b(?:id|code|no|number|year|phone|mã|stt|số (?:hđ|điện thoại|hóa đơn|thứ tự)|năm|sđt)\b", re.I)
+_AFTER = re.compile(r"\s*(?:$|[.,;:!?)]|(?:and|or|to|in|into|from|of|for|by|as|with|but|then|ra|và|hoặc|rồi|lưu|xuất|vào|của|ở|tại|từ|thành|sang|trong|chưa|đã|cho|nhưng)(?!\w))", re.I)
 _OUTPUT = re.compile(r"\b(?:excel|xlsx|workbook|spreadsheet|file|tệp|bảng tính|save|export|lưu|xuất)\b", re.I)
 _NEW_FILE = r"(?:give me|make|create|tạo|cho (?:tôi|mình)|lập) (?:[\w-]+ ){0,8}?(?:orders|rows|records|products|customers|transactions|invoices|đơn|dòng|khách|hóa đơn|giao dịch|sản phẩm)"
 # Words around the values that say nothing about which rows are meant. "Not", "except" and numbers do.
@@ -84,27 +90,90 @@ def named(request, tables, headers):
     return pairs, " ".join(_FILLER.sub(" ", re.sub(rf"(?<!\w)(?:{_one_of(columns)})(?!\w)", " ", rest, flags=re.I) if columns else rest).split())
 
 
+def _header(rows):
+    return next((row for row in rows[:5] if len(row) > 1 and all(row)), [])
+
+
+def _measured(request, header, below):
+    """(conditions, the request without them) for the likes of "over 5000000", with the column in front of it or the only one that
+    holds amounts. None in place of a column that nobody can tell."""
+    numbers = [h for i, h in enumerate(header) if (cells := [row[i] for row in below if i < len(row) and row[i]])
+               and all(re.fullmatch(r"[-+$€£₫]?\s*\d[\d.,]*\s*(?:₫|đ|%)?", c) for c in cells)]
+    amounts = [h for h in numbers if not _NO_AMOUNT.search(h)]
+    found = []
+
+    def take(m):
+        column = next((h for h in numbers if m["column"] and _plain(m["column"]).casefold() == h.casefold()), None)
+        if not m["column"] and len(amounts) == 1 and (m["money"] or _AFTER.match(request, m.end())):     # not "more than 3 orders" or "trên 30 ngày"
+            column = amounts[0]
+        found.append(dict(column=column, operator=next(op for op in _MORE_OR_LESS if m[op]), value=re.sub(r"[.,]", "", m["n"]), type="number"))
+        return " "
+    names = _one_of(header) or "(?!)"
+    pattern = rf"(?:(?<!\w)(?P<column>{names})\s+(?:is\s+|are\s+|có\s+|là\s+)?)?(?:{office_comparisons.groups(_MORE_OR_LESS)})\s*(?P<n>{_WHOLE})(?![\w%]|[.,]\d| \d)(?P<money>\s*(?:đồng|đ|vnd|vnđ|₫|dollars?|usd)(?!\w))?"
+    return found, re.sub(pattern, take, request, flags=re.I)
+
+
+def conditions(request, tables):
+    """(the filters that a request names, the words that are left without them): values of the attached table, and amounts."""
+    sheets = [sheet for name, body in tables for sheet in _sheets(name, body)]
+    if len(sheets) != 1 or not (header := _header(sheets[0])) or len(set(header)) != len(header):
+        return [], ""
+    measured, rest = _measured(unicodedata.normalize("NFC", request), header, sheets[0][sheets[0].index(header)+1:])
+    pairs, rest = named(rest, tables, header)
+    return [dict(column=h, operator="eq", value=v) for h, v in pairs] + measured, rest
+
+
 def rows(request, tables):
-    """The step for a request that names the rows of a new file by values of the attached table and by nothing else: "Export the unpaid
-    orders from Huế". The model isn't asked, since a small one types the rows again, or saves those that should go. None for any other."""
+    """The step for a request that names the rows of a new file by values of the attached table, by amounts, and by nothing else: "Export the
+    unpaid orders from Huế". The model isn't asked, since a small one types the rows again, or saves those that should go. None for any other."""
     text = LITERAL.sub(" ", request).casefold()
     drop, keep = (re.search(rf"\b(?:{words})\b", text) for words in (office_comparisons.TAKES_OUT, rf"{office_comparisons.PICKS_ROWS}|{_NEW_FILE}"))
-    if drop and re.search(r"\b(?:only|just|keep|chỉ|giữ)\b", text) or not (
+    if drop and re.search(r"\b(?:only|just|keep|chỉ|giữ|filter(?! out)|lọc(?! bỏ))\b", text) or not (       # "filter ... and remove ..." are two
             keep and _OUTPUT.search(request) or drop and (_OUTPUT.search(request) or office_comparisons.ROW_WORDS.search(text))):
         return None
-    sheets = [sheet for name, body in tables for sheet in _sheets(name, body)]
-    if len(sheets) != 1:
-        return None
-    header = next((row for row in sheets[0][:5] if len(row) > 1 and all(row)), [])
-    pairs, rest = named(request, tables, header)
-    if not pairs or rest or len(set(header)) != len(header):
-        return None
-    columns = [h for h, _ in pairs]
-    if 1 < len(set(columns)) < len(columns):        # one of two cities, and also paid: no filter says that
-        return None
-    filters = [dict(column=h, operator="eq", value=v) for h, v in pairs]
-    return "data_filter", dict(sheet="", query=dict(kind="filter", filters=filters, match="any" if len(columns) > len(set(columns)) else "all",
-                                                    **({"exclude": True} if drop else {}), **({"arithmetic": True} if tables[0][0].casefold().endswith(".xlsx") else {}))), ()
+    filters, rest = conditions(request, tables)
+    columns = [f["column"] for f in filters]
+    same = [f["column"] for f in filters if f["operator"] == "eq"]
+    ranges = [f["column"] for f in filters if f["operator"] != "eq"]
+    if not filters or rest or None in columns or drop and len(set(ranges)) < len(ranges) or len(set(same)) < len(same) < len(columns) or 1 < len(set(same)) < len(same):
+        return None         # also for one of two cities, and paid, or without those under 5 and over 9: no filter says that
+    query = dict(kind="filter", filters=filters, match="any" if len(same) > len(set(same)) else "all")
+    query |= {"exclude": True} if drop else {}
+    query |= {"arithmetic": True} if tables[0][0].casefold().endswith(".xlsx") else {}
+    query |= {"vietnamese": True} if len(same) < len(filters) and _numbers.VIETNAMESE.search(request) else {}
+    return "data_filter", dict(sheet="", query=query), ()
+
+
+def said(step):
+    """What rows() understood, for the message with the file."""
+    query = step[1]["query"]
+    signs = dict(eq="is", gt="is over", gte="is at least", lt="is under", lte="is at most")
+    names = [f"{f['column']} {signs[f['operator']]} {f['value']}" for f in query["filters"]]
+    return f"{'Left out' if query.get('exclude') else 'Kept'} the rows where {(' or ' if query['match'] == 'any' else ' and ').join(names)}."
+
+
+def amounts(request, tables):
+    """The numbers behind "over", "at least" and the like, as digits."""
+    found = re.finditer(rf"(?:{'|'.join(_MORE_OR_LESS.values())})\s*({_WHOLE})(?![\w%]|[.,]\d)", scaled(request, tables), re.I)
+    return [re.sub(r"[.,]", "", m[1]) for m in found]
+
+
+def scaled(request, tables):
+    """5000000 for 5 triệu or 5 million behind "over". Not for a table that counts in millions itself."""
+    if not tables or any(_SCALES.search(cell) for name, body in tables for sheet in _sheets(name, body) for row in sheet[:5] for cell in row):
+        return request
+    if LITERAL.search(request):
+        return request
+    request = unicodedata.normalize("NFC", request)
+    amount = rf"(\d[\d.,]*\s*(?:{'|'.join(words for words, _ in _ZEROS)})?)"
+    request = re.sub(rf"(?i)(?<!\w)từ\s+{amount}\s+trở\s+lên(?!\w)", r"≥ \1", request)
+    request = re.sub(rf"(?i)(?<!\w)(?:từ\s+)?{amount}\s+trở\s+xuống(?!\w)", r"≤ \1", request)
+
+    def whole(m):
+        zeros = next(n for words, n in _ZEROS if re.fullmatch(words, m["scale"], re.I))
+        return m["before"] + m["n"] + (m["part"] or "").ljust(zeros, "0")
+    pattern = rf"(?P<before>(?:{'|'.join(_MORE_OR_LESS.values())})\s*)(?P<n>\d{{1,4}})(?:[.,](?P<part>\d{{1,2}}))?\s*(?P<scale>{'|'.join(words for words, _ in _ZEROS)})(?!\w)"
+    return re.sub(pattern, whole, request, flags=re.I)
 
 
 def quoted(request, tables):

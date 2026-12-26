@@ -115,10 +115,12 @@ and sheets from the file's real ones. The reply says which action it chose. Ques
 refusals such as “don't change the file” and requests for a text to read skip the menu.
 It costs one short extra answer from the model, and every change goes into a new copy.
 
-A request that names its rows by values of the attached table and by nothing else, such as
-“Export the unpaid orders from Huế”, needs no model (`office_values.rows()`). With a word that
-isn't in the table or a number, such as “over 5 million”, the model fills in up to four
-conditions. Each value that the request takes from the table has to be among them.
+A request that names its rows by values of the attached table and by amounts, such as
+“Export the unpaid orders from Huế over 5 million”, needs no model (`office_values.rows()`).
+An amount without a column goes to the only column that holds amounts, and “5 triệu” and
+“5 million” become 5000000 unless a header has its own unit, such as “(million)”. The reply
+lists the conditions. With any other word the model fills in up to four conditions. Each value
+that the request takes from the table and each amount has to be among them.
 
 ### Selecting spreadsheet actions
 
