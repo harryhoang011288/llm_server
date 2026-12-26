@@ -3129,6 +3129,56 @@ def test_office_workflows_browser(browser, make_server, tmp_path):
         exercise(browser, server, tmp_path, site)
 
 
+@pytest.mark.parametrize("background", [False, True])
+def test_plan_survives_reload(browser, make_server, background):
+    pg = page(browser, make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf"), width=375)
+    ready(pg)
+    pg.evaluate("""background => {
+        $("planningMode").value = "standard";
+        $("backgroundRuns").checked = background;
+    }""", background)
+    for prompt, verdict in [("Summarize caching in 2 bullets.", "insufficient"), ("Compare apples and pears.", "done")]:
+        send(pg, prompt)
+        pg.wait_for_function("!controller && !!current.messages.at(-1).answer && !current._dirty")
+        state = """() => {
+          const m = current.messages.at(-1);
+          return [m.assessment.state, m.verification, m.progress.map(r => [r.id, r.state]), m.runMode, m.specialists];
+        }"""
+        before = pg.evaluate(state)
+        assert before[0] == verdict
+        pg.reload()
+        ready(pg)
+        pg.wait_for_function("!controller && !!current.messages.at(-1)?.answer && !current._dirty")
+        assert pg.locator(".assistant .taskPlan").last.is_visible()
+        assert pg.evaluate(state) == before
+    # A background message saved before summaries were added.
+    pg.evaluate("""() => {
+        current.messages.push({role:"assistant", plan:["Write", "Review"], planId:"old", runMode:"standard",
+          steps:[{id:"1", tool:"answer", label:"Write", state:"pending"},
+                 {id:"2", tool:"verify", label:"Review", state:"pending"}],
+          answer:"Earlier", status:"incomplete", finish:"stop", verification:["Check coverage."]});
+        renderMessages();
+    }""")
+    assert "Needs review" in pg.locator(".taskPlan").last.inner_text()
+    assert pg.evaluate("current.messages.at(-1).progress[1].state") == "insufficient"
+    for status in ("paused", "interrupted"):
+        pg.evaluate("""async args => {
+            const [status, background] = args;
+            current.messages[current.messages.length - 1] = {
+              role:"assistant", plan:["Write"], steps:[{id:"5", tool:"answer", label:"Write", state:"pending"}],
+              planId:"existing", runMode:"standard", stage:"drafting", answer:"Draft", verification:["Draft, not checked"],
+              status, runId:background ? "detached" : null, finish:status === "paused" ? "paused" : "error"
+            };
+            await save(current);
+        }""", [status, background])
+        pg.wait_for_function("!current._dirty")
+        pg.reload()
+        ready(pg)
+        assert pg.evaluate("current.messages.at(-1).progress[0].id") == "5"
+        assert pg.get_by_role("button", name="Resume run" if background else "Resume plan", exact=True).is_visible()
+    assert not pg.errors
+
+
 def test_background_run_reconnects_after_reload(browser, make_server):
     s = make_server("--model", "echo")
     pg = page(browser, s)

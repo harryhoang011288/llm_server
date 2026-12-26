@@ -333,7 +333,7 @@ const taskProgress = (() => {
       if (!lines.length) lines.push("Tool finished.");
     } else if (row.tool === "verify" && m.assessment) {
       if (m.assessment.escalated) lines.push("Auto switched to Deep to check this answer.");
-      lines.push("Review using " + m.assessment.kind + ".");
+      if (m.assessment.kind) lines.push("Review using " + m.assessment.kind + ".");
       if (m.assessment.corrected) lines.push("Corrected and checked again.");
       const assessment = m.assessment;
       if (assessment.confidence) {
@@ -407,7 +407,33 @@ const taskProgress = (() => {
   const stepStatus = {partial:"Partly read", failed:"Failed", insufficient:"Insufficient evidence", paused:"Paused", skipped:"Skipped",
     stopped:"Stopped", waiting:"Waiting for input"};
 
+  // Background turns store public steps. Older turns have only the last plan
+  // and the initial step states. Use the live event handlers for both shapes.
+  function restore(m) {
+    if (m.progress) return;
+    const plans = m.plans?.length ? m.plans : Array.isArray(m.plan) && m.plan.length ? [m.plan] : [];
+    if (!plans.length) {
+      if (m.status === "waiting_input" || m.stage === "waiting") stage(m, "waiting");
+      else if (m.limit) stage(m, "budget");
+      return;
+    }
+    if (!m.steps?.length && !m.plan && !m.assessment?.steps) return;
+    const steps = m.assessment?.steps || m.steps;
+    revise(m, plans.at(-1), m.plan_tools, steps);
+    m.plans = plans;
+    for (const [i, event] of (m.searches || []).entries()) toolEvent(m, event, i);
+    if (m.assessment) stage(m, "", m.assessment);
+    else if (m.status === "waiting_input") stage(m, "waiting");
+    else if (m.finish === "stop" && m.verification?.length) {
+      // A legacy warning is evidence that the review ran. Never infer success
+      // from a step still pending in the original plan.
+      stage(m, "", {state:m.status === "completed" ? "done" : "insufficient", notes:m.verification});
+    } else if (m.stage && m.stage !== "specialist") stage(m, m.stage);
+    if (m.finish) finish(m);
+  }
+
   function update(panel, m, streaming) {
+    if (!streaming) restore(m);
     if (!m.plans?.length) return;
     // A chat saved midstream may be opened after a server or browser restart.
     if (m.planId && !m.finish && !m._pause && !streaming) {
@@ -461,7 +487,9 @@ const taskProgress = (() => {
     const notice = m.limit ? " · " + (m.limit === "time" ? "Time limit" : "Token limit") :
       m.planId && (m.finish === "paused" || (!m.finish && !m._pause)) ? " · Paused" : "";
     title.textContent = prefix + " · " + count + notice;
-    if (!streaming && m.assessment?.confidence && m.assessment.confidence !== "unassessed") {
+    if (!streaming && (m.assessment?.state === "waiting" || m.stage === "waiting")) {
+      title.textContent += " · Waiting for input";
+    } else if (!streaming && m.assessment?.confidence && m.assessment.confidence !== "unassessed") {
       title.textContent += " · " + ({matched:"Evidence matched", limited:"Limited evidence",
         mixed:"Conflicting sources"}[m.assessment.confidence] || "");
     } else if (!streaming && m.assessment?.state === "insufficient") {

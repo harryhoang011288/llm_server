@@ -1263,6 +1263,12 @@ validation. The local validator supports bounded structural JSON schemas
 (objects, arrays, types, enums and basic size and value bounds). For unsupported
 schemas, including references and patterns, or an unavailable validator, the
 server retains the constrained draft and flags the unverified format.
+Both an early request for missing information and a reviewer verdict of
+`waiting` produce `waiting_input`. Neither trains Auto. Durable chat turns
+retain up to eight plan versions, 32 final steps, the review and specialist
+labels. Search events link evidence by step and event ID. The page also reads
+older single-plan messages and preserves the selected mode for recovery even
+after a switch to Deep.
 Local checks and model output are fallible. They do not certify a document's contents.
 
 `plan_requirements.py` extracts simple output constraints for routing, plan labels

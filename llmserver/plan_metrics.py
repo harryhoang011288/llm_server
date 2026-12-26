@@ -5,6 +5,7 @@ from statistics import median
 from threading import Lock
 from time import perf_counter
 
+from .app_events import waiting_for_input
 from .verification import evidence_warning
 
 
@@ -29,7 +30,7 @@ class Sample:
             self.tools += 1
             self.successes += int(event["status"] == "done" and event.get("outcome") not in ("insufficient", "partial")
                                   and (event["kind"] == "tool" or bool(event.get("results"))))
-        if piece.get("stage") == "waiting":
+        if waiting_for_input(piece):
             self.waiting = True
         if "assessment" in piece:
             report = piece["assessment"]
