@@ -2496,6 +2496,11 @@ notes and the recent unsummarized turns are unchanged.
 
 ### 14.4 Other client behaviour
 
+- **Sign-in and account settings** (`login.html`, `app-accounts.js`) require an authenticator or recovery
+  code only when the server asks for one. Editing the username or password clears that prompt and its code.
+  The setup sheet ignores replies from earlier visits, warns before dismissing the one-time recovery codes
+  and clears its contents on close. Sign out returns to the login page only after a successful response
+  from `/logout`. On failure the user can retry from Account.
 - **Start-up** (`app-main.js`): you can send a message before the page knows the model, your account
   and your tools. `generate()` waits for `setup.known` (the first answers of `/health`, `/api/me` and
   `/api/tools`) before it builds the request; Stop ends the wait. The saved answer profile and sampling

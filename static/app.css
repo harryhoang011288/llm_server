@@ -575,7 +575,7 @@ button.mrow { justify-content: flex-start; border-radius: 0; background: none; c
 .qr { padding: 6px; border-radius: 12px; background: #fff; line-height: 0; }
 .qr svg, .qr img { width: 164px; height: 164px; }
 .cells.link .note { margin: 0; }
-pre.codes { margin: 0; padding: 14px 16px; columns: 2; font-size: 1rem; line-height: 1.8; text-align: center; }
+pre.codes { margin: 0; columns: 12ch 2; font-size: 1rem; line-height: 1.8; text-align: center; }
 .row-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
 .row-actions button { flex: 1; min-height: max(var(--hit), 38px); }
 

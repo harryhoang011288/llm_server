@@ -568,7 +568,8 @@ The server still counts tokens toward usage and limits.
 - For access away from home, use **Enable phone access**, which goes through Tailscale with HTTPS. Never forward a router port to the server.
 - **Allow home network access** isn't encrypted. In a network that others use too, take **Enable phone access** instead.
 - Passwords need at least 12 characters and are stored as PBKDF2 hashes; API keys are stored as SHA-256 hashes.
-- Anyone can add a second step to their sign-in under **Settings**, your name, **Second sign-in step**: a code from an authenticator app after the password. Lost the phone? Use one of the recovery codes, ask an admin to turn it off in **Users**, or set the password again on the PC.
+- To add a code from an authenticator app after your password, open **Settings**, select your name and choose **Second sign-in step**. Save all eight recovery codes somewhere safe away from your phone before closing setup. They appear only once.
+- Lost your phone? Enter a recovery code in place of the app code. Each works once. You can also ask an admin to turn off the second step in **Users** or set the password again on the PC.
 - **Settings > Users > Activity** lists what admins changed, when and from which address, for a year. It holds no passwords or keys.
 - After 10 wrong passwords, sign-in from that address is locked for 15 minutes. The count is kept in `accounts.db`, so restarting doesn't reset it.
 - On a public server, an account whose older password is shorter than 12 characters can still sign in, but has to choose a new password before anything else. On a PC those passwords keep working.

@@ -22,7 +22,7 @@
   [hidden] { display: none !important; }
   body { margin: 0; min-height: 100dvh; display: grid; place-items: center; padding: 24px 16px; background: var(--bg); color: var(--text);
          font: 1.0625rem/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased; }
-  form { width: min(360px, 100%); display: flex; flex-direction: column; }
+  form { width: min(360px, 100%); min-width: 0; display: flex; flex-direction: column; overflow-wrap: anywhere; }
   .mark { width: 60px; height: 62px; margin: 0 auto 18px; fill: light-dark(#2f6f5e, #5fae97); }
   h1 { margin: 0; font-size: 1.75rem; font-weight: 700; letter-spacing: -.02em; line-height: 1.25; text-align: center; }
   p { margin: 6px 12px 0; color: var(--muted); font-size: .9375rem; text-align: center; }
@@ -46,6 +46,12 @@
   #step p { margin-top: 20px; }
   #step .cells { margin-top: 10px; }
   #err, #cerr { min-height: 1.5em; margin-top: 14px; color: var(--err); font-size: .9375rem; text-align: center; }
+  @media (max-height: 650px) {
+    body { padding-block: 12px; }
+    .mark { width: 40px; height: 42px; margin-bottom: 8px; }
+    .cells, #step p, [type="submit"] { margin-top: 14px; }
+    #err, #cerr { margin-top: 8px; }
+  }
   @media (prefers-contrast: more) { :root { --muted: light-dark(#4a4a4f, #d1d1d6); --line: light-dark(rgb(0 0 0 / .5), rgb(255 255 255 / .55)); --tint: #0058b0; } }
 </style>
 </head>
@@ -62,9 +68,9 @@
       <button class="show" type="button" aria-label="Show password">Show</button></div>
   </div>
   <div id="step" hidden>
-    <p>Enter the code from your authenticator app, or one of your recovery codes.</p>
-    <div class="cells"><div class="field"><label>6-digit code
-      <input id="code" autocomplete="one-time-code" autocapitalize="none" autocorrect="off" spellcheck="false"></label></div></div>
+    <p>Enter the 6-digit code from your authenticator app or use a recovery code.</p>
+    <div class="cells"><div class="field"><label>Authenticator or recovery code
+      <input id="code" autocomplete="one-time-code" autocapitalize="none" autocorrect="off" spellcheck="false" disabled required pattern=".*\S.*"></label></div></div>
   </div>
   <button id="go" type="submit">Sign in</button>
   <div id="err" role="alert"></div>
@@ -100,17 +106,37 @@ document.querySelector(".show").onclick = e => {
 };
 // Lets a phone add the page to its home screen as an app (sw.js caches nothing). HTTPS or localhost only.
 if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("/sw.js").catch(() => {});
+function setBusy(button, busy, label) {
+  button.disabled = busy; button.textContent = label;
+  for (const input of button.form.querySelectorAll("input")) input.readOnly = busy;
+}
+function resetCode() {
+  $("step").hidden = true;
+  $("code").disabled = true;
+  $("code").value = "";
+}
+$("f").oninput = e => {
+  $("err").textContent = "";
+  if (e.target !== $("code")) resetCode();
+};
 function showChange(current) {
   $("f").hidden = true; $("c").hidden = false;
+  $("pw").value = ""; resetCode();
   if (current) { $("cur").value = current; $("cur").closest(".field").hidden = true; $("new1").focus(); } else { $("cur").focus(); }
 }
 if (new URLSearchParams(location.search).get("change") === "1") showChange("");
+$("c").oninput = () => { $("cerr").textContent = ""; };
 $("c").addEventListener("submit", async e => {
   e.preventDefault();
   const go = $("cgo"), err = $("cerr");
+  if (go.disabled) return;
   err.textContent = "";
-  if ($("new1").value !== $("new2").value) { err.textContent = "The new passwords don't match"; return; }
-  go.disabled = true;
+  if ($("new1").value !== $("new2").value) {
+    err.textContent = "The new passwords don't match";
+    $("new2").focus(); $("new2").select();
+    return;
+  }
+  setBusy(go, true, "Saving…");
   try {
     const r = await fetch("/api/me/password", { method: "POST", headers: { "Content-Type": "application/json" },
                                                 body: JSON.stringify({ current: $("cur").value, new: $("new1").value }) });
@@ -119,26 +145,29 @@ $("c").addEventListener("submit", async e => {
     const j = await r.json().catch(() => ({}));
     err.textContent = j.detail || "Couldn't change the password";
   } catch { err.textContent = "Can't reach the server"; }
-  go.disabled = false;
+  setBusy(go, false, "Save and continue");
 });
-document.getElementById("f").addEventListener("submit", async e => {
+$("f").addEventListener("submit", async e => {
   e.preventDefault();
-  const go = document.getElementById("go"), err = document.getElementById("err");
-  go.disabled = true; err.textContent = "";
+  const go = $("go"), err = $("err"), code = $("code");
+  if (go.disabled) return;
+  err.textContent = "";
   if ($("pw").type === "text") document.querySelector(".show").click();     // so the browser offers to save it
+  const credentials = { username: $("user").value.trim(), password: $("pw").value };
+  if (!code.disabled) credentials.code = code.value.trim();
+  setBusy(go, true, "Signing in…");
   try {
     const r = await fetch("/login", { method: "POST", headers: { "Content-Type": "application/json" },
-                                      body: JSON.stringify({ username: document.getElementById("user").value.trim(),
-                                                            password: document.getElementById("pw").value,
-                                                            code: $("code").value.trim() }) });
+                                      body: JSON.stringify(credentials) });
     const j = await r.json().catch(() => ({}));
-    if (r.ok && j.must_change) { showChange(document.getElementById("pw").value); go.disabled = false; return; }
+    if (r.ok && j.must_change) { showChange(credentials.password); return; }
     if (r.ok) { location.href = "/"; return; }
-    if (j.second_step) { $("step").hidden = false; $("code").focus(); go.disabled = false; return; }
-    err.textContent = j.detail || "Sign-in failed";
+    if (j.second_step) { $("step").hidden = false; code.disabled = false; }
+    else err.textContent = j.detail || "Sign-in failed";
   } catch { err.textContent = "Can't reach the server"; }
-  go.disabled = false;
-  if ($("code").value) $("code").select(); else document.getElementById("pw").select();
+  setBusy(go, false, "Sign in");
+  const field = code.disabled ? $("pw") : code;
+  field.focus(); field.select();
 });
 </script>
 </body>
