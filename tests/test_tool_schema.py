@@ -14,7 +14,7 @@ from tools import benchmark_tools as bench
 
 @pytest.fixture
 def catalog():
-    return ToolRegistry(None, None).tools
+    return {t.name: t for t in ToolRegistry(None, None).for_user({"role": "admin"})}
 
 
 def upload(name, data):

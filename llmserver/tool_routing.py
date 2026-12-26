@@ -50,7 +50,8 @@ def shortlist(plugins, messages, ctx):
     files = [f.name for f in getattr(ctx, "files", ())]
     sheet = any(_SHEET.search(f) for f in files)
     book = any(_BOOK.search(f) for f in files)
-    custom = {n for n, t in plugins.items() if t.source != "built-in"}
+    # A question that also fits a calculator can still be about the database.
+    custom = {n for n, t in plugins.items() if t.source != "built-in" or t.requires == "database"}
     wanted = set()
     if _TEMPLATE.search(text) and _FORM.search(text):
         return plugins

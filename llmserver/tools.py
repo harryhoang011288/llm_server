@@ -27,6 +27,7 @@ class Tool:
     """One server-side tool: an OpenAI function definition plus the Python function that runs it."""
 
     office_file = False  # Bundled tools that save a file. Normal chat hides them when nobody asked for one.
+    lane = "builtin"     # whose places it takes while it runs (workers.py)
 
     def __init__(self, name: str, description: str, parameters: Optional[dict], run, source: str = "built-in",
                  timeout: float = TOOL_TIMEOUT, max_output: int = TOOL_OUTPUT, requires: Optional[str] = None,
@@ -40,12 +41,16 @@ class Tool:
             raise ValueError(f"tool {name}: PARAMETERS must be a JSON schema with \"type\": \"object\"")
         if not callable(run):
             raise ValueError(f"tool {name} needs a run(args, ctx) function")
-        if requires not in (None, "web"):
-            raise ValueError(f"tool {name}: REQUIRES may only be \"web\"")
+        if requires not in (None, "web", "database"):
+            raise ValueError(f"tool {name}: REQUIRES may only be \"web\" or \"database\"")
         self.name, self.description, self.parameters, self.func = name, description.strip(), parameters, run
         self.source, self.requires, self.default_on = source, requires, bool(default_on)
         self.timeout = max(1.0, min(float(timeout or TOOL_TIMEOUT), TOOL_TIMEOUT_MAX))
         self.max_output = max(200, min(int(max_output or TOOL_OUTPUT), TOOL_OUTPUT_MAX))
+
+    def offered(self) -> bool:
+        """Whether it can be used at all, such as a tool that needs a connection."""
+        return True
 
     def spec(self) -> dict:
         return {"type": "function", "function": {"name": self.name, "description": self.description,

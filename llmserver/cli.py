@@ -22,6 +22,7 @@ from .knowledge import KnowledgeBase
 from .models import ModelManager
 from .overflow import SecondEngine
 from .settings import add_options, env, options
+from .sql_server import SqlServer
 from .stats import Stats
 from .tool_files import FileStore
 from .tool_registry import ToolRegistry
@@ -232,6 +233,7 @@ def make_app(args, error):
     stats = Stats(stats_path(args))
     embedder = EmbedHolder(args, ready.get("embed")) if args.embed_model else None
     shared.KB = KnowledgeBase(args.kb_dir or os.path.join(HERE, "..", "knowledge"), embedder)
+    shared.DATABASE = SqlServer(os.path.dirname(os.path.abspath(args.config)) if args.config else None)
     shared.TOOLS = ToolRegistry(tools_dir(args), args.config)
     cfg = read_json(args.config) if args.config else {}
     try:

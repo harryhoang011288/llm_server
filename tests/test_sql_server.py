@@ -1,0 +1,261 @@
+"""The connection to a SQL Server: who may set it up and use it, where its login stays, and what the model is offered.
+What a real SQL Server answers is tried in test_sql_server_real.py."""
+import json
+import os
+import threading
+import zipfile
+from types import SimpleNamespace
+
+import pytest
+
+from conftest import FAKE_ENGINE, FAKES, set_password
+from llmserver import office_chat, sql_lookup, sql_server, sql_tool, state
+from llmserver.planning import PlanOptions
+from llmserver.sql_server import Column, Link, SqlServer, Table, Unavailable, address
+from llmserver.tool_loop import stream_with_tools
+from llmserver.tool_registry import ToolRegistry
+from llmserver.tool_routing import shortlist
+from llmserver.tool_schema import server_spec
+from test_adaptive_plans import Script, call
+
+PASSWORD = "Reader-for-tests-1"
+GIVEN = dict(server="shop.local", database="Shop", username="reader", password=PASSWORD, tables=["dbo.Orders", "dbo.Customers"])
+CUSTOMERS = Table("dbo", "Customers", (Column("CustomerId", "int", key=True), Column("City", "nvarchar")))
+ORDERS = Table("dbo", "Orders", (Column("OrderId", "int", key=True), Column("OrderDate", "datetime"), Column("Total", "decimal"), Column("Paid", "bit"),
+                                 Column("CustomerId", "int", key=True)), (Link("CustomerId", "dbo.Customers", "CustomerId"),))
+MEMBER = dict(role="member", limits=dict(web=True, tools=None, database=False))
+
+
+@pytest.fixture
+def driver(monkeypatch):
+    monkeypatch.syspath_prepend(str(FAKES / "driver"))
+    monkeypatch.delitem(__import__("sys").modules, "pymssql", raising=False)
+    yield
+    __import__("sys").modules.pop("pymssql", None)
+
+
+@pytest.fixture
+def database(monkeypatch):
+    found = SqlServer(None)
+    found._keep({"server": "shop.local", "tables": ["dbo.Customers", "dbo.Orders"]}, [CUSTOMERS, ORDERS])
+    monkeypatch.setattr(state, "DATABASE", found)
+    return found
+
+
+# ---------------------------------------------------------------- the settings
+def test_the_login_stays_in_its_own_file(driver, tmp_path):
+    database = SqlServer(str(tmp_path))
+    assert not database.ready and database.public()["tables"] == []
+    database.save(GIVEN)
+    path = tmp_path / sql_server.FILE
+    assert os.listdir(tmp_path) == [sql_server.FILE] and json.loads(path.read_text(encoding="utf-8"))["password"] == PASSWORD
+    assert os.name == "nt" or path.stat().st_mode & 0o077 == 0
+    again = SqlServer(str(tmp_path))
+    assert again.ready and again.known == database.known and [t.id for t in again.known] == ["dbo.Customers", "dbo.Orders"]
+    assert PASSWORD not in json.dumps(again.public()) and again.public()["password_set"]
+    again.forget()
+    assert not path.exists() and not again.ready and not SqlServer(str(tmp_path)).ready
+
+
+def test_a_saved_password_only_goes_where_it_was_meant_for(driver, tmp_path):
+    database = SqlServer(str(tmp_path))
+    database.save(GIVEN)
+    assert database.check({**GIVEN, "password": None})["login"] == "reader"
+    for change in ({"server": "other.local"}, {"username": "somebody"}):
+        with pytest.raises(ValueError, match="password"):
+            database.check({**GIVEN, "password": None, **change})
+
+
+@pytest.mark.parametrize("change,problem", [
+    ({"tables": []}, "Pick between"), ({"tables": "dbo.Orders"}, "Pick between"), ({"tables": [f"dbo.T{i}" for i in range(41)]}, "Pick between"),
+    ({"tables": ["dbo.Orders", "dbo.Secret"]}, "can't read dbo.Secret"), ({"username": "writer"}, "can do more than read: INSERT"),
+    ({"server": "shop.local; DROP"}, "Write the address"), ({"server": ""}, "Write the address"), ({"database": ""}, "Which database"), ({"password": 5}, "must be text")])
+def test_wrong_settings_are_not_saved(driver, tmp_path, change, problem):
+    with pytest.raises(ValueError, match=problem):
+        SqlServer(str(tmp_path)).save({**GIVEN, **change})
+    assert not os.listdir(tmp_path)
+
+
+def test_addresses():
+    assert address("srv") == ("srv", "1433") and address(" 10.0.0.5,1500 ") == ("10.0.0.5", "1500") and address("tcp:srv:1433") == ("srv", "1433")
+    assert address("srv\\SQLEXPRESS") == ("srv\\SQLEXPRESS", "1433") and address("srv\\SQLEXPRESS,1500") == ("srv", "1500")
+
+
+def test_what_went_wrong_is_for_the_admin(driver, database, monkeypatch):
+    with pytest.raises(Unavailable) as exc:
+        SqlServer(None).check({**GIVEN, "server": "elsewhere.local"})
+    assert "elsewhere.local" in exc.value.detail and "elsewhere" not in str(exc.value) and exc.value.__suppress_context__
+    monkeypatch.setitem(__import__("sys").modules, "pymssql", None)
+    with pytest.raises(Unavailable) as exc:
+        SqlServer(None).check(GIVEN)
+    assert "newest installer" in exc.value.detail
+
+
+# ---------------------------------------------------------------- who may ask
+def test_members_need_a_switch_of_their_own(database):
+    registry = ToolRegistry(None, None)
+
+    def has(user):
+        return "query_database" in [t.name for t in registry.for_user(user)]
+    allowed = {**MEMBER, "limits": {**MEMBER["limits"], "database": True}}
+    assert has({"role": "admin"}) and not has(MEMBER) and has(allowed)
+    allowed["limits"]["tools"] = ["calculator"]     # a list from before there was this tool
+    assert has(allowed)
+    registry.set_enabled("query_database", False)
+    assert not has({"role": "admin"}) and not has(allowed)
+    registry.set_enabled("query_database", True)
+    database.forget()
+    assert not has({"role": "admin"}) and not has(allowed)
+
+
+def test_from_the_settings_to_an_answer(make_server, tmp_path):
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", "--backup-dir", tmp_path / "backups", env={"PYTHONPATH": str(FAKES / "driver")})
+    set_password(s, "admin-password-1")
+    question = 'tool:query_database {"operation": "total", "table": "Orders", "column": "Total"}'
+    assert "query_database" not in s.get("/api/tools").text.partition('"available":true')[0] and not s.get("/api/database").json()["set_up"]
+    found = s.post("/api/database/check", json=GIVEN).raise_for_status().json()
+    assert found["version"] == "SQL Server 2022" and [t["id"] for t in found["tables"]] == ["dbo.Customers", "dbo.Orders"]
+    assert s.post("/api/database/check", json={**GIVEN, "password": "wrong"}).status_code == 502
+    assert s.client.put("/api/database", json={**GIVEN, "username": "writer"}).status_code == 400
+    saved = s.client.put("/api/database", json=GIVEN).raise_for_status().json()
+    assert saved["set_up"] and saved["tables"] == ["dbo.Customers", "dbo.Orders"]
+    answer = s.chat(question, server_tools=True).raise_for_status().json()["choices"][0]["message"]["content"]
+    sent = s.engine_requests()[-1]
+    assert "query_database" in json.dumps(sent) or "1,250.5" in answer
+
+    s.post("/api/users", json={"username": "maria", "password": "maria-password-1"}).raise_for_status()
+    maria = s.login("maria", "maria-password-1")
+    assert "query_database" not in maria.get("/api/tools").text
+    for method, path in (("GET", "/api/database"), ("PUT", "/api/database"), ("DELETE", "/api/database"), ("POST", "/api/database/check")):
+        assert maria.request(method, path, json=GIVEN).status_code == 403
+    users = s.get("/api/users").json()
+    assert users["database"] and "query_database" not in users["tools"]
+    uid = next(u["id"] for u in users["users"] if u["username"] == "maria")
+    s.client.patch(f"/api/users/{uid}", json={"limits": {"database": True}}).raise_for_status()
+    assert "query_database" in maria.get("/api/tools").text
+
+    checks = {c["id"]: c for c in s.get("/api/selfcheck").json()["checks"]}
+    assert checks["database"]["status"] == "ok"
+    log = s.get("/api/users/log").json()["entries"]
+    assert any(e["action"] == "Connected SQL Server tables" and "dbo.Orders" in e["about"] for e in log)
+    # The password is in one file only: not in an answer, a log or a backup.
+    s.post("/api/backups").raise_for_status()
+    archive, = (tmp_path / "backups").glob("llm-backup-*.zip")
+    with zipfile.ZipFile(archive) as z:
+        assert not any(sql_server.FILE in n or PASSWORD.encode() in z.read(n) for n in z.namelist())
+    holding = [p.name for p in s.dir.rglob("*") if p.is_file() and p.suffix != ".zip" and PASSWORD.encode() in p.read_bytes()]
+    assert holding == [sql_server.FILE] and PASSWORD not in s.get("/api/database").text
+    assert not s.client.delete("/api/database").raise_for_status().json()["set_up"]
+    assert not (s.config.parent / sql_server.FILE).exists() and "query_database" not in maria.get("/api/tools").text
+
+
+# ---------------------------------------------------------------- what the model is offered
+def test_the_model_knows_the_tables(database):
+    tool = ToolRegistry(None, None).tools["query_database"]
+    fn = tool.spec()["function"]
+    assert "- Orders: OrderId, OrderDate (date), Total, Paid (yes/no), CustomerId > Customers" in fn["description"]
+    assert fn["parameters"]["properties"]["table"]["enum"] == ["Customers", "Orders"]
+    many = [Table("dbo", f"Table{i}", tuple(Column(f"Column{j}", "int") for j in range(30))) for i in range(30)]
+    text = sql_tool.in_words(many)
+    assert len(text) < 1000 and "Table29" in text and "Column1" not in text and "describe first" in text
+    database.forget()
+    assert "Orders" not in json.dumps(tool.spec()) and "enum" not in tool.spec()["function"]["parameters"]["properties"]["table"]
+
+
+def test_names_of_the_same_table_in_two_schemas():
+    twice = [ORDERS, ORDERS._replace(schema="old"), CUSTOMERS]
+    assert list(sql_server.short_names(twice).values()) == ["dbo.Orders", "old.Orders", "Customers"]
+    assert sql_lookup.pick(twice, "old.orders").schema == "old" and sql_lookup.pick(twice, "[dbo].[Customers]") is CUSTOMERS
+    with pytest.raises(ValueError, match="Tables: dbo.Orders, old.Orders, Customers"):
+        sql_lookup.pick(twice, "Orders")
+
+
+@pytest.mark.parametrize("ask,file", [
+    ("Tổng doanh thu tháng này là bao nhiêu?", False), ("How many orders are unpaid?", False), ("Show me the ten largest orders", False),
+    ("Xuất danh sách khách hàng ở Hà Nội ra file Excel", True), ("Export all unpaid orders to Excel", True)])
+def test_a_file_is_only_offered_when_somebody_asks(database, ask, file):
+    tools = {t.name: t for t in ToolRegistry(None, None).for_user({"role": "admin"})}
+    messages = [{"role": "user", "content": ask}]
+    assert "query_database" in shortlist(tools, messages, SimpleNamespace(files=[]))
+    spec = server_spec(tools["query_database"], messages, SimpleNamespace(files=[]))
+    assert ("excel" in spec["function"]["parameters"]["properties"]) == file
+    assert "excel" in server_spec(tools["query_database"], [], SimpleNamespace(files=[]))["function"]["parameters"]["properties"]
+
+
+@pytest.mark.parametrize("ask", [
+    "Tổng doanh thu theo khách hàng tháng 12", "Lọc các đơn hàng chưa thanh toán", "Xuất danh sách khách hàng ở Hà Nội ra Excel", "Top 10 khách hàng theo doanh thu",
+    "Total sales by month in 2026", "Export all unpaid orders to Excel", "Count the orders by status", "Filter the orders where Total > 1000 and save as Excel"])
+def test_the_office_steps_leave_questions_without_a_file_to_the_chat(database, monkeypatch, ask):
+    registry = ToolRegistry(None, None)
+    monkeypatch.setattr(state, "TOOLS", registry)
+    monkeypatch.setattr(state, "FILES", SimpleNamespace(get=lambda *_: None))
+    admin = {"role": "admin", "id": "local"}
+    assert office_chat.OfficeChat.for_request(admin, [{"role": "user", "content": ask}], [], helpers=registry.for_user(admin)) is None
+
+
+def test_a_calculation_keeps_the_tables_on_offer(database):
+    tools = {t.name: t for t in ToolRegistry(None, None).for_user({"role": "admin"})}
+    assert set(shortlist(tools, [{"role": "user", "content": "Calculate 14% of 510"}], SimpleNamespace(files=[]))) == {"calculator", "query_database"}
+
+
+def test_the_saved_file_completes_the_plan(database, monkeypatch):
+    """The plan had a step for the file, and the model was asked to make it a second time from the few rows it had seen."""
+    tools = ToolRegistry(None, None)
+    monkeypatch.setattr(state, "TOOLS", tools)
+
+    def rows(args, ctx):
+        ctx.made.append(dict(name="Orders.xlsx", url="/api/files/1", id="1"))
+        return "Orders: 900 rows"
+    monkeypatch.setattr(tools.tools["query_database"], "func", rows)
+    plan = json.dumps(["[query_database] Find the unpaid orders", "[make_file] Save the orders", "[answer] Say that it is ready"])
+    script = Script(plan, call("query_database", operation="rows", table="Orders", excel=True), "The file is ready.")
+    events = list(stream_with_tools(script, [{"role": "user", "content": "Export the unpaid orders to an Excel file"}], threading.Event(),
+                                    server_tools=tools.for_user({"role": "admin"}), task_plan=PlanOptions("standard")))
+    done = next(e["search"] for e in events if isinstance(e, dict) and e.get("search", {}).get("status") == "done")
+    report = next(e["assessment"] for e in events if isinstance(e, dict) and "assessment" in e)
+    assert done["files"][0]["name"] == "Orders.xlsx" and done["also_completed"]
+    assert report["state"] == "done" and not report["notes"], report
+    assert len(script.calls) == 3
+
+
+# ---------------------------------------------------------------- the SELECT
+def test_every_name_comes_from_the_catalog():
+    odd = Table("dbo", "Odd]Table %", (Column("Rate %", "int"), Column("x]; DROP TABLE y --", "nvarchar")))
+    source = sql_server.Source(odd, [odd])
+    select = sql_lookup.Select(source)
+    assert select.value(0) == "t0.[Rate %%]" and select.body() == " FROM [dbo].[Odd]]Table %%] AS t0"
+    assert select.value(1) == "t0.[x]]; DROP TABLE y --]"
+    select.add(1, "=", "a'; DROP TABLE y --")
+    assert "DROP TABLE y --'" not in select.body() and select.params == ["a'; DROP TABLE y --"]
+
+
+def test_two_links_to_one_table():
+    towns = Table("dbo", "Towns", (Column("Id", "int", key=True), Column("Name", "nvarchar")))
+    trips = Table("dbo", "Trips", (Column("FromId", "int"), Column("ToId", "int")), (Link("FromId", "dbo.Towns", "Id"), Link("ToId", "dbo.Towns", "Id")))
+    source = sql_server.Source(trips, [towns, trips])
+    assert source.header == ["FromId", "ToId", "FromId.Id", "FromId.Name", "ToId.Id", "ToId.Name"]
+    with pytest.raises(ValueError, match="more than one column fits 'Name'"):
+        source.find("Name")
+    select = sql_lookup.Select(source)
+    assert [select.value(source.find(n)) for n in ("ToId.Name", "FromId.Name")] == ["t1.[Name]", "t2.[Name]"]
+
+
+@pytest.mark.parametrize("where,problem", [
+    ("Total > 25.000", "read in two ways. Write 25000 or 25"), ("Total > many", "compare it with a plain number"), ("Total > 5%", "plain number"),
+    ("OrderDate > 5/1/2026", "YYYY-MM-DD"), ("OrderDate = yesterday", "YYYY-MM-DD"), ("Paid = maybe", "yes or no"), ("Paid > 1", "yes or no"),
+    ("Nothing = 1", "no column"), ("Total", "can't read the condition"), ("Total = 1 or Total = 2", "'or' isn't supported"), ("Customers.City in ()", "list the values")])
+def test_unclear_filters_are_refused(database, where, problem):
+    with pytest.raises(ValueError, match=problem):
+        sql_lookup.Lookup(None, [CUSTOMERS, ORDERS], dict(operation="rows", table="Orders", where=where), None)
+
+
+def test_only_select_is_sent():
+    sent = []
+    cursor = SimpleNamespace(execute=lambda *a: sent.append(a), fetchall=lambda: [])
+    session = sql_server.Session(SimpleNamespace(cursor=lambda: cursor), repr)
+    for sql in ("DELETE FROM x", "EXEC x", "with x as (select 1) delete x", "; SELECT 1"):
+        with pytest.raises(RuntimeError):
+            session.rows(sql)
+    session.rows("SELECT [a%%]")
+    session.rows("SELECT [%%discount%%%%s] WHERE b=%s AND c=%s", ["%s", 5])
+    assert sent == [("SELECT [a%]",), ("SELECT [%discount%%s] WHERE b='%s' AND c=5",)]

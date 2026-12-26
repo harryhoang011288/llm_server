@@ -193,6 +193,7 @@ function userForm(u) {
       <h3>May use</h3>
       <section class="cells">
         ${choice("Web search", "web")}${choice("Docs (knowledge base)", "docs")}${choice("Upload files and images", "uploads")}${choice("Thinking", "thinking")}
+        ${choice("SQL Server tables <small>All that are picked in Settings.</small>", "database", "sql")}
       </section>
     </div>
     <div class="lim colls"></div>
@@ -212,7 +213,8 @@ function userForm(u) {
   el("messages_per_day").value = l.messages_per_day ?? "";
   el("tokens_per_day").value = l.tokens_per_day ?? "";
   el("chats_mb").value = l.chats_mb ?? "";
-  for (const k of ["web", "docs", "uploads", "thinking"]) el(k).checked = !!l[k];
+  for (const k of ["web", "docs", "uploads", "thinking", "database"]) el(k).checked = !!l[k];
+  f.querySelector(".sql").hidden = !usersData.database;
   const colls = f.querySelector(".colls");
   if (usersData.collections.length) {
     colls.innerHTML = '<h3>Collections this person may search</h3><div class="cells checks"></div>';
@@ -254,6 +256,7 @@ function userForm(u) {
                 tokens_per_day: el("tokens_per_day").value ? +el("tokens_per_day").value : null,
                 chats_mb: el("chats_mb").value ? +el("chats_mb").value : null,
                 web: el("web").checked, docs: el("docs").checked, uploads: el("uploads").checked, thinking: el("thinking").checked,
+                database: el("database").checked,
                 // As shared now means: also the ones that are shared later.
                 collections: String(picked) === String(usersData.shared_collections) ? null : picked,
                 tools: toolInputs.every(x => x.checked) ? null : pickedTools } };

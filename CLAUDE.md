@@ -77,6 +77,7 @@ a change there (names in `llmserver/` stand without the folder):
 | One reply and saved chats | `chat_service.py`, `generation.py`, `runs.py`, `turns.py`, `conversations.py`, `chat_*.py`, `verification.py`, `quality.py` | `test_chat*.py`, `test_generation*.py`, `test_app_runs.py`, `test_durability.py` |
 | The line for the model | `scheduler.py`, `admission.py`, `overflow.py`, `routing.py`, `workers.py`, `worker_job.py` | `test_load_policy.py`, `test_fair_line.py`, `test_shared_context.py`, `test_overflow.py`, `test_long_waits.py` |
 | Chat tools | `chat_tools.py`, `lookups.py`, `tool_*.py`, `tools.py`, `builtin_tools.py`, `table_scope.py`, `office_tools/*.py` | `test_chat_tools.py`, `test_tool*.py`, `test_office_tools.py`, `test_number_styles.py` |
+| SQL Server tables | `sql_server.py` (connection, login, rights), `sql_tool.py` (what the model is offered), `sql_lookup.py` (the answer), `api_database.py` | `test_sql_server.py`; `test_sql_server_real.py` needs LocalDB (Windows) |
 | Answer plans | `planning.py`, `plan_*.py` | `test_plan_*.py`, `test_adaptive_plans.py`, `test_task_plan.py`, `test_verification.py` |
 | Web search, knowledge base | `websearch.py`, `knowledge.py`, `knowledge_mcp.py`, `library.py`, `passages.py`, `grounding.py`, `folders.py`, `scans.py`, `windows_ocr.py`, `extract.py`, `raw_files.py`, `embeddings.py` | `test_search_models_kb.py`, `test_library.py`, `test_passages.py`, `test_folders.py`, `test_scans.py`, `test_knowledge_mcp.py`, `test_throughput.py`, `test_robustness.py` |
 | Office steps and `/mcp` | `office_*.py`, `office_tools/_*.py` | `test_office_*.py`, `test_excel_*.py`, `test_workbook.py` |
@@ -89,7 +90,7 @@ a change there (names in `llmserver/` stand without the folder):
 and Tailscale. `python tools/code_map.py tests/` says what each test file covers. `tools/benchmark*.py` and `tools/load_peak.py` measure a running
 server, and `tools/office_agent.py` is a sample client of `/mcp` that several Office tests use. Workflows in `.github/workflows/`: `check.yml` (every pull request and push), `install-tests.yml` (real installs on Linux
 and Windows Server: weekly, and when installer files change), `newest.yml` and `release.yml` (the installers as downloads),
-`packages.yml` (newer package versions as a pull request on Mondays).
+`packages.yml` (newer package versions as a pull request on Mondays), `sql-server.yml` (questions to a real SQL Server, when its files change).
 
 ## Architecture notes
 
@@ -220,7 +221,9 @@ and Windows Server: weekly, and when installer files change), `newest.yml` and `
   holds, whether it saves a file. The tool itself is a `Tool` in `builtin_tools.py` or a file in `office_tools/`. One that
   finds sources for the answer to cite is a class in `lookups.py` instead, with its words for the page in `lookupWords`
   (`static/app-tools.js`). No other file needs its name. `tests/test_chat_tools.py` fails when a place is missing.
-- Shared objects (`KB`, `TOOLS`, `FILES`): always `from . import state as shared` and `shared.KB`, never `from .state import KB`.
+- **SQL Server**: every statement goes through `Session.rows()`, which sends nothing but a `SELECT`. Names in it come from the
+  catalog, never from the model, and values are parameters. `Session.writes()` lists what a login may do besides reading.
+- Shared objects (`KB`, `TOOLS`, `FILES`, `DATABASE`): always `from . import state as shared` and `shared.KB`, never `from .state import KB`.
 - Read numbers in tables only through `office_tools/_numbers.py`: it knows that 25.000 is 25 thousand in Vietnamese. Read dates
   only through `_dates.py`, which knows that 5/1/2026 is in January there, and sort rows with `in_order()` (`_tables.py`).
 - The page's scripts share one global scope and load in the order of `index.html`. Code that runs while a file loads may only use

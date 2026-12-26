@@ -134,7 +134,8 @@ def register(app, deps):
         collections = shared.KB.collections() if shared.KB else []
         return {"users": out, "default_limits": DEFAULT_LIMITS,
                 "collections": [c["name"] for c in collections], "shared_collections": [c["name"] for c in collections if c["shared"]],
-                "tools": [t["name"] for t in shared.TOOLS.listing()] if shared.TOOLS else [],
+                "tools": [t["name"] for t in shared.TOOLS.listing() if t["requires"] != "database"] if shared.TOOLS else [],
+                "database": bool(shared.DATABASE and shared.DATABASE.ready),
                 "office_modes": FAMILIES if shared.TOOLS and shared.TOOLS.mcp_tools else {}}
 
     @app.post("/api/users")

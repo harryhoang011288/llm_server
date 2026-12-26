@@ -132,7 +132,7 @@ def update_json(path: str, change, *, snapshot=False) -> dict:
 
 
 DEFAULT_LIMITS = {"messages_per_day": 100, "tokens_per_day": 200000, "web": True, "docs": True,
-                  "collections": None, "uploads": True, "thinking": True, "tools": None,
+                  "collections": None, "uploads": True, "thinking": True, "tools": None, "database": False,
                   "chats_mb": chat_store.MEMBER_MB}
 # Requests that count as a message. "tool result" (an app sending back its tools' results) doesn't:
 # it continues the same question. Its tokens still count.
@@ -273,7 +273,7 @@ class Accounts:
                 out[k] = None if v in (None, "", 0) else max(1, int(v))
             except (TypeError, ValueError, OverflowError):
                 raise ValueError(f"{k} must be a number") from None
-        for k in ("web", "docs", "uploads", "thinking"):
+        for k in ("web", "docs", "uploads", "thinking", "database"):
             out[k] = bool(lim.get(k, DEFAULT_LIMITS[k]))
         c = lim.get("collections")
         out["collections"] = [str(x) for x in c] if isinstance(c, list) else None

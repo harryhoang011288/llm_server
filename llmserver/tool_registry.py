@@ -224,14 +224,15 @@ class ToolRegistry:
         out = []
         lim = user.get("limits") or {} if user.get("role") != "admin" else {}
         for t in self.tools.values():
-            if not self.enabled(t):
+            if not self.enabled(t) or not t.offered():
                 continue
             if t.requires == "web" and user.get("restrict_web"):
                 continue
             if lim:
-                if lim.get("tools") is not None and t.name not in lim["tools"]:
+                # The tables of a company have a switch of their own, which is off until an admin turns it on.
+                if lim.get("tools") is not None and t.name not in lim["tools"] and t.requires != "database":
                     continue
-                if t.requires == "web" and not lim.get("web"):
+                if t.requires and not lim.get(t.requires):
                     continue
             out.append(t)
         return out
@@ -241,5 +242,5 @@ class ToolRegistry:
         if getattr(tool, "plugin", None):
             return run_plugin(tool, args, ctx, cancel)
         # Lightweight built-ins share gateway state.
-        out = apart("builtin", cancel, tool.func, args, ctx, timeout=tool.timeout)
+        out = apart(tool.lane, cancel, tool.func, args, ctx, timeout=tool.timeout)
         return format_result(tool, out)

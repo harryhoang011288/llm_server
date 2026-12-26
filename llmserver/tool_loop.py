@@ -901,6 +901,12 @@ class Reply:
             if other:
                 other.state = "done"
                 event["also_completed"] = other.id
+        if event.get("files") and not about(step.tool).saves:
+            # The database's rows are saved as a file right away, so the step that was planned for it is done too.
+            other = next((s for s in self.graph.steps if about(s.tool).saves and s.state == "pending"), None)
+            if other:
+                other.state = "done"
+                event["also_completed"] = other.id
         if self.checkpoint:
             self.checkpoint.result(step, event, content)
 
