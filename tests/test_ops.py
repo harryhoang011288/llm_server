@@ -375,6 +375,14 @@ def tray(monkeypatch, tmp_path):
     return t
 
 
+def test_tray_goes_on_without_its_log(tray, monkeypatch):
+    """A full disk is when its messages matter most."""
+    def full(*a, **kw):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr("builtins.open", full)
+    tray.log("server did not start")
+
+
 def test_tray_watchdog_notifications(tray):
     prev = {}
     H = lambda r=0, g=False: {"status": "ok", "watchdog": {"restarts": r, "gave_up": g, "last": {"reason": "the engine exited unexpectedly (code 3)"}}}
@@ -644,6 +652,42 @@ function Invoke-Native($Exe, $ArgList) {{ "RUN $ArgList" }}
     runs = [x for x in r.stdout.splitlines() if x.startswith("RUN")]
     assert (runs[0] == f"RUN -m venv --clear {venv}" and runs[1].endswith("install") if renewed
             else len(runs) == 1 and runs[0].endswith("get")), r.stdout + r.stderr
+
+
+@pytest.mark.skipif(not (shutil.which("powershell") or shutil.which("pwsh")), reason="PowerShell not installed")
+@pytest.mark.parametrize("password, serve, says", [
+    ("", 0, "Done! To chat from your phone"),               # the admin password is asked first
+    ("already set", 0, "Done! To chat from your phone"),
+    ("already set", 1, "Not finished: 'tailscale serve' failed"),
+    ("not chosen", 0, "Not finished: The password was not set."),
+])
+def test_phone_access_reports_what_happened(tmp_path, password, serve, says):
+    """What a program prints is not its exit code, and Tailscale prints a link the user has to open."""
+    shutil.copy(ROOT / "windows" / "enable-phone.ps1", tmp_path)
+    (tmp_path / "config.json").write_text(json.dumps({"port": 8123, "password_hash": "x" * (password == "already set")}))
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / "llm_server.py").write_text(f"print('Setting the password for admin'); raise SystemExit({int(password == 'not chosen')})")
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(tmp_path / "venv")], check=True)
+    status = {"BackendState": "Running", "Self": {"DNSName": "pc.tail1.ts.net."}, "User": {"1": {"LoginName": "me"}}}
+    fake = tmp_path / "bin" / "fake.py"
+    fake.parent.mkdir()
+    fake.write_text(f"""import sys
+if sys.argv[1] == "status": print({json.dumps(status)!r})
+if sys.argv[1:] == ["serve", "--bg", "8123"]: print("To enable HTTPS, visit: https://login.tailscale.com/f/x"); sys.exit({serve})
+""")
+    if IS_WIN:
+        (fake.parent / "tailscale.cmd").write_text(f'@"{sys.executable}" "{fake}" %*\n')
+    else:
+        (fake.parent / "tailscale").write_text(f'#!/bin/sh\nexec "{sys.executable}" "{fake}" "$@"\n')
+        (fake.parent / "tailscale").chmod(0o755)
+        (tmp_path / "venv" / "Scripts").mkdir()
+        (tmp_path / "venv" / "Scripts" / "python.exe").symlink_to(tmp_path / "venv" / "bin" / "python")
+    r = subprocess.run([shutil.which("powershell") or "pwsh", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                        str(tmp_path / "enable-phone.ps1"), "-Quiet"], capture_output=True, text=True, timeout=180,
+                       env={**os.environ, "PATH": str(fake.parent) + os.pathsep + os.environ["PATH"]})
+    assert says in r.stdout and ("Not finished" in r.stdout) == ("Not finished" in says), r.stdout + r.stderr
+    assert ("Setting the password for admin" in r.stdout) == (password != "already set")
+    assert ("https://login.tailscale.com/f/x" in r.stdout) == (password != "not chosen")
 
 
 @pytest.mark.skipif(not shutil.which("powershell"), reason="Windows PowerShell not installed")

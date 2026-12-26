@@ -803,9 +803,11 @@ function Install-ServerParts {
     # Caddy's certificates: also its service account (added on the folder, inherited by what's inside)
     Set-Acl2 $caddyData @("/grant", "NT SERVICE\LLMCaddy:(OI)(CI)M")
     $cfgObj = Get-Content (Join-Path $DataDir "config.json") -Raw | ConvertFrom-Json
-    if ($cfgObj.backup_dir -and -not ([string]$cfgObj.backup_dir).StartsWith($DataDir, [StringComparison]::OrdinalIgnoreCase)) {
-        Set-PrivateFolder ([string]$cfgObj.backup_dir) @("${admins}:(OI)(CI)F", "${system}:(OI)(CI)F",
-            "NT SERVICE\LLMServer:(OI)(CI)M")
+    $backups = [string]$cfgObj.backup_dir
+    if ($backups -and -not ($backups + "\").StartsWith($DataDir.TrimEnd("\") + "\", [StringComparison]::OrdinalIgnoreCase)) {
+        Set-Acl2 $backups @("/inheritance:r", "/grant:r", "${admins}:(OI)(CI)F", "${system}:(OI)(CI)F", "NT SERVICE\LLMServer:(OI)(CI)M")
+        # It may hold other files too: only the permissions of ours are set again.
+        foreach ($f in Get-ChildItem -LiteralPath $backups -Filter "llm-backup-*" -Force) { Set-Acl2 $f.FullName @("/reset", "/T", "/C") }
     }
 
     # --- Start: the server first, the rest of the setup doesn't hold it up ---
@@ -873,6 +875,7 @@ function Install-LLMServer {
     }
     if ($ServerMode -and -not $Domain -and $earlier -and $earlier.domain) { $script:Domain = [string]$earlier.domain }
     if ($ServerMode -and -not $AcmeEmail -and $earlier -and $earlier.acme_email) { $script:AcmeEmail = [string]$earlier.acme_email }
+    if ($ServerMode -and -not $Given.ContainsKey("ProxyPort") -and $earlier -and $earlier.proxy_port) { $script:ProxyPort = [int]$earlier.proxy_port }
     if ($ServerMode) {
         Write-Host "Server mode: Windows services + HTTPS with Caddy at https://$Domain" -ForegroundColor Green
         if (-not (Test-Admin)) { throw "Server mode installs Windows services: run PowerShell as administrator." }

@@ -53,7 +53,7 @@ def install(request, tmp_path):
             "step() { :; }; info() { :; }; warn() { :; }; die() { echo \"FAILED $*\"; exit 1; }", "main() {",
             f"local SYS_PY='{sys.executable}' VENV_PY='{sys.executable}' APP='{inst}/app/llm_server.py' DATA_DIR='{data}'",
             f"local cfg_path='{path}' DEVICE={device} LLAMA_SERVER=engine MODEL_PATH='{models['new.gguf']}' MMPROJ_PATH=''",
-            f"local EMBED_PATH='' DRAFT_PATH='' keep_model={int(keep)}",
+            f"local EMBED_PATH='' DRAFT_PATH='' PROXY_PORT=8001 keep_model={int(keep)}",
             """rec_get() { case "$1" in *ctx*) echo 8192 ;; *) echo 1 ;; esac; }""",
             *(f"{given.get(k, k.upper())}='{int(v) if v is True else v}'" for k, v in options.items() if k != "NoModel"),
             *(f"{k}=1" for k, option in (("PORT_SET", "Port"), ("API_KEY_SET", "ApiKey")) if option in options),
@@ -134,6 +134,70 @@ def test_server_mode(install):
               "proxy_port": 8001, "acme_email": "me@example.com", "start_at_boot": True, "backup_keep": 3}
     assert picked(got.cfg, server) == server
     assert "server_mode" not in install(got.cfg).cfg and install({}, ServerMode=True, Domain="a.example.com").cfg["backup_keep"] == 14
+
+
+def run_part(tmp_path, installer, begin, part, end):
+    """Runs a few lines of an installer, with what they need before and after them."""
+    if installer == "linux":
+        command = ["bash", "-c", f"set -euo pipefail\n{begin}\nrun() {{\n{part}\n}}\nrun\n{end}"]
+    else:
+        (tmp_path / "part.ps1").write_text(f'$ErrorActionPreference = "Stop"\n{begin}\n{part}\n{end}\n', encoding="utf-8-sig")
+        command = [POWERSHELL, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(tmp_path / "part.ps1")]
+    r = subprocess.run(command, capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stdout + r.stderr
+    return r.stdout.splitlines()
+
+
+def cut(source, start, end):
+    return source[source.index(start):source.index(end, source.index(start))]
+
+
+TEMPLATES = {"linux": "linux/install.template.sh", "windows": "windows/install.template.ps1"}
+
+
+@pytest.mark.parametrize("installer", INSTALLERS)
+@pytest.mark.parametrize("earlier,given,wanted", [
+    (None, None, "8001  False"), ({"proxy_port": 9001, "tls_internal": True, "acme_email": "me@example.com"}, None, "9001 me@example.com True"),
+    ({"proxy_port": 9001}, 9002, "9002  False")])
+def test_an_update_keeps_the_choices_for_https(tmp_path, installer, earlier, given, wanted):
+    """Another program may have 8001, so the owner chose another port. The update went back to 8001, or stopped because it was used."""
+    source = (ROOT / TEMPLATES[installer]).read_text(encoding="utf-8")
+    if earlier:
+        (tmp_path / "config.json").write_text(json.dumps({"server_mode": True, "domain": "chat.example.com", **earlier}))
+    if installer == "linux":
+        out = run_part(tmp_path, installer, "\n".join([
+            cut(source, 'SERVER_MODE=0; DOMAIN=""', "usage()"), cut(source, "json_get() {", "# ---"), 'die() { echo "$*" >&2; exit 1; }',
+            f'DATA_DIR="{tmp_path}"; SYS_PY="{sys.executable}"; SERVER_MODE=1; PROXY_PORT="{given or ""}"']),
+            cut(source, '    local cfg_path="$DATA_DIR/config.json" earlier_server', '    if [ "$earlier_server" = "true" ]'),
+            'echo "$PROXY_PORT $ACME_EMAIL $([ "$TLS_INTERNAL" = 1 ] && echo True || echo False)"')
+    else:
+        out = run_part(tmp_path, installer, "\n".join([
+            cut(source, "function Read-EarlierConfig", "\n}") + "\n}", f"$DataDir = '{tmp_path}'; $ServerMode = $true; $Domain = ''; $AcmeEmail = ''",
+            f"$ProxyPort = {given or 8001}; $Given = @{{ {f'ProxyPort = {given}' if given else ''} }}"]),
+            cut(source, "    $earlier = $null", "    if ($ServerMode) {\n        Write-Host"),
+            '"$ProxyPort $AcmeEmail $([bool]($earlier -and $earlier.tls_internal))"')
+    assert out == [wanted]
+
+
+@pytest.mark.parametrize("installer", INSTALLERS)
+def test_other_files_in_the_backup_folder_keep_their_rights(tmp_path, installer):
+    """The folder may be one for the backups of several programs: only ours get a new owner or new permissions."""
+    source = (ROOT / TEMPLATES[installer]).read_text(encoding="utf-8")
+    folder = tmp_path / "data-backups"      # its name starts like that of the data folder: it is another one all the same
+    for name in ("llm-backup-20261226-030000.zip", "llm-backup-documents/ab/abcd", "accounting.bak", "photos/one.jpg"):
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text("x")
+    if installer == "linux":
+        out = run_part(tmp_path, installer, "\n".join([
+            f'DATA_DIR="{tmp_path}/data"; BACKUP_DIR="{folder}"', 'chown() { echo "$1 ${*: -1}"; }', "chmod() { :; }"]),
+            cut(source, '    if [ -n "$BACKUP_DIR" ]; then case "$BACKUP_DIR/" in "$DATA_DIR/"*) ;; *)\n        chown', "    # --- systemd services"), "")
+        assert out == [f"llmserver:llmserver {folder}", f"-R {folder}/llm-backup-20261226-030000.zip", f"-R {folder}/llm-backup-documents"]
+    else:
+        out = run_part(tmp_path, installer, "\n".join([
+            f"$DataDir = '{tmp_path / 'data'}'; $cfgObj = @{{ backup_dir = '{folder}' }}; $admins = 'A'; $system = 'S'",
+            'function Set-Acl2($Path, $ArgList) { "$($ArgList[0]) $Path" }', 'function Set-PrivateFolder($Path) { "everything in $Path" }']),
+            cut(source, "    $backups = [string]$cfgObj.backup_dir", "    # --- Start: the server first"), "")
+        assert sorted(out) == [f"/inheritance:r {folder}", *(f"/reset {folder / n}" for n in ("llm-backup-20261226-030000.zip", "llm-backup-documents"))]
 
 
 def test_model_switched_in_settings_during_the_download(install):

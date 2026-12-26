@@ -657,7 +657,7 @@ Server-mode permissions (set by the installer with `icacls`, inheritance removed
 = Administrators and SYSTEM full, Users and both service accounts read/execute; data folder =
 Administrators and SYSTEM full, `NT SERVICE\LLMServer` modify, nobody else; `caddy\` additionally
 `NT SERVICE\LLMCaddy` modify. A backup folder outside the data folder gets the same as the data
-folder. A first install closes both folders before it puts anything into them; the services are added at the end.
+folder. If it also holds other files, their own permissions (on Linux their owner) stay. A first install closes both folders before it puts anything into them; the services are added at the end.
 
 ### 6.2 `accounts.db`
 
