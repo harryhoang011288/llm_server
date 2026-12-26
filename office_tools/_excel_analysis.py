@@ -11,8 +11,8 @@ from . import _dates, _excel_quality
 from ._excel_arithmetic import read_rectangle
 from ._excel_columns import BLANK, MAX_TEXT, Columns, check_cells, condition, load_source, numeric, plain, typed
 from ._numbers import number
-from ._tables import MAX_CELLS, create, index, noted, table_bounds, workbook, worksheet
-from ._xlsx import values as cell_values
+from ._order import letters
+from ._tables import MAX_CELLS, create, index, missing, noted, saved_rows, table_bounds, workbook, worksheet
 
 _STATS = ("sum", "mean", "min", "max", "median", "count", "distinct")
 _RANGE_UNITS = {"unique": "unique nonblank values", "count": "nonblank cells", "distinct": "distinct nonblank values",
@@ -275,16 +275,14 @@ def _duplicates(values):
 def _rectangle(store, file_id, sheet, bounds, arithmetic=False):
     """One headerless rectangle, flattened in row order. Never infer a table."""
     a, b, c, d = bounds
-    cells = []
-    with workbook(store, file_id) as book:
+    with workbook(store, file_id, results=True) as book:
         ws = worksheet(book, sheet)
-        if arithmetic:
-            cells = read_rectangle(ws, bounds)
-        else:
-            for row in ws.iter_rows(min_col=a, min_row=b, max_col=c, max_row=d):
-                require(all(cell.data_type not in ("f", "e") for cell in row), "Choose a range without formulas or errors.")
-                cells.extend(cell_values(cell.value for cell in row))
-        title = ws.title
+        title, rows = ws.title, saved_rows(book, ws, dict(min_col=a, min_row=b, max_col=c, max_row=d))[0]
+    if problem := missing(rows):
+        require(arithmetic, "Choose a range without formulas or errors. " + problem)
+        with workbook(store, file_id) as book:
+            rows = [read_rectangle(worksheet(book, sheet), bounds)]
+    cells = [value for row in rows for value in row]
     check_cells([cells])
     return title, cells, (c-a+1)*(d-b+1)
 
@@ -551,7 +549,7 @@ def _export_rows(store, file_id, sheet, query, other_file_id, *, resolve_headers
             require(None not in numbers or all(v is None for v in numbers),
                     "Choose an explicit sort_type for a mixed column.")
             kind = "text" if None in numbers else "number"
-        keys = ([str(r[pos]).casefold() for r in nonblank] if kind == "text" else
+        keys = ([letters(r[pos]) for r in nonblank] if kind == "text" else
                 [typed(r[pos], kind, locale) for r in nonblank])
         order = sorted(range(len(keys)), key=keys.__getitem__, reverse=q.get("sort") == "desc")
         rows = [nonblank[i] for i in order] + [r for r in rows if r[pos] in BLANK]

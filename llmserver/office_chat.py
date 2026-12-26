@@ -16,7 +16,7 @@ from .backends import text_only
 from .tool_files import FileStore
 from .plan_execution import ExecutionPlan, LOCAL
 from .office_metrics import measure
-from .office_inputs import EXACT_PAGE, preview_headers, requested_rows
+from .office_inputs import EXACT_PAGE, preview_headers, real_totals, requested_rows
 from .office_intent import LITERAL, allow_writers, mask_literals, mentions_file, named_files, quoted_correction, request_parts
 from .office_mcp import invoke, operations, ranking_text, validate_operation
 from .office_pool import MODE, PUBLIC, encode
@@ -519,6 +519,7 @@ class OfficeChat:
                     args["content"] = "\n\n".join(f'## {s["heading"]}\n{s["body"]}' for s in slides)
                 if name == "excel_create" and "rows" in args:
                     args["rows"] = requested_rows(args["rows"], self.question)
+                    args["totals"] = real_totals(args["rows"], self.question)
                 if name == "data_aggregate" and "excel_inspect" in self.results:
                     sheets = self.results["excel_inspect"]["sheets"]
                     sheet = next((s for s in sheets if s["sheet"] == {**args, **bound}["sheet"]), None)

@@ -31,7 +31,7 @@ DESCRIPTIONS = {
     "convert_file": "Office to PDF or Word/PDF to TXT.",
     "package_files": "Pack files into ZIP.",
     "write_excel": "Create XLSX rows or update a copy at start_cell. Batch set, append, replace, update_by_key, formula, style, chart, dashboard, "
-                   "validation, highlight_rows. Alone remove_rows, sort_rows, add_column, mark_cells, hide_columns, rename_sheet. Require explicit formula requests.",
+                   "validation, highlight_rows. Alone remove_rows, sort_rows, add_row, add_column, mark_cells, hide_columns, rename_sheet. Require explicit formula requests.",
     "query_data": "Save XLSX. Filter, sort or rank. Filter query.kind supports filter, aggregate, pivot, join, compare, "
                   "consolidate, reconcile, validate, clean, result.",
     "profile_data": "Count missing/numeric cells. Read-only analysis.kind sum, mean, median, min, max, count, distinct, unique, duplicates, percentage, "

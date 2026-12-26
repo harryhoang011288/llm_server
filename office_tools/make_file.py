@@ -14,7 +14,7 @@ import datetime as _dt
 import io
 import re
 
-from office_tools import _numbers
+from office_tools import _details, _numbers, _xlsx
 
 MAX_CONTENT = 300_000        # characters of Markdown
 MAX_ROWS = 100_000           # Excel rows over all sheets
@@ -328,7 +328,7 @@ def build_xlsx(title: str, content: str, totals: bool = False):
         raise ValueError(f"too many rows (more than {MAX_ROWS:,})")
     wb = openpyxl.Workbook()
     wb.remove(wb.active)
-    used, notes = set(), []
+    used, notes, results = set(), [], []
     head_fill = PatternFill("solid", fgColor="DDEBF7")
     for idx, (heading, rows) in enumerate(tables):
         name = heading or (title if len(tables) == 1 else None) or f"Sheet{idx + 1}"
@@ -339,7 +339,9 @@ def build_xlsx(title: str, content: str, totals: bool = False):
         styles = [dots.column(ci) for ci in range(ncol)]
         notes += [note for thousands, note in styles if thousands and note]
         widths = [0] * ncol
-        nums, filled = [0] * ncol, [0] * ncol
+        # Amounts in two currencies have no sum.
+        mixed = {ci for ci in range(ncol) if len({_numbers.currency_of(row[ci]) for row in texts[1:]} - {""}) > 1}
+        body = []       # what each cell adds to a total: its number, or its text
         for ri, row in enumerate(rows, start=1):
             for ci in range(ncol):
                 raw = row[ci] if ci < len(row) else ""
@@ -353,10 +355,11 @@ def build_xlsx(title: str, content: str, totals: bool = False):
                     c.data_type = "s"           # text stays text, even "=…" (never a formula)
                 if fmt and fmt != "@text":
                     c.number_format = fmt
-                if ri > 1 and v is not None:
-                    filled[ci] += 1
-                    if isinstance(v, (int, float)) and "%" not in (fmt or ""):
-                        nums[ci] += 1
+                if ri > 1:
+                    counts = not isinstance(v, (int, float)) or "%" not in (fmt or "") and ci not in mixed
+                    if not ci:
+                        body.append([])
+                    body[-1].append(v if counts else str(v))
                 widths[ci] = max(widths[ci], min(len(str(raw)), 60))
         for ci in range(ncol):
             h = ws.cell(row=1, column=ci + 1)
@@ -364,15 +367,14 @@ def build_xlsx(title: str, content: str, totals: bool = False):
             h.alignment = Alignment(vertical="center", wrap_text=True)
             ws.column_dimensions[get_column_letter(ci + 1)].width = max(8, widths[ci] + 2)
         last = len(rows)
-        if totals and last > 1:
-            t = last + 1
-            ws.cell(row=t, column=1, value="Total").font = Font(bold=True)
-            for ci in range(1, ncol):
-                if nums[ci] and nums[ci] * 2 >= filled[ci]:   # mostly numbers, not percents
-                    col = get_column_letter(ci + 1)
-                    c = ws.cell(row=t, column=ci + 1, value=f"=SUM({col}2:{col}{last})")
-                    c.font = Font(bold=True)
-                    c.number_format = ws.cell(row=2, column=ci + 1).number_format
+        found = _details.sums(texts[0], body, lambda _, v: v if type(v) in (int, float) else None, totals)
+        results.append(_details.put_sums(ws, 2, found) if found else {})
+        if found:
+            for ref in results[-1]:
+                cell = ws[ref]
+                cell.number_format = ws.cell(row=2, column=cell.column).number_format
+            if not found[1] and found[0] == len(body) - 1:
+                last -= 1       # filters leave the table's own total row alone
         ws.freeze_panes = "A2"
         if last > 1:
             ws.auto_filter.ref = f"A1:{get_column_letter(ncol)}{last}"
@@ -380,6 +382,8 @@ def build_xlsx(title: str, content: str, totals: bool = False):
         wb.properties.title = title[:200]
     buf = io.BytesIO()
     wb.save(buf)
+    if any(results):
+        return _xlsx.pack(_xlsx.with_results(_xlsx.package(buf.getvalue()), map(_xlsx.kept, results))), notes
     return buf.getvalue(), notes
 
 
