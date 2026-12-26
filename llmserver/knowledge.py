@@ -67,6 +67,7 @@ class KnowledgeBase:
         self.files = os.path.join(self.dir, "files")
         os.makedirs(self.files, exist_ok=True)
         self.embedder = embedder
+        self.index_busy = lambda: False
         self.db = sqlite3.connect(os.path.join(self.dir, "knowledge.db"), check_same_thread=False,
                                   timeout=30)  # a backup can hold the file for a while
         self.lock = threading.RLock()
@@ -507,6 +508,12 @@ class KnowledgeBase:
         while True:
             did = self.queue.get()
             try:
+                # Give a burst a chance to drain without starving indexing on a
+                # continuously busy host. No lock is held while waiting.
+                for _ in range(20):
+                    if not self.index_busy():
+                        break
+                    time.sleep(.1)
                 self._index(did)
             except Exception as e:  # e.g. a locked or full disk: this thread must go on to the next document
                 print(f"Indexing document {did} failed:", e)

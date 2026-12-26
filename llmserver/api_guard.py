@@ -1,6 +1,7 @@
 """The door of the server: how large a request may be, who may call what, and which other websites may ask."""
 import asyncio
 import re
+import time
 import uuid
 
 from fastapi import HTTPException, Request
@@ -57,6 +58,7 @@ def add_guard(app, auth, cors):
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
+        request.state.arrived = time.monotonic()
         request.scope["path"] = one_address(request.scope["path"])
         if not public_api(request.scope["path"]):
             return await authorize(request, call_next)
@@ -99,6 +101,19 @@ def add_guard(app, auth, cors):
                     return RedirectResponse("/login?change=1")
                 return error_response(path, 403, f"Choose a new password of at least {MIN_PASSWORD} characters first",
                                       password_change_required=True, headers={"X-Password-Change": "1"})
+            if path == "/app/v1/chat/completions" and request.method == "POST" and "x-submission-id" in request.headers:
+                nonce = request.headers["x-submission-id"]
+                if not re.fullmatch("[A-Za-z0-9_-]{1,128}", nonce):
+                    return JSONResponse({"detail": "Invalid submission ID"}, status_code=400)
+                journal = app.state.runs.journal
+                if not await asyncio.to_thread(journal.claim_foreground, u["id"], nonce):
+                    return JSONResponse({"detail": "Already submitted. Check the previous result before repeating."},
+                                        status_code=409)
+                response = await call_next(request)
+                # Only a definite pre-generation refusal can free the same ID for retry.
+                if response.status_code == 503 and response.headers.get("retry-after"):
+                    await asyncio.to_thread(journal.release_foreground, u["id"], nonce)
+                return response
             if path in ("/metrics", "/api/monitor") and Auth.request_key(request):
                 return JSONResponse(status_code=403, content={"detail": "Metrics require admin access"})
             admin_area = path.startswith(ADMIN_PATHS) or (path.startswith("/api/kb") and request.method not in ("GET", "HEAD"))

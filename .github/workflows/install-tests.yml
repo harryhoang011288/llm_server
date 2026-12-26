@@ -23,6 +23,10 @@ on:
       - "tools/check_continuity.py"
       - "tools/rollback.py"
       - "llmserver/handover.py"
+      - "llmserver/admission.py"
+      - "llmserver/scheduler.py"
+      - "llmserver/runs.py"
+      - "llmserver/api_generation.py"
       - "llmserver/server.py"
       - "tools/packages.py"
       - "requirements.txt"
@@ -122,7 +126,7 @@ jobs:
           # As if it had run on a graphics card before: only what is sized for that starts again.
           cfg=/var/lib/llm-server/config.json
           sudo python3 tools/check_update.py "$cfg" before
-          python3 tools/check_continuity.py --ci-proxy -- sudo bash dist/install.sh --server-mode --domain llm.localhost --tls-internal --cpu --no-vision
+          python3 tools/check_continuity.py --ci-proxy --uncapped -- sudo bash dist/install.sh --server-mode --domain llm.localhost --tls-internal --cpu --no-vision
           sudo python3 tools/check_update.py "$cfg" after
           python3 tools/smoke_test.py --public https://llm.localhost --password "$TEST_PASSWORD" --insecure
       - name: uninstall keeps the data

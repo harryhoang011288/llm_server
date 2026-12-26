@@ -939,7 +939,8 @@ by that check do not extend the window.
 | 429 | `rate_limit_exceeded` | Wait `Retry-After` seconds for a slot in the 60-second window. |
 | 429 | `concurrency_limit_exceeded` | `Retry-After: 1`. Wait for an active request to finish. |
 | 429 | `insufficient_quota` | `X-Should-Retry: false`. Check the member and key budgets or reduce the request. |
-| 503 | `queue_full`, `model_loading`, `server_draining` | `Retry-After: 1`. Back off further if the server stays busy. |
+| 503 | `queue_full`, `model_loading`, `server_draining` | Honor the full `Retry-After` delay with jitter if time remains. |
+| 503 | `queue_timeout` | The deadline expired or the predicted wait exceeds the budget. No generation started. |
 | 503 | `model_load_failed` | `X-Should-Retry: false`. Check the model configuration and server logs. |
 
 With CORS enabled, browser apps can read these headers. Once output starts,
@@ -2026,6 +2027,21 @@ the conversation revision or reserving credit. Reusing a key with changed input
 returns 409. Once a chat run expires its key stays consumed until the chat is deleted.
 For standalone jobs idempotency lasts only as long as the journal entry.
 
+Before acknowledging an executable job the gateway reserves a scheduler place and
+a share of the live-run budget. A duplicate key resolves to its original run first.
+The limits include queued and executing runs, including their encoded input and
+prepared messages. `LLM_MAX_RUNS` defaults to 64, `LLM_RUNS_PER_OWNER` to 16,
+`LLM_RUN_BYTES` to 64 MiB and `LLM_RUN_BYTES_PER_OWNER` to 32 MiB (configure in bytes).
+The ordinary scheduler limits still apply. Overload returns 503 with a retry delay
+before creating a new job. Monitor `storage.reserved_runs` and `storage.reserved_run_bytes`.
+
+`queue_expires_at` records the latest permitted start. `dispatched_at` is committed
+before the first execution step. A queue expiry produces a failed run with a
+`queue_timeout` event. HTTP 202 confirms admission only. Use the status and event
+endpoints to verify completion. After a restart, use explicit recovery. Jobs with
+a reservation and no dispatch can safely be resubmitted through the recovery
+endpoint. For older records or a dispatched tool, recovery requires a checkpoint.
+
 A recovered run has a new ID linked to its parent. Admission rechecks permissions
 and budgets. Only one successor can claim the original. Safe plain text inference
 restarts from the submitted input. Server tools and Office work require a plan
@@ -2094,11 +2110,40 @@ can revoke an individual key independently of its owner's sessions.
 | Queue | Up to `--max-queue` (64) waiting requests, 256 MB together; beyond that `503 Server busy`. |
 | Who asks | An account in the page, each of its app keys, and its apps without a key take turns separately (`api_generation.way_in`). |
 | Share of the queue | Nobody may have more waiting requests than places are still free. One asker gets 33 of 64, a second one about half of the rest, and so on, so there is room for the next one. |
-| Refusal | `Retry-After` is the time in which half of the queue will have moved on, from the last 32 model rounds (1 to 60 s; the OpenAI library waits no longer). The chat page sends again every few seconds for ten minutes. |
+| Refusal | `Retry-After` is the time in which half of the queue will have moved on, from the last 32 model rounds (1 to 60 s; the OpenAI library waits no longer). Web Chat honors the full delay with jitter for up to ten minutes. It reuses a foreground submission ID on reconnect. The journal blocks duplicate dispatch for an hour and clears the ID on explicit pre-generation refusals. |
 | Background work | Never holds the last place at the model when there are two or more, and has at most half of the seats (requests at work, below). |
 | Context | `-c ctx` is one pool; with parallel > 1 `--kv-unified` lets a single conversation use the full context, but simultaneous long conversations share it. A reply reserves its usual length, not `max_tokens` (below). Default 16K. Stored at 8 bits (`q8_0`, §11.1). |
 | Long chats | Server selects notes and recent complete turns from saved chats. Browser summaries remain available (§14.3). |
 | Resizing | Applying new parallel/ctx requires an idle server (`409` otherwise) and restarts the engine. |
+
+Synchronous generation accepts an optional `X-Request-Timeout-Ms` integer (1 to 86400000).
+Pass the remaining client budget. It starts at gateway arrival, so subtract upstream delays
+where possible. The scheduler reserves up to one second for response delivery and uses
+one monotonic deadline across restart pacing and initial model admission.
+`LLM_QUEUE_WAIT_SECONDS` limits initial queuing to 600 seconds by default (positive, up to 86400).
+An expired request is removed. If a heartbeat or queue update has started the stream,
+read the terminal error even with HTTP 200. The budget never kills an active reply or a
+workflow returning from a tool. Keep an independent client deadline for the full response.
+
+After eight model rounds, the scheduler compares recent upper-quartile round duration,
+occupied slots, queue depth and estimated tokens to explicit budgets. The default records
+`predicted_late` only. Test predictions on the intended workload before setting
+`LLM_QUEUE_PREDICTION=enforce` to refuse projected misses early. Remove it to return to
+observation. See `queue_refusals` and `queue_oldest_seconds` at `/api/monitor`.
+
+Set per-workload budgets with `LLM_BACKGROUND_PROMPT_TOKENS` and
+`LLM_BACKGROUND_MAX_TOKENS`. Substitute `INTERACTIVE` or `SUMMARY` for the other
+classes. Zero or unset keeps the existing model, quota and summary limits.
+The first rejects oversized estimated inputs (messages plus tool schemas) with
+HTTP 413 before reserving quota. The second caps the requested generation length.
+Tool results and subsequent rounds still use the engine context and quota checks.
+
+The client total deadline includes local waiting and delivery. Set proxy read
+inactivity above the streaming heartbeat (`LLM_ALIVE_SECONDS`, default 10 s)
+with margin for jitter. JSON clients can see silence for the whole request.
+The engine separately enforces `first_token_timeout` and `idle_timeout` between
+outputs (CPU 600/120 s, GPU 180/60 s). Change these only after measuring
+healthy pauses. A proxy heartbeat cannot reset either engine timer.
 
 The scheduler tracks active workflows separately from occupied permits. Routed
 workflows prepare the first call without holding context. Each actual call uses
@@ -2109,7 +2154,10 @@ finish without a model permit. A full output buffer (32,768 pieces) still limits
 The rotation gives four turns to interactive work, three to internal tool continuations,
 two to background runs and one to summaries. When queued and returning requests
 total at least `max(4, 2 × effective slot limit)`, one background turn moves to
-summaries. If a summary is already running under this load, other eligible work
+summaries. With interactive requests waiting under this load, new summaries
+and background requests yield for up to one second. Document indexing delays
+starting the next document by up to two seconds. Active replies continue.
+If a summary is already running under this load, other eligible work
 usually runs ahead of a second summary. Empty classes are skipped. Each class
 prefers the asker served least recently, preserving arrival order within one asker.
 An asker who had no turn for 30 seconds goes first, the longest wait before the others. Time before the
@@ -2139,6 +2187,31 @@ workflow has no reliable size and cannot take this turn. After that grant the
 original winner has priority until it runs or leaves the queue. The workflow
 thread cap and adaptive permit limit still apply. The monitor reports
 `context_bypasses` and Prometheus exports `llm_server_context_bypasses_total`.
+
+Start single-host comparisons with `--parallel 1` and `--parallel 2`, keeping
+the context, model, traffic and thread count fixed. For example, add
+`--cpu --threads 2 --users 8 --spread 0 --soak-minutes 1` to the load command
+and use a fresh output path per test. `--chat-only` checks fixed short streams
+and records answers for comparison. Use the mixed workload to assess quality.
+Compare first-text and completion p95/p99, throughput, memory, queue times,
+errors and drain after every wave. Keep one slot if the extra slot worsens
+latency or memory pressure. Reduce submissions if queues grow between waves.
+
+On an isolated installation, run the same update twice with the default
+eight calls in flight and with `--uncapped`. For example, use
+`python tools/check_continuity.py --port 8000 --report paced.json -- bash dist/install.sh --cpu`
+and put `--uncapped` before the separator with a different report path.
+The probe offers four calls per second while the installer runs. It includes
+local waiting in the 60-second budget and counts local refusals after 64
+waiting calls. The uncapped control has a 256-thread safety ceiling.
+Compare the per-call outcomes and IDs. A partial stream, duplicate response ID,
+client timeout, refusal or failed installer fails the check.
+
+Start with one producer group sharing the eight-call limit. Compare queue age,
+first text, completion and refusals with the same workload. Introduce optional
+workload limits or prediction enforcement one at a time. On missing accepted
+replies, repeated writes, growing queues or worse tail latency, stop expanding,
+drain accepted work and restore the previous settings while idle.
 
 For a repeatable GPU comparison, run `tools/load_peak.py` with the same model,
 context, queue and workload at each of `--parallel 2`, `--parallel 3` and

@@ -23,7 +23,7 @@ def test_install_traffic_check_counts_partial_200_as_failure():
     error = b'data: {"error":{"message":"Server shutting down"}}'
     finish = b'data: {"choices":[{"finish_reason":"stop"}]}'
     done = b'data: [DONE]'
-    for chunks in ([text, error, done], [text, done], [text, finish], [finish, done]):
+    for chunks in ([text, error, done], [text, done], [text, finish], [finish, done], [text, finish, done, done]):
         with pytest.raises(ValueError):
             check_continuity.completion(Response(chunks), True)
     assert check_continuity.completion(Response([text, finish, done]), True)
@@ -31,7 +31,26 @@ def test_install_traffic_check_counts_partial_200_as_failure():
 
 def test_install_traffic_check_does_not_hide_installer_failure(make_server):
     s = make_server("--model", "echo")
-    assert check_continuity.run([sys.executable, "-c", "raise SystemExit(2)"], s.port, None) == 2
+    report = s.dir / "continuity.json"
+    assert check_continuity.run([sys.executable, "-c", "raise SystemExit(2)"], s.port, None, 12, report) == 2
+    data = json.loads(report.read_text())
+    rows = data["requests"]
+    assert data["counts"] == {"complete": len(rows)} and len(rows) >= 5
+    assert len({row["request_id"] for row in rows}) == len(rows)
+    assert all(row["attempts"] == 1 and row["seconds"] >= row["local_seconds"] for row in rows)
+
+
+def test_continuity_reports_refused_and_stalled_replies_separately():
+    import io
+
+    refused = io.BytesIO(b'{"error":{"code":"queue_full"}}')
+    refused.status = 503
+    with pytest.raises(check_continuity.FailedReply, match="queue_full"):
+        check_continuity.completion(refused, False)
+    stalled = io.BytesIO(b'data: {"error":{"message":"Timed out waiting for next token"}}\n')
+    stalled.status = 200
+    with pytest.raises(check_continuity.FailedReply, match="engine_timeout"):
+        check_continuity.completion(stalled, True)
 
 
 def hold(server, installer=None):

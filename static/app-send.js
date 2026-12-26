@@ -60,7 +60,8 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
   let raw = "", draft = "", t0 = 0, pieces = 0, usage = null, tps = null, failed = null, timer = null, finish = null;
   let outdated = false;
   const refused = async (status, detail) => {
-    if (status === 409 && chat.revision) {  // e.g. Retry on a page that still shows an older state
+    // E.g. Retry on a page that still shows an older state. "Already submitted" is about this request, not the chat.
+    if (status === 409 && chat.revision && !detail.startsWith("Already submitted")) {
       outdated = true; recovery = null;
       await catchUp(chat);
       return new Error("This chat changed on another device. Here is its current state.");
@@ -193,8 +194,9 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
                       {headers: headers(), signal: active.signal});
       if (r.status === 404) terminal = true;
     } else {
+      const submission = uid();
       r = await sendWhenReady(() => fetch("/app/v1/chat/completions", {
-        method: "POST", headers: headers(), signal: active.signal,
+        method: "POST", headers: {...headers(), "X-Submission-ID": submission}, signal: active.signal,
         body: JSON.stringify(request),
       }), active.signal, waiting);
     }

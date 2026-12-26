@@ -38,6 +38,20 @@ def test_mix_and_percentiles():
     assert percentile([]) is None
 
 
+def test_plain_cpu_probe_requires_a_complete_reply():
+    frames = ['data: {"choices":[{"delta":{"content":"story"}}]}', 'data: [DONE]']
+
+    def respond(req):
+        return httpx.Response(200, text="\n\n".join(frames))
+
+    with httpx.Client(transport=httpx.MockTransport(respond), base_url="http://localhost") as client:
+        with pytest.raises(ValueError):
+            request(client, {}, "plain", 0, None, {})
+        frames.insert(1, 'data: {"choices":[{"finish_reason":"length"}]}')
+        row = {}
+        assert request(client, {}, "plain", 0, None, row)[0] and row["answer"] == "story"
+
+
 def test_driver_rejects_wrong_tool_and_partial_answers():
     frames = ['data: {"choices":[{"delta":{"content":"7006652"}}]}', 'data: [DONE]']
 
