@@ -82,6 +82,9 @@ from a partial answer.
   or cancel, the message box restores any draft and attachments you had set aside.
 - **Retry** replaces the last answer. If you stop before the new reply starts,
   the previous answer returns.
+- Choose **⋯ → Open in Canvas** on an answer to edit a copy and see a live preview.
+  **Save** keeps that version with the chat. You can continue typing while it saves.
+  If a save fails, you can try again or discard your changes to return to the last saved copy.
 - The page works in browsers from mid-2024 on: Chrome and Edge 123, Firefox 125 and Safari 17.5 (iOS 17.5), or newer.
 - Press **/** outside a text field to focus the composer, **Ctrl+K** to search
   chats, **Ctrl+Shift+O** to start a chat or **Ctrl+,** for Settings. On Mac, use **Cmd** for
@@ -164,9 +167,10 @@ still make mistakes. Check important claims against the cited passages.
   existing folder. **No folder** removes the folder assignment. Empty folders disappear.
   You can also favorite or unstar the selection. These changes follow your account across devices.
 - **Search chats** works within the selected filter. Results show the newest 500 matches.
-- **Find in this chat** searches displayed questions and answers locally. Use Enter or
-  Shift+Enter for the next or previous match and Escape to close. It skips reasoning and
-  attachment contents. On a phone, the button at the top left opens the list of chats.
+- **Find in this chat** searches questions and answers locally, including phrases that span
+  bold text, links or highlighted code. A match in a collapsed section opens that section.
+  Use Enter or Shift+Enter for the next or previous match and Escape to close. Find skips
+  reasoning and attachment contents. On a phone, the button at the top left opens the list of chats.
 
 ## Cloud server (Windows Server VM)
 

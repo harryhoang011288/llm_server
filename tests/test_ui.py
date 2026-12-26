@@ -188,6 +188,77 @@ def test_canvas_branch_and_passage(browser, make_server):
     assert not pg.errors
 
 
+def test_canvas_failed_save_can_be_discarded_or_retried(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    send(pg, "Original")
+    pg.wait_for_function("!current._dirty")
+    answer_menu(pg, "Open in Canvas")
+    pg.fill("#canvasText", "First version")
+    pg.click("#canvasSave")
+    pg.wait_for_selector("#canvasStatus:text-is('Saved')")
+    pg.fill("#canvasText", "Rejected version")
+    path = "**/app/v1/conversations/*"
+    pg.route(path, lambda r: r.fulfill(status=503, json={"detail": "Storage unavailable"}))
+    with pg.expect_response(path):
+        pg.click("#canvasSave")
+    pg.wait_for_selector("#canvasSave:enabled")
+    assert "Storage unavailable" in pg.inner_text("#canvasStatus")
+    assert pg.input_value("#canvasText") == "Rejected version" and pg.is_enabled("#canvasSave")
+    pg.keyboard.press("Escape")
+    answer_question(pg, "Discard")
+    answer_menu(pg, "Open in Canvas")
+    assert pg.input_value("#canvasText") == "First version"
+    pg.fill("#canvasText", "Next version")
+    pg.click("#canvasSave")
+    pg.wait_for_selector("#canvasStatus:has-text('Storage unavailable')")
+    pg.unroute(path)
+    pg.click("#canvasSave")
+    pg.wait_for_selector("#canvasStatus:text-is('Saved')")
+    pg.reload()
+    ready(pg)
+    answer_menu(pg, "Open in Canvas")
+    assert pg.input_value("#canvasText") == "Next version" and not pg.errors
+
+
+def test_canvas_edits_while_saving(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    send(pg, "Text")
+    pg.wait_for_function("!current._dirty")
+    answer_menu(pg, "Open in Canvas")
+    held = []
+    pg.route("**/app/v1/conversations/*", lambda r: held.append(r))
+    pg.fill("#canvasText", "First version")
+    with pg.expect_request("**/app/v1/conversations/*"):
+        pg.click("#canvasSave")
+    assert pg.is_disabled("#canvasSave") and "Saving" in pg.inner_text("#canvasStatus")
+    pg.fill("#canvasText", "Later changes")
+    held[0].continue_()
+    pg.wait_for_selector("#canvasSave:enabled")
+    assert pg.inner_text("#canvasStatus") == "Unsaved changes"
+    pg.fill("#canvasText", "First version")
+    pg.click("#canvasClose")
+    pg.wait_for_selector("#canvas", state="hidden")
+    assert pg.is_hidden("dialog.alert") and not pg.errors
+
+
+def test_canvas_landscape_space(browser, make_server):
+    ctx = browser.new_context(viewport={"width": 640, "height": 320}, is_mobile=True, has_touch=True)
+    pg = page(browser, make_server("--model", "echo"), ctx=ctx)
+    ready(pg)
+    send(pg, "Check my table")
+    answer_menu(pg, "Open in Canvas")
+    pg.select_option("#canvasMode", "csv")
+    pg.fill("#canvasText", "Team,Score\nWest,10\nEast,25")
+    pg.wait_for_selector("#canvasPreview meter")
+    for width, height in [(640, 320), (320, 480)]:
+        pg.set_viewport_size({"width": width, "height": height})
+        assert pg.eval_on_selector_all(".canvasPanes > *", "els => els.every(el => el.clientHeight >= 125)")
+        assert pg.eval_on_selector("#canvas .body", "el => el.scrollWidth <= el.clientWidth")
+    assert not pg.errors
+
+
 def test_reasoning_choice_and_memory_normalization(browser, make_server):
     pg = page(browser, make_server("--model", "echo"))
     ready(pg)
@@ -1199,6 +1270,52 @@ def test_chat_organization_and_find(browser, make_server):
     assert not pg.errors
 
 
+def test_failed_chat_delete_preserves_current_work(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"), width=375)
+    ready(pg)
+    send(pg, "Still here")
+    pg.wait_for_function("!current._dirty")
+    pg.fill("#input", "Working draft")
+    pg.set_input_files("#fileInput", {"name": "draft.txt", "mimeType": "text/plain", "buffer": b"draft"})
+    pg.wait_for_selector("#attachments .chip:not(.loading)")
+    pg.route("**/app/v1/conversations/*", lambda r: r.fulfill(status=503, json={"detail": "Delete failed"}))
+    choose(pg, pg.locator("#chatTitle"), "Delete")
+    pg.click("dialog.alert button:text-is('Delete')")
+    pg.wait_for_selector("dialog.alert:has-text('Delete failed')")
+    answer_question(pg, "OK")
+    assert pg.inner_text("#titleText") == "Still here"
+    assert pg.input_value("#input") == "Working draft" and "draft.txt" in pg.inner_text("#attachments")
+    assert not pg.errors
+
+
+def test_chat_title_changes_only_after_save_and_updates_search(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    send(pg, "Original")
+    pg.wait_for_function("!current._dirty")
+    path = "**/app/v1/conversations/*"
+    pg.route(path, lambda r: r.fulfill(status=409, json={"detail": "Rename failed"}), times=1)
+
+    def rename(title):
+        choose(pg, pg.locator("#chatTitle"), "Rename")
+        pg.fill("dialog.alert input", title)
+        pg.click("dialog.alert button:text-is('Rename')")
+
+    with pg.expect_response(path):
+        rename("Unsaved")
+    pg.wait_for_selector("dialog.alert[open]:has-text('Rename failed')")
+    assert pg.inner_text("#titleText") == "Original" and pg.inner_text(".chat-item .t") == "Original"
+    answer_question(pg, "OK")
+    rename("Unique name")
+    pg.wait_for_selector(".chat-item .t:text-is('Unique name')")
+    pg.fill("#search", "Unique")
+    pg.wait_for_function("searchHits?.length === 1")
+    rename("Different")
+    pg.wait_for_selector("#titleText:text-is('Different')")
+    pg.wait_for_selector(".no-chats:has-text('No matching chats')")
+    assert not pg.errors
+
+
 def test_chat_menu_names_and_deletes(browser, make_server):
     """The page asks in its own windows: Esc and Cancel change nothing, and a delete never has the focus."""
     s = make_server("--model", "echo")
@@ -1815,6 +1932,23 @@ def test_retry_partial_answer_replaces_it_and_stop_restores_it(browser, make_ser
     pg.reload()
     ready(pg)
     assert pg.locator(".assistant .md").all_inner_texts() == ["Complete story"] and not pg.errors
+
+
+def test_reselecting_current_chat_preserves_reply_and_attachments(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"), width=390)
+    emit = start_step_stream(pg, "Still working")
+    pg.fill("#input", "Next question")
+    pg.set_input_files("#fileInput", {"name": "later.txt", "mimeType": "text/plain", "buffer": b"later"})
+    pg.wait_for_selector("#attachments .chip:not(.loading)")
+    pg.click("#menuBtn")
+    pg.click(".chat-item.active .t")
+    pg.wait_for_selector("#sidebar", state="hidden")
+    assert pg.inner_text("#send") == "Stop"
+    assert "later.txt" in pg.inner_text("#attachments") and pg.input_value("#input") == "Next question"
+    emit({"type": "text.delta", "text": "Complete"})
+    emit(None)
+    pg.wait_for_selector("#send.primary")
+    assert pg.inner_text(".assistant .md") == "Complete" and not pg.errors
 
 
 def test_chat_search_while_answering(browser, make_server):
@@ -2499,6 +2633,52 @@ def test_landscape_chat_selection(browser, make_server):
     pg.wait_for_selector("#chatList .star")
 
 
+def test_retry_opening_last_chat_after_reload(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    send(pg, "Last saved chat")
+    pg.wait_for_function("!current._dirty")
+    pg.route("**/app/v1/conversations/*", lambda r: r.fulfill(status=503, json={"detail": "Not available"}), times=1)
+    pg.reload()
+    pg.wait_for_selector("dialog.alert[open]")
+    assert pg.is_visible("#chatList .chat-item")
+    assert "Not available" in pg.inner_text("dialog.alert")
+    answer_question(pg, "Retry")
+    pg.wait_for_selector(".assistant .md:has-text('Last saved chat')")
+    assert pg.inner_text("#titleText") == "Last saved chat" and not pg.errors
+
+
+def test_active_sidebar_filters_include_new_messages(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    pg.select_option("#chatFilter", "none")
+    pg.wait_for_selector(".no-chats:text-is('No matching chats.')")
+    send(pg, "First message")
+    pg.wait_for_selector(".chat-item .t:text-is('First message')")
+    pg.fill("#search", "apricot")
+    pg.wait_for_selector(".no-chats:text-is('No matching chats.')")
+    send(pg, "An apricot")
+    pg.wait_for_selector(".chat-item .t:text-is('First message')")
+    assert pg.input_value("#search") == "apricot" and pg.input_value("#chatFilter") == "none"
+    assert not pg.errors
+
+
+def test_sidebar_retry_after_failed_initial_load(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    send(pg, "Saved chat")
+    pg.wait_for_function("!current._dirty")
+    pg.route("**/app/v1/conversations", lambda r: r.fulfill(status=503, json={"detail": "Offline"}), times=1)
+    pg.reload()
+    ready(pg)
+    assert "No saved chats yet" not in pg.inner_text("#chatList")
+    pg.fill("#input", "Don't replace this draft")
+    pg.click("#organizeError button:text-is('Retry')")
+    pg.wait_for_selector(".chat-item .t:text-is('Saved chat')")
+    assert pg.input_value("#input") == "Don't replace this draft"
+    assert pg.is_hidden("#organizeError") and not pg.errors
+
+
 def test_sidebar_search_waits_for_results(browser, make_server):
     pg = page(browser, make_server("--model", "echo"))
     ready(pg)
@@ -2509,10 +2689,14 @@ def test_sidebar_search_waits_for_results(browser, make_server):
     assert pg.inner_text("#chatList") == "Searching…"
     held[0].continue_()
     pg.wait_for_selector("#chatList :text-is('No matching chats.')")
-    pg.route("**/app/v1/conversations?q=offline", lambda route: route.abort())
+    pg.route("**/app/v1/conversations?q=offline", lambda route: route.abort(), times=1)
     pg.fill("#search", "offline")
     pg.wait_for_selector("#organizeError")
     assert pg.inner_text("#chatList") == "Couldn’t load chats."
+    with pg.expect_request("**/app/v1/conversations?q=offline"):
+        pg.click("#organizeError button:text-is('Retry')")
+    pg.wait_for_selector("#chatList :text-is('No matching chats.')")
+    assert pg.is_hidden("#organizeError")
     pg.fill("#search", "")
     pg.wait_for_selector("#chatList :text-is('No saved chats yet.')")
     assert pg.is_hidden("#organizeError")
@@ -2579,6 +2763,50 @@ def test_image_preview_by_keyboard(browser, make_server):
     pg.keyboard.press("Escape")
     assert pg.is_hidden("#viewer")
     assert pg.evaluate("document.activeElement.closest('.imgs') !== null")
+
+
+def test_find_matches_rendered_phrases_and_reveals_details(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"), width=360)
+    ready(pg)
+    answer = ("Look at **next month** for [release dates](https://example.org).\n\n"
+              "```js\nconst price = 7;\n```\n\n"
+              "<details><summary>Explanation</summary>Hidden details</details>\n\n"
+              "Separate\n\nparagraphs")
+    pg.evaluate("""answer => {
+      current.messages = [{role:'assistant', answer, reasoning:'private notes'}];
+      renderMessages();
+    }""", answer)
+    pg.click("#findOpen")
+    for phrase in ["at next month for release dates", "const price = 7", "Hidden details"]:
+        pg.fill("#findQuery", phrase)
+        pg.wait_for_function("document.getElementById('findCount').textContent !== ''")
+        assert pg.inner_text("#findCount") == "1/1"
+        assert pg.evaluate("matches[0].toString()") == phrase
+        assert pg.evaluate("matches[0].getBoundingClientRect().height > 0")
+    assert pg.locator(".md details").evaluate("d => d.open")
+    for absent in ["Separateparagraphs", "private notes", "Copy"]:
+        pg.fill("#findQuery", absent)
+        pg.wait_for_selector("#findCount:text-is('0/0')")
+    assert pg.locator(".md strong").inner_text() == "next month" and not pg.errors
+
+
+def test_find_large_count_fits_small_touch_screen(browser, make_server):
+    ctx = browser.new_context(viewport={"width": 320, "height": 568}, is_mobile=True, has_touch=True)
+    pg = page(browser, make_server("--model", "echo"), ctx=ctx)
+    ready(pg)
+    pg.evaluate("""() => {
+        current.messages = [{role: "user", text: "next month ".repeat(1001)}];
+        renderMessages();
+    }""")
+    pg.click("#findOpen")
+    assert pg.is_disabled("#findNext")
+    pg.fill("#findQuery", "next month")
+    pg.wait_for_selector("#findCount:text-is('1/1000+')")
+    pg.press("#findQuery", "Shift+Enter")
+    assert pg.inner_text("#findCount") == "1000/1000+"
+    assert pg.locator("#findQuery").evaluate("el => el.clientWidth >= 140")
+    assert pg.locator("#findBar").evaluate("el => el.scrollWidth <= el.clientWidth")
+    assert not pg.errors
 
 
 def test_find_reveals_folded_code(browser, make_server):

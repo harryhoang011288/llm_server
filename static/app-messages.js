@@ -85,10 +85,7 @@ $("chatTitle").onclick = () => {
   if (saved) chatMenu(saved, $("chatTitle"));
 };
 
-async function save(chat = current) {
-  if (!chat || chat._deleted || !chat.messages.length) return;
-  chat.updated = Date.now();
-  chat._dirty = true;
+function updateChatList(chat) {
   rememberChat(chat);
   const meta = { id: chat.id, title: chat.title, updated: chat.updated, assistantId: chat.assistantId };
   const i = chats.findIndex(c => c.id === chat.id);
@@ -97,8 +94,18 @@ async function save(chat = current) {
   if (hit) Object.assign(hit, meta);
   if (chat === current) store.set("llm_open", chat.id);
   renderSidebar();
-  try { await Chats.put(chat); }
-  catch (e) { showError("Could not save this chat: " + e.message); }
+}
+
+async function save(chat = current) {
+  if (!chat || chat._deleted || !chat.messages.length) return;
+  chat.updated = Date.now();
+  chat._dirty = true;
+  updateChatList(chat);
+  try {
+    await Chats.put(chat);
+    // A new or edited message can change which chats match the active search or filter.
+    if (searchHits && !searchStatus && !chat._generating && !chat._dirty) void refreshChats();
+  } catch (e) { showError("Could not save this chat: " + e.message); }
 }
 
 // Reuse formatted replies only while viewing this chat.
@@ -133,9 +140,17 @@ function newChat() {
 async function openChat(meta) {
   const token = ++opening;
   let c = loadedChats.get(meta.id);
-  if (!c || (!c._dirty && (c.messages.at(-1)?.backgroundRun || store.get("llm_run_" + meta.id, "")))) {
+  const reconnect = c && !c._dirty && (c.messages.at(-1)?.backgroundRun || store.get("llm_run_" + meta.id, ""));
+  if (current?.id === meta.id && (controller || !reconnect)) { closeSidebar(); return; }
+  if (!c || reconnect) {
     try { c = await Chats.get(meta.id); }
-    catch (e) { showError("Couldn't open this chat: " + e.message); return; }
+    catch (e) {
+      if (token !== opening) return;
+      if (!current) newChat(); // Keep the other saved chats available on startup.
+      if (await ask({title: "Couldn’t open “" + shorten(meta.title, 60) + "”", message: e.message, action: "Retry"}))
+        return openChat(meta);
+      return;
+    }
     c.messages = c.messages || [];
   }
   if (token !== opening) return;
@@ -152,28 +167,27 @@ async function openChat(meta) {
 
 async function renameChat(meta) {
   const t = await ask({title: "Rename chat", action: "Rename", field: {value: meta.title, max: 80}});
-  if (!t) return;
+  if (!t || t === meta.title) return;
   const c = loadedChats.get(meta.id) || await Chats.get(meta.id);
-  c.title = meta.title = shorten(t, 80);
-  c._dirty = true; rememberChat(c);
-  const m = chats.find(x => x.id === c.id); if (m) m.title = c.title;
-  try { await Chats.put(c); } catch (e) { organizationError(e.message); }
-  renderSidebar();
+  const title = shorten(t, 80);
+  try { await Chats.put(c, {title}); }
+  catch (e) { return say(e.message, "Couldn’t rename chat"); }
+  c.title = title;
+  updateChatList(c);
+  if (searchHits) await refreshChats();
 }
 
 async function deleteChat(meta) {
   if (!await ask({title: `Delete “${shorten(meta.title, 60)}”?`, message: "This can't be undone.", action: "Delete", danger: true})) return;
-  const deleting = current?.id === meta.id;
-  if (deleting) newChat();
   const old = loadedChats.get(meta.id);
   if (old) { old._deleted = true; await old._saving?.catch(() => {}); }
   try { await Chats.del(meta.id); }
   catch (e) { if (old) old._deleted = false; throw e; }
-  try { sessionStorage.removeItem(draftKey(meta.id)); } catch {}
   chats = chats.filter(x => x.id !== meta.id);
   if (searchHits) searchHits = searchHits.filter(x => x.id !== meta.id);
   loadedChats.delete(meta.id);
   if (current && current.id === meta.id) newChat(); else renderSidebar();
+  try { sessionStorage.removeItem(draftKey(meta.id)); } catch {}
   if (meta.folder || searchHits) refreshChats();
 }
 
