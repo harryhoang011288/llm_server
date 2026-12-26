@@ -54,11 +54,13 @@ class Lookup:
                 "Tell the user you couldn't search, and don't present guesses as current facts.")
 
 
-# Somebody asks for the web, in English or Vietnamese without accents. "Our web shop" and "online orders" don't.
-ASKED = re.compile(r"\b(?:(?:on|in|from|over|via|through) the (?:web|internet)|(?:on|with|via|using) google|(?:search|browse|check|use|try) (?:the )?(?:web|internet|google)|"
-                   r"(?:web|internet|google|online) search|google (?:it|him|her|them|this|that)|(?:tren|len|tu|qua|bang) (?:mang|web|internet|google)|"
-                   r"(?:tim|tra|tra cuu|kiem tra) (?:web|mang|internet|google|online|truc tuyen))\b|^google\b|"
-                   r"\b(?:search|look|check|find|tim|tra)\b.{0,80}\b(?:online|truc tuyen)\W*$")
+# Somebody asks for the web, in English or Vietnamese without accents. "Orders on our web shop" and "sold online" don't.
+ASKED = re.compile(r"\b(?:search|find|look|check|browse|see)\b.{0,80}\b(?:on|in|from|over) the (?:web|internet)\b|"
+                   r"\b(?:search|browse|check|use|try) (?:the )?(?:web|internet|google)\b|\b(?:web|internet|google|online) search\b|"
+                   r"^google\b|\bgoogle (?:it|him|her|them|this|that)\b|\b(?:on|with|via|using) google\b|"
+                   r"\b(?:tim|tra|kiem|xem)\b.{0,80}\b(?:tren|len|tu|qua) (?:mang|web|internet|google)\b|"
+                   r"\b(?:tim|tra|tra cuu|kiem tra) (?:web|mang|internet|google|online|truc tuyen)\b|"
+                   r"\b(?:search|look up|tra cuu|tim thong tin)\b.{0,80}\b(?:online|truc tuyen)\W*$")
 NAME_SECONDS, QUIET = 6, 60     # how long a search waits for the database, and how long it isn't asked again after that
 
 

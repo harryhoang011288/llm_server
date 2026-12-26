@@ -487,7 +487,8 @@ def test_which_columns_name_people(table, columns, named):
     ("Search the web for Lê Thu Hà", True), ("Find Lê Thu Hà on the internet", True), ("google Lê Thu Hà", True), ("Look up Lê Thu Hà online.", True),
     ("Tìm Lê Thu Hà trên mạng", True), ("Tra Google về Lê Thu Hà", True), ("Tìm thông tin Lê Thu Hà trực tuyến", True),
     ("What is the salary of Lê Thu Hà?", False), ("Check the online orders of Lê Thu Hà", False), ("How much did Lê Thu Hà sell in our web shop?", False),
-    ("Doanh thu online của Lê Thu Hà", False), ("Lương của Lê Thu Hà là bao nhiêu?", False)])
+    ("Find the orders that Lê Thu Hà placed online", False), ("What did Lê Thu Hà sell on the web?", False), ("Đơn hàng trên web của Lê Thu Hà", False),
+    ("Kiểm tra trên mạng xem Lê Thu Hà là ai", True), ("Doanh thu online của Lê Thu Hà", False), ("Lương của Lê Thu Hà là bao nhiêu?", False)])
 def test_asking_for_the_web(asked, wanted):
     assert bool(lookups.ASKED.search(sql_server.folded(asked))) == wanted
 
