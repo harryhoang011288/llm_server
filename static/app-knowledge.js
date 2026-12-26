@@ -10,7 +10,7 @@ const KB_ROWS = 200;
 
 function showDocs() {
   const label = !docsOn ? "Off" : (docsCols && docsCols.length ? docsCols.join(", ") : "All");
-  $("docs").replaceChildren(icon("book"), "Docs", Object.assign(document.createElement("span"), { className: "st", textContent: ": " + label }));
+  $("docs").replaceChildren("Docs", Object.assign(document.createElement("span"), { className: "st", textContent: ": " + label }));
   $("docs").setAttribute("aria-pressed", String(docsOn));
   $("docs").title = docsOn ? "Searching your documents: " + label : "Docs: the model may search your knowledge base";
 }
@@ -130,9 +130,9 @@ async function renderKb(select) {
     open.href = "/app/v1/kb/file/" + d.id; open.target = "_blank"; open.className = "button"; open.textContent = "Open";
     row.append(open);
     if (coll?.can_add) row.append(moreBtn("More about " + d.name, [
-      { label: "Re-index", icon: "retry", title: "Read the file again",
+      { label: "Re-index", title: "Read the file again",
         run: async () => { await api(`/app/v1/kb/docs/${d.id}/reindex`, { method: "POST" }); renderKb(); } },
-      { label: "Delete…", icon: "trash", danger: true, run: async () => {
+      { label: "Delete…", danger: true, run: async () => {
         if (!await ask({ title: `Delete “${d.name}”?`, message: "The knowledge base no longer finds it.", action: "Delete", danger: true })) return;
         await api("/app/v1/kb/docs/" + d.id, { method: "DELETE" }); renderKb(); } }]));
     files.appendChild(row);
@@ -144,7 +144,7 @@ async function renderKb(select) {
 }
 
 function kbDropText(busy = "") {
-  $("kbDrop").replaceChildren(icon("file"), Object.assign(document.createElement("strong"), { textContent: busy || "Add files" }),
+  $("kbDrop").replaceChildren(Object.assign(document.createElement("strong"), { textContent: busy || "Add files" }),
     Object.assign(document.createElement("small"), { textContent: "Choose them or drop them here. PDF, PNG, JPEG, Word, PowerPoint, Excel and text · the chat model reads scanned pages when it has time" }));
 }
 async function kbUpload(files) {
