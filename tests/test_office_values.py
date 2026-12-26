@@ -3,7 +3,7 @@ import pytest
 
 from llmserver.office_chat import OfficeChat
 from llmserver.office_mcp import operations
-from llmserver.office_values import quoted
+from llmserver.office_values import quoted, rows
 
 ALL = operations()
 ROWS = [["Mã", "Trạng thái", "Thành phố", "Khách", "Giá"], ["A", "Đã hủy", "Hà Nội", "Trần Văn An", "10"], ["B", "Đã thanh toán", "Huế", "Lê Hà", "9"], ["C", "Chưa thanh toán", "Đà Nẵng", "Lê Hà", "9"]]
@@ -47,3 +47,27 @@ def test_only_whole_values_of_that_column_are_marked(request_, marked):
 def test_a_value_that_is_not_in_the_table():
     with pytest.raises(ValueError, match="in quotation marks"):
         filters("Lọc các dòng có Khách là Võ Gia Hân và lưu ra Excel", "a.csv")
+
+
+@pytest.mark.parametrize("name", ["Đơn.xlsx", "Đơn.csv"])
+@pytest.mark.parametrize("request_, found, match, exclude", [
+    ("Xuất các đơn đã hủy ra Excel", [("Trạng thái", "Đã hủy")], "all", False), ("Export the orders from Hà Nội to Excel", [("Thành phố", "Hà Nội")], "all", False),
+    ("Save the orders of Trần Văn An to a new Excel file", [("Khách", "Trần Văn An")], "all", False), ("Tạo file Excel gồm các đơn chưa thanh toán", [("Trạng thái", "Chưa thanh toán")], "all", False),
+    ("Remove the customers from Huế and Đà Nẵng, save the others to Excel", [("Thành phố", "Huế"), ("Thành phố", "Đà Nẵng")], "any", True),
+    ("Lọc các đơn chưa thanh toán của Lê Hà và lưu ra Excel", [("Trạng thái", "Chưa thanh toán"), ("Khách", "Lê Hà")], "all", False),
+    ("Bỏ các đơn đã hủy rồi lưu ra Excel", [("Trạng thái", "Đã hủy")], "all", True), ("Give me an Excel file with the orders from Huế", [("Thành phố", "Huế")], "all", False)])
+def test_rows_named_by_their_values_need_no_model(name, request_, found, match, exclude):
+    """The 4B chose no action for some of these, typed the table again for others, and took one of two cities."""
+    assert filters(request_, name) == ([(column, "eq", value) for column, value in found], match, exclude)
+
+
+@pytest.mark.parametrize("request_", [
+    "Export the orders to Excel", "Export the orders that are not from Huế to Excel", "Remove everything except the orders from Huế", "Export the orders of Võ Hân from Huế to Excel",
+    "Export the orders from Huế over 5 million to Excel", "Export the orders from Huế as CSV", "Create a chart of the orders from Huế", "Don't export the orders from Huế",
+    "Should I export the orders from Huế to Excel?", "Which orders are from Huế?", "Xóa Lê Hà", "Export the orders of Lê Hà and Trần Văn An from Huế to Excel", "Tô vàng các đơn ở Huế"])
+def test_anything_more_is_left_to_the_other_steps(request_):
+    assert rows(request_, [("a.xlsx", XLSX)]) is None
+
+
+def test_two_sheets_are_not_mixed():
+    assert rows("Export the orders from Huế to Excel", [("a.xlsx", XLSX.replace("Báo cáo\n", ""))]) and not rows("Export the orders from Huế to Excel", [("a.xlsx", XLSX + "\n" + XLSX)])

@@ -65,6 +65,7 @@ _STATED = re.compile(
 _BUT = (r"(?:but|except|excluding|leaving out|omitting|skipping|without(?! \w+ing\b)|other than|apart from|not including|minus)"
         r"(?: for)?")
 _BUT_VI = r"(?:ngoại trừ|loại trừ|trừ(?: ra)?|không (?:lấy|gồm|bao gồm|tính|kể)|bỏ qua|loại bỏ|loại|bỏ|ngoài)"
+ROW_WORDS = re.compile(rf"\b(?:{_THINGS}|{_THINGS_VI})\b", re.I)
 # With one of these, what is named can be what stays or what goes.
 EXCEPT = re.compile(r"\b(?:but|except(?:ing)?|excluding|other than|apart from|without|unless|not|never|\w+n['’]t|keep|only|just|ngoại trừ|trừ|ngoài|không|chưa|khác|giữ|chỉ)\b", re.I)
 _POLITE = r"(?:(?:please|can you|could you|hãy|vui lòng|giúp (?:mình|tôi)|nhờ bạn|bạn) ){0,2}"

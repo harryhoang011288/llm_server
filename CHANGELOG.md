@@ -17,7 +17,7 @@
 - Do what “Drop the rows where …”, “Remove the cancelled orders” and “Export the 5 largest orders” ask, with the rows of the attached file. The first was read as “never mind”, and for the others the model typed the table again. A request with two parts, such as “filter … and remove …”, asks which rows to keep when only one of them is clear.
 - Filter Excel and CSV files by a value of several words, such as “Thành phố là Hà Nội” or “Status is On hold”. These requests were refused with “Please quote the complete filter value”.
 - Work on requests about cancelled, unpaid or undelivered rows, such as “Lọc các đơn đã hủy”, “các đơn chưa được giao” and “the customers who did not pay”. These words were taken for “never mind”, and the file was left alone.
-- Save the other rows when somebody asks to filter some out. The model could keep just the ones that should go.
+- Save the right rows at once for requests like “Export the unpaid orders from Huế”, without the model. It could take minutes to type the table again, keep just the rows that should go, or use one of two conditions.
 - Hand a request such as “Give me a file with the 5 lowest prices” to the chat. The answer was “Specify the exact Excel action and target”.
 - Finish a comparison after one failed question to the tables. One try was left after an error, so the figure of the second quarter was missing.
 - Keep the **SQL** button on while the server starts again after an update.

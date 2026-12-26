@@ -21,9 +21,8 @@ def _plain(text):
     return " ".join(unicodedata.normalize("NFC", text).split())
 
 
-def _columns(name, text):
-    """{header: texts below it}. Each of the first rows can be the header, since a title may stand above it."""
-    found = {}
+def _sheets(name, text):
+    """The rows of each sheet, as lists of texts."""
     for sheet in re.split(r"(?m)^## Sheet: .*$", text):
         lines = [line for line in sheet.splitlines() if line.strip()][:ROWS]
         if name.casefold().endswith((".csv", ".tsv")):
@@ -33,7 +32,14 @@ def _columns(name, text):
                 continue
         else:
             rows = [line.split("\t") for line in lines]
-        rows = [[_plain(c) for c in row] for row in rows]
+        if rows:
+            yield [[_plain(c) for c in row] for row in rows]
+
+
+def _columns(name, text):
+    """{header: texts below it}. Each of the first rows can be the header, since a title may stand above it."""
+    found = {}
+    for rows in _sheets(name, text):
         for r, header in enumerate(rows[:5]):
             for i, title in enumerate(header):
                 if 0 < len(title) <= LONGEST and re.search(r"[^\W\d_]", title) and "·" not in title:
@@ -44,6 +50,61 @@ def _columns(name, text):
 
 def _one_of(texts):
     return "|".join(re.sub(r"\\? ", r"\\s+", re.escape(t)) for t in sorted(texts, key=len, reverse=True))
+
+
+_OUTPUT = re.compile(r"\b(?:excel|xlsx|workbook|spreadsheet|file|tệp|bảng tính|save|export|lưu|xuất)\b", re.I)
+_NEW_FILE = r"(?:give me|make|create|tạo|cho (?:tôi|mình)|lập) (?:[\w-]+ ){0,8}?(?:orders|rows|records|products|customers|transactions|invoices|đơn|dòng|khách|hóa đơn|giao dịch|sản phẩm)"
+# Words around the values that say nothing about which rows are meant. "Not", "except" and numbers do.
+_FILLER = re.compile(
+    r"(?<!\w)(?:please|can|could|you|the|an?|all|any|only|just|these|those|my|our|and|then|to|into|in|as|from|of|for|with|at|that|which|who|are|is|were|was|have|has|where|new|"
+    r"excel|xlsx|files?|workbook|spreadsheet|sheet|table|copy|save|export|keep|extract|pull|filter|out|remove|delete|drop|exclude|leave|skip|take|get|rid|others?|rest|"
+    r"remaining|ones?|them|it|results?|containing|give|me|put|create|make|rows?|records?|orders?|entries|lines?|items?|transactions?|sales|trips?|products?|customers?|invoices?|bills?|people|"
+    r"xuất|lưu|lọc|giữ|lấy|tách|trích|bỏ|xóa|xoá|loại|ra|đi|lại|chỉ|các|những|tất|cả|mọi|dòng|hàng|đơn|hóa|hoá|khách|sản|phẩm|giao|dịch|bản|ghi|của|ở|tại|từ|trong|thuộc|có|là|đang|"
+    r"bị|đã|được|và|rồi|sau|đó|vào|sang|thành|tệp|bảng|tính|mới|một|giúp|cho|tôi|mình|nhé|hãy|vui|lòng|bạn|phần|số|còn|danh|sách|người|tạo|lập|gồm|chứa|đính|kèm|này)(?!\w)|[^\w]+", re.I)
+
+
+def named(request, tables, headers):
+    """[(header, value)] for the values of the table that the request names, and the words that are left without them:
+    "Export the unpaid orders from Huế" -> [(Status, Unpaid), (City, Huế)], ""."""
+    columns = {h: {} for h in headers if h.strip()}
+    for name, text in tables:
+        found = _columns(name, text)
+        for h in columns:
+            columns[h].update((v.casefold(), v) for v in found.get(_plain(h).casefold(), ()) if len(v) > 1 and _FILLER.sub("", v))
+    masked, pairs = unicodedata.normalize("NFC", LITERAL.sub(lambda m: " " + m[0][1:-1] + " ", request)), []
+    every = {v for values in columns.values() for v in values.values()}
+
+    def take(m):
+        homes = [(h, values[key]) for h, values in columns.items() if (key := _plain(m[0]).casefold()) in values]
+        if len(homes) != 1:
+            return m[0]
+        pairs.extend(p for p in homes if p not in pairs)
+        return " "
+    rest = re.sub(rf"(?<!\w)(?:{_one_of(every)})(?!\w)", take, masked, flags=re.I) if every else masked
+    return pairs, " ".join(_FILLER.sub(" ", re.sub(rf"(?<!\w)(?:{_one_of(columns)})(?!\w)", " ", rest, flags=re.I) if columns else rest).split())
+
+
+def rows(request, tables):
+    """The step for a request that names the rows of a new file by values of the attached table and by nothing else: "Export the unpaid
+    orders from Huế". The model isn't asked, since a small one types the rows again, or saves those that should go. None for any other."""
+    text = LITERAL.sub(" ", request).casefold()
+    drop, keep = (re.search(rf"\b(?:{words})\b", text) for words in (office_comparisons.TAKES_OUT, rf"{office_comparisons.PICKS_ROWS}|{_NEW_FILE}"))
+    if drop and re.search(r"\b(?:only|just|keep|chỉ|giữ)\b", text) or not (
+            keep and _OUTPUT.search(request) or drop and (_OUTPUT.search(request) or office_comparisons.ROW_WORDS.search(text))):
+        return None
+    sheets = [sheet for name, body in tables for sheet in _sheets(name, body)]
+    if len(sheets) != 1:
+        return None
+    header = next((row for row in sheets[0][:5] if len(row) > 1 and all(row)), [])
+    pairs, rest = named(request, tables, header)
+    if not pairs or rest or len(set(header)) != len(header):
+        return None
+    columns = [h for h, _ in pairs]
+    if 1 < len(set(columns)) < len(columns):        # one of two cities, and also paid: no filter says that
+        return None
+    filters = [dict(column=h, operator="eq", value=v) for h, v in pairs]
+    return "data_filter", dict(sheet="", query=dict(kind="filter", filters=filters, match="any" if len(columns) > len(set(columns)) else "all",
+                                                    **({"exclude": True} if drop else {}), **({"arithmetic": True} if tables[0][0].casefold().endswith(".xlsx") else {}))), ()
 
 
 def quoted(request, tables):
