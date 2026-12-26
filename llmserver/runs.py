@@ -15,6 +15,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BeforeValidator
 
 from . import turns
+from .api_errors import AdmissionError
 from .db_metrics import DbMetrics
 from .app_events import encode, event_frame, Outcome, sse
 from .scheduler import QueueFull
@@ -66,8 +67,9 @@ class Journal:
             for name in ("cid", "revision", "source", "parent", "phase", "checkpoint", "successor"):
                 if name not in columns:
                     db.execute(f"ALTER TABLE runs ADD COLUMN {name} TEXT")
-            if "ended" not in columns:
-                db.execute("ALTER TABLE runs ADD COLUMN ended REAL")
+            for name in ("ended", "queue_expires", "dispatched"):
+                if name not in columns:
+                    db.execute(f"ALTER TABLE runs ADD COLUMN {name} REAL")
             db.execute("CREATE INDEX IF NOT EXISTS runs_by_chat ON runs(owner,cid,created)")
             db.execute("BEGIN IMMEDIATE")
             for rid, in db.execute("SELECT id FROM runs WHERE status IN ('queued','running')").fetchall():
@@ -99,7 +101,7 @@ class Journal:
                 raise HTTPException(409, "Request ID already used for another run")
             return old[0] if old else None
 
-    def create(self, owner, request_id, signature, source=None, new_message=None, parent=None):
+    def create(self, owner, request_id, signature, source=None, new_message=None, parent=None, expires=None):
         source = source or {}
         cid = source.get("conversation_id")
         encoded = json.dumps(source, ensure_ascii=False)
@@ -112,6 +114,8 @@ class Journal:
             prior = self.previous(owner, request_id, signature)
             if prior:
                 return prior, False
+            if expires is not None and time.time() >= expires:
+                raise AdmissionError(503, "Run expired before admission", "queue_timeout")
             rid = uuid.uuid4().hex
             if parent:
                 updated = db.execute("""UPDATE runs SET successor=? WHERE id=? AND owner=? AND successor IS NULL
@@ -125,12 +129,21 @@ class Journal:
             if cid is not None:
                 revision = turns.begin(db, owner, cid, rid, request_id, source.get("revision"),
                                        new_message, parent, source.get("continuation"))
-            db.execute("""INSERT INTO runs(id,owner,created,status,request_id,signature,cid,revision,source,parent)
-                          VALUES(?,?,?,'queued',?,?,?,?,?,?)""",
-                       (rid, owner, time.time(), request_id, signature, cid, revision, encoded, parent))
+            db.execute("""INSERT INTO runs(id,owner,created,status,request_id,signature,cid,revision,source,parent,queue_expires)
+                          VALUES(?,?,?,'queued',?,?,?,?,?,?,?)""",
+                       (rid, owner, time.time(), request_id, signature, cid, revision, encoded, parent, expires))
             if source.get("require_approval"):
                 self._finish(rid, "waiting_approval")
             return rid, True
+
+    def dispatch(self, rid):
+        # Commit before reading the first generation event. After a crash a
+        # missing marker on a newly reserved run proves no tool was dispatched.
+        with self.lock, self.db as db:
+            now = time.time()
+            return db.execute("""UPDATE runs SET dispatched=?, status='running'
+                              WHERE id=? AND status='queued' AND dispatched IS NULL
+                              AND (queue_expires IS NULL OR queue_expires>?)""", (now, rid, now)).rowcount == 1
 
     def _finish(self, rid, status):
         revision = turns.finish(self.db, rid, status) if self.accounts else None
@@ -158,12 +171,14 @@ class Journal:
 
     def read(self, owner, rid, after=None):
         with self.metrics.measure("run_read", self.lock):
-            row = self.db.execute("""SELECT status,created,cid,revision,parent,phase,checkpoint,successor,ended
+            row = self.db.execute("""SELECT status,created,cid,revision,parent,phase,checkpoint,successor,ended,
+                                         queue_expires,dispatched
                                    FROM runs WHERE owner=? AND id=?""", (owner, rid)).fetchone()
             if not row or (row[0] not in LIVE and row[1] < time.time() - 86400):
                 raise HTTPException(404, "Run not found")
             info = dict(run_id=rid, status=row[0], created=row[1])
-            fields = ("conversation_id", "revision", "parent_run_id", "phase", "plan_id", "successor_run_id", "ended")
+            fields = ("conversation_id", "revision", "parent_run_id", "phase", "plan_id", "successor_run_id", "ended",
+                      "queue_expires_at", "dispatched_at")
             info.update((k, v) for k, v in zip(fields, row[2:]) if v is not None)
             if after is None:
                 return info
@@ -183,6 +198,7 @@ class Journal:
     def forget(self, owner):
         with self.lock, self.db as db:
             db.execute("DELETE FROM runs WHERE owner=?", (owner,))
+            db.execute("DELETE FROM foreground_submissions WHERE owner=?", (owner,))
 
     def decline(self, owner, rid):
         with self.lock, self.db as db:
@@ -217,7 +233,9 @@ class Journal:
                     source.pop("approved_plan", None)
                     source.update(resume_plan={"id": info["plan_id"]}, plan_checkpoint=True)
                 elif source.get("server_tools") or source.get("office_tools"):
-                    raise HTTPException(409, "Cannot safely repeat tool work without a checkpoint")
+                    # Older journals have neither timestamp. Fail closed for those runs.
+                    if "queue_expires_at" not in info or "dispatched_at" in info:
+                        raise HTTPException(409, "Cannot safely repeat tool work without a checkpoint")
             return source
 
 
@@ -225,6 +243,13 @@ class Runs:
     def __init__(self, stats_path, release, accounts, delivery_samples=None):
         self.journal = Journal(os.path.join(os.path.dirname(stats_path), "runs.db"), accounts)
         self.tasks = {}
+        self.reservations = {}
+        self.max_jobs = int(os.environ.get("LLM_MAX_RUNS", "64"))
+        self.per_owner = int(os.environ.get("LLM_RUNS_PER_OWNER", "16"))
+        self.max_bytes = int(os.environ.get("LLM_RUN_BYTES", str(64 << 20)))
+        self.owner_bytes = int(os.environ.get("LLM_RUN_BYTES_PER_OWNER", str(32 << 20)))
+        if min(self.max_jobs, self.per_owner, self.max_bytes, self.owner_bytes) < 1:
+            raise ValueError("Run count and byte limits must be positive")
         self.stops = {}
         self.finalizers = {}
         self.failures = 0
@@ -254,7 +279,7 @@ class Runs:
         state = request.scope["state"]
         # A transport cancellation during the SQLite commit must not orphan a
         # queued turn or release its quota before the task has taken ownership.
-        admission = asyncio.create_task(self._admit(owner, key, signature, state, generation, render))
+        admission = asyncio.create_task(self._reserve(owner, key, signature, state, generation, render))
         try:
             rid = await asyncio.shield(admission)
         except asyncio.CancelledError:
@@ -262,12 +287,51 @@ class Runs:
             raise
         return await asyncio.to_thread(self.journal.read, owner, rid)
 
-    async def _admit(self, owner, key, signature, state, generation, render):
+    async def _reserve(self, owner, key, signature, state, generation, render):
+        # api_app.admit has already looked up duplicates under the per-key lock.
+        source = state["run_source"]
+        if source.get("require_approval"):
+            return await self._admit(owner, key, signature, state, generation, render)
+        ticket, scheduler = generation.ticket, generation.scheduler
+        size = len(json.dumps(source, ensure_ascii=False).encode()) + len(json.dumps(
+            generation.messages, ensure_ascii=False).encode())
+        if size > min(self.owner_bytes, self.max_bytes):
+            raise HTTPException(413, "This run exceeds the background input budget")
+        own = [n for uid, n in self.reservations.values() if uid == owner]
+        if (len(self.reservations) >= self.max_jobs or len(own) >= self.per_owner
+                or size + sum(own) > self.owner_bytes
+                or size + sum(n for _, n in self.reservations.values()) > self.max_bytes):
+            scheduler.metrics.counts["rejected"] += 1
+            scheduler.metrics.refusals["runs"] += 1
+            raise AdmissionError(503, "Background queue full", "queue_full", retry_after=scheduler.retry_after())
+        try:
+            scheduler.reserve_run(ticket)
+        except QueueFull as full:
+            raise AdmissionError(503, full.detail, full.code, retry_after=full.retry_after) from None
+        self.reservations[ticket] = owner, size
+
+        def release(_=None):
+            self.reservations.pop(ticket, None)
+            scheduler.unreserve_run(ticket)
+
+        try:
+            expires = time.time() + (ticket.latest_start - time.monotonic())
+            rid = await self._admit(owner, key, signature, state, generation, render, expires)
+        except BaseException:
+            release()
+            raise
+        if state.get("background_run"):
+            self.tasks[rid].add_done_callback(release)
+        else:
+            release()
+        return rid
+
+    async def _admit(self, owner, key, signature, state, generation, render, expires=None):
         if self._closing or self.finalizers:
             raise HTTPException(503, "Run storage is recovering. Try again shortly.")
         source = state["run_source"]
         rid, created = await asyncio.to_thread(self.journal.create, owner, key, signature, source,
-                                               state.get("new_message"), state.get("parent_run"))
+                                               state.get("new_message"), state.get("parent_run"), expires)
         if created and not source.get("require_approval"):
             state["background_run"] = True
             task = asyncio.create_task(self._run(rid, generation, render))
@@ -368,6 +432,8 @@ class Runs:
         try:
             async with (generation.open(position) as events, aclosing(render(events)) as output,
                         aclosing(frames(output)) as timed):
+                if not await asyncio.to_thread(self.journal.dispatch, rid):
+                    raise QueueFull(reason="deadline")
                 async for frame in timed:
                     outcome.observe(frame)
                     await write(frame)
@@ -382,7 +448,8 @@ class Runs:
         except asyncio.CancelledError:
             status = self.stops.get(rid, "interrupted")
         except QueueFull as full:
-            await write(dict(type="run.failed", error={"message": full.detail}))
+            add_waiting()
+            add(dict(type="run.failed", error={"message": full.detail, "code": full.code}), limited=False)
         except Exception:
             log.exception("Run %s failed", rid)
         finally:
@@ -425,7 +492,8 @@ class Runs:
 
     def storage(self):
         now = time.monotonic()
-        return dict(pending_finalizers=len(self.finalizers), run_write_failures=self.failures,
+        return dict(reserved_runs=len(self.reservations), reserved_run_bytes=sum(n for _, n in self.reservations.values()),
+                    pending_finalizers=len(self.finalizers), run_write_failures=self.failures,
                     oldest_finalizer_seconds=max((now - x[2] for x in self.finalizers.values()), default=0))
 
     async def close(self):

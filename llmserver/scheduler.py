@@ -133,6 +133,7 @@ class Scheduler:
             raise ValueError("LLM_QUEUE_WAIT_SECONDS must be positive and at most 86400")
         self.predict = os.environ.get("LLM_QUEUE_PREDICTION") == "enforce"
         self._queue = deque()
+        self._booked = set()  # places reserved while a run commits its journal record
         self.restart = None
         self._streams = set()
         self._positions = {}
@@ -375,20 +376,30 @@ class Scheduler:
             if self.predict:
                 raise self._refusal("deadline")
 
+    def reserve_run(self, ticket):
+        """Reserve before the journal acknowledges a run. Only the event loop mutates this set."""
+        self._set_deadline(ticket)
+        self.check_capacity(ticket)
+        self._booked.add(ticket)
+
+    def unreserve_run(self, ticket):
+        self._booked.discard(ticket)
+
     def check_capacity(self, ticket):
         if self._expired or getattr(self.backend, "configuring", False):
             raise self._refusal("shutdown" if self._expired else "configuring")
         available = self._fits(ticket) and not self._returning and self.active < self.seats
-        must_wait = not available or self.waiting
-        full = (must_wait and self.waiting >= self.max_queue
-                or self.active + self.waiting >= self.parallel + self._more + self.max_queue)
+        waiting = self.waiting + len(self._booked)
+        must_wait = not available or waiting
+        full = (must_wait and waiting >= self.max_queue
+                or self.active + waiting >= self.parallel + self._more + self.max_queue)
         # Nobody may have more places in the line than are still free. So one app that sends hundreds of
         # requests gets about half of them, a second one a quarter, and there is always room for the next person.
         own = (must_wait and not full and ticket.owner
-               and sum(t.owner == ticket.owner for t in self._queue) > self.max_queue - self.waiting)
+               and sum(t.owner == ticket.owner for t in (*self._queue, *self._booked)) > self.max_queue - waiting)
         if full or own:
             raise self._refusal("owner" if own else "capacity")
-        if must_wait and sum(t.size for t in self._queue) + ticket.size > WAITING_BYTES:
+        if must_wait and sum(t.size for t in (*self._queue, *self._booked)) + ticket.size > WAITING_BYTES:
             raise self._refusal("bytes")
 
     async def stream(self, messages: List[dict], **opts):
@@ -500,8 +511,11 @@ class Scheduler:
     async def slot(self, on_queue=None, ticket=None):
         ticket = ticket or Ticket()
         ticket.since = time.monotonic()
-        self._set_deadline(ticket)
-        restart = self.restart if self.restart and self.restart.pacing() else None
+        # A durable ticket already has a counted place and a deadline.
+        booked = ticket in self._booked
+        if not booked:
+            self._set_deadline(ticket)
+        restart = self.restart if not booked and self.restart and self.restart.pacing() else None
         if restart and not await restart.enter(ticket):
             if restart.closed:
                 raise self._refusal("shutdown")
@@ -515,7 +529,10 @@ class Scheduler:
 
     @asynccontextmanager
     async def _slot(self, on_queue, ticket):
-        self.check_capacity(ticket)
+        if ticket in self._booked:
+            self._booked.remove(ticket)  # _claim enqueues before its first await
+        else:
+            self.check_capacity(ticket)
         if self._idle_timer:
             self._idle_timer.cancel()
             self._idle_timer = None

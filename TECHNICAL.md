@@ -1993,6 +1993,21 @@ the conversation revision or reserving credit. Reusing a key with changed input
 returns 409. Once a chat run expires its key stays consumed until the chat is deleted.
 For standalone jobs idempotency lasts only as long as the journal entry.
 
+Before acknowledging an executable job the gateway reserves a scheduler place and
+a share of the live-run budget. A duplicate key resolves to its original run first.
+The limits include queued and executing runs, including their encoded input and
+prepared messages. `LLM_MAX_RUNS` defaults to 64, `LLM_RUNS_PER_OWNER` to 16,
+`LLM_RUN_BYTES` to 64 MiB and `LLM_RUN_BYTES_PER_OWNER` to 32 MiB (configure in bytes).
+The ordinary scheduler limits still apply. Overload returns 503 with a retry delay
+before creating a new job. Monitor `storage.reserved_runs` and `storage.reserved_run_bytes`.
+
+`queue_expires_at` records the latest permitted start. `dispatched_at` is committed
+before the first execution step. A queue expiry produces a failed run with a
+`queue_timeout` event. HTTP 202 confirms admission only. Use the status and event
+endpoints to verify completion. After a restart, use explicit recovery. Jobs with
+a reservation and no dispatch can safely be resubmitted through the recovery
+endpoint. For older records or a dispatched tool, recovery requires a checkpoint.
+
 A recovered run has a new ID linked to its parent. Admission rechecks permissions
 and budgets. Only one successor can claim the original. Safe plain text inference
 restarts from the submitted input. Server tools and Office work require a plan
