@@ -1,11 +1,6 @@
 // Saving a chat: Markdown (a .md file) or PDF (the browser's print dialog, "Save as PDF"; nothing to install).
 // The chat page loads these scripts in order (see index.html); they share one global scope.
 "use strict";
-async function chatFor(meta) {
-  let c = loadedChats.get(meta.id);
-  if (!c) { c = await Chats.get(meta.id); c.messages = c.messages || []; }
-  return c;
-}
 function exportFileName(chat, ext) {
   const base = shorten((chat.title || "chat").replace(/[\\/:*?"<>|\u0000-\u001f]+/g, " ").replace(/\s+/g, " ").trim(), 80);
   return (base || "chat") + ext;
@@ -14,7 +9,9 @@ function exportDate(t) {
   const d = new Date(t || Date.now()), p = n => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
-function sourcesOf(m) { return (m.searches || []).flatMap(x => x.results || []); }
+function filesMade(m) {
+  return (m.searches || []).flatMap(x => x.files || []).map(f => f.name).join(", ");
+}
 
 // The chat as Markdown. Reasoning requires explicit opt-in; images are noted, not embedded.
 function chatMarkdown(chat, includeReasoning = false) {
@@ -33,12 +30,15 @@ function chatMarkdown(chat, includeReasoning = false) {
       if (withReasoning && m.reasoning)
         out.push("<details><summary>Reasoning</summary>", "", m.reasoning, "", "</details>", "");
       out.push(m.answer || "", "");
-      const made = (m.searches || []).flatMap(x => x.files || []);
-      if (made.length) out.push(`*Files made: ${made.map(f => f.name).join(", ")}*`, "");
+      const made = filesMade(m);
+      if (made) out.push(`*Files made: ${made}*`, "");
       const found = sourcesOf(m);
       if (found.length) {
         out.push("Sources:", "");
-        for (const r of found) out.push(`${r.n}. [${(r.title || r.url).replace(/[[\]]/g, "")}](${r.url})`);
+        for (const r of found) {
+          const url = r.url.startsWith("/") ? location.origin + r.url : r.url;
+          out.push(`${r.n}. [${(r.title || url).replace(/[[\]]/g, "")}](${url})`);
+        }
         out.push("");
       }
     }
@@ -51,15 +51,12 @@ function downloadText(name, text, type) {
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
-async function exportMarkdown(meta, includeReasoning = false) {
-  try { const c = await chatFor(meta); downloadText(exportFileName(c, ".md"), chatMarkdown(c, includeReasoning), "text/markdown;charset=utf-8"); }
-  catch (e) { say("Couldn't save this chat: " + e.message); }
+function exportMarkdown(chat, includeReasoning = false) {
+  downloadText(exportFileName(chat, ".md"), chatMarkdown(chat, includeReasoning), "text/markdown;charset=utf-8");
 }
 
 // PDF: the chat is laid out in #printView (only it is printed), then the print dialog opens.
-async function exportPdf(meta, includeReasoning = false) {
-  let c;
-  try { c = await chatFor(meta); } catch (e) { say("Couldn't open this chat: " + e.message); return; }
+async function exportPdf(c, includeReasoning = false) {
   const view = $("printView"); view.innerHTML = "";
   const h = document.createElement("h1"); h.textContent = c.title || "Chat";
   const sub = document.createElement("div"); sub.className = "pv-sub"; sub.textContent = `Saved from LLM Chat on ${exportDate()}`;
@@ -80,13 +77,22 @@ async function exportPdf(meta, includeReasoning = false) {
       if (withReasoning && m.reasoning) {
         const r = document.createElement("div"); r.className = "pv-reasoning"; r.textContent = m.reasoning; box.appendChild(r);
       }
-      const md = document.createElement("div"); md.className = "md"; renderMarkdown(md, m.answer || ""); box.appendChild(md);
+      const md = document.createElement("div"); md.className = "md";
+      // Paper needs the entire answer, without folded code or dark-theme highlighting.
+      renderMarkdown(md, m.answer || "", true);
+      for (const details of md.querySelectorAll("details")) details.open = true;
+      box.appendChild(md);
+      const made = filesMade(m);
+      if (made) box.appendChild(Object.assign(document.createElement("div"), { className: "pv-note", textContent: "Files made: " + made }));
       const found = sourcesOf(m);
+      if (usedSearch(m)) linkCitations(md, found);
       if (found.length) {
         const s = document.createElement("ol"); s.className = "pv-sources";
         for (const r of found) {
           const li = document.createElement("li"); li.value = r.n;
-          li.textContent = `${r.title || ""} ${r.url}`.trim(); s.appendChild(li);
+          const a = document.createElement("a"); a.href = r.url; a.textContent = a.href;
+          if (r.title && r.title !== r.url) li.append(r.title, " ");
+          li.append(a); s.appendChild(li);
         }
         box.appendChild(s);
       }
@@ -100,12 +106,23 @@ async function exportPdf(meta, includeReasoning = false) {
   window.addEventListener("afterprint", done, { once: true });
   // Let images load before the dialog takes its snapshot.
   await Promise.all([...view.querySelectorAll("img")].map(im => im.complete ? null : new Promise(r => { im.onload = im.onerror = r; })));
-  window.print();
+  try { window.print(); }
+  catch (e) { window.removeEventListener("afterprint", done); done(); throw e; }
 }
 
 // Saves with exportMarkdown or exportPdf. A chat that holds reasoning goes out without it unless you say so.
 async function exportChat(meta, save) {
-  const chat = await chatFor(meta);
+  // Use the conversation we asked about, even when it wasn't in the open-chat cache.
+  let chat = loadedChats.get(meta.id);
+  if (!chat) {
+    try { chat = await Chats.get(meta.id); }
+    catch (e) {
+      if (await ask({ title: "Couldn’t load chat for export", message: e.message, action: "Retry" }))
+        return exportChat(meta, save);
+      return;
+    }
+    chat.messages ??= [];
+  }
   let withReasoning = false;
   if ($("reasoning").value !== "hide" && chat.messages.some(m => m.reasoning)) {
     const choice = await ask({ title: "Include reasoning?", message: "This chat also holds what the model wrote before its answers.",
@@ -113,5 +130,6 @@ async function exportChat(meta, save) {
     if (!choice) return;
     withReasoning = choice === "all";
   }
-  await save(meta, withReasoning);
+  try { await save(chat, withReasoning); }
+  catch (e) { say(e.message, "Couldn’t save this chat"); }
 }

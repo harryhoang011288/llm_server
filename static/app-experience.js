@@ -133,6 +133,7 @@ document.addEventListener("keydown", e => {
     $("docsPop").hidden = true;
     $("docs").focus();
   } else if (key === "escape" && $("sidebar").classList.contains("open")) closeSidebar();
+  else if (key === "escape" && listening) cancelListening();
   else if (key === "escape" && messageEdit) cancelEdit();
   else if (key === "escape" && controller) controller.abort();
   else if ((e.ctrlKey || e.metaKey) && key === ",") openSettings();

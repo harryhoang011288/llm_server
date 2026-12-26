@@ -148,6 +148,7 @@
         <button id="cancelEdit" type="button" title="Cancel edit (Esc)">Cancel</button>
       </div>
       <div id="attachments"></div>
+      <div id="voiceStatus" role="status"></div>
       <textarea id="input" rows="1" aria-label="Message" placeholder="Ask anything…" title="Enter to send, Shift+Enter for a new line"></textarea>
       <div class="tools">
         <button id="attachBtn" class="round" type="button" title="Attach files (PDF, Word, Excel, text, code) or images. You can also paste or drop them." aria-label="Attach files"><svg class="icon" aria-hidden="true"><use href="#i-clip"/></svg></button>
@@ -159,7 +160,7 @@
                 title="Docs: the model may search your knowledge base (uploaded documents)"></button>
         <button id="sqlMode" class="pill" type="button" aria-pressed="false" hidden>SQL</button>
         <label class="pill preset" title="Assistant: a saved preset with its own instructions"><select aria-label="Assistant" id="assistant"></select></label>
-        <button aria-label="Voice input" id="micBtn" class="round" type="button" aria-pressed="false" hidden
+        <button aria-label="Voice input" id="micBtn" class="round" type="button" aria-pressed="false" aria-describedby="voiceStatus" hidden
                 title="Speak instead of typing (press again to stop). Your browser turns speech into text; Chrome and Edge use their makers' online speech service for this."><svg class="icon" aria-hidden="true"><use href="#i-mic"/></svg></button>
         <button id="send" class="primary" type="submit">Send</button>
       </div>

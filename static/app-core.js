@@ -143,7 +143,7 @@ const REPLY_HTML = {
   ALLOWED_ATTR: "align alt checked class colspan disabled href open rowspan src start title type".split(" "),
   ALLOW_ARIA_ATTR: false, ALLOW_DATA_ATTR: false,
 };
-function renderMarkdown(el, text, streaming = false) {
+function renderMarkdown(el, text, plainCode = false) {
   if (!hasMd()) { el.textContent = text; el.style.whiteSpace = "pre-wrap"; return; }
   el.innerHTML = DOMPurify.sanitize(marked.parse(text, { gfm: true, breaks: true }), REPLY_HTML);
   el.querySelectorAll("[class]").forEach(part => {      // only a code block's language
@@ -160,7 +160,7 @@ function renderMarkdown(el, text, streaming = false) {
     img.replaceWith(a);
   });
   el.querySelectorAll("a").forEach(a => { a.target = "_blank"; a.rel = "noopener noreferrer"; });
-  if (streaming) return; // Highlight and attach actions only once the reply settles.
+  if (plainCode) return; // No highlighting or code buttons while streaming, previewing or printing.
   el.querySelectorAll("pre > code").forEach(code => {
     if (window.hljs) { try { hljs.highlightElement(code); } catch {} }
     codeActions(code);

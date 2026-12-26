@@ -8,14 +8,24 @@ let listening = null;  // the running recognition, if any
 function voiceInputOk() { return !!SpeechRec && window.isSecureContext; }
 function voiceLang() { return store.get("llm_voiceLang", "") || navigator.language || "en-US"; }
 
-function stopListening() { if (listening) listening.stop(); }
+function stopListening() {
+  if (!listening || listening.stopping) return;
+  // The recognizer may still send its final transcript before onend.
+  listening.stopping = true;
+  $("voiceStatus").textContent = "Finishing dictation…";
+  listening.stop();
+}
+function clearListening(rec) {
+  listening = null;
+  rec.onstart = rec.onresult = rec.onerror = rec.onend = null;
+  $("voiceStatus").textContent = "";
+  $("micBtn").setAttribute("aria-pressed", "false");
+  $("micBtn").classList.remove("on");
+}
 function cancelListening() {
   const rec = listening;
   if (!rec) return;
-  listening = null;
-  rec.onresult = rec.onerror = rec.onend = null;
-  $("micBtn").setAttribute("aria-pressed", "false");
-  $("micBtn").classList.remove("on");
+  clearListening(rec);
   rec.abort();
 }
 function startListening() {
@@ -23,14 +33,22 @@ function startListening() {
   const rec = new SpeechRec();
   rec.lang = voiceLang(); rec.interimResults = true; rec.continuous = true;
   const input = $("input"), base = input.value && !/\s$/.test(input.value) ? input.value + " " : input.value;
+  rec.draft = input.value;
+  rec.onstart = () => {
+    if (rec === listening && !rec.stopping) $("voiceStatus").textContent = "Listening…";
+  };
   rec.onresult = e => {
     if (rec !== listening || chat !== current) return;
+    if (input.value !== rec.draft) return cancelListening();
     let text = "";
     for (let i = 0; i < e.results.length; i++) text += e.results[i][0].transcript;
     input.value = base + text.replace(/^\s+/, "");
+    rec.draft = input.value;
     input.dispatchEvent(new Event("input"));
   };
   rec.onerror = e => {
+    if (rec !== listening) return;
+    clearListening(rec);
     const why = {
       "not-allowed": "The microphone is blocked for this page. Allow it in the browser's site settings, then try again.",
       "service-not-allowed": "This browser doesn't allow speech input here.",
@@ -42,13 +60,13 @@ function startListening() {
   };
   rec.onend = () => {
     if (rec !== listening) return;
-    listening = null;
-    $("micBtn").setAttribute("aria-pressed", "false"); $("micBtn").classList.remove("on");
-    input.focus();
+    clearListening(rec);
+    if (document.activeElement === $("micBtn")) input.focus();
   };
-  try { rec.start(); } catch (e) { say("Speech input couldn't start: " + e.message); return; }
   listening = rec;
+  $("voiceStatus").textContent = "Starting microphone…";
   $("micBtn").setAttribute("aria-pressed", "true"); $("micBtn").classList.add("on");
+  try { rec.start(); } catch (e) { clearListening(rec); say("Speech input couldn't start: " + e.message); }
 }
 
 function setupVoiceInput() {
@@ -57,6 +75,10 @@ function setupVoiceInput() {
   $("voiceLangLabel").hidden = !ok;
   if (!ok) return;
   $("micBtn").onclick = () => (listening ? stopListening() : startListening());
+  // Typing, pasting or choosing a starter takes over from interim speech results.
+  $("input").addEventListener("input", e => {
+    if (listening && e.target.value !== listening.draft) cancelListening();
+  });
   $("form").addEventListener("submit", cancelListening);
   window.addEventListener("pagehide", cancelListening);
   fillVoiceLangs();

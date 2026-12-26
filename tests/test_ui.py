@@ -1167,15 +1167,17 @@ def test_voice_input_export_and_self_check(browser, make_server, tmp_path):
     ctx.close()
 
 
+MANUAL_SPEECH = """window.SpeechRecognition = class {
+  start() { window.lastSpeech = this; window.lateResult = this.onresult; window.lateEnd = this.onend; this.onstart?.(); }
+  stop() { this.stopped = true; }
+  abort() { this.aborted = true; }
+};"""
+
+
 def test_late_voice_result_cannot_replace_another_chat_draft(browser, make_server):
-    s = make_server("--model", "echo")
     ctx = browser.new_context()
-    ctx.add_init_script("""window.SpeechRecognition = class {
-      start() { window.lastSpeech = this; window.lateResult = this.onresult; window.lateEnd = this.onend; }
-      abort() { this.aborted = true; }
-    };""")
-    pg = ctx.new_page()
-    pg.goto(s.url + "/")
+    ctx.add_init_script(MANUAL_SPEECH)
+    pg = page(browser, make_server("--model", "echo"), ctx=ctx)
     ready(pg)
     send(pg, "First conversation")
     pg.fill("#input", "Original text")
@@ -1191,6 +1193,71 @@ def test_late_voice_result_cannot_replace_another_chat_draft(browser, make_serve
     assert pg.get_attribute("#micBtn", "aria-pressed") == "true"
     pg.click(".chat-item")
     assert pg.input_value("#input") == "Original text"
+    ctx.close()
+
+
+def test_dictation_preserves_manual_edits_and_search_focus(browser, make_server):
+    ctx = browser.new_context(viewport={"width": 320, "height": 568}, is_mobile=True, has_touch=True)
+    ctx.add_init_script(MANUAL_SPEECH)
+    pg = page(browser, make_server("--model", "echo"), ctx=ctx)
+    ready(pg)
+    pg.fill("#input", "Draft")
+    pg.click("#micBtn")
+    pg.evaluate("lateResult({results:[[{transcript:'one'}]]})")
+    pg.evaluate("lateResult({results:[[{transcript:'two'}]]})")
+    assert pg.input_value("#input") == "Draft two"
+    assert pg.inner_text("#voiceStatus") == "Listening…"
+    assert pg.locator("#form").evaluate("el => el.scrollWidth <= el.clientWidth")
+    pg.fill("#input", "Corrected by hand")
+    pg.evaluate("lateResult({results:[[{transcript:'three'}]]})")
+    assert pg.input_value("#input") == "Corrected by hand"
+    assert pg.evaluate("lastSpeech.aborted") and pg.get_attribute("#micBtn", "aria-pressed") == "false"
+    pg.click("#micBtn")
+    pg.click("#micBtn")
+    assert pg.evaluate("lastSpeech.stopped")
+    assert "Finishing" in pg.inner_text("#voiceStatus")
+    pg.click("#findOpen")
+    pg.evaluate("lateResult({results:[[{transcript:'final'}]]}); lateEnd()")
+    assert pg.input_value("#input") == "Corrected by hand final"
+    assert not pg.inner_text("#voiceStatus")
+    assert pg.evaluate("document.activeElement.id") == "findQuery"
+    assert not pg.errors
+    ctx.close()
+
+
+def test_voice_error_releases_the_microphone(browser, make_server):
+    ctx = browser.new_context()
+    ctx.add_init_script(MANUAL_SPEECH)
+    pg = page(browser, make_server("--model", "echo"), ctx=ctx)
+    ready(pg)
+    pg.fill("#input", "My text")
+    pg.click("#micBtn")
+    pg.evaluate("lastSpeech.onerror({error:'not-allowed'})")
+    pg.wait_for_selector("dialog.alert:has-text('microphone is blocked')")
+    assert pg.get_attribute("#micBtn", "aria-pressed") == "false" and not pg.inner_text("#voiceStatus")
+    answer_question(pg, "OK")
+    pg.evaluate("lateResult({results:[[{transcript:'old'}]]})")
+    assert pg.input_value("#input") == "My text"
+    assert not pg.errors
+    ctx.close()
+
+
+def test_escape_stops_dictation_without_cancelling_the_edit(browser, make_server):
+    ctx = browser.new_context()
+    ctx.add_init_script(MANUAL_SPEECH)
+    pg = page(browser, make_server("--model", "echo"), ctx=ctx)
+    ready(pg)
+    send(pg, "Original")
+    pg.fill("#input", "Next question")
+    pg.click(".user .act[aria-label=Edit]")
+    pg.click("#micBtn")
+    pg.evaluate("lateResult({results:[[{transcript:'correction'}]]})")
+    pg.keyboard.press("Escape")
+    assert pg.is_visible("#editBar") and pg.input_value("#input") == "Original correction"
+    assert pg.get_attribute("#micBtn", "aria-pressed") == "false"
+    pg.keyboard.press("Escape")
+    assert pg.is_hidden("#editBar") and pg.input_value("#input") == "Next question"
+    assert not pg.errors
     ctx.close()
 
 
@@ -1228,6 +1295,93 @@ def test_export_fidelity_and_reasoning_consent(browser, make_server):
     assert not any(word in text for word in ("PRIVATE", "Download", "Expand"))
     pg.evaluate("document.getElementById('reasoning').value = 'hide'")
     assert "PRIVATE" not in pg.evaluate("chatMarkdown(current, true)")
+    assert not pg.errors
+
+
+def test_export_uses_the_chat_loaded_for_consent(browser, make_server):
+    s = make_server("--model", "echo")
+    pg = page(browser, s)
+    ready(pg)
+    pg.evaluate("""() => {
+      chats = [{id:'other', title:'Saved elsewhere', updated:Date.now()}];
+      renderSidebar();
+    }""")
+    requests = []
+
+    def load_chat(route):
+        requests.append(route.request.url)
+        route.fulfill(json={"id": "other", "title": "Saved elsewhere", "messages": [{
+            "role": "assistant", "answer": "See [1]", "reasoning": f"Read {len(requests)}",
+            "searches": [{"kind": "docs", "results": [{"n": 1, "title": "Guide", "url": "/api/kb/file/doc#page=4"}]}]
+        }]})
+
+    pg.route("**/app/v1/conversations/other", load_chat)
+    chat_menu(pg, "Save as Markdown")
+    with pg.expect_download() as download:
+        answer_question(pg, "Include reasoning")
+    md = download.value.path().read_text(encoding="utf-8")
+    assert len(requests) == 1 and "Read 1" in md
+    assert f"[Guide]({s.url}/api/kb/file/doc#page=4)" in md
+    assert pg.inner_text("#titleText") == "New chat"
+    assert not pg.errors
+
+
+def test_export_retry_and_print_failure_cleanup(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    title = pg.title()
+    pg.evaluate("""() => {
+      chats = [{id:'other', title:'Older chat', updated:Date.now()}];
+      renderSidebar();
+      window.print = () => { throw new Error('Printing disabled'); };
+    }""")
+    path = "**/app/v1/conversations/other"
+    chat = {"id": "other", "title": "Older chat", "messages": [{"role": "assistant", "answer": "Private reply"}]}
+    pg.route(path, lambda r: r.fulfill(json=chat), times=1)
+    pg.route(path, lambda r: r.fulfill(status=503, json={"detail": "Offline"}), times=1)
+    chat_menu(pg, "Save as PDF")
+    pg.click("dialog.alert:has-text('Offline') button:text-is('Retry')")
+    pg.wait_for_selector("dialog.alert:has-text('Printing disabled')")
+    assert pg.title() == title and not pg.text_content("#printView")
+    assert not pg.evaluate("document.body.classList.contains('printing')")
+    answer_question(pg, "OK")
+    assert not pg.errors
+
+
+def test_printed_chat_keeps_details_files_and_long_cells(browser, make_server):
+    import io
+    from pypdf import PdfReader
+
+    s = make_server("--model", "echo")
+    pg = page(browser, s)
+    ready(pg)
+    title = pg.title()
+    answer = ("<details><summary>Notes</summary>Inside the answer</details>\n\n"
+              "~~~js\nconst example = 42;\n~~~\n\nSee [1](https://wrong.example/)\n\n"
+              "| Name | Total |\n| --- | ---: |\n| Value | " + "1" * 180 + "CELLLAST |")
+    pg.evaluate("""answer => {
+      current.messages = [{role:'user',text:'a'.repeat(200)+'QUESTIONLAST'},
+        {role:'assistant',answer, searches:[
+          {kind:'docs', results:[{n:1,title:'Guide',url:'/api/kb/file/ref#page=3'}]},
+          {kind:'tool',files:[{name:'totals.csv'}]}]}];
+      loadedChats.set(current.id, current);
+      chats = [current]; renderSidebar(); renderMessages(); window.print = () => { window.printed = true; };
+    }""", answer)
+    chat_menu(pg, "Save as PDF")
+    pg.wait_for_function("window.printed")
+    pg.emulate_media(media="print")
+    # Chromium dispatches afterprint when pdf() finishes, clearing the print view.
+    assert pg.locator("#printView").evaluate("el => el.scrollWidth <= el.clientWidth")
+    assert pg.locator("#printView pre code").evaluate("el => getComputedStyle(el).color === getComputedStyle(document.body).color")
+    pdf = PdfReader(io.BytesIO(pg.pdf()))
+    text = "".join("".join(page.extract_text().split()) for page in pdf.pages)
+    for part in ("Insidetheanswer", "QUESTIONLAST", "CELLLAST", "totals.csv"):
+        assert part in text
+    links = [a.get_object()["/A"].get("/URI") for p in pdf.pages for a in p.get("/Annots", []) if "/A" in a.get_object()]
+    assert s.url + "/api/kb/file/ref#page=3" in links and "https://wrong.example/" not in links
+    pg.emulate_media(media="screen")
+    assert pg.title() == title and not pg.text_content("#printView")
+    assert not pg.locator("#messages .md details").evaluate("el => el.open")
     assert not pg.errors
 
 

@@ -1177,13 +1177,16 @@ tries the previous settings and shows a warning in Settings and Self-check.
 
 ## Voice input and saving a chat
 
-- The **microphone** next to Send types what you say into the message box; press it again to stop, then Send as
-  usual. It appears in browsers that support speech recognition (Chrome, Edge, Safari; not Firefox) and
-  only over HTTPS or on this PC. The browser turns speech into text: Chrome and Edge use Google's and
-  Microsoft's online speech services for that. Pick the language in Settings > Voice.
-- A chat's **⋯** menu saves it as **Markdown** (a .md file) or as **PDF** (the print
-  dialog opens: choose "Save as PDF"). If the chat holds reasoning, the page asks whether to include it.
-  With reasoning hidden in Settings, it is left out without asking. Switching chats cancels dictation and keeps each chat’s draft separate.
+- Press the **microphone** next to Send to dictate. Press it again to finish, then review the text and press Send.
+  Typing a correction or pressing Escape stops dictation and keeps the text in the box. Switching chats
+  cancels dictation and keeps each chat’s draft separate.
+- Voice input needs HTTPS or a connection on this PC and a browser with speech recognition, such as Chrome,
+  Edge or Safari. Chrome and Edge use Google’s and Microsoft’s online speech services. Choose your language
+  in Settings > Voice.
+- Open a chat’s **⋯** menu to save it as **Markdown** (a .md file) or **PDF** (choose “Save as PDF” in the
+  print dialog). Both formats list generated file names and link to cited documents on your server.
+  The PDF expands collapsed sections of answers. Reasoning is included only if you choose it for that export.
+  With reasoning hidden in Settings, the page leaves it out without asking.
 
 ## Backups
 
