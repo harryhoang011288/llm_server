@@ -18,6 +18,7 @@ function openPane(name, enter = true) {
 }
 function openSettings(pane = "") {
   $("braveKey").value = "";
+  sharingError("phoneError");
   settingsLoading("Loading settings…");
   openSheet("settings");
   openPane(pane || store.get("llm_settings_pane", "general"), !!pane);
@@ -43,15 +44,59 @@ $("settingsBack").onclick = () => {
 };
 for (const row of $("settings").querySelectorAll("[data-pane]")) row.onclick = () => openPane(row.dataset.pane);
 
+function sharingError(id, message = "") {
+  $(id).textContent = message;
+  $(id).hidden = !message;
+}
+
+function showTailscale(prefix, info) {
+  const toggle = $(prefix + "Access");
+  toggle.checked = info.enabled;
+  toggle.disabled = !!info.problem;
+  $(prefix + "Hint").textContent = info.problem || "Share chat and API over private HTTPS with devices on your Tailscale network.";
+  $(prefix + "Refresh").hidden = !info.problem;
+}
+
+async function changeSharing(toggle, service, errorId, refresh) {
+  toggle.disabled = true;
+  sharingError(errorId);
+  try {
+    await api("/api/connect/" + service, { method: "POST", body: JSON.stringify({ enabled: toggle.checked }) });
+  } catch (error) {
+    sharingError(errorId, error.message);
+  } finally {
+    await refresh();
+    if (toggle.isConnected && !toggle.disabled) toggle.focus({ preventScroll: true });
+  }
+}
+
+$("phoneAccess").onchange = e => changeSharing(e.currentTarget, "tailscale", "phoneError", loadPhone);
+$("phoneRefresh").onclick = () => { sharingError("phoneError"); loadPhone(); };
+
+let phoneRequest = 0;
 async function loadPhone() {
+  const request = ++phoneRequest;
+  if (!isAdmin()) { $("phone").replaceChildren(); $("phoneControls").hidden = true; return; }
+  $("phoneAccess").disabled = $("phoneRefresh").disabled = true;
+  try {
+    const info = await api("/api/remote");
+    if (request === phoneRequest) renderPhone(info);
+  } catch (error) {
+    if (request !== phoneRequest) return;
+    $("phone").replaceChildren();
+    $("phoneRefresh").disabled = $("phoneRefresh").hidden = false;
+    sharingError("phoneError", error.message);
+  }
+}
+
+function renderPhone(j) {
   const box = $("phone");
-  if (!isAdmin()) { box.innerHTML = ""; return; }
-  let j;
-  try { j = await api("/api/remote"); } catch { box.innerHTML = ""; return; }
   const row = $("settings").querySelector('[data-pane="phone"]');
-  row.hidden = !j.this_device_local;
-  box.innerHTML = "";
-  if (!j.this_device_local) return;
+  row.hidden = $("phoneControls").hidden = !j.editable;
+  box.replaceChildren();
+  if (!j.editable) return;
+  showTailscale("phone", j);
+  $("phoneRefresh").disabled = false;
   const line = html => box.appendChild(Object.assign(document.createElement("p"), { className: "note", innerHTML: html }));
   if (j.enabled && j.url) {
     const card = Object.assign(document.createElement("div"), { className: "cells link" });
@@ -65,12 +110,12 @@ async function loadPhone() {
     box.appendChild(card);
     line("1. Install <strong>Tailscale</strong> on your phone and sign in with the same account as this PC.");
     line("2. Scan the code or open the link, then sign in (as <code>admin</code>, or with a member account from Users).");
-    if (!j.password_set) line('<span class="st-busy">No password is set yet: use <code>Set password</code> in the Start menu.</span>');
   } else if (!j.installed) {
-    line("Not set up. On this PC, run <code>Enable phone access</code> from the Start menu (LLM Server folder).");
-  } else {
-    line("Tailscale is installed but this server isn't shared yet. Run <code>Enable phone access</code> from the Start menu.");
+    line("On Windows, choose <strong>Start → LLM Server → Enable phone access</strong> to install Tailscale and sign in.");
+  } else if (!j.problem) {
+    line("Turn on Tailscale access to see your private link and QR code. Home network access can stay off.");
   }
+  if (!j.password_set) line("Set an admin password in <strong>Settings → Account → Change password</strong> first.");
 }
 
 let editing = null;

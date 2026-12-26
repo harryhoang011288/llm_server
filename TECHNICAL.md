@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Source** | Current main after [v1.0.0](CHANGELOG.md). Both report `VERSION` 1.0.0. Main uses `DATA_FORMAT` 2 and the tag uses 1. See [upgrade and recovery](INSTALL.md#updates-and-recovery). |
+| **Source** | [v1.1.0](CHANGELOG.md) uses `DATA_FORMAT` 2. The v1.0.0 release used format 1. See [upgrade and recovery](INSTALL.md#updates-and-recovery). |
 | **Target** | Main: Windows Server cloud GPU VM at a public HTTPS address (server mode). Also: Windows 10/11 PC with an NVIDIA GPU (PC mode, tuned for an 8 GB RTX 3070); Linux (Ubuntu 22.04/24.04) server or desktop; CPU-only machines on both systems |
 | **Language** | Python 3.10+, vanilla JavaScript, Windows PowerShell 5.1, bash 5 |
 | **Verification** | [Section 20](#20-known-limitations) says what hasn't been tried on real hardware. Sections 22 and 24–26 hold measurements. The workflows under `.github/workflows/` install both systems for real. |
@@ -186,6 +186,7 @@ It also holds the names that the tests take from it. A script imports from the m
 | `scheduler.py` | `Scheduler`, `QueueFull` | Weighted admission, shared context, adaptive limit, thread bridge, cancellation. |
 | `extract.py`, `raw_files.py` | `extract_text()`, `table_preview()`, `check_zip()`, `FileError` | PDF (pypdf), DOCX (python-docx), XLSX (openpyxl), text/code; first rows of big sheets; zip-bomb guard. Never trust the size a sheet gives (`<dimension>`): it is optional, and some programs always write `A1`. |
 | `models.py` | `ModelManager`, `gpu_memory()`, `fit_label()`, presets, engine release picking | Hardware, VRAM/CPU presets, local models, Hugging Face search/files, resumable downloads. |
+| `tailscale.py` | `remote_info()`, `set_sharing()` | Check the local Tailscale CLI and manage the desktop chat’s private HTTPS route. Preserve unrelated routes. |
 | `accounts.py` | `Accounts`, `Auth`, `write_json()`, `update_json()` | Users, passwords, chats; identity (local/key/session), sessions, lockout; atomic settings writes. |
 | `roles.py`, `api_roles.py` | `DEFAULT_LIMITS`, `clean_limits()`, `save()`, `limits_for()` | What a member may do, and named roles that set it for several members (§5.3). |
 | `second_step.py`, `api_second_step.py` | `matching_step()`, `start()`, `check()` | The second sign-in step (§5.4). |
@@ -596,8 +597,8 @@ fetched although not public (the tests' fake result pages on `127.0.0.1`). Unset
 
 ### 5.8 The admin log (`audit.py`)
 
-`accounts.db` `admin_log` records what admins change, from anywhere: accounts, API keys, settings, tools, backups, models,
-downloads and the knowledge base. It also records admins signing in, addresses locked out after wrong passwords, and
+`accounts.db` `admin_log` records changes to accounts, API keys, settings, LAN and Tailscale sharing, tools, backups,
+models, downloads and the knowledge base. It also records admins signing in, addresses locked out after wrong passwords, and
 password and second-step changes by every account. The middleware writes one line after a request that worked, with the
 time, the account, the address, the action from `ACTIONS` and what it was about, such as a name. It never records request
 bodies, passwords, keys or other secrets. Lines are kept for a year, 20,000 at most. Admins read them under
@@ -1193,7 +1194,9 @@ An omitted, null or empty-string `format` leaves output unconstrained.
 | DELETE | `/api/keys/{id}` | admin | Revoke. |
 | GET | `/api/connect` | admin | Public (server mode), local, LAN and Tailscale URLs, model, embeddings status. |
 | GET/POST | `/api/backups` | admin | List backups and the last result / make one now (`?complete=true`: with the documents in the zip; `400` when backups are off). |
-| GET | `/api/remote` | admin | Tailscale installed/serving status and URL. |
+| GET | `/api/remote` | admin | Live Tailscale Serve status, HTTPS URL, setup issues and local edit permission. |
+| POST | `/api/connect/tailscale` | local desktop admin | `{"enabled":true}` enables private HTTPS through Tailscale Serve on port 443. False removes this chat’s root handler. Checks the route before and after the change. |
+| POST | `/api/connect/lan` | local desktop admin | `{"enabled":true}` changes the listener to all IPv4 interfaces. False returns it to loopback. |
 | GET/POST | `/api/settings` | admin | `brave_api_key`, `parallel` (1/2/3/4/6/8), `ctx` (2K–128K), `draft` (on/off), `draft_model` (path in the models folder, `""` = none); applying parallel/ctx/draft restarts the engine (`409` while busy). GET also returns `draft`: `{use, model, reason, enabled, drafted, accepted}` (§26). |
 | GET | `/api/selfcheck` | admin (not key) | Runs the self-check (§26) → `{checks: [{id, name, status: ok/warn/fail/off, detail, fix, action?}], summary, time}`. |
 | GET | `/api/stats?days=30` | user | Totals, by day/model/client/endpoint/user; members get only their own (`mine: true`). |
@@ -2857,11 +2860,12 @@ each with its own temporary folder, and replace external systems with fakes:
 | `tests/fakes/fake_llama_server.py` | llama-server: loading phase, SSE with reasoning, fragmented tool calls (`news` → web_search, `policy` → search_documents, `tool:NAME {json}` → a call to any offered tool, several = parallel calls), usage/timings, embeddings, crash-on-start via `FAKE_CRASH_FILE`, an exit that takes a second via `FAKE_SLOW_EXIT`, self-exit after 10 min; logs roles, tool names, `tool_choice`, call/result ids |
 | `tests/fakes/fake_hf.py` | Hugging Face search, file tree, slow resumable downloads |
 | `tests/fakes/fake_search.py` | Brave API (key `good-key`, or `urls\|<url>\|…` to list given pages), DuckDuckGo HTML, result pages (also refused, empty and late ones), `/redirect?to=` |
-| `tests/fakes/fake_tailscale.py` | `tailscale serve status --json` / `status --json` |
+| `tests/fakes/fake_tailscale.py` | Tailscale status and Serve commands with optional temporary configuration |
 | `EchoBackend` (built in) | A model: fake reasoning, fake tool calls (`search …`, `docs …`), usage |
 
 | Test file | Covers |
 |---|---|
+| `test_lan.py`, `test_tailscale.py` | Desktop sharing permissions, listener recovery, private Serve routes, conflict handling and admin activity logging |
 | `test_chat.py` | Streaming, usage, continue (`length`), queue 503, parallel overlap, file extraction, CORS, embeddings, engine flags, vision routing, Ollama API, settings apply |
 | `test_auth.py` | PC-only default, password migration, sessions/sign-out, lockout (slow), keys, cross-site/DNS-rebinding refusal and key apps under CORS, member permissions and limits, collection filtering, private chats, disable/password change |
 | `test_roles.py` | Named roles: their rules, an update and a rollback, only admins manage them, and each limit of a role at every way in (the page, `/v1`, Ollama, `/mcp`), also while a reply is running |

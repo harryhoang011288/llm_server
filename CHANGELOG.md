@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## [1.1.0](https://github.com/harryhoang011288/llm_server/releases/tag/v1.1.0) — 2026-12-26
+
+**[Back up before upgrading from v1.0.0](INSTALL.md#updates-and-recovery).** This release uses data format 2. Restoring an older application alone cannot undo the chat conversion.
+
+- Share web chat over a trusted home network from **Settings → Connect an app**. The switch updates the desktop listener without reloading the model. LAN access uses HTTP and may need a Windows Firewall rule.
+- Share web chat over private HTTPS using **Allow Tailscale access** under **Phone access** or **Connect an app**. Scan the QR code on another device in your tailnet. LAN access can stay off.
+- Only an administrator on the server PC can change sharing. Set an admin password before enabling either switch. The Tailscale switch leaves existing custom routes and public Funnel settings alone.
+
 - A busy server now has 96 waiting places by default. One application can queue up to 49 requests while leaving room for others. Existing explicit queue limits and the 256 MiB waiting budget stay in effect.
 
 - Busy servers can defer a planned upgrade without interrupting replies. The installer keeps the API and proxy ports open, checks the replacement model with a short reply and releases queued calls gradually. The first update from an older server requires a quiet maintenance window.
