@@ -516,7 +516,7 @@ def action_text(text):
         if workbook_question(text):
             return ANALYZE_ONLY
     text = office_scope.directive(text)
-    if not text or _INACTIVE.search(text):
+    if not text or _INACTIVE.search(without_states(text)):
         return ""
     if read_request(text) or re.search(r"\btrích nguyên văn\b", text):
         text = re.sub(r"\b(?:that was used to|which was used to|đã dùng để)\b[^.,;!?]*", " ", text)

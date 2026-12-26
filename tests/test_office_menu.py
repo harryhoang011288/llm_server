@@ -187,7 +187,9 @@ def test_a_request_without_a_rule_is_not_refused(worker, monkeypatch, prompt):
     "Bỏ các đơn đã hủy rồi lưu ra Excel", "Lọc các dòng có Trạng thái là Đã hủy và lưu ra Excel", "Xuất các đơn bị huỷ ra Excel", "Lọc các đơn hủy ra Excel",
     "Lọc các đơn chưa được giao và lưu ra Excel", "Xuất các đơn hàng North chưa được thanh toán ra Excel", "Xuất danh sách hóa đơn chưa xuất ra Excel",
     "Lọc các khách không được giảm giá ra file mới", "Export the orders that are not yet paid to Excel", "Export the rows that do not have a phone number to Excel",
-    "Save the customers who did not pay to a new Excel file", "Remove the customers who don't have an email and save to Excel", "Delete the customers who never ordered and save to Excel"])
+    "Save the customers who did not pay to a new Excel file", "Remove the customers who don't have an email and save to Excel", "Delete the customers who never ordered and save to Excel",
+    "Export the orders on hold to Excel", "Filter the rows where Status is On hold and save to Excel", "Remove the orders that we already exported and save to Excel",
+    "Export the customers who no longer need support to Excel", "Lọc các đơn chờ xác nhận và lưu ra Excel", "Lọc các khách đã yêu cầu hoàn tiền và lưu ra Excel", "Lọc các đơn tạm dừng ra Excel"])
 def test_what_rows_are_like_is_no_refusal(prompt):
     """"Cancelled", "not paid" and "chưa được giao" stood for "never mind", and nothing happened."""
     from llmserver.office_intent import allow_writers
@@ -199,7 +201,8 @@ def test_what_rows_are_like_is_no_refusal(prompt):
 @pytest.mark.parametrize("prompt", [
     "Hủy yêu cầu này", "Tôi đã hủy yêu cầu đó", "Xuất ra Excel. À thôi, hủy nhé", "Lọc đơn North ra Excel nhưng chưa cần làm ngay", "Đơn hàng này chưa cần xuất",
     "Đừng xuất các đơn đã hủy", "Các tệp không được mở", "Khóa các dòng không được sửa", "Don't export the orders yet", "Do not export the orders that were not paid",
-    "Don't touch the file that should not be changed", "Cancel the export of the unpaid orders"])
+    "Don't touch the file that should not be changed", "Cancel the export of the unpaid orders",
+    "Put this on hold", "We already exported this file", "Việc này đang chờ duyệt, để sau nhé", "Chờ xác nhận rồi hãy xuất ra Excel"])
 def test_a_refusal_about_rows_stays_one(prompt):
     from llmserver.tool_routing import _latest
     assert not office_menu.wants_change(_latest([{"role": "user", "content": prompt}]), attached=True)

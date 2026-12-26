@@ -10,7 +10,7 @@ import re
 from time import perf_counter
 
 from . import (office_actions, office_cells, office_drafts, office_excel, office_inputs, office_menu, office_plan, office_scope,
-               office_workflows, state as shared)
+               office_values, office_workflows, state as shared)
 from .admission import estimate_tokens
 from .backends import text_only
 from .tool_files import FileStore
@@ -48,16 +48,26 @@ _SAVES = re.compile(r"\b(?:save|export|download|create|make|generate|build|prepa
                     r"lưu|xuất(?! hiện)|tải (?:về|xuống)|tạo|(?<!thành )lập|(?:file|tệp|báo cáo) (?:mới|excel|word))\b", re.I)
 
 
+def _files_in(messages):
+    """(name, text) of each file in the conversation, in order."""
+    text = "\n".join(str(m.get("content") or "") for m in text_only([m for m in messages if m.get("role") == "user"]))
+    for part in text.split("</file>")[:-1]:  # A pattern for whole files is very slow when many have no end.
+        if start := re.search(r'<file name="([^"\n]+)">\n', part):
+            yield FileStore.clean_name(start[1]), part[start.end():].strip()
+
+
 def shown_files(messages):
     """Files whose text is in the conversation, and whether that includes every row. A cut document is left out."""
-    text = "\n".join(str(m.get("content") or "") for m in text_only([m for m in messages if m.get("role") == "user"]))
-    shown = {}
-    for part in text.split("</file>")[:-1]:  # A pattern for whole files is very slow when many have no end.
-        start = re.search(r'<file name="([^"\n]+)">\n', part)
-        body = part[start.end():].strip() if start else ""
-        if body and not body.endswith("[Preview only]"):
-            shown[FileStore.clean_name(start[1])] = not re.search(r"^\.\.\. \([^\n]*more rows", body, re.M)
-    return shown
+    return {name: not re.search(r"^\.\.\. \([^\n]*more rows", body, re.M) for name, body in _files_in(messages)
+            if body and not body.endswith("[Preview only]")}
+
+
+def attached_tables(messages, files):
+    """[(name, text in the chat)] of the attached workbooks and CSV files."""
+    tables = {f["name"]: f.get("preview") or "" for f in files if ext(f) in ("xlsx", "csv", "tsv")}
+    if tables:
+        tables.update((name, body) for name, body in _files_in(messages) if name in tables)
+    return list(tables.items())
 
 
 class OfficePlan(ExecutionPlan):
@@ -191,7 +201,8 @@ class OfficeChat:
     @classmethod
     def from_inputs(cls, messages, tools, files, web):
         """Compile the same stages for in-process chat and a remote MCP session."""
-        text = _latest(messages)
+        tables = attached_tables(messages, files)
+        text = office_values.quoted(_latest(messages), tables)
         follow = None
         if any(ext(f) == "xlsx" for f in files):
             from .office_excel_followup import resolve
@@ -229,7 +240,7 @@ class OfficeChat:
         instance.tools = tools
         instance.requested = frozenset(n for group in stages for n in group)
         instance.stages = [tuple(n for n in group if n in tools) for group in stages]
-        question = request_text(messages)
+        question = office_values.quoted(request_text(messages), tables)
         # The request selects the steps and their inputs. The model still sees the facts stated before it.
         instance.background, instance.question = request_parts(question)
         if (len(stages) == 1 and stages[0][0] in ("excel_batch", "excel_inspect", "data_analyze", "data_filter")
