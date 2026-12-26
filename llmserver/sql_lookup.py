@@ -411,7 +411,7 @@ class Lookup:
             own = self.amounts(self.source.own())
             amount = {"column": self.source.header[own[0]], "function": "sum"} if len(own) == 1 and not self.args.get("column") and not self.args.get("function") else {}
             self.args = {**self.args, **amount, "operation": "group", "by": self.source.header[i], "across": None, "period": None}
-            self.careful = f"One row for each {self.source.header[i]}. What is paid isn't overdue or owed, so answer without it."
+            self.careful = f"One row for each {self.source.header[i]}. What is paid isn't overdue or owed: answer only with the row for what is not paid."
         text = dict(describe=self.describe, total=self.total, group=self.group, top=self.top, rows=self.listed)[self.args["operation"]]()
         if self.meant:      # Can Tho is written Cần Thơ
             return Lookup(self.db, list(self.source.by_id.values()), {**self.args, "where": self.meant}, self.ctx).run()
@@ -526,7 +526,7 @@ class Lookup:
             if len(rows) > 1:
                 split = f"by {self.source.header[i]} these are " + ", ".join(f"{self.many(n)} {self.say(k) or '(empty)'}" for k, n in rows)
                 if self.owed:       # above the table: below 40 rows, the 4B didn't heed it
-                    self.careful = f"Careful, {split}. What is paid isn't overdue or owed: call again with the right one in where before you answer."
+                    self.careful = f"Careful, {split}. What is paid isn't overdue or owed: count only the others. To list them alone, add {self.source.header[i]} to where."
                 else:
                     self.notes.append(split + ". If only some of them are meant, add that to where")
 
