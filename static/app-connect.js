@@ -22,25 +22,49 @@ function clearNewKey() {
 }
 async function openConnect() {
   clearNewKey();
+  sharingError("lanError");
   openSheet("connect");
+  $("connect").querySelector(".body").scrollTop = 0;
   return loadConnect();
 }
 const createKeyButton = $("cKeyForm").querySelector("[type=submit]");
 async function loadConnect() {
+  $("lanControls").hidden = true;
   listStatus($("cAddr"), "Loading addresses…");
   $("cKeys").replaceChildren();
   createKeyButton.disabled = $("cCopyCode").disabled = true;
+  if (await refreshAddresses()) loadKeys();
+}
+async function refreshAddresses() {
+  $("lanAccess").disabled = $("tailscaleAccess").disabled = $("tailscaleRefresh").disabled = true;
   try { conn = await api("/api/connect"); }
-  catch (e) { listStatus($("cAddr"), e.message, loadConnect); return; }
+  catch (e) {
+    $("lanControls").hidden = true;
+    listStatus($("cAddr"), e.message, loadConnect);
+    return false;
+  }
+  $("lanAccess").disabled = $("tailscaleRefresh").disabled = false;
   $("cCopyCode").disabled = false;
+  $("lanControls").hidden = !conn.lan_editable;
+  $("lanAccess").checked = conn.lan_enabled;
+  if (conn.tailscale) {
+    showTailscale("tailscale", conn.tailscale);
+    // The back button restores the existing Settings sheet, including its QR code.
+    ++phoneRequest;
+    sharingError("phoneError");
+    renderPhone(conn.tailscale);
+  }
   const a = $("cAddr"); a.innerHTML = "";
   if (conn.public_url) kvRow(a, "Internet (HTTPS)", conn.public_url);
   kvRow(a, "This PC", conn.local_url);
-  kvRow(a, "Home network", conn.lan_url, true, "Off. On the PC: Start menu > LLM Server > Allow home network access.");
-  kvRow(a, "Tailscale", conn.tailscale_url, true, "Off. On the PC: Start menu > LLM Server > Enable phone access.");
+  kvRow(a, "Home network", conn.lan_url, true, conn.lan_enabled ? "On. No network address detected." : "Off");
+  kvRow(a, "Tailscale", conn.tailscale_url, true, conn.tailscale?.problem ? "Unavailable" : "Off");
   renderConnectSettings();
-  loadKeys();
+  return true;
 }
+$("tailscaleAccess").onchange = e => changeSharing(e.currentTarget, "tailscale", "lanError", refreshAddresses);
+$("lanAccess").onchange = e => changeSharing(e.currentTarget, "lan", "lanError", refreshAddresses);
+$("tailscaleRefresh").onclick = () => { sharingError("lanError"); refreshAddresses(); };
 function baseUrl() { return (conn && (conn.public_url || conn.lan_url || conn.tailscale_url || conn.local_url)) || location.origin; }
 function renderConnectSettings() {
   const b = baseUrl(), box = $("cSettings"); box.innerHTML = "";

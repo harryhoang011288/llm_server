@@ -1193,7 +1193,9 @@ An omitted, null or empty-string `format` leaves output unconstrained.
 | DELETE | `/api/keys/{id}` | admin | Revoke. |
 | GET | `/api/connect` | admin | Public (server mode), local, LAN and Tailscale URLs, model, embeddings status. |
 | GET/POST | `/api/backups` | admin | List backups and the last result / make one now (`?complete=true`: with the documents in the zip; `400` when backups are off). |
-| GET | `/api/remote` | admin | Tailscale installed/serving status and URL. |
+| GET | `/api/remote` | admin | Live Tailscale Serve status, HTTPS URL, setup issues and local edit permission. |
+| POST | `/api/connect/tailscale` | local desktop admin | `{"enabled":true}` enables private HTTPS through Tailscale Serve on port 443. False removes this chat’s root handler. Checks the route before and after the change. |
+| POST | `/api/connect/lan` | local desktop admin | `{"enabled":true}` changes the listener to all IPv4 interfaces. False returns it to loopback. |
 | GET/POST | `/api/settings` | admin | `brave_api_key`, `parallel` (1/2/3/4/6/8), `ctx` (2K–128K), `draft` (on/off), `draft_model` (path in the models folder, `""` = none); applying parallel/ctx/draft restarts the engine (`409` while busy). GET also returns `draft`: `{use, model, reason, enabled, drafted, accepted}` (§26). |
 | GET | `/api/selfcheck` | admin (not key) | Runs the self-check (§26) → `{checks: [{id, name, status: ok/warn/fail/off, detail, fix, action?}], summary, time}`. |
 | GET | `/api/stats?days=30` | user | Totals, by day/model/client/endpoint/user; members get only their own (`mine: true`). |
@@ -2857,7 +2859,7 @@ each with its own temporary folder, and replace external systems with fakes:
 | `tests/fakes/fake_llama_server.py` | llama-server: loading phase, SSE with reasoning, fragmented tool calls (`news` → web_search, `policy` → search_documents, `tool:NAME {json}` → a call to any offered tool, several = parallel calls), usage/timings, embeddings, crash-on-start via `FAKE_CRASH_FILE`, an exit that takes a second via `FAKE_SLOW_EXIT`, self-exit after 10 min; logs roles, tool names, `tool_choice`, call/result ids |
 | `tests/fakes/fake_hf.py` | Hugging Face search, file tree, slow resumable downloads |
 | `tests/fakes/fake_search.py` | Brave API (key `good-key`, or `urls\|<url>\|…` to list given pages), DuckDuckGo HTML, result pages (also refused, empty and late ones), `/redirect?to=` |
-| `tests/fakes/fake_tailscale.py` | `tailscale serve status --json` / `status --json` |
+| `tests/fakes/fake_tailscale.py` | Tailscale status and Serve commands with optional temporary configuration |
 | `EchoBackend` (built in) | A model: fake reasoning, fake tool calls (`search …`, `docs …`), usage |
 
 | Test file | Covers |

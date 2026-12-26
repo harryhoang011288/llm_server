@@ -397,7 +397,15 @@ GRANT SELECT ON dbo.Customers TO llm_reader;</pre>
           </div>
         </div>
 
-        <div data-view="phone" data-title="Phone access" hidden><div id="phone"></div></div>
+        <div data-view="phone" data-title="Phone access" hidden>
+          <section class="cells" id="phoneControls" hidden>
+            <label class="row"><span>Allow Tailscale access<small id="phoneHint"></small></span>
+              <input type="checkbox" class="switch" id="phoneAccess" aria-label="Allow Tailscale access" aria-describedby="phoneHint"></label>
+            <button class="row action" type="button" id="phoneRefresh">Refresh Tailscale status</button>
+          </section>
+          <p class="note error" id="phoneError" role="alert" hidden></p>
+          <div id="phone"></div>
+        </div>
         <div data-view="account" data-title="Account" hidden><div id="account"></div></div>
 
         <div data-view="about" data-title="About" hidden>
@@ -547,8 +555,17 @@ GRANT SELECT ON dbo.Customers TO llm_reader;</pre>
     <div class="body">
       <p class="note">Other programs can use your model through an OpenAI-compatible or Ollama-compatible API.
         Apps on this PC need no key; apps on other devices need an API key.</p>
+      <h3>Addresses</h3>
+      <section class="cells" id="lanControls" hidden>
+        <label class="row"><span>Allow home network access<small id="lanHint">Unencrypted HTTP on all IPv4 interfaces. Use only on trusted networks.</small></span>
+          <input id="lanAccess" type="checkbox" class="switch" aria-label="Allow home network access" aria-describedby="lanHint"></label>
+        <label class="row"><span>Allow Tailscale access<small id="tailscaleHint"></small></span>
+          <input id="tailscaleAccess" type="checkbox" class="switch" aria-label="Allow Tailscale access" aria-describedby="tailscaleHint"></label>
+        <button class="row action" type="button" id="tailscaleRefresh" hidden>Refresh Tailscale status</button>
+      </section>
+      <p class="note error" id="lanError" role="alert" hidden></p>
+      <div class="cells kv" id="cAddr"></div>
       <h3>What to enter in the app</h3><div class="cells kv" id="cSettings"></div>
-      <h3>Addresses</h3><div class="cells kv" id="cAddr"></div>
       <h3>API keys</h3>
       <div id="cNewKey"></div>
       <div id="cKeys" class="cells"></div>

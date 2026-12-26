@@ -570,6 +570,8 @@ button.mrow { justify-content: flex-start; border-radius: 0; background: none; c
 .newkey { padding: 16px; margin-bottom: 16px; border-radius: 16px; background: var(--cell); box-shadow: inset 0 0 0 2px var(--accent); }
 .newkey p { margin: 2px 0 10px; color: var(--muted); font-size: .875rem; }
 .newkey code { display: block; margin-bottom: 12px; padding: 10px 12px; border-radius: 10px; background: var(--fill); font-size: .875rem; overflow-wrap: anywhere; }
+#connect .body { overflow-anchor: none; }
+#phone .cells.link, #lanError + #cAddr { margin-top: 16px; }
 .cells.link { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 18px 16px; text-align: center; overflow-wrap: anywhere; }
 .cells.link > ::before { display: none !important; }
 .qr { padding: 6px; border-radius: 12px; background: #fff; line-height: 0; }

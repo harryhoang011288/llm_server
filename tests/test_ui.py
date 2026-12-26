@@ -834,6 +834,51 @@ def test_authenticator_setup_on_phone(browser, make_server):
     ctx.close()
 
 
+def test_home_network_switch(browser, make_server):
+    s = make_server("--model", "echo")
+    pg = page(browser, s)
+    ready(pg)
+    setting(pg, "#connectBtn")
+    toggle = pg.locator("#lanAccess")
+    toggle.click()
+    sync_api.expect(pg.locator("#lanError")).to_contain_text("password")
+    sync_api.expect(toggle).not_to_be_checked()
+    set_password(s, "admin-password")
+    for enabled in (True, False):
+        toggle.click()
+        sync_api.expect(toggle).to_be_enabled()
+        assert toggle.is_checked() is enabled
+        assert s.get("/api/connect").json()["lan_enabled"] is enabled
+    assert not pg.errors
+
+
+def test_tailscale_switch_and_phone_qr(browser, make_server, tmp_path):
+    s = make_server("--model", "echo", env={"LLM_TAILSCALE": str(FAKES / "fake_tailscale.py"),
+                                            "FAKE_TS_FILE": str(tmp_path / "serve.json")})
+    pg = page(browser, s)
+    ready(pg)
+    setting(pg, "#connectBtn")
+    toggle = pg.locator("#tailscaleAccess")
+    toggle.click()
+    sync_api.expect(pg.locator("#lanError")).to_contain_text("password")
+    sync_api.expect(toggle).not_to_be_checked()
+    set_password(s, "test-admin-password")
+    toggle.click()
+    sync_api.expect(pg.locator("#cAddr")).to_contain_text("https://gaming-pc.tail1234.ts.net")
+    assert toggle.is_checked() and not pg.is_checked("#lanAccess")
+    pg.click("#connect .back")
+    setting(pg, "phone")
+    pg.wait_for_selector("#phone .qr svg")
+    assert pg.is_checked("#phoneAccess")
+    pg.click("#phoneAccess")
+    sync_api.expect(pg.locator("#phone .qr")).to_have_count(0)
+    assert not pg.is_checked("#phoneAccess")
+    setting(pg, "#connectBtn")
+    sync_api.expect(toggle).to_be_visible()
+    assert not toggle.is_checked() and "gaming-pc" not in pg.inner_text("#cAddr")
+    assert not pg.errors
+
+
 def test_key_limits_and_usage_on_phone(browser, make_server):
     s = make_server("--model", "echo")
     member = s.post("/api/users", json={"username": "reader", "password": "reader-test-123"}).json()

@@ -6,6 +6,7 @@ import threading
 import uvicorn
 
 from . import handover, takeover
+from .accounts import read_json, update_json
 
 
 def probe(model, cancel):
@@ -30,6 +31,12 @@ class Server(uvicorn.Server):
         super().__init__(config)
         self.args, self.backend, self.embedder = args, backend, embedder
         self.state = config.app.state
+        self.binding = asyncio.Lock()
+        self.offer_thread = None
+        self.state.listen_host = args.host
+        if (args.host in ("127.0.0.1", "0.0.0.0") and not args.proxy_port and not args.public_url
+                and not read_json(args.config).get("server_mode")):
+            self.state.set_lan = self.set_lan
 
     async def startup(self, sockets=None):
         await super().startup(sockets=[])   # the Door accepts instead of uvicorn's own listeners
@@ -44,6 +51,47 @@ class Server(uvicorn.Server):
         if pending:
             self.checking = loop.create_task(self.verify(note))
         self._log_started_message(sockets)
+
+    async def set_lan(self, enabled):
+        """Change the desktop listener without restarting the model or interrupting local replies."""
+        async with self.binding:
+            if (self.should_exit or self.door.closed or not self.door.thread
+                    or self.offer_thread and self.offer_thread.is_alive()):
+                raise RuntimeError("The server is updating or stopping. Try again later.")
+            host = "0.0.0.0" if enabled else "127.0.0.1"
+            if host == self.args.host:
+                return
+            # The accept thread may be waiting for this loop to attach a connection.
+            await asyncio.to_thread(self.rebind, host)
+            self.state.listen_host = self.args.host = self.config.host = host
+            if not enabled:
+                for connection in list(self.server_state.connections):
+                    peer = connection.transport.get_extra_info("peername")
+                    if peer and peer[0] != "127.0.0.1":
+                        connection.transport.abort()
+
+    def rebind(self, host):
+        door = self.door
+        door.pause()
+        for sock in door.sockets:
+            sock.close()
+        try:
+            door.sockets[:] = handover.open_sockets(host, self.args.port)
+            for sock in door.sockets:
+                sock.listen(2048)  # verify the new binding before saving or accepting
+            if self.args.config:
+                update_json(self.args.config, lambda cfg: cfg.update(host=host))
+        except (OSError, ValueError):
+            for sock in door.sockets:
+                sock.close()
+            try:
+                door.sockets[:] = handover.listen(self.args.host, self.args.port)
+                door.open()
+            except OSError:
+                self.should_exit = True  # let the supervisor restore the previous configuration
+                raise RuntimeError("Could not restore the listener. Restart the server.")
+            raise
+        door.open()
 
     async def verify(self, note):
         """Only a verified model may accept from the inherited listeners."""
@@ -102,7 +150,8 @@ class Server(uvicorn.Server):
             self.checking.cancel()
             await asyncio.gather(self.checking, return_exceptions=True)
         if self.door:
-            await asyncio.to_thread(self.door.close)
+            async with self.binding:
+                await asyncio.to_thread(self.door.close)
         self.state.draining = True
         timer = asyncio.get_running_loop().call_later(self.args.shutdown_grace, self.state.router.expire)
         try:
@@ -120,11 +169,13 @@ class Server(uvicorn.Server):
                 except OSError:
                     pass  # stop.ps1 also removes the marker
                 return True
-        if self.args.log_dir and counter % 5 == 0 and getattr(self.backend, "status", "ok") == "ok":
+        if not self.binding.locked() and self.args.log_dir and counter % 5 == 0 and getattr(self.backend, "status", "ok") == "ok":
             note = handover.read(self.args.log_dir)  # an update asks for the port
             if note and not note.get("held") and note.get("name") != self.asked:
                 self.asked = note.get("name")
-                threading.Thread(target=handover.offer, daemon=True,
-                                 args=(self.args.log_dir, self.door, self.idle, self.port_changed,
-                                       lambda pid: takeover.offer(pid, self.backend, self.embedder))).start()
+                self.offer_thread = threading.Thread(
+                    target=handover.offer, daemon=True,
+                    args=(self.args.log_dir, self.door, self.idle, self.port_changed,
+                          lambda pid: takeover.offer(pid, self.backend, self.embedder)))
+                self.offer_thread.start()
         return await super().on_tick(counter)

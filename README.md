@@ -596,7 +596,8 @@ See `CLAUDE.md` for the architecture: the request path, the engine lifecycle, th
 - Until a password or key exists, only the PC itself can use the server.
 - Browser apps on other sites can call the API with a key (CORS is on and cookies are never sent). Turn this off with `--no-cors`. This holds on the PC too: a web page or app from another site never gets the PC's no-login admin access, so it needs a key.
 - **Embeddings** are served by a second, small llama-server running `bekko-embedding-v1-a25m` (Q8, about 140 MB, 384 numbers per text) from `models/embeddings/`. It knows Vietnamese, English and other languages and needs no prefixes. Vectors from two different models can't be compared: after a change of model, an app must make its stored ones again. `--embed-url` (Windows: `-EmbedUrl`) picks another model, and updates keep it.
-- **Home network:** Start menu > LLM Server > **Allow home network access**. This sets the server to listen on all addresses, adds a Windows Firewall rule for private networks, and makes sure a password is set. **Turn off home network access** undoes it. This connection isn't encrypted, so anybody in the same network could read passwords and chats: use it only in a network you trust.
+- **Home network.** On the server PC, open the local chat as admin and choose **Settings → Connect an app → Addresses → Allow home network access**. Set an admin password under **Settings → Account → Change password** first. The switch changes the chat and API listener immediately and saves the setting for installed servers. Open the displayed Home network address on another device. Switching off disconnects LAN clients. Only enable this on trusted networks because all IPv4 interfaces listen and HTTP sends passwords and chats unencrypted.
+  The switch leaves firewall rules alone. On Windows, **Start menu → LLM Server → Allow home network access** also adds a private-network firewall rule. **Turn off home network access** removes that rule. The web switch is unavailable on HTTPS server installs and custom listening addresses.
 
 ### OpenAI Responses
 
@@ -1240,17 +1241,17 @@ The search provider is set with `POST /api/settings {"brave_api_key": "..."}` (a
 
 ## Phone access (Tailscale + password)
 
-1. Start menu > LLM Server > **Enable phone access**. This sets a password, installs Tailscale if needed, signs you in, and runs `tailscale serve --bg <port>`.
-2. Install the Tailscale app on your phone and sign in with the same account.
-3. Open the `https://<pc-name>.<tailnet>.ts.net` link, or scan the QR code shown in Settings > Phone access on the PC, then sign in with your password. Sessions last 30 days.
+1. On the server PC, set an admin password under **Settings → Account → Change password**. Install Tailscale and sign in. On Windows, **Start → LLM Server → Enable phone access** can handle first-time setup, including approval for HTTPS if Tailscale asks.
+2. In the local web chat, turn on **Allow Tailscale access** under **Settings → Phone access** or **Settings → Connect an app → Addresses**. If you installed or signed in while Settings was open, choose **Refresh Tailscale status**.
+3. On the phone, connect to the same Tailscale network. Open the private HTTPS link or scan the QR code under **Phone access**. Sign in with your chat account.
 
-The server still listens only on 127.0.0.1. Tailscale forwards traffic to it over HTTPS, inside your private Tailscale network, so nothing is opened to the internet and you don't need to change your router.
+The switch uses Tailscale Serve on HTTPS port 443 and survives restarts. It leaves the home network switch, Windows Firewall and router settings alone. You can leave home network access off. Only a local desktop administrator can change sharing. A conflicting service, custom route or public Funnel on the same address must be managed in Tailscale.
 
 - Requests from the PC itself never need a password.
 - Requests forwarded from other devices need the password session or the API key (`Authorization: Bearer <key>`).
 - After 10 wrong passwords from one address, sign-in from that address is locked for 15 minutes.
 - **Set password** changes the password right away and signs every device out.
-- **Turn off phone access** stops sharing.
+- Switch off **Allow Tailscale access** to remove the chat’s HTTPS route. Tailscale stays connected. If home network access is on, its separate HTTP address is still available.
 
 ### Add the chat to your phone's home screen
 

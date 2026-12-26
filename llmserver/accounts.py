@@ -8,8 +8,6 @@ import os
 import re
 import secrets
 import sqlite3
-import subprocess
-import sys
 import threading
 import time
 import uuid
@@ -837,42 +835,3 @@ class Auth:
             st.user, st.client, st.via = u, "web chat", "session"
             return True
         return False
-
-
-def tailscale_exe() -> Optional[str]:
-    import shutil
-    if os.environ.get("LLM_TAILSCALE"):  # override (tests use a fake)
-        return os.environ["LLM_TAILSCALE"]
-    exe = shutil.which("tailscale")
-    if not exe and os.name == "nt":
-        p = os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "Tailscale", "tailscale.exe")
-        exe = p if os.path.exists(p) else None
-    return exe
-
-
-def remote_info(port: int) -> dict:
-    """Is this server shared over Tailscale Serve, and at which address?"""
-    exe = tailscale_exe()
-    if not exe:
-        return {"installed": False, "enabled": False, "url": None}
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
-
-    launcher = [sys.executable, exe] if exe.lower().endswith(".py") else [exe]
-
-    def run(*a):
-        r = subprocess.run([*launcher, *a], capture_output=True, text=True, timeout=8, creationflags=flags)
-        return json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else {}
-    try:
-        serve = run("serve", "status", "--json")
-        status = run("status", "--json")
-    except Exception:
-        return {"installed": True, "enabled": False, "url": None}
-    url = None
-    for hostport, web in (serve.get("Web") or {}).items():
-        for handler in (web.get("Handlers") or {}).values():
-            proxy = str(handler.get("Proxy", ""))
-            if re.search(rf"(127\.0\.0\.1|localhost):{port}/?$", proxy):
-                host, _, p = hostport.rpartition(":")
-                url = f"https://{host}" + ("" if p == "443" else f":{p}")
-    return {"installed": True, "enabled": bool(url), "url": url,
-            "logged_in": status.get("BackendState") == "Running"}
