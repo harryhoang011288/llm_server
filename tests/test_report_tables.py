@@ -46,8 +46,8 @@ def answer(raw, **analysis):
     return operations()["data_analyze"].func(dict(file_id="report01.xlsx", analysis=analysis), Files({"report01.xlsx": raw}))
 
 
-def ask(raw, **args):
-    return analyze_table.run(args, SimpleNamespace(files=[SimpleNamespace(name="Report.xlsx", read=lambda: raw)]))
+def ask(raw, name="Report.xlsx", **args):
+    return analyze_table.run(args, SimpleNamespace(files=[SimpleNamespace(name=name, read=lambda: raw)]))
 
 
 @pytest.mark.parametrize("rows,merge", [(REPORT, "A1:C1"), ([HEAD, *SALES, TOTAL], None), ([[None, *row] for row in REPORT[2:]], None)])
@@ -105,17 +105,34 @@ COMPANY, TITLE = ["CÔNG TY TNHH ABC"], ["BÁO CÁO DOANH THU THÁNG 3/2026"]
 ], ids=["plain", "title", "two titles", "signatures", "blank row above the total", "groups"])
 def test_the_chat_tool_finds_the_table_too(rows, save):
     """It took the title for the header and answered "no numbers in that column", or refused the blank rows."""
-    raw = save(rows)
-    file = SimpleNamespace(files=[SimpleNamespace(name="Report." + save.__name__, read=lambda: raw)])
-    text = analyze_table.run(dict(operation="total", column="Doanh thu"), file)
+    file = save(rows), "Report." + save.__name__
+    text = ask(*file, operation="total", column="Doanh thu")
     assert "3 rows" in text and "**6,000**" in text and "INCOMPLETE" not in text, text
-    text = analyze_table.run(dict(operation="group", by="Chi nhánh", column="Doanh thu"), file)
+    text = ask(*file, operation="group", by="Chi nhánh", column="Doanh thu")
     assert "| Hà Nội | 4,000 | 2 |" in text and "| Huế | 2,000 | 1 |" in text, text
+
+
+def test_a_total_by_a_column_has_groups():
+    """The model got the sum of all rows and added up the groups in its head."""
+    text = ask(xlsx([NAMES, *MONTHS]), operation="total", column="Doanh thu", by="Chi nhánh")
+    assert "| Hà Nội | 4,000 | 2 |" in text and "All groups together: 6,000" in text, text
+    assert "**6,000**" in ask(xlsx([NAMES, *MONTHS]), operation="total", column="Doanh thu", by="Doanh thu")
 
 
 @pytest.mark.parametrize("above", [[], [[]], [TITLE], [TITLE, []]])
 def test_two_tables_on_a_sheet_are_not_added_up(above):
     assert "INCOMPLETE: separated tables" in ask(xlsx([*above, NAMES, *MONTHS, [], NAMES, *MONTHS]), operation="total", column="Doanh thu")
+
+
+@pytest.mark.parametrize("below,total,note", [
+    ([["Nhân viên", "Lương", "Tuổi"], ["An", 5, 30]], "**6,000**", "Only the table in rows 3-6 was read"),  # it was 6,005
+    ([["Nhân viên", "Tuổi"], ["An", 30], ["Bình", 31]], "**6,000**", "Only the table in rows 3-6 was read"),
+    ([NAMES, ["Huế", 4000, 5]], "**10,000**", "4 rows"),    # the same columns again
+])
+def test_the_second_table_of_a_csv_file(below, total, note):
+    """Nobody can choose a range in a CSV file. So the first table counts, and the answer says so."""
+    text = ask(csv([TITLE, [], NAMES, *MONTHS, [], *below]), "Report.csv", operation="total", column="Doanh thu")
+    assert total in text and note in text, text
 
 
 FORMULAS = [["Hàng", "SL", "Giá", "Tiền"], ["Bút", 10, 5000, "=B2*C2"], ["Vở", 4, 12000, "=B3*C3"], ["Tổng", None, None, "=SUM(D2:D3)"]]

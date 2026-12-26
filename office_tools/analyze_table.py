@@ -149,10 +149,8 @@ def _sheets(name, data, text, area=None, selected=None):
                 wb.close()
             return out
         rows, eu = _rows_from_csv(decode_text(data))
-        filled = [row for row in rows if any(map(str.strip, row))]
-        if len(filled) < len(rows):
-            rows = _only_table(rows) or filled
-        return [("", rows, "eu" if eu else "")]
+        rows, note = _csv_table(rows)
+        return [("", rows, ";".join(x for x in ("eu" if eu else "", note) if x))]
     # extracted text, as the web client attaches it
     if ext in ("xlsx", "xlsm") or text.startswith("## Sheet: "):
         out = []
@@ -185,6 +183,22 @@ def _only_table(rows, merged=()):
     found = _area.area(rows, merged)
     if found and found.rows and "" not in found.names and not found.note and _area.single(rows, found):
         return [found.names] + [[rows[i][c] if c < len(rows[i]) else None for c in found.columns] for i in found.rows]
+
+
+def _csv_table(rows):
+    """(the table of a CSV file, a note). Nobody can choose a range there, so of two different tables the first one counts."""
+    lines = [i for i, row in enumerate(rows) if any(map(str.strip, row))]
+    if len(lines) == len(rows):
+        return rows, ""
+    if table := _only_table(rows):
+        return table, ""
+    filled = [rows[i] for i in lines]
+    first = _area._only_table(filled, lines)
+    kept = {id(row) for row in first}
+    lines = [i + 1 for i in lines if id(rows[i]) in kept]
+    if first[_area.header(first)] in [row for row in filled if id(row) not in kept]:   # the same columns again
+        return filled, ""
+    return first, f"Only the table in rows {lines[0]}-{lines[-1]} was read"
 
 
 def load_table(ctx, file=None, sheet=None, area=None, header_rows=1) -> Table:
@@ -604,6 +618,8 @@ def md_table(header, rows):
 
 def analyze(args, ctx):
     op = str(args.get("operation") or "describe").lower().strip()
+    if op == "total" and args.get("by") not in (None, "", args.get("column")):  # small models ask for a total "by" a column
+        op = "group"
     t = load_table(ctx, args.get("file"), args.get("sheet"),args.get("range"),int(args.get("header_rows",1)))
     if t.note.startswith("INCOMPLETE"):
         return t.note + " No complete result can be reported."
