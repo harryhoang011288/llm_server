@@ -2567,15 +2567,22 @@ def test_plan_editor_approval_and_modes(browser, make_server):
     ready(pg)
     setting(pg, "answers")
     assert pg.input_value("#planningMode") == "auto"
+    assert pg.locator('[data-view="answers"] select, [data-view="answers"] input').evaluate_all(
+        "fields => fields.map(f => f.id)") == ["planningMode", "reviewPlan", "backgroundRuns"]
+    pg.check("#reviewPlan")
     pg.select_option("#planningMode", "fast")
-    assert pg.is_disabled("#reviewPlan")
+    assert pg.is_hidden("#reviewPlan") and pg.is_hidden("#planRetention")
+    assert pg.is_visible("#backgroundRuns")
     close_settings(pg)
-    send(pg, "Compare apples and pears")
+    with pg.expect_request("**/app/v1/chat/completions") as request:
+        send(pg, "Compare apples and pears")
+    assert not {"plan_checkpoint", "plan_specialists", "plan_preview"} & request.value.post_data_json.keys()
     assert pg.locator(".taskPlan:visible").count() == 0
     assert len(server.engine_requests()) == 1
     setting(pg, "answers")
     pg.select_option("#planningMode", "standard")
-    pg.check("#reviewPlan")
+    assert pg.is_visible("#reviewPlan") and pg.is_checked("#reviewPlan")
+    assert pg.is_visible("#planRetention")
     close_settings(pg)
     pg.fill("#input", "Any news?")
     pg.press("#input", "Enter")
@@ -2789,8 +2796,6 @@ def test_pause_cancel_step_and_resume_after_reload(browser, make_server, fake_se
     setting(pg, "answers")
     pg.select_option("#planningMode", "standard")
     close_settings(pg)
-    pg.evaluate("document.getElementById('planTokens').value = '400'")
-    pg.evaluate("document.getElementById('planSeconds').value = '60'")
     # Keep the first transport open long enough to pause after the plan frame.
     pg.evaluate("""() => {
         const original = window.fetch;
@@ -2809,7 +2814,8 @@ def test_pause_cancel_step_and_resume_after_reload(browser, make_server, fake_se
         pg.fill("#input", "Any news on llama.cpp?")
         pg.keyboard.press("Enter")
     body = req.value.post_data_json
-    assert body["plan_checkpoint"] and body["plan_seconds"] == 60 and body["plan_tokens"] == 400
+    assert body["plan_checkpoint"] and body["plan_specialists"]
+    assert "plan_seconds" not in body and "plan_tokens" not in body
     panel = pg.locator(".taskPlan").last
     search = panel.locator('li:has-text("Find release news")')
     search.locator("summary").click()
@@ -2940,7 +2946,7 @@ def test_office_extended_browser(browser, make_server, tmp_path):
     exercise_catalog(browser, server, tmp_path, ocr_available=bool(shutil.which("tesseract") or os.name == "nt"))
 
 
-def test_specialist_roles_and_opt_out(browser, make_server):
+def test_specialist_roles_and_saved_opt_outs(browser, make_server):
     s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
     pg = page(browser, s, width=375)
     ready(pg)
@@ -2954,16 +2960,23 @@ def test_specialist_roles_and_opt_out(browser, make_server):
     trail = panel.locator(".planRoles")
     assert trail.is_visible() and "Analyst (local)" in trail.text_content()
     assert "Reviewer" in trail.text_content() and panel.evaluate("p=>p.scrollWidth<=p.clientWidth")
-    setting(pg, "answers")
-    pg.select_option("#planningMode", "fast")
-    assert not pg.locator("#specialistSetting").is_visible()
-    pg.select_option("#planningMode", "auto")
-    pg.uncheck("#planSpecialists")
+    # Preferences set in an older browser version. Retired limits must never block a send.
+    pg.evaluate("""() => {
+        localStorage.setItem("llm_plan_specialists", "off");
+        localStorage.setItem("llm_keep_plan", "off");
+        localStorage.setItem("llm_planSeconds", "1801");
+        localStorage.setItem("llm_planTokens", "400");
+    }""")
     pg.reload()
     ready(pg)
+    setting(pg, "answers")
+    assert pg.is_hidden("#planRetention")
+    close_settings(pg)
     with pg.expect_request("**/app/v1/chat/completions") as req:
         send(pg, q)
-    assert not req.value.post_data_json["plan_specialists"]
+    body = req.value.post_data_json
+    assert not body["plan_specialists"] and not body["plan_checkpoint"]
+    assert "plan_seconds" not in body and "plan_tokens" not in body
     assert not pg.errors
 
 
@@ -2988,7 +3001,9 @@ def test_background_run_reconnects_after_reload(browser, make_server):
     s = make_server("--model", "echo")
     pg = page(browser, s)
     ready(pg)
-    pg.evaluate("document.getElementById('backgroundRuns').checked = true")
+    setting(pg, "answers")
+    pg.check("#backgroundRuns")
+    close_settings(pg)
     with pg.expect_request("**/app/v1/runs"):
         pg.fill("#input", "hello " * 35)
         pg.press("#input", "Enter")
@@ -2997,6 +3012,7 @@ def test_background_run_reconnects_after_reload(browser, make_server):
     ready(pg)
     pg.wait_for_function("!controller && !!current?.messages.at(-1)?.answer && !current._dirty")
     assert pg.evaluate("current.messages.at(-1).answer") == "You said: " + ("hello " * 35).strip()
+    assert pg.is_checked("#backgroundRuns")
     assert s.get("/health").json()["served"] == 1
     assert not pg.errors
 

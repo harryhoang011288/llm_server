@@ -125,13 +125,9 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
         file_ids: chatFileIds(chat),
         max_tokens: maxOverride || parseInt($("maxTokens").value) || 4096,
     };
-    if (!cont && planning !== "fast") {
-      request.plan_checkpoint = !!recovery || $("keepPlan").checked;
-      request.plan_specialists = m.useSpecialists = recovery?.previous.useSpecialists ?? $("planSpecialists").checked;
-      for (const [id,key] of [["planSeconds","plan_seconds"],["planTokens","plan_tokens"]]) {
-        if (!$(id).checkValidity()) throw new Error("Check the time and token limits in Settings.");
-        if ($(id).value) request[key] = Number($(id).value);
-      }
+    if (!cont && !reconnect && planning !== "fast") {
+      request.plan_checkpoint = !!recovery || planCheckpoints;
+      request.plan_specialists = m.useSpecialists = recovery?.previous.useSpecialists ?? specialistRoles;
       if (recovery) request.resume_plan = recovery.command;
     }
     if (review) {

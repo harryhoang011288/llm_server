@@ -240,24 +240,11 @@
           <p id="planningHint" class="note"></p>
           <section class="cells">
             <label class="row"><span>Edit and approve before running</span><input type="checkbox" class="switch" id="reviewPlan"></label>
-            <label class="row" id="specialistSetting"><span>Use specialist roles for complex requests
-              <small id="specialistHint">Uses the same model. Analysis can add one extra pass.</small></span>
-              <input type="checkbox" class="switch" id="planSpecialists" checked aria-describedby="specialistHint"></label>
             <label class="row"><span>Keep working when I leave this chat
               <small>Reopen the chat to catch up. Background events are saved for up to 24 hours.</small></span>
               <input type="checkbox" class="switch" id="backgroundRuns"></label>
           </section>
-          <details id="planLimits" class="more">
-            <summary>Recovery and limits</summary>
-            <section class="cells">
-              <label class="row"><span>Enable pause and recovery
-                <small>Keep up to 32 plans and tool results per account for 24 hours on this server.</small></span>
-                <input type="checkbox" class="switch" id="keepPlan" checked></label>
-              <label class="row"><span>Seconds</span><input type="number" id="planSeconds" min="1" max="1800" placeholder="No limit"></label>
-              <label class="row"><span>Tokens</span><input type="number" id="planTokens" min="32" max="65536" placeholder="No limit"></label>
-            </section>
-            <p class="note">Per planned run, including draft and review. Fast replies skip these limits.</p>
-          </details>
+          <p id="planRetention" class="note" hidden>To let you resume work, the server keeps up to 32 plans and their tool results per account for 24 hours.</p>
         </div>
 
         <div data-view="style" data-title="Instructions and style" hidden>

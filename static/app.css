@@ -375,7 +375,7 @@ footer::before { content: ""; position: absolute; inset: -18px 14px 0 0; z-index
 #cancelEdit { font-size: inherit; color: var(--accent); }
 #input { display: block; width: 100%; min-height: 44px; max-height: 220px; padding: 10px 12px 6px; border-radius: 20px; background: none; outline: none; font-size: 1rem; line-height: 1.5; resize: none; }
 #form .tools { display: flex; align-items: center; gap: 4px; }
-#send { order: 9; margin-left: 4px; }
+#send { order: 9; margin-left: 4px; gap: 0; } /* The zero-size label still counts as a flex item. */
 #micBtn { margin-left: auto; }
 #micBtn[hidden] + #send { margin-left: auto; }
 .tools .round { width: max(var(--hit), 36px); height: max(var(--hit), 36px); color: var(--muted); }
