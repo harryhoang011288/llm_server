@@ -352,7 +352,8 @@ operation. The language, style and filter parsers use normalized English or Viet
 cues and retain original identifiers and values. A formula assignment needs an explicit
 destination. Grouped calculations and exports share the typed predicate parser in
 `office_excel_filters.py`, with the words for a comparison and for rows to leave out from
-`office_comparisons.py`. A CSV file takes the same filters. The words for an order come from `office_sorting.py`. A plain group total or mean on a fully shown upload can
+`office_comparisons.py`. A CSV file takes the same filters. The words for an order come from `office_sorting.py`. Values and
+headers of several words get their quotation marks from the attached table (`office_values.py`: Thành phố là Hà Nội). A plain group total or mean on a fully shown upload can
 still use normal chat’s table helper. Filtered groups stay in the Office planner.
 Single-sheet calculations can evaluate supported arithmetic with the bounded Excel
 reader. Direct MCP clients still opt in to arithmetic explicitly.
@@ -2894,7 +2895,7 @@ each with its own temporary folder, and replace external systems with fakes:
 | `test_report_tables.py` | Reports with titles, total rows and formulas: sums count nothing twice, dates keep their look, words sort in Vietnamese order, new files get real sums |
 | `test_real_excel.py` | Edits of workbooks as Excel and LibreOffice save them, and the saved results of their formulas |
 | `test_typed_tables.py` | Dates and amounts that a table holds as text: the same totals, groups, filters and order in the table tool and the Office steps |
-| `test_office_comparisons.py`, `test_office_sorting.py` | Every way to say a comparison, an order or rows to leave out, in both languages |
+| `test_office_comparisons.py`, `test_office_sorting.py`, `test_office_values.py` | Every way to say a comparison, an order or rows to leave out, in both languages; values of several words |
 | `test_install_settings.py` | What an update keeps in `config.json`: the rules, and each installer's own step |
 | `test_docs.py` | The areas in CLAUDE.md, sections and links in the documents, and that every file says what it is |
 | `test_vision_file.py` | Which vision file belongs to a model, switching to a text-only model, and what both installers do with it on an update |

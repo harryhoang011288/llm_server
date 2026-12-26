@@ -149,7 +149,7 @@ def row_comparison(question, headers=()):
         elif op in ("eq", "ne", "contains"):
             if not re.match(r"\s*(?:[,.!?;]|$|(?:and|or|in|into|as|then|from|to|rồi|và|hoặc|thành|nhé|trong)\b)",
                             masked[m.end():], re.I):
-                raise ValueError("Please quote the complete filter value.")
+                raise ValueError("Put the whole value in quotation marks, for example \"Hà Nội\".")
         if op == "eq" and (suffix := re.match(r"\s+or (less|more|fewer)\b", tail, re.I)):
             op = "gte" if suffix[1].casefold() == "more" else "lte"
             tail = tail[suffix.end():]
