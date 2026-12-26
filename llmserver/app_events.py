@@ -39,13 +39,17 @@ def sse(data):
     return "data: " + encode(data) + "\n\n"
 
 
+def waiting_for_input(event):
+    return event.get("stage") == "waiting" or event.get("assessment", {}).get("state") == "waiting"
+
+
 class Outcome:
     """Finishing an SSE stream does not imply the requested task was solved."""
     def __init__(self):
         self.status = "completed"
 
     def observe(self, frame):
-        if frame.get("stage") == "waiting":
+        if waiting_for_input(frame):
             self.status = "waiting_input"
         elif self.status == "completed" and (frame.get("stage") == "budget" or
                 frame.get("finish_reason") == "length" or

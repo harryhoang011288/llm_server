@@ -9,7 +9,7 @@ import httpx
 from .builtin_tools import calculate
 from .office_intent import action_text
 from .plan_evidence import evidence_report
-from .plan_requirements import requirements
+from .plan_requirements import format_validator, requirements, strict_json, web_intent
 from .tool_routing import _latest
 
 
@@ -78,7 +78,9 @@ def clarification(prompt):
 
 
 class AnswerCheck:
-    def __init__(self, prompt, calculator):
+    def __init__(self, prompt, calculator, response_format=None):
+        self.response_format = response_format if (response_format or {}).get("type") != "text" else None
+        self.validate = format_validator(self.response_format)
         self.prompt = prompt if isinstance(prompt, str) else ""
         self.requirements = requirements(self.prompt)
         self.expected = arithmetic(prompt) if calculator else None
@@ -106,14 +108,15 @@ class AnswerCheck:
         event = piece.get("search", {})
         self.files.extend(f["name"] for f in event.get("files", []) if f.get("name") and f.get("url"))
         name = event.get("tool") or event.get("kind")
+        goal = f"{name}#{event['step_id']}" if event.get("step_id") else name
         if event.get("status") == "error":
-            self.failed.add(name)
+            self.failed.add(goal)
         elif event.get("status") == "done":
-            self.failed.discard(name)
+            self.failed.discard(goal)
             if event.get("outcome") == "insufficient":
-                self.missing.add(name)
-            elif event.get("retry"):
-                self.missing.discard(name)
+                self.missing.add(goal)
+            elif event.get("retry") or event.get("step_id"):
+                self.missing.discard(goal)
             if event.get("summary"):
                 self.results.append(event["summary"][:350])
                 if name == "convert_units" and " = " in event["summary"]:
@@ -124,8 +127,16 @@ class AnswerCheck:
                 self.sources[row["n"]] = row.get("passage", "")
 
     def format_requested(self):
-        return self.ranking is not None or self.percentage is not None or self.units or self.requirements.parts or re.search(r"\b(json|bullets?|gạch đầu dòng|sections?|mục|headings?|tiêu đề|"
+        return self.response_format or self.ranking is not None or self.percentage is not None or self.units or self.requirements.parts or re.search(r"\b(json|bullets?|gạch đầu dòng|sections?|mục|headings?|tiêu đề|"
                          r"cite|trích dẫn|sources?|nguồn|in vietnamese|in english|bằng tiếng)\b", self.prompt, re.I)
+
+    def conforms(self, text):
+        if not self.response_format:
+            return True
+        try:
+            return self.validate is not None and self.validate(strict_json(text))
+        except (ValueError, RecursionError, ArithmeticError):
+            return False
 
     def conflicts(self):
         """Only compare explicit, same-key measurements across different sources."""
@@ -145,6 +156,8 @@ class AnswerCheck:
         if "<think>" in text:
             return []
         notes = []
+        if not self.conforms(text):
+            notes.append("Could not verify the requested JSON response format.")
         if self.ranking and re.sub(r"\s*,\s*", ",", text.strip()) != self.ranking:
             notes.append("Ranking mismatch. Check label order against the supplied numeric values.")
         if self.percentage and text.strip() != self.percentage:
@@ -181,7 +194,7 @@ class AnswerCheck:
         _, flags = evidence_report(self, text)
         notes.extend(flags)
         if not self.looked:
-            if re.search(r"\b(?:search the web|look up online|cite (?:your |the )?sources|tìm trên web|trích dẫn nguồn)\b", prompt):
+            if web_intent(prompt) == "required" or re.search(r"\b(?:cite (?:your |the )?sources|trích dẫn nguồn)\b", prompt):
                 notes.append("No sources were retrieved for the requested lookup.")
             return notes
         if not self.sources:
@@ -228,14 +241,15 @@ def visible_answer(text):
     return "" if "<think>" in body else body
 
 
-def _generate(backend, cancel, messages, budget, charge):
+def _generate(backend, cancel, messages, budget, charge, response_format=None):
     """Review and repair never receive tools. Do not publish a partial or malformed second pass."""
     parts, finish, invalid = [], None, False
     if cancel.is_set():
         return ""
     try:
         for part in backend.stream(messages, cancel, max_tokens=budget, temperature=0,
-                                   template_kwargs={"enable_thinking": False}):
+                                   template_kwargs={"enable_thinking": False},
+                                   **({"response_format": response_format} if response_format else {})):
             if cancel.is_set():
                 return ""
             if isinstance(part, str):
@@ -299,6 +313,8 @@ def check_answer(check, backend, cancel, draft, deep, messages, budget, charge, 
     visible = visible_answer(draft)
     attempted = corrected = False
     warnings = check.report(draft)
+    if check.response_format and check.validate is None:
+        repair = False
     if repair and visible and len(visible) <= 12000 and not cancel.is_set():
         clean = visible
         if check.expected is not None and any(n.startswith("Calculation mismatch.") for n in warnings):
@@ -337,8 +353,8 @@ def check_answer(check, backend, cancel, draft, deep, messages, budget, charge, 
                                + repair_guidance(check, problems) + " Review findings: " + " ".join(warnings) +
                                " Saved files: " + json.dumps(check.files[:16], ensure_ascii=False))
                 candidate = _generate(backend, cancel, [*messages, {"role": "assistant", "content": visible},
-                                      {"role": "user", "content": instruction}], min(budget, 4096), charge)
-                if candidate and len(candidate) <= 12000 and not cancel.is_set():
+                                      {"role": "user", "content": instruction}], min(budget, 4096), charge, check.response_format)
+                if candidate and len(candidate) <= 12000 and not cancel.is_set() and check.conforms(candidate):
                     yield {"stage": "rechecking"}
                     flags = _review(check, backend, cancel, candidate, charge, plan) if deep else []
                     if flags is not None:

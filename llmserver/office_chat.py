@@ -89,6 +89,7 @@ class OfficeChat:
     clarify = False
     advanced = None
     chosen = ""
+    tables = named = ()  # What the attached tables show, and the values of them that the request names
     menu = rule = action = sheets = None  # No rule fits: the model picks from the menu, or the rule's reading step runs.
     spent = None  # Tokens another choice already used
     stages = ()  # A direct single-tool selection can run without a compiled plan.
@@ -118,6 +119,7 @@ class OfficeChat:
         instance = cls()
         instance.menu, instance.rule, instance.files, instance.tools = menu, rule, files, tools
         instance.use(user, messages, attached)
+        instance.tables = attached_tables(messages, files)
         return instance
 
     def use(self, user, messages, attached):
@@ -224,7 +226,8 @@ class OfficeChat:
                 files = []
         named = [f for f in files if mentions_file(scope, f["name"])]
         # Workflows can refer to one file by name and several others by format.
-        stages = [(follow[0],)] if follow else route(text, {ext(f) for f in named or files}, {ext(f) for f in files})
+        rows = None if follow or len(named or files) != 1 else office_values.rows(request_parts(request_text(messages))[1], attached_tables(messages, named or files))
+        stages = [(follow[0],)] if follow else [("data_filter",)] if rows else route(text, {ext(f) for f in named or files}, {ext(f) for f in files})
         if not stages:
             return None
         # Never substitute a different action for an unavailable requested operation.
@@ -244,7 +247,7 @@ class OfficeChat:
         # The request selects the steps and their inputs. The model still sees the facts stated before it.
         instance.background, instance.question = request_parts(question)
         if (len(stages) == 1 and stages[0][0] in ("excel_batch", "excel_inspect", "data_analyze", "data_filter")
-                and (advanced := follow or office_excel.parse(
+                and (advanced := follow or rows or office_excel.parse(
                     instance.question, xlsx=any(ext(f) == "xlsx" for f in instance.files)))
                 and advanced[0] == stages[0][0]):
             instance.advanced = advanced
@@ -342,6 +345,8 @@ class OfficeChat:
                 self.sheets = [{"sheet": "", "first_30_headers": headers}]
         schema, bound = office_menu.spec(self.action, self.sheets, self.question)
         bound["file_id"] = file["id"]
+        if "conditions" in schema["properties"]:
+            self.named = office_values.named(self.question, self.tables, [h for s in self.sheets for h in s.get("first_30_headers", [])])[0]
         if not schema["properties"]:
             args, bound = self.build_action({}, bound)
             bound.update(args)
@@ -351,6 +356,9 @@ class OfficeChat:
     def build_action(self, args, bound):
         """The operation's arguments: from the action's fields, and the rest."""
         known = {k: v for k, v in bound.items() if k == "sheet" or k in self.action.fields}
+        for header in {h for h, _ in self.named}:       # half of what was asked would look like all of it
+            if sum(h == header for h, _ in self.named) > sum(c["column"] == header for c in {**args, **known}.get("conditions", ())):
+                raise ValueError("Name each condition with its column, for example: " + " and ".join(f"{h} is {v}" for h, v in self.named) + ".")
         return (office_menu.build(self.action, {**args, **known}, self.sheets),
                 {k: v for k, v in bound.items() if k not in known})
 

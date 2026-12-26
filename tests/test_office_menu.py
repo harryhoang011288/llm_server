@@ -152,10 +152,10 @@ def test_rows_that_should_go_are_not_the_ones_that_stay(ask, worker, name, data,
             book_.active.append(row)
         book_.save(made)
         data = made.getvalue()
-    model = Model("drop_rows", column="Department", comparison="equal", value="North")
+    model = Model("drop_rows", conditions=[dict(column="Department", comparison="equal", value="North")])
     done = ask(prompt, model, (name, data))
     assert [[str(v) for v in row] for row in book(worker[0], done.files[0]).active.values] == [["Department", "Revenue"], ["South", "20"]]
-    assert "drop_rows: remove or leave out" in model.asked[0][0][0]["content"] and "value: North" in done.text
+    assert "drop_rows: remove or leave out" in model.asked[0][0][0]["content"] and "Department is North" in done.text
 
 
 @pytest.mark.parametrize("prompt", ["Export the unpaid orders to Excel", "Save only the orders from the north to a new Excel file", "Xuất các đơn chưa thanh toán ra Excel",
@@ -164,6 +164,29 @@ def test_rows_of_an_attached_table_are_picked_and_not_typed_again(prompt):
     ruled, menu = reached(prompt, ["xlsx"])
     assert "excel_create" not in ruled and "data_filter" in ruled | menu
     assert reached("Create an Excel file with the columns Name and Total and 3 rows", ["xlsx"])[0] == {"excel_create"}
+
+
+def test_several_conditions_are_never_half_done(ask, worker):
+    from openpyxl import Workbook
+    book_, made = Workbook(), io.BytesIO()
+    table = [["City", "Status", "Amount"], ["Huế", "Paid", 9], ["Huế", "Unpaid", 6_000_000], ["Vinh", "Unpaid", 7_000_000], ["Huế", "Unpaid", 5]]
+    for row in table:
+        book_.active.append(row)
+    book_.save(made)
+    text = '<file name="Orders.xlsx">\n## Sheet: Sheet\n' + "\n".join("\t".join(map(str, row)) for row in table) + "\n</file>\n\n"
+    where = lambda column, comparison, value: dict(column=column, comparison=comparison, value=value)
+    prompt = text + "Export the unpaid orders over 5 million from Huế to Excel"
+    good = Model("keep_rows", conditions=[where("Status", "equal", "Unpaid"), where("City", "equal", "Huế"), where("Amount", "greater", "5 million")])
+    done = ask(prompt, good, ("Orders.xlsx", made.getvalue()))
+    assert [list(row) for row in book(worker[0], done.files[0]).active.values] == [table[0], table[2]] and "City is Huế" in done.text
+    half = Model("keep_rows", conditions=[where("Amount", "greater", "5000000")])
+    assert not ask(prompt, half, ("Orders.xlsx", made.getvalue())).files and "Name each condition with its column" in str(half.asked[-1])
+
+
+def test_a_rank_needs_a_word_for_it():
+    """Asked for the orders over 5 million, the 4B saved the 100 largest."""
+    for prompt, offered in (("Lấy các đơn trên 5 triệu lưu ra file Excel", False), ("Lấy 5 đơn lớn nhất lưu ra file Excel", True), ("Save the top 3 orders as Excel", True)):
+        assert ("top_rows" in office_menu.offered([{"name": "Orders.xlsx"}], ALL, prompt)) == offered
 
 
 @pytest.mark.parametrize("prompt", ["Give me a file with the 2 lowest Revenue", "Cho tôi file 2 dòng có Revenue thấp nhất"])

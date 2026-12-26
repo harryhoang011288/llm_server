@@ -426,7 +426,8 @@ function assistantBubble(m, i) {
       const action = m.status === "waiting_approval" ? "approve" : m.status === "failed" ? "retry" : "resume";
       const label = {approve:"Approve run", resume:"Resume run", retry:"Retry run"}[action];
       acts.appendChild(btn(label, () => recoverRun(m, action)));
-    } else if (m.planId && (!m.finish || ["length","stopped","paused","error"].includes(m.finish))) {
+    } else if (m.planId && (!m.finish || ["length","stopped","paused","error"].includes(m.finish)
+               || m.assessment?.steps?.some(step => step.state === "partial" && step.coverage?.next_part))) {
       acts.appendChild(btn("Resume plan", () => changePlan(m, "resume"), "Reuse completed work"));
     } else if (m.finish === "length" || m.finish === "stopped")
       acts.appendChild(btn("Continue", () => continueLast(m), "Continue this reply"));

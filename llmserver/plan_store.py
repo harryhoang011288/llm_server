@@ -11,8 +11,8 @@ import time
 import uuid
 
 from . import state as shared
-from .chat_tools import about, reads
-from .plan_execution import LOCAL, Step, level
+from .chat_tools import LOOKUPS, about, reads
+from .plan_execution import LOCAL, Step, level, subject
 from .tool_contract import ToolProtocolError
 
 
@@ -101,9 +101,10 @@ class Checkpoint:
         self.locked = set()
         self.cancelled = set()
         self.graph = None
+        self.bullets = 0
 
     def save(self):
-        self.store.save(self.token, self.owner, dict(scope=self.scope,
+        self.store.save(self.token, self.owner, dict(scope=self.scope, bullets=self.bullets,
                         steps=[asdict(s) for s in self.graph.steps], locked=sorted(self.locked),
                         cancelled=sorted(self.cancelled), records=self.records))
 
@@ -117,8 +118,13 @@ class Checkpoint:
             self.save()
 
     def result(self, step, event, content, *, office_data=None):
-        if step.state == "done":
-            self.records[step.id] = dict(event=event, text=str(content)[:6000], ts=time.time())
+        if step.state in ("done", "partial"):
+            ts = time.time()
+            if step.coverage and (prior := self.records.get(step.id)):
+                ts = prior["ts"]  # continuing a read cannot refresh the oldest evidence
+                event = {**event, "results": (prior["event"]["results"] + event["results"])[-8:]}
+                content = prior["text"][:3000] + "\n" + str(content)
+            self.records[step.id] = dict(event=event, text=str(content)[:6000], ts=ts)
             if office_data is not None:  # bounded, structured inputs for a later Office step
                 self.records[step.id]["office_data"] = office_data
         self.save()
@@ -131,6 +137,7 @@ class Checkpoint:
         data = self.store.read(self.token, self.owner)
         if data["scope"] != self.scope:
             raise ToolProtocolError("The request, files or document access changed. Start a new plan.")
+        self.bullets = data.get("bullets", 0)
         self.records = data["records"]
         self.locked, self.cancelled = set(data["locked"]), set(data["cancelled"])
         graph.steps = [Step(**row) for row in data["steps"]]
@@ -147,8 +154,11 @@ class Checkpoint:
             self.cancelled.add(selected.id)
             invalid.add(selected.id)
         for s in graph.steps:
-            if s.id in self.records and not self.fresh(s):
-                invalid.add(s.id)
+            if s.id in self.records:
+                if s.tool in LOOKUPS and not s.subject:  # checkpoints saved before lookup keys
+                    s.subject = subject(self.records[s.id]["event"].get("query", ""))
+                if not self.fresh(s):
+                    invalid.add(s.id)
             if s.tool in ("answer", "verify"):
                 invalid.add(s.id)
         # A two-query web lookup shares one evidence record. Expiration or
@@ -160,8 +170,12 @@ class Checkpoint:
         for s in sorted(graph.steps, key=lambda x: level(x.tool)):
             if any(p.id in invalid for p in graph.prerequisites(s.tool)):
                 invalid.add(s.id)
+            if s.id not in invalid and s.coverage and s.id in self.records and s.state != "done":
+                s.state = "pending"
+                continue
             if s.id in invalid or s.state != "done":
                 self.records.pop(s.id, None)
+                s.coverage = None
                 if s.id in self.cancelled:
                     s.state = "skipped"
                 elif s.id in self.locked:

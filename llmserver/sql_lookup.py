@@ -458,11 +458,14 @@ class Lookup:
             return source.header[named[0]]
         if amounts(named) and func != "count":
             return source.header[amounts(named)[0]]
+        own = amounts(source.own())
+        meant = _question.amount(self.asked, [source.fields[i].column.name for i in own])
+        if not func and args["operation"] == "group" and meant is not None and not _question.counts(self.asked):
+            return source.header[own[meant]]        # the revenue by month, not the number of bills
         if func not in ("sum", "average"):
             return None
-        own = amounts(source.own())
-        if len(own) == 1:
-            return source.header[own[0]]
+        if len(own) == 1 or meant is not None:
+            return source.header[own[meant or 0]]
         if own:
             raise ValueError(f'name the amount in column, such as "column": "{source.header[own[0]]}". Amounts: ' + ", ".join(source.header[i] for i in own[:20]))
         raise ValueError(f"{source.name} has no amounts to add up. Tables: " + ", ".join(short_names(source.by_id.values()).values()))
@@ -639,8 +642,9 @@ class Lookup:
         self.bare(func, i)
         text = f"{self.head(count)}\n\n{what}: **{self.figure(func, i, value) or 'none'}**"
         own = self.amounts(self.source.own())
-        if i is None and not self.args.get("function") and len(own) == 1:      # asked for "the total" only
-            text += f"\nsum of {self.source.header[own[0]]}: **{self.say(self.measured('sum', own[0])[0]) or 'none'}**"
+        meant = _question.amount(self.asked, [self.source.fields[n].column.name for n in own])
+        if i is None and not self.args.get("function") and (len(own) == 1 or meant is not None):      # asked for "the total" only
+            text += f"\nsum of {self.source.header[own[meant or 0]]}: **{self.say(self.measured('sum', own[meant or 0])[0]) or 'none'}**"
         return text
 
     @property
@@ -740,6 +744,8 @@ class Lookup:
             self.save([title, what, counted], [[name(r[0]), cell_of(r[1]), r[2]] for r in rows], groups)
         self.cut_off(by, period)
         self.bare(func, i)
+        if not period and len(shown) > 2 and _question.order(self.asked) == ("desc" if self.descending else "asc") and shown[0][1] is not None:
+            self.notes.append(f"the {'highest' if self.descending else 'lowest'} is {name(shown[0][0])}, {self.figure(func, i, shown[0][1])}")      # it stands first, but the 4B once took the eighth
         # How many rows is said once, and not for the lines of bills: small models take 370 lines for 370 bills.
         lines = any(self.source.by_id[link.table].links for link in self.source.table.links)
         width = 2 if i is None or lines and func != "average" else 3

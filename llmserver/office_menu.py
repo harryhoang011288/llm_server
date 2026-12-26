@@ -38,6 +38,28 @@ def _change(**item):
     return {"changes": [item]}
 
 
+SCALES = {"k|nghìn|ngàn|thousand": 3, "tr|triệu|m|million": 6, "bn|tỷ|tỉ|billion": 9}
+
+
+def _amount(value):
+    """5000000 for 5 triệu. The file's columns take it from there."""
+    for words, zeros in SCALES.items():
+        if m := re.fullmatch(rf"[$€£₫]?\s*(\d{{1,6}})(?:[.,](\d{{1,2}}))?\s*(?:{words})(?:\s*(?:đ|₫|vnd|đồng|dollars?|usd))?", value.strip(), re.I):
+            return m[1] + (m[2] or "").ljust(zeros, "0")
+    return value
+
+
+def _rows(args, **more):
+    """The filter for the rows that fit. Several values of one column are alternatives, conditions on several columns hold together."""
+    conditions = args["conditions"]
+    columns = [c["column"] for c in conditions]
+    either = len(columns) > 1 and len(set(columns)) == 1 and all(c["comparison"] in ("equal", "contains") for c in conditions)
+    if len(set(columns)) > 1 and any(columns.count(c["column"]) > 1 and c["comparison"] in ("equal", "contains") for c in conditions):
+        raise ValueError("Ask for this in two steps: first the rows with one of several values, then the other condition.")
+    filters = [{"column": c["column"], "operator": COMPARE[c["comparison"]], "value": _amount(c["value"]) if c["comparison"] in ("greater", "at least", "less", "at most") else c["value"]} for c in conditions]
+    return {"query": {"kind": "filter", "filters": filters, "match": "any" if either else "all", **more}}
+
+
 def _format(args):
     name = args["column"]
     where = {"columns": name.upper()} if re.fullmatch(r"[A-Za-z]{1,2}", name) else {"column": name}
@@ -59,6 +81,9 @@ VIETNAMESE = {
     "fill_form": "dien form", "edit_slide": "sua slide", "slide_notes": "ghi chu slide",
     "zip_files": "nen file",
 }
+CONDITIONS = {"type": "array", "minItems": 1, "maxItems": 4, "description": "The rows that are named. One entry for each condition, and two for two cities.", "items": {
+    "type": "object", "additionalProperties": False, "required": ["column", "comparison", "value"],
+    "properties": {"column": HEADER, "comparison": {"type": "string", "enum": list(COMPARE)}, "value": _text("One value to compare with")}}}
 ACTIONS = {
     "remove_empty_rows": Action("remove or delete the empty rows", XLSX, "excel_batch", {},
                                 lambda a: _change(kind="remove_rows", rows="empty")),
@@ -68,13 +93,10 @@ ACTIONS = {
                         {"column": HEADER, "descending": {**FLAG, "description": "true for newest, largest or Z first"}},
                         lambda a: _change(kind="sort_rows", **a)),
     "keep_rows": Action("filter: save, export or keep only the rows where a column matches a value, such as one city, customer or status", XLSX | {"csv", "tsv"}, "data_filter",
-                        {"column": HEADER, "comparison": {"type": "string", "enum": list(COMPARE)}, "value": _text("The value to compare with")},
-                        lambda a: {"column": a["column"], "operation": COMPARE[a["comparison"]], "value": a["value"]}),
+                        {"conditions": CONDITIONS}, _rows),
     # Its own action, because small models forget to turn the comparison round, and then save the rows that should go.
     "drop_rows": Action("remove or leave out the rows where a column matches a value, and save the others", XLSX | {"csv", "tsv"}, "data_filter",
-                        {"column": HEADER, "comparison": {"type": "string", "enum": list(COMPARE)}, "value": _text("The value of the rows to remove")},
-                        lambda a: {"query": {"kind": "filter", "exclude": True, "filters": [
-                            {"column": a["column"], "operator": COMPARE[a["comparison"]], "value": a["value"]}]}}),
+                        {"conditions": CONDITIONS}, lambda a: _rows(a, exclude=True)),
     "top_rows": Action("save only the few rows with the highest or lowest values in a column, such as the 10 largest", XLSX | {"csv", "tsv"}, "data_filter",
                        {"column": HEADER, "descending": {**FLAG, "description": "true for the highest, largest or newest"},
                         "count": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "How many rows to keep"}},
@@ -223,6 +245,8 @@ def offered(files, tools, request=""):
             menu.pop("keep_rows", None)
         elif re.search(rf"\b(?:{PICKS_ROWS})\b", text):
             menu.pop("drop_rows", None)
+    if text and named_order(request) is None and not re.search(r"\b(?:top|first|last|bottom|đầu|cuối)\b", text):
+        menu.pop("top_rows", None)      # "over 5 million" is no rank
     return menu
 
 
@@ -281,6 +305,8 @@ def spec(action, sheets, request=""):
             return {"type": "string", "enum": headers} if headers else _text("Exact column header")
         if field == COLUMN:
             return {"type": "string", "enum": list(dict.fromkeys(headers + letters))} if letters else _text("Column letter or header")
+        if "properties" in field:
+            return {**field, "properties": {k: real(v) for k, v in field["properties"].items()}}
         return {**field, "items": real(field["items"])} if "items" in field else field
 
     props, required = {}, []
@@ -314,6 +340,8 @@ def build(action, args, sheets):
 
 def summary(args):
     """The fields the model filled in, for the message under the new file."""
+    if conditions := args.get("conditions"):
+        args = {**args, "conditions": [f"{c['column']} {'is' if c['comparison'] == 'equal' else c['comparison']} {c['value']}" for c in conditions]}
     shown = [f"{key.replace('_', ' ')}: {', '.join(map(str, value)) if isinstance(value, list) else value}"
              for key, value in args.items() if isinstance(value, (str, int, float, list)) and str(value)
              and key not in ("file_id", "file_ids", "filename")]

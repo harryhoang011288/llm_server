@@ -29,7 +29,12 @@ function planningStats(box, modes, info) {
     ["Escalated to Deep", m => m.escalated || "—"],
     ["Planning", m => ms(m.planning_ms)],
     ["First token", m => ms(m.first_ms)],
-    ["Total time", m => ms(m.total_ms)]
+    ["First draft", m => ms(m.draft_ms)],
+    ["First final text", m => ms(m.final_ms)],
+    ["First final text p95", m => ms(m.p95_final_ms)],
+    ["Generated tokens", m => m.generated_tokens ?? "—"],
+    ["Total time", m => ms(m.total_ms)],
+    ["Total time p95", m => ms(m.p95_total_ms)]
   ]) {
     const row = table.insertRow();
     row.insertCell().textContent = label;
@@ -39,7 +44,7 @@ function planningStats(box, modes, info) {
       cell.textContent = value(modes[mode]);
     }
   }
-  box.append(table, info("Last 128 chats per mode since startup · Median times · First token includes queue time."),
+  box.append(table, info("Last 128 chats per mode since startup · Medians unless marked p95 · Times include queueing. First token includes visible web drafts."),
     info("Complete means a finished reply with no unresolved checks. Evidence flags indicate possible unsupported claims. " +
       "Use the bilingual benchmark to measure accuracy."));
 }
