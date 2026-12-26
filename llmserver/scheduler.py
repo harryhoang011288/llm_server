@@ -158,6 +158,11 @@ class Scheduler:
         return len(self._queue)
 
     @property
+    def waiting_bytes(self):
+        """Include a background submission while its journal transaction is in flight."""
+        return sum(t.size for t in self._queue) + sum(t.size for t in self._booked)
+
+    @property
     def held(self):
         return len(self.restart.waiters) if self.restart else 0
 
@@ -406,7 +411,7 @@ class Scheduler:
                and sum(t.owner == ticket.owner for t in (*self._queue, *self._booked)) > self.max_queue - waiting)
         if full or own:
             raise self._refusal("owner" if own else "capacity")
-        if must_wait and sum(t.size for t in (*self._queue, *self._booked)) + ticket.size > WAITING_BYTES:
+        if must_wait and self.waiting_bytes + ticket.size > WAITING_BYTES:
             raise self._refusal("bytes")
 
     async def stream(self, messages: List[dict], **opts):

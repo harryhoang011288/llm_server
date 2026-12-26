@@ -97,7 +97,7 @@ and Windows Server: weekly, and when installer files change), `newest.yml` and `
 - **Request path**: middleware `guard` → `Auth.allowed()` sets `request.state.user/client/via`
   (`local` = loopback without forwarding headers and not cross-site = admin; `key`; `session`) → admin-only check
   (`ADMIN_PATHS`, KB mutations; keys never pass) → endpoint → `enforce()` member limits →
-  `GenerationService` → scheduler (`max_queue` 64 → 503) → worker thread runs the
+  `GenerationService` → scheduler (`max_queue` 96 → 503) → worker thread runs the
   backend (or `stream_with_tools` when Web/Docs/Tools or app tools are on) → SSE; `rec()` logs usage per user.
 - Backends yield **str** pieces plus **dict** metadata (`usage`, `tokens_per_second`,
   `finish_reason`, `tool_calls`, `search`). Reasoning is normalized to `<think>…</think>`;

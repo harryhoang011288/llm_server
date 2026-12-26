@@ -520,7 +520,7 @@ Each flag can also be set with an environment variable (`LLM_` plus the name in 
 | `--config` | | Settings file. `accounts.db` is stored next to it |
 | `--kb-dir`, `--models-dir`, `--log-dir`, `--stats-db` | | Data folders |
 | `--api-key` | none | Legacy shared key (prefer per-app keys) |
-| `--max-queue` | 64 | Waiting requests before HTTP 503 (0 allows only immediate starts) |
+| `--max-queue` | 96 | Waiting places shared across callers (0 allows only immediate starts) |
 | `--auto-ctx` | off | Cap context at startup using free GPU memory and retry smaller sizes on allocation failures. |
 | `--adaptive-draft` | off | Tune the draft token count through idle engine reloads. |
 | `--adaptive-gpu` | off | Adjust the admission limit in response to GPU memory pressure. |
@@ -641,6 +641,15 @@ The [Responses API guide](TECHNICAL.md#stateless-responses) covers structured
 output, streaming, function calls and limitations.
 
 ## Sending bursts from one application
+
+The server queues bursts automatically. No client changes are needed for a
+burst that fits the available waiting places, memory and request deadlines.
+By default, one caller can queue 49 requests when no one else is waiting.
+An explicit `max_queue` in an installed server's `config.json` stays in effect
+after an update. Check `max_queue` at `/health` to see the effective limit.
+Longer queues do not increase model throughput.
+
+### Optional client limit for larger bursts
 
 Share a single `PacedClient` from the source checkout across the asyncio workers
 that send to one server. It keeps at most eight HTTP calls in flight, including
@@ -792,7 +801,7 @@ the newest one pauses until another has ended, and goes on by itself. The schedu
 context while a larger one waits. The larger request then keeps priority. Estimates
 can differ from the engine’s actual token count.
 
-By default, **2 replies are generated at once** with a **16K** shared context. That's the recommended setting for an 8 GB GPU like the RTX 3070. Further requests wait in a queue (up to 64, then "Server busy"). In the chat page, the admin can set **Settings > Performance > Replies at once** to 1, 2, 3, 4, 6 or 8, and change the **Context size**. The command-line equivalents are `--parallel` and `--ctx`, stored in `config.json` as `parallel` and `ctx`.
+By default, **2 replies are generated at once** with a **16K** shared context. That's the recommended setting for an 8 GB GPU like the RTX 3070. Up to 96 requests can wait across callers. One caller can occupy up to 49 waiting places when the queue starts empty. Other callers and the memory limit can reduce that number. In the chat page, the admin can set **Settings > Performance > Replies at once** to 1, 2, 3, 4, 6 or 8, and change the **Context size**. The command-line equivalents are `--parallel` and `--ctx`, stored in `config.json` as `parallel` and `ctx`.
 
 - With more than one, llama-server runs that many slots with a **unified KV cache** (`-np N --kv-unified`). The context becomes one shared pool: a single conversation can still use all of it, but several long conversations at the same time can run out.
 - Everybody gets a turn: each account in the page and each app key counts on its own. An app that sends many

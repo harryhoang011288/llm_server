@@ -36,7 +36,7 @@ SETTINGS = [
     Setting("host", "127.0.0.1", None),
     Setting("port", 8000, None, int),
     Setting("max_tokens", 1024, "Default reply length limit", int),
-    Setting("max_queue", 64, "Max requests waiting before new ones get HTTP 503", int),
+    Setting("max_queue", 96, "Max waiting requests across callers (0 for immediate starts only)", int),
     Setting("device", "gpu", "cpu = no GPU: the engine runs on the processor (same as --gpu-layers 0)", choices=("gpu", "cpu")),
     Setting("gpu_layers", -1, "Model layers to put on the GPU (-1 = all)", int, engine=("chat", "embed")),
     Setting("gpus", None, "One engine on each of these GPUs, by their numbers in nvidia-smi, e.g. 0,1. The model must fit "

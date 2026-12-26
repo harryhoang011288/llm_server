@@ -118,6 +118,33 @@ def test_places_in_the_line_are_shared():
     asyncio.run(run())
 
 
+def test_background_bookings_share_the_burst_owners_limit():
+    async def run():
+        s = make(max_queue=96, parallel=1)
+        crowd = Crowd(s)
+        crowd.ask("sender")
+        for _ in range(45):
+            crowd.ask("sender", size=100)
+        await settle()
+        assert s.waiting == 45
+        booked = [Ticket("sender", "background", size=250) for _ in range(4)]
+        for ticket in booked:
+            s.reserve_run(ticket)
+        assert s.waiting_bytes == 5500
+        with pytest.raises(QueueFull) as exc:
+            s.reserve_run(Ticket("sender", "background"))
+        assert exc.value.reason == "owner"
+        s.check_capacity(Ticket("someone else"))
+        s.unreserve_run(booked.pop())
+        s.check_capacity(Ticket("sender"))
+        for ticket in booked:
+            s.unreserve_run(ticket)
+        await crowd.close()
+        assert not s.waiting_bytes and not s._booked
+
+    asyncio.run(run())
+
+
 def test_restart_queue_paces_an_entire_burst_then_returns_to_normal():
     async def run():
         s = make()
@@ -186,6 +213,35 @@ def test_big_pictures_in_the_line_are_limited(monkeypatch):
         await settle()
         assert isinstance(refused.exception(), QueueFull) and not small.done()
         await crowd.close()
+    asyncio.run(run())
+
+
+def test_utf8_waiting_budget_includes_pending_runs_and_releases_on_cancel(monkeypatch):
+    async def run():
+        prompt = "cà phê ☕"
+        size = len(prompt.encode("utf-8"))
+        assert request_size([{"content": [{"type": "text", "text": prompt}]}]) == size
+        monkeypatch.setattr(scheduler, "WAITING_BYTES", size + 20)
+        s = make(max_queue=96, parallel=1)
+        crowd = Crowd(s)
+        crowd.ask("busy")
+        await settle()
+        ticket = Ticket("job", "background", size=20)
+        s.reserve_run(ticket)
+        waiting = crowd.ask("other", size=request_size([{"content": prompt}]))
+        await settle()
+        assert s.waiting_bytes == size + 20
+        with pytest.raises(QueueFull) as exc:
+            s.check_capacity(Ticket("late", size=1))
+        assert exc.value.reason == "bytes"
+        waiting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
+        assert s.waiting_bytes == 20
+        s.unreserve_run(ticket)
+        assert not s.waiting_bytes
+        await crowd.close()
+
     asyncio.run(run())
 
 

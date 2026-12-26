@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A busy server now has 96 waiting places by default. One application can queue up to 49 requests while leaving room for others. Existing explicit queue limits and the 256 MiB waiting budget stay in effect.
+
 - Busy servers can defer a planned upgrade without interrupting replies. The installer keeps the API and proxy ports open, checks the replacement model with a short reply and releases queued calls gradually. The first update from an older server requires a quiet maintenance window.
 - Linux setup checks Python and listener conflicts before downloading. Updates preserve custom proxy ports. Keeping data during Linux uninstall now protects nested data and backups.
 

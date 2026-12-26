@@ -763,7 +763,7 @@ failed attempt. Names contain no member IDs, SQL, prompts or chat titles.
 From the repository root with development dependencies, run
 `python tools/load_peak.py --model /path/model.gguf --llama-server /path/llama-server --output peak.json`.
 Use a tool-capable model with enough free memory for two slots and 16K total context.
-The driver starts a temporary loopback gateway with 1,000 accounts and a queue of 64.
+The driver starts a temporary loopback gateway with 1,000 accounts and the server’s default queue of 96. Use `--queue 64` for the previous limit.
 It uses distinct members at 5, 10, 20, 30 and 50 arrivals spread over ten seconds
 and then synchronized. Each 20 requests includes ten saved chats, four calculator
 calls, three KB searches, two DOCX extractions and one summary. Office 503 responses
@@ -1889,6 +1889,32 @@ The driver stops on a wrong answer, an undrained queue, a database error or an u
 restart. Use the separate `--expect-overload` run with a small queue to exercise refusal.
 Synthetic short answers do not predict throughput for long generations.
 
+To check whether a queue grows under steady traffic, replace `--spread` with
+`--rate`. For example, run a single CPU slot for 30 minutes with arrivals
+every three seconds across 13 rotating accounts.
+
+```sh
+python tools/load_peak.py --model /path/model.gguf --llama-server /path/llama-server \
+  --cpu --threads 3 --ctx 8192 --parallel 1 --users 13 --rate 0.3333333333333333 \
+  --soak-minutes 30 --output steady.jsonl
+```
+
+This submits 600 mixed operations on a fixed schedule, with a fresh
+conversation for each chat. Requests may overlap. The driver does not retry
+or wait for a wave to drain. It stops at 100 outstanding calls to bound its
+own resources. Samples report arrivals, finished calls, correct answers,
+errors and monitor counters. The final line records each operation in
+submission order, launch delay, latency from scheduled arrival and a summary.
+Check launch delay to detect an overloaded test driver. Compare queue age,
+refusals, process memory, completed calls and p95/p99 for the same traffic.
+Retest with a different slot count separately from a queue change.
+
+For a staged rollout, check the effective `max_queue` at `/health` and
+compare with `--queue 64` in the isolated load test. An explicit value in
+`config.json` overrides the new default. To roll back, drain accepted work,
+restore the previous value and restart while idle. Keep the existing
+memory, model timeout and per-caller protections during the comparison.
+
 ### More than one engine
 
 `Scheduler.others` holds a `Place` for each engine that takes the overflow. A model round goes to the first engine if it
@@ -2086,9 +2112,9 @@ can revoke an individual key independently of its owner's sessions.
 | Mechanism | Detail |
 |---|---|
 | Slots | Weighted rotation with an event per waiter and a separate admission limit. The default is **2** and the options are 1/2/3/4/6/8. `LlamaServerBackend` and `EchoBackend` both run in parallel. |
-| Queue | Up to `--max-queue` (64) waiting requests, 256 MB together; beyond that `503 Server busy`. |
+| Queue | Up to `--max-queue` (96) waiting requests, 256 MiB together. Excess calls get `503 Server busy`. |
 | Who asks | An account in the page, each of its app keys, and its apps without a key take turns separately (`api_generation.way_in`). |
-| Share of the queue | Nobody may have more waiting requests than places are still free. One asker gets 33 of 64, a second one about half of the rest, and so on, so there is room for the next one. |
+| Share of the queue | Before admitting a waiter, compare the caller’s existing waiters with the remaining free places. Count background reservations too. An uncontested caller can queue 49 of 96 (33 with an explicit limit of 64). Other callers retain room and take turns. |
 | Refusal | `Retry-After` is the time in which half of the queue will have moved on, from the last 32 model rounds (1 to 60 s; the OpenAI library waits no longer). Web Chat honors the full delay with jitter for up to ten minutes. It reuses a foreground submission ID on reconnect. The journal blocks duplicate dispatch for an hour and clears the ID on explicit pre-generation refusals. |
 | Background work | Never holds the last place at the model when there are two or more, and has at most half of the seats (requests at work, below). |
 | Context | `-c ctx` is one pool; with parallel > 1 `--kv-unified` lets a single conversation use the full context, but simultaneous long conversations share it. A reply reserves its usual length, not `max_tokens` (below). Default 16K. Stored at 8 bits (`q8_0`, §11.1). |
@@ -2109,6 +2135,14 @@ occupied slots, queue depth and estimated tokens to explicit budgets. The defaul
 `predicted_late` only. Test predictions on the intended workload before setting
 `LLM_QUEUE_PREDICTION=enforce` to refuse projected misses early. Remove it to return to
 observation. See `queue_refusals` and `queue_oldest_seconds` at `/api/monitor`.
+
+Compare `waiting - restart_waiting + queue_reserved_places` with `max_queue`
+for ordinary admission. Reservations cover the short interval while a new
+background job commits. `queue_waiting_bytes` includes these reservations.
+`restart_waiting_bytes` tracks the separate restart buffer. Both count UTF-8
+text and image URL bytes. Measure process memory separately for overhead,
+tool schemas, active work and model memory. These gauges also appear at
+`/metrics` with the `llm_server_` prefix.
 
 Set per-workload budgets with `LLM_BACKGROUND_PROMPT_TOKENS` and
 `LLM_BACKGROUND_MAX_TOKENS`. Substitute `INTERACTIVE` or `SUMMARY` for the other
@@ -2181,9 +2215,11 @@ eight calls in flight and with `--uncapped`. For example, use
 and put `--uncapped` before the separator with a different report path.
 The probe offers four calls per second while the installer runs. It includes
 local waiting in the 60-second budget and counts local refusals after 64
-waiting calls. The uncapped control has a 256-thread safety ceiling.
-Compare the per-call outcomes and IDs. A partial stream, duplicate response ID,
-client timeout, refusal or failed installer fails the check.
+waiting calls in the paced run. Both Windows and Linux installer CI use
+`--uncapped` so the test driver's local queue cannot hide requests from
+the server. The 256-thread ceiling covers a full minute of arrivals plus
+the four final calls. Compare the per-call outcomes and IDs. A partial stream,
+duplicate response ID, client timeout, refusal or failed installer fails the check.
 
 Start with one producer group sharing the eight-call limit. Compare queue age,
 first text, completion and refusals with the same workload. Introduce optional
@@ -2717,7 +2753,7 @@ each has the option's name with underscores (`--max-queue` is `max_queue`).
 | `--stats-db` | `<log-dir>/stats.db` | |
 | `--api-key` | — | Legacy shared key (admin) |
 | `--password` | — | Sets the admin password at start |
-| `--max-queue` | 64 | Waiting requests before 503 |
+| `--max-queue` | 96 | Waiting places across callers, subject to owner and memory limits |
 | `--auto-ctx` | off | Use `--ctx` as a ceiling and reduce it when GPU memory is short at start |
 | `--auto-batch` | off | Choose prompt batches for the GPU at start |
 | `--batch-size`, `--ubatch-size` | engine tuning | Prompt batch sizes in tokens; give both or neither |
