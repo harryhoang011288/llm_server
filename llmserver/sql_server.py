@@ -450,8 +450,13 @@ class SqlServer:
         """The person or company of the picked tables that a web search would give away, None if there is none."""
         if not any(map(people, self.known)):
             return None
+        text = f"{search} {question}"[:2000]
         with self.asking() as (db, tables):
-            return next((n for n in db.names_in(tables, f"{search} {question}"[:2000]) if words(n) <= words(search)), None)
+            for name in db.names_in(tables, text):
+                parts = words(name)     # most of a name gives it away too: "Bãi Bằng Paper" of a company called Bãi Bằng Paper Ltd
+                if parts <= words(text) and len(parts & words(search)) > max(1, len(parts) / 2):
+                    return name
+        return None
 
     def status(self):
         """For the self-check: what is wrong with the connection, "" if nothing."""

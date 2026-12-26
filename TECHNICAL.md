@@ -1587,9 +1587,13 @@ their columns and links; from about 3,000 characters on, only the names, and `de
   (`Lookup.say()`), since the 4B made amounts a thousand times larger when it changed the commas itself. When not every group is shown,
   those that are get a total of their own. Notes under a result say what goes wrong otherwise: a quarter that the filter cuts off, bills
   counted without a look at their status, the way from a customer to the orders.
-- **Names stay inside:** a name that a filter found in a naming column (`Customers.Name`) isn't sent to a search engine in the same reply,
-  unless the member's words ask for the web (`ToolContext.inside`, `lookups.WebSearch`). The 4B searched the web for an employee's salary.
-  A search before the first question to the database isn't held back: the server doesn't know the name yet.
+- **Names stay inside:** the 4B searched the web for an employee's salary, often before it looked in the tables. So `WebSearch.known()`
+  (`lookups.py`) asks the database first (`SqlServer.knows()`): one `SELECT` over the columns that name people and companies (`people()`,
+  by the names of tables and columns), whether a full name of two words or more is in the search or the question. SQL Server compares
+  without accents and capitals, and the search is held back when it has most words of the name, in any order. The model reads why,
+  and to look with `query_database`. It goes out when the latest message asks for the web (`ASKED`), and when the database gives no answer
+  within `NAME_SECONDS`; it isn't asked again for `QUIET` seconds then, so that a server that is off doesn't slow down every search. For
+  somebody who may not ask the database nothing is checked, since a search held back would tell them that the name is in it.
 - **The login** is checked when it is saved and before every question (`Session.writes()`): a right on the server, the database or a picked table
   that isn't on the list of harmless ones (`READING`), or a role such as `db_datawriter`, refuses it. The rest is in depth: only picked
   tables are named, the transaction is rolled back, a question ends after 20 s, on SQL Server too, and waits 5 s at most for a lock.

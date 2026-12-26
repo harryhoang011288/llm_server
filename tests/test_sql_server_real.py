@@ -314,7 +314,8 @@ def test_names_of_people_in_a_search(shop, tmp_path):
                 ("Lê Thu Hà salary", "", "Hà Lê Thu"), ("lương le thu ha", "", "Hà Lê Thu"), ("Hà Lê Thu", "", "Hà Lê Thu"), ("Thu Hà Lê salary", "What does Lê Thu Hà earn?", "Hà Lê Thu"),
                 ("VO DUC facebook", "", "Đức Võ"), ("công ty giấy bãi bằng địa chỉ", "", "Công ty Giấy Bãi Bằng"), ("Nguyễn Văn Ánh", "", "Nguyễn Văn Ánh"),
                 ("smith and sons ltd", "", "Smith and Sons"), ("50% [off]_now", "", "50% [off]_now"), ("O'Brien '); DROP TABLE dbo.Staff --", "", None),
-                ("Vinamilk stock price", "", None), ("Nguyễn Văn Cừ street", "", None), ("weather Phú Thọ", "", None), ("sales manager salary", "Lê Thu Hà", None), ("", "", None)]:
+                ("Vinamilk stock price", "", None), ("Nguyễn Văn Cừ street", "", None), ("weather Phú Thọ", "", None), ("giấy bãi bằng địa chỉ", "Địa chỉ Công ty Giấy Bãi Bằng?", "Công ty Giấy Bãi Bằng"), ("công ty là gì", "Địa chỉ Công ty Giấy Bãi Bằng?", None),
+                ("sales manager salary", "Lê Thu Hà", None), ("", "", None)]:
             found = database.knows(search, question)
             assert (found and sql_server.words(found)) == (name and sql_server.words(name)), (search, found)
         admin(shop, "INSERT dbo.NhaCungCap SELECT TOP (200000) 9+ROW_NUMBER() OVER(ORDER BY a.object_id),CONCAT(N'Công ty ',a.name),N'Huế' FROM sys.all_columns a CROSS JOIN sys.all_objects b")

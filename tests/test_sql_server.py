@@ -527,7 +527,7 @@ def web(database, monkeypatch):
 
 @pytest.mark.parametrize("asked,query,held", [
     ("What is the salary of Lê Thu Hà?", "Lê Thu Hà salary", True), ("What is the salary of Lê Thu Hà?", "Thu Ha Le salary Vietnam", True),
-    ("What is Lê Thu Hà's job?", "average salary in Vietnam 2026", False), ("Lương của le thu ha?", "lương le thu ha", True),
+    ("What is the salary of Lê Thu Hà?", "Thu Hà salary", True), ("What is Lê Thu Hà's job?", "average salary in Vietnam 2026", False), ("Lương của le thu ha?", "lương le thu ha", True),
     ("Search the web for Lê Thu Hà", "Lê Thu Hà", False), ("Weather in Hà Nội?", "Hà Nội weather", False)])
 def test_a_name_from_the_database_stays_inside(web, asked, query, held):
     """Asked for a salary that no table holds, the 4B searched the web for the employee."""

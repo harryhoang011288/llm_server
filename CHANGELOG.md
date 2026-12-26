@@ -15,7 +15,7 @@
 - Answer questions from the live tables of a Microsoft SQL Server, in English and Vietnamese, and save the rows as an Excel file. An admin connects it in **Settings > SQL Server** and picks the tables. It only reads: the model can't write SQL, and a login that can change data is refused. Members can ask once you allow it for each of them.
 - Give better answers from SQL Server tables with a small model such as the 4B. It now knows the values of a column like Status, names people and products instead of their numbers, understands a quarter (2026-Q2, quý 2/2026), shows the newest rows first, and can leave parts of its question out. A Vietnamese question gets amounts written like 344.568.000.
 - Try a connection to the SQL Server once more when it breaks off. SQL Server Express closes a database that nobody uses.
-- Keep the names that a SQL Server question found, such as an employee's, out of web searches, unless somebody asks for one.
+- Keep the names of people and companies in the SQL Server tables, such as an employee's, out of web searches, unless somebody asks for one.
 - End no reply without a word after a tool brought a result. The model is asked once more for the answer.
 - Recognize more conversational Office requests in English and Vietnamese. Keep named files, row conditions, cell ranges, slide destinations and ordered PDF pages with the requested action. Ask for clarification when a calculation would drop a condition.
 - Preview filtered spreadsheet rows, calculate grouped projections and match unambiguous English and Vietnamese headers in read-only answers. Conflicting tool arguments are rejected before saving.
