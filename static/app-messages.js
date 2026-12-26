@@ -107,8 +107,11 @@ let opening = 0;
 function leaveChat() {
   closeFind();
   cancelListening();
+  stopReading();
   formatted = new WeakMap();
+  readButtons = new WeakMap();
   saveDraft();
+  endEdit();
   if (controller) { controller.detach = true; controller.abort(); }
   controller = null;
   setBusy(false);
@@ -181,6 +184,7 @@ function lastIndex(role) {
 
 function renderMessages() {
   const box = $("messages"), top = $("chat").scrollTop;
+  const refocus = taskProgress.rememberFocus(box);
   if (!$("findBar").hidden) scheduleFind();
   box.innerHTML = "";
   if (!current || !current.messages.length) {
@@ -190,6 +194,7 @@ function renderMessages() {
     if (current.memory && i === current.memory.upto) box.appendChild(memoryNote(current.memory));
     box.appendChild(m.role === "user" ? userBubble(m, i) : assistantBubble(m, i));
   });
+  refocus?.();
   if (followReply) scrollDown(); else $("chat").scrollTop = top;
 }
 
@@ -221,9 +226,16 @@ function userBubble(m, i) {
   const acts = document.createElement("div");
   acts.className = "actions";
   addTime(acts, m);
-  acts.appendChild(iconBtn("copy", "Copy", el => copyText(m.text, el)));
-  if (!controller && i === lastIndex("user")) acts.appendChild(iconBtn("pen", "Edit", editLast, "Edit and resend"));
-  if (!controller && i === current.messages.length - 1) acts.appendChild(iconBtn("retry", "Retry", retry));
+  if (m.text) acts.appendChild(iconBtn("copy", "Copy", el => copyText(m.text, el)));
+  if (!controller && !messageEdit && i === lastIndex("user")) acts.appendChild(iconBtn("pen", "Edit", editLast, "Edit and resend"));
+  if (!controller && !messageEdit && i === current.messages.length - 1) {
+    if (m._planCancelled) {
+      const notice = Object.assign(document.createElement("span"), {className:"stats", textContent:"Plan cancelled"});
+      notice.setAttribute("role", "status");
+      acts.append(notice);
+    }
+    acts.appendChild(iconBtn("retry", "Retry", retry));
+  }
   wrap.append(b, acts);
   return wrap;
 }
@@ -369,10 +381,15 @@ function assistantBubble(m, i) {
   acts.className = "actions";
   const stats = document.createElement("span");
   stats.className = "stats";
-  acts.append(iconBtn("copy", "Copy", el => copyText(m.answer, el)));
-  if (window.speechSynthesis) acts.appendChild(speakingMsg === m ? iconBtn("stop", "Stop", () => toggleRead(m), "Stop reading")
-    : iconBtn("speaker", "Read", () => toggleRead(m), "Read aloud"));
-  const last = !controller && i === current.messages.length - 1;
+  if (m.answer) acts.append(iconBtn("copy", "Copy", el => copyText(m.answer, el)));
+  if (m.answer && window.speechSynthesis) {
+    const read = btn("", () => toggleRead(m));
+    read.className = "act";
+    readButtons.set(m, read);
+    updateReadButton(m);
+    acts.append(read);
+  }
+  const last = !controller && !messageEdit && i === current.messages.length - 1;
   if (last && (!m.runId || !["paused","interrupted","failed","waiting_approval"].includes(m.status)))
     acts.appendChild(iconBtn("retry", "Retry", retry, "Generate a new answer"));
   if (!controller && m.answer) {
@@ -535,7 +552,7 @@ function showError(text, canRetry) {
   d.className = "error";
   d.setAttribute("role", "alert");
   d.append(icon("warn"), Object.assign(document.createElement("span"), { textContent: text }));
-  if (canRetry) d.appendChild(btn("Retry", () => { d.remove(); generate(); }));
+  if (canRetry) d.appendChild(btn("Retry", retry));
   $("messages").querySelector(".empty")?.remove();
   $("messages").appendChild(d); scrollDown();
 }
@@ -567,7 +584,23 @@ function setBusy(busy) {
   $("send").classList.toggle("primary", !busy);
 }
 
-let speakingMsg = null;
+let reading = null;
+let readButtons = new WeakMap();
+function updateReadButton(m) {
+  const button = readButtons.get(m);
+  if (!button) return;
+  const playing = reading?.message === m, label = playing ? "Stop" : "Read";
+  button.replaceChildren(icon(playing ? "stop" : "speaker"), label);
+  button.setAttribute("aria-label", label);
+  button.title = playing ? "Stop reading" : "Read aloud";
+}
+function stopReading() {
+  if (!reading) return;
+  const {message} = reading;
+  reading = null;
+  window.speechSynthesis.cancel();
+  updateReadButton(message);
+}
 function speechText(md) {
   return md.replace(/```[\s\S]*?```/g, " (code omitted) ")
     .replace(/`([^`]*)`/g, "$1")
@@ -588,18 +621,21 @@ function speechChunks(text) {  // long utterances get cut off in some browsers
 function toggleRead(m) {
   const synth = window.speechSynthesis;
   if (!synth) return;
-  if (speakingMsg === m) { synth.cancel(); speakingMsg = null; renderMessages(); return; }
-  synth.cancel();
+  const playing = reading?.message === m;
+  stopReading();
+  if (playing) return;
   const voice = synth.getVoices().find(v => v.voiceURI === $("voice").value);
   const chunks = speechChunks(speechText(m.answer || ""));
   if (!chunks.length) return;
-  speakingMsg = m;
+  const session = reading = {message:m};
+  updateReadButton(m);
   chunks.forEach((c, i) => {
     const u = new SpeechSynthesisUtterance(c);
     if (voice) { u.voice = voice; u.lang = voice.lang; }
     u.rate = parseFloat($("rate").value) || 1;
-    if (i === chunks.length - 1) u.onend = u.onerror = () => { if (speakingMsg === m) { speakingMsg = null; renderMessages(); } };
+    if (i === chunks.length - 1) u.onend = u.onerror = () => {
+      if (reading === session) { reading = null; updateReadButton(m); }
+    };
     synth.speak(u);
   });
-  renderMessages();
 }
