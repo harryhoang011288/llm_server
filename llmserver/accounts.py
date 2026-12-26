@@ -207,13 +207,15 @@ class Accounts:
     # ---- users
     COLS = ["id", "username", "role", "pw_hash", "created", "disabled", "limits", "token_version", "must_change",
             "second_step", "role_id"]
-    SELECT = f"SELECT {','.join(COLS)}, (SELECT r.name FROM roles r WHERE r.id = users.role_id) FROM users"
+    SELECT = (f"SELECT {','.join(COLS)}, (SELECT r.name FROM roles r WHERE r.id = users.role_id), "
+              "(SELECT r.manages FROM roles r WHERE r.id = users.role_id) FROM users")
 
     def _row(self, r) -> Optional[dict]:
         if not r:
             return None
-        u = dict(zip((*self.COLS, "role_name"), r))
+        u = dict(zip((*self.COLS, "role_name", "manages"), r))
         u["limits"] = {**DEFAULT_LIMITS, **json.loads(u["limits"] or "{}")} if u["role"] != "admin" else {}
+        u["manages"] = roles.managed(u["manages"])      # by its role; an admin manages everything without one
         u["disabled"] = bool(u["disabled"])
         u["must_change"] = bool(u["must_change"])
         u["second_step"] = bool(u["second_step"])   # only whether it's on: the secret stays here
@@ -243,7 +245,7 @@ class Accounts:
 
     @staticmethod
     def public(u: dict) -> dict:
-        return {k: u[k] for k in ("id", "username", "role", "role_id", "role_name", "created", "disabled", "limits")} | \
+        return {k: u[k] for k in ("id", "username", "role", "role_id", "role_name", "manages", "created", "disabled", "limits")} | \
                {"has_password": bool(u.get("pw_hash")), "must_change": bool(u.get("must_change")),
                 "second_step": bool(u.get("second_step"))}
 
@@ -259,9 +261,19 @@ class Accounts:
         if not isinstance(password, str) or len(password) < MIN_PASSWORD:
             raise ValueError(f"Passwords need at least {MIN_PASSWORD} characters")
 
+    def _in_reach(self, by: Optional[str], *role_ids):
+        """by: the member who manages these accounts, or None for an admin. Each account has to have, and to get, one of the
+        roles that this member's own role manages. Asked while the change is written: an account that was made an admin a
+        moment ago, or a member who has just lost the role, can't slip through."""
+        if by is not None:
+            mine = self.get(by)
+            if not mine or mine["disabled"] or not all(r in mine["manages"]["members"] for r in role_ids):
+                raise PermissionError("Your role doesn't manage this. Ask an admin.")
+
     def create(self, username: str, password: str, role: str = "member", limits: Optional[dict] = None,
-               role_id: Optional[str] = None) -> dict:
-        """role: the kind of account, admin or member. role_id: the named role of a member (roles.py), in place of limits."""
+               role_id: Optional[str] = None, by: Optional[str] = None) -> dict:
+        """role: the kind of account, admin or member. role_id: the named role of a member (roles.py), in place of limits.
+        by: see _in_reach. Whoever gets a password from another member chooses their own when they first sign in."""
         username = self.check_username(username)
         self.check_new_password(password)
         if role not in ("admin", "member"):
@@ -270,16 +282,19 @@ class Accounts:
             raise ValueError("An admin has no limits, and so no role")
         uid, pw_hash = uuid.uuid4().hex[:10], hash_password(password)
         with self.lock, self.db:
+            self._in_reach(by, role_id)
             if self.by_name(username):
                 raise ValueError("That username is taken")
             saved = roles.limits_for(self.db, role_id, limits) or json.dumps(clean_limits(None))
-            self.db.execute("INSERT INTO users (id, username, role, pw_hash, created, limits, role_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                            (uid, username, role, pw_hash, time.time(), saved, role_id))
+            self.db.execute("INSERT INTO users (id, username, role, pw_hash, created, limits, role_id, must_change) "
+                            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                            (uid, username, role, pw_hash, time.time(), saved, role_id, int(by is not None)))
         return self.get(uid)
 
     @_locked
-    def update(self, uid: str, **f) -> dict:
+    def update(self, uid: str, by: Optional[str] = None, **f) -> dict:
         u = self.get(uid)
+        self._in_reach(by, u and u["role_id"], *([f["role_id"]] if "role_id" in f else []))
         if not u:
             raise ValueError("User not found")
         sets, args = [], []
@@ -320,22 +335,28 @@ class Accounts:
         return roles.listing(self.db)
 
     @_locked
-    def save_role(self, rid: Optional[str], name=None, limits=None) -> dict:
+    def save_role(self, rid: Optional[str], name=None, limits=None, manages=None) -> dict:
         with self.db:
-            return roles.save(self.db, rid, name, limits)
+            return roles.save(self.db, rid, name, limits, manages)
 
     @_locked
     def delete_role(self, rid: str) -> dict:
         with self.db:
             return roles.delete(self.db, rid)
 
-    def set_password(self, uid: str, password: Optional[str]):
+    @_locked
+    def forget_collection(self, name: str):
+        with self.db:
+            roles.forget_collection(self.db, name)
+
+    def set_password(self, uid: str, password: Optional[str], by: Optional[str] = None):
         if password is not None:
             self.check_new_password(password)
         h = hash_password(password) if password else None
         with self.lock, self.db:
-            self.db.execute("UPDATE users SET pw_hash = ?, must_change = 0, token_version = token_version + 1 "
-                            "WHERE id = ?", (h, uid))
+            self._in_reach(by, (self.get(uid) or {}).get("role_id"))
+            self.db.execute("UPDATE users SET pw_hash = ?, must_change = ?, token_version = token_version + 1 "
+                            "WHERE id = ?", (h, int(by is not None), uid))
         u = self.get(uid)
         if u and u["id"] == self.admin()["id"] and self.config_path:
             def change(cfg):  # setup scripts look here to see if a password exists
@@ -357,9 +378,10 @@ class Accounts:
             self.db.execute("DELETE FROM chats WHERE user_id = ?", (uid,))
             self.db.execute("DELETE FROM users WHERE id = ?", (uid,))
 
-    def set_second_step(self, uid: str, saved: Optional[dict], sign_out=False):
+    def set_second_step(self, uid: str, saved: Optional[dict], sign_out=False, by: Optional[str] = None):
         """Turns the second sign-in step on (what second_step.start() returned) or off (None)."""
         with self.lock, self.db:
+            self._in_reach(by, (self.get(uid) or {}).get("role_id"))
             self.db.execute("UPDATE users SET second_step = ?, token_version = token_version + ? WHERE id = ?",
                             (json.dumps(saved) if saved else None, int(sign_out), uid))
 

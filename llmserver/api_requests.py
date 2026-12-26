@@ -9,7 +9,7 @@ from .tools import Tool
 
 
 def allowed_collections(u) -> List[str]:
-    """An admin may use all of them, a member the ones picked for them, or else the shared ones."""
+    """An admin may use all of them, a member the ones picked for them, or else the shared ones, and those their role manages."""
     found = shared.KB.collections() if shared.KB else []
     names = [c["name"] for c in found]
     if u["role"] == "admin":
@@ -17,7 +17,9 @@ def allowed_collections(u) -> List[str]:
     lim = u["limits"]
     if not lim.get("docs"):
         return []
-    return [c["name"] for c in found if (c["shared"] if lim.get("collections") is None else c["name"] in lim["collections"])]
+    own = u.get("manages", {}).get("documents", ())
+    return [c["name"] for c in found if c["name"] in own or
+            (c["shared"] if lim.get("collections") is None else c["name"] in lim["collections"])]
 
 
 def server_tools_for(user, wanted) -> List[Tool]:

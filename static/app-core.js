@@ -79,6 +79,8 @@ let me = null;           // {user: {username, role, limits}, local, usage_today}
 const setup = {};        // setup.known: resolved once the page has asked for the model, your account and your tools
 setup.known = new Promise(done => { setup.done = done; });
 const isAdmin = () => !!(me && me.user.role === "admin");
+// An admin, or a member whose role manages "documents" or "members". An app's key manages nothing.
+const canManage = what => isAdmin() || !!me?.user.manages?.[what]?.length && me.via !== "key";
 const lim = () => (me && me.user.role !== "admin" && me.user.limits) || {};
 let current = null;      // the open chat {id, title, updated, messages}
 let controller = null;   // AbortController while generating

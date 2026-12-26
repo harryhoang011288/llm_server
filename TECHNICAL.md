@@ -402,17 +402,20 @@ forwarding headers are believed.
 | Chat, Ollama, embeddings, files | ✓ | ✓ | ✓ (limits apply) |
 | Own chats (`/api/chats`), `/api/me` | ✓ | ✓ | ✓ |
 | Knowledge base: list, open file, search | ✓ all | ✓ all | Allowed collections only |
-| Knowledge base: create/share/upload/delete/reindex | ✓ | ✗ | ✗ |
+| Knowledge base: create, share and delete collections | ✓ | ✗ | ✗ |
+| Knowledge base: upload, delete and re-index documents | ✓ | ✗ | Collections that their role manages, not with a key |
 | Knowledge base: follow a folder | ✓ on the machine itself | ✗ | ✗ |
 | Models, downloads, Hugging Face search | ✓ | ✗ | ✗ |
-| Users, roles, keys, settings, connect info, remote info | ✓ | ✗ | ✗ |
+| Users: list, add, change | ✓ | ✗ | Members of the roles that their role manages, not with a key (§5.3) |
+| Users: delete, the admin log; roles, keys, settings, connect info, remote info | ✓ | ✗ | ✗ |
 | Monitor and `/metrics`, backups, self-check, turning tools on and off | ✓ | ✗ | ✗ |
 | Usage stats | All users | All users | Own usage only |
 
 Admin-only paths are enforced centrally in the middleware (`ADMIN_PATHS` =
 `/api/monitor`, `/metrics`, `/api/models`, `/api/downloads`, `/api/hf/`, `/api/settings`, `/api/remote`,
 `/api/connect`, `/api/keys`, `/api/users`, `/api/roles`, `/api/backups`, `/api/tools/`, `/api/selfcheck`, plus non-GET
-`/api/kb*`).
+`/api/kb*`). `MANAGER_PATHS` lists the few of these that a member can reach whose role manages documents or members. The
+endpoint then checks which collection or account it is.
 
 **Public paths** (no sign-in): `/login`, `/logout`, `/static/*`, `/manifest.webmanifest`, `/sw.js`
 (the page's own files and the home-screen app's manifest, icons and service worker; nothing private).
@@ -445,9 +448,26 @@ Admin-only paths are enforced centrally in the middleware (`ADMIN_PATHS` =
 - A request goes by the limits at the moment it arrives. After a change nobody signs in again, and a reply that is already
   being written ends with the access it began with.
 - Leaving a role, deleting it and an admin becoming a member again never add access: the copy stays as the account's own limits.
-- A role can't be combined with own limits (`400`), and an admin has none. A role holds no admin rights: `ADMIN_PATHS` asks for
-  the kind of account alone.
+- A role can't be combined with own limits (`400`), and an admin has none.
 - `/api/roles` refuses a limit it doesn't know and a value of the wrong kind. `/api/users` still reads both as before.
+
+**What a role manages** (`roles.manages`, JSON): `documents`, names of collections, and `members`, ids of roles. It is read
+with the account from its role and never copied. So it ends when the account leaves the role, and an older version gives it to
+nobody. It counts for the page, not for an app's key.
+
+- `documents`: upload, delete and re-index there, and search them, so the role needs `docs`. Creating, sharing and deleting a
+  collection and following a folder stay with admins. There is no limit on how much they add. Deleting a collection takes its
+  name out of every role, so a new one with the same name starts without managers.
+- `members`: list and add accounts with these roles, move them between these roles, rename and disable them, set a password and
+  turn off the second step. Never `role`, `limits` or a delete.
+- A role that manages members can't be in such a list (`change_manages()`), and leaves all lists when it starts to. So admins,
+  accounts with own limits, other managers and the manager's own account are out of reach without a rule for each.
+- `Accounts._in_reach()` asks this under the lock of the write, from the database. The answer at the door can be out of date: an
+  admin may have promoted that account in the meantime.
+- Whoever sets a password knows it. So `must_change` is on after a password from another member. A manager can still sign in as
+  a member of these roles and choose the password themselves. The Roles form and the README say so, and before an admin gives such an account
+  more, the user form asks for a new password.
+- `STARTERS` (`roles.py`) are offered in the page to start from. The server creates no role by itself.
 
 The gateway reserves messages, extras and token allowances before queueing. It
 serializes admission and settlement per account. Each round of inference, including
@@ -655,7 +675,10 @@ CREATE TABLE users (
   second_step TEXT,                  -- JSON: secret, last step used, recovery code hashes (added by ALTER TABLE)
   role_id TEXT                       -- the member's named role; limits is then a copy of the role's (added by ALTER TABLE)
 );
-CREATE TABLE roles (id TEXT PRIMARY KEY, name TEXT NOT NULL, limits TEXT NOT NULL, created REAL);   -- named roles (§5.3)
+CREATE TABLE roles (                 -- named roles (§5.3)
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, limits TEXT NOT NULL, created REAL,
+  manages TEXT NOT NULL DEFAULT '{}' -- JSON: {documents: [collections], members: [role ids]} (added by ALTER TABLE)
+);
 CREATE TABLE admin_log (n INTEGER PRIMARY KEY AUTOINCREMENT, t REAL, username TEXT, ip TEXT, action TEXT, about TEXT);
 CREATE TABLE login_failures (                    -- wrong passwords, for the lockout
   ip TEXT,                           -- the address, or password:<user id>, code:<user id>
@@ -1161,10 +1184,10 @@ An omitted, null or empty-string `format` leaves output unconstrained.
 | GET | `/api/chats?q=` | user | Own chat metadata and folder names. Optional q, folder (empty for unfiled) and favorites=true apply before the newest 500 limit. |
 | PATCH | `/api/chats` | user | 1–500 distinct ids plus folder (≤64 printable characters, empty to unfile) and/or boolean favorite. Atomic, 404 if any chat is unavailable. |
 | GET/PUT/DELETE | `/api/chats/{id}` | user | Full chat JSON. |
-| GET/POST | `/api/users` | admin | List (with usage, chat counts, roles, collections, default limits) / create `{username, password, role, limits}`, or `role_id` in place of `limits`. |
-| PATCH/DELETE | `/api/users/{id}` | admin | `{username?, limits?, role?, role_id?, disabled?, password?, second_step?: false}` / delete with chats, files, running replies and saved plans. Last admin protected. `role_id: null` takes a member out of their role (§5.3). |
-| GET/POST | `/api/roles` | admin | Named roles `{id, name, limits, created, members}` (`members` is a count) / add one `{name, limits?}`. Limits left out are those of a new member. |
-| PATCH/DELETE | `/api/roles/{id}` | admin | `{name?, limits?}`: limits left out stay as they are, and everyone in the role gets the result / delete it: its members keep its limits as their own. |
+| GET/POST | `/api/users` | admin; in part a role that manages members | List (with usage, chat counts, roles, collections, default limits) / create `{username, password, role, limits}`, or `role_id` in place of `limits`. For a manager: their accounts and roles alone / `{username, password, role_id}`, `403` for another role or field. |
+| PATCH/DELETE | `/api/users/{id}` | admin; PATCH in part a role that manages members | `{username?, limits?, role?, role_id?, disabled?, password?, second_step?: false}` / delete with chats, files, running replies and saved plans. Last admin protected. `role_id: null` takes a member out of their role (§5.3). A manager sends no `role` or `limits`, and gets `403` for an account out of reach. |
+| GET/POST | `/api/roles` | admin | Named roles `{id, name, limits, manages, created, members}` (`members` is a count) / add one `{name, limits?, manages?}`. Limits left out are those of a new member, and it manages nothing. |
+| PATCH/DELETE | `/api/roles/{id}` | admin | `{name?, limits?, manages?: {documents?, members?}}`: what is left out stays as it is, and everyone in the role gets the result / delete it: its members keep its limits as their own and manage nothing. |
 | GET | `/api/users/log?before=` | admin | The admin log (§5.8), newest first, 100 at a time: `{entries: [{n, t, username, ip, action, about}]}`. |
 | GET/POST | `/api/keys` | admin | List owner, prefix, permissions, limits, expiry and usage. Create `{name, user?, scopes?, limits?, expires_at?}` → `{name, key, user, username}`, key shown once. Only omission defaults to admin. Unknown and disabled owners return 400. |
 | DELETE | `/api/keys/{id}` | admin | Revoke. |
@@ -1184,13 +1207,13 @@ An omitted, null or empty-string `format` leaves output unconstrained.
 
 | Method | Path | Who | Description |
 |---|---|---|---|
-| GET | `/api/kb?collection=` | user | Collections and documents (filtered to allowed), `can_edit`, embeddings status. A document with scanned pages has `scans: {pages, read, failed}`, one with rows left out a `note`. A collection has `shared` and, for admins, `folder: {path, checked, files, waiting, skipped, skipped_names, problem}`. `can_watch`: this request may choose a folder. |
+| GET | `/api/kb?collection=` | user | Collections and documents (filtered to allowed), `can_edit`, `can_add` for each collection (whether you manage its documents), embeddings status. A document with scanned pages has `scans: {pages, read, failed}`, one with rows left out a `note`. A collection has `shared` and, for admins, `folder: {path, checked, files, waiting, skipped, skipped_names, problem}`. `can_watch`: this request may choose a folder. |
 | POST | `/api/kb/collections` | admin | `{name, shared?=false}` (letters, digits, space, `.`, `-`, max 40). |
 | PATCH | `/api/kb/collections/{name}` | admin | `{shared?, folder?}`. `folder`: full path or `null`, `403` unless the request comes from the machine itself. |
 | DELETE | `/api/kb/collections/{name}` | admin | Deletes files and index. A name that isn't a collection deletes nothing. |
-| POST | `/api/kb/upload` | admin | Multipart `collection`, `files[]`; same name replaces; returns `{added, errors}`. |
-| DELETE | `/api/kb/docs/{id}` | admin | |
-| POST | `/api/kb/docs/{id}/reindex` | admin | |
+| POST | `/api/kb/upload` | admin, or a role that manages the collection | Multipart `collection`, `files[]`; same name replaces; returns `{added, errors}`. |
+| DELETE | `/api/kb/docs/{id}` | admin, or a role that manages its collection | |
+| POST | `/api/kb/docs/{id}/reindex` | admin, or a role that manages its collection | |
 | GET | `/api/kb/file/{id}` | allowed users | Original file, inline. The id of a replaced document opens the current one of that name. |
 
 ### 7.5 Model manager
@@ -2690,6 +2713,7 @@ each with its own temporary folder, and replace external systems with fakes:
 | `test_chat.py` | Streaming, usage, continue (`length`), queue 503, parallel overlap, file extraction, CORS, embeddings, engine flags, vision routing, Ollama API, settings apply |
 | `test_auth.py` | PC-only default, password migration, sessions/sign-out, lockout (slow), keys, cross-site/DNS-rebinding refusal and key apps under CORS, member permissions and limits, collection filtering, private chats, disable/password change |
 | `test_roles.py` | Named roles: their rules, an update and a rollback, only admins manage them, and each limit of a role at every way in (the page, `/v1`, Ollama, `/mcp`), also while a reply is running |
+| `test_role_managers.py` | Roles that manage documents or members: what they can do, and every way to reach for more, by the page, a key and a change by an admin at the same moment |
 | `test_access.py` | Which addresses are for everybody; every other one must refuse members and apps' keys |
 | `test_second_step.py` | Authenticator codes against RFC 6238, codes and recovery codes that work once, sign-in with them, lockout, ways back in; the admin log: every admin endpoint has a name in it, what it says and what it must never hold |
 | `test_chat_search.py` | Words kept with every change, chats from older versions, pictures not searched, a slow search that holds nobody up |
@@ -3179,8 +3203,9 @@ CLAUDE.md has the short version.
 - **Defaults: 2 parallel replies, 16K context, unified KV** (`-np 2 --kv-unified`) so one
   conversation can still use the whole context. The queue rotates by workload and account.
 - **Limits enforced server-side**; hiding buttons in the UI is cosmetic.
-- **Named roles are for members** (§5.3): one role per member, no mix with own limits, and no admin rights in a role.
-- **Knowledge base edits admin-only**; keys can search but never modify, nor manage keys/users.
+- **Named roles are for members** (§5.3): one role per member and no mix with own limits. A role can manage documents or members
+  that an admin picked, and nothing else of the server.
+- **Knowledge base edits by admins, and by roles for the documents of picked collections**; keys can search but never modify, nor manage keys/users.
 - **Chat history on the server per account** (privacy on shared browsers, PC↔phone sync).
 - **SQL Server tables ship with the server** instead of as a file in the tools folder: the driver comes with the installer, the login has a
   settings page and a check of its rights, and members need a switch of their own (§9.5). The model fills in a form

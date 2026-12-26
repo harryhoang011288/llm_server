@@ -73,7 +73,7 @@ a change there (names in `llmserver/` stand without the folder):
 |---|---|---|
 | Start and settings | `llm_server.py` (entry point), `cli.py`, `settings.py`, `state.py`, `paths.py`, `server.py`, `measure.py` | `test_settings.py`, `test_units.py`, `test_reading_steps.py` |
 | Addresses (each `api_*.py` has `register(app, deps)`) | `api.py` (puts the app together), `api_*.py`, `app_events.py`, `ollama.py`, `response_*.py` | `test_api_*.py`, `test_access.py`, `test_response*.py`, `test_chat.py` |
-| Accounts and limits | `accounts.py`, `roles.py`, `second_step.py`, `scopes.py`, `quota.py`, `audit.py`, `stats.py` | `test_auth.py`, `test_roles.py`, `test_second_step.py`, `test_key_usage.py`, `test_quota.py` |
+| Accounts and limits | `accounts.py`, `roles.py`, `second_step.py`, `scopes.py`, `quota.py`, `audit.py`, `stats.py` | `test_auth.py`, `test_roles.py`, `test_role_managers.py`, `test_second_step.py`, `test_key_usage.py`, `test_quota.py` |
 | One reply and saved chats | `chat_service.py`, `generation.py`, `runs.py`, `turns.py`, `conversations.py`, `chat_*.py`, `tokens.py`, `verification.py`, `quality.py` | `test_chat*.py`, `test_generation*.py`, `test_context_size.py`, `test_app_runs.py`, `test_durability.py` |
 | The line for the model | `scheduler.py`, `admission.py`, `overflow.py`, `routing.py`, `workers.py`, `worker_job.py` | `test_load_policy.py`, `test_fair_line.py`, `test_shared_context.py`, `test_overflow.py`, `test_long_waits.py` |
 | Chat tools | `chat_tools.py`, `lookups.py`, `tool_*.py`, `tools.py`, `builtin_tools.py`, `table_scope.py`, `office_tools/*.py` | `test_chat_tools.py`, `test_tool*.py`, `test_office_tools.py`, `test_number_styles.py` |
@@ -209,6 +209,8 @@ and Windows Server: weekly, and when installer files change), `newest.yml` and `
 - **A new limit** for members goes into `NUMBERS`, `SWITCHES` or `LISTS` (`roles.py`), into the fields in `static/app-roles.js` and the
   table in TECHNICAL.md §5.3. Check it where the server acts, from the `limits` of the account that asks: a role's limits are there too.
   `tests/test_roles.py` tries each limit at every way in.
+- **Something else that a role can manage** goes into `MANAGES` (`roles.py`) and `MANAGER_PATHS` (`api_guard.py`). The endpoint checks
+  which one it is, and `tests/test_role_managers.py` tries to reach the others (TECHNICAL.md §5.3).
 - **A new setting** is one line in `SETTINGS` (`settings.py`); use `args.<name>`. The command line, `config.json`, the supervisor
   and, with `page=True`, the Settings page read that line. Describe it in TECHNICAL.md §16.
 - **A new Office step** is a function with `@tool` in `office_tools/_mcp_*.py`, whose signature and docstring apps see, and a row in

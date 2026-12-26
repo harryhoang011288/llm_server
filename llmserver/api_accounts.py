@@ -13,7 +13,7 @@ from typing import Optional
 from fastapi import HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 
-from . import state as shared
+from . import roles, state as shared
 from .accounts import Accounts, Auth, DEFAULT_LIMITS, LOCKOUT_SECONDS, MIN_PASSWORD, NO_PASSWORD, SESSION_DAYS, update_json, verify_password
 from .office_pool import FAMILIES
 from .paths import HERE
@@ -123,16 +123,32 @@ def register(app, deps):
         auth.accounts.delete_chat(user_of(request)["id"], cid)
         return {"ok": True}
 
+    def manager(request):
+        """The id of a member who manages others by their role, for `by` in accounts.py. None for an admin."""
+        owner_only(request)
+        u = user_of(request)
+        return None if u["role"] == "admin" else u["id"]
+
+    def only(by, body, *fields):
+        if by is not None and body.keys() - set(fields):
+            raise HTTPException(status_code=403, detail=f"Only an admin can set {', '.join(sorted(body.keys() - set(fields)))[:80]}")
+
     @app.get("/api/users")
-    def list_users():
+    def list_users(request: Request):
+        """A member who manages others sees these accounts and the roles to choose from, and nothing else of the server."""
+        mine = None if manager(request) is None else user_of(request)["manages"]["members"]
         out = []
         for u in auth.accounts.all():
+            if mine is not None and u["role_id"] not in mine:
+                continue
             x = Accounts.public(u)
             x["usage_today"] = usage_db.today(u["id"])
             x["chats"] = auth.accounts.chat_count(u["id"])
             out.append(x)
+        if mine is not None:
+            return {"users": out, "roles": [{"id": r["id"], "name": r["name"]} for r in auth.accounts.all_roles() if r["id"] in mine]}
         collections = shared.KB.collections() if shared.KB else []
-        return {"users": out, "roles": auth.accounts.all_roles(), "default_limits": DEFAULT_LIMITS,
+        return {"users": out, "roles": auth.accounts.all_roles(), "role_starters": roles.STARTERS, "default_limits": DEFAULT_LIMITS,
                 "collections": [c["name"] for c in collections], "shared_collections": [c["name"] for c in collections if c["shared"]],
                 "tools": [t["name"] for t in shared.TOOLS.listing() if t["requires"] != "database"] if shared.TOOLS else [],
                 "database": bool(shared.DATABASE and shared.DATABASE.ready),
@@ -140,9 +156,13 @@ def register(app, deps):
 
     @app.post("/api/users")
     def create_user(body: dict, request: Request):
+        by = manager(request)
+        only(by, body, "username", "password", "role_id")
         try:
             u = auth.accounts.create(body.get("username", ""), body.get("password", ""),
-                                     body.get("role", "member"), body.get("limits"), body.get("role_id"))
+                                     body.get("role", "member"), body.get("limits"), body.get("role_id"), by)
+        except PermissionError as e:
+            raise HTTPException(status_code=403, detail=str(e))
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
         request.state.about = f"{u['username']} ({u['role_name'] or u['role']})"
@@ -150,18 +170,21 @@ def register(app, deps):
 
     @app.patch("/api/users/{uid}")
     def update_user(uid: str, body: dict, request: Request):
-        old = auth.accounts.get(uid)
+        old, by = auth.accounts.get(uid), manager(request)
+        only(by, body, "username", "password", "role_id", "disabled", "second_step")
         if body.get("second_step") is False and uid == user_of(request)["id"]:
             raise HTTPException(status_code=400, detail="Turn off your own second step in Settings, with your password")
         try:
             fields = {k: body[k] for k in ("username", "limits", "role", "role_id", "disabled") if k in body}
             if body.get("password"):
                 Accounts.check_new_password(body["password"])   # all of it is saved, or nothing
-            auth.accounts.update(uid, **fields)
+            auth.accounts.update(uid, by, **fields)
             if body.get("password"):
-                auth.accounts.set_password(uid, body["password"])
+                auth.accounts.set_password(uid, body["password"], by)
             if body.get("second_step") is False:    # a member lost the phone and the recovery codes
-                auth.accounts.set_second_step(uid, None)
+                auth.accounts.set_second_step(uid, None, by=by)
+        except PermissionError as e:
+            raise HTTPException(status_code=403, detail=str(e))
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
         new = auth.accounts.get(uid)
