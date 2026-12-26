@@ -3,6 +3,7 @@
 The model fills in a form like the one of analyze_table and never writes SQL. The SELECT is put together here, from names
 that the database itself gave and with every value as a quoted parameter. So neither the model nor a text inside a table can
 make it do anything but read the tables that an admin picked."""
+import datetime as dt
 import re
 import unicodedata
 from collections import Counter
@@ -68,6 +69,16 @@ def number(text, name):
     if found is None:
         raise ValueError(f"{name} holds numbers, so compare it with a plain number, not {text!r}")
     return found
+
+
+def quarter(value):
+    """The first moment of 2026-Q2 or quý 2/2026, and that of the next quarter. None for anything else."""
+    text = folded(value)
+    m = re.fullmatch(r"(?P<y>\d{4})[ /.-]*(?:q|quy|quarter) ?(?P<q>[1-4])", text) or re.fullmatch(r"(?:q|quy|quarter) ?(?P<q>[1-4])[ /.-]*(?P<y>\d{4})", text)
+    if not m or not 1 <= (year := int(m["y"])) < 9999:
+        return None
+    n = int(m["q"])
+    return dt.datetime(year, 3 * n - 2, 1), dt.datetime(year + n // 4, 3 * n % 12 + 1, 1)
 
 
 class Select:
@@ -160,9 +171,9 @@ class Select:
 
     @staticmethod
     def span(name, value):
-        found = _date_span(value)
+        found = quarter(value) or _date_span(value)
         if not found:
-            raise ValueError(f"write dates for {name} as YYYY-MM-DD, or YYYY-MM for a month or YYYY for a year, not {value!r}")
+            raise ValueError(f"write dates for {name} as YYYY-MM-DD, or YYYY-MM for a month, YYYY-Q1 for a quarter or YYYY for a year, not {value!r}")
         return found
 
     def equal(self, name, kind, sql, value):
@@ -247,11 +258,29 @@ class Lookup:
             for condition in self.conditions:
                 self.select.add(*condition)
         self.where = f" where {where}" if self.conditions else ""
+        if args["operation"] == "group" and args.get("by") in (None, ""):
+            self.args = args = {**args, "by": self.grouping(args)}
         if args["operation"] in ("total", "group") and args.get("column") in (None, "", "*"):
             self.args = {**args, "column": self.amount(args)}
         self.limit = max(1, min(int(args.get("limit") or SHOWN), MOST))
         self.file = bool(args.get("excel"))
         self.descending = args.get("order") != "asc"
+
+    def dates(self):
+        """The columns of the filter that hold dates, and then those of the table."""
+        fields = self.source.fields
+        return [i for i in (*(c[0] for c in self.conditions), *self.source.own()) if fields[i].column.kind == "date"]
+
+    def grouping(self, args):
+        """The column to group by, when the model left it out: a date for a period, otherwise the first of columns."""
+        if args.get("period") and (found := self.dates()):
+            return self.source.header[found[0]]
+        for name in args.get("columns") or ():
+            with suppress(ValueError):
+                column = self.source.fields[i := self.source.find(name)].column
+                if column.kind != "number" or column.key:
+                    return self.source.header[i]
+        raise ValueError(f"by is missing: the column to group by. Columns: {', '.join(self.source.header[:40])}")
 
     def amount(self, args):
         """The column to add up, when the model gave it under columns or not at all. None to count rows."""
@@ -353,8 +382,6 @@ class Lookup:
 
     def group(self):
         func, i = self.args.get("function") or ("sum" if self.args.get("column") else "count"), self.column("column")
-        if self.args.get("by") in (None, ""):
-            raise ValueError("by is missing: the column to group by")
         by, across, period = self.column("by"), self.column("across"), self.args.get("period")
         if i is None and func != "count":
             raise ValueError(f"column is missing: which column to {func}? Columns: {', '.join(self.source.header[:40])}")
@@ -385,10 +412,27 @@ class Lookup:
         shown = rows[-self.limit:] if time else rows[:self.limit]
         if self.file:
             self.save([title, what, "rows"], [[name(r[0]), cell_of(r[1]), r[2]] for r in rows], groups)
-        text = f"{self.head(count)}\n\n" + md_table([title, what, "rows"], [[name(r[0]), self.figure(func, i, r[1]), f"{r[2]:,}"] for r in shown])
+        self.cut_off(by, period)
+        width = 3 if i is not None else 2       # how many rows is said once
+        text = f"{self.head(count)}\n\n" + md_table([title, what, "rows"][:width], [[name(r[0]), self.figure(func, i, r[1]), f"{r[2]:,}"][:width] for r in shown])
         if groups > len(shown):
             self.notes.append(f"showing {len(shown)} of {groups:,} groups")
         return text + (f"\n\nAll groups together: {text_of(total)}" if total is not None else "")
+
+    def cut_off(self, by, period):
+        """Says so when the filter leaves out a part of the first or the last month, quarter or year."""
+        if period not in ("month", "quarter", "year"):
+            return
+        for i, op, value in self.conditions:
+            if i != by or op not in ("<", "<=", ">", ">="):
+                continue
+            low, high = self.select.span(self.source.header[i], cleaned(value))
+            edge = high if op in (">", "<=") else low
+            whole = edge.day == 1 and edge.time() == dt.time() and (period == "month" or (edge.month - 1) % (3 if period == "quarter" else 12) == 0)
+            inside = edge if op[0] == ">" else edge - dt.timedelta(seconds=1)
+            if not whole and inside < dt.datetime.now():
+                name = {"month": f"{inside:%Y-%m}", "quarter": f"{inside.year}-Q{(inside.month + 2) // 3}", "year": f"{inside.year}"}[period]
+                self.notes.append(f"{name} isn't whole, because of where {self.source.header[i]} {op} {value}. For all of it, write {name} there")
 
     def pivot(self, keys, across, inner, outer, func, i, title, name, period):
         side, named = self.label(across)

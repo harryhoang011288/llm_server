@@ -268,6 +268,8 @@ def ask(client, messages):
             if not line.startswith("data: {"):
                 continue
             j = json.loads(line[6:])
+            if j.get("stage") in ("drafting", "recovering"):    # as the page does: what came before was a draft
+                text = ""
             if "error" in j:
                 text += f"\n[error: {j['error']}]"
             for choice in j.get("choices") or ():

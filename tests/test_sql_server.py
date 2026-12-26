@@ -258,7 +258,7 @@ class Sent:
 
     def rows(self, sql, params=()):
         self.sql.append(sql)
-        return [(None, 1, 1)] if "SUM(v),COUNT_BIG(*),COUNT_BIG(v)" in sql else [(0,)] if sql.startswith("SELECT COUNT_BIG(CASE") else []
+        return [(None, 1, 1)] if ",COUNT_BIG(*),COUNT_BIG(v) FROM (" in sql else [(0,)] if sql.startswith("SELECT COUNT_BIG(CASE") else []
 
 
 def looked_up(**args):
@@ -282,6 +282,29 @@ def test_an_amount_is_not_guessed():
     with pytest.raises(ValueError, match="Customers has no amounts to add up. Tables: Customers, Orders"):
         sql_lookup.Lookup(None, [CUSTOMERS, ORDERS], dict(operation="total", table="Customers", function="average"), None)
     assert "COUNT_BIG(v)" in looked_up(operation="total", table="Orders", function="count", columns=["OrderId"])[2][0]
+
+
+@pytest.mark.parametrize("args,by", [(dict(period="quarter"), "OrderDate"), (dict(columns=["CustomerId", "Total"]), "CustomerId"), (dict(columns=["Total", "Paid"]), "Paid")])
+def test_the_group_can_stand_in_the_wrong_place(args, by):
+    assert looked_up(operation="group", table="Orders", **args)[0].args["by"] == by
+
+
+def test_a_group_without_a_column_is_asked_back():
+    with pytest.raises(ValueError, match="by is missing"):
+        looked_up(operation="group", table="Orders", column="Total")
+
+
+@pytest.mark.parametrize("text,low,high", [("2026-Q2", "2026-04-01", "2026-07-01"), ("Q4 2026", "2026-10-01", "2027-01-01"), ("quý 3/2026", "2026-07-01", "2026-10-01"),
+                                           ("Quarter 1 2026", "2026-01-01", "2026-04-01"), ("2026-Q5", None, None), ("2026", None, None)])
+def test_a_quarter_in_a_filter(text, low, high):
+    found = sql_lookup.quarter(text)
+    assert found is None if low is None else [f"{d:%Y-%m-%d}" for d in found] == [low, high]
+
+
+def test_a_quarter_that_is_cut_off_is_named():
+    lookup = looked_up(operation="group", table="Orders", column="Total", period="quarter", where="OrderDate >= 2025-06-01 and OrderDate <= 2025-09-30")[0]
+    lookup.cut_off(lookup.source.find("OrderDate"), "quarter")
+    assert lookup.notes == ["2025-Q2 isn't whole, because of where OrderDate >= 2025-06-01. For all of it, write 2025-Q2 there"]
 
 
 def test_a_number_comes_with_its_name():

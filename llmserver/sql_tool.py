@@ -73,7 +73,8 @@ def tool():
         "Look up live figures and rows in the company's database (Microsoft SQL Server), read-only. Use it for every question about "
         "the tables below instead of guessing or adding up rows yourself. operation: total (one figure), group (a figure for each value "
         "of a column, or for each month), top (highest or lowest rows), rows (matching rows), describe (a table's columns with example "
-        "values: use it when you are unsure how a value is written). Amounts have no currency here, so don't add a sign such as $.",
+        "values: use it when you are unsure how a value is written). Amounts have no currency here, so don't add a sign such as $. "
+        "Never look on the web for this company's customers, staff, orders or sales.",
         {"type": "object", "properties": {
             "operation": {"type": "string", "enum": ["total", "group", "top", "rows", "describe"]},
             "table": {"type": "string", "description": "The table that has one row for each thing to count or add up"},
@@ -83,7 +84,7 @@ def tool():
             "period": {"type": "string", "enum": list(PERIODS), "description": "group: when 'by' is a date"},
             "across": {"type": "string", "description": "group: a second column, for a table with its values side by side"},
             "where": {"type": "string", "description": "Optional filter, e.g. Status = Paid and OrderDate >= 2026-01-01. A date can also be a "
-                                                       "month (2026-03) or a year. Also contains, in (A, B), is empty"},
+                                                       "month (2026-03), a quarter (2026-Q2) or a year. Also contains, in (A, B), is empty"},
             "order": {"type": "string", "enum": ["desc", "asc"]},
             "limit": {"type": "integer", "description": f"Rows or groups to show, default {SHOWN}, at most {MOST}"},
             "columns": {"type": "array", "items": {"type": "string"}, "description": "top, rows: the columns to show. Not for total or group"},

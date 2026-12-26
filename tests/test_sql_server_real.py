@@ -262,7 +262,7 @@ def test_groups(ask):
     assert cells(text)[1:3] == [["Đã giao", "1,234,567,892,623,456.78", "2"], ["Chờ", "1,000.1", "1"]]
     assert "All groups together: 1,234,567,892,624,466.88" in text and "5 rows" in text
     by_month = cells(ask(operation="group", table="Orders", by="OrderDate", period="month"))
-    assert by_month[1:] == [["2025-12", "1", "1"], ["2026-01", "2", "2"], ["2026-02", "1", "1"], ["2026-04", "1", "1"]]
+    assert by_month[1:] == [["2025-12", "1"], ["2026-01", "2"], ["2026-02", "1"], ["2026-04", "1"]]
     newest = cells(ask(operation="group", table="Orders", by="OrderDate", period="month", limit=2))
     assert [r[0] for r in newest[1:]] == ["2026-02", "2026-04"]
     for period, first in (("year", "2025"), ("quarter", "2025-Q4"), ("week", "2026-W01"), ("day", "2025-12-29")):
@@ -279,6 +279,36 @@ def test_a_group_of_a_linked_table(ask):
     # Order lines > Orders > Customers. A line is never counted twice.
     rows = cells(ask(operation="group", table="Order Lines", by="Customers.City", column="Qty"))
     assert rows[1:] == [["Hà Nội", "4,000,000,000", "2"], ["Đà Nẵng", "5", "1"]]
+
+
+def test_numbers_come_with_names(ask):
+    rows = cells(ask(operation="group", table="Orders", by="CustomerId", column="Total"))
+    assert rows[0][0] == "CustomerId" and rows[1][0] == "Nguyễn Văn Ánh (1)" and "(empty)" in [r[0] for r in rows]
+    rows = cells(ask(operation="group", table="Orders", by="Status", across="CustomerId", column="Total"))
+    assert rows[0] == ["Status", "(empty)", "Nguyễn Văn Ánh (1)", "Smith and Sons (3)", "Trần Thị B (2)", "All"]
+    rows = cells(ask(operation="top", table="Orders", column="Total", columns=["CustomerId", "Total"], limit=1))
+    assert rows == [["CustomerId", "Customers.Name", "Total"], ["1", "Nguyễn Văn Ánh", "1,234,567,890,123,456.78"]]
+    text = ask(operation="rows", table="Customers", where="Name contains Ánh")
+    assert "for the Orders of this row, use that table with where Customers.Name contains Ánh" in text
+
+
+def test_quarters(ask):
+    assert "**2**" in ask(operation="total", table="Orders", where="OrderDate = 2026-Q1 and Status = Đã giao") and "**1**" in ask(
+        operation="total", table="Orders", where="OrderDate in (quý 4 2025)")
+    text = ask(operation="group", table="Orders", period="quarter", column="Total", where="OrderDate >= 2026-02-01")
+    assert cells(text)[1:] == [["2026-Q1", "2,500,000", "1"], ["2026-Q2", "", "1"]] and "2026-Q1 isn't whole" in text
+
+
+def test_the_few_values_of_a_column(shop, tmp_path):
+    admin(shop, "CREATE TABLE dbo.Bills(Id int IDENTITY PRIMARY KEY, State varchar(20), Note nvarchar(50))",
+          "INSERT dbo.Bills(State,Note) SELECT TOP (30) IIF(object_id%2=0,'Paid','Open'), name FROM sys.all_objects ORDER BY name", "GRANT SELECT ON dbo.Bills TO reader")
+    database = SqlServer(str(tmp_path))
+    database.save(given(shop, tables=["dbo.Bills"]))
+    known = SqlServer(str(tmp_path)).known                 # after a restart too
+    assert [set(c.values) for c in known[0].columns] == [set(), {"Paid", "Open"}, set()]
+    admin(shop, "UPDATE dbo.Bills SET State='Late' WHERE Id<4")
+    assert database.status() == "" and set(database.known[0].columns[1].values) == {"Paid", "Open", "Late"}
+    admin(shop, "DROP TABLE dbo.Bills")
 
 
 def test_side_by_side(ask):
