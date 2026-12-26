@@ -150,6 +150,17 @@ def test_a_total_that_the_model_wrote_becomes_a_real_sum(totals):
     assert list(load_workbook(BytesIO(blob)).active.values)[-1] == ("Tổng cộng", "=SUM(B2:B3)" if totals else 360)
 
 
+@pytest.mark.parametrize("rows,last", [
+    ([["Thuê nhà", 5000000], ["Ăn uống", 3500000], ["Đi lại", 800000]], ("Tổng cộng", "=SUM(B1:B3)")),
+    ([["Thuê nhà", 5000000], ["Ăn uống", 3500000], ["Tổng cộng", 9000000]], ("Tổng cộng", "=SUM(B1:B2)")),
+    ([["Quý", 2025, 2026], ["Q1", 10, 20], ["Q2", 11, 22]], ("Total", "=SUM(B2:B3)", "=SUM(C2:C3)")),
+    ([["Region", 1, 2, 3], ["North", 5, 6, 7], ["South", 5, 6, 8]], ("Total", "=SUM(B2:B3)", "=SUM(C2:C3)", "=SUM(D2:D3)"))])
+def test_a_new_table_without_headers(rows, last):
+    """The model left them out. The first row was taken for them, and its amount was missing in the total."""
+    sheet = load_workbook(BytesIO(checked(Files(), "excel_create", rows=rows, totals=True)[1])).active
+    assert list(sheet.values)[-1] == last and bool(sheet.freeze_panes) == (rows[0][1] in (1, 2025)) == bool(sheet.auto_filter.ref)
+
+
 def test_what_has_no_sum():
     def last(content):
         return list(load_workbook(BytesIO(make_file.build_xlsx("", content, True)[0])).active.values)[-1]

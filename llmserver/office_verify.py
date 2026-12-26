@@ -17,7 +17,7 @@ from office_tools._mcp_ppt import body_placeholder, load, shape_text, slide_data
 from office_tools._mcp_reports import pdf as read_pdf
 from office_tools._mcp_tables import matching_rows
 from office_tools._mcp_word import structural_target
-from office_tools._tables import data_rows, in_order, index, reader, table, total_row
+from office_tools._tables import data_rows, first_data_row, in_order, index, reader, table, total_row
 from office_tools._word import paragraphs, word
 from office_tools._xlsx import values
 
@@ -71,7 +71,7 @@ def _cells(sheet, store, args, result):
     saved = list(sheet.iter_rows(min_row=y, min_col=x, max_row=y+len(rows)-1, max_col=x+width-1))
     summed = total_row(rows) if args.get("totals") else None
     # The cells with a sum: whether there is one, or an empty cell where the model wrote a 0.
-    sums = {(summed[0] + 1, i): bool(parts) for i, parts in summed[2].items()} if summed else {}
+    sums = {(summed[0] + first_data_row(rows) - 1, i): bool(parts) for i, parts in summed[2].items()} if summed else {}
     for (r, c), real in sums.items():
         value = sheet.cell(y+r, x+c)
         check(value.data_type == "f" and value.value.startswith("=SUM(") if real else value.value is None, "sums in the total row")

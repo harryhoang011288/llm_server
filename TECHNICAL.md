@@ -1514,7 +1514,8 @@ functions finds the data for the table tool and all Office steps:
   `_tables.py` reads a table without them and gives the note for the user. Use it for every calculation, and `table()` only to show a table.
 - `sums()` in `_details.py` makes the total row of a new file (`make_file`, `write_excel` in mode `create` with `totals`). A model
   adds up in its head and is often a bit off, so a total close to the real sum becomes a formula. One that is further off is an
-  average or something else and stays. Years, codes and unit prices beside an amount are not added up.
+  average or something else and stays. Years, codes and unit prices beside an amount are not added up. If the model left the
+  headers out (`first_data_row()`), the first row counts too.
 - Formulas are read with the results that the file holds (`saved_rows()`). openpyxl saves none, so `with_results()` in `_xlsx.py`
   writes them into files whose formulas still have the same result. Phones and mail previews show only those.
 - `fits()` in `_tables.py` is the one way to compare a column with a value, `letters()` in `_order.py` the order of words:
