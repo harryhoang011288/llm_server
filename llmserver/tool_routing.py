@@ -10,23 +10,19 @@ _VIEW = re.compile(r"\b(show|display|list|view|hiển thị|liệt kê|xem)\b")
 _FILTER = re.compile(r"\b(filter|lọc)\b")
 _EXPLAIN = re.compile(r"^(?:please\s+)?(?:rewrite|rephrase|paraphrase|explain (?:what|how)|"
                       r"viết lại|viết lịch sự|giải thích (?:công thức|cách))\b")
-_TABLE_RULES = (
-    (r"sum|total|average|count|top \d+|group by|tổng|trung bình|đếm|nhóm theo", "analyze_table"),
-    (r"outliers?|profile|correlation|trend|pareto|thống kê mô tả|bất thường|xu hướng|tương quan", "table_insights"),
-    (r"reconcile|compare|differences|đối chiếu|so sánh", "compare_tables"),
-    (r"merge|append|join|combine|gộp|ghép|nối bảng", "merge_tables"),
-    (r"validate|validation|missing values|kiểm tra dữ liệu|giá trị thiếu", "validate_table"),
-    (r"pivot|bảng chéo", "pivot_table"),
-    (r"dashboard|bảng điều khiển", "excel_dashboard"),
-    (r"filter|sort|clean|deduplicate|remove duplicates|lọc|sắp xếp|làm sạch|xóa trùng", "transform_table"),
-)
-_BOOK_RULES = (
-    (r"inspect|list (?:the )?(?:sheets|worksheets)|structure|trang tính|cấu trúc", "inspect_workbook"),
-    (r"audit|formula errors?|check formulas?|kiểm tra (?:lỗi )?công thức", "audit_formulas"),
-    (r"charts?|biểu đồ", "workbook_charts"),
-    (r"preserve|retain|keep formulas|giữ nguyên|bảo toàn", "preserve_workbook"),
-    (r"update cells?|edit cells?|cập nhật ô|sửa ô", "edit_workbook"),
-)
+_ANALYZE = re.compile(r"\b(?:sum|total|average|count|top \d+|group by|tổng|trung bình|đếm|nhóm theo)\b")
+# More than a question about a table: no single tool is sure to fit, so all of them stay on offer.
+_REARRANGE = re.compile(r"\b(?:sort|clean|deduplicate|remove duplicates|sắp xếp|làm sạch|xóa trùng)\b")
+_TABLE_WORK = re.compile(
+    r"\b(?:outliers?|profile|correlation|trend|pareto|thống kê mô tả|bất thường|xu hướng|tương quan|"
+    r"reconcile|compare|differences|đối chiếu|so sánh|merge|append|join|combine|gộp|ghép|nối bảng|"
+    r"validate|validation|missing values|kiểm tra dữ liệu|giá trị thiếu|pivot|bảng chéo|dashboard|bảng điều khiển)\b")
+_BOOK_WORK = re.compile(
+    r"\b(?:inspect|list (?:the )?(?:sheets|worksheets)|structure|trang tính|cấu trúc|"
+    r"audit|formula errors?|check formulas?|kiểm tra (?:lỗi )?công thức|charts?|biểu đồ|"
+    r"preserve|retain|keep formulas|giữ nguyên|bảo toàn|update cells?|edit cells?|cập nhật ô|sửa ô)\b")
+_TEMPLATE = re.compile(r"\b(?:template|mẫu)\b")
+_FORM = re.compile(r"\b(?:invoice|inventory|expenses?|attendance|hóa đơn|tồn kho|chi phí|chấm công)\b")
 
 
 def _latest(messages):
@@ -54,23 +50,19 @@ def shortlist(plugins, messages, ctx):
     files = [f.name for f in getattr(ctx, "files", ())]
     sheet = any(_SHEET.search(f) for f in files)
     book = any(_BOOK.search(f) for f in files)
-    custom = {n for n, t in plugins.items() if t.source != "built-in"}
+    # A question that also fits a calculator can still be about the database.
+    custom = {n for n, t in plugins.items() if t.source != "built-in" or t.requires == "database"}
     wanted = set()
+    if _TEMPLATE.search(text) and _FORM.search(text):
+        return plugins
     if sheet:
-        for pattern, name in _TABLE_RULES + (_BOOK_RULES if book else ()):
-            if re.search(r"\b(?:" + pattern + r")\b", text):
-                wanted.add(name)
-        if "preserve_workbook" in wanted:
-            wanted.discard("edit_workbook")
-        if _FILTER.search(text) and not _EXPORT.search(text):
-            # Viewing a subset is read-only. Keep both for ambiguous transformations.
+        rows = _FILTER.search(text) and not _EXPORT.search(text)
+        # Rows to look at are a question, a table with fewer rows can be a file.
+        if (_REARRANGE.search(text) or _TABLE_WORK.search(text) or book and _BOOK_WORK.search(text)
+                or _FILTER.search(text) and not (rows and _VIEW.search(text))):
+            return plugins
+        if rows or _ANALYZE.search(text):
             wanted.add("analyze_table")
-            if _VIEW.search(text) and not re.search(
-                    r"\b(sort|clean|deduplicate|remove duplicates|sắp xếp|làm sạch|xóa trùng)\b", text):
-                wanted.discard("transform_table")
-    if re.search(r"\b(template|mẫu)\b", text) and re.search(
-            r"\b(invoice|inventory|expenses?|attendance|hóa đơn|tồn kho|chi phí|chấm công)\b", text):
-        wanted.add("excel_template")
     if re.search(r"https?://", text) and re.search(r"\b(read|open|summarize|đọc|tóm tắt)\b", text):
         wanted.add("read_url")
     if re.search(r"\b(convert|đổi|quy đổi|chuyển)\b.*\d", text):

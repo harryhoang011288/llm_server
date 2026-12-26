@@ -1,3 +1,4 @@
+"""Checks of a finished answer: arithmetic, sources, what the API reports."""
 from llmserver.verification import AnswerCheck, arithmetic, clarification
 
 

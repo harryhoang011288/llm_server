@@ -8,7 +8,7 @@ from llmserver.office_mcp import OfficeError, execute, operations
 from llmserver.tool_files import FileStore
 from office_tools._excel_arithmetic import read_rectangle
 from office_tools._mcp_files import Store
-from office_tools._mcp_tables import table, workbook
+from office_tools._tables import table, workbook
 
 
 @pytest.fixture

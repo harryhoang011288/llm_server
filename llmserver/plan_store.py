@@ -11,7 +11,8 @@ import time
 import uuid
 
 from . import state as shared
-from .plan_execution import COMPUTE, INPUTS, LOCAL, Step, level
+from .chat_tools import about, reads
+from .plan_execution import LOCAL, Step, level
 from .tool_contract import ToolProtocolError
 
 
@@ -174,13 +175,11 @@ class Checkpoint:
 
     def fresh(self, step):
         record = self.records[step.id]
-        age = time.time() - record["ts"]
-        if step.tool == "get_datetime":
+        tool = about(step.tool)
+        if not tool.reuse or time.time() - record["ts"] > tool.reuse:
             return False
-        if step.tool == "web_search" and age > 300:
-            return False
-        if step.tool == "search_documents":
-            if not shared.KB or age > 300:
+        if tool.kind == "docs":
+            if not shared.KB:
                 return False
             for source in record["event"].get("results", []):
                 try:
@@ -195,4 +194,4 @@ class Checkpoint:
         # Workbook IDs are immutable and part of the Office request scope.
         if step.tool == "excel_inspect" and "office_data" in record:
             return True
-        return step.tool in INPUTS | COMPUTE or bool(record["event"].get("files"))
+        return reads(step.tool) or bool(record["event"].get("files"))

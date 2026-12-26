@@ -1,4 +1,4 @@
-"""Word reports, PDF export and slide decks. No shell commands or external resource loading."""
+"""Word reports, PDF export and slide decks."""
 
 import io
 import os
@@ -9,14 +9,17 @@ from xml.sax.saxutils import escape
 
 from pydantic import Field
 
-from llmserver.office_mcp import tool, OfficeError
-from office_tools._mcp_files import FileId, Chars, Offset, page
-from office_tools._mcp_tables import table, require
-from office_tools._xlsx import package
+from llmserver.extract import extract_text
+from llmserver.office_base import OfficeError, require, tool
+from llmserver.raw_files import MAX_FILE_BYTES, MAX_FILE_MB
+from office_tools._fields import Body, Chars, FileId, Offset
+from office_tools._mcp_files import page
+from office_tools._office_print import print_pdf
+from office_tools._tables import table
+from office_tools._word import blocks, paragraphs, rewrite, save_word, word
 from office_tools.make_file import build_pptx, parse_markdown
 
 Title = Annotated[str, Field(min_length=1, max_length=160)]
-Body = Annotated[str, Field(min_length=1, max_length=16000)]
 
 
 def font_path():
@@ -25,29 +28,6 @@ def font_path():
                   Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts" / "arial.ttf",
                   Path(reportlab.__file__).parent / "fonts" / "Vera.ttf"]
     return str(next(p for p in candidates if p.is_file()))
-
-
-def word(store, file_id):
-    from docx import Document
-    raw = store.read(file_id, {"docx"})
-    package(raw)  # Check archive and XML bounds before parsing.
-    return Document(io.BytesIO(raw))
-
-
-def save_word(store, doc, filename):
-    out = io.BytesIO()
-    doc.save(out)
-    return store.save(filename, "docx", out.getvalue())
-
-
-def blocks(doc):
-    from docx.table import Table
-    for item in doc.iter_inner_content():
-        if isinstance(item, Table):
-            for row in item.rows:
-                yield list(row.cells)
-        else:
-            yield item
 
 
 @tool
@@ -99,23 +79,20 @@ def word_apply_template(store, file_id: FileId, replacements: dict[str, str], fi
     """Fill {{name}} fields in DOCX body paragraphs and tables. Pass replacements like {"name":"Ana"}. Saves a copy."""
     doc = word(store, file_id)
     used = set()
-    remaining = 500000
+    budget = [10000, 500000]
 
     def replace(match):
-        nonlocal remaining
         key = match[1]
         if key not in replacements:
             raise OfficeError("MISSING_FIELD", f"Supply a value for {key}.")
-        remaining -= len(replacements[key])
-        require(remaining >= 0, "Template expansion exceeds 500,000 characters.")
         used.add(key)
         return replacements[key]
 
-    for block in blocks(doc):
-        paragraphs = [p for cell in block for p in cell.paragraphs] if isinstance(block, list) else [block]
-        for paragraph in paragraphs:
-            if "{{" in paragraph.text:
-                paragraph.text = re.sub(r"\{\{([^{}]+)\}\}", replace, paragraph.text)
+    pattern = re.compile(r"\{\{([^{}]+)\}\}")
+    for paragraph in paragraphs(doc):
+        if "{{" in paragraph.text:
+            require("".join(r.text for r in paragraph.runs) == paragraph.text, "Use plain placeholder text.")
+            rewrite(paragraph, pattern, replace, budget)
     require(used and used == set(replacements), "Match every replacement key to a {{field}} in the template.")
     return save_word(store, doc, filename)
 
@@ -150,7 +127,7 @@ def pdf_merge(store, file_ids: Annotated[list[FileId], Field(min_length=2, max_l
               filename: str = "Merged.pdf"):
     """Combine 2–10 unencrypted PDFs in file_ids order into a new PDF."""
     from pypdf import PdfWriter
-    require(sum(store.get(fid)["size"] for fid in file_ids) <= 30_000_000, "Merge inputs up to 30 MB total.")
+    require(sum(store.get(fid)["size"] for fid in file_ids) <= MAX_FILE_BYTES, f"Merge inputs up to {MAX_FILE_MB} MB total.")
     writer = PdfWriter()
     for fid in file_ids:
         writer.append(pdf(store, fid))
@@ -216,12 +193,17 @@ def render(doc):
 
 
 @tool(writes=True)
-def file_convert(store, file_id: FileId, target: Literal["pdf", "txt"] = "pdf", filename: str = ""):
-    """Export a DOCX report to PDF (reflows paragraphs, tables and inline images) or extract DOCX/PDF text to TXT."""
-    name = filename or Path(store.get(file_id)["name"]).stem
+def file_convert(store, file_id: FileId, target: Literal["pdf", "txt"] = "pdf", filename: str = "", layout: bool = False):
+    """Export DOCX to PDF or DOCX/PDF to TXT. XLSX, PPTX and layout-preserving DOCX PDF require isolated LibreOffice."""
+    source = Path(store.get(file_id)["name"])
+    name = filename or source.stem
+    require(not layout or target == "pdf", "Choose PDF for layout-preserving export.")
     if target == "pdf":
+        if layout or source.suffix.lower() in (".xlsx", ".pptx"):
+            raw = store.read(file_id, {"xlsx", "docx", "pptx"})
+            output = print_pdf(raw, source.suffix.lower()[1:])
+            return {**store.save(name, target, output), "renderer": "LibreOffice"}
         return store.save(name, target, render(word(store, file_id)))
-    from llmserver.extract import extract_text
     raw = store.read(file_id, {"docx", "pdf"})
     return store.save(name, target, extract_text(store.get(file_id)["name"], raw).encode("utf-8"))
 

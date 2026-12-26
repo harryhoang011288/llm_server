@@ -2,6 +2,7 @@
 import json
 import re
 
+from . import office_comparisons
 from .office_intent import LITERAL, mask_literals
 
 _CELL = r"[A-Za-z]{1,3}[1-9]\d{0,6}"
@@ -35,13 +36,12 @@ _STATS = {
     "growth": "growth", "growth rate": "growth", "tăng trưởng": "growth", "tỷ lệ tăng trưởng": "growth",
 }
 _STAT = "|".join(_STATS)
-_OP = {"=": "eq", "!=": "ne", ">": "gt", ">=": "gte", "<": "lt", "<=": "lte"}
 _FORMATS = {"percentage": "percent", "percent": "percent", "phần trăm": "percent", "date": "date",
             "ngày": "date", "currency": "currency", "tiền tệ": "currency", "vnd": "vnd", "usd": "usd", "decimal": "decimal",
             "số nguyên": "integer", "integer": "integer"}
 _START = re.compile(r"^(?:calculate|compute|find|show|list|give|tell|what|how|explain|check|audit|inspect|"
-                    r"tính|tìm|xem|cho|liệt|kiểm|giải|tổng|trung|đếm|cột|cộng|nhập|freeze|cố định|set|put|insert|place|add|create|build|"
-                    r"format|apply|append|preview|filter|export|save|join|compare|consolidate|reconcile|replace|"
+                    r"hiển thị|tính|tìm|xem|cho|liệt|kiểm|giải|tổng|trung|đếm|cột|cộng|nhập|freeze|cố định|set|put|insert|place|add|create|build|"
+                    r"highlight|tô|allow|accept|chỉ cho phép|format|apply|append|preview|filter|export|save|join|compare|consolidate|reconcile|replace|"
                     r"i need|tôi cần|mình cần|đặt|thêm|chèn|tạo|định|áp|lọc|xuất|lưu|ghép|so|gộp|đối|thay|median|average|sum|growth)\b", re.I)
 
 
@@ -49,14 +49,12 @@ def unquote(token):
     return token[1:-1] if LITERAL.fullmatch(token) else token
 
 
-_WORDS = {"is": "=", "equals": "=", "bằng": "=", "là": "=", "exceeds": ">", "is above": ">", "lớn hơn": ">",
-          "is at least": ">=", "ít nhất là": ">=", "is at most": "<=", "at or below": "<=", "nhỏ hơn hoặc bằng": "<=", "tối đa là": "<="}
+_COMPARE = {op: words for op, words in office_comparisons.patterns().items() if op != "contains"}
 
 
 def _conditions(text):
     masked = mask_literals(text)
-    # Keep the conjunction inside an inclusive comparison in the same clause.
-    masked = re.sub(r"\b(?:at or below|nhỏ hơn hoặc bằng)\b", lambda m: "·"*len(m[0]), masked, flags=re.I)
+    masked = office_comparisons.JOINED.sub(lambda m: "·"*len(m[0]), masked)
     parts = re.split(r" (and|or|và|hoặc) ", masked, flags=re.I)
     if len(parts) > 15:
         return
@@ -66,13 +64,12 @@ def _conditions(text):
     filters, pos = [], 0
     for i in range(0, len(parts), 2):
         chunk = text[pos:pos+len(parts[i])]
-        rule = re.fullmatch(rf"({_NAME})(?: *(>=|<=|!=|=|>|<) *| ({'|'.join(_WORDS)}) )"
-                            rf"({_QUOTED}|{_NUMBER}|\d{{4}}-\d\d-\d\d)", chunk, re.I)
+        rule = re.fullmatch(rf"({_NAME}) *(?:{office_comparisons.groups(_COMPARE)}) *"
+                            rf"(?P<value>{_QUOTED}|{_NUMBER}|\d{{4}}-\d\d-\d\d)", chunk, re.I)
         if not rule:
             return
-        token = rule[4]
-        op = rule[2] or _WORDS[rule[3].casefold()]
-        clause = dict(column=unquote(rule[1]), operator=_OP[op], value=unquote(token))
+        token = rule["value"]
+        clause = dict(column=unquote(rule[1]), operator=next(op for op in _COMPARE if rule[op]), value=unquote(token))
         if re.fullmatch(_NUMBER, token):
             clause["type"] = "number"
         elif re.fullmatch(r"\d{4}-\d\d-\d\d", token):
@@ -92,6 +89,15 @@ def analysis(text):
     text = re.sub(r"^(list|show|find|liệt kê|tìm) (?:here|ngay ở đây) ", r"\1 ", text, flags=re.I)
     text = re.sub(rf"(?<!\w)(?:the )?({_NAME}) column$", r"column \1", text, flags=re.I)
     text = re.sub(r"^(?:add up (?:the )?values in|cộng (?:các )?giá trị trong) ", "sum ", text, flags=re.I)
+    if m := re.fullmatch(rf"(?:how many (?:blank|missing) (?:values|cells) (?:are there )?in (?:column )?|"
+                         rf"đếm (?:số )?ô trống (?:trong |ở )?(?:cột )?)({_NAME})(?: (?:where|khi|với) (.+))?", text, re.I):
+        condition = _conditions(m[2]) if m[2] else {}
+        if condition is not None:
+            return dict(kind="profile", column=unquote(m[1]), **condition)
+    if m := re.fullmatch(r"(?:show (?:me )?(?:the )?(?:matching )?rows (?:here |in chat )?where|"
+                         r"(?:hiển thị|cho (?:tôi|mình) xem) (?:các )?dòng (?:trong chat )?(?:có|khi)) (.+)", text, re.I):
+        if condition := _conditions(m[1]):
+            return dict(kind="rows", **condition)
     if m := re.fullmatch(rf"(?:how many (?:distinct|unique) values (?:are there )?in column ({_NAME})|"
                          rf"cột ({_NAME}) có (?:bao nhiêu|mấy) giá trị (?:khác nhau|riêng biệt))", text, re.I):
         return dict(kind="distinct", column=unquote(m[1] or m[2]))
@@ -123,7 +129,28 @@ def analysis(text):
     return result
 
 
+def _entry_rule(text):
+    # An explicit list prevents sentence fragments from becoming dropdown items.
+    if m := re.fullmatch(rf"(?:(?:add|create|apply|insert) (?:a )?drop[ -]?down(?: list)? (?:to|in|for)|"
+                         rf"(?:thêm|tạo|chèn) danh sách (?:thả xuống|chọn) (?:cho|vào|ở)) (?:vùng )?({_AREA})"
+                         rf"(?: (?:with|containing|gồm|với))?:? ({_QUOTED}(?:, *{_QUOTED})+)", text, re.I):
+        return dict(kind="validation", range=m[1].upper(), values=[unquote(v) for v in re.findall(_QUOTED, m[2])])
+    if m := re.fullmatch(rf"(?:(?:allow|accept) only (numbers|dates) in|chỉ cho phép (số|ngày) (?:trong|ở)) "
+                         rf"(?:vùng )?({_AREA}) (?:between|từ) ({_NUMBER}|\d{{4}}-\d\d-\d\d) (?:and|đến) "
+                         rf"({_NUMBER}|\d{{4}}-\d\d-\d\d)", text, re.I):
+        kind = "date" if (m[1] or m[2]).casefold() in ("dates", "ngày") else "number"
+        return dict(kind="validation", type=kind, range=m[3].upper(), min=m[4], max=m[5])
+    if m := re.fullmatch(r"(?:highlight (?:the |entire |whole )?rows (?:in )?(red|yellow|green|blue) (?:where|when)|"
+                         r"tô (?:màu )?(đỏ|vàng|xanh lá|xanh dương) (?:cả |các )?(?:dòng|hàng) (?:có|khi)) (.+)", text, re.I):
+        if condition := _conditions(m[3]):
+            color = (m[1] or m[2]).casefold()
+            names = {"đỏ": "red", "vàng": "yellow", "xanh lá": "green", "xanh dương": "blue"}
+            return dict(kind="highlight_rows", color=names.get(color, color), **condition)
+
+
 def _batch(text):
+    if rule := _entry_rule(text):
+        return [rule]
     if changes := _fill_down(text):
         return changes
     if m := re.fullmatch(rf"(?:make (?:the )?headers in ({_AREA}) bold with (?:a )?light blue fill|"
@@ -208,8 +235,11 @@ _RANGE_REF = re.compile(rf"(?<![\w.:])(?:({_NAME}|'[^']+')!)?({_CELL}(?::{_CELL}
 
 def _range_answer(text):
     """Recognize a single explicit range, without silently dropping a filter or a second operation."""
+    from .office_excel_language import exclusion
+    if exclusion(text):
+        return
     refs = list(_RANGE_REF.finditer(text))
-    if len(refs) != 1 or re.search(r"\b(?:if (?!it)|where|except|exclude|only rows|skip|filter|sort|chart|"
+    if len(refs) != 1 or re.search(r"\b(?:if (?!it)|where|when|except|exclude|only rows|skip|filter|sort|chart|"
                                    r"khi|ngoại trừ|bỏ qua|lọc|sắp xếp|biểu đồ|xlsx|csv|tsv)\b|[<>=]", text, re.I):
         return
     ref = refs[0]
@@ -237,7 +267,7 @@ def _range_answer(text):
     if ":" not in area or re.search(
             r"\d|[+*/%]|\b(?:for|by|on|per|plus|minus|above|below|greater|less|between|over|under|"
             r"rows?|visible|excluding|including|trên|dưới|theo|mỗi|cho các|trừ|cộng thêm|hàng|dòng|"
-            r"lớn hơn|nhỏ hơn|chỉ tính|chia|nhân)\b", body, re.I):
+            r"lớn hơn|nhỏ hơn|chỉ tính|chia|nhân|without|ẩn)\b", body, re.I):
         return
     stats = [name for name, pattern in _RANGE_STATS.items() if re.search(r"\b(?:"+pattern+r")\b", body, re.I)]
     if stats and not re.search(r"\b(?:copy|paste|quote|transcribe|round|chép|dán|làm tròn|nguyên văn)\b", body, re.I):
@@ -380,18 +410,88 @@ def _strict(question):
         return "data_filter", dict(query=query), (m[2], m[3])
 
 
+_OPENING = re.compile(
+    r"(?:(?:please|(?:can|could|would|will) you|would you mind|help me|ban(?: co the)?|vui long|hay|"
+    r"nho ban|giup (?:minh|toi)|lam on) ){1,3}")
+_CLOSING = re.compile(
+    r"(?:,? (?:please|thanks|thank you|for me|for us|(?:giup|gium|ho|cho) (?:minh|toi|em)|"
+    r"voi|nhe|nha|duoc khong)){1,3}$")
+
+
+def _named_source(kinds):
+    """(a file name in front of the request, a file name in it) for these kinds of file."""
+    book = rf"""(?:"[^"]+\.{kinds}"|“[^”]+\.{kinds}”|[\w-]+\.{kinds})"""
+    return (re.compile(rf"(?:(?:in|on|from|using|for|looking at|trong|tren|tu|voi|o|dung) (?:the )?(?:(?:file|tep|workbook) )?)?"
+                       rf"({book}(?= |[,:])|[\w-]+(?: [\w.-]+){{1,6}}\.{kinds}(?=[,:]))[,:]? "),
+            re.compile(rf" (?:in|from|of|on|using|trong|tren|tu|cua|o) (?:the )?(?:(?:file|tep|workbook) )?({book})(?=$|[, ]|[?.!]$)"))
+
+
+_BOOK, _TEXT_TABLE = _named_source("xlsx"), _named_source("(?:csv|tsv)")
+
+
+def _trim(text):
+    from .office_excel_language import fold
+    text = text.strip().rstrip(".!?").rstrip()
+    words = fold(mask_literals(text))
+    start = m.end() if (m := _OPENING.match(words)) else 0
+    end = m.start() if (m := _CLOSING.search(words)) else len(text)
+    return text[start:end].strip()
+
+
 def parse(question, *, xlsx=True):
-    """Keep explicit MCP forms first, then recognize complete conversational requests."""
-    from . import office_excel_language as language
+    """Keep each explicit source separate from sheet names, output names and data."""
+    if len(question) > 1800:
+        return _parse_action(question, xlsx=xlsx)
+    from .office_excel_language import fold
+    text = _trim(question) if xlsx else question
+    front, inside = _BOOK if xlsx else _TEXT_TABLE
+    if re.search(r"\.xlsx\b" if xlsx else r"\.[ct]sv\b", text, re.I):
+        if len(re.findall(r"\.(?:xlsx|csv|tsv)\b", text, re.I)) > 1:
+            # Explicit two-table queries keep both sources in mention order.
+            return _strict(text)
+        if re.search(r"\.(?:docx?|pptx?|pdf|txt|md)\b", text, re.I):
+            return
+        words = fold(text)
+        if source := front.match(words) or inside.search(words):
+            # Do not reinterpret a filename in quoted data as an attachment.
+            if source.start() and mask_literals(text)[source.start()+1] == " ":
+                return
+            name = unquote(text[slice(*source.span(1))])
+            rest = text[:source.start()] + text[source.end():]
+            # Asking to show an existing formula is a raw lookup. Only
+            # explanations and checks need the analysis operation.
+            if re.search(r"\b(?:show (?:me )?|read |doc |cho (?:toi|minh) xem )(?:the )?(?:formula|cong thuc)\b",
+                         fold(rest)) and not re.search(r"\b(?:check|explain|verify|kiem tra|giai thich)\b", fold(rest)):
+                return
+            plan = _parse_action(_trim(rest), xlsx=xlsx)
+            if plan and not plan[2]:
+                return plan[0], plan[1], (name,)
+            return
+    return _parse_action(text, xlsx=xlsx)
+
+
+def _parse_action(question, *, xlsx):
+    from . import office_excel_filters, office_excel_language as language, office_excel_styles
+    # An explicit formula assignment can mention totals and ranges too.
+    if xlsx and len(question) <= 1800 and language.mentions_formula(question):
+        if formula := language.formula_edit(question):
+            return formula
     if plan := _strict(question):
+        if xlsx and plan[0] == "data_analyze" and not plan[1].get("sheet"):
+            # As with conversational summaries, evaluate supported arithmetic
+            # on a single workbook. Unsupported formulas still fail closed.
+            analysis = plan[1]["analysis"]
+            if analysis["kind"] in ("sum", "mean", "median", "min", "max", "distinct", "range"):
+                analysis["arithmetic"] = True
         return plan
-    if not xlsx or len(question) > 1800:
+    if len(question) > 1800:
         return
+    if not xlsx:  # a CSV file has no formulas or styles, but its rows are filtered like a workbook's
+        return office_excel_filters.parse(question)
     if plan := language.conversational(question):
         return plan
     preview = re.match(r"(?:preview(?: only)?|xem truoc)(?: *: *| +)", language.fold(question))
     text = question[preview.end():] if preview else question
-    from . import office_excel_filters, office_excel_styles
     plan = language.formula_edit(text) or office_excel_styles.parse(text)
     if not plan and not preview:
         export = office_excel_filters.parse(question)
@@ -412,8 +512,11 @@ def bind(plan, files):
         for requested in names:
             hits = [f for f in sources if f["name"].casefold() == requested.casefold()]
             if len(hits) != 1 or hits[0] in ordered:
-                raise ValueError("Attach two distinct, uniquely named tables.")
+                raise ValueError("Attach the uniquely named workbook." if len(names) == 1
+                                 else "Attach two distinct, uniquely named tables.")
             ordered.append(hits[0])
+        if len(ordered) == 1:
+            return dict(options, file_id=ordered[0]["id"])
         return dict(options, file_id=ordered[0]["id"], other_file_id=ordered[1]["id"])
     if len(sources) != 1:
         raise ValueError("Please specify one workbook.")

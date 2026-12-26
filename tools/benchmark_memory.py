@@ -7,11 +7,19 @@ import argparse
 import json
 import os
 import re
+import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 
+if __package__ is None:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from llmserver.conversations import transcript
+
+CTX, ANSWER = 4096, 40      # tokens
 
 # The last two values change between compactions. Each test has a distinct value.
 SCENARIOS = [
@@ -42,6 +50,14 @@ def history(lang, fields, updates, phase):
 
 def contains(text, value):
     return bool(re.search(r"(?<!\w)" + re.escape(value) + r"(?!\w)", text, re.I))
+
+
+def server_prompt(chat, model):
+    """The messages the server gives the model for this chat."""
+    request = SimpleNamespace(conversation_id="benchmark", revision="1", continuation=False, system=chat["system"],
+                              use_previews=False, max_tokens=ANSWER, max_completion_tokens=None)
+    return transcript(SimpleNamespace(get_chat=lambda *_: {**chat, "revision": "1"}), None, request,
+                      SimpleNamespace(ctx=CTX, name=model, vision=False), ANSWER)
 
 
 def run(port):
@@ -83,13 +99,14 @@ def run(port):
                     expected = updates[i-len(fields)] if changed else old
                     q = (f"{key} hiện tại là gì? Chỉ ghi giá trị." if lang == "vi" else
                          f"What is the current {key}? Return only the value.")
-                    messages = page.evaluate("""q => {
+                    chat = page.evaluate("""q => {
                         current.messages.at(-1).text = q;
-                        return apiMessages();
+                        return {system: chatSystem(current), messages: current.messages, memory: current.memory};
                     }""", q)
+                    messages = server_prompt(chat, health["model"])
                     prompt = json.dumps(messages, ensure_ascii=False)
                     response = client.post("/v1/chat/completions", json={
-                        "messages": messages, "temperature": 0, "max_tokens": 40,
+                        "messages": messages, "temperature": 0, "max_tokens": ANSWER,
                         "chat_template_kwargs": {"enable_thinking": False}})
                     answer = response.raise_for_status().json()["choices"][0]["message"]["content"]
                     rows.append({"language": lang, "round": phase+1, "key": key, "expected": expected,

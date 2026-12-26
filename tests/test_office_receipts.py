@@ -1,3 +1,4 @@
+"""What an Office step reports about its files is taken only from its own calls and links."""
 import asyncio
 import json
 

@@ -4,11 +4,11 @@ import re
 from pathlib import Path
 
 from . import office_actions, office_cells, office_excel, office_excel_router, office_queries, office_scope, office_semantics, office_workflows
-from .extract import TEXT_EXTS
+from .raw_files import TEXT_EXTS
 from .office_intent import ANALYZE_ONLY, LITERAL, action_text, cell_edit, mask_literals, request_parts, selection_text
 from .office_mcp import operations
+from .office_steps import TABLES
 
-TABLE = {"xlsx", "csv", "tsv"}
 # The files in this account, not files in general as in "list files with Python".
 _SAVED_FILES = (r"my|our|saved|stored|uploaded|uploads?|attached|attachments?|(?:i|we|you) (?:have|sent|gave|shared)|"
                 r"did (?:i|we) \w+|contain(?:s|ing)?|names?|named|called|matching|"
@@ -74,7 +74,7 @@ def route(text, extensions, workflow_extensions=None):
         if extensions and prior_phrase(history, original) and not office_scope.change_request(active):
             return [("office_search_content",)]
         history = mask_literals(history)
-        if ("docx" in extensions and extensions & TABLE and re.search(r"\b(?:figures|numbers|totals|số liệu|tổng)\b", history)
+        if ("docx" in extensions and extensions & TABLES and re.search(r"\b(?:figures|numbers|totals|số liệu|tổng)\b", history)
                 and re.search(r"\b(?:check|verify|đối chiếu|kiểm tra)\b", active)):
             active += " figures"
         if re.search(r"\b(?:e-?mail|thư điện tử)\b", history):
@@ -85,7 +85,7 @@ def route(text, extensions, workflow_extensions=None):
             active += " slide"
     if extensions == {"xlsx"} and (reader := office_excel_router.read_only(original)):
         return [(reader,)]
-    advanced = office_excel.parse(original, xlsx="xlsx" in extensions) if extensions & TABLE else None
+    advanced = office_excel.parse(original, xlsx="xlsx" in extensions) if extensions & TABLES else None
     if advanced and (advanced[0] not in ("excel_batch", "excel_inspect") or "xlsx" in extensions):
         stages = [(advanced[0],)]
     else:
@@ -127,12 +127,12 @@ def _select(original, text, extensions, workflow_extensions):
             and office_cells.ranges(text) and not has(r"chart|biểu đồ|slide|trang chiếu|create a new"))):
         archive = office_actions.edit_before_zip(original) or office_actions.package_requested(text)
         return [("excel_write",)] + ([("office_package_files",)] if archive else [])
-    if extensions & TABLE and (read := office_queries.metadata(text, "xlsx" in extensions)):
+    if extensions & TABLES and (read := office_queries.metadata(text, "xlsx" in extensions)):
         return [(read,)]
     # A total can be evidence in a comparison or a count of missing entries.
     # Neither by itself authorizes a new spreadsheet or chart.
     sources = workflow_extensions or extensions
-    if extensions & TABLE and has(
+    if extensions & TABLES and has(
             r"missing (?:values?|entries)|(?:missing|blank|empty|numeric) cells?|(?:values|entries) (?:are )?(?:blank|missing)|"
             r"ô (?:bị )?(?:bỏ )?trống|ô (?:bị )?thiếu|ô (?:chứa|có) số|giá trị (?:bị )?thiếu") and has(
             r"columns?|numeric|numbers|cột|kiểu dữ liệu") and not has(
@@ -213,7 +213,7 @@ def _select(original, text, extensions, workflow_extensions):
     workflow = office_workflows.actions(text, workflow_extensions or extensions, urls=urls, local=local)
     if workflow:
         return workflow
-    if sources & TABLE and sources & (office_actions.DOCUMENTS - TABLE) and has(
+    if sources & TABLES and sources & (office_actions.DOCUMENTS - TABLES) and has(
             r"figures?|numbers?|amounts?|totals?|subtotals?|counts?|số liệu|con số|tổng|số tiền|số lượng") and has(
             r"match|agree|consistent|line up|check|compare|verify|khớp|kiểm tra|đối chiếu|so sánh|trùng"):
         return [("office_check_numbers",)]
@@ -223,12 +223,12 @@ def _select(original, text, extensions, workflow_extensions):
     if (workflow_extensions and "pptx" in workflow_extensions and has(r"slides?|trang chiếu") and
             has(r"chart|graph|biểu đồ") and has(r"insert|add|place|put|chèn|thêm|đặt")):
         extensions = extensions | {"pptx"}
-        if not extensions & (TABLE | {"png"}) and has(r"csv|xlsx|tsv|table|bảng tính"):
-            extensions |= workflow_extensions & TABLE
+        if not extensions & (TABLES | {"png"}) and has(r"csv|xlsx|tsv|table|bảng tính"):
+            extensions |= workflow_extensions & TABLES
     stages = office_actions.actions(text, extensions, literal=bool(LITERAL.search(original)))
     if ("chart_create",) in stages and ("ppt_insert_chart",) in stages and ("pdf_extract_tables",) not in stages:
         # Preserve an explicitly requested filter or ranking before chart insertion.
-        table_steps = basic_actions(extensions & TABLE, has, quoted_types, inserting=True)
+        table_steps = basic_actions(extensions & TABLES, has, quoted_types, inserting=True)
         if ("chart_create",) in table_steps:
             at = stages.index(("chart_create",))
             stages[at:at+1] = table_steps[:table_steps.index(("chart_create",))+1]
@@ -286,9 +286,12 @@ def basic_actions(extensions, has, quoted_types, *, inserting=False):
                r"(?:in|to|as|microsoft|báo cáo|thông báo|tài liệu|văn bản|tệp|bằng) word")
     pdf = has(r"pdfs?")
     convert = has(r"convert|export|save (?:.{1,55} )?as|turn .{0,55}into|chuyển|đổi|xuất(?! hiện)|lưu .{1,55} thành|"
-                  r"(?:get|give me|make|create|need|want) a pdf (?:copy|version) of|(?:cần|muốn) (?:một )?bản pdf của|"
+                  r"(?:get|give me|make|create|need|want|save) a pdf (?:copy|version) of|"
+                  r"(?:cần|muốn|lưu(?: giúp (?:mình|tôi))?) (?:một )?bản pdf của|"
+                  r"can (?:mot )?ban pdf cua|chuyen|xuat|"
+                  r"(?:give me|make|create|need|want|get|provide) (?:a |one )?(?:single |printable )?pdf (?:of|from)|"
                   r"(?:would like|['’]d like|want|need) .{1,60} converted (?:to|into)")
-    table = bool(TABLE & extensions)
+    table = bool(TABLES & extensions)
     chart = has(r"chart|graph|plot|visuali[sz]e|biểu đồ|đồ thị")
     rank = has(r"rank|ranking|top|bottom|group(?:ed)? by|aggregate|highest|lowest|xếp hạng|nhóm theo|cao nhất|thấp nhất")
     read = has(r"read|show|inspect|summari[sz]e|extract|display|list|check|what|which|how many|tell me|let me see|page count|"
@@ -311,6 +314,11 @@ def basic_actions(extensions, has, quoted_types, *, inserting=False):
     # When the requested output is a new report, conversion consumes that report,
     # even if there is an unrelated Word attachment.
     report = table and (rank or has(r"filter|lọc")) and has(r"report|báo cáo")
+    if (extensions in ({"xlsx"}, {"pptx"}) and pdf and convert and not report and not chart and not rank
+            and not has(r"filter|selected|selection|only|range|sheet (?!hiện tại\b)[\w-]+|slides? \d+|lọc|chỉ|vùng|trang chiếu \d+")
+            and has(r"(?:as|to|into|sang|thành|ra|thanh) (?:a |one |một |mot )?(?:single |bản |ban |file |tệp )?pdf|"
+                    r"pdf (?:(?:copy|version) )?(?:of|from)|(?:bản|ban) pdf (?:của|cua)")):
+        return [("file_convert",)]
     if convert and not report and (("docx" in extensions and pdf) or
                                    (extensions & {"docx", "pdf"} and has(r"txt|plain text|văn bản thuần"))):
         return [("file_convert",)]

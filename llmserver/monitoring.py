@@ -165,6 +165,7 @@ class Measurements:
             "context_reserved": scheduler.reserved, "context_capacity": scheduler.capacity,
             "returning": len(scheduler._returning),
             "waiting": scheduler.waiting, "limit": scheduler.limit,
+            "others": [place.snapshot() for place in scheduler.others],
             "parallel": scheduler.parallel, "adaptive": monitor.adaptive, "gpu": monitor.gpu,
             "host": monitor.host.read(), "workers": workers.snapshot(),
             "embedding_waiting": len(batches.pending) if batches else 0,

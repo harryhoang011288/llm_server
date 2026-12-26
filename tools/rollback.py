@@ -131,7 +131,11 @@ def backup(stage, data, stopped):
     made = backups_of(stage / "app").Backups(
         str(folder or data / "backups"), str(data / "config.json"), str(data / "logs/stats.db"), str(data / "knowledge"),
         config.get("backup_keep", 14) if folder else 3, log_dir=str(data / "logs"))
-    file = Path(made.dest) / made.run()["file"]
+    try:    # someone may go back to the version before, so it must be able to restore this backup
+        shared = "llm-backup-documents" in (stage.parent / "app/llmserver/backups.py").read_text(encoding="utf-8")
+    except OSError:
+        shared = False
+    file = Path(made.dest) / made.run(complete=not shared)["file"]
     if os.name != "nt":
         os.chmod(file, 0o600)
     print(f"    Backup: {file}")

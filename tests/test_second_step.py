@@ -15,14 +15,15 @@ def now_code(secret, shift=0):
 
 
 def turn_on(client, password=PW):
-    """Returns the secret and the recovery codes. Uses up the current code."""
+    """Returns the secret, the code it used up and the recovery codes."""
     offer = client.post("/api/me/second-step/new").json()
-    r = client.post("/api/me/second-step", json={"secret": offer["secret"], "code": now_code(offer["secret"]), "current": password})
+    used = now_code(offer["secret"])
+    r = client.post("/api/me/second-step", json={"secret": offer["secret"], "code": used, "current": password})
     assert r.status_code == 200, r.text
     if token := r.cookies.get("llm_session"):   # Secure, so httpx won't send it over http by itself
         client.cookies.clear()
         client.cookies.set("llm_session", token)
-    return offer["secret"], r.json()["recovery"]
+    return offer["secret"], used, r.json()["recovery"]
 
 
 def sign_in(server, code=None, user="admin", password=PW):
@@ -73,7 +74,7 @@ def test_signing_in_with_the_second_step(make_server):
     for wrong in ({"current": "no"}, {"code": "000000"}, {"code": ""}, {"secret": "short"}, {"secret": "1" * 32}, {"secret": None}):
         assert first.post("/api/me/second-step", json=good | wrong).status_code == 400
     assert sign_in(s).status_code == 200
-    secret, recovery = turn_on(first)
+    secret, used, recovery = turn_on(first)
     assert first.get("/api/me").json()["user"]["second_step"] is True      # this device stays signed in
     assert second.get("/api/me").status_code == 401                        # the others don't
     assert s.get("/api/me").json()["user"]["second_step"] is True and secret not in s.get("/api/users").text
@@ -82,10 +83,11 @@ def test_signing_in_with_the_second_step(make_server):
     assert asked.status_code == 401 and asked.json()["second_step"] is True and not asked.cookies
     wrong_password = sign_in(s, now_code(secret, 1), password="nope")
     assert wrong_password.status_code == 401 and "second_step" not in wrong_password.json()
-    assert sign_in(s, now_code(secret)).status_code == 401                 # used when it was turned on
-    ok = sign_in(s, now_code(secret, 1))
+    assert sign_in(s, used).status_code == 401                             # when it was turned on
+    fresh = now_code(secret, 1)             # kept, not worked out again: the next half minute may start at any line here
+    ok = sign_in(s, fresh)
     assert ok.status_code == 200 and ok.cookies.get("llm_session")
-    assert sign_in(s, now_code(secret, 1)).status_code == 401
+    assert sign_in(s, fresh).status_code == 401
     assert sign_in(s, recovery[0]).status_code == 200 and sign_in(s, recovery[0]).status_code == 401
 
     assert first.request("DELETE", "/api/me/second-step", json={"current": "no"}).status_code == 400
@@ -137,8 +139,8 @@ def test_every_change_an_admin_can_make_has_a_name(make_server):
     """A new endpoint must say what the log calls it, or that it changes nothing."""
     from llmserver.api_guard import ADMIN_PATHS
     paths = make_server("--model", "echo").get("/openapi.json").json()["paths"]
-    changing = {(m.upper(), p.replace("/app/v1/", "/api/", 1)) for p, methods in paths.items() for m in methods if m != "get"
-                and p.replace("/app/v1/", "/api/", 1).startswith((*ADMIN_PATHS, "/api/kb", "/api/me/"))}
+    changing = {(m.upper(), p) for p, methods in paths.items() for m in methods if m != "get"
+                and p.startswith((*ADMIN_PATHS, "/api/kb", "/api/me/"))}
     assert len(changing) > 15
     assert changing - set(audit.ACTIONS) == audit.READS
     assert set(audit.ACTIONS) - changing == {("POST", "/login")}
@@ -194,7 +196,7 @@ def test_too_many_wrong_passwords_are_logged_once(make_server):
     ip = bad.post("/login", json={"username": "typed-my-password-here", "password": "x"})
     assert ip.status_code == 401
     with db:
-        db.execute("INSERT INTO login_failures SELECT ip, t FROM login_failures, (SELECT 1 UNION SELECT 2 UNION SELECT 3), (SELECT 1 UNION SELECT 2 UNION SELECT 3)")
+        db.execute("INSERT INTO login_failures (ip, t) SELECT ip, t FROM login_failures, (SELECT 1 UNION SELECT 2 UNION SELECT 3), (SELECT 1 UNION SELECT 2 UNION SELECT 3)")
     db.close()
     assert [bad.post("/login", json={"username": "typed-my-password-here", "password": "x"}).status_code for _ in range(3)] == [429] * 3
     assert log(s) == [("", "Sign-ins blocked after too many wrong passwords", "")]

@@ -9,10 +9,11 @@ from openpyxl import Workbook, load_workbook
 
 from llmserver import office_mcp as mcp
 from llmserver.office_chat import OfficeChat
-from llmserver.office_intent import allow_writers, protect_fallback
+from llmserver.office_intent import allow_writers
 from llmserver.office_pool import PUBLIC, encode
 from llmserver.tool_files import FileStore
 from office_tools._mcp_files import Store
+from tools.office_agent import protect_fallback
 from test_office_mcp import call, connect, download, sales, upload
 
 

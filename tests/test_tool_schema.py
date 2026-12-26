@@ -14,7 +14,7 @@ from tools import benchmark_tools as bench
 
 @pytest.fixture
 def catalog():
-    return ToolRegistry(None, None).tools
+    return {t.name: t for t in ToolRegistry(None, None).for_user({"role": "admin"})}
 
 
 def upload(name, data):
@@ -30,13 +30,12 @@ def question(prompt):
     ("Đổi 5 kg sang lb và 20 USD sang VND", {"convert_units", "convert_currency"}),
     ("Filter sales.xlsx to Region East and show matching rows", {"analyze_table"}),
     ("Lọc các dòng có Amount > 100 và hiển thị kết quả", {"analyze_table"}),
-    ("Filter by Region", {"transform_table", "analyze_table"}),
-    ("Filter by Region and export", {"transform_table", "make_file"}),
-    ("Lọc theo khu vực và xuất Excel", {"transform_table", "make_file"}),
+    ("Filter by Region", None),
+    ("Lọc theo khu vực và xuất Excel", None),
 ])
 def test_shortlists(catalog, prompt, expected):
     ctx = SimpleNamespace(files=[upload("sales.xlsx", b"")])
-    assert set(shortlist(catalog, question(prompt), ctx)) == expected
+    assert set(shortlist(catalog, question(prompt), ctx)) == (expected or set(catalog))
 
 
 def test_schema_is_local(catalog):
@@ -113,43 +112,8 @@ def test_argument_guidance_is_local(catalog):
     assert calc.spec() == original
     prose = server_spec(calc, question("Calculate 12*8 then add 1"), ctx)
     assert "12*8" not in prose["function"]["parameters"]["properties"]["expression"]["description"]
-    tool = catalog["excel_template"]
-    original = deepcopy(tool.spec())
-    spec = server_spec(tool, question("Tạo mẫu hóa đơn bằng tiếng Anh"), ctx)
-    assert "requested output language" in spec["function"]["parameters"]["properties"]["language"]["description"]
-    assert tool.spec() == original
-    for tool in (calc, tool):
-        tool.source = "custom.py"
-        assert server_spec(tool, question("Calculate 1+2"), ctx) == tool.spec()
-
-
-@pytest.mark.parametrize("prompt", [
-    "First inspect report.xlsx, then sum Cost on Q1",
-    "Xem cấu trúc report.xlsx trước, rồi tính tổng Cost trên Q1",
-    'Inspect the workbook "Report.xlsx", then count rows on Q1',
-])
-def test_whole_workbook_before_sheet_analysis(catalog, prompt):
-    tool = catalog["inspect_workbook"]
-    ctx = SimpleNamespace(files=[upload("Report.xlsx", b"")])
-    original = deepcopy(tool.spec())
-    schema = server_spec(tool, question(prompt), ctx)["function"]["parameters"]
-    assert set(schema["properties"]) == {"file"}
-    assert schema["additionalProperties"] is False
-    assert tool.spec() == original
-    analysis = server_spec(catalog["analyze_table"], question(prompt), ctx)
-    assert "sheet" in analysis["function"]["parameters"]["properties"]
-
-
-@pytest.mark.parametrize("prompt", [
-    "First inspect report.xlsx sheet Q2, then sum Cost on Q1",
-    "Xem cấu trúc trang Q2 trong report.xlsx trước, rồi tính tổng Cost trên Q1",
-    "Inspect report.xlsx",
-    "Inspect a different workbook, then show details",
-])
-def test_keep_sheet_when_scope_is_unclear_or_explicit(catalog, prompt):
-    tool = catalog["inspect_workbook"]
-    ctx = SimpleNamespace(files=[upload("report.xlsx", b"")])
-    assert server_spec(tool, question(prompt), ctx) == tool.spec()
+    calc.source = "custom.py"
+    assert server_spec(calc, question("Calculate 1+2"), ctx) == calc.spec()
 
 
 def test_wrong_calculation_fails_even_when_model_echoes_code(catalog, monkeypatch):

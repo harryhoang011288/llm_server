@@ -42,6 +42,12 @@ def test_existing_password_becomes_admin(make_server):
     assert s.remote().post("/login", json={"username": "admin", "password": "nope"}).status_code == 401
 
 
+def test_the_shared_key_of_config_json_works(make_server):
+    s = make_server("--model", "echo", config={"api_key": "shared-key-1"})
+    for key, status in (("shared-key-1", 200), ("shared-key-2", 401)):
+        assert s.remote(headers={"Authorization": "Bearer " + key}).get("/v1/models").status_code == status
+
+
 def test_session_cookie_and_sign_out(make_server):
     s = make_server("--model", "echo")
     set_password(s, "admin-pass-1")
@@ -53,6 +59,57 @@ def test_session_cookie_and_sign_out(make_server):
     c.cookies.clear()
     assert c.get("/api/me").status_code == 401
     assert "no-store" in s.get("/").headers.get("cache-control", "")
+
+
+def test_signing_out_ends_the_session_and_only_that_one(make_server):
+    """Not only the browser forgets its cookie. The account's other devices stay signed in."""
+    s = make_server("--model", "echo")
+    set_password(s, "admin-pass-1")
+    phone = s.login("admin", "admin-pass-1")
+    time.sleep(1.1)         # two sign-ins within a second share a session
+    laptop = s.login("admin", "admin-pass-1")
+    copy = {"llm_session": phone.cookies["llm_session"]}
+    assert s.remote(cookies=copy).get("/api/me").status_code == 200
+    assert phone.post("/logout").status_code == 200
+    assert s.remote(cookies=copy).get("/api/me").status_code == 401
+    assert laptop.get("/api/me").status_code == 200
+    for odd in ({}, {"llm_session": "x"}, {"llm_session": "x.0.9999999999.deadbeef"}, copy):
+        assert s.remote(cookies=odd).post("/logout").status_code == 200
+
+
+def test_sign_in_takes_only_json(make_server):
+    """Other websites can send forms and plain text without being asked, but not JSON."""
+    s = make_server("--model", "echo")
+    set_password(s, "admin-pass-1")
+    right = b'{"username": "admin", "password": "admin-pass-1"}'
+    for kind in ({}, {"Content-Type": "text/plain"}, {"Content-Type": "application/x-www-form-urlencoded"}):
+        r = s.remote().post("/login", content=right, headers=kind)
+        assert r.status_code == 415 and "set-cookie" not in r.headers, kind
+    r = s.remote().post("/login", content=right, headers={"Content-Type": "Application/JSON; charset=utf-8"})
+    assert r.status_code == 200 and "llm_session" in r.headers["set-cookie"]
+
+
+def test_an_unknown_name_is_checked_like_a_known_one(tmp_path, monkeypatch):
+    """Same answer, same work: neither tells which names exist."""
+    import asyncio
+    from llmserver import api_accounts
+    from llmserver.accounts import Accounts, Auth
+    from llmserver.api import build_app
+    from llmserver.backends import EchoBackend
+    from llmserver.stats import Stats
+
+    accounts, real, checks = Accounts(tmp_path / "accounts.db"), api_accounts.verify_password, []
+    accounts.set_password(accounts.admin()["id"], "admin-pass-1")
+    accounts.update(accounts.create("maria", "maria-pass-12", "member")["id"], disabled=True)
+    monkeypatch.setattr(api_accounts, "verify_password", lambda *a: checks.append(a) or real(*a))
+    app = build_app(EchoBackend(), None, 4, 64, auth=Auth(None, None, None, accounts),
+                    stats=Stats(str(tmp_path / "stats.db")))
+
+    async def sign_in(name):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1") as c:
+            return await c.post("/login", json={"username": name, "password": "maria-pass-12"})
+    answers = [asyncio.run(sign_in(name)) for name in ("admin", "maria", "nobody")]
+    assert {(r.status_code, r.text) for r in answers} == {(401, answers[0].text)} and len(checks) == 3
 
 
 def test_page_files_are_served_and_revalidated(make_server):
@@ -122,6 +179,39 @@ def test_parallel_sign_ins_cannot_pass_the_lockout(tmp_path):
     assert db.start_attempt("10.0.0.2")
     db.clear_failures("10.0.0.1")
     assert db.start_attempt("10.0.0.1")
+
+
+def test_a_sign_in_forgets_only_its_own_wrong_passwords(make_server):
+    """People behind one address share the count. Whoever gets in takes back their own typing errors, not the others'."""
+    from concurrent.futures import ThreadPoolExecutor
+    s = make_server("--model", "echo")
+    set_password(s, "admin-pass-12")
+    s.post("/api/users", json={"username": "maria", "password": "maria-pass-12"})
+
+    def sign_in(name, password):
+        return s.remote(headers={"X-Forwarded-For": "10.9.9.7"}).post(
+            "/login", json={"username": name, "password": password}).status_code
+
+    with ThreadPoolExecutor(5) as pool:         # each wrong one takes a second
+        assert set(pool.map(lambda name: sign_in(name, "wrong"), ["maria"] * 5 + ["admin"] * 4)) == {401}
+    assert sign_in("Maria", "maria-pass-12") == 200
+    with ThreadPoolExecutor(6) as pool:
+        assert set(pool.map(lambda _: sign_in("admin", "wrong"), range(6))) == {401}
+    assert sign_in("maria", "maria-pass-12") == 429
+
+
+def test_the_count_of_an_older_version_goes_on(tmp_path):
+    import sqlite3
+    import time
+    from llmserver.accounts import Accounts
+    old = sqlite3.connect(tmp_path / "accounts.db")
+    old.execute("CREATE TABLE login_failures (ip TEXT, t REAL)")
+    old.executemany("INSERT INTO login_failures VALUES ('10.0.0.1', ?)", [(time.time(),)] * 9)
+    old.commit()
+    old.close()
+    db = Accounts(tmp_path / "accounts.db")
+    assert [db.start_attempt("10.0.0.1", "some-id") for _ in range(2)] == [True, False]
+    db.close()
 
 
 def test_sign_in_burst_checks_two_passwords_at_a_time(tmp_path, monkeypatch):
@@ -312,9 +402,11 @@ def test_settings_survive_changes_while_requests_arrive(make_server):
 def test_sign_in_page_takes_only_small_requests(make_server):
     s = make_server("--model", "echo")
     set_password(s, "admin-pass-12")
-    r = s.remote().post("/login", content=b'{"password": "' + b"x" * 2_000_000 + b'"}')
+    json_type = {"Content-Type": "application/json"}
+    r = s.remote().post("/login", content=b'{"password": "' + b"x" * 2_000_000 + b'"}', headers=json_type)
     assert r.status_code == 413
-    assert s.remote().post("/login", content=b"[1, 2]").status_code == 401   # not an object: just a wrong sign-in
+    r = s.remote().post("/login", content=b"[1, 2]", headers=json_type)
+    assert r.status_code == 401                                            # not an object: just a wrong sign-in
     bad = {"Cookie": "llm_session=a.b.c.\xe9".encode("latin-1"), "Authorization": "Bearer \xe9".encode("latin-1")}
     assert s.remote(headers=bad).get("/api/me").status_code == 401         # odd characters: not signed in
 

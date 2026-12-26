@@ -6,28 +6,13 @@ from time import monotonic
 import json
 import re
 
+from llmserver.office_base import require
 from . import _xlsx
-from ._mcp_tables import MAX_CELLS, require, workbook, worksheet
+from ._area import area
+from ._tables import MAX_CELLS, workbook, worksheet
 
 _summaries = OrderedDict()
 _lock = Lock()
-
-
-def table_bounds(ws, header_row, cell_range):
-    """Use an explicit rectangle for sheets containing titles, notes or several tables."""
-    from openpyxl.utils import range_boundaries
-
-    left, top, right, bottom = 1, header_row, ws.max_column, ws.max_row
-    if cell_range:
-        require(header_row == 1 and re.fullmatch(r"[A-Za-z]{1,3}[1-9]\d{0,6}:[A-Za-z]{1,3}[1-9]\d{0,6}", cell_range),
-                "Use one rectangular range including the header, or header_row.")
-        left, top, right, bottom = range_boundaries(cell_range.upper())
-    require(right and bottom and ws.max_column and ws.max_row and
-            left <= right <= min(16384, ws.max_column) and top <= bottom <= min(1048576, ws.max_row),
-            "Choose a range within the worksheet.")
-    require(right-left < 100 and (right-left+1)*(bottom-top+1) <= MAX_CELLS,
-            "Use a table up to 100 columns and 250,000 cells.")
-    return dict(min_row=top, min_col=left, max_row=bottom, max_col=right)
 
 
 def validate_detail(detail):
@@ -42,6 +27,18 @@ def headers(ws, n, offset, limit):
     row = next(ws.iter_rows(min_row=n, max_row=n, min_col=offset+1,
                             max_col=min(ws.max_column or limit, offset+limit), values_only=True), ())
     return [str(v if v is not None else "") for v in row]
+
+
+def first_headers(book, ws):
+    """The first 30 headers from column A on, "" for a column without one, and their row: below titles if there are any."""
+    first = headers(ws, 1, 0, 30)
+    if ws.max_row and ws.max_column and not all(h.strip() for h in first):
+        rows = [list(row) for row in ws.iter_rows(max_row=min(100, ws.max_row), max_col=min(100, ws.max_column), values_only=True)]
+        found = area(rows, _xlsx.merged(book._archive.read(ws._worksheet_path)))
+        if found and found.top and found.rows:
+            names = dict(zip(found.columns, found.names))
+            return [names.get(c, "") for c in range(min(30, ws.max_column))], found.top + 1
+    return first, 1
 
 
 def detailed(book, detail):
@@ -70,10 +67,7 @@ def detailed(book, detail):
     result["next_offset"] = end if end < (ws.max_column or 0) else None
     # openpyxl read-only worksheets omit merged ranges. Inspect only the selected
     # worksheet's validated XML, without materializing all workbook cells.
-    raw = book._archive.read(ws._worksheet_path)
-    layout, = _xlsx.describe({"xl/worksheets/sheet1.xml": raw}, max_cells=MAX_CELLS)
-    result.update(regions=layout["regions"], region_count=layout["region_count"],
-                  merges=layout["merges"], merge_count=layout["counts"]["mergeCell"])
+    result.update(_xlsx.layout(book._archive.read(ws._worksheet_path), MAX_CELLS))
     return result
 
 
@@ -94,10 +88,11 @@ def inspect_sheets(store, file_id, detail=None):
         if detail is not None:
             result = detailed(book, detail)
         else:
-            result = {"sheets": [
-                {"sheet": ws.title, "rows": ws.max_row, "columns": ws.max_column,
-                 "first_30_headers": [h[:100] for h in headers(ws, 1, 0, 30)]}
-                for ws in book.worksheets]}
+            result = {"sheets": []}
+            for ws in book.worksheets:
+                names, row = first_headers(book, ws)
+                result["sheets"].append({"sheet": ws.title, "rows": ws.max_row, "columns": ws.max_column,
+                                         "first_30_headers": [h[:100] for h in names], **({"header_row": row} if row > 1 else {})})
     if key and len(json.dumps(result)) <= 32000:
         with _lock:
             _summaries[key] = (monotonic() + 60, deepcopy(result))

@@ -14,7 +14,7 @@ from conftest import FAKE_ENGINE, REMOTE, Server, set_password  # noqa: E402
 from playwright.sync_api import sync_playwright  # noqa: E402
 
 out.mkdir(parents=True, exist_ok=True)
-NEW = variant == "after"
+NEW = True
 KIND = sys.argv[5] if len(sys.argv) > 5 else "jpeg"
 now = time.time() * 1000
 H, D = 3600e3, 86400e3
@@ -379,6 +379,25 @@ def scenes(x):
             pendingImages = [c.toDataURL('image/jpeg')]; renderAttachments(); }""")
         x.shot("18-attachments")
     x.run("18", docs)
+
+    def more():
+        x.fresh("c1")
+        pg.evaluate("document.querySelector('#chatTitle').click()")
+        x.shot("20-title-menu")
+        pg.keyboard.press("Escape")
+        pg.evaluate("docsOn = true; saveDocs()")
+        pg.evaluate("""() => { const i = $("form"); i.scrollIntoView(); }""")
+        if x.phone:
+            pg.locator("#attachBtn").tap()
+            x.shot("20-attach-menu")
+            pg.keyboard.press("Escape")
+        else:
+            x.shot("20-docs-on")
+        pg.evaluate("docsOn = false; saveDocs()")
+        pg.evaluate("openRoles()")
+        pg.wait_for_selector("#roleStarters button")
+        x.shot("21-roles")
+    x.run("20", more)
 
     def live():
         x.fresh("c2")

@@ -1,4 +1,4 @@
-// Canvas edits stay separate from the conversation sent to the model.
+// The canvas beside the chat, and a second branch of a chat. Canvas edits stay separate from the conversation sent to the model.
 "use strict";
 function shortcut(id) {
   return store.get("llm_" + id, id === "canvasKey" ? "e" : "k");

@@ -80,7 +80,7 @@ def test_preview_and_approval():
 
 
 def test_success_does_not_replan(monkeypatch):
-    monkeypatch.setattr("llmserver.tool_loop.web_search", lambda plan: [
+    monkeypatch.setattr("llmserver.lookups.web_search", lambda plan: [
         {"title":"Notes","url":"https://example.org","snippet":"Release 42","text":"Ready"}])
     script = Script('["[web_search] Check notes", "[answer] Report"]',
                     call("web_search", query="release notes"), "Release 42 [1].")
@@ -93,7 +93,7 @@ def test_success_does_not_replan(monkeypatch):
 def test_answer_check_sees_the_whole_page_text(monkeypatch):
     """A page's text can be longer when few pages open: a fact at its end is no unsupported claim."""
     text = ("Older notes. " * 400)[:PAGES_TEXT - 20] + " Release 42 is out."
-    monkeypatch.setattr("llmserver.tool_loop.web_search", lambda plan: [
+    monkeypatch.setattr("llmserver.lookups.web_search", lambda plan: [
         {"title": "Notes", "url": "https://example.org", "snippet": "All release notes", "text": text}])
     script = Script('["[web_search] Check notes", "[answer] Report"]',
                     call("web_search", query="release notes"), "Release 42 is out [1].")
@@ -101,7 +101,7 @@ def test_answer_check_sees_the_whole_page_text(monkeypatch):
 
 
 def test_missing_data_revises_once(monkeypatch):
-    monkeypatch.setattr("llmserver.tool_loop.web_search", lambda plan: [])
+    monkeypatch.setattr("llmserver.lookups.web_search", lambda plan: [])
     script = Script('["[web_search] Find sales","[answer] Compare"]', call("web_search", query="Q3 sales"),
                     '["[web_search] Check Q4","[answer] Report omissions"]', call("web_search", query="Q4 sales"),
                     "No data is available.")

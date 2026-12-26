@@ -62,13 +62,14 @@ def crash(server) -> int:
     return pid
 
 
-@pytest.mark.parametrize("slow_exit", ["", "1"], ids=["quick exit", "slow exit"])
-def test_chats_wait_while_a_crashed_engine_restarts(make_server, slow_exit):
+@pytest.mark.parametrize("exit_env", [{}, {"FAKE_SLOW_EXIT": "1"}, {"FAKE_OPEN_DOOR": "1"}], ids=["quick exit", "slow exit", "open door"])
+def test_chats_wait_while_a_crashed_engine_restarts(make_server, exit_env):
     """The reply an engine crash cuts off is HTTP 500 with the error, on Ollama's /api/chat (as Ollama itself
     answers) as on /v1/chat/completions. New chats and one that was in the queue wait for the next engine,
-    also in the moment when the engine no longer listens but its process hasn't ended yet."""
+    also in the moment when the engine no longer listens but its process hasn't ended yet, or still listens but has
+    already lost its connections."""
     s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", "--parallel", 1,
-                    env={"LLM_WATCHDOG_BACKOFF": "1", "FAKE_SLOW_EXIT": slow_exit})
+                    env={"LLM_WATCHDOG_BACKOFF": "1", **exit_env})
 
     def ollama(text):
         return s.post("/api/chat", json={"stream": False, "messages": [{"role": "user", "content": text}]})
@@ -484,7 +485,7 @@ def test_build_installer_embeds_current_files(tmp_path):
     for need in ("app/llm_server.py", "app/static/index.html", "app/static/login.html", "app/tray.py",
                  "app/static/app.css", "app/static/app-core.js", "app/static/app-main.js",
                  "app/supervise.py", "run.ps1", "stop.ps1", "uninstall.ps1", "enable-boot.ps1",
-                 "enable-phone.ps1", "enable-lan.ps1", "set-password.ps1", "app/static/vendor/marked.min.js"):
+                 "enable-phone.ps1", "enable-lan.ps1", "set-password.ps1", "measure.ps1", "app/static/vendor/marked.min.js"):
         assert need in names, need
     assert z.read("app/llm_server.py") == SERVER.read_bytes()
     for name in ("app/VERSION", "app/DATA_FORMAT", "rollback.py", "app/requirements.txt", "app/constraints.txt"):
@@ -506,7 +507,7 @@ def test_installer_stops_at_unreadable_settings(tmp_path):
     """Going on would write a new config.json without the password and the app keys."""
     source = (ROOT / "windows" / "install.template.ps1").read_text(encoding="utf-8")
     function = re.search(r"^function Read-EarlierConfig.*?^}", source, re.S | re.M).group()
-    assert source.count("= Read-EarlierConfig") == 4     # every read of an earlier config.json
+    assert source.count("= Read-EarlierConfig") == 3     # every read of an earlier config.json
     script, cfg = tmp_path / "read.ps1", tmp_path / "config.json"
     script.write_text(function + f"\n(Read-EarlierConfig '{cfg}').password_hash\n")
     exe = shutil.which("powershell") or shutil.which("pwsh")
@@ -568,9 +569,9 @@ def installer_step(start: str, end: str) -> str:
 
 @pytest.mark.skipif(not (shutil.which("powershell") or shutil.which("pwsh")), reason="PowerShell not installed")
 @pytest.mark.parametrize("mine,shared,gets,uses", [
-    ([], [], "3.12.8", "Python312"),
-    (["3.13"], [], "3.12.8", "Python312"),
-    (["3.12"], [], "3.13.17", "Python313"),     # a second 3.12 would replace mine
+    ([], [], "3.13.17", "Python313"),
+    (["3.12"], [], "3.13.17", "Python313"),
+    (["3.13"], [], "3.12.10", "Python312"),     # a second 3.13 would replace mine
     (["3.13"], ["3.12"], "", "Python312"),
     (["3.12", "3.13"], [], "", ""),
 ])
@@ -673,6 +674,29 @@ try { Get-ServerParts "stage" } catch { "STOPPED $($_.Exception.Message)" }
     assert "keeping v2.0.0" in r.stdout and "STOPPED Could not reach GitHub" in r.stdout, r.stdout + r.stderr
 
 
+@pytest.mark.skipif(not (shutil.which("powershell") or shutil.which("pwsh")), reason="PowerShell not installed")
+def test_the_service_wrapper_is_checked_before_it_is_used(tmp_path):
+    source = (ROOT / "windows" / "install.template.ps1").read_text(encoding="ascii")
+    r = run_powershell(tmp_path / "winsw.ps1", rf"""
+$env:TEMP = "{tmp_path}"; $WinSWVersion = "v2.12.0"; $WinSWSha256 = ""
+{re.search(r"^function Get-WinSW[(].*?^}", source, re.S | re.M).group()}
+function Get-File($Url, $OutFile) {{ Write-Host "GET $Url"; Set-Content $OutFile "changed" }}
+$cache = Join-Path $env:TEMP "llmserver-winsw-v2.12.0.exe"
+$dest = Join-Path $env:TEMP "winsw.exe"
+Set-Content $cache "an old copy"
+try {{ Get-WinSW $dest }} catch {{ "STOPS $_" }}
+"LEFT $((Test-Path $cache) -or (Test-Path $dest))"
+Set-Content $cache "changed"
+$WinSWSha256 = (Get-FileHash $cache -Algorithm SHA256).Hash.ToLower()
+Get-WinSW $dest
+"INSTALLED $(Test-Path $dest)"
+""")
+    lines = [x.strip() for x in r.stdout.splitlines()]
+    assert lines[0].startswith("GET https://github.com/winsw/winsw/releases/download/v2.12.0/WinSW-x64.exe"), r.stdout + r.stderr
+    assert lines[1].startswith("STOPS The WinSW download failed its checksum") and lines[2] == "LEFT False", r.stdout + r.stderr
+    assert lines[3:] == ["WinSW v2.12.0 (checksum ok)", "INSTALLED True"], r.stdout + r.stderr
+
+
 def in_order(text: str, *steps):
     at = [text.index(x) for x in steps]
     assert at == sorted(at), [x for _, x in sorted(zip(at, steps))]
@@ -680,17 +704,17 @@ def in_order(text: str, *steps):
 
 def test_installers_do_the_slow_work_before_they_stop_the_server():
     text = (ROOT / "windows" / "install.template.ps1").read_text(encoding="ascii")
-    in_order(text[text.index("function Install-LLMServer {"):], "Read-EarlierConfig $earlierCfg", "Expand-Archive -Path $zip",
+    in_order(text[text.index("function Install-LLMServer {"):], "Read-EarlierConfig $earlierCfg", "Set-PrivateFolder $DataDir $owners", "Expand-Archive -Path $zip",
              "$python = Find-Python", '"get")', '"--try-staged"', "Select-Engine", "Get-Engine $pick", "Get-File $u $dest", "Get-File $EmbedUrl",
              "Get-ServerParts $stage", '"--backup-running"', '"hold" $logsDir', '"--wait-idle"', "Stop-Running $stage -KeepEngines:($held -and -not (Test-Path $newEngine))", '"--backup-stopped"',
              '"--install-staged"', '(Join-Path $InstallDir "app\\packages.py"), "install")',
-             "Switch-Engine $newEngine", "Set-Content $cfgPath", "Start-Supervisor", '"--wait-healthy"',
+             "Switch-Engine $newEngine", "Write-Settings $venvPy", "Start-Supervisor", '"--wait-healthy"',
              "Undo-Update", '"--finish-staged"', '"release" $logsDir', "Creating shortcuts")
     text = (ROOT / "linux" / "install.template.sh").read_text(encoding="utf-8")
-    in_order(text[text.index("main() {"):], 'payload | tar', 'packages.py" get', "--try-staged", "engine-pick", 'get_file "$main_url"',
+    in_order(text[text.index("main() {"):], 'chmod 700 "$DATA_DIR"', 'payload | tar', 'packages.py" get', "--try-staged", "engine-pick", 'get_file "$main_url"',
              'get_file "$u" "$dest"', 'get_file "$EMBED_URL"', "|| get_caddy", "--backup-running", 'hold "$HELD"', "--wait-idle", "    stop_running\n", "--backup-stopped",
              "--install-staged", 'packages.py" install || die "the Python packages could not be installed."\n    APP=',
-             'mv "$engine_dir.new"', "install_server_parts;", "--wait-healthy", "UNDO=0", "--finish-staged")
+             'mv "$engine_dir.new"', '"$APP" write-settings', "install_server_parts;", "--wait-healthy", "UNDO=0", "--finish-staged")
 
 
 @pytest.mark.skipif(not shutil.which("powershell"), reason="Windows PowerShell not installed")
@@ -926,6 +950,8 @@ def test_windows_uninstall_deletes_only_its_own_files(tmp_path, shared, answer):
     for f in ("config.json", "accounts.db", "accounts.db-journal", "models/m.gguf", "tools/mine.py", "logs/stats.db"):
         (data / f).write_text("x")
     (backups / "llm-backup-20260101-030000.zip").write_text("x")
+    (backups / "llm-backup-documents/ab").mkdir(parents=True)
+    (backups / "llm-backup-documents/ab/abc").write_text("x")
     if shared:
         (data / "thesis.docx").write_text("mine")
         (data / "files" / "photo.jpg").write_text("mine")
@@ -947,5 +973,5 @@ $cfg = [pscustomobject]@{{ backup_dir = "{backups}" }}
         assert (data / "files" / "photo.jpg").exists() and "left for you" in r.stdout
     else:
         assert names == kept
-    zips = (["llm-backup-20260101-030000.zip"] if answer == "n" else []) + (["photos.zip"] if shared else [])
+    zips = (["llm-backup-20260101-030000.zip", "llm-backup-documents"] if answer == "n" else []) + (["photos.zip"] if shared else [])
     assert (sorted(p.name for p in backups.iterdir()) if backups.exists() else []) == zips

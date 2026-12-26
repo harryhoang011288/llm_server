@@ -99,12 +99,9 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
       const guidance = "Answer straightforward questions directly. Use deeper reasoning only when the task needs it.";
       system = system ? system + "\n\n" + guidance : guidance;
     }
-    const selected = myTools.map(t => t.name);
     const request = {
         conversation_id: chat.id, revision: chat.revision, continuation: !!cont, system,
         use_previews: tableToolOn(),
-        table_tools: selected.some(n => tableExports.includes(n))
-          ? selected.filter(n => n === "analyze_table" || tableExports.includes(n)) : [],
         stream: true, queue_updates: true, task_plan: !cont,
         planning_mode: cont ? undefined : planning,
         verify_answers: !cont,
@@ -222,7 +219,8 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
             throw new Error(failed || "Background run " + j.status);
         }
         if (Array.isArray(j.verification)) m.verification = j.verification;
-        if (controller === active && j.queue_position) replyStatus("Queue position " + j.queue_position);
+        if (controller === active && j.queue_position) replyStatus("Queue position " + j.queue_position
+          + (j.wait_seconds > 1 ? ", about " + (j.wait_seconds < 100 ? j.wait_seconds + " s" : Math.round(j.wait_seconds / 60) + " min") : ""));
         if (controller === active && (j.role || j.choices?.[0]?.delta?.role)) replyStatus(cont ? "Continuing…" : "Starting…");
         if (j.planning_mode) {
           m.planningMode = j.planning_mode;
@@ -528,9 +526,9 @@ $("input").addEventListener("paste", e => {
 $("attachBtn").onclick = () => {
   if (!matchMedia("(pointer: coarse)").matches || !(info.vision || $("ocrInput").checked)) return $("fileInput").click();
   openMenu($("attachBtn"), [
-    { label: "Photos", icon: "image", run: () => $("photoInput").click() },
-    { label: "Camera", icon: "camera", run: () => $("cameraInput").click() },
-    { label: "Files", icon: "folder", run: () => $("fileInput").click() }]);
+    { label: "Photos", run: () => $("photoInput").click() },
+    { label: "Camera", run: () => $("cameraInput").click() },
+    { label: "Files", run: () => $("fileInput").click() }]);
 };
 for (const id of ["fileInput", "photoInput", "cameraInput"])
   $(id).onchange = () => { addFiles([...$(id).files]); $(id).value = ""; };

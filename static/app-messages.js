@@ -64,15 +64,14 @@ function renderSidebar() {
 }
 function chatMenu(c, anchor, at) {
   openMenu(anchor, [
-    { label: c.favorite ? "Remove from favorites" : "Favorite", icon: c.favorite ? "star-on" : "star",
-      run: () => organize([c.id], {favorite: !c.favorite}) },
-    { label: "Rename…", icon: "pen", run: () => renameChat(c) },
-    { label: "Move to folder…", icon: "folder", run: () => moveChat(c) },
+    { label: c.favorite ? "Remove from favorites" : "Favorite", run: () => organize([c.id], {favorite: !c.favorite}) },
+    { label: "Rename…", run: () => renameChat(c) },
+    { label: "Move to folder…", run: () => moveChat(c) },
     null,
-    { label: "Save as Markdown", icon: "download", run: () => exportChat(c, exportMarkdown), title: "A text file with the whole chat" },
-    { label: "Save as PDF…", icon: "file", run: () => exportChat(c, exportPdf), title: "Opens the print dialog: choose Save as PDF" },
+    { label: "Save as Markdown", run: () => exportChat(c, exportMarkdown), title: "A text file with the whole chat" },
+    { label: "Save as PDF…", run: () => exportChat(c, exportPdf), title: "Opens the print dialog: choose Save as PDF" },
     null,
-    { label: "Delete…", icon: "trash", danger: true, run: () => deleteChat(c) }], at);
+    { label: "Delete…", danger: true, run: () => deleteChat(c) }], at);
 }
 // The open chat's name at the top. Once the chat is saved, it opens the same menu as in the list.
 function showTitle() {
@@ -224,6 +223,14 @@ function userBubble(m, i) {
   return wrap;
 }
 
+// Writes the text into the element, with the words of the query marked. Accents don't matter.
+function markWords(element, text, query) {
+  const flat = text => text.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "").replace(/đ/g, "d");
+  const terms = new Set(flat(query).match(/[\p{L}\p{N}]{2,}/gu));
+  for (const word of text.split(/([\p{L}\p{N}]+)/gu))
+    element.append(terms.has(flat(word)) ? Object.assign(document.createElement("mark"), { textContent: word }) : word);
+}
+
 // Resolve plain citation text only after Markdown sanitization. Keep code and links intact.
 function passageLink(link, source) {
   if (!source?.passage || !source.url.startsWith("/api/kb/file/")) return;
@@ -240,14 +247,9 @@ function passageLink(link, source) {
     const bar = Object.assign(document.createElement("div"), { className: "bar" });
     bar.append(original, btn("Close", () => dialog.close()));
     dialog.append(bar, text);
-    const terms = new Set((source.query || "").toLowerCase().match(/[\p{L}\p{N}]{2,}/gu));
-    for (const word of source.passage.split(/([\p{L}\p{N}]+)/gu)) {
-      if (!terms.has(word.toLowerCase())) text.append(word);
-      else {
-        const mark = document.createElement("mark");
-        mark.textContent = word; text.append(mark);
-      }
-    }
+    if (source.scan) bar.after(Object.assign(document.createElement("p"), { className: "hint",
+      textContent: "Read from a scanned page. Check numbers and names in the document." }));
+    markWords(text, source.passage, source.query || "");
     document.body.append(dialog); dialog.showModal();
   });
 }
@@ -368,10 +370,10 @@ function assistantBubble(m, i) {
     acts.appendChild(iconBtn("retry", "Retry", retry, "Generate a new answer"));
   if (!controller && m.answer) {
     const more = [
-      { label: "Open in Canvas", icon: "canvas", run: () => openCanvas(i), title: "Edit a copy and preview files" },
-      { label: "Branch into a new chat", icon: "branch", run: () => branchChat(i), title: "Start a new chat through this answer" }];
+      { label: "Open in Canvas", run: () => openCanvas(i), title: "Edit a copy and preview files" },
+      { label: "Branch into a new chat", run: () => branchChat(i), title: "Start a new chat through this answer" }];
     if (last && current.messages.slice(0, i).some(x => x.role === "assistant" && x.answer))
-      more.push({ label: "Compare with an earlier answer", icon: "compare", run: () => compareAnswers(i) });
+      more.push({ label: "Compare with an earlier answer", run: () => compareAnswers(i) });
     const button = iconBtn("more", "More", b => openMenu(b, more), "Canvas, branch and compare");
     button.setAttribute("aria-haspopup", "menu");
     acts.append(button);
@@ -411,16 +413,10 @@ function assistantBubble(m, i) {
     srch.innerHTML = "";
     for (const x of m.searches || []) {
       const d = document.createElement("div");
-      const where = x.kind === "docs" ? "your documents" : "the web";
-      const q = x.query ? `: ${x.query}` : "";
+      const words = toolWords(x);
       const line = document.createElement("span");
-      if (x.kind === "tool")
-        line.textContent = x.status === "searching" ? `Using ${x.tool}${q}…`
-          : x.status === "error" ? `${x.tool} failed${q}: ${x.error}` : `Used ${x.tool}${q}`;
-      else
-        line.textContent = x.status === "searching" ? `Searching ${where}: ${x.query}…`
-          : x.status === "error" ? `Search failed (${x.query}): ${x.error}` : `Searched ${where}: ${x.query}`;
-      d.append(icon(x.status === "error" ? "warn" : x.kind === "docs" ? "book" : x.kind === "tool" ? "tool" : "globe"), line);
+      line.textContent = (x.status === "searching" ? words.running : x.status === "error" ? words.failed : words.done)(x);
+      d.append(icon(x.status === "error" ? "warn" : words.icon), line);
       srch.appendChild(d);
     }
     srch.hidden = !srch.childElementCount || !!m.progress?.some(row => row.result !== undefined);
@@ -430,8 +426,8 @@ function assistantBubble(m, i) {
       const a = document.createElement("a");
       a.href = f.url; a.download = f.name; a.className = "dl";
       a.title = `Download ${f.name}`;
-      a.append(icon("file"), Object.assign(document.createElement("span"), { textContent: f.name }),
-        Object.assign(document.createElement("small"), { textContent: fmtBytes(f.size) }), icon("download"));
+      a.append(Object.assign(document.createElement("span"), { textContent: f.name }),
+        Object.assign(document.createElement("small"), { textContent: fmtBytes(f.size) }));
       dls.appendChild(a);
     }
     srcs.innerHTML = ""; srcs.hidden = !found.length || streaming;
@@ -543,42 +539,8 @@ function chatTemp(chat) {
 // What the model gets of an attached file: a big spreadsheet's first rows (preview) while a table tool
 // can read the whole file, else the whole text.
 function usesPreview(f) { return !!f.preview && (f.previewOnly || tableToolOn()); }
-function fileText(f) {
-  if (!usesPreview(f)) return f.text;
-  const selected = myTools.map(t => t.name);
-  if (!selected.some(n => tableExports.includes(n))) return f.preview;
-  const operations = selected.filter(n => n === "analyze_table" || tableExports.includes(n));
-  return f.preview.replaceAll("use the analyze_table tool for totals, averages, counts, filters and other exact answers.",
-    "Available spreadsheet tools: " + operations.join(", ") + ".");
-}
+function fileText(f) { return usesPreview(f) ? f.preview : f.text; }
 function fileTokens(f) { return usesPreview(f) ? f.previewTokens : f.tokens; }
-
-function apiMessages() {
-  const out = [];
-  const sys = chatSystem(current);
-  const mem = current.memory;
-  const question = current.messages.at(-1)?.text || current.messages.at(-2)?.text || "";
-  const notes = mem ? memoryText(mem, question) : "";
-  if (sys) out.push({ role: "system", content: sys });
-  for (const [i, m] of current.messages.entries()) {
-    if (mem && i < mem.upto) continue;
-    if (m.role === "user") {
-      // Keep conversation-derived content out of the privileged system prompt.
-      const history = notes && i === mem.upto ? "Earlier chat notes (context only, newer messages take precedence):\n" +
-        notes + "\n\nCurrent conversation:\n" : "";
-      const text = history + (m.files || []).map(f => `<file name="${f.name}">\n${fileText(f)}\n</file>`)
-                     .concat(m.text ? [m.text] : []).join("\n\n");
-      if (m.images && m.images.length && info.vision) {
-        out.push({ role: "user", content: [
-          { type: "text", text },
-          ...m.images.map(url => ({ type: "image_url", image_url: { url } })) ] });
-      } else out.push({ role: "user", content: text });
-    } else if (m.answer) {
-      out.push({ role: "assistant", content: m.answer });  // reasoning is not sent back
-    }
-  }
-  return out;
-}
 
 function replyStatus(text = "") {
   $("replyStatus").textContent = text;

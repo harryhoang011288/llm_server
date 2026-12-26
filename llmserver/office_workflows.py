@@ -1,32 +1,11 @@
 """Select research and professional workflows. Models never choose file IDs or arbitrary links."""
 import re
 
-from .office_actions import DOCUMENTS, TABLES, export_requested, extension, package_requested
+from .office_actions import DOCUMENTS, export_requested, extension, package_requested
 from .office_intent import LINK, LITERAL, mask_literals, named_files
 from .office_scope import request_for
+from .office_steps import STEPS, TABLES
 
-LABELS = {
-    "web_research": "Research the topic and collect evidence",
-    "web_search_advanced": "Search with the requested filters",
-    "web_extract_table": "Export the public HTML table",
-    "web_compare_sources": "Compare the published values",
-    "web_verify_claims": "Check statements against the sources",
-    "web_extract_data": "Read the requested fields from the pages",
-    "web_search_news": "Find recent dated news",
-    "web_search_documents": "Find public PDF documents",
-    "web_monitor_changes": "Check for page changes and save a snapshot",
-    "web_save_sources": "Save the source register",
-    "meeting_minutes": "Prepare meeting minutes",
-    "extract_action_items": "Export action items",
-    "email_draft": "Prepare an unsent email",
-    "email_summarize_thread": "Summarize the email thread",
-    "contract_review": "Locate contract terms for review",
-    "invoice_extract": "Extract invoice details",
-    "expense_reconcile": "Reconcile expenses and payments",
-    "document_translate": "Translate a document copy",
-    "project_timeline": "Create a weekly Gantt chart",
-    "executive_report": "Prepare a management briefing",
-}
 LOOKUPS = {"web_search_advanced", "web_search_documents", "web_search_news", "web_research"}
 SINGLE = {"web_monitor_changes", "web_extract_table"}
 TRANSLATION = re.compile(r"\b(?:(?:need|want|prepare|make|provide|get) (?:a |an )?([\w-]+) translation|"
@@ -90,16 +69,31 @@ def actions(text, extensions, *, urls, local=False):
             r"presentation|powerpoint|slide deck|trình chiếu|bài thuyết trình"):
         steps.append("ppt_create")
     if extensions:
-        if has(r"meeting minutes|minutes (?:of|for|from)|(?:into|official|formal|the) minutes|biên bản") and has(
+        if has(r"meeting minutes|minutes (?:of|for|from)|(?:into|official|formal|the|word) minutes|biên bản") and has(
                 r"create|prepare|draft|make|turn|generate|write|produce|compile|record|tạo|soạn|lập"):
             steps.append("meeting_minutes")
         # A task list can be the input to a schedule. Require a separate
         # extraction request before producing an intermediate workbook.
         timeline = has(r"gantt|project timeline|project schedule|tiến độ dự án")
-        if (has(r"action items?|action list|task list|list of assigned tasks|đầu việc|việc cần làm")
+        tasks = has(r"action items?|action list|task list|assigned tasks|follow[- ]?up (?:tasks?|items?|actions?)|"
+                    r"đầu việc|việc cần làm|nhiệm vụ|công việc được giao|việc được giao")
+        # A commitment in a transcript can be phrased without the word 'task'.
+        # Require meeting context and an explicit request for an extracted list.
+        meeting = has(r"meetings?|transcript|minutes|call|standup|cuộc họp|buổi họp|biên bản|bản chép lời")
+        if meeting and has(r"tasks|next steps|to[- ]?dos?|follow[- ]?ups?|promised to|agreed to|"
+                           r"who (?:owns|does|will|is responsible)|"
+                           r"ai (?:làm|phụ trách|đảm nhận|nhận)|việc .{0,40}(?:hứa|cam kết|đã nhận)|công việc"):
+            tasks = True
+        # Tasks described as part of the minutes are not a second export.
+        if (tasks and not has(r"(?:have|had|sent|wrote|received) (?:a |the )?(?:task )?list of|"
+                              r"(?:có|đã lập|đã nhận) (?:một )?danh sách")
+                and ("meeting_minutes" not in steps or has(
+                    r"extract|identify|list|pull|spreadsheet|export|trích|liệt kê|danh sách|xuất|bảng tính"))
                 and (not timeline or has(r"extract|identify|trích|liệt kê")) and has(
-                r"identify|list|extract|export|create|find|pull|make|trích(?! nguyên văn)|lọc ra|liệt kê|xuất|"
-                r"lập bảng tính|danh sách|turn .{1,90} into|chuyển .{1,90} thành")):
+                r"identify|list|extract|export|create|find|pull|make|compile|collect|gather|put together|"
+                r"give (?:me|us) (?:a |the )?(?:list|checklist|table|spreadsheet|follow[- ]?ups?|action items?)|"
+                r"trích(?! nguyên văn)|lọc ra|liệt kê|xuất|tổng hợp|gom|lập bảng(?: tính)?|"
+                r"danh sách|turn .{1,90} into|chuyển .{1,90} thành")):
             steps.append("extract_action_items")
         if has(r"e-?mails?|mail thread|thư điện tử") and has(r"summarize|summarise|recap|summary|sum up|catch me up|tóm tắt"):
             steps.append("email_summarize_thread")
@@ -107,7 +101,7 @@ def actions(text, extensions, *, urls, local=False):
             if has(r"sections?|headings?|placeholders?|đề mục"):
                 steps.append("office_check_document")
             steps.append("contract_review")
-        if has(r"invoices?|hóa đơn") and "pdf" in extensions and (
+        if has(r"invoices?|hóa đơn") and extensions & {"pdf", "jpg", "png", "jpeg"} and (
                 has(r"extract|capture|pull (?:the )?invoice details|trích(?! nguyên văn)|lấy thông tin hóa đơn")
                 or has(r"read") and has(r"into (?:a |an )?(?:spreadsheet|excel)")):
             steps.append("invoice_extract")
@@ -234,7 +228,7 @@ def bindings(chat, name):
             return {"body": f"Hello,\n\nI’m writing to confirm that {fact}.\n\nBest regards"}
         return {}
     if name == "invoice_extract":
-        return {"file_ids": [f["id"] for f in files({"pdf"})]}
+        return {"file_ids": [f["id"] for f in files({"pdf", "png", "jpg", "jpeg"})]}
     if name == "expense_reconcile":
         sheets = files(TABLES)
         if "invoice_extract" in chat.results and len(sheets) == 1:
@@ -245,7 +239,9 @@ def bindings(chat, name):
             left, right = (s["id"] for s in sheets)
         else:
             raise ValueError("Attach an expense table and a payment table, or extract invoices first.")
-        return {"expense_file_id": left, "payment_file_id": right}
+        split = bool(re.search(r"\b(?:combine (?:the )?(?:split|partial) payments|allow split payments|"
+                               r"gộp (?:các )?(?:khoản|lần) thanh toán)\b", request, re.I))
+        return {"expense_file_id": left, "payment_file_id": right, "split_payments": split}
     formats = {"project_timeline": TABLES, "document_translate": {"pptx", "docx"}}.get(name, DOCUMENTS-TABLES)
     selected = files(formats)
     if len(selected) != 1:
@@ -272,7 +268,7 @@ def readout(results):
     refs = references(results)
     ids = {url: i for i, url in enumerate(refs, 1)}
     for name, data in results.items():
-        if name not in LABELS:
+        if STEPS[name].rules != "office_workflows":
             continue
         if data.get("summary"):
             yield text(data["summary"])

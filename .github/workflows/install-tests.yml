@@ -18,10 +18,14 @@ on:
       - "windows/**"
       - "linux/**"
       - "tools/smoke_test.py"
+      - "tools/check_pause.py"
+      - "tools/check_update.py"
       - "tools/packages.py"
       - "requirements.txt"
       - "constraints.txt"
       - "llmserver/backends.py"
+      - "llmserver/install_settings.py"
+      - "llmserver/measure.py"
       - "llmserver/tool_*.py"
       - ".github/workflows/install-tests.yml"
 
@@ -39,9 +43,9 @@ env:
   # installers from this machine (Hugging Face turns busy GitHub machines away with "429 Too Many
   # Requests"). The installers still download them over HTTP, as they would from Hugging Face.
   TEST_MODEL: https://huggingface.co/ggml-org/models/resolve/main/tinyllamas/stories15M-q4_0.gguf
-  TEST_EMBED: https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/main/nomic-embed-text-v1.5.Q8_0.gguf
+  TEST_EMBED: https://huggingface.co/hotchpotch/bekko-embedding-v1-a25m-GGUF/resolve/e66a79ccc629ecce20a9c54c55bf3d5a8d7a4b13/bekko-embedding-v1-a25m-Q8_0.gguf
   LOCAL_MODEL: http://127.0.0.1:8765/stories15M-q4_0.gguf
-  LOCAL_EMBED: http://127.0.0.1:8765/nomic-embed-text-v1.5.Q8_0.gguf
+  LOCAL_EMBED: http://127.0.0.1:8765/bekko-embedding-v1-a25m-Q8_0.gguf
 
 jobs:
   linux:
@@ -73,14 +77,32 @@ jobs:
           curl -fsI "$LOCAL_MODEL"
       - name: build the installer
         run: python3 linux/build.py
+      - name: the checks alone change nothing
+        run: |
+          sudo bash dist/install.sh --check-only --server-mode --domain llm.localhost --tls-internal --cpu \
+            --model-url "$LOCAL_MODEL" --embed-url "$LOCAL_EMBED" --no-vision --password "$TEST_PASSWORD"
+          [ ! -e /opt/llm-server ] && [ ! -e /var/lib/llm-server ]
       - name: install (server mode, CPU)
         run: |
           sudo bash dist/install.sh --server-mode --domain llm.localhost --tls-internal --cpu \
             --model-url "$LOCAL_MODEL" --embed-url "$LOCAL_EMBED" --no-vision --password "$TEST_PASSWORD"
       - name: services are running under systemd
         run: systemctl is-active llm-server llm-caddy
+      - name: the installer kept a log without the password
+        run: |
+          sudo grep "Done! Chat at" /var/lib/llm-server/logs/install.log
+          ! sudo grep -F "$TEST_PASSWORD" /var/lib/llm-server/logs/install.log
       - name: smoke test (this machine + public HTTPS)
         run: python3 tools/smoke_test.py --public https://llm.localhost --password "$TEST_PASSWORD" --insecure --embeddings
+      - name: measure.sh tries the real engine, saves the best settings and starts the server again
+        run: |
+          sudo /opt/llm-server/measure.sh --save
+          sudo grep -E '"(parallel|batch_size|ubatch_size)"' /var/lib/llm-server/config.json
+          python3 tools/smoke_test.py
+      - name: replies that outgrow the shared context pause and are finished
+        run: |
+          sudo /opt/llm-server/venv/bin/python tools/check_pause.py --llama-server /opt/llm-server/engine/llama-server \
+            --model "test-models/${TEST_MODEL##*/}"
       - name: systemd restarts the server after a crash
         run: |
           before=$(systemctl show -p MainPID --value llm-server)
@@ -93,7 +115,11 @@ jobs:
           python3 tools/smoke_test.py
       - name: re-running the installer updates in place and keeps settings
         run: |
+          # As if it had run on a graphics card before: only what is sized for that starts again.
+          cfg=/var/lib/llm-server/config.json
+          sudo python3 tools/check_update.py "$cfg" before
           sudo bash dist/install.sh --server-mode --domain llm.localhost --tls-internal --cpu --no-vision
+          sudo python3 tools/check_update.py "$cfg" after
           python3 tools/smoke_test.py --public https://llm.localhost --password "$TEST_PASSWORD" --insecure
       - name: uninstall keeps the data
         run: |
@@ -158,6 +184,13 @@ jobs:
           $mine >> $env:GITHUB_PATH
       - name: build the installer
         run: python windows/build.py
+      - name: the checks alone change nothing (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File dist\install.ps1 -CheckOnly -ServerMode -Domain llm.localhost -Cpu `
+            -ModelUrl $env:LOCAL_MODEL -EmbedUrl $env:LOCAL_EMBED -NoVision -Password $env:TEST_PASSWORD -NoPause
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Test-Path C:\LLMServer) -or (Test-Path C:\LLMData)) { "something was installed"; exit 1 }
       - name: install (server mode, CPU) with Windows PowerShell 5.1
         shell: powershell
         run: |
@@ -168,8 +201,19 @@ jobs:
         run: |
           Get-Service LLMServer, LLMCaddy | Format-Table Name, Status, StartType
           if ((Get-Service LLMServer).Status -ne "Running" -or (Get-Service LLMCaddy).Status -ne "Running") { exit 1 }
+      - name: the installer kept a log without the password
+        run: |
+          $log = Get-Content C:\LLMData\logs\install.log -Raw
+          $log
+          if ($log -notmatch "Installing Python packages" -or $log.Contains($env:TEST_PASSWORD)) { exit 1 }
       - name: smoke test (this machine + public HTTPS)
         run: python tools/smoke_test.py --public https://llm.localhost --password $env:TEST_PASSWORD --insecure --embeddings
+      - name: measure.ps1 tries the real engine, saves the best settings and starts the server again
+        run: |
+          "" | powershell -NoProfile -ExecutionPolicy Bypass -File C:\LLMServer\measure.ps1 -Save
+          if (-not (Select-String '"ubatch_size"' C:\LLMData\config.json)) { exit 1 }
+          python tools/smoke_test.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: the services restart cleanly
         run: |
           Restart-Service LLMServer
@@ -199,11 +243,16 @@ jobs:
       - name: re-running the installer updates in place and keeps settings
         shell: powershell
         run: |
+          # As if it had run on a graphics card before: only what is sized for that starts again.
+          python tools/check_update.py C:\LLMData\config.json before
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           powershell -NoProfile -ExecutionPolicy Bypass -File dist\install.ps1 -ServerMode -Domain llm.localhost -Cpu -NoVision -NoPause
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/check_update.py C:\LLMData\config.json after
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/smoke_test.py --public https://llm.localhost --password $env:TEST_PASSWORD --insecure
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Windows-only engine cleanup regression
+      - name: tests that need Windows (engine cleanup) or Windows PowerShell 5.1 (the settings step)
         run: |
           $testEnv = Join-Path $env:RUNNER_TEMP "engine-test"
           python -m venv $testEnv
@@ -211,7 +260,7 @@ jobs:
           $py = Join-Path $testEnv "Scripts\python.exe"
           & $py -m pip install -q -r requirements.txt pytest -c constraints.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $py -m pytest -q tests/test_linux_cpu.py::test_windows_engines_end_with_a_killed_server
+          & $py -m pytest -q tests/test_linux_cpu.py::test_windows_engines_end_with_a_killed_server tests/test_install_settings.py
       - name: logs (on failure)
         if: failure()
         run: |

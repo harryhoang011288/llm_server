@@ -5,12 +5,14 @@ import csv
 import re
 
 from . import (office_actions, office_cells, office_drafts, office_excel, office_excel_filters, office_excel_router, office_plan,
-               office_queries, office_workflows)
+               office_queries, office_sorting, office_workflows)
 from .office_intent import LITERAL, action_text, mask_literals, selection_text
 from .office_mcp import ranking_text
 from .office_pool import PUBLIC
 from .office_queries import row_comparison
 from .office_route import _select, declared_columns, ext
+from .office_steps import STEPS
+from office_tools import _details
 from office_tools._numbers import separator
 
 EXACT_PAGE = re.compile(r"\b(?:word for word|verbatim|(?:full|entire|exact) (?:text|wording)|"
@@ -47,18 +49,20 @@ def ranking_constraints(question):
     operations = {"sum": "sum|total|add up|tổng|cộng", "mean": "mean|average|trung bình",
                   "count": "count|đếm", "max": "maximum|max|lớn nhất", "min": "minimum|min|nhỏ nhất"}
     explicit = [op for op, words in operations.items() if re.search(r"\b(?:" + words + r")\b", text)]
+    if len(explicit) > 1:  # "tổng nhỏ nhất" is the smallest total
+        explicit = [op for op in explicit if op not in ("max", "min")]
     if len(explicit) == 1:
         bound["operation"] = explicit[0]
-    if re.search(r"\b(highest to lowest|từ cao (?:đến|xuống) thấp)\b", text):
-        bound["order"] = "desc"
-    elif re.search(r"\b(bottom|lowest|ascending|thấp nhất|tăng dần|từ thấp (?:đến|lên) cao)\b", text):
-        bound["order"] = "asc"
-    elif re.search(r"\b(top|highest|descending|cao nhất|giảm dần|đứng đầu)\b", text):
-        bound["order"] = "desc"
     counts = "one two three four five six seven eight nine ten".split()
-    count = re.search(r"\b(?:top|bottom|which|highest|lowest|first) ((?!(?:19|20)\d\d\b)\d+|"
-                      + "|".join(counts) + r")\b", text)
-    if not count and re.search(r"\b(?:(?:cao|thấp) nhất|đứng đầu)\b", text):
+    number = r"((?!(?:19|20)\d\d\b)\d+|" + "|".join(counts) + ")"
+    chosen = f"(?:{office_sorting.MOST}|{office_sorting.LEAST})"
+    count = (re.search(rf"\b(?:top|bottom|which|first|{chosen}) {number}\b", text) or
+             re.search(rf"\b{number} (?:{chosen}\b|(?:[^\W\d_]+ ){{1,3}}(?:with|having) the {chosen}\b)", text))
+    if not count:  # "2 dòng đầu", but not "3 tháng đầu năm"
+        counts = "một hai ba bốn năm sáu bảy tám chín mười".split()
+        count = re.search(r"\b(\d{1,3}|" + "|".join(counts) + r")(?: (?!(?:tháng|ngày|tuần|quý|năm|giờ|phút)\b)[^\W\d_]+){1,3} "
+                          r"đầu(?: tiên)?\b(?! (?:năm|tháng|quý|tuần|kỳ))", text)
+    if not count and re.search(r"\b(?:(?:cao|thấp|lớn|nhỏ|nhiều|ít|bé|kém|tốt|đắt|rẻ|dài|ngắn) nhất|đứng đầu)\b", text):
         # Require a category before nào so a year (năm 2025) isn't a limit.
         counts = "một hai ba bốn năm sáu bảy tám chín mười".split()
         count = re.search(r"\b(\d{1,3}|" + "|".join(counts) + r")(?: [^\W\d_]+){1,4} (?:nào|có|theo|đứng đầu)\b", text)
@@ -68,6 +72,8 @@ def ranking_constraints(question):
     if count:
         token = count[1]
         bound["limit"] = counts.index(token)+1 if token in counts else int(token[:4])
+    if order := office_sorting.order(text, choosing=bool(count)):
+        bound["order"] = order
     return bound
 
 
@@ -108,6 +114,22 @@ def requested_rows(rows, question):
     return rows
 
 
+_TOTALS = re.compile(r"\btotals? (?:row|line)\b|\b(?:add|include|with|plus) (?:a |the )?(?:grand )?totals?(?= (?:at|in|below)\b|[.,;!]|$)|"
+                     r"\b(?:dòng|hàng) tổng\b|\b(?:thêm|có|kèm) tổng cộng\b", re.I)
+
+
+def real_totals(rows, question):
+    """Whether the total row of a new workbook gets real sums: the request asks for one, or the model wrote one. It adds up
+    in its head and is often a bit off. A total that the request itself gives stays as it is."""
+    if _TOTALS.search(question):
+        return True
+    own = _details.own_total(rows[1:], lambda _, v: v if type(v) in (int, float) else None)[1]
+    if own is None:
+        return False
+    given = re.sub(r"(?<=\d)[.,\s](?=\d{3}\b)", "", question)
+    return not all(f"{v:.15g}" in given for v in rows[own + 1] if type(v) in (int, float))
+
+
 class Step:
     """One step while its inputs are worked out. `fields` are the ones the model may fill in, `bound` the known values."""
 
@@ -126,9 +148,9 @@ class Step:
         return re.search(pattern, self.instruction, re.I)
 
     def bind_files(self):
-        if self.name in office_workflows.LABELS:
+        if STEPS[self.name].rules == "office_workflows":
             self.bound.update(office_workflows.bindings(self.chat, self.name))
-        elif self.name in office_actions.LABELS:
+        elif STEPS[self.name].rules == "office_actions":
             self.bound.update(office_actions.bindings(self.chat, self.name))
         elif "file_id" in self.fields or "file_ids" in self.fields:
             self.files = self.chat.sources(self.name)
@@ -177,6 +199,16 @@ def spec(chat, name):
         need_earlier_output(chat, name)
     step = Step(chat, name)
     step.bind_files()
+    # Only explicitly requested structural edits are allowed. Speaker notes are a separate step with their own grant.
+    if name == "ppt_edit_slide":
+        step.fields.pop("notes", None)
+        step.fields.pop("move_to", None)
+    if name == "word_edit":
+        step.fields.pop("target", None)
+    if name == "pdf_split":
+        step.fields.pop("rotate", None)
+    if name == "pdf_extract_tables":
+        step.fields.pop("end_page", None)
     # An empty worksheet is resolved by the MCP reader only for single-sheet
     # workbooks. For multiple sheets it returns the names for clarification.
     if "sheet" in step.fields and name != "excel_create" and not step.names_sheet:
@@ -262,6 +294,7 @@ def _excel_inspect(step):
 
 
 def _excel_create(step):
+    step.fields.pop("totals")       # see real_totals
     if "data_profile" in step.results:
         columns = step.results["data_profile"]["columns"]
         step.bound["rows"] = [["Column", "Missing", "Numeric"], *[[c["name"], c["missing"], c["numeric"]] for c in columns]]
@@ -325,7 +358,38 @@ def _chart_create(step):
 
 
 def _file_convert(step):
+    if step.files and ext(step.files[0]) in ("docx", "xlsx", "pptx"):
+        # Converting a partial request could disclose private parts of a file.
+        # Apply restrictions to the resolved source, outside literals and filenames.
+        text = step.instruction.casefold()
+        text = re.sub(r"(?<![\w.-])" + re.escape(step.files[0]["name"].casefold()) + r"(?![\w-]|\.\w)", " ", text)
+        if office_actions.EXCLUSION.search(text) or not step.results and re.search(
+                r"\b(?:just (?:the|my|this|these|a)|summary|subset|excerpt|portion|records?|entries|sections?|"
+                r"chapters?|appendi(?:x|ces)|(?:first|last|top|bottom) \d+|phụ lục|bản ghi|tóm tắt|một phần|"
+                r"chỉ riêng|trích đoạn)\b", text):
+            raise ValueError("Export supports the whole source file only.")
+        if ext(step.files[0]) == "docx" and not step.results and re.search(
+                r"\b(?:only|selected|selection|pages?|paragraphs?|"
+                r"chỉ|trang|đoạn|mục|chương)\b", text):
+            raise ValueError("Export supports the whole document only.")
+    if step.files and ext(step.files[0]) in ("xlsx", "pptx"):
+        # One slide per page and original sheet order describe the renderer's
+        # default output. A subset after one of these phrases is still rejected.
+        text = re.sub(r"\b(?:all (?:the )?(?:sheets|slides|worksheets|tabs)|slide deck|"
+                      r"(?:one|1) slide per page|mỗi (?:trang (?:một|1) slide|slide (?:một|1) trang)|"
+                      r"moi trang mot slide|(?:the )?sheets in (?:their )?(?:current|original) order|"
+                      r"tất cả (?:các )?(?:trang tính|sheet|slide|trang chiếu)|"
+                      r"theo thứ tự (?:các )?(?:sheet|trang tính) hiện tại)\b", " ", text)
+        if re.search(r"\b(?:only|range|rows?|columns?|cells?|sheets?|worksheets?|tabs?|slides?|pages?|"
+                     r"selected|selection|filter|chỉ|chọn|vùng|ô|cột|hàng|dòng|trang|"
+                     r"lọc|chi|vung|hidden|ẩn)\b|\b[a-z]{1,3}[1-9]\d{0,6}\b", text):
+            raise ValueError("PDF export supports the whole workbook or presentation only.")
     step.bound["target"] = "txt" if re.search(r"\b(txt|plain text|văn bản thuần)\b", step.question, re.I) else "pdf"
+    step.fields.pop("layout", None)
+    if step.bound["target"] == "pdf" and step.says(
+            r"\b(?:(?:keep|preserve|retain|match) (?:the |original )*(?:layout|pagination|formatting)|"
+            r"giữ (?:nguyên )?(?:bố cục|định dạng|ngắt trang))\b"):
+        step.bound["layout"] = True
 
 
 def _data_filter(step):
@@ -353,6 +417,8 @@ def _data_filter(step):
         step.required.append("sort_by")
         if headers and (key := office_queries.named_column(step.question, headers, "sort_by")):
             bound["sort_by"] = key
+        if re.search(r"\blast (?:\d+|two|three|four|five|ten) \w+|\b(?:\d+|hai|ba|bốn|năm|mười) (?:dòng|hàng|đơn|bản ghi)(?: hàng)? cuối\b", step.question, re.I):
+            raise ValueError("Ask for the first rows in the opposite order instead of the last ones.")
         constraints = ranking_constraints(step.question)
         bound["sort"] = constraints.get("order", "asc")
         if "limit" in constraints:

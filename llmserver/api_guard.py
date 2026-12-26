@@ -1,5 +1,6 @@
 """The door of the server: how large a request may be, who may call what, and which other websites may ask."""
 import asyncio
+import re
 import uuid
 
 from fastapi import HTTPException, Request
@@ -11,17 +12,32 @@ from .api_errors import error_response, public_api
 
 MAX_BODY = 64 * 1024 * 1024  # one request: fits a 40 MB chat or a 30 MB file
 ADMIN_PATHS = ("/api/monitor", "/metrics", "/api/models", "/api/downloads", "/api/hf/", "/api/settings", "/api/remote",
-               "/api/connect", "/api/keys", "/api/users", "/api/backups", "/api/tools/",
+               "/api/connect", "/api/keys", "/api/users", "/api/roles", "/api/backups", "/api/tools/", "/api/database",
                "/api/selfcheck")
+# What of it a member can reach whose role manages documents or members. Which ones, the endpoint checks.
+MANAGER_PATHS = {"documents": re.compile(r"POST /api/kb/upload|DELETE /api/kb/docs/[^/]+|POST /api/kb/docs/[^/]+/reindex"),
+                 "members": re.compile(r"(GET|POST) /api/users|PATCH /api/users/[^/]+")}
 # What a user who must choose a new password can still reach.
 CHANGE_PATHS = ("/api/me", "/api/me/password", "/health")
+# The chat page writes /app/v1/kb for /api/kb. These are its own, with no twin under /api/.
+SECOND_SPELLING = re.compile(r"^/app/v1/(?!(?:models|chat/completions|conversations|runs|files/extract)(?:/|$))")
+
+
+def one_address(path):
+    """The address that everything after the door sees: the checks below, scopes.py, the endpoint and the admin log. An
+    endpoint has only its /api/ address, so there is no second one that somebody could forget to protect."""
+    return SECOND_SPELLING.sub("/api/", path)
+
+
+def manages(user, method, path):
+    return any(user["manages"][what] and paths.fullmatch(f"{method} {path}") for what, paths in MANAGER_PATHS.items())
 
 
 def limit_body(app):
     """Refuses larger requests while they arrive, before they fill the memory."""
     async def wrapped(scope, receive, send):
-        # An admin adds many documents in one request; the form parser keeps files on disk.
-        if scope["type"] != "http" or scope["path"] in ("/api/kb/upload", "/app/v1/kb/upload"):
+        # Whoever manages documents adds many in one request; the form parser keeps files on disk.
+        if scope["type"] != "http" or scope["path"] == "/api/kb/upload":
             return await app(scope, receive, send)
         size = 0
 
@@ -41,6 +57,7 @@ def add_guard(app, auth, cors):
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
+        request.scope["path"] = one_address(request.scope["path"])
         if not public_api(request.scope["path"]):
             return await authorize(request, call_next)
         # The identifier doubles as the unique accounting operation. Never take
@@ -58,9 +75,6 @@ def add_guard(app, auth, cors):
 
     async def authorize(request, call_next):
         path = request.scope["path"]  # as routing sees it: request.url also holds what the visitor sent as Host
-        # Both spellings go through the same admin, API-key and password checks.
-        if path.startswith(("/app/v1/monitor", "/app/v1/settings", "/app/v1/users", "/app/v1/kb")):
-            path = "/api/" + path.removeprefix("/app/v1/")
         if app.state.draining and request.method == "POST":
             return error_response(path, 503, "Server shutting down", code="server_draining", headers={"Retry-After": "1"})
         if path in ("/login", "/logout", "/sw.js", "/manifest.webmanifest") or path.startswith("/static/"):
@@ -88,7 +102,7 @@ def add_guard(app, auth, cors):
             if path in ("/metrics", "/api/monitor") and Auth.request_key(request):
                 return JSONResponse(status_code=403, content={"detail": "Metrics require admin access"})
             admin_area = path.startswith(ADMIN_PATHS) or (path.startswith("/api/kb") and request.method not in ("GET", "HEAD"))
-            if admin_area and (u["role"] != "admin" or request.state.via == "key"):
+            if admin_area and (request.state.via == "key" or u["role"] != "admin" and not manages(u, request.method, path)):
                 return JSONResponse(status_code=403, content={"detail": "Only the admin can do this"})
             response = await call_next(request)
             if request.method not in ("GET", "HEAD") and (admin_area or path.startswith("/api/me/")):

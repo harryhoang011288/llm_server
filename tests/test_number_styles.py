@@ -11,7 +11,7 @@ from llmserver.office_inputs import preview_headers
 from llmserver.office_mcp import artifact_reply, execute, operations
 from llmserver.office_verify import Pending
 from llmserver.tool_files import FileStore
-from office_tools import _numbers, analyze_table, make_file, spreadsheets, workbook
+from office_tools import _numbers, analyze_table, make_file
 from office_tools._mcp_files import Store
 from office_tools._mcp_finance import amount
 from test_office_chat import CHAT
@@ -183,7 +183,7 @@ def test_table_answers_read_amounts():
     assert "note" not in ask("count", "Seconds")
 
 
-def test_table_exports_read_amounts():
+def test_saved_tables_read_amounts():
     files = Files({"items.tsv": tsv(["Item", "Region", "Price"], ["A", "N", "45.000"], ["B", "S", "1.250.000"], ["C", "N", "9.500"]),
                    "payments.tsv": tsv(["Item", "Paid"], ["A", "45,000 ₫"], ["B", "1.250.000"], ["C", "9.000"])})
     _, saved = step(files, "data_filter", file_id="items.tsv", query=dict(kind="aggregate", group_by=["Region"], column="Price"))
@@ -321,27 +321,6 @@ def test_note_reaches_the_user():
             "note": "\"25.000\" in <b>B</b>\n# x was read as 25,000."}
     lines = artifact_reply("query_data", data).splitlines()
     assert '    "25.000" in <b>B</b> # x was read as 25,000.' in lines  # indented: shown as plain text
-
-
-def test_table_tools_ask_for_the_decimal_sign():
-    ctx = Context(**{"a.csv": b"City,Shop,Amount\nHue,A,25.000\nHanoi,B,18.500\n"})
-    calls = [(spreadsheets.transform, dict(group_by=["City"], sum=["Amount"])),
-             (spreadsheets.transform, dict(where="Amount > 20.000"))]
-    from office_tools import dashboard, insights, reports
-    calls += [(reports.pivot, dict(rows=["City"], across="Shop", function="sum", value="Amount")),
-              (reports.validate, dict(numbers=["Amount"])),
-              (dashboard.dashboard, dict(category="City", values=["Amount"], title="T")),
-              (insights.run, dict(file="a.csv", operation="profile", column="Amount"))]
-    for tool, args in calls:
-        with pytest.raises(ValueError, match="decimal_comma to true if it means"):
-            tool(args, ctx)
-    spreadsheets.transform(dict(numbers=["Amount"], decimal_comma=True), ctx)
-    assert [c.value for c in load_workbook(BytesIO(ctx.data)).active["C"]] == ["Amount", 25000, 18500]
-    spreadsheets.transform(dict(numbers=["Amount"], decimal_comma=False), ctx)
-    assert [c.value for c in load_workbook(BytesIO(ctx.data)).active["C"]] == ["Amount", 25, 18.5]
-    assert workbook.numeric("1.125") == "1.125"
-    with pytest.raises(ValueError, match="Write 25000 or 25"):
-        workbook.numeric("25.000")
 
 
 @pytest.mark.parametrize("expr,hint", [("25.000 + 18.500", "write 25000 if"), ("2.500*4", "write 2500 if"),

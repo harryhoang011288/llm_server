@@ -11,7 +11,7 @@ import time
 
 import pytest
 
-from conftest import FAKE_ENGINE, REMOTE, set_password
+from conftest import FAKE_ENGINE, FAKES, REMOTE, set_password
 from llmserver import second_step
 from test_search_models_kb import wait_indexed
 
@@ -29,7 +29,9 @@ def browser():
             pytest.skip(f"Chromium not available: {e}")
         # Answers replaced with route() are missed when the service worker takes over the page at that moment.
         # test_installable_as_an_app covers the worker, in a browser of its own.
-        b.new_context = functools.partial(b.new_context, service_workers="block")
+        # wait_for_function() runs text as a script, which the page's policy forbids. test_page_works_with_its_own_policy
+        # opens the page without this exception.
+        b.new_context = functools.partial(b.new_context, service_workers="block", bypass_csp=True)
         yield b
         b.close()
 
@@ -178,10 +180,10 @@ def test_canvas_branch_and_passage(browser, make_server):
     pg.evaluate("""() => {
       const a = document.createElement('a');
       a.href = '/api/kb/file/doc';
-      passageLink(a, {url:'/api/kb/file/doc', passage:'Cost <img> 24', query:'COST'});
+      passageLink(a, {url:'/api/kb/file/doc', passage:'Cost <img> 24', query:'COST', scan:true});
       a.click();
     }""")
-    assert pg.inner_text("dialog[open] mark") == "Cost"
+    assert pg.inner_text("dialog[open] mark") == "Cost" and "Read from a scanned page" in pg.inner_text("dialog[open]")
     assert not pg.locator("dialog[open] img").count()
     assert not pg.errors
 
@@ -220,6 +222,63 @@ def test_chat_page_renders_markdown_and_reasoning(browser, make_server):
     assert pg.errors == []
 
 
+def test_reply_html_only_formats_text(browser, make_server):
+    """A reply can repeat HTML from a web page or a document. It must not replace or cover parts of the page."""
+    s = make_server("--model", "echo")
+    pg = page(browser, s)
+    ready(pg)
+    html = pg.evaluate("""() => {
+      const own = $("input"), el = document.createElement("div");
+      document.querySelector("#messages").append(el);
+      renderMarkdown(el, `<div id="input" name="x" class="scrim open" style="position:fixed" data-view="a" role="dialog">one</div>
+<form><input id="input" value="2"><button>two</button></form><style>*{}</style><dialog open>three</dialog>
+<code class="language-js menu">four</code>
+
+- [x] done
+
+a<sub>1</sub> <kbd>K</kbd> [link](https://example.com "title")
+
+| a |
+|--:|
+| 1 |
+
+~~~python
+print(1)
+~~~`, true);
+      if ($("input") !== own) throw Error("the reply stands in for the message box");
+      return el.innerHTML;
+    }""")
+    for gone in ("id=", "name=", "style", "scrim", "menu", "data-view", "role=", "<form", "<button", "<dialog", 'value="2"'):
+        assert gone not in html, gone
+    for kept in ("one", "two", "three", "four", '<input checked="" disabled="" type="checkbox">', "<sub>1</sub>", "<kbd>K</kbd>",
+                 'href="https://example.com" title="title"', '<td align="right">1</td>', 'class="language-python"'):
+        assert kept in html, kept
+    assert pg.errors == []
+
+
+def test_page_works_with_its_own_policy(browser, make_server):
+    """The policy lets only the server's own files run as scripts, and the page needs nothing else."""
+    s = make_server("--model", "echo")
+    ctx = browser.new_context(viewport={"width": 1100, "height": 800}, bypass_csp=False)
+    ctx.add_init_script("window.refused = []; addEventListener('securitypolicyviolation', e => refused.push(e.violatedDirective));")
+    pg = page(browser, s, ctx=ctx)
+    pg.wait_for_selector('#serverStatus[data-status="ok"]', timeout=20000)
+    pg.fill("#input", "Here is code\n```python\nprint('hi')\n```")
+    pg.keyboard.press("Enter")
+    pg.wait_for_selector(".msg.assistant pre code.hljs", timeout=30000)
+    for name in ("general", "answers", "voice", "performance", "about"):
+        setting(pg, name)
+    assert pg.evaluate("refused") == [] and pg.errors == []
+    ran, refused = pg.evaluate("""() => new Promise(done => {
+      const script = document.createElement("script");
+      script.textContent = "window.ran = true";
+      document.body.append(script);
+      setTimeout(() => done([!!window.ran, refused.length]), 300);
+    })""")
+    assert not ran and refused == 1
+    ctx.close()
+
+
 def test_member_sees_limited_page(browser, make_server):
     s = make_server("--model", "echo")
     set_password(s, "admin-pass-1")
@@ -246,6 +305,181 @@ def test_member_sees_limited_page(browser, make_server):
     send(pg, "second")
     assert "limit of 1 messages" in pg.locator("#messages .error").last.inner_text()
     assert pg.errors == []
+
+
+def test_roles_in_settings(browser, make_server):
+    """An admin makes a role, gives it to a member, and deletes it. The member's page follows."""
+    s = make_server("--model", "echo")
+    set_password(s, "admin-pass-1")
+    s.post("/api/users", json={"username": "maria", "password": "maria-pass-1"}).raise_for_status()
+    maria = lambda: next(u for u in s.get("/api/users").json()["users"] if u["username"] == "maria")
+    pg = page(browser, s)
+    ready(pg)
+    setting(pg, "#usersBtn")
+    pg.click("#rolesOpen")
+    pg.click("#roleAdd")
+    pg.fill("#roleForm [name=name]", "Sales")
+    pg.fill("#roleForm [name=messages_per_day]", "20")
+    pg.uncheck("#roleForm [name=uploads]")
+    pg.click("#roleForm summary")
+    pg.uncheck("#roleForm input[value=calculator]")
+    pg.click("#roleForm [type=submit]")
+    pg.wait_for_selector("#rolesList .mrow:has-text('0 members · 20 messages a day')")
+    pg.click("#roleAdd")
+    pg.fill("#roleForm [name=name]", "sales")
+    pg.click("#roleForm [type=submit]")
+    pg.wait_for_selector("dialog.alert:has-text('already a role with that name')")
+    answer_question(pg, "OK")
+    pg.click("#rolesPanel .back")                           # to the list of roles
+    pg.click("#rolesPanel .back")                           # and from there to Users
+    pg.click("#usersList .mrow:has-text('maria')")
+    assert pg.is_visible("#userForm [name=web]")
+    pg.select_option("#userForm [name=role]", label="Sales")
+    assert pg.is_hidden("#userForm [name=web]") and "The role Sales" in pg.inner_text("#userForm .note")
+    pg.click("#userForm [type=submit]")
+    pg.wait_for_selector("#usersList .mrow:has-text('maria') .badge:text-is('Sales')")
+    limits = maria()["limits"]
+    assert limits["messages_per_day"] == 20 and not limits["uploads"] and limits["web"] and "calculator" not in limits["tools"]
+
+    member = page(browser, s, remote=True)
+    member.fill("#user", "maria")
+    member.fill("#pw", "maria-pass-1")
+    member.click("#go")
+    member.wait_for_url(s.url + "/")
+    ready(member)
+    assert member.is_hidden("#attachBtn")
+    setting(member, "account")
+    member.wait_for_selector("#settings .me .role:text-is('Sales')")
+
+    pg.click("#rolesOpen")
+    pg.click("#rolesList .mrow")
+    pg.click("#roleForm button:has-text('Delete role')")
+    pg.wait_for_selector("dialog.alert:has-text('Its 1 member can still do what they can do now')")
+    answer_question(pg, "Delete")
+    pg.wait_for_selector("#rolesList .mrow", state="detached")
+    assert maria()["role_id"] is None and maria()["limits"] == limits
+    assert not pg.errors and not member.errors
+
+
+def test_managers_in_settings(browser, make_server):
+    """An admin starts from a ready-made role and lets another role manage it, with a collection. That member's page has
+    these two rows of the admin's, and in them only what the role manages."""
+    s = make_server("--model", "echo")
+    set_password(s, "admin-pass-1")
+    for name in ("Company", "Private"):
+        s.post("/api/kb/collections", json={"name": name, "shared": True}).raise_for_status()
+    pg = page(browser, s)
+    ready(pg)
+    setting(pg, "#usersBtn")
+    pg.click("#rolesOpen")
+    assert pg.locator("#roleStarters button").all_inner_texts() == ["Staff", "Guest"]
+    pg.click("#roleStarters button:has-text('Guest')")
+    assert pg.input_value("#roleForm [name=name]") == "Guest" and not pg.is_checked("#roleForm [name=web]")
+    pg.click("#roleForm [type=submit]")
+    pg.wait_for_selector("#rolesList .mrow:has-text('Guest')")
+    assert pg.locator("#roleStarters button").all_inner_texts() == ["Staff"]
+    pg.click("#roleAdd")
+    pg.fill("#roleForm [name=name]", "Leads")
+    pg.click("#roleForm summary:has-text('Collections this role manages')")
+    pg.check("#roleForm [data-manages=documents] label:has-text('Company') input")
+    pg.click("#roleForm summary:has-text('Members this role manages')")
+    pg.check("#roleForm [data-manages=members] label:has-text('Guest') input")
+    pg.click("#roleForm [type=submit]")
+    pg.wait_for_selector("#rolesList .mrow:has-text('manages documents · manages members')")
+    pg.click("#roleAdd")
+    assert pg.locator("#roleForm [data-manages=members] label").count() == 1         # Leads itself isn't offered
+    roles = {r["name"]: r["id"] for r in s.get("/api/roles").json()["roles"]}
+    s.post("/api/users", json={"username": "maria", "password": "maria-pass-1", "role_id": roles["Leads"]}).raise_for_status()
+
+    lead = page(browser, s, remote=True)
+    lead.fill("#user", "maria")
+    lead.fill("#pw", "maria-pass-1")
+    lead.click("#go")
+    lead.wait_for_url(s.url + "/")
+    ready(lead)
+    setting(lead, "#usersBtn")
+    lead.wait_for_selector("#usersNote:has-text('a role that you manage')")
+    assert lead.is_hidden("#rolesOpen") and lead.is_hidden("#logOpen") and lead.locator("#usersList .mrow").count() == 0
+    lead.click("#userAdd")
+    assert lead.locator("#userForm option").all_inner_texts() == ["Guest"] and lead.locator("#userForm [name=web]").count() == 0
+    lead.fill("#userForm [name=username]", "kim")
+    lead.fill("#userForm [name=password]", "kim-password-1")
+    lead.click("#userForm [type=submit]")
+    lead.click("#usersList .mrow:has-text('kim')")
+    assert lead.locator("#userForm button").all_inner_texts() == ["Save"]            # no Delete
+    lead.check("#userForm [name=disabled]")
+    lead.click("#userForm [type=submit]")
+    lead.wait_for_selector("#usersList .mrow:has-text('kim') .badge:text-is('disabled')")
+    lead.click("#usersPanel .back")
+    lead.wait_for_selector("#usersPanel", state="hidden")
+    lead.click("#kbBtn")
+    lead.wait_for_selector("#kbDrop")
+    assert lead.is_hidden("#kbNewColl") and lead.is_hidden("#kbSettings") and lead.is_hidden("#modelsBtn2")
+    lead.set_input_files("#kbFiles", {"name": "rules.txt", "mimeType": "text/plain", "buffer": b"Rule one."})
+    lead.click("#kbDocs .mrow:has-text('rules.txt') .more-btn")
+    lead.click("text=Delete…")
+    answer_question(lead, "Delete")
+    lead.wait_for_selector("#kbDocs .mrow", state="detached")
+    lead.select_option("#kbColl", "Private")
+    lead.wait_for_selector("#kbDrop", state="hidden")
+    assert not pg.errors and not lead.errors
+
+
+def test_connecting_a_sql_server(browser, make_server):
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", env={"PYTHONPATH": str(FAKES / "driver")})
+    set_password(s, "admin-pass-1")
+    s.post("/api/users", json={"username": "maria", "password": "maria-pass-1"}).raise_for_status()
+    pg = page(browser, s, width=390)
+    ready(pg)
+
+    def member(shown):
+        setting(pg, "#usersBtn")
+        pg.click("#usersList .mrow:has-text('maria')")
+        switch = pg.locator("#usersPanel .sql")
+        assert switch.is_visible() == shown
+        return switch.locator("input")
+
+    def back():
+        pg.click("#usersPanel .back")
+        pg.wait_for_selector("#usersPanel", state="hidden")
+    member(False)
+    pg.click("#usersPanel .back")
+    assert pg.is_visible("#usersList")
+    back()
+    setting(pg, "database")
+    pg.wait_for_selector("#dbRemove", state="hidden")
+    pg.fill("#dbServer", "shop.local")
+    pg.fill("#dbName", "Shop")
+    pg.fill("#dbUser", "reader")
+    pg.fill("#dbPassword", "not the password")
+    pg.click("#dbConnect")
+    pg.wait_for_selector("#dbState:has-text('refused the sign-in')")
+    assert pg.is_hidden("#dbPick")
+    pg.fill("#dbPassword", "Reader-for-tests-1")
+    pg.click("#dbConnect")
+    pg.wait_for_selector("#dbPick")
+    assert pg.locator("#dbTables label").all_inner_texts() == ["dbo.Customers", "dbo.Orders"] and "as reader" in pg.inner_text("#dbState")
+    pg.check("#dbTables input[value='dbo.Orders']")
+    pg.click("#dbSave")
+    pg.wait_for_selector("#dbState:has-text('In use: dbo.Orders.')")
+    assert pg.input_value("#dbPassword") == "" and "Saved" in pg.get_attribute("#dbPassword", "placeholder")
+    pg.click("#dbConnect")                       # with the saved password
+    pg.wait_for_selector("#dbPick")
+    assert pg.is_checked("#dbTables input[value='dbo.Orders']") and not pg.is_checked("#dbTables input[value='dbo.Customers']")
+    switch = member(True)
+    assert not switch.is_checked()
+    switch.check()
+    with pg.expect_response(lambda r: "/users/" in r.url and r.request.method == "PATCH") as saved:
+        pg.locator("#usersPanel button:visible:text-is('Save')").first.click()
+    assert saved.value.ok and saved.value.request.post_data_json["limits"]["database"] is True
+    pg.wait_for_selector("#usersList")
+    back()
+    setting(pg, "database")
+    pg.click("#dbRemove")
+    answer_question(pg, "Remove")
+    pg.wait_for_selector("#dbRemove", state="hidden")
+    assert not s.get("/api/database").json()["set_up"] and pg.input_value("#dbServer") == ""
+    assert not pg.errors
 
 
 def test_second_sign_in_step_and_activity(browser, make_server):
@@ -366,17 +600,64 @@ def test_switching_collections_while_files_load(browser, make_server):
         const name = new URL(path, location.origin).searchParams.get("collection");
         if (!name) return {collections: [{name: "A", docs: 1}, {name: "B", docs: 1}], can_edit: true, embeddings: "ok"};
         await new Promise(r => setTimeout(r, waits[name]));
-        return {docs: [{id: 1, name: name + ".pdf", status: "ready", size: 1, chunks: 1, search: "x"}]};
+        return {docs: [{id: 1, name: name + ".pdf", status: "ready", size: 1, chunks: 1, search: "x"},
+                       {id: 2, name: name + "2.pdf", status: "ready", size: 1, chunks: 1, search: "x", scans: {pages: 5, read: 3, failed: 2}},
+                       {id: 3, name: name + "3.pdf", status: "indexing", scans: {pages: 5, read: 3, failed: 0}}]};
       };
       const first = renderKb("A");
       await new Promise(r => setTimeout(r, 100));
       await Promise.all([first, renderKb("B")]);
+      clearTimeout(kbTimer);
       return [...document.querySelectorAll("#kbDocs .n")].map(x => x.textContent);
     }""")
-    assert names == ["B.pdf"]
+    assert names == ["B3.pdf", "B2.pdf", "B.pdf"]   # what needs a look comes first
+    states = [x.inner_text() for x in pg.locator("#kbDocs .meta").all()]
+    assert states[0] == "reading scanned pages, 3 of 5 done…" and states[1].endswith("2 scanned pages not read")
     # an action that fails says so
     pg.evaluate("() => { const b = btn('x', async () => { throw new Error('disk full'); }); document.body.append(b); b.click(); }")
     assert pg.inner_text("dialog.alert p") == "disk full"
+
+
+def test_knowledge_page(browser, make_server, docs, tmp_path):
+    s = make_server("--model", "echo")
+    folder = tmp_path / "Work"
+    folder.mkdir()
+    (folder / "Opening hours.txt").write_text("The warehouse opens at half past seven.")
+    (folder / "movie.avi").write_bytes(b"x")
+    pg = browser.new_context(viewport={"width": 1100, "height": 900}).new_page()
+    pg.goto(s.url + "/")
+    ready(pg)
+    pg.evaluate("openKb()")
+    pg.click("#kbNewColl")
+    pg.fill("dialog.alert input", "Work")
+    pg.click("dialog.alert button:text-is('Create')")
+    pg.wait_for_selector("#kbSettings:visible")
+    assert not pg.is_checked("#kbShared")   # members see it when it is shared
+    pg.check("#kbShared")
+    pg.wait_for_function("kbCollections[0].shared")
+    pg.click("#kbFolder")
+    pg.fill("dialog.alert input", str(folder))
+    pg.click("dialog.alert button:text-is('Follow')")
+    pg.wait_for_function("document.querySelector('#kbDocs .n')?.textContent === 'Opening hours.txt'", timeout=20_000)
+    pg.wait_for_function("document.querySelector('#kbFolderText').textContent.includes('1 file left out: movie.avi')")
+    pg.wait_for_function("!document.querySelector('#kbDocs .st-busy')")
+    pg.fill("#kbQuery", "when does the wàrehouse open")
+    pg.press("#kbQuery", "Enter")
+    pg.wait_for_selector("#kbFound .found")
+    assert pg.inner_text("#kbFound a") == "Opening hours.txt" and "warehouse" in pg.locator("#kbFound mark").all_inner_texts()
+    if os.environ.get("SHOTS"):
+        pg.screenshot(path=os.environ["SHOTS"] + "/kb-wide.png")
+        pg.set_viewport_size({"width": 390, "height": 844})
+        pg.wait_for_timeout(400)
+        pg.screenshot(path=os.environ["SHOTS"] + "/kb-phone.png")
+        pg.set_viewport_size({"width": 1100, "height": 900})
+    pg.fill("#kbQuery", "zebra")
+    pg.press("#kbQuery", "Enter")
+    pg.wait_for_selector("#kbFound .hint")
+    pg.click("#kbFolder")
+    pg.click("dialog.alert button:text-is('Stop following')")
+    pg.wait_for_function("document.querySelector('#kbFolderText').textContent.startsWith('New and changed')")
+    assert pg.locator("#kbDocs .n").count() == 1
 
 
 def test_document_answer_has_citations(browser, make_server, docs):
@@ -427,12 +708,8 @@ def test_tools_available_by_default_and_big_sheets_send_first_rows(browser, make
     assert pg.evaluate(f"fileText({f}) === {f}.preview && fileTokens({f}) < {f}.tokens")
     pg.evaluate("renderAttachments()")
     assert pg.locator("#attachments .chip .k").first.inner_text().endswith("tokens, first rows")
-    for tool in ("transform_table", "compare_tables", "merge_tables", "pivot_table", "validate_table", "edit_workbook", "excel_dashboard", "workbook_charts", "table_insights", "audit_formulas", "preserve_workbook", "inspect_workbook"):
-        pg.evaluate("name => { myTools = [{name}]; }", tool)
-        assert pg.evaluate(f"usesPreview({f}) && fileText({f}).includes('more rows not shown here')")
-        assert pg.evaluate("fileText(pendingFiles[0]).includes('" + tool + "')")
-        pg.evaluate("myTools = []")
-        assert pg.evaluate(f"fileText({f}) === {f}.text")
+    pg.evaluate("myTools = []")
+    assert pg.evaluate(f"fileText({f}) === {f}.text")
     assert pg.errors == []
 
 
@@ -588,13 +865,31 @@ def test_manual_release_check(browser, make_server, request):
     assert not pg.errors
 
 
+def test_the_fit_label_follows_the_vision_file(browser, make_server, request):
+    ctx = browser.new_context(viewport={"width": 1100, "height": 800})
+    request.addfinalizer(ctx.close)
+    ctx.route("**/api/hf/files*", lambda route: route.fulfill(json={
+        "files": [{"path": "Q4.gguf", "size": 5 << 30, "fit": "fits", "fit_vision": "too big"}], "mmproj": [{"path": "mmproj.gguf", "size": 1 << 30}]}))
+    pg = page(browser, make_server("--model", "echo"), ctx=ctx)
+    ready(pg)
+    pg.evaluate("openModels()")
+    pg.evaluate("hfFiles('a/b')")
+    badge, switch = pg.locator("#hfResults .badge"), pg.locator("#hfResults .switch")
+    sync_api.expect(badge).to_have_text("too big")
+    sync_api.expect(badge).to_have_class("badge toobig")
+    switch.uncheck()
+    sync_api.expect(badge).to_have_text("fits")
+    sync_api.expect(badge).to_have_class("badge fits")
+    assert not pg.errors
+
+
 def test_installable_as_an_app(browser, make_server, tmp_path, request):
     """Chromium sees a valid, installable web app; the service worker answers page loads (and an
     offline page when the server can't be reached) without keeping anything in a cache."""
     s = make_server("--model", "echo")
     # Private contexts cannot install web apps in Edge.
     ctx = browser.browser_type.launch_persistent_context(
-        tmp_path / "profile", executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM") or None)
+        tmp_path / "profile", executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM") or None, bypass_csp=True)
     request.addfinalizer(ctx.close)
     pg = page(browser, s, ctx=ctx)
     ready(pg)
@@ -824,12 +1119,19 @@ def test_every_sheet_fits_a_small_phone(browser, make_server):
         small = pg.evaluate("""() => [...document.querySelectorAll('dialog[open] :is(button, select), header button, #form .tools button')]
             .map(e => [e.id || e.textContent.trim(), e.getBoundingClientRect()]).filter(([n, r]) => r.width && n !== 'chatTitle' && (r.height < 32 || r.width < 32)).map(([n]) => n)""")
         assert not small, (where, small)
+        both = pg.evaluate("""() => [...document.querySelectorAll('button:has(.icon), a:has(.icon), label:has(.icon)')]
+            .filter(e => e.offsetParent && e.id !== 'chatTitle' && e.innerText.trim() && getComputedStyle(e).fontSize !== '0px').map(e => e.id || e.innerText)""")
+        assert not both, (where, both)                       # words or an icon, never both
     fits("chat")
     foot = pg.evaluate("""() => { const last = document.querySelector('#messages').lastElementChild.getBoundingClientRect();
         return document.querySelector('#form').getBoundingClientRect().top - last.bottom; }""")
     assert foot > 0                                          # the end of the answer isn't under the message box
     pg.click("#menuBtn")
     fits("chat list")
+    pg.locator(".chat-item .chat-more").first.click()
+    fits("a chat's menu")
+    pg.keyboard.press("Escape")
+    pg.wait_for_selector(".menu[popover]", state="detached")
     pg.keyboard.press("Escape")
     pg.wait_for_selector("#sidebar", state="hidden")
     panes = pg.locator("#settings [data-pane]").evaluate_all("rows => rows.map(r => r.dataset.pane)")
@@ -843,6 +1145,7 @@ def test_every_sheet_fits_a_small_phone(browser, make_server):
         fits(pane)
         pg.keyboard.press("Escape")
         assert pg.is_visible("#settings .settingsNav")       # back at the list
+    fits("Settings")
     for row, sheet in (("#modelsBtn2", "#models"), ("#kbBtn", "#kbPanel"), ("#toolsBtn", "#toolsPanel"), ("#connectBtn", "#connect"),
                        ("#usersBtn", "#usersPanel"), ("#usageBtn", "#usage"), ("#selfCheckBtn", "#selfCheck")):
         setting(pg, row)
@@ -854,6 +1157,15 @@ def test_every_sheet_fits_a_small_phone(browser, make_server):
             fits("a user")
             pg.click(sheet + " .back")
             assert pg.is_visible("#usersList")
+            pg.click("#rolesOpen")                           # a sheet of its own, and Back leads to Users again
+            pg.click("#roleAdd")
+            for more in pg.locator("#roleForm summary:visible").all():
+                more.click()
+            fits("a role")
+            pg.click("#rolesPanel .back")
+            assert pg.is_visible("#rolesList + section")
+            pg.click("#rolesPanel .back")
+            pg.wait_for_selector("#usersList .mrow")
         pg.click(sheet + " .back")
         pg.wait_for_selector(sheet, state="hidden")
         assert pg.is_visible("#settings")
@@ -982,13 +1294,6 @@ def test_memory_rounds_and_reload(browser, make_server):
     ready(pg)
     pg.wait_for_selector("details.memory")
     assert pg.evaluate("current.memory") == second
-    pg.evaluate("document.querySelector('#system').value = 'Custom prompt'")
-    msgs = pg.evaluate("apiMessages()")
-    assert msgs[0] == {"role": "system", "content": "Custom prompt"}
-    assert msgs[1]["role"] == "user" and "9327" in msgs[1]["content"]
-    assert "7211" not in str(msgs) and "PRIVATE_THINK" not in str(msgs)
-    pg.click("#newChat")
-    assert "9327" not in str(pg.evaluate("apiMessages()"))
     assert not pg.errors
 
 
@@ -1002,7 +1307,6 @@ def test_memory_failure_abort_and_legacy(browser, make_server):
         {role:'user',text:'Port: 4010'}, {role:'assistant',answer:'trace '.repeat(4000)},
         {role:'user',text:'step two'}, {role:'assistant',answer:'ok'}, {role:'user',text:'next'}];
     }""")
-    assert "Legacy topic" in pg.evaluate("apiMessages()[0].content")
     pg.evaluate("""async () => {
       const abort = new AbortController(), original = window.fetch;
       window.fetch = async () => {
@@ -1033,10 +1337,11 @@ def test_memory_priority_and_bounds(browser, make_server):
           files:[{name:'a',text:'Port: 5555'}]},
         {role:'user',text:'Compiler: zephyr'}]};
       const {records} = memoryRecords(sample,0,sample.messages.length);
-      return [records, memoryText({records, version:2},'Which compiler?',35)];
+      return [records, memoryText(records, '', 80)];
     }""")
     records, note = result
-    assert len(records) == 32 and "zephyr" in note and len(note) <= 35
+    assert len(records) == 32
+    assert note == "Corrections · Port is now 8800\nGoals and constraints · Goal: protect data"      # the rest has no room
     assert "8800" in str(records) and "protect data" in str(records)
     assert all(x not in str(records) for x in ("0000", "3333", "5555", "7777", "Private"))
     assert not pg.errors
@@ -1059,26 +1364,6 @@ def test_citation_validation_after_stream(browser, make_server):
     assert "arr[2]" in pg.locator(".md code").first.text_content()
     assert "a[9]" in pg.locator(".md pre code").first.text_content()
     assert not pg.errors
-
-
-def test_small_model_single_field_memory(browser, make_server):
-    pg = page(browser, make_server("--model", "echo"))
-    ready(pg)
-    pg.wait_for_function("!!current")
-    answers = pg.evaluate("""() => {
-      info.model = "Tiny-0.5B.gguf";
-      const mem = {version:2, records:[
-        {kind:"technical", key:"tệp cấu hình", text:"Tệp cấu hình: /opt/test.cfg"},
-        {kind:"correction", key:"port", text:"Port: 4111"}]};
-      const single = memoryText(mem, "Tệp cấu hình là gì? Chỉ ghi giá trị.");
-      const mixed = memoryText(mem, "Port and tệp cấu hình? Return only the value.");
-      const general = memoryText(mem, "Explain port changes");
-      mem.records.push({kind:"goal", key:"", text:"Stay offline"});
-      return [single,mixed,general,memoryText(mem,"What is the port? Just the number.")];
-    }""")
-    assert answers[0] == "Tệp cấu hình: /opt/test.cfg"
-    assert all("4111" in v and "/opt/test.cfg" in v for v in answers[1:])
-    assert "Stay offline" in answers[-1]
 
 
 def test_chat_starters_and_sidebar(browser, make_server):

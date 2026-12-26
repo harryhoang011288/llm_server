@@ -15,6 +15,7 @@ from .api_generation import GenerationResponse, collect, generation_error_respon
 from .backends import IncompleteGeneration
 from .chat_service import ChatRequest
 from .generation import Kind
+from .chat_tools import lookup_name
 from .plan_metrics import PlanMetrics, Sample
 from .planning import plan_frame
 from .app_events import sse
@@ -166,7 +167,7 @@ def register(app, deps):
                             elif item.kind == Kind.TOOL:  # tell the client what's being searched
                                 event = piece["search"]
                                 if sample and event.get("status") != "searching" and not event.get("reused"):
-                                    name = {"web": "web_search", "docs": "search_documents"}.get(event["kind"])
+                                    name = lookup_name(event)
                                     if name:
                                         actions.append((name, event.get("outcome") == "done", event.get("elapsed_ms", 0)))
                                 kind = {"searching": "tool.started", "done": "tool.completed"}.get(event["status"], "tool.failed")

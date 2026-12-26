@@ -5,12 +5,12 @@ import pytest
 
 from conftest import FAKE_ENGINE
 from llmserver import office_semantics
-from llmserver.office_agent import run
 from llmserver.office_chat import OfficeChat
 from llmserver.office_route import route
 from llmserver.office_intent import action_text
 from llmserver.office_mcp import operations
 from llmserver.tool_routing import _latest
+from tools.office_agent import run
 from test_office_mcp import sales, upload
 
 

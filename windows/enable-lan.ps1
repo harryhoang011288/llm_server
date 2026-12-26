@@ -58,6 +58,9 @@ function Main {
 
     Write-Host "Home network access" -ForegroundColor Green
     Write-Host ""
+    Write-Host "This connection isn't encrypted: anybody in the same network could read passwords and chats." -ForegroundColor Yellow
+    Write-Host "Use it only in a network you trust. 'Enable phone access' in the Start menu is encrypted."
+    Write-Host ""
 
     # Other devices must sign in, so make sure there's a password (or app keys).
     $hasKeys = $cfg.api_keys -and @($cfg.api_keys).Count -gt 0

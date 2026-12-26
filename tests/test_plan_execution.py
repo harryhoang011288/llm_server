@@ -28,7 +28,7 @@ def result(value):
 def test_dependent_arguments_require_another_turn(monkeypatch):
     seen = []
     tool = Tool("calculator", "Calculate", None, lambda *args: seen.append("calculated") or "42")
-    monkeypatch.setattr("llmserver.tool_loop.web_search", lambda plan: [result("Total 42")])
+    monkeypatch.setattr("llmserver.lookups.web_search", lambda plan: [result("Total 42")])
     script = Script('["[calculator] Calculate totals","[web_search] Find values","[answer] Report"]',
                     batch(call("web_search", query="sales"), call("calculator")), call("calculator"), "42 [1]")
     events = run(script, server_tools=[tool], web=True)
@@ -41,7 +41,7 @@ def test_dependent_arguments_require_another_turn(monkeypatch):
 
 
 def test_replan_cannot_bypass_a_failed_lookup(monkeypatch):
-    monkeypatch.setattr("llmserver.tool_loop.web_search", lambda plan: [])
+    monkeypatch.setattr("llmserver.lookups.web_search", lambda plan: [])
     tool = Tool("make_file", "Save", None, lambda *_: pytest.fail("must not write"))
     script = Script('["[web_search] Find revenue","[make_file] Save report","[answer] Summarize"]',
                     call("web_search", query="sales"), '["[answer] Report"]', call("make_file"), "No evidence")
@@ -80,7 +80,7 @@ def test_parallel_reads_overlap_and_stay_in_order(monkeypatch):
     def search(plan):
         barrier.wait()
         return [result(plan[0]["q"])]
-    monkeypatch.setattr("llmserver.tool_loop.web_search", search)
+    monkeypatch.setattr("llmserver.lookups.web_search", search)
     script = Script('["[web_search] Find apples","[web_search] Find pears","[answer] Compare"]',
                     batch(call("web_search", query="apples"), call("web_search", query="pears")), "Both [1] [2].")
     rows = [p["search"] for p in run(script, web=True) if "search" in p]
@@ -93,7 +93,7 @@ def test_parallel_reads_overlap_and_stay_in_order(monkeypatch):
 
 def test_parallel_opt_out_and_dedup(monkeypatch):
     seen = []
-    monkeypatch.setattr("llmserver.tool_loop.web_search", lambda *_: seen.append(1) or [result("Yes")])
+    monkeypatch.setattr("llmserver.lookups.web_search", lambda *_: seen.append(1) or [result("Yes")])
     calls = batch(*[call("web_search", query="same") for _ in range(2)])
     with pytest.raises(ToolProtocolError):
         run(Script("[]", calls), web=True, parallel_tool_calls=False)
@@ -105,7 +105,7 @@ def test_parallel_opt_out_and_dedup(monkeypatch):
 def test_cancel_before_parallel_dispatch(monkeypatch):
     cancel = threading.Event()
     seen = []
-    monkeypatch.setattr("llmserver.tool_loop.web_search", lambda *_: seen.append(1) or [])
+    monkeypatch.setattr("llmserver.lookups.web_search", lambda *_: seen.append(1) or [])
     script = Script("[]", batch(call("web_search", query="x"), call("web_search", query="y")))
     events = stream_with_tools(script, messages("Compare"), cancel, web=True, task_plan=PlanOptions("standard"))
     for p in events:
@@ -116,7 +116,7 @@ def test_cancel_before_parallel_dispatch(monkeypatch):
 
 
 def test_auto_escalates_once_on_conflict(monkeypatch):
-    monkeypatch.setattr("llmserver.tool_loop.web_search", lambda *_: [result("Price: 40"), result("Price: 41")])
+    monkeypatch.setattr("llmserver.lookups.web_search", lambda *_: [result("Price: 40"), result("Price: 41")])
     script = Script('["[web_search] Find price","[answer] Report"]', call("web_search", query="price"),
                     "40 [1]", '["evidence"]', "40 [1] versus 41 [2]", "[]")
     events = list(stream_with_tools(script, messages("Find price"), threading.Event(), web=True,
@@ -136,7 +136,7 @@ def test_targeted_repairs_and_original_fallback(monkeypatch):
     assert '{"x":1}' in events and assessment(events)["corrected"]
     events = run(Script("[]", "Summary", "Summary\nRisks"), "Include sections: Summary, Risks")
     assert "Summary\nRisks" in events and assessment(events)["corrected"]
-    monkeypatch.setattr("llmserver.tool_loop.web_search", lambda *_: [result("Price: 10")])
+    monkeypatch.setattr("llmserver.lookups.web_search", lambda *_: [result("Price: 10")])
     script = Script("[]", call("web_search", query="price"), "Price 11 [1]", "Price 12 [2]")
     events = run(script, web=True)
     assert "Price 11 [1]" in events and "Price 12 [2]" not in events

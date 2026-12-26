@@ -2,18 +2,81 @@
 
 ## Unreleased
 
-- Redesign the chat page and the sign-in page after Apple's design guidelines, in light and dark, for phones and computers. Buttons are easier to hit with a finger, text has more contrast, and the page follows the device's settings for less motion, less transparency and more contrast.
-- Show whole chat names in the list, grouped by date. Favorite, rename, move, save and delete are in one menu: ⋯ beside the chat, a right click or long press, or the chat's name at the top of the page.
-- Split Settings into pages with a list, as on a phone's own settings. The keyboard shortcuts are listed there too, and Ctrl+, opens it.
-- Ask in the page's own windows before deleting something and for new names. A changed password is typed twice, hidden, on a page of its own.
-- Start a new chat from the top of the page on a phone, and attach photos from its library or camera there.
+- Edit workbooks as Excel saves them. The Office steps refused almost every file from today's Excel or LibreOffice, because of parts that these programs add to each file. What an edited copy would really lose, such as links or sparklines, is now named.
+- Count nothing twice in a table with a total row. “Tổng doanh thu” over a sheet that ends with “Tổng cộng” came out twice as large in the Office steps, and **analyze_table** refused such a sheet. The answer says which row was left out.
+- Read reports with a title above the table, a total and a signature below it, and columns with formulas. These steps stopped with “First row must contain unique, nonblank headers” or “Formula or error cells found”. They use the results that Excel saved in the file.
+- Keep real dates, amounts like `25.000 ₫` and percentages as such in filtered and grouped files. Dates became text like “2026-02-03 00:00:00”.
+- Put a new row above the total and read its values like their columns. “Thêm dòng Thước, 10, 25.000” wrote 25 below the total. Sums include the new row.
+- Give the total row of a new Excel file real sums. The model adds up in its head and was often wrong, and a second total could count the first one too.
+- Sort names in Vietnamese order (An, Ánh, Âu, Bình, Dũng, Đức). Đức and Ánh came after Vinh.
+- Find “hà nội” when a filter says “Hà Nội”, 25000 when it says “25.000”, and compare a column that has some empty cells or “N/A” in it.
+- Change only the formulas of the sheet itself when a sheet is renamed. Renaming Sales also broke formulas that use a sheet called NetSales.
+- Keep the results of formulas in the file after a change of its looks, so that a phone or a mail preview still shows them.
+- Answer questions from the live tables of a Microsoft SQL Server, in English and Vietnamese, and save the rows as an Excel file. An admin connects it in **Settings > SQL Server** and picks the tables. It only reads: the model can't write SQL, and a login that can change data is refused. Members can ask once you allow it for each of them.
+- Recognize more conversational Office requests in English and Vietnamese. Keep named files, row conditions, cell ranges, slide destinations and ordered PDF pages with the requested action. Ask for clarification when a calculation would drop a condition.
+- Preview filtered spreadsheet rows, calculate grouped projections and match unambiguous English and Vietnamese headers in read-only answers. Conflicting tool arguments are rejected before saving.
+- Add Excel dropdowns and live row highlights, check or clean selected fields, stack up to 20 tables and preserve supported charts and tables on compatible edits.
+- Edit simple Word headers, footers and table cells, move PowerPoint slides, insert editable charts and export ordered PDF pages. An optional isolated Linux renderer handles print layouts.
+- Read PNG and JPEG invoices with local OCR, recognize Vietnamese task assignments and reconcile explicitly identified split payments.
+- Keep the right rows for every way to say a condition, in English and Vietnamese. “Qty not more than 5” and “Qty không nhỏ hơn 5” could keep the opposite rows of a workbook, and “Qty is up to 5” could save an empty file. A condition with a “not” that the server doesn't know is asked back.
+- Read dates that a table holds as text, such as 5/1/2026 in a CSV file, as dates. They were compared as text, so a total “since 1 January”, a group by month or an order by date could be wrong without a warning. The answer says so when the day and the month could be swapped.
+- Sort, filter and add up amounts like 1,200, $900 or 12% in the Office steps. They were sorted as text, with 900 above 15,000, and a filter or ranking refused them.
+- Keep the order that a request asks for. “Largest first”, “newest first” and “từ lớn đến nhỏ” saved the smallest first, and “lấy 2 dòng đầu” kept every row.
+- Leave rows out when a request says so. “Lọc bỏ các dòng có Zone là North” kept only those rows.
+- Filter a CSV file by several conditions, a range or a date, as an Excel file.
+- Find rows in the chat with a list in brackets, such as `Zone in (North, South)`. It matched nothing.
+- Show every kind of file that the server reads in the page's file pickers, such as .kt, .swift and .conf. A table between 28.6 and 30 MB can be read as well as uploaded.
+- Take “a report of up to 200 words” for the length of the text, not for a condition on the rows of the table.
+- Use HTML in a reply only to format text. Forms, buttons, styles and drawings in it are left out, so text that the model repeats from a web page or a document can't change the chat page.
+- Refuse a unit with a power that no unit has in **convert_units**, instead of working it out.
+- Forget only an account's own wrong passwords when it signs in. Those for other accounts from the same address still count.
+- End the session on the server too when somebody signs out. Other devices stay signed in.
+- Set access once for several people with **roles** (Settings > Users > Roles): messages and tokens per day, space for chats, web search, documents, uploads, thinking, SQL Server tables and which tools. A change counts for everyone who has the role from their next message. After the update everybody has the same access as before.
+- Let a role manage something for you. People in it can look after the documents of the collections you pick, or the members of the roles you pick: add them, give them a new password, disable them. They can't reach admins, each other or anyone else, and no role manages anything until you say so.
+- Start from a ready-made **Staff** or **Guest** role under Settings > Users > Roles.
+- **Changed:** `/login` takes only JSON (`Content-Type: application/json`). A script that signs in with a form has to send JSON.
+- **Changed:** a picture in an API request has to be in the request itself (`data:image/...;base64,...`), as documented. Links to pictures are refused with a 400.
+- Keep the shared key of `config.json` off the server's command line.
+- Take a name like `README.md` or `setup.py` in a question for a file, not for a site that **read_url** may open. Written as a link, it still opens.
+- Install Python 3.13 on Windows where Python is missing, instead of 3.12.8, which no longer gets fixes. An installed server keeps its Python.
+- Check the download of the Windows service wrapper against a known checksum, and close a new server's folders to other accounts before anything is put into them. On a Linux desktop, only your own account can read the data folder now.
+- Say in **Allow home network access** that this connection isn't encrypted.
+- Count the vision file in the label that says whether a model fits, as long as it is ticked for download. A model could say “fits” and still be too big for the graphics card.
+- **Removed:** the 13 older Excel tools that were off by default (`transform_table`, `compare_tables`, `merge_tables`, `pivot_table`, `validate_table`, `edit_workbook`, `excel_dashboard`, `excel_template`, `inspect_workbook`, `preserve_workbook`, `audit_formulas`, `table_insights` and `workbook_charts`). The Office tools do this work now, in the chat and on `/mcp`, except blank templates and some statistics, such as outliers and correlation. If you had switched one of them on, ask with the file attached instead. Your settings stay as they are.
+- **Changed:** a script of your own that uses names of `llm_server.py`, such as `llm_server.Scheduler`, has to import them from their module now: `from llmserver.scheduler import Scheduler`. That file no longer passes on names that nothing in the project uses.
+- **Changed:** the sample client of [OFFICE_MCP.md](OFFICE_MCP.md) is run with `python tools/office_agent.py` now, and only comes with the source code. An installed server doesn't need it.
+- Answer a question about an attached workbook or PDF when one of the Office tools is switched off, for everybody or for a member. Some of these questions failed with an error.
+- Read a web page before calculating with what it says, when an answer has a plan. The calculator came first, so the page could only be opened after a calculation without its figures. Exchange rates had to wait for it too, and a file could be made before either.
+- Count an answer from a whole document as complete. When the question said “my documents”, the plan also asked for a search that nobody needed, and the page then showed the answer as unfinished.
+- Get exact figures from a spreadsheet in the knowledge base with an approved plan that has no other document step. The tool failed. An approved plan that only reads a document now cites it too.
+- Size the context and the replies at once for the processor when a Windows update no longer finds the graphics card, and the other way round, as on Linux. It kept the sizes of the graphics card. On an ordinary update your own values stay, and both installers now write the settings with the same code.
+- Use the newest model file in the models folder with `-NoModel` on Windows, as on Linux. An update went back to the model before.
+- Find out in the first seconds what would stop an installation. Both installers now check the password, folders, ports, disk space and model downloads before they download or change anything, and list every problem at once. A short password or a full disk used to stop them after gigabytes of downloads. Server mode also asks for the admin password at the start. `-CheckOnly` / `--check-only` runs only the checks.
+- Stop the installation when another program, such as IIS or nginx, uses a port that the server needs. The installers used to go on and only warn about ports 80 and 443 at the end.
+- Keep a log of the last four installations in `logs/install.log` in the data folder, without the password and the API key.
+- Clean up after Ctrl+C in the Linux installer. It left its files behind, and during the switch to a new version it did not go back to the old one.
+- Keep other replies going while a long document is read. The engine read it in big steps and the others stood still: in a test on a CPU for up to 7 seconds, now for less than 1.
+- Answer long chats side by side. Each chat reserved context for the longest possible reply, so two chats of 20,000 letters took turns although both fit: eight of them now take half the time. If replies get longer than usual and the context runs out, the newest one pauses and goes on by itself.
+- Send streaming apps a sign of life every ten seconds while they wait, so that they and proxies in between don't give up. The page shows about how long the wait is.
+- Free the model when an app stops reading in the middle of a long reply. Two such apps could block everybody.
+- Use a second GPU to answer more people at once: `"gpus": "0,1"` in `config.json` gives each GPU an engine of its own, and the second one takes what would have to wait. A second server can do the same (`LLM_INFERENCE_OVERFLOW`). Both are off by default.
+- Write up to 8 replies at once (Settings > Performance > Replies at once: 1, 2, 3, 4, 6 or 8). `measure.ps1` (Linux: `measure.sh`) tries your GPU and model with 1 to 8 replies and shows the best settings, or uses them with `-Save` (`--save`).
 - Keep headings and column names with every passage of the knowledge base. A passage from the middle of a section or a price list no longer loses what it is about: in a test with 177 questions about office files, the right passage reached the model for all of them instead of 122. Tables in Word files stay in their place and are cut between rows. Your documents are indexed again by themselves after the update and can be searched meanwhile.
+- Search Vietnamese documents much better. The knowledge base now uses a small model made for many languages, `bekko-embedding-v1-a25m`, instead of one made mainly for English. In a test with 1,200 questions it found the right passage for 93% of Vietnamese questions instead of 88%, and for 91% instead of 53% when the question was Vietnamese and the document English. Questions typed without accents work too, also for words with đ: “dieu kien doi tra” finds “điều kiện đổi trả”.
+- **Upgrade:** the installer replaces the old embedding model with the new one of the same size and your documents are indexed again by themselves. If an app stores vectors from `/v1/embeddings`, make them again: the new ones have 384 numbers instead of 768 and can't be compared with the old ones. To keep the old model, run the installer with `--embed-file <its path>` on Linux, or with `-EmbedUrl` and its link on Windows. A model you chose yourself is kept.
+- Read scanned documents in the knowledge base with the chat model, on Linux and Windows, in Vietnamese too. It looks at a picture of each page without text and writes down its headings, text and tables. This runs in the background and gives way to chats. Until now Linux skipped such pages, and Windows read at most 12 per file with its own OCR. Scans you already have are read after the update; other documents aren't. Passages from a scan are marked, because a model can misread a character. It needs a chat model with a vision file, which the installers download by default.
+- Answer from whole documents of the knowledge base. “Summarize contract 128” now reads the contract from start to end instead of five short passages, and “What is the total stock in the price list?” is calculated exactly over all rows of the Excel or CSV file. A document that doesn't fit into the model's context is read in parts. With a context of 32K tokens or more, a search gives ten passages instead of five.
+- Try a search in the Knowledge base page and see the passages the model would get. Files that need a look come first in the list, with what is wrong: pages that could not be read, or a sheet of which only the first 5,000 rows can be found.
+- Let a collection follow a folder on the server's machine. New and changed files are added by themselves and deleted ones taken out. Choose the folder in the page on the machine itself.
+- Links to a document in older chats now open the new version after the file was replaced. They used to lead nowhere.
+- **Changed:** a new collection is visible to admins only until you turn on **Members may search it**. Collections you already have stay visible as before.
 - Accept PowerPoint files in the knowledge base. The page offered them, and the upload refused them. Web pages (.html) are indexed without their code and menus.
 - Give apps on `/mcp` 22 simple tools instead of 35. Each does one job with a few plain fields, such as `where="Units > 20 and City = Hue"`, and has no modes. Calls with the older names still work, and `/mcp?tools=classic` lists them.
 - Restart an engine that hangs without ending. It still answered health checks, so chats timed out one after another until someone restarted the server. The server itself is now restarted too when it stops answering for about three minutes.
 - Keep the engine's last three logs as `llama-server.log.1` to `.3`. A restart after a crash used to overwrite what the engine said.
 - Show a daily backup that could not start, for example because its drive is gone, as failed. Self-check still showed the last good one.
 - Back up every day by default on a PC and a Linux desktop too, into the `backups` folder in the data folder, keeping 7. `-BackupDir off` / `--backup-dir off` turns it off. A daily backup that would leave less than 1 GB free is skipped and reported.
+- Copy each document of the knowledge base into the backups once, not every day again. All backups share the folder `llm-backup-documents` beside the zip files: in a test with 1,000 documents, a further daily backup took 0.3 seconds instead of 7.5 and no new space for them. The space of the older backups is freed as they are replaced, over 7 days on a PC and 14 on a server. To take backups off the machine, copy the whole folder, or make a zip with everything in it: `backup --complete`. Older versions can't restore the new backups, so the one made before this update is a complete one.
 - Keep the backup folder chosen before when updating a server without naming it again. It went back to the default folder.
 - Show answers that are checked before they are final, such as Deep ones, while they are being written, marked as a draft. The page used to stay empty until the check ended. If you stop during the check, the draft stays, marked as not checked. Apps still get only the checked answer.
 - Start answers in long chats much sooner. The model kept rereading the whole chat because the list of tools changed from question to question.
@@ -38,6 +101,10 @@
 - Give everybody a turn when many ask at once. Each person in the page and each app now takes turns with the others. Before, an app that sent 15 requests was answered first, and the next person waited for all of them: over two minutes in a test with 20-second replies, now at most until the next reply ends.
 - Let up to 64 requests wait instead of 16, and never let one app take all the places. The chat page now waits by itself when the line is full, and apps are told a realistic time to try again instead of always one second.
 - Keep one reply free for chats while background work runs, if two or more run at once.
+- Let searches, tools and uploads wait their turn. The fifth web search at the same time failed and the model answered without it, and of twelve files sent at once eight were refused. Now all of them get through.
+- Answer simple questions while other chats work on files or searches. Six chats in a long step used to hold up everybody else, although the model had nothing to do.
+- Run Office work in up to three processes, one per two processors. Eight workbooks at once took 11.8 seconds in a test on four processors and now take 5.2.
+- Stop at once when a chat is stopped during a search. Eight stopped chats could hold up every request for seconds on a small server.
 
 **Upgrade from v1.0.0** — Back up the data directory before starting the new server. The first write to each legacy chat converts it to data format 2. [Recovery instructions](INSTALL.md#updates-and-recovery) cover reverting to format 1.
 
@@ -142,6 +209,12 @@
 - Reserve daily token budgets across concurrent requests and tool rounds. Add optional per-key rate, concurrency, daily token and expiration limits.
 - Save background replies without an open browser. Web Chat can recover lost acknowledgements and distinguish waiting, interrupted and incomplete runs. Add conversation turn submission, run history, approval, pause and checkpoint recovery.
 - Version Web Chat streaming events and return a direct answer object for non-streaming application requests. OpenAI and Ollama clients retain their existing response formats.
+- Redesign the chat page and the sign-in page after Apple's design guidelines, in light and dark, for phones and computers. Buttons are easier to hit with a finger, text has more contrast, and the page follows the device's settings for less motion, less transparency and more contrast.
+- Show only words on buttons and in menus of the chat page. An icon stays where a button has no words.
+- Show whole chat names in the list, grouped by date. Favorite, rename, move, save and delete are in one menu: ⋯ beside the chat, a right click or long press, or the chat's name at the top of the page.
+- Split Settings into pages with a list, as on a phone's own settings. The keyboard shortcuts are listed there too, and Ctrl+, opens it.
+- Ask in the page's own windows before deleting something and for new names. A changed password is typed twice, hidden, on a page of its own.
+- Start a new chat from the top of the page on a phone, and attach photos from its library or camera there.
 
 ## [1.0.0](https://github.com/harryhoang011288/llm_server/releases/tag/v1.0.0) — 2026-12-21
 

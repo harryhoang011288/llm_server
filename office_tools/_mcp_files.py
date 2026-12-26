@@ -1,18 +1,13 @@
 """Account-scoped files shared by the Office MCP tools."""
 
 from pathlib import Path
-from typing import Annotated
 
-from pydantic import Field
-
-from llmserver.extract import TEXT_EXTS, _decode_text
-from llmserver.office_mcp import OfficeError, tool
+from llmserver.office_base import OfficeError, tool
+from llmserver.raw_files import TEXT_EXTS, decode_text
 from llmserver.tool_files import FileStore
+from ._fields import Chars, FileId, Offset, PageSize
+from ._mcp_ppt import load
 
-FileId = Annotated[str, Field(min_length=8, max_length=64, description="Exact file_id from a tool or upload")]
-Offset = Annotated[int, Field(ge=0)]
-PageSize = Annotated[int, Field(ge=1, le=50)]
-Chars = Annotated[int, Field(ge=1, le=8000)]
 MIME = {
     "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -81,7 +76,6 @@ def file_info(store, file_id: FileId):
     """Get a file's name, size in bytes, kind, timestamp and download URL."""
     info = public(store.get(file_id))
     if info["name"].lower().endswith(".pptx"):
-        from ._mcp_ppt import load
         info["slide_count"] = len(load(store, file_id).slides)
     return info
 
@@ -89,4 +83,4 @@ def file_info(store, file_id: FileId):
 @tool
 def file_read_text(store, file_id: FileId, offset: Offset = 0, limit: Chars = 4000):
     """Read plain text, Markdown, CSV or source files by character offset. Use next_offset for more."""
-    return page(_decode_text(store.read(file_id, TEXT_EXTS)), offset, limit)
+    return page(decode_text(store.read(file_id, TEXT_EXTS)), offset, limit)

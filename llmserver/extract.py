@@ -1,25 +1,19 @@
 """Text from uploaded files (PDF, Word, Excel, text)."""
+import io
 import math
 import re
+from typing import Optional
 
-TEXT_EXTS = {
-    "txt", "md", "markdown", "csv", "tsv", "json", "jsonl", "xml", "html", "htm", "yaml",
-    "yml", "log", "ini", "toml", "cfg", "conf", "py", "js", "ts", "jsx", "tsx", "java",
-    "c", "cpp", "cc", "h", "hpp", "cs", "go", "rs", "rb", "php", "sh", "ps1", "bat",
-    "sql", "css", "scss", "kt", "swift", "r", "m", "lua", "pl", "tex", "rst", "srt",
-}
-MAX_FILE_BYTES = 30 * 1024 * 1024
+from .raw_files import MAX_FILE_BYTES, MAX_FILE_MB, TEXT_EXTS, check_zip, decode_text
+
 MAX_FILE_CHARS = 1_000_000
-# Word and Excel files are zip archives: a small upload can unpack to gigabytes (a "zip bomb").
-# Checked from the archive's directory before anything is unpacked.
-MAX_UNZIPPED_BYTES = 200 * 1024 * 1024
-MAX_XML_PART_BYTES = 50 * 1024 * 1024  # parts parsed whole into memory (sheets are streamed, so exempt)
-MAX_ZIP_ENTRIES = 10_000
 
 
 MAX_ROWS = 5000    # rows read of each sheet
 PREVIEW_ROWS = 50  # rows per sheet the model sees of a spreadsheet kept for analyze_table
 TABLE_EXTS = ("xlsx", "xlsm", "csv", "tsv")
+PICTURE_EXTS = {"png", "jpg", "jpeg"}
+PICTURE_SIDE = 1280   # pixels on the longer side of a page the chat model reads: about 1,300 tokens for A4
 
 
 class FileError(Exception):
@@ -30,34 +24,31 @@ class NoPdfText(FileError):
     """A valid PDF that needs explicit scan processing."""
 
 
-def _decode_text(data: bytes) -> str:
-    for enc in ("utf-8-sig", "utf-16") if data[:2] in (b"\xff\xfe", b"\xfe\xff") else ("utf-8-sig",):
-        try:
-            return data.decode(enc)
-        except UnicodeDecodeError:
-            pass
-    return data.decode("cp1252", errors="replace")
+class NoImageText(FileError):
+    """A decoded single image that can be kept for explicit Office OCR."""
 
 
-def check_zip_size(data: bytes, what: str = "file"):
-    """Refuses an Office file (a zip) that would unpack to more than the limits above."""
-    import io
-    import zipfile
+def _check_zip(name: str, data: bytes):
     try:
-        infos = zipfile.ZipFile(io.BytesIO(data)).infolist()
-    except (zipfile.BadZipFile, ValueError) as e:
-        raise FileError(f"Could not read {what}: {e}")
-    total = sum(i.file_size for i in infos)
-    big_part = any(i.file_size > MAX_XML_PART_BYTES and not i.filename.startswith("xl/worksheets/")
-                   for i in infos)
-    if len(infos) > MAX_ZIP_ENTRIES or total > MAX_UNZIPPED_BYTES or big_part:
-        raise FileError(f"This {what} unpacks to more than {MAX_UNZIPPED_BYTES // 1048576} MB "
-                        "(or has a part too big to read); it can't be read here")
+        check_zip(name, data)
+    except ValueError as e:
+        raise FileError(str(e))
 
 
-def pdf_pages(data: bytes, look=None) -> list:
-    """The text of each page. A page without a text layer is read by OCR where the system has it.
-    look(page, text, size, bold) gets every piece of text as it is printed."""
+def _mostly_picture(page, text: str) -> bool:
+    """A page without text, or a scan with only a stamp or a scanner app's line printed on it."""
+    if not text:
+        return True
+    try:
+        parts = [part.get_object() for part in page["/Resources"]["/XObject"].values()] if len(text) < 100 else []
+        return any(p.get("/Subtype") == "/Image" and p["/Width"] * p["/Height"] >= 500_000 for p in parts)
+    except Exception:   # no pictures, or a damaged list of them
+        return False
+
+
+def pdf_pages(data: bytes, look=None, scans: Optional[list] = None) -> list:
+    """The text of each page. look(page, text, size, bold) gets every piece of text as it is printed.
+    A page without a text layer is read by OCR where the system has it, or with `scans` only noted there."""
     import io
     try:
         from pypdf import PdfReader
@@ -70,9 +61,15 @@ def pdf_pages(data: bytes, look=None) -> list:
                 look(page, text, size * math.hypot(tm[2], tm[3]) * math.hypot(cm[2], cm[3]),
                      bool(re.search("bold|black|heavy", str((font or {}).get("/BaseFont")), re.I)))
             return seen if look else None
-        pages = [(p.extract_text(visitor_text=visitor(i)) or "").strip() for i, p in enumerate(reader.pages)]
+        pages = []
+        for i, p in enumerate(reader.pages):
+            pages.append((p.extract_text(visitor_text=visitor(i)) or "").strip())
+            if scans is not None and _mostly_picture(p, pages[-1]):
+                scans.append(i)
     except Exception as e:
         raise FileError(f"Could not read PDF: {e}")
+    if scans is not None:
+        return pages
     missing = [i for i, text in enumerate(pages) if not text]
     if missing:
         from .windows_ocr import recognize
@@ -90,6 +87,30 @@ def pdf_pages(data: bytes, look=None) -> list:
     return pages
 
 
+def page_picture(filename: str, data: bytes, page: int) -> bytes:
+    """One page (counted from 1) of a scanned PDF, or a picture file, as a JPEG for the chat model. b"" for an empty page."""
+    import io
+    from PIL import Image, ImageOps
+    if filename.lower().endswith(".pdf"):
+        import pypdfium2
+        with pypdfium2.PdfDocument(data) as doc:
+            sheet = doc[page - 1]
+            image = sheet.render(scale=PICTURE_SIDE / max(*sheet.get_size(), 1)).to_pil()
+    else:
+        image = ImageOps.exif_transpose(Image.open(io.BytesIO(data)))
+    if image.mode in ("RGBA", "LA", "PA", "P"):
+        image = image.convert("RGBA")
+        image = Image.alpha_composite(Image.new("RGBA", image.size, "white"), image)
+    image = image.convert("RGB")
+    image.thumbnail((PICTURE_SIDE, PICTURE_SIDE))
+    dark, light = image.convert("L").getextrema()
+    if light - dark < 24:   # one color: nothing is written on it
+        return b""
+    out = io.BytesIO()
+    image.save(out, "JPEG", quality=88)
+    return out.getvalue()
+
+
 def open_word(data: bytes):
     """The Word file as a python-docx document."""
     import io
@@ -97,7 +118,7 @@ def open_word(data: bytes):
         import docx
     except ImportError:
         raise FileError("Word support needs: pip install python-docx")
-    check_zip_size(data, "Word file")
+    _check_zip("Word file", data)
     try:
         return docx.Document(io.BytesIO(data))
     except Exception as e:
@@ -111,7 +132,7 @@ def sheet_rows(data: bytes) -> list:
         import openpyxl
     except ImportError:
         raise FileError("Excel support needs: pip install openpyxl")
-    check_zip_size(data, "Excel file")
+    _check_zip("Excel file", data)
     try:
         wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
     except Exception as e:
@@ -151,16 +172,28 @@ def extract_text(filename: str, data: bytes) -> str:
     """Turns an uploaded document into plain text for the model to read."""
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
     if len(data) > MAX_FILE_BYTES:
-        raise FileError("File is larger than 30 MB")
+        raise FileError(f"File is larger than {MAX_FILE_MB} MB")
 
     if ext in {"png", "jpg", "jpeg"}:
         from .windows_ocr import recognize
         try:
             text = recognize(data)[0].strip()
         except ValueError as exc:
-            raise FileError(str(exc)) from exc
+            text, reason = "", str(exc)
+        else:
+            reason = "No text detected in this image."
         if not text:
-            raise FileError("No text detected in this image.")
+            # Only a fully decoded image may enter the keep-for-OCR path.
+            # Decode here in the resource-limited document worker.
+            from PIL import Image
+            try:
+                with Image.open(io.BytesIO(data), formats=["PNG" if ext == "png" else "JPEG"]) as image:
+                    if image.width * image.height > 12_000_000 or getattr(image, "n_frames", 1) != 1:
+                        raise FileError("Use a single image up to 12 megapixels.")
+                    image.load()
+            except (OSError, ValueError, Image.DecompressionBombError) as exc:
+                raise FileError("Use a readable PNG or JPEG.") from exc
+            raise NoImageText(reason)
         return "[OCR · check against original]\n" + text
     if ext == "pdf":
         return "\n\n".join(f"[Page {i}]\n{t}" for i, t in enumerate(pdf_pages(data), 1) if t)
@@ -188,11 +221,11 @@ def extract_text(filename: str, data: bytes) -> str:
     if ext in ("doc", "xls", "ppt", "zip", "exe", "dll", "png", "jpg", "jpeg", "gif"):
         raise FileError(f".{ext} files aren't supported; try PDF, Word (.docx), Excel (.xlsx) or text")
     if ext in TEXT_EXTS or b"\x00" not in data[:4096]:
-        return _decode_text(data)
+        return decode_text(data)
     raise FileError("This doesn't look like a text file")
 
 
-def table_preview(filename: str, text: str, rows: int = PREVIEW_ROWS) -> str:
+def table_preview(filename: str, text: str) -> str:
     """The first rows of each sheet of a spreadsheet's text (as extract_text wrote it), with a note
     saying how many were left out, or "" for other files and sheets that are short already.
     Used when the original is kept for analyze_table, which reads the whole file itself."""
@@ -211,7 +244,7 @@ def table_preview(filename: str, text: str, rows: int = PREVIEW_ROWS) -> str:
         capped = bool(body) and body[-1].startswith("... (more rows")
         if capped:
             body = body[:-1]
-        keep = rows + 1  # the column names, then `rows` rows
+        keep = PREVIEW_ROWS + 1  # the column names, then the rows
         if len(body) <= keep and not capped:
             out.append(sheet)
             continue

@@ -13,8 +13,8 @@ from typing import Optional
 from fastapi import HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 
-from . import state as shared
-from .accounts import Accounts, Auth, DEFAULT_LIMITS, LOCKOUT_SECONDS, MIN_PASSWORD, SESSION_DAYS, update_json, verify_password
+from . import roles, state as shared
+from .accounts import Accounts, Auth, DEFAULT_LIMITS, LOCKOUT_SECONDS, MIN_PASSWORD, NO_PASSWORD, SESSION_DAYS, update_json, verify_password
 from .office_pool import FAMILIES
 from .paths import HERE
 from .scopes import SCOPES, parse_scopes
@@ -123,48 +123,71 @@ def register(app, deps):
         auth.accounts.delete_chat(user_of(request)["id"], cid)
         return {"ok": True}
 
-    @app.get("/app/v1/users")
+    def manager(request):
+        """The id of a member who manages others by their role, for `by` in accounts.py. None for an admin."""
+        owner_only(request)
+        u = user_of(request)
+        return None if u["role"] == "admin" else u["id"]
+
+    def only(by, body, *fields):
+        if by is not None and body.keys() - set(fields):
+            raise HTTPException(status_code=403, detail=f"Only an admin can set {', '.join(sorted(body.keys() - set(fields)))[:80]}")
+
     @app.get("/api/users")
-    def list_users():
+    def list_users(request: Request):
+        """A member who manages others sees these accounts and the roles to choose from, and nothing else of the server."""
+        mine = None if manager(request) is None else user_of(request)["manages"]["members"]
         out = []
         for u in auth.accounts.all():
+            if mine is not None and u["role_id"] not in mine:
+                continue
             x = Accounts.public(u)
             x["usage_today"] = usage_db.today(u["id"])
             x["chats"] = auth.accounts.chat_count(u["id"])
             out.append(x)
-        return {"users": out, "default_limits": DEFAULT_LIMITS,
-                "collections": [c["name"] for c in shared.KB.collections()] if shared.KB else [],
-                "tools": [t["name"] for t in shared.TOOLS.listing()] if shared.TOOLS else [],
+        if mine is not None:
+            return {"users": out, "roles": [{"id": r["id"], "name": r["name"]} for r in auth.accounts.all_roles() if r["id"] in mine]}
+        collections = shared.KB.collections() if shared.KB else []
+        return {"users": out, "roles": auth.accounts.all_roles(), "role_starters": roles.STARTERS, "default_limits": DEFAULT_LIMITS,
+                "collections": [c["name"] for c in collections], "shared_collections": [c["name"] for c in collections if c["shared"]],
+                "tools": [t["name"] for t in shared.TOOLS.listing() if t["requires"] != "database"] if shared.TOOLS else [],
+                "database": bool(shared.DATABASE and shared.DATABASE.ready),
                 "office_modes": FAMILIES if shared.TOOLS and shared.TOOLS.mcp_tools else {}}
 
-    @app.post("/app/v1/users")
     @app.post("/api/users")
     def create_user(body: dict, request: Request):
+        by = manager(request)
+        only(by, body, "username", "password", "role_id")
         try:
             u = auth.accounts.create(body.get("username", ""), body.get("password", ""),
-                                     body.get("role", "member"), body.get("limits"))
+                                     body.get("role", "member"), body.get("limits"), body.get("role_id"), by)
+        except PermissionError as e:
+            raise HTTPException(status_code=403, detail=str(e))
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
-        request.state.about = f"{u['username']} ({u['role']})"
+        request.state.about = f"{u['username']} ({u['role_name'] or u['role']})"
         return Accounts.public(u)
 
-    @app.patch("/app/v1/users/{uid}")
     @app.patch("/api/users/{uid}")
     def update_user(uid: str, body: dict, request: Request):
-        old = auth.accounts.get(uid)
+        old, by = auth.accounts.get(uid), manager(request)
+        only(by, body, "username", "password", "role_id", "disabled", "second_step")
         if body.get("second_step") is False and uid == user_of(request)["id"]:
             raise HTTPException(status_code=400, detail="Turn off your own second step in Settings, with your password")
         try:
-            fields = {k: body[k] for k in ("username", "limits", "role", "disabled") if k in body}
-            auth.accounts.update(uid, **fields)
+            fields = {k: body[k] for k in ("username", "limits", "role", "role_id", "disabled") if k in body}
+            auth.accounts.update(uid, by, **fields)
             if body.get("password"):
-                auth.accounts.set_password(uid, body["password"])
+                auth.accounts.set_password(uid, body["password"], by)
             if body.get("second_step") is False:    # a member lost the phone and the recovery codes
-                auth.accounts.set_second_step(uid, None)
+                auth.accounts.set_second_step(uid, None, by=by)
+        except PermissionError as e:
+            raise HTTPException(status_code=403, detail=str(e))
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
         new = auth.accounts.get(uid)
         changed = [label for k, label in (("username", f"now called {new['username']}"), ("role", f"now {new['role']}"),
+                                          ("role_id", f"role {new['role_name']}" if new["role_id"] else "no role"),
                                           ("disabled", "disabled" if new["disabled"] else "enabled"), ("limits", "limits"),
                                           ("second_step", "second sign-in step off")) if new[k] != old[k]]
         changed += ["new password"] if body.get("password") else []
@@ -176,7 +199,6 @@ def register(app, deps):
         """What admins changed, newest first. For older lines, send the n of the last one as `before`."""
         return {"entries": auth.accounts.admin_log(before)}
 
-    @app.delete("/app/v1/users/{uid}")
     @app.delete("/api/users/{uid}")
     async def delete_user(uid: str, request: Request):
         if uid == user_of(request)["id"]:
@@ -285,6 +307,9 @@ def register(app, deps):
     @app.post("/login")
     async def login(request: Request):
         ip = Auth.client_ip(request)
+        # The sign-in page sends JSON. A form on another website can't.
+        if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+            raise HTTPException(status_code=415, detail="Send the sign-in as JSON (Content-Type: application/json)")
         if not await asyncio.to_thread(lambda: auth.has_password):
             raise HTTPException(status_code=400, detail="No password is set on the server. "
                                 "On the PC, use 'Set password' in the Start menu.")
@@ -301,11 +326,15 @@ def register(app, deps):
         if not isinstance(body, dict):
             body = {}
 
+        name = str(body.get("username") or "").strip()
+        u = await asyncio.to_thread(lambda: auth.accounts.by_name(name) if name else auth.accounts.admin())
+        account = u["id"] if u else ""
+
         def authenticate():
-            name = str(body.get("username") or "").strip()
-            u = auth.accounts.by_name(name) if name else auth.accounts.admin()
             password = str(body.get("password", ""))
-            if not u or not u.get("pw_hash") or u["disabled"] or not verify_password(password, u["pw_hash"]):
+            may = u and u.get("pw_hash") and not u["disabled"]
+            # Always checks a password: a quicker answer would tell which names exist.
+            if not verify_password(password, u["pw_hash"] if may else NO_PASSWORD) or not may:
                 raise HTTPException(status_code=401, detail="Wrong username or password")
             if u["second_step"]:
                 code = str(body.get("code") or "").strip()
@@ -317,13 +346,13 @@ def register(app, deps):
                 if not auth.accounts.second_step_passes(u["id"], code):
                     raise HTTPException(status_code=401, detail="That code isn't right, or was used already")
                 auth.accounts.clear_failures("code:" + u["id"])
-            auth.accounts.clear_failures(ip)
+            auth.accounts.clear_failures(ip, account)
             if auth.public and len(password) < MIN_PASSWORD and not u.get("must_change"):
                 auth.accounts.require_change(u["id"])
                 u["must_change"] = True
             return u
 
-        if not await asyncio.to_thread(auth.accounts.start_attempt, ip):
+        if not await asyncio.to_thread(auth.accounts.start_attempt, ip, account):
             await asyncio.to_thread(auth.accounts.log_admin, "", ip, "Sign-ins blocked after too many wrong passwords",
                                     once_in=LOCKOUT_SECONDS)
             raise HTTPException(status_code=429, detail="Too many attempts. Wait 15 minutes.")
@@ -342,6 +371,7 @@ def register(app, deps):
 
     @app.post("/logout")
     def logout(request: Request):
+        auth.sign_out(request.cookies.get("llm_session"))
         resp = JSONResponse({"ok": True})
         # Must match the cookie's flags, or browsers ignore the deletion.
         secure = Auth.is_https(request)
@@ -364,4 +394,6 @@ def register(app, deps):
     @app.head("/", include_in_schema=False)
     @app.get("/")
     def index():
-        return FileResponse(os.path.join(HERE, "static", "index.html"), headers=NO_STORE)
+        # Replies are shown here, so scripts come only from the server's own files.
+        policy = NO_STORE["Content-Security-Policy"] + "; script-src 'self'"
+        return FileResponse(os.path.join(HERE, "static", "index.html"), headers={**NO_STORE, "Content-Security-Policy": policy})

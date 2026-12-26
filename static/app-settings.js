@@ -15,7 +15,7 @@ function openPane(name, enter = true) {
 function openSettings(pane = "") {
   openSheet("settings");
   openPane(pane || store.get("llm_settings_pane", "general"), !!pane);
-  loadMe().then(() => { applyPermissions(); renderAccount(); loadPhone(); if (isAdmin()) loadSearchSettings(); });
+  loadMe().then(() => { applyPermissions(); renderAccount(); loadPhone(); if (isAdmin()) { loadSearchSettings(); loadDatabase(); } });
 }
 // Opens another sheet from Settings. Only one shows at a time; Back on it returns to Settings as it was.
 function fromSettings(open) {
@@ -63,7 +63,7 @@ function openAssistants() { openSheet("assistants"); renderAssistants(); }
 function renderAssistants() {
   const box = $("alist"); box.innerHTML = "";
   for (const a of assistants)
-    box.appendChild(listRow({ picture: "spark", name: a.name, detail: a.builtin ? "Uses Settings > Instructions and style" : "Temperature " + a.temp,
+    box.appendChild(listRow({ name: a.name, detail: a.builtin ? "Uses Settings > Instructions and style" : "Temperature " + a.temp,
       open: a.builtin ? null : () => editAssistant(a) }));
 }
 function editAssistant(a) {

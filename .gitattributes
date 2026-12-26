@@ -6,3 +6,5 @@
 *.html text eol=lf
 *.json text eol=lf
 *.txt text eol=lf
+# Two branches that both add a line to the changelog keep both lines instead of ending in a conflict.
+CHANGELOG.md merge=union

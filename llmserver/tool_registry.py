@@ -8,11 +8,12 @@ import threading
 from typing import List, Optional
 
 from .paths import HERE
-from .workers import capacity, run_job
+from .workers import apart, run_job
 from .office_pool import FAMILIES, PUBLIC
 from .accounts import read_json, update_json
 from .builtin_tools import builtin_tools
-from .tools import RESERVED_TOOLS, TOOL_OUTPUT, TOOL_TIMEOUT, Tool, ToolContext
+from .chat_tools import LOOKUPS, about
+from .tools import TOOL_OUTPUT, TOOL_TIMEOUT, Tool, ToolContext
 
 
 # ---------------------------------------------------------- plugin folder
@@ -112,11 +113,6 @@ def run_plugin(tool, args, ctx, cancel):
     return run_job("plugin", job, tool.timeout, cancel, ctx=ctx)
 
 
-# Bundled tools that never save a file.
-READ_ONLY = {"convert_units", "convert_currency", "analyze_table", "audit_formulas", "table_insights",
-             "inspect_workbook"}
-
-
 class ToolRegistry:
     """The server's tools: built-in ones plus plugin files, each switched on or off by the admin
     (config.json tool_settings). Members get the ones their limits allow (limits.tools)."""
@@ -146,7 +142,7 @@ class ToolRegistry:
                 try:
                     for t in load_plugin(os.path.join(bundled, fn)):
                         t.source = "built-in"
-                        t.office_file = t.name not in READ_ONLY
+                        t.office_file = about(t.name).saves
                         tools.setdefault(t.name, t)
                 except BaseException as e:
                     problems.append({"file": "office_tools/" + fn, "error": f"{type(e).__name__}: {e}"[:500]})
@@ -170,7 +166,7 @@ class ToolRegistry:
                     problems.append({"file": fn, "error": f"{type(e).__name__}: {e}"[:500]})
                     continue
                 for t in found:
-                    if t.name in RESERVED_TOOLS or t.name in tools or t.name in mcp_tools or t.name in PUBLIC:
+                    if t.name in LOOKUPS or t.name in tools or t.name in mcp_tools or t.name in PUBLIC:
                         problems.append({"file": fn, "error": f"the name {t.name} is already taken"})
                         continue
                     tools[t.name] = t
@@ -228,14 +224,15 @@ class ToolRegistry:
         out = []
         lim = user.get("limits") or {} if user.get("role") != "admin" else {}
         for t in self.tools.values():
-            if not self.enabled(t):
+            if not self.enabled(t) or not t.offered():
                 continue
             if t.requires == "web" and user.get("restrict_web"):
                 continue
             if lim:
-                if lim.get("tools") is not None and t.name not in lim["tools"]:
+                # The tables of a company have a switch of their own, which is off until an admin turns it on.
+                if lim.get("tools") is not None and t.name not in lim["tools"] and t.requires != "database":
                     continue
-                if t.requires == "web" and not lim.get("web"):
+                if t.requires and not lim.get(t.requires):
                     continue
             out.append(t)
         return out
@@ -244,22 +241,6 @@ class ToolRegistry:
     def run(tool: Tool, args: dict, ctx: ToolContext, cancel=None) -> str:
         if getattr(tool, "plugin", None):
             return run_plugin(tool, args, ctx, cancel)
-        # Lightweight built-ins share gateway state. Hold capacity in the
-        # executing thread until it exits, even after a caller timeout.
-        box = {}
-
-        def target():
-            try:
-                with capacity("builtin"):
-                    box["out"] = tool.func(args, ctx)
-            except BaseException as e:
-                box["err"] = e
-
-        th = threading.Thread(target=target, daemon=True, name=f"tool-{tool.name}")
-        th.start()
-        th.join(tool.timeout)
-        if th.is_alive():
-            raise TimeoutError(f"no answer within {tool.timeout:g} s")
-        if "err" in box:
-            raise box["err"]
-        return format_result(tool, box.get("out"))
+        # Lightweight built-ins share gateway state.
+        out = apart(tool.lane, cancel, tool.func, args, ctx, timeout=tool.timeout)
+        return format_result(tool, out)

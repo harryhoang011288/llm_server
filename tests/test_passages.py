@@ -216,3 +216,85 @@ def test_index_keeps_headings_apart_and_renews_old_documents(tmp_path):
     settled(kb)
     assert kb.search("bảo mật")[0]["heading"] == "Bảo mật" and not kb.search("old text")
     kb.db.close()
+
+
+class Vectors:
+    """An embedding engine that knows a few words, in as many numbers as asked for."""
+    status = "ok"
+
+    def __init__(self, name, size):
+        self.name, self.size, self.seen = name, size, []
+
+    def embed(self, texts):
+        self.seen += texts
+        words = ("nghỉ phép", "holiday", "bảo hành", "warranty")
+        return [[1.0 if words[i % 4] in t.casefold() else 0.01 for i in range(self.size)] for t in texts]
+
+
+def test_vietnamese_typed_without_accents(tmp_path):
+    from llmserver.knowledge import KnowledgeBase
+    kb = KnowledgeBase(tmp_path, None)
+    kb.create_collection("Work")
+    kb.add_file("Work", "Hợp đồng.txt", ("Điều kiện đổi trả: đơn hàng được đổi trong bảy ngày.\n\n" + LONG * 3).encode())
+    kb.add_file("Work", "Khác.txt", ("Đường đi đến kho hàng ở Đà Nẵng.\n\n" + LONG * 3).encode())
+    until_ready(kb)
+    for query in ("dieu kien doi tra don hang", "Điều kiện đổi trả đơn hàng", "ĐIỀU KIỆN ĐỔI TRẢ"):
+        assert "bảy ngày" in kb.search(query)[0]["text"], query
+    assert kb.search("duong di Da Nang")[0]["name"] == "Khác.txt" and kb.search("đổi")[0]["name"] == "Hợp đồng.txt"
+    # An index from an older version has the words with đ. It is built again at start.
+    with kb.lock:
+        kb.db.executescript("""INSERT INTO chunks_fts(chunks_fts) VALUES ('delete-all');
+            INSERT INTO chunks_fts(rowid, text) SELECT id, text FROM chunks; PRAGMA user_version = 0;""")
+    assert not kb.search("dieu")
+    kb.db.close()
+    kb = KnowledgeBase(tmp_path, None)
+    assert kb.search("dieu")[0]["name"] == "Hợp đồng.txt" and kb.db.execute("PRAGMA user_version").fetchone()[0]
+    kb.delete_collection("Work")   # what is deleted leaves nothing in the words index
+    assert not kb.db.execute("SELECT count(*) FROM chunks_fts WHERE chunks_fts MATCH 'dieu OR hang'").fetchone()[0]
+    kb.db.close()
+
+
+def until_ready(kb):
+    end = time.time() + 30
+    while time.time() < end and any(d["status"] != "ready" for d in kb.docs()):
+        time.sleep(.05)
+
+
+def test_changing_the_embedding_model_keeps_search_working(tmp_path, capsys):
+    from llmserver.knowledge import KnowledgeBase
+    kb = KnowledgeBase(tmp_path, Vectors("nomic-embed-text-v1.5.Q8_0.gguf", 8))
+    kb.create_collection("Work")
+    a = kb.add_file("Work", "Phép.txt", "Nghỉ phép hằng năm là mười hai ngày.".encode())
+    kb.add_file("Work", "Hạn.txt", "Bảo hành kéo dài hai năm cho mọi bộ phận.".encode())
+    until_ready(kb)
+    assert all(t.startswith("search_document: ") for t in kb.embedder.seen)
+    kb.embedder = Vectors("bekko-embedding-v1-a25m-Q8_0.gguf", 4)   # vectors of another size
+    kb._invalidate("Work")
+    kb.reindex(a)
+    until_ready(kb)
+    assert kb.search("nghỉ phép")[0]["name"] == "Phép.txt" and kb.embedder.seen[-1] == "nghỉ phép"
+    assert kb.search("bảo hành")[0]["name"] == "Hạn.txt"   # not indexed again yet: found by its words
+    assert "failed" not in capsys.readouterr().out
+    kb.db.close()
+
+
+def test_what_embedding_models_expect():
+    from llmserver.embeddings import prefixes
+    assert prefixes("/models/nomic-embed-text-v2-moe.Q8_0.gguf") == ("search_query: ", "search_document: ")
+    assert prefixes("multilingual-e5-small-q8_0.gguf") == ("query: ", "passage: ")
+    assert prefixes("bekko-embedding-v1-a25m-Q8_0.gguf") == prefixes("bge-m3-Q8_0.gguf") == prefixes("") == ("", "")
+
+
+def test_words_and_meaning_are_weighed():
+    from llmserver.knowledge import _word_weight
+    text = ["Điều kiện đổi trả đơn hàng"]
+    assert _word_weight(["dieu", "kien", "doi", "tra"], text) == 3   # typed without accents
+    assert _word_weight(["điều", "kiện", "đổi", "trả"], text) == 1.5
+    assert _word_weight(["return", "conditions"], text) == .3        # another language
+
+
+def test_text_is_clipped_around_words_without_accents():
+    from llmserver.grounding import excerpt, unaccented
+    text = "Mở đầu. " * 100 + "Thời hạn bảo hành là 24 tháng. " + "Kết thúc. " * 100
+    assert "24 tháng" in excerpt(text, 300, ["hanh"]) and "24 tháng" in excerpt(text, 300, ["hành"])
+    assert unaccented("Điều khoản ưỡn ệ ABC-1") == "Dieu khoan uon e ABC-1"

@@ -43,7 +43,7 @@ def allowed(request):
         # Either is enough to connect. OfficeEndpoint offers only the tools these scopes cover.
         return "mcp:invoke" in scopes and ("knowledge:search" in scopes or MCP_OFFICE <= scopes)
     for prefix, resource in (("/api/chats", "conversations"), ("/app/v1/conversations", "conversations"),
-                             ("/api/files", "files"), ("/app/v1/files", "files")):
+                             ("/api/files", "files")):
         if path == prefix or path.startswith(prefix + "/"):
             op = "read" if request.method in ("GET", "HEAD") else "write"
             return f"{resource}:{op}" in scopes

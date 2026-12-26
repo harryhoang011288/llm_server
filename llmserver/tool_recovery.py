@@ -2,11 +2,8 @@
 import json
 import re
 
+from .chat_tools import reads
 from .tools import TOOL_ROUNDS
-
-
-_READ_ONLY = frozenset({"analyze_table", "calculator", "convert_units", "get_datetime",
-                        "inspect_workbook", "audit_formulas", "table_insights"})
 
 
 def total_hint(args, messages, ctx):
@@ -71,7 +68,7 @@ class Recovery:
     def failure(self, name, plugin, error, rnd, args, messages, ctx):
         reason = str(error)[:500]
         ambiguous = "ambiguous" in reason.casefold() or "select one upload" in reason.casefold()
-        safe = (plugin is not None and plugin.source == "built-in" and name in _READ_ONLY
+        safe = (plugin is not None and plugin.source == "built-in" and reads(name) and plugin.requires != "web"
                 and isinstance(error, (ValueError, SyntaxError)) and not ambiguous
                 and name not in self.failed and name not in self.closed and rnd + 1 < TOOL_ROUNDS)
         if safe:

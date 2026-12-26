@@ -1,9 +1,16 @@
 """Opt-in workbook reads for binary arithmetic on earlier cells in the same row."""
 
 from decimal import localcontext
+import operator
+import re
 
-from ._excel_formulas import _ARITHMETIC, _BINARY
-from ._mcp_tables import number, require, values
+from llmserver.office_base import OfficeError, require
+from ._numbers import number
+from ._xlsx import Broken, values
+
+CELL = r"[A-Za-z]{1,3}[1-9][0-9]{0,5}"
+BINARY = re.compile(rf"=({CELL})\s*([+\-*/])\s*({CELL})")
+ARITHMETIC = {"+": operator.add, "-": operator.sub, "*": operator.mul, "/": operator.truediv}
 
 
 def _compute(row, row_index, column, computed, exclude):
@@ -17,7 +24,7 @@ def _compute(row, row_index, column, computed, exclude):
     if cell.data_type == "f":
         expr = cell.value
         match = (isinstance(expr, str) and len(expr) <= 64 and expr.isprintable()
-                 and _BINARY.fullmatch(expr))
+                 and BINARY.fullmatch(expr))
         require(match, "Use one arithmetic operator on two local cells, or export values.")
         args = []
         for address in (match[1], match[3]):
@@ -25,7 +32,7 @@ def _compute(row, row_index, column, computed, exclude):
             require(r == row_index and 1 <= c < column, "Use earlier cells in the same row.")
             args.append(_compute(row, row_index, c, computed, exclude))
         require(match[2] != "/" or args[1], "Cannot divide by zero.")
-        result = _ARITHMETIC[match[2]](*args)
+        result = ARITHMETIC[match[2]](*args)
         require(not result or -100 <= result.adjusted() <= 100, "Unsupported arithmetic result.")
     else:
         result = number(cell.value) if cell.data_type == "n" and type(cell.value) in (int, float) else None
@@ -35,7 +42,8 @@ def _compute(row, row_index, column, computed, exclude):
 
 
 def read_rows(ws, *, min_row, min_col, max_row, max_col, header=False, exclude=None):
-    """Read just the requested values and any dependencies to the left of the selection."""
+    """Read just the requested values and any dependencies to the left of the selection. In a table with a `header`,
+    another formula such as the sum of a total row stays without a result."""
     require(1 <= min_col <= max_col <= 100 and 1 <= min_row <= max_row <= 1048576
             and max_row - min_row < 1000 + int(header), "Use the first 100 columns and up to 1,000 data rows.")
     rows = ws.iter_rows(min_col=1, min_row=min_row, max_col=max_col, max_row=max_row)
@@ -47,10 +55,15 @@ def read_rows(ws, *, min_row, min_col, max_row, max_col, header=False, exclude=N
             if cell.data_type == "f":
                 require(not header or i != min_row, "Use literal headers.")
                 # Preserve integers across chained calculations within the accepted numeric range.
-                with localcontext() as ctx:
-                    ctx.prec = 110
-                    n = _compute(row, i, j, computed, exclude)
-                selected.append(int(n) if n == int(n) else float(n))
+                try:
+                    with localcontext() as ctx:
+                        ctx.prec = 110
+                        n = _compute(row, i, j, computed, exclude)
+                    selected.append(int(n) if n == int(n) else float(n))
+                except OfficeError as e:
+                    if not header:
+                        raise
+                    selected.append(Broken(cell.coordinate, str(e)))
             else:
                 selected.append(cell.value)
         yield values(selected)

@@ -1,12 +1,14 @@
 """Bounded layout changes and native, workbook-local charts for Excel copies."""
 
 import re
+from decimal import Decimal
 
-from . import dashboard as dash, workbook as w
-from ._mcp_tables import require
+from llmserver.office_base import require
+from . import _excel_style as look, _xlsx
+from ._excel_rows import find
 
 OPTIONS = {"header", "light_blue_header", "borders", "conditional", "autofit", "filter", "freeze", "bands"}
-FORMATS = {name: name for name in w.FORMATS} | {"currency": "usd", "percentage": "percent"}
+FORMATS = {name: name for name in look.FORMATS} | {"currency": "usd", "percentage": "percent"}
 EXTRA_FORMATS = {
     "dmy": "dd/mm/yyyy", "mdy": "mm/dd/yyyy", "date_short_month": "dd-mmm-yyyy",
     "negative_integer": '#,##0;[Red](#,##0);0', "accounting_usd": '"$"#,##0;[Red]("$"#,##0);"-"',
@@ -86,7 +88,7 @@ def target(ws, item):
     if "range" in item:
         return item["range"]
     if "column" in item or "columns" in item:
-        from openpyxl.utils import column_index_from_string
+        from openpyxl.utils import column_index_from_string, get_column_letter
 
         name = item.get("column")
         if "columns" in item:
@@ -98,20 +100,26 @@ def target(ws, item):
             # Short labels such as ID can also be valid column letters.
             # Resolve an out-of-range pair as a header only if unique.
             name = cols[0]
-        hits = [c.column_letter for c in ws[1] if c.data_type == "s" and isinstance(c.value, str)
-                and c.value.strip().casefold() == name.strip().casefold()]
+        found, _ = find(ws)
+        hits = [get_column_letter(c+1) for c, header in zip(found.columns, found.names)
+                if header.casefold() == name.strip().casefold()] if found else []
         if "columns" in item and available:
             require(not hits, "Ambiguous column. Quote the header name or give an explicit A1 range.")
             return f"{cols[0]}1:{cols[0]}{ws.max_row}"
         require(len(hits) == 1 and ws.max_row > 1, "Choose a unique header with rows below it.")
-        return f"{hits[0]}2:{hits[0]}{ws.max_row}"
+        return f"{hits[0]}{(found.rows or [found.top+1])[0]+1}:{hits[0]}{ws.max_row}"
     if "row" in item:
         row = item["row"]
         require(row <= ws.max_row, "Choose a row within the used range.")
         cells = [c.column_letter for c in ws[row] if c.value is not None]
         require(cells, "Choose a nonempty row.")
         return f"{cells[0]}{row}:{cells[-1]}{row}"
-    return ws.calculate_dimension()
+    area = ws.calculate_dimension()
+    if any(item.get(k) for k in ("header", "light_blue_header", "freeze", "filter", "bands")):
+        found, _ = find(ws)     # the header can stand below titles
+        if found and found.top:
+            return re.sub(r"\d+", str(found.top+1), area, count=1)
+    return area
 
 
 def _direct(ws, item, bounds):
@@ -167,13 +175,13 @@ def style(ws, item):
     from openpyxl.formatting.rule import CellIsRule
     from openpyxl.utils import get_column_letter as letter
 
-    area, (x, y, u, v) = w.address(item["range"])
+    area, (x, y, u, v) = _xlsx.address(item["range"])
     header = item.get("header", False) or item.get("light_blue_header", False)
     first = y + int(header)
     if item.keys() & BORDER:
         _border(ws, item, (x, y, u, v))
     if item.get("borders"):
-        w.style_area(ws, area, "borders")
+        look.style_area(ws, area, "borders")
     if item.get("light_blue_header"):
         fill = PatternFill("solid", fgColor="FFADD8E6")
         for i in range(x, u+1):
@@ -182,16 +190,16 @@ def style(ws, item):
             font.bold, font.color = True, "FF173653"
             cell.font, cell.fill = font, fill
     elif header:
-        w.style_area(ws, f"{letter(x)}{y}:{letter(u)}{y}", "header")
+        look.style_area(ws, f"{letter(x)}{y}:{letter(u)}{y}", "header")
     if item.keys() & (FONT | {"fill_color"} | ALIGN.keys()):
         _direct(ws, item, (x, y, u, v))
     if any(item.get(k) for k in ("bands", "conditional", "negative_fill", "negative_font", "format")):
         require(first <= v, "Include at least one data row.")
         data = f"{letter(x)}{first}:{letter(u)}{v}"
         if item.get("bands"):
-            w.style_area(ws, data, "bands")
+            look.style_area(ws, data, "bands")
         if item.get("conditional"):
-            w.style_area(ws, data, "negative")
+            look.style_area(ws, data, "negative")
         if "negative_fill" in item or "negative_font" in item:
             options = {}
             if "negative_fill" in item:
@@ -214,7 +222,7 @@ def style(ws, item):
                 for cell in row:
                     cell.number_format = EXTRA_FORMATS[item["format"]]
         elif "format" in item:
-            w.style_area(ws, data, FORMATS[item["format"]])
+            look.style_area(ws, data, FORMATS[item["format"]])
     if "height" in item:
         for j in range(y, v+1):
             ws.row_dimensions[j].height = item["height"]
@@ -234,26 +242,40 @@ def style(ws, item):
         ws.freeze_panes = f"A{y+1}"
 
 
+def _amount(value):
+    """A number from a cell, within Excel's reliable precision."""
+    n = Decimal(str(value))
+    if not n.is_finite() or len(n.as_tuple().digits) > 15 or abs(n) >= 10**15 or (n and abs(n) < Decimal("1e-100")):
+        raise ValueError("Number exceeds spreadsheet precision")
+    return n
+
+
+def _shown(n):
+    if abs(n) >= 10**15 or (n and abs(n) < Decimal("1e-100")):
+        raise ValueError("Result exceeds spreadsheet precision")
+    return float(n)
+
+
 def _summary(ws, title, numbers):
     from openpyxl.utils import get_column_letter as letter
 
     require("dashboard" not in {s.casefold() for s in ws.parent.sheetnames}, "Dashboard already exists.")
     out = ws.parent.create_sheet("Dashboard")
-    dash.sheet_setup(out)
+    look.sheet_setup(out)
     for col in "ABCDEFGHIJKL":
         out.column_dimensions[col].width = 12
     out.row_dimensions[1].height = 34
     out.row_dimensions[5].height = 28
-    dash.banner(out, "A1:L1", title)
-    dash.banner(out, "A2:L2", f"{ws.title}   /   {len(numbers)} records   /   Snapshot at export",
-                dash.PALE, dash.TEAL, 11)
+    look.banner(out, "A1:L1", title)
+    look.banner(out, "A2:L2", f"{ws.title}   /   {len(numbers)} records   /   Snapshot at export",
+                look.PALE, look.TEAL, 11)
     metrics = [("Total", sum(numbers)), ("Average", sum(numbers)/len(numbers)),
                ("Minimum", min(numbers)), ("Maximum", max(numbers))]
     for col, (caption, value) in zip((1, 4, 7, 10), metrics):
         left, right = letter(col), letter(col+2)
-        dash.banner(out, f"{left}4:{right}4", caption, dash.TEAL, dash.WHITE, 11)
+        look.banner(out, f"{left}4:{right}4", caption, look.TEAL, look.WHITE, 11)
         out.merge_cells(f"{left}5:{right}5")
-        dash.put(out.cell(5, col), dash.excel(value), w.FORMATS["decimal"], dash.PALE, dash.NAVY, 15, True)
+        look.put(out.cell(5, col), _shown(value), look.FORMATS["decimal"], look.PALE, look.NAVY, 15, True)
     return out
 
 
@@ -262,8 +284,8 @@ def chart(ws, item):
     from openpyxl.chart.data_source import AxDataSource, StrRef
     from openpyxl.utils import get_column_letter
 
-    _, (x, y, u, v) = w.address(item["range"])
-    require(u == x+1 and 1 <= v-y <= dash.MAX_POINTS, "Supply a header and 1–500 rows of labels and numbers.")
+    _, (x, y, u, v) = _xlsx.address(item["range"])
+    require(u == x+1 and 1 <= v-y <= 500, "Supply a header and 1–500 rows of labels and numbers.")
     require(all(isinstance(ws.cell(y, i).value, str) and ws.cell(y, i).data_type == "s" for i in (x, u)),
             "The chart needs text headers.")
     if "headers" in item:
@@ -276,7 +298,7 @@ def chart(ws, item):
         require(label.data_type in ("s", "n") and label.value not in ("", None) and
                 type(value.value) in (int, float), "Use labels and literal numeric values.")
         text_labels |= label.data_type == "s"
-        numbers.append(dash.amount(value.value, False))
+        numbers.append(_amount(value.value))
     title = item.get("title", ws.cell(y, u).value)
     require(0 < len(title.strip()) <= 120, "Use a chart title with 1–120 characters.")
     kind = item.get("type", "bar")
@@ -296,7 +318,7 @@ def chart(ws, item):
     else:
         graph.set_categories(labels)
     if kind == "bar":
-        graph.series[0].graphicalProperties.solidFill = dash.TEAL
+        graph.series[0].graphicalProperties.solidFill = look.TEAL
     if kind != "pie":
         graph.legend = None
     if item["kind"] == "dashboard":

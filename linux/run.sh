@@ -5,6 +5,7 @@
 #                                  llmserver / llmcaddy users (e.g. in a container)
 #   Desktop install:               ./run.sh        = the systemd user service, or a background process
 set -euo pipefail
+umask 077      # what the server writes (chats, backups, logs) is for its own account only, as in the systemd units
 DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 DATA="$DIR"
 [ -s "$DIR/data-dir.txt" ] && DATA=$(tr -d '\r\n' < "$DIR/data-dir.txt")

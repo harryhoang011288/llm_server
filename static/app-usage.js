@@ -69,6 +69,7 @@ async function refreshMonitor(session) {
       card("VRAM · GiB", gib(m.gpu));
     }
     card("Inference / limit", m.inference_occupied + " / " + m.limit);
+    for (const o of m.others) card(o.name + (o.ready ? "" : " · not ready"), o.active + " / " + o.limit);
     card("Workflows", m.active);
     card("Waiting on tools", m.parked - m.returning);
     card("Resuming", m.returning);
