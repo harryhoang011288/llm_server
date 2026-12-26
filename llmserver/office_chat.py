@@ -102,7 +102,7 @@ class OfficeChat:
             return None
         scope = office_cells.source_text(request_parts(text)[1])
         files = [f for f in files if mentions_file(scope, f["name"])] or files
-        menu = office_menu.offered(files, tools)
+        menu = office_menu.offered(files, tools, text)
         if not menu:
             return None
         instance = cls()

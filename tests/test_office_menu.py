@@ -183,6 +183,37 @@ def test_a_request_without_a_rule_is_not_refused(worker, monkeypatch, prompt):
         assert end.value.value is not None and not [e for e in said if isinstance(e, str)]      # normal chat goes on
 
 
+@pytest.mark.parametrize("prompt", [
+    "Bỏ các đơn đã hủy rồi lưu ra Excel", "Lọc các dòng có Trạng thái là Đã hủy và lưu ra Excel", "Xuất các đơn bị huỷ ra Excel", "Lọc các đơn hủy ra Excel",
+    "Lọc các đơn chưa được giao và lưu ra Excel", "Xuất các đơn hàng North chưa được thanh toán ra Excel", "Xuất danh sách hóa đơn chưa xuất ra Excel",
+    "Lọc các khách không được giảm giá ra file mới", "Export the orders that are not yet paid to Excel", "Export the rows that do not have a phone number to Excel",
+    "Save the customers who did not pay to a new Excel file", "Remove the customers who don't have an email and save to Excel", "Delete the customers who never ordered and save to Excel"])
+def test_what_rows_are_like_is_no_refusal(prompt):
+    """"Cancelled", "not paid" and "chưa được giao" stood for "never mind", and nothing happened."""
+    from llmserver.office_intent import allow_writers
+    from llmserver.tool_routing import _latest
+    text = _latest([{"role": "user", "content": prompt}])
+    assert office_menu.wants_change(text, attached=True) and allow_writers(text)
+
+
+@pytest.mark.parametrize("prompt", [
+    "Hủy yêu cầu này", "Tôi đã hủy yêu cầu đó", "Xuất ra Excel. À thôi, hủy nhé", "Lọc đơn North ra Excel nhưng chưa cần làm ngay", "Đơn hàng này chưa cần xuất",
+    "Đừng xuất các đơn đã hủy", "Các tệp không được mở", "Khóa các dòng không được sửa", "Don't export the orders yet", "Do not export the orders that were not paid",
+    "Don't touch the file that should not be changed", "Cancel the export of the unpaid orders"])
+def test_a_refusal_about_rows_stays_one(prompt):
+    from llmserver.tool_routing import _latest
+    assert not office_menu.wants_change(_latest([{"role": "user", "content": prompt}]), attached=True)
+
+
+@pytest.mark.parametrize("prompt, gone", [
+    ("Filter out the cancelled orders and save to Excel", "keep_rows"), ("Remove the cancelled orders and save the others", "keep_rows"), ("Bỏ các đơn đã hủy rồi lưu ra Excel", "keep_rows"),
+    ("Export the unpaid orders to Excel", "drop_rows"), ("Xuất các đơn ở Huế ra Excel", "drop_rows"), ("Remove everything except the paid orders", ""), ("Xóa hết, chỉ giữ các đơn đã thanh toán", "")])
+def test_the_menu_does_not_offer_the_opposite(prompt, gone):
+    """Asked to filter out the cancelled orders, the 4B saved these alone."""
+    menu = office_menu.offered([{"name": "Orders.xlsx"}], ALL, prompt)
+    assert {"keep_rows", "drop_rows"} - menu.keys() == ({gone} if gone else set())
+
+
 @pytest.mark.parametrize("down, kept", [(True, ["1799.9", "1700"]), (False, ["100.1", "650"])])
 def test_only_the_highest_or_lowest_rows(ask, worker, down, kept):
     done = ask("Lưu 2 dòng có doanh thu cao nhất ra file Excel mới" if down else "Save the 2 rows with the lowest sales as a new Excel file",
