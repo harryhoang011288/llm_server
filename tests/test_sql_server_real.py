@@ -254,7 +254,8 @@ def test_vietnamese_in_every_kind_of_column(ask):
 
 def test_a_name_typed_without_accents(ask):
     text = ask(operation="rows", table="Orders", where="Customers.City = Ha Noi")
-    assert "Customers.City has values like Hà Nội" in text and "Đà Nẵng" not in text
+    assert text.startswith("Orders where Customers.City = Hà Nội: 2 rows") and "Đà Nẵng" not in text
+    assert "Customers.City has values like Hà Nội" in ask(operation="rows", table="Orders", where="Customers.City = Noi")
     assert "Status has only" in ask(operation="rows", table="Orders", where="Status = Paid")
 
 
