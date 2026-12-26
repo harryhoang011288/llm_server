@@ -2721,3 +2721,27 @@ def test_kb_progress_refresh_keeps_keyboard_focus(browser, make_server):
     pg.wait_for_selector('#kbDocs .st-busy:text("60%")', timeout=6000)
     assert pg.evaluate("document.activeElement.matches('#kbDocs a[href$=\"/two\"]')")
     assert not pg.errors
+
+
+def test_web_chat_observes_full_retry_delay_and_stop(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    delay, sent = pg.evaluate("""async () => {
+      const original = window.setTimeout, stop = new AbortController();
+      let delay = 0, sent = 0;
+      try {
+        window.setTimeout = (fn, ms) => {
+          if (ms !== 2000) { delay = ms; queueMicrotask(() => stop.abort()); }
+          return original(fn, ms);
+        };
+        const busy = async () => {
+          sent++;
+          return new Response("busy", {status: 503, headers: {"Retry-After": "17"}});
+        };
+        await sendWhenReady(busy, stop.signal, () => {});
+      } catch (e) {
+        if (e.name !== "AbortError") throw e;
+      } finally { window.setTimeout = original; }
+      return [delay, sent];
+    }""")
+    assert 17000 <= delay <= 18000 and sent == 1

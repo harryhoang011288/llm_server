@@ -30,11 +30,18 @@ def way_in(request, adapter):
 
 async def prepare(deps, req, request, adapter, background=False):
     summary = adapter != "responses" and request.headers.get("x-purpose") == "summary"
+    expires = None
+    milliseconds = request.headers.get("x-request-timeout-ms")
+    if milliseconds is not None and not background:
+        if (not 1 <= len(milliseconds) <= 8 or not milliseconds.isascii() or not milliseconds.isdecimal()
+                or not 1 <= int(milliseconds) <= 86400000):
+            raise HTTPException(400, "X-Request-Timeout-Ms must be between 1 and 86400000")
+        expires = request.state.arrived + int(milliseconds) / 1000
     context = GenerationContext(
         adapter, request.state.scopes, summary, background,
         partial(deps.check_member, request), partial(deps.allowed_collections, request),
         partial(deps.server_tools_for, request), partial(deps.reserve, request),
-        partial(deps.usage_recorder, request), way_in(request, adapter))
+        partial(deps.usage_recorder, request), way_in(request, adapter), expires)
     try:
         return await deps.generation.prepare(req, context)
     except GenerationError as exc:
@@ -94,7 +101,7 @@ async def prepare_input(request, fn, *args):
 
 
 def queue_busy(full: QueueFull):
-    return AdmissionError(503, full.detail, "queue_full", retry_after=full.retry_after)
+    return AdmissionError(503, full.detail, full.code, retry_after=full.retry_after)
 
 
 ALIVE_SECONDS = float(os.environ.get("LLM_ALIVE_SECONDS", 10))  # apps and proxies give up on a connection that stays silent, often after 60 seconds
@@ -169,14 +176,14 @@ class GenerationResponse(StreamingResponse):
         try:
             await until_disconnect(receive, run)
         except QueueFull as full:
-            if started:  # the shutdown deadline expired while queued
-                error = {"error": {"message": "Server shutting down"}}
+            if started:  # Queue updates and keep-alives may already have sent HTTP 200.
+                error = {"error": {"message": full.detail, "code": full.code}}
                 if self.media_type != "text/event-stream":
-                    text = json.dumps({"error": "Server shutting down"}) + "\n"
+                    text = json.dumps({"error": full.detail}) + "\n"
                 elif self.app_run_id:
                     text = self.encode({**error, "type": "run.failed"}) + "data: [DONE]\n\n"
                 else:
-                    text = sse({"error": openai_error(503, "Server shutting down")}) + "data: [DONE]\n\n"
+                    text = sse({"error": openai_error(503, full.detail, code=full.code)}) + "data: [DONE]\n\n"
                 await send({"type": "http.response.body", "body": text.encode()})
             else:
                 raise queue_busy(full)

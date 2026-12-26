@@ -1,0 +1,104 @@
+"""HTTP controls for the one-slot burst and disconnect scenarios."""
+import asyncio
+import json
+import time
+
+import httpx
+
+from conftest import FAKE_ENGINE
+from tools.paced_client import PacedClient
+
+
+def body(text, **kwargs):
+    return dict(messages=[dict(role="user", content=text)], max_tokens=64, **kwargs)
+
+
+def test_uncapped_burst_accounts_for_refusals_and_another_user_gets_a_turn(make_server):
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", "--parallel", 1)
+    member = s.post("/api/users", json={"username": "reader", "password": "reader-test-123"}).json()
+    key = s.post("/api/keys", json={"name": "second", "user": member["id"]}).json()["key"]
+    path = "/v1/chat/completions"
+
+    async def run():
+        async with httpx.AsyncClient(base_url=s.url, timeout=30) as client:
+            async def send(i, **headers):
+                response = await client.post(path, json=body(f"repeat:id{i}", seed=i), headers=headers)
+                if response.status_code == 503:
+                    assert response.json()["error"]["code"] == "queue_full"
+                    assert int(response.headers["Retry-After"]) >= 1
+                else:
+                    reply = response.raise_for_status().json()["choices"][0]
+                    assert reply["message"]["content"].strip() == f"id{i}" and reply["finish_reason"] == "stop"
+                return response.headers["X-Request-ID"], response.status_code
+
+            async def queued(count):
+                deadline = time.monotonic() + 10
+                while (await client.get("/health")).json()["waiting"] != count:
+                    assert time.monotonic() < deadline
+                    await asyncio.sleep(.02)
+
+            # Hold the slot until the whole burst has arrived. Explicitly
+            # cancel the blocker so this control needs no wall-clock pause.
+            async with client.stream("POST", path, json=body("stall after token", stream=True)) as active:
+                lines = active.aiter_lines()
+                async for line in lines:
+                    if "started" in line:
+                        break
+                jobs = [asyncio.create_task(send(i)) for i in range(45)]
+                await queued(33)
+                deadline = time.monotonic() + 10
+                while sum(job.done() for job in jobs) < 12:
+                    assert time.monotonic() < deadline
+                    await asyncio.sleep(.02)
+                other = asyncio.create_task(send(999, **{"X-API-Key": key}))
+                await queued(34)
+            results = await asyncio.gather(*jobs, other)
+            assert len(set(rid for rid, _ in results)) == 46
+            assert sum(status == 503 for _, status in results) == 12 and results[-1][1] == 200
+            assert not (await client.get("/health")).json()["waiting"]
+
+    asyncio.run(run())
+    starts = s.engine_requests()
+    assert len(starts) == 35 and starts[1]["extras"]["seed"] == 999
+    assert s.get("/api/monitor").json()["queue_refusals"]["owner"] == 12
+
+
+def test_reconnect_to_delayed_work_executes_one_write(make_server):
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", "--parallel", 1)
+
+    async def run():
+        async with httpx.AsyncClient(base_url=s.url, timeout=30) as http:
+            sender = PacedClient(http)
+            path = "/app/v1/runs"
+            arguments = json.dumps(dict(format="docx", title="Memo", content="A single file"))
+            job = body(f"tool:make_file {arguments}", server_tools=["make_file"])
+
+            async def submit():
+                async with sender.stream(job, path=path, headers={"Idempotency-Key": "memo"}) as response:
+                    await response.aread()
+                    assert response.status_code == 202, response.text
+                    return response.json()["run_id"]
+
+            async with sender.stream(body("stall after token", stream=True)) as active:
+                lines = active.aiter_lines()
+                async for line in lines:
+                    if "started" in line:
+                        break
+                first, again = await asyncio.gather(submit(), submit())
+                assert first == again
+                events = f"{path}/{first}/events"
+                async with http.stream("GET", events) as reader:
+                    async for line in reader.aiter_lines():
+                        if line.startswith("id: "):
+                            cursor = line[4:]
+                            break
+            reply = await http.get(events, headers={"Last-Event-ID": cursor})
+            assert reply.text.strip().endswith("data: [DONE]")
+            frames = [json.loads(line[6:]) for line in reply.text.splitlines() if line.startswith("data: {")]
+            assert frames[0]["sequence"] == int(cursor) + 1
+            assert frames[-1]["type"] == "run.completed"
+            assert sum(frame["type"] == "tool.completed" for frame in frames) == 1
+            assert await submit() == first
+            assert [f["name"] for f in (await http.get("/api/files")).json()["files"]] == ["Memo.docx"]
+
+    asyncio.run(run())
