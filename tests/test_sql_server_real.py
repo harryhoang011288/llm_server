@@ -302,7 +302,7 @@ def test_the_newest_rows_come_first(ask):
 
 
 def test_names_of_people_in_a_search(shop, tmp_path):
-    admin(shop, "CREATE TABLE dbo.Staff(Id int IDENTITY PRIMARY KEY, FirstName nvarchar(40), LastName varchar(40) COLLATE Vietnamese_CI_AS, Title nvarchar(40))",
+    admin(shop, "CREATE TABLE dbo.Staff(Id int IDENTITY PRIMARY KEY, FirstName nvarchar(40) COLLATE Latin1_General_BIN2, LastName varchar(40) COLLATE Vietnamese_CI_AS, Title nvarchar(40))",
           f"INSERT dbo.Staff(FirstName,LastName,Title) VALUES (N'Hà',N'Lê Thu',N'Sales manager'),(N'Đức',N'{sql_lookup.legacy('Võ')}',N'Trưởng phòng'),(N'Mỹ',N'{sql_lookup.legacy('Trương')}',NULL),(N'50%',N'[off]_now',NULL),(NULL,N'Nguyễn Văn',NULL),(N'',N'',N'')",
           "CREATE TABLE dbo.NhaCungCap(Ma int PRIMARY KEY, TenNCC nchar(60) COLLATE Latin1_General_BIN, ThanhPho nvarchar(40))",
           "INSERT dbo.NhaCungCap VALUES (1,N'Công ty Giấy Bãi Bằng',N'Phú Thọ'),(2,N'Vinamilk',N'Hồ Chí Minh')",

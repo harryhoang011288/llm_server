@@ -280,15 +280,18 @@ class Session:
 
     def names_in(self, tables, text):
         """The people and companies of these tables that a text names, with their full names of two words or more."""
+        def loose(sql):
+            return f"CAST({sql} AS nvarchar(2000)) COLLATE {LOOSE}"
+
         def plain(sql):     # to a collation, these are letters of their own and not accents
-            return f"REPLACE(REPLACE(REPLACE({sql} COLLATE {LOOSE},N'đ',N'd'),N'ư',N'u'),N'ơ',N'o')"
+            return f"REPLACE(REPLACE(REPLACE({sql},N'đ',N'd'),N'ư',N'u'),N'ơ',N'o')"
         found = []
         for t in tables:
             for columns in people(t):
-                both = ",N' ',".join(map(quoted, columns))
+                both = ",N' ',".join(loose(quoted(c)) for c in columns)
                 name = f"LTRIM(RTRIM({both if len(columns) == 1 else f'CONCAT({both})'}))"
-                found.append(f"SELECT DISTINCT TOP (50) CAST({name} AS nvarchar(200)) COLLATE DATABASE_DEFAULT AS n FROM {quoted(t.schema)}.{quoted(t.name)} WHERE LEN({name}) BETWEEN 5 AND 200"
-                             + "".join(f" AND LEN({quoted(c)})>0" for c in columns) + f" AND CHARINDEX(N' ',{name})>0 AND CHARINDEX({plain(name)},{plain('%s')})>0")
+                found.append(f"SELECT DISTINCT TOP (50) {name} AS n FROM {quoted(t.schema)}.{quoted(t.name)} WHERE LEN({name}) BETWEEN 5 AND 200"
+                             + "".join(f" AND LEN({quoted(c)})>0" for c in columns) + f" AND CHARINDEX(N' ',{name})>0 AND CHARINDEX({plain(name)},{plain(loose('%s'))})>0")
         return [n for n, in self.rows(f"SELECT n FROM ({' UNION '.join(found)}) q", [text] * len(found))] if found else []
 
     def described(self, tables):
