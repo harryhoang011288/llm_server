@@ -265,6 +265,33 @@ def make_fake_engine_tgz(tmp_path: Path, name="engine", works=True) -> Path:
 
 
 @LINUX_ONLY
+@pytest.mark.parametrize("layout", ["default", "sibling", "nested", "link", "backup"])
+def test_keep_data_preserves_nested_and_aliased_folders(tmp_path, layout):
+    inst = tmp_path / "inst"
+    data = inst if layout == "default" else inst / "data" if layout == "nested" else tmp_path / "data"
+    (inst / "venv/bin").mkdir(parents=True)
+    (inst / "venv/bin/python").symlink_to(sys.executable)
+    shutil.copy(ROOT / "linux/uninstall.sh", inst)
+    if layout == "link":
+        data.symlink_to(inst / "app", target_is_directory=True)
+        (inst / "app").mkdir()
+    data.mkdir(exist_ok=True)
+    if layout != "default":
+        (inst / "data-dir.txt").write_text(str(data))
+    backups = inst / "engine/copies" if layout == "backup" else data / "backups"
+    backups.mkdir(parents=True)
+    (data / "config.json").write_text(json.dumps({"backup_dir": str(backups)}))
+    saved = [data / "accounts.db", backups / "llm-backup-day.zip", backups / "llm-backup-documents/file", inst / "mine.sh"]
+    for path in saved:
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("saved")
+    subprocess.run(["bash", str(inst / "uninstall.sh")], env={**os.environ, "XDG_CONFIG_HOME": str(tmp_path)},
+                   stdin=subprocess.DEVNULL, check=True, timeout=20)
+    assert all(p.read_text() == "saved" for p in saved)
+    assert not (inst / "venv").exists()
+
+
+@LINUX_ONLY
 @pytest.mark.parametrize("shared", [False, True])
 def test_linux_uninstall_deletes_only_its_own_files(tmp_path, shared):
     """--data-dir and the backup folder may be folders that hold the user's other files."""
@@ -306,7 +333,7 @@ def test_linux_desktop_install_run_update_uninstall(tmp_path):
     (tmp_path / "e.gguf").write_bytes(b"GGUF" + b"\0" * 64)
     port = free_port()
     env = {**os.environ, "HOME": str(tmp_path / "home"), "XDG_CONFIG_HOME": str(tmp_path / "home" / ".config"),
-           "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LLM_PASSWORD": "a-long-admin-pass"}
+           "PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin:/usr/sbin:/sbin", "LLM_PASSWORD": "a-long-admin-pass"}
     common = ["bash", str(INSTALL_SH), "--install-dir", str(inst), "--data-dir", str(data), "--port", str(port),
               "--engine-file", str(make_fake_engine_tgz(tmp_path)), "--no-service"]
     # settings that can't be read stop the installer before anything changes (they hold the password and keys)

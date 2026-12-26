@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Busy servers can defer a planned upgrade without interrupting replies. The installer keeps the API and proxy ports open, checks the replacement model with a short reply and releases queued calls gradually. The first update from an older server requires a quiet maintenance window.
+- Linux setup checks Python and listener conflicts before downloading. Updates preserve custom proxy ports. Keeping data during Linux uninstall now protects nested data and backups.
+
 - Edit workbooks as Excel saves them. The Office steps refused almost every file from today's Excel or LibreOffice, because of parts that these programs add to each file. What an edited copy would really lose, such as links or sparklines, is now named.
 - Count nothing twice in a table with a total row. “Tổng doanh thu” over a sheet that ends with “Tổng cộng” came out twice as large in the Office steps, and **analyze_table** refused such a sheet. The answer says which row was left out.
 - Read reports with a title above the table, a total and a signature below it, and columns with formulas. These steps stopped with “First row must contain unique, nonblank headers” or “Formula or error cells found”. They use the results that Excel saved in the file.

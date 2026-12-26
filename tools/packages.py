@@ -39,9 +39,21 @@ def current():
     try:
         if STAMP.read_text(encoding="utf-8") != wanted():
             return False
-        for name in names():
-            importlib.metadata.version(name)
-    except (OSError, ValueError, importlib.metadata.PackageNotFoundError):
+        # Use the same environment markers as pip (including per-Python pins).
+        try:
+            from packaging.requirements import Requirement
+        except ImportError:  # a new venv may have only pip
+            from pip._vendor.packaging.requirements import Requirement
+        installed = {name.lower().replace("_", "-"): importlib.metadata.version(name) for name in names()}
+        for line in CONSTRAINTS.read_text(encoding="utf-8").splitlines():
+            line = line.partition("#")[0].strip()
+            if not line:
+                continue
+            pin = Requirement(line)
+            actual = installed.get(pin.name.lower().replace("_", "-"))
+            if actual and (not pin.marker or pin.marker.evaluate()) and actual not in pin.specifier:
+                return False
+    except (OSError, ImportError, ValueError, importlib.metadata.PackageNotFoundError):
         return False
     return True
 
