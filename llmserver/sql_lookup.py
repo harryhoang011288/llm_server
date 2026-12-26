@@ -76,7 +76,8 @@ def unjoined(where, tables):
 
     def drop(m):
         return "" if {re.sub(r"[\[\]]", "", side).casefold() for side in (m[1], m[2])} <= known else m[0]
-    return re.sub(r"(?i)^(?:\s*and\b)+\s*|(?:\s+and)+\s*$|\band\s+(?=and\b)", "", JOIN.sub(drop, where))
+    return re.sub(r"(?i)^(?:\s*and\b)+\s*|(?:\s+and)+\s*$|\band\s+(?=and\b)", "",
+                  JOIN.sub(drop, re.sub(r"(?i)(?<!\S)1\s*=\s*1(?=\s+and\b|\s*$)", "", where)))
 
 
 def cleaned(value):
@@ -307,6 +308,10 @@ class Lookup:
         self.where = f" where {where}" if self.conditions else ""
         if args["operation"] == "group" and args.get("by") in (None, ""):
             self.args = args = {**args, "by": self.grouping(args)}
+        if args.get("across") and args.get("column") in (None, "", "*"):
+            with suppress(ValueError):      # side by side are Paid and Unpaid, not a hundred amounts
+                if self.amounts([source.find(args["across"])]):
+                    self.args = args = {**args, "column": args["across"], "across": None}
         if args.get("function") == "count" and folded(str(args.get("column") or "")) in COUNTED - {folded(h) for h in source.header}:
             self.args = args = {**args, "column": None}
         if args["operation"] in ("total", "group") and args.get("column") in (None, "", "*"):

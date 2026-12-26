@@ -508,6 +508,7 @@ def test_sql_mode_shows_what_ran(database, monkeypatch):
 
 @pytest.mark.parametrize("args", [
     dict(by="Customers.TenKH", across="Customers.TenKH", function="sum"), dict(by="Customers.TenKH", across="Sum(Total)", where="Customers.CustomerId = Orders.CustomerId", function="sum"),
+    dict(by="Customers.TenKH", across="Total", where="1=1"),
     dict(by="Customers.TenKH", column="SUM(Orders.Total)", where="[Orders].[CustomerId] = dbo.Customers.CustomerId")])
 def test_a_pasted_query_with_a_join(args):
     lookup, _, sql = looked_up(operation="group", table="Orders", limit=3, order="desc", **args)
