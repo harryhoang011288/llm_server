@@ -40,7 +40,12 @@ ASKS = [("en", "Export the unpaid orders to Excel", lambda r: r[4] == 1), ("en",
         ("vi", "Lọc các đơn từ tháng 7 trở đi và lưu ra Excel", lambda r: r[1] >= "2026-07"), ("en", "Export the orders of the first quarter to Excel", lambda r: r[1] < "2026-04"),
         ("en", "Remove the unpaid orders from Huế and save to Excel", lambda r: not (r[4] == 1 and r[3] == "Huế")), ("vi", "Xuất các đơn đã hủy ở Hà Nội ra Excel", lambda r: r[4] == 2 and r[3] == "Hà Nội"),
         ("en", "Export the unpaid orders over 5 million to Excel", lambda r: r[4] == 1 and r[5] > 5_000_000), ("vi", "Lọc các đơn chưa thanh toán trên 5 triệu và lưu ra Excel", lambda r: r[4] == 1 and r[5] > 5_000_000),
-        ("en", "Keep the 3 smallest orders, save as Excel", "low3"), ("vi", "xuat cac don chua thanh toan ra excel", lambda r: r[4] == 1)]
+        ("en", "Keep the 3 smallest orders, save as Excel", "low3"), ("vi", "xuat cac don chua thanh toan ra excel", lambda r: r[4] == 1),
+        ("en", "Export the unpaid orders or the ones over 5 million to Excel", lambda r: r[4] == 1 or r[5] > 5_000_000), ("en", "Export the orders between 2 and 5 million to Excel", lambda r: 2_000_000 <= r[5] <= 5_000_000),
+        ("en", "Export orders after 2026-06-30 to Excel", lambda r: r[1] > "2026-06-30"), ("en", "Export the unpaid orders before 1 July 2026 to Excel", lambda r: r[4] == 1 and r[1] < "2026-07"),
+        ("en", "Keep the orders over 5 million but not the cancelled ones, save to Excel", lambda r: r[4] != 2 and r[5] > 5_000_000), ("vi", "Lọc các đơn ở Huế và Hà Nội trên 5 triệu ra Excel", lambda r: r[3] in ("Huế", "Hà Nội") and r[5] > 5_000_000),
+        ("en", "Remove the orders under 1 million and over 9 million, save to Excel", lambda r: 1_000_000 <= r[5] <= 9_000_000), ("vi", "Lọc các đơn của Võ Hân trên 5 triệu ra Excel", lambda r: False),
+        ("en", "Export the paid orders over 5 million to Excel", lambda r: r[4] == 0 and r[5] > 5_000_000)]
 
 
 def main():
