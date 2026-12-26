@@ -6,6 +6,8 @@ Select Auto, Fast, Standard or Deep in chat. Auto routes short requests directly
 
 The last step shows what the server will check. For example, a request for three bullet points gets a count check. Auto normally uses Standard for an exact bullet count or two listed questions and Deep for three or more listed questions. Automatic preparation and verification labels stay out of the writing prompt. Approved instructions and tool guidance still reach the writer.
 
+If you change an exact bullet count in the Answer or Check step, the approval button shows the new total. Approving applies it to writing, checking and recovery. API clients confirm the change by submitting the edited `approved_plan`. Use the same new total in both steps if you edit both. Descriptions never grant permission to use a tool.
+
 Expand the last step for details. **Needs review** on a completed plan means the reviewer still has concerns. The report identifies missing sections, fields and parts by their position in the request. A correction that fixes one omission but drops a different part is rejected.
 
 - For English or Vietnamese requests, specify bullet counts with digits. Ranges and minimum or maximum counts are not treated as exact totals. For named sections, list the headings after `Sections:` or `Các mục:`. The reviewer looks for headings or labels at the start of a line.
@@ -16,13 +18,15 @@ Expand the last step for details. **Needs review** on a completed plan means the
 
 - Each planned action has a request-local ID. Lookups, web pages and input analysis precede calculations and conversions, which precede exports. A model call cannot use another result from the same turn as an input. The worker defers that call until the model can supply new arguments. An approved plan still limits the available tools.
 - Up to three independent, validated reads from the same turn can overlap. The allowlist covers web and document searches, the built-in calculator, unit converter and clock. Writes, unknown plugins and client tools stay out of the pool. Source numbers and tool messages follow request order. Setting `parallel_tool_calls=false` retains the single-call contract.
+- Explicit web exclusions in English and Vietnamese apply to planning, tools and review. You can still request citations from documents.
+- Search retries keep the step ID when the query terms match after removing common search instructions. A changed subject leaves the original lookup unresolved. Whole-document reads report covered part ranges and the next unread part. Partial reads and table previews keep dependent exports blocked. Choose **Resume plan** to continue a partial read using fresh coverage. A search whose results have expired keeps its subject when it runs again.
 - A missing lookup or export can receive one focused follow-up within the existing three-round tool budget. A failed or ambiguous file write cannot be automatically replayed. Missing results stay visible even if a revised plan omits the failed step.
 - Local checks cover simple arithmetic, JSON, requested headings, files, citation IDs, numeric evidence and conflicts in matching key/value lines. These are heuristics. A text correction gets one attempt without tool access. A revised draft must clear at least one finding without introducing new findings. Some drafts are held for these checks. Web chat shows them as drafts meanwhile; apps get the checked answer.
 - Stream requests use `task_plan: true`, `planning_mode` and `verify_answers: true`. Existing `plan` and `plan_tools` fields remain available. Structured `steps` include IDs and dependencies. Tool events include step IDs, elapsed milliseconds and result counts. Expand a step in chat for evidence.
 
 ## Measure quality
 
-Open **Settings → Usage** as an admin for the live table. The admin monitor holds up to 128 samples per requested mode in memory and resets on restart. It retains only numeric measurements and outcomes in these samples. An Auto escalation counts under Auto. Completion counts finished replies without outstanding checks. Corrections count accepted text repairs per attempt. Evidence flags are warnings per checked reply. The median first-token time includes queueing and any draft buffering. Planning time includes planner passes in the streamed request and excludes a separate interactive preview.
+Open **Settings → Usage** as an admin for the live table. The admin monitor holds up to 128 samples per requested mode in memory and resets on restart. It retains only numeric measurements and outcomes in these samples. An Auto escalation counts under Auto. Completion counts finished replies without outstanding checks. Corrections count accepted text repairs per attempt. Evidence flags are warnings per checked reply. First token measures the first visible draft or answer. First draft measures web drafts only. First final text measures the delivered answer on either interface. All three include queueing and exclude thinking text. The table shows medians and the 95th percentile (p95) for final text and total time. Planning time includes planner passes in the streamed request and excludes a separate interactive preview.
 
 For a matched accuracy comparison, run this against an idle local server.
 
@@ -30,7 +34,30 @@ For a matched accuracy comparison, run this against an idle local server.
 python tools/benchmark_plans.py --output plans.json
 ```
 
-The benchmark sends 112 English and Vietnamese prompts in each mode (448 requests), rotating the order. Use --quick for the original eight prompts or --modes auto to evaluate just Auto. It checks fixed targets across paired tasks including exact copying, arithmetic, unit conversion, JSON types, percentage changes, corrections, filtering, missing fields and Unicode. The JSON report includes each synthetic answer, selected mode, review status, and median timings. It uses normal inference capacity and usage counters. This small suite measures specific tasks and cannot estimate general model accuracy.
+The benchmark sends 112 English and Vietnamese prompts in each mode (448 requests), rotating the order. Use --quick for the original eight prompts or --modes auto to evaluate just Auto. It checks fixed targets across paired tasks including exact copying, arithmetic, unit conversion, JSON types, percentage changes, corrections, filtering, missing fields and Unicode. The JSON report includes each synthetic answer, initial and final modes, escalation, review status, generated tokens, median and p95 timings. Use `--web-chat` to measure draft latency, `--json-cases` for the 18 JSON cases, or `--role-cases` for the 14 paired role cases. Duplicate JSON keys fail scoring. It uses normal inference capacity and usage counters. This small suite measures specific tasks and cannot estimate general model accuracy.
+
+### Tool-free JSON requests in Auto
+
+When Auto selects Standard with verification enabled and no tools, the server builds the labels locally for an explicit JSON request. Preview, approval, resume and explicit modes keep their existing paths. Set `LLM_LOCAL_JSON_PLANS=0` before starting the server to restore the model planner.
+
+Run the paired CPU comparison from the repository root. The first run isolates every prompt from feedback. The second gives each variant its own rolling history. Both alternate the order of the variants, fix the seed on every model call and disable prompt caching.
+
+```sh
+python -m tools.compare_json_plans --engine /path/to/llama-server --model /path/to/model.gguf --output isolated.json
+python -m tools.compare_json_plans --engine /path/to/llama-server --model /path/to/model.gguf --learned --output learned.json
+python -m pytest -q tests/test_plan_final.py tests/test_plan_goals.py tests/test_plan_workflows.py
+```
+
+The offline workflow tests use scripted engines and synthetic evidence for English and Vietnamese scenarios, including conflicting citations, long continuations and interrupted writes. The CPU comparison uses independent exact answer keys. Require one fewer call per eligible Standard case, lower median time to final text, no higher p95 for final text or total time and no accuracy loss in either language.
+
+On one AMD EPYC 7763 CPU allocation with four threads, llama.cpp b13528 and Qwen2.5-0.5B-Instruct Q4_K_M (embedded template, 4,096 context, seed 42), the 18 prompts gave these times to first final text. Each variant scored 7/9 in English and 6/9 in Vietnamese. All paired answers were identical. With only 18 prompts p95 is the slowest observation.
+
+| History | Eligible Standard cases | Model planner median / p95 | Local labels median / p95 |
+| --- | ---: | ---: | ---: |
+| Isolated | 18 | 4.01 s / 4.56 s | 2.23 s / 2.91 s |
+| Learned | 15 | 3.96 s / 6.33 s | 2.35 s / 4.66 s |
+
+Every eligible case used two calls instead of three. All 18 isolated requests escalated to Deep review and the model left unresolved checks even on independently correct answers. With learning enabled, three requests started in Deep and kept all three calls. These timings exclude the gateway and queue. Repeat the comparison on your deployment model and hardware.
 
 ## Long answers
 

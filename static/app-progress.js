@@ -32,6 +32,28 @@ const taskProgress = (() => {
     const tools = preview.available.filter(t => !local(t));
     $("planTitle").textContent = preview.mode === "deep" ? "Review deep plan" : "Review plan";
     rows.replaceChildren();
+    function showCount() {
+      const notice = $("planCount"), approve = $("approvePlan");
+      const counts = new Set();
+      if (preview.bullets) {
+        for (const input of rows.querySelectorAll('[data-tool="answer"] input,[data-tool="verify"] input')) {
+          const text = input.value.replace(/```[\s\S]*?```/g, "");
+          const hits = [...text.matchAll(/\b([1-9]\d?)\s+(?:bullet(?:s| points?)?|gạch đầu dòng)\b/gi)];
+          if (hits.length !== 1) continue;
+          const [hit] = hits;
+          if (/(?:\d\s*(?:[-–]|to|đến)|\b(?:at least|at most|up to|no more than|about|tối đa|ít nhất|khoảng))\s*$/i.test(text.slice(0, hit.index))
+              || /^\s+(?:per|each|for each|mỗi|cho mỗi)\b/i.test(text.slice(hit.index + hit[0].length))) continue;
+          if (+hit[1] !== preview.bullets) counts.add(+hit[1]);
+        }
+      }
+      notice.hidden = !counts.size;
+      approve.disabled = counts.size > 1;
+      const [count] = counts;
+      notice.textContent = approve.disabled ? "Use one bullet count for the answer and its check."
+        : counts.size ? "Your request asked for " + preview.bullets + " bullets. Approval changes both writing and review to " + count + "." : "";
+      approve.textContent = counts.size === 1 ? "Approve " + count + (count === 1 ? " bullet" : " bullets") + " and run" : "Approve and run";
+    }
+    rows.oninput = showCount;
     const refresh = () => {
       add.disabled = !tools.length || rows.children.length >= 8;
       for (const [i, row] of Array.from(rows.children).entries()) {
@@ -81,6 +103,7 @@ const taskProgress = (() => {
       return title;
     }
     preview.plan.forEach((text, i) => insert(text, preview.plan_tools[i]));
+    showCount();
     add.onclick = () => insert("", tools[0], rows.querySelector('[data-tool="answer"]')).focus();
     return new Promise(resolve => {
       dialog.returnValue = "";
@@ -143,9 +166,8 @@ const taskProgress = (() => {
     if (!rows) return;
     prepared(rows);
     const name = toolName(event);
-    let step = (event.reused && rows.find(row => row.id === event.step_id))
+    let step = (event.step_id && rows.findLast(row => row.id === event.step_id))
       || rows.find(row => available(row) && row.tool === name && row.result === index)
-      || rows.find(row => available(row) && row.result == null && event.step_id && row.id === event.step_id)
       || rows.find(row => available(row) && row.result == null && row.tool === name);
     if (!step) {
       step = rows.find(row => available(row) && !row.tool);
@@ -165,7 +187,7 @@ const taskProgress = (() => {
     if (event.status !== "searching") {
       const empty = ["docs", "web"].includes(event.kind) && !event.results?.length;
       step.state = event.status !== "done" ? "failed" :
-        empty || event.outcome === "insufficient" ? "insufficient" : "done";
+        event.outcome === "partial" ? "partial" : empty || event.outcome === "insufficient" ? "insufficient" : "done";
       if (event.also_completed && step.state === "done") {
         const sibling = rows.find(row => row.id === event.also_completed);
         if (sibling) {
@@ -198,7 +220,7 @@ const taskProgress = (() => {
     for (const action of report.steps || []) {
       // A retry can share an ID with an earlier failed attempt.
       const row = rows.findLast(r => r.id === action.id);
-      if (row && ["done", "skipped", "insufficient", "failed", "waiting"].includes(action.state)) {
+      if (row && ["done", "skipped", "insufficient", "partial", "failed", "waiting"].includes(action.state)) {
         row.state = action.state;
       }
     }
@@ -255,7 +277,7 @@ const taskProgress = (() => {
     if (!m.progress) return;
     const success = m.finish === "stop" && !!m.answer?.trim();
     if (success && !m.assessment) answering(m);
-    const gap = m.progress.some(row => row.state === "insufficient" || row.state === "failed");
+    const gap = m.progress.some(row => row.state === "insufficient" || row.state === "partial" || row.state === "failed");
     for (const row of m.progress) {
       if (!available(row)) continue;
       if (success && row.tool === "answer") row.state = m.assessment?.state || (gap ? "insufficient" : "done");
@@ -288,6 +310,7 @@ const taskProgress = (() => {
       if (event.query) lines.push(event.query);
       if (event.error) lines.push(event.error);
       if (event.summary) lines.push(event.summary);
+      if (event.coverage?.next_part) lines.push("Next unread part " + event.coverage.next_part + " of " + event.coverage.total + ".");
       if (row.state === "insufficient") lines.push("No usable result returned.");
       for (const source of event.results || []) {
         if (!/^(https?:\/\/|\/api\/kb\/file\/)/i.test(source.url)) continue;
@@ -310,7 +333,7 @@ const taskProgress = (() => {
       if (!lines.length) lines.push("Tool finished.");
     } else if (row.tool === "verify" && m.assessment) {
       if (m.assessment.escalated) lines.push("Auto switched to Deep to check this answer.");
-      lines.push("Review using " + m.assessment.kind + ".");
+      if (m.assessment.kind) lines.push("Review using " + m.assessment.kind + ".");
       if (m.assessment.corrected) lines.push("Corrected and checked again.");
       const assessment = m.assessment;
       if (assessment.confidence) {
@@ -381,10 +404,36 @@ const taskProgress = (() => {
     };
   }
 
-  const stepStatus = {failed:"Failed", insufficient:"Insufficient evidence", paused:"Paused", skipped:"Skipped",
+  const stepStatus = {partial:"Partly read", failed:"Failed", insufficient:"Insufficient evidence", paused:"Paused", skipped:"Skipped",
     stopped:"Stopped", waiting:"Waiting for input"};
 
+  // Background turns store public steps. Older turns have only the last plan
+  // and the initial step states. Use the live event handlers for both shapes.
+  function restore(m) {
+    if (m.progress) return;
+    const plans = m.plans?.length ? m.plans : Array.isArray(m.plan) && m.plan.length ? [m.plan] : [];
+    if (!plans.length) {
+      if (m.status === "waiting_input" || m.stage === "waiting") stage(m, "waiting");
+      else if (m.limit) stage(m, "budget");
+      return;
+    }
+    if (!m.steps?.length && !m.plan && !m.assessment?.steps) return;
+    const steps = m.assessment?.steps || m.steps;
+    revise(m, plans.at(-1), m.plan_tools, steps);
+    m.plans = plans;
+    for (const [i, event] of (m.searches || []).entries()) toolEvent(m, event, i);
+    if (m.assessment) stage(m, "", m.assessment);
+    else if (m.status === "waiting_input") stage(m, "waiting");
+    else if (m.finish === "stop" && m.verification?.length) {
+      // A legacy warning is evidence that the review ran. Never infer success
+      // from a step still pending in the original plan.
+      stage(m, "", {state:m.status === "completed" ? "done" : "insufficient", notes:m.verification});
+    } else if (m.stage && m.stage !== "specialist") stage(m, m.stage);
+    if (m.finish) finish(m);
+  }
+
   function update(panel, m, streaming) {
+    if (!streaming) restore(m);
     if (!m.plans?.length) return;
     // A chat saved midstream may be opened after a server or browser restart.
     if (m.planId && !m.finish && !m._pause && !streaming) {
@@ -438,7 +487,9 @@ const taskProgress = (() => {
     const notice = m.limit ? " · " + (m.limit === "time" ? "Time limit" : "Token limit") :
       m.planId && (m.finish === "paused" || (!m.finish && !m._pause)) ? " · Paused" : "";
     title.textContent = prefix + " · " + count + notice;
-    if (!streaming && m.assessment?.confidence && m.assessment.confidence !== "unassessed") {
+    if (!streaming && (m.assessment?.state === "waiting" || m.stage === "waiting")) {
+      title.textContent += " · Waiting for input";
+    } else if (!streaming && m.assessment?.confidence && m.assessment.confidence !== "unassessed") {
       title.textContent += " · " + ({matched:"Evidence matched", limited:"Limited evidence",
         mixed:"Conflicting sources"}[m.assessment.confidence] || "");
     } else if (!streaming && m.assessment?.state === "insufficient") {
