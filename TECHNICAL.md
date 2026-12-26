@@ -2534,8 +2534,9 @@ notes and the recent unsummarized turns are unchanged.
   use the same source numbers and links as the chat. The suggested file name is the chat title.
 - **Self-check** (Settings > Self-check, admin): runs `GET /api/selfcheck` and lists each check with
   what to do; the Backups row has **Back up now**.
-- Permissions: admin-only controls and disallowed features are hidden for members (cosmetic;
-  the server enforces).
+- Settings groups chat preferences, tools and data, server controls, and activity and support.
+  A heading disappears when all its rows are hidden. If an account loses access to the
+  current pane, Settings returns to General. The server enforces permissions independently.
 - Phone and narrow windows (800 px or less): the sidebar lies over the chat, sheets come from the bottom
   edge, and Settings shows its list or one page. Below 480 px the theme button gives way to Settings > General.
 - **Automatic tools**. For ordinary replies, `app-send.js` requests server tools and

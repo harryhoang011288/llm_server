@@ -89,6 +89,10 @@ from a partial answer.
 - Press **/** outside a text field to focus the composer, **Ctrl+K** to search
   chats, **Ctrl+Shift+O** to start a chat or **Ctrl+,** for Settings. On Mac, use **Cmd** for
   **Ctrl**. **Settings → General** lists them all, and you can change some.
+- In **Settings**, choose your name for account security. **Chat** groups your preferences,
+  **Tools and data** covers connected sources, and **Server** groups models, performance,
+  users and connections. Find usage, diagnostics and version information under **Activity and support**.
+  Each account sees only the groups and controls available to it.
 - **Settings → General** includes automatic, light and dark themes and reasoning visibility.
   Expand or collapse reasoning on individual messages. New messages show local times.
 - After a reply finishes, copy a code block, download it as plain text or expand

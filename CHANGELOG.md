@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Find Settings by task under Chat, Tools and data, Server, and Activity and support. Empty groups and unavailable voice and image controls stay hidden.
+
 ## [1.1.0](https://github.com/harryhoang011288/llm_server/releases/tag/v1.1.0) — 2026-12-26
 
 **[Back up before upgrading from v1.0.0](INSTALL.md#updates-and-recovery).** This release uses data format 2. Restoring an older application alone cannot undo the chat conversion.

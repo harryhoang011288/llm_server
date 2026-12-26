@@ -428,17 +428,20 @@ dialog:not([open]) { pointer-events: none; }
 .sheet.small .body { flex: 0 1 auto; }
 
 /* Settings: the list beside the page it shows */
-#settings .panel { flex-direction: row; width: min(820px, calc(100vw - 48px)); height: min(680px, calc(100dvh - 48px)); }
+#settings .panel { flex-direction: row; width: min(820px, calc(100vw - 48px)); }
 .settingsNav, .settingsPane { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .settingsPane { flex: 1; }
+.settingsNav h3:not(:has(+ .cells > :not([hidden]))) { display: none; }
+.settingsNav .body h3 { color: var(--muted); font-size: var(--small); margin: 16px 16px 6px; }
+#voiceOutput:not([hidden]) + .cells { margin-top: 20px; }
 @media (min-width: 801px) {
   .settingsNav { width: 252px; flex: none; border-right: 1px solid var(--border); background: light-dark(#e9e9ee, #252528); }
   .settingsNav .head { display: flex; }
   .settingsNav .head::after { display: none; }
   .settingsNav .body { padding: 4px 10px 16px; }
   .settingsNav .cells { background: none; border-radius: 0; overflow: visible; }
-  .settingsNav .cells + .cells { margin-top: 12px; }
-  .settingsNav .cells > .row { min-height: 36px; padding: 4px 10px; border-radius: 10px; font-size: .9375rem; }
+  .settingsNav .body h3 { margin: 11px 10px 4px; }
+  .settingsNav .cells > .row { min-height: max(var(--hit), 34px); padding: 4px 10px; border-radius: 10px; font-size: .9375rem; }
   .settingsNav .cells > .row::before { display: none; }
   .settingsNav .row[data-pane]::after { display: none; }
   #settings .row[aria-current] { background: var(--tint); color: #fff; }

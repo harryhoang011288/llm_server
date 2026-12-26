@@ -182,25 +182,31 @@
       <div class="body">
         <div id="settingsError" class="error" role="alert" hidden></div>
         <section class="cells"><button type="button" class="row nav me" data-pane="account"><span class="avatar" aria-hidden="true"></span><span><b class="who">Account</b><small class="role"></small></span></button></section>
-        <section class="cells">
+        <h3 id="chatSettings">Chat</h3>
+        <section class="cells" aria-labelledby="chatSettings">
           <button type="button" class="row nav" data-pane="general">General</button>
           <button type="button" class="row nav" data-pane="answers">Answers</button>
           <button type="button" class="row nav" data-pane="style">Instructions and style</button>
           <button type="button" class="row nav" data-pane="voice">Voice</button>
         </section>
-        <section class="cells">
-          <button type="button" class="row nav" id="modelsBtn2" data-admin hidden>Models</button>
+        <h3 id="toolSettings">Tools and data</h3>
+        <section class="cells" aria-labelledby="toolSettings">
           <button type="button" class="row nav" id="kbBtn" hidden>Knowledge base</button>
           <button type="button" class="row nav" id="toolsBtn" data-admin hidden>Tools</button>
           <button type="button" class="row nav" data-pane="web" data-admin hidden>Web search and key</button>
           <button type="button" class="row nav" data-pane="database" data-admin hidden>SQL Server</button>
+        </section>
+        <h3 id="serverSettings">Server</h3>
+        <section class="cells" aria-labelledby="serverSettings">
+          <button type="button" class="row nav" id="modelsBtn2" data-admin hidden>Models</button>
+          <button type="button" class="row nav" data-pane="performance" data-admin hidden>Performance</button>
+          <button type="button" class="row nav" id="usersBtn" hidden>Users</button>
           <button type="button" class="row nav" id="connectBtn" data-admin hidden>Connect an app</button>
           <button type="button" class="row nav" data-pane="phone" data-admin hidden>Phone access</button>
         </section>
-        <section class="cells">
-          <button type="button" class="row nav" id="usersBtn" hidden>Users</button>
+        <h3 id="supportSettings">Activity and support</h3>
+        <section class="cells" aria-labelledby="supportSettings">
           <button type="button" class="row nav" id="usageBtn">Usage</button>
-          <button type="button" class="row nav" data-pane="performance" data-admin hidden>Performance</button>
           <button type="button" class="row nav" id="selfCheckBtn" data-admin hidden title="Check the engine, models, disk space, backups and HTTPS">Self-check</button>
           <button type="button" class="row nav" data-pane="about">About</button>
         </section>
@@ -283,12 +289,14 @@
         </div>
 
         <div data-view="voice" data-title="Voice" hidden>
-          <h3>Read aloud</h3>
-          <section class="cells">
-            <label class="row"><span>Voice</span><select id="voice"><option value="">Device default</option></select></label>
-            <label class="row"><span>Speed</span><input id="rate" type="number" min="0.5" max="2" step="0.1" value="1"></label>
-            <label class="row"><span>Read replies automatically</span><input id="autoRead" type="checkbox" class="switch"></label>
-          </section>
+          <div id="voiceOutput">
+            <h3>Read aloud</h3>
+            <section class="cells">
+              <label class="row"><span>Voice</span><select id="voice"><option value="">Device default</option></select></label>
+              <label class="row"><span>Speed</span><input id="rate" type="number" min="0.5" max="2" step="0.1" value="1"></label>
+              <label class="row"><span>Read replies automatically</span><input id="autoRead" type="checkbox" class="switch"></label>
+            </section>
+          </div>
           <section class="cells">
             <label class="row" id="voiceLangLabel" hidden><span>Voice input language</span><select id="voiceLang"><option value="">Device default</option></select></label>
           </section>

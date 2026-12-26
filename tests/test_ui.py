@@ -367,7 +367,10 @@ def test_member_sees_limited_page(browser, make_server):
     pg.wait_for_selector("#account:has-text('Signed in as maria')")  # filled in after Settings opens
     pg.click("#settingsBack")
     assert pg.is_visible("#usageBtn") and pg.locator("#settings [data-admin]:visible").count() == 0
+    assert pg.locator(".settingsNav h3:visible").all_inner_texts() == ["Chat", "Activity and support"]
     assert pg.is_hidden("#perf")
+    setting(pg, "style")
+    assert pg.is_hidden("#ocrInput")
     close_settings(pg)
     with pg.expect_request("**/app/v1/chat/completions") as request:
         send(pg, "first")
@@ -376,6 +379,33 @@ def test_member_sees_limited_page(browser, make_server):
     send(pg, "second")
     assert "limit of 1 messages" in pg.locator("#messages .error").last.inner_text()
     assert pg.errors == []
+
+
+def test_settings_groups_follow_access(browser, make_server):
+    s = make_server("--model", "echo")
+    pg = page(browser, s)
+    ready(pg)
+    setting(pg, "performance")
+    pg.wait_for_selector("#perfParallel")
+    groups = pg.locator(".settingsNav h3:visible")
+    assert groups.all_inner_texts() == ["Chat", "Tools and data", "Server", "Activity and support"]
+    close_settings(pg)
+
+    # A remembered admin page must close if the account can no longer access it.
+    account = s.get("/api/me").json()
+    account["user"].update(role="member", manages={"documents": ["Company"]})
+    pg.route("**/api/me", lambda r: r.fulfill(json=account))
+    pg.click("#toggleSettings")
+    pg.wait_for_selector("#theme")
+    assert groups.all_inner_texts() == ["Chat", "Tools and data", "Activity and support"]
+    assert pg.is_visible("#kbBtn") and pg.is_hidden("#usersBtn")
+    assert pg.get_attribute('[data-pane="general"]', "aria-current") == "page"
+    close_settings(pg)
+    account["user"]["manages"] = {"members": ["staff"]}
+    pg.click("#toggleSettings")
+    pg.wait_for_selector("#usersBtn")
+    assert groups.all_inner_texts() == ["Chat", "Server", "Activity and support"]
+    assert pg.is_hidden("#kbBtn") and not pg.errors
 
 
 def test_roles_in_settings(browser, make_server):
@@ -1350,6 +1380,8 @@ def test_voice_input_export_and_self_check(browser, make_server, tmp_path):
     pg.goto(s.url + "/")
     ready(pg)
     assert pg.locator("#micBtn").is_hidden()
+    setting(pg, "voice")
+    assert pg.is_hidden("#voiceLang") and pg.is_visible("#rate")
     ctx.close()
     # With it (a stand-in, as headless browsers have no microphone): spoken words land in the message box
     ctx = browser.new_context(viewport={"width": 1100, "height": 800})

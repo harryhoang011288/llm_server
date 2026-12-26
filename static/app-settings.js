@@ -3,12 +3,12 @@
 "use strict";
 // Settings has a list of panes. A computer shows the list beside the pane, a phone one of the two.
 function openPane(name, enter = true) {
-  const row = $("settings").querySelector(`[data-pane="${name}"]`);
-  if (!row || row.hidden) name = "general";
+  const rows = $("settings").querySelectorAll("[data-pane]");
+  if (![...rows].some(row => row.dataset.pane === name && !row.hidden)) name = "general";
   showView("settings", name);
   $("settings").classList.toggle("inPane", enter);
   watchPage(enter && narrow.matches ? () => $("settingsBack").click() : null);
-  for (const other of $("settings").querySelectorAll("[data-pane]")) {
+  for (const other of rows) {
     if (other.dataset.pane === name) other.setAttribute("aria-current", "page");
     else other.removeAttribute("aria-current");
   }
@@ -308,13 +308,15 @@ $("braveRemove").onclick = async () => {
 
 function loadVoices() {
   const synth = window.speechSynthesis;
-  if (!synth) { $("voice").closest("label").hidden = true; return; }
+  if (!synth) return;
   const sel = $("voice"), want = store.get("llm_voice", "");
   const voices = synth.getVoices().slice().sort((a, b) => a.lang.localeCompare(b.lang) || a.name.localeCompare(b.name));
   sel.innerHTML = '<option value="">Device default</option>';
   for (const v of voices) sel.appendChild(new Option(`${v.name} (${v.lang})`, v.voiceURI));
   sel.value = voices.some(v => v.voiceURI === want) ? want : "";
 }
+$("voiceOutput").hidden = !window.speechSynthesis;
+$("settings").querySelector('[data-pane="voice"]').hidden = !window.speechSynthesis && !voiceInputOk();
 if (window.speechSynthesis) speechSynthesis.onvoiceschanged = loadVoices;
 loadVoices();
 $("voice").onchange = () => store.set("llm_voice", $("voice").value);
