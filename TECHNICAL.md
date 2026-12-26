@@ -1575,6 +1575,11 @@ request with `office_tools`. `None` means that `stream_with_tools()` answers it 
 `query_database` is a built-in tool that is offered once an admin has saved a connection. Its description lists the picked tables with
 their columns and links; from about 3,000 characters on, only the names, and `describe` gives the columns.
 
+The SQL Server pane loads the connection on first use in Settings. Changing a connection field cancels any pending
+check and clears its table list. A saved password applies to the same address and login. Preselection also requires
+the same database. Filtering by name keeps checked tables in the selection, up to the server’s 40-table limit.
+Closing Settings clears the password field. Reopening the pane waits for a pending save or removal before reloading.
+
 - **No SQL from the model.** It fills in `operation` (total, group, top, rows, describe), `table`, `column`, `by`, `where` and so on, as
   for `analyze_table`. `Source` finds the columns, `Select` builds one statement from the names in the catalog, and every value is a
   parameter. `Session.rows()` sends nothing that doesn't start with `SELECT`.

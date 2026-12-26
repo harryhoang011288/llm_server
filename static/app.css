@@ -539,6 +539,11 @@ button.mrow { justify-content: flex-start; border-radius: 0; background: none; c
 .checks { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 2px 12px; padding: 8px 16px; }
 .checks > label { display: flex; align-items: center; gap: 10px; min-height: max(var(--hit), 30px); font-size: .9375rem; overflow-wrap: anywhere; }
 .checks > label::before { display: none !important; }
+#dbPick { scroll-margin-block-end: 12px; }
+#dbSearch { margin-bottom: 8px; }
+#dbTables { max-height: min(38dvh, 22rem); overflow-y: auto; }
+#dbTables > label { padding-block: 6px; border-bottom: 1px solid var(--border); }
+#dbCount { color: var(--text); }
 .logline { display: grid; grid-template-columns: 1fr auto; gap: 1px 12px; padding: 9px 16px; }
 .logline .n { grid-column: 1 / -1; overflow-wrap: anywhere; }
 #adminLog > button { display: flex; margin: 16px auto 0; }

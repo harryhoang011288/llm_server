@@ -555,6 +555,123 @@ def test_connecting_a_sql_server(browser, make_server):
     assert not pg.errors
 
 
+def database_page(browser, make_server, width=1100):
+    pg = page(browser, make_server("--model", "echo"), width=width)
+    ready(pg)
+    saved = {"server": "shop.local", "database": "Shop", "username": "reader", "password_set": True,
+             "set_up": True, "encrypt": True, "tables": ["dbo.Orders"]}
+    pg.route("**/api/database", lambda route: route.fulfill(json=saved))
+    setting(pg, "database")
+    pg.wait_for_selector("#dbState:has-text('In use')")
+    return pg
+
+
+def test_database_edits_clear_old_tables_and_ignore_a_late_check(browser, make_server):
+    pg = database_page(browser, make_server)
+    pg.evaluate("""() => {
+      const check = {version:'SQL Server', login:'reader', tables:[{id:'dbo.Orders'}]};
+      const original = api;
+      api = (path, ...args) => {
+        if (path !== '/api/database/check') return original(path, ...args);
+        if (window.finishCheck) return Promise.resolve(check);
+        return new Promise(resolve => { window.finishCheck = () => resolve(check); });
+      };
+    }""")
+    pg.click("#dbConnect")
+    pg.fill("#dbName", "Archive")
+    pg.evaluate("finishCheck()")
+    assert pg.is_hidden("#dbPick") and pg.is_enabled("#dbConnect")
+    assert "Connected" not in pg.inner_text("#dbState")
+    assert "Saved" in pg.get_attribute("#dbPassword", "placeholder")
+    pg.click("#dbConnect")
+    pg.wait_for_selector("#dbPick")
+    assert not pg.is_checked("#dbTables input") and pg.is_disabled("#dbSave")
+    pg.check("#dbTables input")
+    pg.fill("#dbServer", "other.local")
+    assert pg.is_hidden("#dbPick") and not pg.locator("#dbTables input").count()
+    assert "Saved" not in pg.get_attribute("#dbPassword", "placeholder")
+    assert pg.locator("#dbPassword").evaluate("x => x.required")
+    pg.fill("#dbServer", "shop.local")
+    pg.click("#dbConnect")
+    pg.wait_for_selector("#dbPick")
+    pg.uncheck("#dbEncrypt")
+    assert pg.is_hidden("#dbPick")
+    assert not pg.errors
+
+
+def test_database_retry_without_stale_settings(browser, make_server):
+    pg = database_page(browser, make_server, width=375)
+    pg.fill("#dbPassword", "unsaved-test-value")
+    close_settings(pg)
+    pg.route("**/api/database", lambda r: r.fulfill(status=503, json={"detail": "Offline"}), times=1)
+    setting(pg, "database")
+    pg.wait_for_selector("#dbState:has-text('Offline')")
+    assert not pg.input_value("#dbPassword") and not pg.input_value("#dbServer")
+    assert pg.is_hidden("#dbRemove") and pg.is_hidden("#dbForm")
+    pg.click('[data-view="database"] button:text-is("Retry")')
+    pg.wait_for_selector("#dbState:has-text('In use')")
+    assert pg.input_value("#dbName") == "Shop" and pg.is_visible("#dbRemove")
+    assert not pg.errors
+
+
+def test_database_table_filter_selection_and_save(browser, make_server):
+    from llmserver.sql_server import MAX_TABLES
+    pg = database_page(browser, make_server, width=320)
+    names = ["dbo.Orders"] + [f"dbo.Items{i}" for i in range(MAX_TABLES)]
+    pg.route("**/api/database/check", lambda r: r.fulfill(json={
+        "version": "SQL Server", "login": "reader", "tables": [{"id": name} for name in names]}))
+    pg.click("#dbConnect")
+    pg.wait_for_selector("#dbPick")
+    assert pg.is_visible("#dbFilter")
+    pg.fill("#dbFilter", "ITEMS12")
+    assert pg.locator("#dbTables label:visible").all_inner_texts() == ["dbo.Items12"]
+    pg.check("#dbTables input[value='dbo.Items12']")
+    pg.fill("#dbFilter", "nothing")
+    assert "No matching" in pg.inner_text("#dbPick") and "2 selected" in pg.inner_text("#dbPick")
+    pg.fill("#dbFilter", "")
+    assert pg.is_checked("#dbTables input[value='dbo.Orders']")
+    pg.locator("#dbTables input").evaluate_all("rows => rows.slice(0, -1).forEach(x => { if (!x.checked) x.click(); })")
+    assert pg.locator("#dbTables input").last.is_disabled()
+    assert pg.locator("#dbPick").evaluate("el => el.scrollWidth <= el.clientWidth")
+    pg.locator("#dbTables input").first.uncheck()
+    assert pg.locator("#dbTables input").last.is_enabled()
+    held = []
+    pg.route("**/api/database", lambda route: held.append(route), times=1)
+    with pg.expect_request("**/api/database"):
+        pg.click("#dbSave")
+    assert pg.is_disabled("#dbSave") and pg.is_disabled("#dbRemove") and pg.is_disabled("#dbConnect")
+    assert held[0].request.post_data_json["tables"] == names[1:-1]
+    held[0].fulfill(status=503, json={"detail": "Could not save"})
+    pg.wait_for_selector("dialog.alert:has-text('Could not save')")
+    answer_question(pg, "OK")
+    assert pg.is_enabled("#dbSave") and pg.locator("#dbTables input:checked").count() == MAX_TABLES - 1
+    assert not pg.errors
+
+
+def test_database_reopen_during_a_save(browser, make_server):
+    pg = database_page(browser, make_server)
+    pg.route("**/api/database/check", lambda r: r.fulfill(json={
+        "version": "SQL Server", "login": "reader", "tables": [{"id": "dbo.Stock"}]}))
+    pg.fill("#dbName", "Warehouse")
+    pg.click("#dbConnect")
+    pg.check("#dbTables input")
+    held = []
+    pg.route("**/api/database", lambda route: held.append(route), times=1)
+    with pg.expect_request("**/api/database"):
+        pg.click("#dbSave")
+    saved = {**held[0].request.post_data_json, "set_up": True, "password_set": True}
+    del saved["password"]
+    close_settings(pg)
+    pg.route("**/api/database", lambda r: r.fulfill(json=saved), times=1)
+    setting(pg, "database")
+    assert pg.is_hidden("#dbForm") and pg.is_hidden("#dbRemove")
+    held[0].fulfill(json=saved)
+    pg.wait_for_selector("#dbState:has-text('In use: dbo.Stock.')")
+    assert pg.input_value("#dbName") == "Warehouse"
+    assert pg.is_enabled("#dbConnect") and pg.is_enabled("#dbRemove")
+    assert not pg.errors
+
+
 def test_sql_mode(browser, make_server):
     """The SQL button: only the tables are asked, and the reply shows the statement that ran."""
     s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", env={"PYTHONPATH": str(FAKES / "driver")})

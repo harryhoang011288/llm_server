@@ -1118,8 +1118,9 @@ Microsoft SQL Server (2012 or newer). “Export the unpaid orders to Excel” ma
 
 2. **Let the login in.** SQL Server has to allow SQL logins (server properties > Security > *SQL Server and Windows Authentication
    mode*, then restart it) and TCP/IP (SQL Server Configuration Manager), and its firewall the LLM server on port 1433.
-3. **Connect.** In the chat page, open **Settings > SQL Server**, enter the address, database, login and password, press **Connect**, tick
-   the tables and press **Save**.
+3. **Connect.** In **Settings > SQL Server**, enter the address, database, login and password. Press **Connect**,
+   select 1 to 40 tables or views and press **Save**. For long lists, filter by name. Checked tables stay selected
+   when you filter. If you edit the connection details, press **Connect** again to refresh the list.
 4. **Choose who may ask.** The admin can right away. For a member, switch on **SQL Server tables** in **Settings > Users**, or in
    the member's role. A member who has the switch can ask about every table you picked.
 
