@@ -464,6 +464,9 @@ def _tidied(where):
     return where
 
 
+_EITHER = re.compile(r"(?i)(?:(?<=\()|^)\s*([^\s()=<>!\x02]+|\[[^\]]+\])\s*=\s*(?:\x02+|[^\s()]+)(?:\s+or\s+\1\s*=\s*(?:\x02+|[^\s()]+))+\s*(?=\)|$)")
+
+
 def _masked(where):
     return re.sub(_QUOTED, lambda m: "\x02" * len(m[0]), where)
 
@@ -472,6 +475,10 @@ def ungrouped(where):
     """(Status = 'Paid') and (Total > 5) -> Status = 'Paid' and Total > 5. The conditions all have to hold, so brackets around
     them say nothing. Those of a list, of a name or behind a quotation mark stay."""
     where = re.sub(r"(?i)^\s*where\s+(?=\S+\s*[=<>!(])", "", re.sub(rf"{_QUOTED}|(?<![\w'])N(?=')", lambda m: "" if m[0] == "N" else m[0], where))      # N'Huế'
+    for m in [*_EITHER.finditer(_masked(where))][::-1]:     # Status = 'Paid' or Status = 'Open' -> Status in ('Paid', 'Open')
+        either = where[m.start():m.end()]
+        values = [either[slice(*v.span(1))] for v in re.finditer(r"=\s*(\x02+|[^\s()]+)", _masked(either))]
+        where = f"{where[:m.start()]}{either[slice(*(m.start(1) - m.start(), m.end(1) - m.start()))]} in ({', '.join(values)}){where[m.end():]}"
     masked = _masked(where)
     opened, gone = [], set()
     for i, c in enumerate(masked):

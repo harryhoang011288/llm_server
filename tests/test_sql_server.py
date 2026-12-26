@@ -285,7 +285,7 @@ def test_two_links_to_one_table():
 @pytest.mark.parametrize("where,problem", [
     ("Total > 25.000", "read in two ways. Write 25000 or 25"), ("Total > many", "compare it with a plain number"), ("Total > 5%", "plain number"),
     ("OrderDate > 5/1/2026", "YYYY-MM-DD"), ("OrderDate = yesterday", "YYYY-MM-DD"), ("Paid = maybe", "yes or no"), ("Paid > 1", "yes or no"),
-    ("Nothing = 1", "no column"), ("Total", "can't read the condition"), ("Total = 1 or Total = 2", "'or' isn't supported"), ("Customers.City in ()", "list the values")])
+    ("Nothing = 1", "no column"), ("Total", "can't read the condition"), ("Total = 1 or OrderId = 2", "'or' isn't supported"), ("Customers.City in ()", "list the values")])
 def test_unclear_filters_are_refused(database, where, problem):
     with pytest.raises(ValueError, match=problem):
         sql_lookup.Lookup(None, [CUSTOMERS, ORDERS], dict(operation="rows", table="Orders", where=where), None)
