@@ -72,6 +72,13 @@ def test_duplicate_and_second_failure():
     assert run(Script([GOOD, GOOD]), name="make_file") == [{"column": "Amount"}]
 
 
+def test_looking_up_the_columns_is_not_the_second_attempt():
+    """After a wrong name the 4B looked at the columns, and then could not ask for the figure any more."""
+    script = Script([BAD], ['{"column":"Amount","operation":"describe"}'], [GOOD])
+    assert run(script) == [{"column": "bad"}, {"column": "Amount", "operation": "describe"}, {"column": "Amount"}] and script.offers[2]
+    assert run(Script([BAD], ['{"column":"bad","operation":"describe"}'], [GOOD]))[-1]["operation"] == "describe"
+
+
 @pytest.mark.parametrize("name,source,error", [
     ("analyze_table", "built-in", TimeoutError("still running")),
     ("analyze_table", "built-in", ValueError("ambiguous column")),

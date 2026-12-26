@@ -12,11 +12,12 @@ from decimal import Decimal
 from types import SimpleNamespace
 
 from office_tools import _numbers
+from office_tools import _question
 from office_tools._tables import MAX_CELLS, create
 from office_tools.analyze_table import _date_span, md_table, parse_where
 
 from . import state as shared
-from .sql_server import MOST, SHOWN, Source, folded, people, quoted, short_names
+from .sql_server import MOST, SHOWN, Source, folded, naming, people, quoted, short_names
 
 IN_FILE = 50_000          # rows in an Excel file
 SAMPLE = 500              # rows and values looked at for examples
@@ -59,6 +60,23 @@ def tidy(where):
 
 INNER = re.compile(r"""(?is)(?<![\w.\[\]"])(?!not\b)[\w.\[\]"]+\s+in\s*\(\s*select\s+(?:distinct\s+)?[\w.\[\]"]+\s+from\s+([\w.\[\]"]+)\s+where\s+"""
                    r"""((?:'[^']*'|"[^"]*"|[^()'"])+)\)""")
+
+
+CALENDAR = re.compile(r"\s*(?:(day|month|quarter|year)\s*\(|date(?:part|name)\s*\(\s*(day|week|month|quarter|year)\s*,)\s*([^()]+?)\s*\)\s*", re.I)
+PERIOD_NAMES = dict(day="day", ngay="day", week="week", tuan="week", month="month", thang="month", quarter="quarter", quy="quarter", year="year", nam="year")
+
+
+def dated(where):
+    """YEAR(OrderDate) = 2026 and MONTH(OrderDate) = 3 -> OrderDate = 2026-03."""
+    years = {m[1].casefold(): m[2] for m in re.finditer(r"(?i)\byear\s*\(\s*([^()]+?)\s*\)\s*=\s*'?(\d{4})\b", where)}
+
+    def month(m):
+        year = years.get(m[1].casefold())
+        if not year:
+            raise ValueError(f"write a month with its year in where, such as {m[1]} = {dt.date.today():%Y-%m}")
+        return f"{m[1]} = {year}-{int(m[2]):02}"
+    where = re.sub(r"(?i)\bmonth\s*\(\s*([^()]+?)\s*\)\s*=\s*'?(\d{1,2})\b'?", month, where)
+    return re.sub(r"(?i)\byear\s*\(\s*([^()]+?)\s*\)(?=\s*(?:[=<>!]|in\b))", r"\1", where)
 
 
 def linked(where):
@@ -110,7 +128,12 @@ EXCEL = re.compile(r"\b(?:excel|xlsx)\b", re.I)
 COUNTED = {"count", "count(*)", "rows", "row", "number", "all", "1"}        # what models write in column to count rows
 JOIN = re.compile(r"((?:\[?\w+\]?\.){1,2}\[?\w+\]?)\s*=\s*((?:\[?\w+\]?\.){1,2}\[?\w+\]?)(?=\s+and\b|\s*$)", re.I)
 MEASURE = re.compile(r"\s*(?:sum|avg|average|count|min|max)\s*\((.*)\)\s*", re.I)      # Sum(TongTien) for a column
-OWED = re.compile(r"\b(?:overdue|past due|late (?:bills?|invoices?|payments?|payers?)|owed?|owing|outstanding|quá hạn|trễ hạn|nợ|công nợ)\b", re.I)
+OWED = re.compile(r"\b(?:overdue|past due|late (?:bills?|invoices?|payments?|payers?)|ow(?:e[sd]?|ing)|debts?|outstanding|quá hạn|trễ hạn|nợ|(?:qua|tre) han|(?:dang|con|cong) no)\b", re.I)
+SENT = re.compile(r"\b(?:deliver\w*|ship\w*|giao)\b", re.I)      # what is overdue then is no payment
+# The words for what is paid, without accents: as a value of a status, and as the name of a column with yes and no
+SETTLED = re.compile(r"(?:da |fully )?(?:paid(?: in full)?|settled|(?:thanh toan|tra|tat toan)(?: (?:du|het|xong|no))*)")
+PAID = re.compile(r"(?:is|da)?(?:fully)?(?:paid|settled|thanhtoan|tattoan|tra(?:no|du|het))|datra")
+STATE = re.compile(r"pay|paid|status|state|debt|trang ?thai|tinh ?trang|thanh ?toan|cong ?no")
 
 
 def vietnamese(typed):
@@ -285,8 +308,8 @@ class Lookup:
     """One call of the tool."""
 
     def __init__(self, db, tables, args, ctx):
-        self.db, self.args, self.ctx, self.notes, self.careful, self.meant = db, args, ctx, [], "", None
-        self.dots = vietnamese(getattr(ctx, "typed_text", ""))
+        self.db, self.args, self.ctx, self.notes, self.careful, self.meant, self.conditions = db, args, ctx, [], "", None, []
+        self.dots, self.asked = vietnamese(getattr(ctx, "typed_text", "")), _question.last(ctx)
         if m := MEASURE.fullmatch(str(args.get("across") or "")):
             args = {**args, "across": None, "column": args.get("column") or m[1]}
         if m := MEASURE.fullmatch(str(args.get("column") or "")):
@@ -294,12 +317,16 @@ class Lookup:
         if args.get("across") and args["across"] == args.get("by"):
             args = {**args, "across": None}
         self.args = args
+        self.source = source = Source(pick(tables, args.get("table")), tables)
+        if args["operation"] == "top" and args.get("by") in (None, "") and (grouping := self.best_of(args)):
+            args = {**args, **grouping, "function": args.get("function") or "sum"}
+            self.notes.append(f"added up for each {grouping.get('period') or grouping['by']}. For single rows of {source.name}, use operation rows")
         if args["operation"] in ("top", "total") and args.get("by") not in (None, ""):     # the best products, not the largest line of a bill
             self.args = args = {**args, "operation": "group"}
-        self.source = source = Source(pick(tables, args.get("table")), tables)
+        if args["operation"] == "group" and (period := self.calendar(args.get("by"))):
+            self.args = args = {**args, "by": period[0], "period": args.get("period") or period[1]}
         self.select = Select(source)
-        self.conditions = []
-        if where := self.whole(unjoined(linked(str(args.get("where") or "").strip()), tables)):
+        if where := self.whole(unjoined(linked(dated(str(args.get("where") or "").strip())), tables)):
             try:
                 self.conditions = parse_where(source, tidy(source.plain(where)))
             except ValueError as exc:
@@ -307,8 +334,11 @@ class Lookup:
             for condition in self.conditions:
                 self.select.add(*condition)
         self.where = f" where {where}" if self.conditions else ""
+        self.settle(args)
         if args["operation"] == "group" and args.get("by") in (None, ""):
-            self.args = args = {**args, "by": self.grouping(args)}
+            by = self.grouping(args)
+            # "group" with only a figure and a filter, such as the revenue of one quarter, is a total
+            self.args = args = {**args, "by": by} if by else {**args, "operation": "total", "limit": None}
         if args.get("across") and args.get("column") in (None, "", "*"):
             with suppress(ValueError):      # side by side are Paid and Unpaid, not a hundred amounts
                 if self.amounts([source.find(args["across"])]):
@@ -323,27 +353,71 @@ class Lookup:
                 raise ValueError(f'period is for group only. For one year or month, put it in where, such as "{self.source.header[dates[0]]} = {dt.date.today().year}"')
         self.limit = max(1, min(int(args.get("limit") or SHOWN), MOST))
         self.file = bool(args.get("excel"))
-        self.descending = args.get("order") != "asc"
+        self.descending = self.ranked(args)
+
+    def ranked(self, args):
+        """Whether the highest or the newest comes first."""
+        if args["operation"] == "rows" and args.get("column") in (None, ""):        # sorted by date
+            return (args.get("order") or ("asc" if _question.oldest(self.asked) else "desc")) != "asc"
+        i = self.source.find(args["column"]) if args["operation"] in ("rows", "top") and args.get("column") else None
+        return _question.ranked(self.asked, args.get("order"), args.get("limit"), time=i is not None and self.source.fields[i].column.kind == "date")
+
+    def best_of(self, args):
+        """What to add up the rows for: Products.Name when somebody asks which product sold most, for the lines of the orders. The
+        largest single line would be the wrong answer. None if the question is about the rows themselves."""
+        source = self.source
+        with suppress(ValueError):
+            i = source.find(args.get("column"))
+            c = source.fields[i].column
+            if i not in source.own() or c.kind != "number" or c.key or _question.rows(self.asked) or _question.rate(c.name):
+                return None
+            names = [[f.column.name] if f.column.kind == "text" and not f.column.key and not f.column.long else [] for f in source.fields]
+            for n, f in enumerate(source.fields):       # "which product" is Products.Name, or OrderLines.ProductId without such a name
+                table = source.by_id[f.path[-1].table] if f.path else None
+                link = None if f.path else next((source.by_id[x.table] for x in source.table.links if x.column == f.column.name), None)
+                if table and f.column == naming(table) or link and not naming(link):
+                    names[n].append((table or link).name)
+            found = _question.which(self.asked, [[source.table.name], *names])       # 0: "which order line" is a row itself
+            if found:
+                return dict(by=source.header[found - 1])
+            if found is None and (period := _question.period(self.asked)) and (dates := self.dates()):
+                return dict(by=source.header[dates[0]], period=period)
+
+    def calendar(self, by):
+        """(the date, the period) when a group is by "quarter" or YEAR(OrderDate), which is no column."""
+        by = str(by or "")
+        if m := CALENDAR.fullmatch(by):
+            return m[3], (m[1] or m[2]).lower()
+        period = PERIOD_NAMES.get(folded(by))
+        if period and folded(by) not in {folded(h) for h in self.source.header}:
+            return None, period
 
     def whole(self, where):
         """A filter that is only a year, a month or a quarter is about the date of the table."""
-        own = [i for i in self.source.own() if self.source.fields[i].column.kind == "date"]
-        return f"[{self.source.header[own[0]]}] = {where}" if own and (quarter(where) or _date_span(where)) else where
+        dates = self.dates()
+        return f"[{self.source.header[dates[0]]}] = {where}" if dates and (quarter(where) or _date_span(where)) else where
 
     def dates(self):
-        """The columns of the filter that hold dates, and then those of the table."""
+        """The columns of the filter that hold dates, and then those of the table. The lines of a bill have the bill's."""
         fields = self.source.fields
-        return [i for i in (*(c[0] for c in self.conditions), *self.source.own()) if fields[i].column.kind == "date"]
+        held = [i for i, f in enumerate(fields) if f.column.kind == "date"]
+        # Lines point to a product too, and that one's date is another matter. The bill is the one that points on to a customer.
+        linked = sorted(held, key=lambda i: (len(fields[i].path), not (fields[i].path and self.source.by_id[fields[i].path[-1].table].links)))
+        return [c[0] for c in self.conditions if c[0] in held] + ([i for i in held if i in self.source.own()] or linked)
 
     def grouping(self, args):
-        """The column to group by, when the model left it out: a date for a period, otherwise the first of columns."""
+        """The column to group by, when the model left it out: a date for a period, otherwise the first of columns. None for a total."""
         if args.get("period") and (found := self.dates()):
             return self.source.header[found[0]]
+        amount = args.get("column")
         for name in args.get("columns") or ():
             with suppress(ValueError):
                 column = self.source.fields[i := self.source.find(name)].column
                 if column.kind != "number" or column.key:
                     return self.source.header[i]
+                amount = name
+        if amount and self.conditions and not args.get("across"):
+            return None
         raise ValueError(f"by is missing: the column to group by. Columns: {', '.join(self.source.header[:40])}")
 
     def amounts(self, found):
@@ -378,6 +452,18 @@ class Lookup:
         text = self.select.shown(name)
         return f"CASE WHEN {text} IS NULL THEN CAST({shown} AS nvarchar(100)) ELSE CONCAT({text},N' (',{shown},N')') END", name
 
+    def namesakes(self, i):
+        """The number behind a name in a linked table: two customers called Nguyễn Văn An are two customers. None for any other column."""
+        path, column = self.source.fields[i]
+        if path and column == naming(self.source.by_id[path[-1].table]):
+            return next((n for n, f in enumerate(self.source.fields) if f.path == path and f.column.name == path[-1].key), None)
+
+    def apart(self, names):
+        """{Nguyễn Văn An (12): what to write}. The number is only needed where two have the same name."""
+        short = {n: n.rpartition(" (")[0] or n for n in names}
+        times = Counter(short.values())
+        return {n: s if times[s] == 1 else n for n, s in short.items()}
+
     def column(self, key, what=None):
         return self.source.find(self.args[key], what or key) if self.args.get(key) not in (None, "", "*") else None
 
@@ -393,7 +479,7 @@ class Lookup:
     def other_value(self):
         """Asked without accents about "can tho", the 4B once looked for Đà Nẵng. Says so when the question names another value."""
         typed = getattr(self.ctx, "typed_text", "")
-        words, last = (re.sub(r"\W+", " ", f" {folded(t)} ") for t in (typed, (typed.strip().splitlines() or [""])[-1]))
+        words, last = (re.sub(r"\W+", " ", f" {folded(t)} ") for t in (typed, self.asked))
         for i, op, value in self.conditions:
             values = self.source.fields[i].column.values
             if op == "=" and f" {folded(cleaned(value))} " not in words and folded(cleaned(value)) in {folded(v) for v in values}:
@@ -402,8 +488,7 @@ class Lookup:
 
     def file_hint(self):
         """The 4B wrote a table of 40 rows into make_file itself, which took it more than ten minutes."""
-        last = (getattr(self.ctx, "typed_text", "").strip().splitlines() or [""])[-1]
-        if not self.file and self.args["operation"] in ("group", "top", "rows") and EXCEL.search(last):
+        if not self.file and self.args["operation"] in ("group", "top", "rows") and EXCEL.search(self.asked):
             self.notes.append("for the Excel file, make this call again with excel: true. It saves every row, so don't use make_file")
 
     def run(self):
@@ -486,6 +571,8 @@ class Lookup:
 
     def measured(self, func, i):
         """The figure, the number of rows, and how many of them have a value."""
+        if func == "count_distinct" and (behind := self.namesakes(i)) is not None:
+            i = behind
         inner, outer = self.select.measure(func, i)
         return self.told(f"SELECT {outer},COUNT_BIG(*),COUNT_BIG(v) FROM (SELECT {inner} AS v{self.select.body()}) q")[0]
 
@@ -511,12 +598,34 @@ class Lookup:
     @property
     def owed(self):
         """Whether somebody asks for what is overdue or not paid yet."""
-        return bool(OWED.search((getattr(self.ctx, "typed_text", "").strip().splitlines() or [""])[-1]))
+        return bool(OWED.search(self.asked)) and not SENT.search(self.asked)
+
+    def settle(self, args):
+        """Leaves out what is paid when somebody asks for what is overdue or owed. Told that most bills are paid, small models
+        still gave the number of all of them."""
+        if not self.owed or args["operation"] == "describe":
+            return
+        for i in self.source.own():
+            column = self.source.fields[i].column
+            settled = ["yes"] if column.kind == "yes/no" and PAID.fullmatch(re.sub(r"[\W_]+", "", folded(column.name))) else [
+                v for v in column.values if SETTLED.fullmatch(folded(v))]
+            if settled:
+                name = self.source.header[i]
+                named = any(folded(str(args.get(k) or "")) == folded(name) for k in ("by", "across"))
+                if not named and i not in {c[0] for c in self.conditions} and (column.kind == "yes/no" or len(settled) < len(column.values)):
+                    for value in settled:
+                        self.conditions.append((i, "!=", value))
+                        self.select.add(i, "!=", value)
+                    left_out = " and ".join(f"{name} != {value}" for value in settled)
+                    self.where += f" and {left_out}" if self.where else f" where {left_out}"
+                    self.notes.append(f"the question is about what is not paid, so the rows with {name} {' or '.join(settled)} are left out")
+                return
 
     def status(self):
         """The column with the few states of a row, such as Paid and Unpaid, if the filter doesn't use it."""
         used = {c[0] for c in self.conditions}
-        return next((i for i in self.source.own() if 2 <= len(self.source.fields[i].column.values) <= 4 and i not in used), None)
+        return next((i for i in self.source.own() if 2 <= len((c := self.source.fields[i].column).values) <= 4 and i not in used
+                     and (not self.owed or STATE.search(folded(f"{c.name} {' '.join(c.values)}")))), None)
 
     def shares(self, always):
         """The rows by their status, if there is one. Asked for the overdue bills, small models forget that most are paid.
@@ -551,26 +660,30 @@ class Lookup:
         counted = f"rows of {self.source.name}"
         what = f"{func} of {self.source.header[i]}" if i is not None else counted
         title = self.source.header[by] + (f" ({period})" if period else "")
-        label, named = (self.select.period(by, period), None) if period else self.label(by)
+        behind = None if period else self.namesakes(by)
+        label, named = (self.select.period(by, period), None) if period else self.label(by if behind is None else behind)
         keys = f"{label} AS k"
         key_column = None if period or named is not None else self.source.fields[by].column
 
         def name(v):
             return self.say(v, key_column and key_column._replace(key=True)) or "(empty)"
         if across is not None:
-            return self.pivot(keys, across, inner, outer, func, i, title, name, period)
-        # By time, the newest periods in their order. Otherwise the largest first, or the smallest.
-        time = bool(period) and self.args.get("order") != "desc"
-        order = "k DESC" if time else f"f {'DESC' if self.descending else 'ASC'}, k"
-        top = IN_FILE if self.file else self.limit
+            return self.pivot(keys, across, inner, outer, func, i, title, name, period, behind is not None)
+        order = "f DESC, k" if self.descending else f"CASE WHEN {outer} IS NULL THEN 1 ELSE 0 END, f, k"
+        top = IN_FILE if self.file or period else self.limit
         every = "SUM(SUM(v)) OVER()" if func == "sum" else "NULL"
         rows = self.told(f"SELECT TOP ({top}) k,{outer} AS f,COUNT_BIG(*),COUNT_BIG(*) OVER(),SUM(COUNT_BIG(*)) OVER(),{every}"
                          f" FROM (SELECT {keys},{inner} AS v{self.select.body()}) q GROUP BY k ORDER BY {order}")
         if not rows:
             return self.nothing()
-        rows = rows[::-1] if time else rows
         groups, count, total = rows[0][3], rows[0][4], rows[0][5]
-        shown = rows[-self.limit:] if time else rows[:self.limit]
+        if behind is not None:
+            plain = self.apart([r[0] for r in rows if r[0]])
+            rows = [(plain.get(r[0]), *r[1:]) for r in rows]
+        shown = rows[:self.limit]
+        if period:
+            rows, shown, notes = _question.arrange(rows, self.asked, self.args, period)
+            self.notes += notes
         if self.file:
             self.save([title, what, counted], [[name(r[0]), cell_of(r[1]), r[2]] for r in rows], groups)
         self.cut_off(by, period)
@@ -601,7 +714,7 @@ class Lookup:
                 name = {"month": f"{inside:%Y-%m}", "quarter": f"{inside.year}-Q{(inside.month + 2) // 3}", "year": f"{inside.year}"}[period]
                 self.notes.append(f"{name} isn't whole, because of where {self.source.header[i]} {op} {value}. For all of it, write {name} there")
 
-    def pivot(self, keys, across, inner, outer, func, i, title, name, period):
+    def pivot(self, keys, across, inner, outer, func, i, title, name, period, people):
         side, named = self.label(across)
         parts = f"(SELECT {keys},{side} AS a,{inner} AS v{self.select.body()}) q"
         found = [a for a, in self.rows(f"SELECT DISTINCT TOP ({ACROSS + 1}) a FROM {parts} ORDER BY a")]
@@ -612,22 +725,24 @@ class Lookup:
         rows = self.told(f"SELECT TOP ({IN_FILE}) k,a,GROUPING(a),{outer},COUNT_BIG(*) FROM {parts} GROUP BY GROUPING SETS ((k,a),(k)) ORDER BY k")
         if len(rows) == IN_FILE:
             raise ValueError("too many groups. Filter them in where")
-        column, time = None if named is not None else self.source.fields[across].column, bool(period) and self.args.get("order") != "desc"
+        column = None if named is not None else self.source.fields[across].column
         heads, lines, count = [self.say(a, column) or "(empty)" for a in found], {}, 0
         for k, a, together, value, n in rows:
             line = lines.setdefault(name(k), {})
             line["All" if together else self.say(a, column) or "(empty)"] = value
             count += n if together else 0
-        order = sorted(lines.items(), key=lambda x: (x[1]["All"] is not None, x[1]["All"] or 0), reverse=self.descending) \
-            if not time else list(lines.items())
-        shown = order[-self.limit:] if time else order[:self.limit]
+        order, shown, notes = _question.arrange([(k, line["All"], line) for k, line in lines.items()], self.asked, self.args, period)
+        self.notes += notes
+        if people:
+            plain = self.apart(list(lines))
+            order, shown = ([(plain[k], *more) for k, *more in some] for some in (order, shown))
         columns = [title, *heads, "All"]
         if self.file:
-            self.save(columns, [[k, *(cell_of(line.get(h)) for h in columns[1:])] for k, line in order], len(order))
+            self.save(columns, [[k, *(cell_of(line.get(h)) for h in columns[1:])] for k, _, line in order], len(order))
         if len(order) > len(shown):
             self.notes.append(f"showing {len(shown)} of {self.many(len(order))} groups")
         what = f"{func} of {self.source.header[i]}" if i is not None else "number of rows"
-        return f"{self.head(count)}\n\n" + md_table(columns, [[k, *(self.figure(func, i, line.get(h)) for h in columns[1:])] for k, line in shown]) + f"\n\n(values: {what})"
+        return f"{self.head(count)}\n\n" + md_table(columns, [[k, *(self.figure(func, i, line.get(h)) for h in columns[1:])] for k, _, line in shown]) + f"\n\n(values: {what})"
 
     def top(self):
         if self.args.get("column") in (None, ""):

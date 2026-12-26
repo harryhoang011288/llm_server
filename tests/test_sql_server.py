@@ -308,13 +308,17 @@ class Sent:
         return [(None, 1, 1)] if ",COUNT_BIG(*),COUNT_BIG(v) FROM (" in sql else [(0,)] if sql.startswith("SELECT COUNT_BIG(CASE") else []
 
 
-def looked_up(**args):
+def looked_up(asked="", tables=(), **args):
     db = Sent()
-    lookup = sql_lookup.Lookup(db, [NAMED_CUSTOMERS, ORDERS], args, None)
+    lookup = sql_lookup.Lookup(db, tables or [NAMED_CUSTOMERS, ORDERS], args, ToolContext(None, None, asked) if asked else None)
     return lookup, lookup.run(), db.sql
 
 
 NAMED_CUSTOMERS = CUSTOMERS._replace(columns=(*CUSTOMERS.columns, Column("TenKH", "nvarchar")))
+PRODUCTS = Table("dbo", "SanPham", (Column("MaSP", "int", key=True), Column("TenSP", "nvarchar"), Column("DonGia", "money"), Column("NgayNhap", "date")))
+LINES = Table("dbo", "OrderLines", (Column("LineId", "int", key=True), Column("OrderId", "int", key=True), Column("MaSP", "int", key=True), Column("Quantity", "int"),
+                                    Column("Price", "money")), (Link("OrderId", "dbo.Orders", "OrderId"), Link("MaSP", "dbo.SanPham", "MaSP")))
+SHOP = [NAMED_CUSTOMERS, LINES, ORDERS, PRODUCTS]
 
 
 @pytest.mark.parametrize("args", [dict(columns=["OrderId", "Total"], function="sum"), dict(columns=["Total"]), dict(function="sum"), dict(column="Total")])
@@ -333,6 +337,68 @@ def test_a_period_is_not_dropped():
 def test_the_best_of_a_group_is_a_group(operation):
     """Asked for the product that sells best, the 4B wrote top with by, and got the largest single line."""
     assert "GROUP BY k ORDER BY f DESC" in looked_up(operation=operation, table="Orders", by="CustomerId", column="Total", limit=1)[2][0]
+
+
+@pytest.mark.parametrize("asked,column,by", [
+    ("Sản phẩm nào bán chạy nhất?", "Quantity", "SanPham.TenSP"), ("Which order line is the largest?", "Quantity", None), ("What was the largest order?", "Quantity", None),
+    ("Which sản phẩm costs most?", "Price", None), ("Which customers buy most?", "Quantity", "Customers.TenKH"), ("Which city buys most?", "Quantity", "City"),
+    ("Tháng nào bán chạy nhất?", "Quantity", "Orders.OrderDate"), ("Show the 5 largest", "Quantity", None), ("", "Quantity", None)])
+def test_the_best_product_is_not_the_largest_line(asked, column, by):
+    lookup, text, sql = looked_up(asked, SHOP, operation="top", table="OrderLines", column=column, limit=1)
+    assert lookup.args["operation"] == ("group" if by else "top") and (not by or lookup.args["by"].endswith(by) and "SUM(v)" in sql[0] and "added up for each" in text)
+
+
+@pytest.mark.parametrize("asked,args,order", [
+    ("Which product sold least?", dict(limit=1), "ELSE 0 END, f, k"), ("Which product sold least?", dict(order="desc", limit=1), "ELSE 0 END, f, k"),
+    ("Sản phẩm bán ít nhất?", dict(order="desc"), "f DESC, k"), ("Which product sold most?", dict(order="asc", limit=3), "f DESC, k"), ("By product", dict(order="asc"), "ELSE 0 END, f, k")])
+def test_the_lowest_comes_first_when_asked_for(asked, args, order):
+    assert looked_up(asked, SHOP, operation="group", table="OrderLines", by="SanPham.TenSP", column="Quantity", **args)[2][0].endswith(order)
+
+
+def test_lines_have_the_date_of_their_order():
+    for args in (dict(where="2026"), dict(where="quý 2 2026")):
+        lookup, _, sql = looked_up("", SHOP, operation="total", table="OrderLines", column="Quantity", **args)
+        assert lookup.source.header[lookup.conditions[0][0]] == "Orders.OrderDate" and "JOIN [dbo].[Orders]" in sql[0]       # not the day a product came in
+    assert looked_up("", SHOP, operation="group", table="OrderLines", column="Quantity", period="month")[0].args["by"] == "Orders.OrderDate"
+
+
+@pytest.mark.parametrize("by,period", [("quarter", "quarter"), ("Tháng", "month"), ("YEAR(OrderDate)", "year"), ("DATEPART(quarter, OrderDate)", "quarter")])
+def test_a_group_by_a_part_of_a_date(by, period):
+    assert {k: looked_up(operation="group", table="Orders", by=by, column="Total")[0].args[k] for k in ("by", "period")} == dict(by="OrderDate", period=period)
+
+
+@pytest.mark.parametrize("where,sent", [
+    ("YEAR(OrderDate) = 2026 AND MONTH(OrderDate) = 3", "OrderDate= 2026 AND OrderDate = 2026-03"), ("month([OrderDate]) = '12' and year([OrderDate]) = 2025", "[OrderDate] = 2025-12 and [OrderDate]= 2025"),
+    ("YEAR(OrderDate) in (2025, 2026)", "OrderDate in (2025, 2026)"), ("City = 'Year (new)'", "City = 'Year (new)'")])
+def test_parts_of_a_date_in_a_filter(where, sent):
+    assert sql_lookup.dated(where).replace(" ", "") == sent.replace(" ", "")
+    if "Year (new)" not in where:
+        assert looked_up(operation="total", table="Orders", where=where)[2]
+
+
+def test_customers_with_the_same_name_stay_apart():
+    lookup, _, sql = looked_up("", SHOP, operation="group", table="Orders", by="Customers.TenKH", column="Total")
+    assert "CONCAT(CAST(t1.[TenKH] AS nvarchar(4000)),N' (',t1.[CustomerId],N')')" in sql[0]
+    assert lookup.apart(["An (1)", "An (12)", "Bình (3)", "4"]) == {"An (1)": "An (1)", "An (12)": "An (12)", "Bình (3)": "Bình", "4": "4"}
+    assert "COUNT_BIG(DISTINCT v)" in (one := looked_up("", SHOP, operation="total", table="Orders", column="Customers.TenKH", function="count_distinct")[2][0]) and "CustomerId] AS v" in one
+    assert "CONCAT" not in looked_up("", SHOP, operation="group", table="Orders", by="Customers.City", column="Total")[2][0]
+
+
+@pytest.mark.parametrize("asked,columns,where,left_out", [
+    ("Which customer owes us most?", [("Paid", "bit", ())], "", "Paid != yes"), ("How many bills are overdue?", [("State", "nvarchar", ("Paid", "Open"))], "", "State != Paid"),
+    ("Có bao nhiêu hóa đơn quá hạn?", [("TrangThai", "nvarchar", ("Đã thanh toán", "Chưa thanh toán"))], "2026", "TrangThai != Đã thanh toán"),
+    ("Which bills are overdue?", [("State", "nvarchar", ("Paid", "Open"))], "State = Paid", ""), ("Which orders are overdue for delivery?", [("Paid", "bit", ())], "", ""),
+    ("How many bills are paid?", [("Paid", "bit", ())], "", ""), ("How many bills are overdue?", [("Color", "nvarchar", ("Red", "Blue"))], "", "")])
+def test_what_is_paid_is_not_overdue(asked, columns, where, left_out):
+    """Told that most of the bills are paid, the 4B still gave the number of all of them."""
+    bills = Table("dbo", "Bills", (Column("BillId", "int", key=True), Column("Day", "date"), Column("Total", "money"), *(Column(n, kind, values=values) for n, kind, values in columns)))
+    lookup, text, _ = looked_up(asked, [bills], operation="total", table="Bills", where=where)
+    assert (left_out in lookup.where and f"the rows with {left_out.replace('!= ', '')} are left out" in text) if left_out else "!=" not in lookup.where
+
+
+def test_a_group_with_nothing_to_group_by_is_a_total():
+    lookup, text, _ = looked_up(operation="group", table="Orders", function="sum", columns=["Total"], where="OrderDate >= '2026-04-01' and OrderDate <= '2026-06-30'")
+    assert lookup.args["operation"] == "total" and "sum of Total: **none**" in text
 
 
 def test_an_amount_has_no_currency():

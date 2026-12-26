@@ -20,7 +20,7 @@ import re
 import statistics
 
 from llmserver.raw_files import MAX_FILE_BYTES, MAX_FILE_MB, check_zip, decode_text
-from office_tools import _area, _dates, _details, _numbers, _xlsx
+from office_tools import _area, _dates, _details, _numbers, _question, _xlsx
 from office_tools._order import letters
 
 MAX_ROWS = 500_000
@@ -605,6 +605,27 @@ def md_table(header, rows):
 
 # ------------------------------------------------------------------ operations
 
+def _best_of(question, t, rows, args):
+    """What to add up the rows for, when the call asks for the single largest ones but the question for the best product or
+    month. None if it's about the rows themselves."""
+    if args.get("by"):
+        return dict(by=args["by"], function=args.get("function") or "sum")
+    column = find_col(t, args.get("column"), "column to sort by")
+    if _question.rows(question) or _question.rate(t.header[column]) or _col_type([r[column] for r in rows]) != "number":
+        return None
+    kinds = {i: _col_type([r[i] for r in rows]) for i in range(len(t.header)) if i != column}
+    names = [[h] if kinds.get(i, "number") != "number" else [] for i, h in enumerate(t.header)]
+    found, period = _question.which(question, names), _question.period(question)
+    if found is None and period:
+        found = next((i for i, kind in kinds.items() if kind == "date"), None)
+    if found is None:
+        return None
+    period = period if kinds[found] == "date" else None
+    groups = {_period(r[found], period) if period else _text(r[found]) for r in rows}
+    if len(groups) < len(rows):       # Otherwise every row is a product of its own
+        return dict(by=t.header[found], period=period, function=args.get("function") or "sum")
+
+
 def analyze(args, ctx):
     op = str(args.get("operation") or "describe").lower().strip()
     t = load_table(ctx, args.get("file"), args.get("sheet"),args.get("range"),int(args.get("header_rows",1)))
@@ -616,11 +637,14 @@ def analyze(args, ctx):
         t.rows, t.note = data, "; ".join(filter(None, (_details.note(totals, t.header), t.note)))
     rows = apply_where(t, conds)
     limit = max(1, min(int(args.get("limit") or (20 if op != "rows" else 30)), 100))
-    desc = str(args.get("order") or "desc").lower() != "asc"
     where_txt = f" where {args.get('where')}" if conds else ""
     head = f"{t.file}" + (f", sheet {t.sheet}" if t.sheet else "") + \
            f": {len(t.rows):,} rows" + (f", {len(rows):,} match{where_txt}" if conds else "")
     notes, read = [], [c for c, _, _ in conds]  # read: the columns this result comes from
+    question = _question.last(ctx)
+    if op == "top" and (grouping := _best_of(question, t, rows, args)):
+        op, args = "group", {**args, **grouping}
+        notes.append(f"added up for each {args.get('period') or args['by']}. For single rows, use operation rows with this column")
 
     if op == "describe":
         read += range(len(t.header))
@@ -683,11 +707,8 @@ def analyze(args, ctx):
         if across is None:
             res = [(k, aggregate([r[col] for r in g] if col is not None else [1] * len(g), func), len(g))
                    for k, g in groups.items()]
-            if period:
-                res.sort(key=lambda x: x[0], reverse=False if not args.get("order") else desc)
-            else:
-                res.sort(key=lambda x: (x[1] is None, -(x[1] or 0) if desc else (x[1] or 0)))
-            shown = res[:limit] if not period else res[-limit:] if len(res) > limit and not args.get("order") else res[:limit]
+            _, shown, more = _question.arrange(res, question, args, period)
+            notes += more
             vname = f"{func} of {t.header[col]}" if col is not None else "rows"
             text = head + "\n\n" + md_table([t.header[by] + (f" ({period})" if period else ""), vname, "rows"],
                                             [[k, _fmt(v), f"{n:,}"] for k, v, n in shown])
@@ -709,10 +730,10 @@ def analyze(args, ctx):
                     cells.append(v)
                 tot = aggregate([r[col] for r in g] if col is not None else [1] * len(g), func)
                 body.append((k, cells, tot))
-            body.sort(key=lambda x: x[0] if period else (-(x[2] or 0) if desc else (x[2] or 0)))
-            shown = body[:limit]
+            _, shown, more = _question.arrange([(k, tot, cells) for k, cells, tot in body], question, args, period)
+            notes += more
             text = head + "\n\n" + md_table([t.header[by]] + cols + ["All"],
-                                            [[k] + [_fmt(v) for v in cells] + [_fmt(tot)] for k, cells, tot in shown])
+                                            [[k] + [_fmt(v) for v in cells] + [_fmt(tot)] for k, tot, cells in shown])
             text += f"\n\n(values: {func} of {t.header[col] if col is not None else 'rows'})"
             if len(body) > len(shown):
                 notes.append(f"showing {len(shown)} of {len(body):,} rows of the pivot")
@@ -724,6 +745,7 @@ def analyze(args, ctx):
             if col not in cols:
                 cols = [col] + cols[:7]
             ct = _col_type([r[col] for r in rows])
+            desc = _question.ranked(question, args.get("order"), args.get("limit"), time=ct == "date")
             if ct == "number":
                 sel = sorted([r for r in rows if _num(r[col]) is not None], key=lambda r: _num(r[col]), reverse=desc)
             else:
