@@ -13,17 +13,19 @@ Standard library only: the installer runs this file by itself.
 """
 import errno
 import json
+import math
 import os
 import secrets
 import selectors
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from multiprocessing.connection import Client, Listener
 
-FINISH_REPLIES = 60     # seconds running replies get before the installer stops the old server
+FINISH_REPLIES = 12     # defer the update if work is still running, leaving room for a restart
 OFFER_WITHIN = 5        # an older version, or none, never answers
 HOLD_AT_MOST = 600
 ERRORS = (OSError, EOFError, ValueError, KeyError)  # AuthenticationError isn't an OSError: see connect()
@@ -61,10 +63,11 @@ class Door:
     Not asyncio's own server: Windows ties a listening socket for good to the first event loop that uses
     it, so the next server process could never accept from it."""
 
-    def __init__(self, sockets, protocol, loop):
+    def __init__(self, sockets, protocol, loop, paused=False):
         self.sockets, self.protocol, self.loop = sockets, protocol, loop
         self.thread, self.closed = None, False
-        self.open()
+        if not paused:
+            self.open()
 
     def open(self):
         if self.closed:
@@ -130,8 +133,8 @@ def read(logs):
 
 
 def write(logs, note):
-    tmp = path_of(logs) + ".tmp"
-    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+    fd, tmp = tempfile.mkstemp(dir=logs)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(note, f)
     for attempt in range(40):
         try:
@@ -146,7 +149,8 @@ def write(logs, note):
 def connect(note):
     from multiprocessing import AuthenticationError
     try:
-        return Client(note["address"], authkey=bytes.fromhex(note["key"]))
+        address = note["address"]
+        return Client(tuple(address) if isinstance(address, list) else address, authkey=bytes.fromhex(note["key"]))
     except AuthenticationError as e:
         raise OSError(str(e)) from e
 
@@ -192,25 +196,40 @@ def offer(logs, door, idle, changed, engines=lambda pid: {}):
     if the helper is gone and this server accepts again. `engines(pid)`: what the helper, that process, gets to
     keep the engines (takeover.py). Runs in its own thread."""
     given = False
+    step = "contact the installer"
     try:
         note = read(logs)
+        if os.name == "nt" and note.get("launch"):
+            step = "start the service's listener helper"
+            note = service_listener(logs, note)
         with connect(note) as conn:
-            say(conn, verb="offer", count=len(door.sockets), **engines(note["pid"]))
+            step = "share the listening sockets"
+            kept = {} if note.get("service") else engines(note["pid"])
+            say(conn, verb="offer", count=len(door.sockets), drain=True, **kept)
             send_sockets(conn, door.sockets, note["pid"])
+            step = "confirm the socket transfer"
             hear(conn)
             door.pause()
             given = True
             changed(True)
-            end = time.monotonic() + FINISH_REPLIES
-            while time.monotonic() < end and not idle():
-                time.sleep(0.25)
+            end = time.monotonic() + note.get("seconds", FINISH_REPLIES)
+            while not idle():
+                if time.monotonic() >= end:
+                    say(conn, idle=False)
+                    return
+                if conn.poll(0.1):  # installer cancelled during drain
+                    return
             say(conn, idle=True)
-            hear(conn)  # nothing comes: this ends with the helper, or with this server
-    except ERRORS:
-        pass
-    if given:
-        changed(False)
-        door.open()
+            hear(conn)
+    except (*ERRORS, subprocess.SubprocessError) as exc:
+        if not given:
+            # Never log the note or the authentication key.
+            reason = getattr(exc, "winerror", None) or getattr(exc, "errno", None) or type(exc).__name__
+            print(f"Update could not {step} ({reason}). Still serving requests.", file=sys.stderr, flush=True)
+    finally:
+        if given:
+            changed(False)
+            door.open()
 
 
 def take(logs, host, ports):
@@ -230,6 +249,13 @@ def take(logs, host, ports):
         s.close()
     release(logs)
     return None
+
+
+def checked(note, ready):
+    """The candidate reports over the private channel, while callers still wait."""
+    with connect(note) as conn:
+        say(conn, verb="checked", pid=os.getpid(), ready=ready)
+        return hear(conn).get("ok")
 
 
 def take_engines(logs):
@@ -271,6 +297,19 @@ def listen(host, port):
 
 
 # ------------------------------------------------------------------ the installer's side
+def timing():
+    """Reserve time for replacing the process and for one full rollback."""
+    timeout = float(os.environ.get("LLM_UPDATE_CLIENT_TIMEOUT", 60))
+    restart = float(os.environ.get("LLM_UPDATE_START_SECONDS", 20))
+    drain = float(os.environ.get("LLM_UPDATE_DRAIN_SECONDS", FINISH_REPLIES))
+    if not (0 < timeout <= HOLD_AT_MOST and 0 < restart and 0 <= drain and math.isfinite(drain)):
+        raise ValueError("Invalid update time limits")
+    available = timeout - 2 * restart - 2
+    if available <= 0:
+        raise ValueError("Insufficient time for a restart and rollback within the client timeout")
+    return min(available, drain), timeout, restart
+
+
 def alive(pid):
     if os.name != "nt":
         try:
@@ -292,20 +331,67 @@ def alive(pid):
         k32.CloseHandle(ctypes.c_void_p(handle))
 
 
-def keep(logs, installer, name):
+def service_listener(logs, note):
+    """Have Windows create the socket holder under the service's own account.
+    The service can share Winsock listeners with that account, but not with
+    the installing administrator. The short launcher exits before service stop.
+    """
+    subprocess.run([sys.executable, "-I", os.path.abspath(__file__), "launch", logs, note["name"]],
+                   check=True, timeout=OFFER_WITHIN, cwd=logs, creationflags=subprocess.CREATE_NO_WINDOW)
+    end = time.monotonic() + OFFER_WITHIN
+    while time.monotonic() < end:
+        current = read(logs)
+        if current.get("name") == note["name"] and not current.get("launch"):
+            return current
+        time.sleep(0.05)
+    raise TimeoutError("No listener from the Windows service")
+
+
+def service_keep(logs, name):
+    """The installer watches its own PowerShell process. We watch that connection."""
+    request = read(logs)
+    if request.get("name") != name or not request.get("launch"):
+        return
+    with connect(request) as guard:
+        say(guard, verb="guard")
+        limits = hear(guard)["limits"]
+        keep(logs, None, name, service=True, guard=guard, limits=limits)
+
+
+def keep(logs, installer, name, service=False, guard=None, limits=None):
     """The helper process: holds the port until released, the installer is gone or the time is up."""
     sockets, lock, ends = [], threading.Lock(), [time.monotonic() + OFFER_WITHIN]
     kept = {"job": None, "engines": []}     # the engines go on as long as this process has their job
     key = secrets.token_bytes(32)
-    listener = Listener(authkey=key, backlog=8)
-    note = {"address": listener.address, "key": key.hex(), "pid": os.getpid(), "name": name, "held": False, "idle": False}
+    # PrivateTmp hides the installer's /tmp from systemd. On Windows a service
+    # account cannot open the installing administrator's default named pipe.
+    address = None
+    if service:
+        if os.name == "nt":
+            address = ("127.0.0.1", 0)
+        else:
+            if os.getuid() == 0:
+                import pwd
+                user = pwd.getpwnam("llmserver")
+                os.setgroups([])
+                os.setgid(user.pw_gid)
+                os.setuid(user.pw_uid)
+            address = "\0llmserver-" + name
+    listener = Listener(address, authkey=key, backlog=8)
+    seconds, timeout, restart = limits or timing()
+    address = listener.address.decode() if isinstance(listener.address, bytes) else listener.address
+    note = {"address": address, "key": key.hex(), "pid": os.getpid(), "name": name, "held": False,
+            "service": service, "seconds": seconds, "idle": False}
+    if service and os.name == "nt" and guard is None:
+        # The administrator monitors cancellation. Only the service holds sockets.
+        note["launch"] = True
     write(logs, note)
 
     def end():
         with lock:
             try:
                 listener.close()
-                if os.name != "nt":
+                if os.name != "nt" and not service:
                     os.rmdir(os.path.dirname(note["address"]))  # its temporary folder
             except OSError:
                 pass
@@ -318,36 +404,67 @@ def keep(logs, installer, name):
                 os._exit(0)
 
     def watch():
-        while time.monotonic() < ends[0] and alive(installer):
-            time.sleep(0.5)
-        end()
+        try:
+            while time.monotonic() < ends[0] and (not guard.poll() if guard is not None else alive(installer)):
+                time.sleep(0.5)
+        finally:
+            end()
 
     def talk(conn):
+        offering = False
         try:
             ask = hear(conn)
+            if note.get("launch"):
+                if ask["verb"] != "guard":
+                    return
+                ends[0] = time.monotonic() + HOLD_AT_MOST + seconds + OFFER_WITHIN
+                try:
+                    say(conn, limits=[seconds, timeout, restart])
+                    hear(conn)  # the service helper closes this connection when it exits
+                finally:
+                    end()
             if ask["verb"] == "offer":
                 got = receive_sockets(conn, ask["count"])
+                if not ask.get("drain"):
+                    # Old servers reported idle even when their deadline expired.
+                    for sock in got:
+                        sock.close()
+                    return
                 with lock:
                     if sockets:
                         return
+                    offering = True
                     sockets.extend(got)
-                    ends[0] = time.monotonic() + HOLD_AT_MOST
-                    kept.update(job=ask.get("job"), engines=ask.get("engines") or [])
+                    ends[0] = time.monotonic() + seconds + 5
+                    if not service:
+                        kept.update(job=ask.get("job"), engines=ask.get("engines") or [])
                     note["held"], note["engines"] = True, [e["pid"] for e in kept["engines"]]
+                    note["deadline"] = time.monotonic() + timeout
+                    note["rollback_at"] = note["deadline"] - restart
                     write(logs, note)
                 say(conn, ok=True)
-                try:
-                    hear(conn)  # running replies are done (or the server is gone)
-                finally:
-                    with lock:
-                        note["idle"] = True
-                        write(logs, note)
+                if hear(conn).get("idle") is not True:
+                    return
+                with lock:
+                    ends[0] = time.monotonic() + HOLD_AT_MOST
+                    note["idle"] = True
+                    write(logs, note)
                 hear(conn)  # keeps the connection until that server ends
             elif ask["verb"] == "take":
+                with lock:
+                    note.update(candidate=ask["pid"], probe="loading")
+                    write(logs, note)
                 say(conn, count=len(sockets))
                 send_sockets(conn, sockets, ask["pid"])
                 hear(conn)  # until it has them
-            elif ask["verb"] == "engines":
+            elif ask["verb"] == "checked":
+                with lock:
+                    if note.get("candidate") != ask["pid"]:
+                        return
+                    note["probe"] = "ready" if ask["ready"] else "failed"
+                    write(logs, note)
+                say(conn, ok=True)
+            elif ask["verb"] == "engines" and not service:
                 with lock:
                     job, engines = kept["job"], kept["engines"]
                     say(conn, job=give_handle(job, ask["pid"]) if job else None, engines=engines)
@@ -362,6 +479,8 @@ def keep(logs, installer, name):
             pass
         finally:
             conn.close()
+            if offering and not note["idle"]:
+                end()
 
     threading.Thread(target=watch, daemon=True).start()
     while True:
@@ -373,24 +492,41 @@ def keep(logs, installer, name):
         threading.Thread(target=talk, args=(conn,), daemon=True).start()
 
 
-def hold(logs, installer):
+def hold(logs, installer, service=False):
     """Starts the helper. True once it holds the port and running replies are done; False if the server can't
     hand it over (an older version, none running, or its model isn't working)."""
+    try:
+        timing()
+    except ValueError as exc:
+        print(f"    {exc}. Cannot switch a live installation.", flush=True)
+        return False
+    existing = read(logs)
+    if existing.get("held") and existing.get("pid") and alive(existing["pid"]):
+        return False
     group = ({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True})
     name = secrets.token_hex(8)
-    helper = subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "keep", logs, str(installer), name],
+    helper = subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "keep", logs, str(installer), name,
+                               "service" if service else "desktop"],
                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                               cwd=logs, **group)
-    told, started = False, time.monotonic()
+    told, started, seen = False, time.monotonic(), False
     while helper.poll() is None:
         note = read(logs)
-        if note.get("name") == name and note.get("held"):
+        if note.get("name") != name:
+            time.sleep(0.1)
+            continue
+        seen = True
+        if note.get("held"):
             if note.get("idle"):
                 return True
             if not told and time.monotonic() - started > 2:
-                print(f"    New requests wait. Letting running replies finish (up to {FINISH_REPLIES} seconds)...", flush=True)
+                print(f"    New requests wait. Letting running replies finish (up to {note['seconds']:g} seconds)...", flush=True)
                 told = True
         time.sleep(0.1)
+    if seen:
+        print("    No confirmed drain. See server.err.log for listener transfer errors.", flush=True)
+    elif helper.returncode:
+        print("    Could not start the listener helper. Check access to the logs folder.", flush=True)
     return False
 
 
@@ -406,8 +542,16 @@ def release(logs):
 if __name__ == "__main__":
     action, folder = sys.argv[1], os.path.abspath(sys.argv[2])
     if action == "keep":
-        keep(folder, int(sys.argv[3]), sys.argv[4])
+        keep(folder, int(sys.argv[3]), sys.argv[4], sys.argv[5] == "service")
+    elif action == "launch":
+        # Start a standalone helper with a fixed command under the same service
+        # identity. It must outlive the old WinSW service during the switch.
+        subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "service", folder, sys.argv[3]],
+                         creationflags=subprocess.CREATE_NO_WINDOW, cwd=folder, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    elif action == "service":
+        service_keep(folder, sys.argv[3])
     elif action == "hold":
-        sys.exit(0 if hold(folder, int(sys.argv[3])) else 1)
+        sys.exit(0 if hold(folder, int(sys.argv[3]), sys.argv[4:] == ["service"]) else 1)
     elif action == "release":
         release(folder)

@@ -164,7 +164,9 @@ class Measurements:
             "context_bypasses": scheduler.context_bypasses,
             "context_reserved": scheduler.reserved, "context_capacity": scheduler.capacity,
             "returning": len(scheduler._returning),
-            "waiting": scheduler.waiting, "limit": scheduler.limit,
+            "waiting": scheduler.waiting + scheduler.held, "limit": scheduler.limit,
+            "restart_waiting": scheduler.held,
+            "restart_oldest_seconds": (time.monotonic() - scheduler.restart.waiters[0].since if scheduler.held else 0),
             "others": [place.snapshot() for place in scheduler.others],
             "parallel": scheduler.parallel, "adaptive": monitor.adaptive, "gpu": monitor.gpu,
             "host": monitor.host.read(), "workers": workers.snapshot(),
@@ -189,6 +191,8 @@ def prometheus(snapshot):
 
     for key in ("uptime_seconds", "active", "inference_occupied", "parked", "waiting", "limit", "parallel", "embedding_waiting", "cache_ratio"):
         emit(key, snapshot[key])
+    for key in ("restart_waiting", "restart_oldest_seconds"):
+        emit(key, snapshot.get(key))
     for key in ("cache_hits", "measured_prompts", "cached_tokens", "measured_prompt_tokens"):
         emit(key + "_total", snapshot[key], "counter")
     for workload, counts in snapshot.get("cache_by_workload", {}).items():

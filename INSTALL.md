@@ -119,8 +119,59 @@ See the [Windows options](README.md#windows-one-file-installer-nvidia-gpu), [Lin
 
 **Moving from v1.0.0 to current source** changes the data format from 1 to 2 even though both report `app_version` 1.0.0. Check `app/DATA_FORMAT` in the installation folder. The first write converts each legacy chat. To go back, restore the verified pre-upgrade backup into a separate format 1 installation. Application rollback cannot reverse this conversion. Keep the format 2 data separately to preserve later changes.
 
+For a busy installation, pause new submissions upstream before upgrading. Wait for `/health` to
+show `status=ok`, `active=0` and `waiting=0`, including any running tools and background work.
+Keep new submissions paused until a short completion with the configured model succeeds.
+Resume gradually within your measured capacity. If the running version cannot confirm that work
+has finished, schedule a maintenance window and stop it manually after checking the queue.
+Do not automatically resubmit an interrupted stream or a tool call with an unknown result.
+
 1. The installer makes a [backup](README.md#backups) before updating; keep a copy of the whole backup folder off the machine. The server also backs up every day at 03:00 and keeps 14 (7 on a PC) by default. Model files are excluded.
 2. Download the desired release and verify it against that release's checksums. Rerun the installer in the original mode with the same program and data paths. Preserve explicit options such as forced CPU mode. The installer can update the engine as well as the app.
 3. Repeat the health and chat checks. If necessary, follow [application rollback](README.md#restoring-the-previous-application). Rollback needs a compatible previous version and does not restore data; `llm_server.py restore` does ([Backups](README.md#backups)). A first installation has no previous version to restore.
 
 **Settings → Check for updates** only compares numbered releases, not the newest build. You can also visit [Releases](https://github.com/harryhoang011288/llm_server/releases).
+
+### Live upgrade limits
+
+For a supported live upgrade, keep the installation mode, directories, host, ports and Caddy settings unchanged. The previous server must support an explicit drain acknowledgement. An **Update deferred** message means the installer stopped before replacing the running app. Check for active replies and tools. Retry when quiet. For an older server or a change of listeners, pause submissions, finish outstanding work and stop the old service in a maintenance window first.
+
+The installer keeps the listening sockets open through model startup and compatible rollback. A busy drain normally defers after 12 seconds. Set these environment variables on the installer process to reflect measured capacity on your machine.
+
+| Variable | Default in seconds | How to choose it |
+|---|---:|---|
+| `LLM_UPDATE_CLIENT_TIMEOUT` | 60 | Shortest client or upstream wait you support, up to 600 |
+| `LLM_UPDATE_START_SECONDS` | 20 | Conservative time for one stop, swap, startup and test completion, including backups |
+| `LLM_UPDATE_DRAIN_SECONDS` | 12 | How long to wait for accepted work before deferring |
+
+The installer reserves two startup intervals and two seconds of margin before allocating a drain interval. It defers if that leaves no time. During a switch it starts recovery early if the new model consumes the time reserved for rollback. Cold starts and rollbacks can still exceed estimates. Use a maintenance window when these times are unknown or a GPU cannot reload in time.
+
+Keep client concurrency bounded. The listener backlog is finite. The scheduler releases up to eight generation requests together immediately after a switch. Watch `restart_waiting`, `restart_oldest_seconds`, rejection counts and token latency at `/api/monitor`. Honor `Retry-After` on clear pre-generation rejections. A stream with an error or no finish reason is incomplete even if it includes `[DONE]`. For durable app runs, retain `Idempotency-Key` and reconnect with `Last-Event-ID`. Check run status before repeating any write.
+
+### Optional two-instance deployment
+
+Use this only for stateless chat inference with capacity for two models. Keep the regular installer for single-instance chat, documents and account history. The switch does not replicate state, quotas or tool effects. Never share writable databases, data folders or Office worker ports. Use two separately supervised replicas with distinct installation directories, API and proxy ports, loopback hosts, the same dedicated app key and matching access policy. Keep both warm while switching. Use a separate Caddy site managed by the operator.
+
+From the source checkout, run the following with paths to the two data directories and a separate routing directory. Keep the routing directory writable only by the operator and readable by Caddy. The generated snippet contains no credentials.
+
+```bash
+python tools/blue_green.py init --blue /srv/blue/data --green /srv/green/data --routes /srv/routes
+```
+
+Import `/srv/routes/inference.caddy` inside the dedicated Caddy site, validate the configuration and start that site. Only `/v1/models` and `/v1/chat/completions` are routed. The switch checks model identity, a completion and proxy authentication before changing a marker that Caddy reads per request. Existing connections stay with their previous upstream. To switch back, substitute `blue` for `green` as the first argument.
+
+```bash
+python tools/blue_green.py green --blue /srv/blue/data --green /srv/green/data --routes /srv/routes
+```
+
+Verify a completion through the public site. Leave the previous process available until its streams finish and the monitoring window passes. A switch never stops either process.
+
+### Release checks
+
+Exercise the generated installer on an isolated instance first. The following runs mixed streaming and JSON requests without retries during the specified update. Use a test installation with a real model, since this creates inference traffic and usage records.
+
+```bash
+python tools/check_continuity.py --port 8000 -- bash dist/install.sh --cpu --no-service
+```
+
+Before widening deployment, test the actual hardware and mode, including a failed model load, a busy server and recovery from a backup. Compare latency against the same traffic without an update. Stop rollout on interrupted accepted work, duplicate tool actions, failed recovery or missing data.

@@ -706,7 +706,7 @@ def test_installers_do_the_slow_work_before_they_stop_the_server():
     text = (ROOT / "windows" / "install.template.ps1").read_text(encoding="ascii")
     in_order(text[text.index("function Install-LLMServer {"):], "Read-EarlierConfig $earlierCfg", "Set-PrivateFolder $DataDir $owners", "Expand-Archive -Path $zip",
              "$python = Find-Python", '"get")', '"--try-staged"', "Select-Engine", "Get-Engine $pick", "Get-File $u $dest", "Get-File $EmbedUrl",
-             "Get-ServerParts $stage", '"--backup-running"', '"hold" $logsDir', '"--wait-idle"', "Stop-Running $stage -KeepEngines:($held -and -not (Test-Path $newEngine))", '"--backup-stopped"',
+             "Get-ServerParts $stage", '"--backup-running"', '"hold" $logsDir', '"--wait-idle"', "Stop-Running $stage -KeepEngines:($held -and -not $ServerMode -and -not (Test-Path $newEngine))", '"--backup-stopped"',
              '"--install-staged"', '(Join-Path $InstallDir "app\\packages.py"), "install")',
              "Switch-Engine $newEngine", "Write-Settings $venvPy", "Start-Supervisor", '"--wait-healthy"',
              "Undo-Update", '"--finish-staged"', '"release" $logsDir', "Creating shortcuts")
@@ -775,6 +775,9 @@ def test_packages_are_skipped_only_when_nothing_changed(tmp_path, monkeypatch, c
     if IS_WIN:
         have = have.replace("no-such-tray", "pillow")
     mod.REQUIREMENTS.write_text(have)
+    versions = {"fastapi": "1", "mcp": "1.30", "pillow": "10", "pip": "24.0"}
+    real_version = mod.importlib.metadata.version
+    monkeypatch.setattr(mod.importlib.metadata, "version", lambda name: versions[name] if name in versions else real_version(name))
     mod.CONSTRAINTS.write_text("fastapi==1\n")
     mod.install()
     assert calls == ["install"] and mod.current()
@@ -784,6 +787,8 @@ def test_packages_are_skipped_only_when_nothing_changed(tmp_path, monkeypatch, c
     mod.CONSTRAINTS.write_text("fastapi==2\n")
     assert not mod.current()                                             # the same list with a newer version
     mod.install()
+    assert not mod.current()  # installing was stubbed, the stamp alone cannot prove the version
+    versions["fastapi"] = "2"
     assert mod.current()
     mod.REQUIREMENTS.write_text(have + "httpx>=0.27\n")
     assert not mod.current()                                             # another list

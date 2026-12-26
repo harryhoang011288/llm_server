@@ -2488,8 +2488,10 @@ notes and the recent unsummarized turns are unchanged.
    repo (BF16, fallback F16) and the embedding model (all resumable; vision/embeddings failures
    are non-fatal); verify GGUF magic. On re-runs an existing configured model is kept (no
    download) unless `-ModelUrl` is given. Server mode also downloads Caddy and WinSW here.
-7. **Switch.** Back up the data (§6.6), take over the port (PC mode, below) or wait up to 30 s for
-   running replies (`rollback.py --wait-idle`), stop the server and tray (Caddy stays up), swap in the app, packages and engine by renaming; when switching to a separate
+7. **Switch.** Back up the data (§6.6), transfer the listening sockets and require an explicit confirmation
+   that accepted work has finished. When the server is offline, verify both an available API port and a free
+   supervisor lock. A busy or unverified installation defers before the stop. After confirmation, stop the
+   server and tray (Caddy stays up for an unchanged configuration), swap in the app, packages and engine by renaming. When switching to a separate
    data folder, move `config.json` and `accounts.db` there. Write `config.json`, read again because
    Settings may have changed meanwhile: `llm_server.py write-settings` (`llmserver/install_settings.py`, the same rules
    for both installers, values in `LLM_SET_*` variables) merges all existing keys; port/ctx/parallel from the command
@@ -2497,18 +2499,23 @@ notes and the recent unsummarized turns are unchanged.
    changes. Server mode adds `server_mode`, `proxy_port`,
    `public_url`, `domain`, `backup_*` and forces `host` to `127.0.0.1`. `-Password` (12+) sets the
    admin password; server mode asks for one interactively if none exists.
-   **The port stays open** in PC and Linux desktop mode (`llmserver/handover.py`): the installer starts a helper
-   (`handover.py hold`), which asks the running server through `logs/handover.json` (address and a one-time key) for a
-   copy of its listening socket (`socket.share` on Windows, `SCM_RIGHTS` elsewhere). The server stops accepting, answers
-   what it has with `Connection: close` for up to 60 s, and is stopped. New connections queue in the operating system
-   (about 200 on Windows) until the new server takes the socket at start. The helper keeps its copy until the installer
-   ends, so going back keeps the port too. If the installer disappears, the helper ends and the old server accepts
-   again. An older server, or one whose model doesn't work, doesn't hand over: then as before. The server accepts in a
-   thread of its own (`Door`): asyncio on Windows ties a listening socket to one process for good. It sets
-   `TCP_NODELAY`, or short replies wait 40 ms (asyncio does that only on sockets it made; the Office worker, which
-   gets its listening socket from the server, sets it too). Six clients sending constantly (small CPU model): no
-   failed request in four updates, longest wait 6.9 s; the update from a version without this refused 9. Not covered: requests a new version answers with "Model failed to load" before the
-   installer goes back, crashes and restarts outside an update.
+   **The port stays open** in both modes. The helper in `llmserver/handover.py` holds copies of the
+   listening sockets, including Caddy's upstream. It uses authenticated local IPC and transfers handles
+   with `socket.share` on Windows and `SCM_RIGHTS` on Linux. The Linux service helper runs as
+   `llmserver` and uses an abstract socket across systemd's private temporary directories. The Windows service
+   creates its own socket helper under its virtual account. The installer monitors cancellation
+   through an authenticated loopback connection, so Winsock never has to transfer a listener to
+   the administrator. Desktop mode uses a private pipe or Unix socket.
+   `Door.pause` finishes pending accepts. The server retires keep-alives and checks requests through final
+   delivery, durable runs and both schedulers. On timeout, incompatible protocol or lost contact before
+   acknowledgement, release the helper and keep the existing server. See [update limits](INSTALL.md#live-upgrade-limits).
+   New connections wait in the OS backlog. The replacement inherits the listeners but does not accept until
+   the configured engine produces a nonempty reply with a finish reason. The helper retains its copy during rollback.
+   When the listener resumes, `RestartQueue` applies owner rotation, admits at most eight workflows together
+   and waits at most 30 seconds. It starts for three seconds and stays active while callers are waiting.
+   Its capacity is twice the configured queue, capped at 128, with a 256 MiB estimated body limit.
+   Normal scheduler limits still apply. A disabled queue stays disabled. Monitor `restart_waiting` and
+   `restart_oldest_seconds` at `/api/monitor` or `/metrics`.
    **The model stays loaded** on a Windows PC (`llmserver/takeover.py`). With its sockets the old server gives the
    helper a handle to its engines' job object and says what each engine was started for. It then ends
    without closing them, `stop.ps1 -KeepEngines` spares them, and the new server asks the helper for them before it
@@ -2518,9 +2525,9 @@ notes and the recent unsummarized turns are unchanged.
    nobody has the job any more, so none stays behind if the installer, helper or new server dies. A new llama.cpp
    build always means a new load (its files are replaced), and so does going back after a failed switch. Not on Linux (the supervisor and systemd end
    the engines with the server) or in server mode. Qwen3.5 9B on a CPU, one client: longest wait 6.9 s instead of 13.3 s.
-8. Start: PC mode `supervise.py` directly; server mode `Install-ServerParts` (§15.5). If the server
-   worked before, wait until the new one is healthy with its model loaded (`--wait-healthy`: no page
-   for 60 s, or 10 bad answers in a row, is a failure; a model still loading after 5 min is not).
+8. Start the supervisor or system services. `--wait-healthy` checks the expected model and an actual completion.
+   A first start without a helper uses the local chat API. A model still loading at the deadline fails the check.
+   The installer retains recovery files until validation passes.
    **Any failure from step 7 on goes back**: `rollback.py --undo-staged` (app, engine, scripts,
    `config.json.before-update`), `packages.py restore`, start, and the installer ends with an error.
    If `DATA_FORMAT` changed, the backup made after the stop is restored too. No automatic return if the

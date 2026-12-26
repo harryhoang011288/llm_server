@@ -12,6 +12,26 @@ import pytest
 
 from conftest import FAKE_ENGINE, ROOT, free_port
 from llmserver import handover
+from tools import check_continuity
+
+
+def test_install_traffic_check_counts_partial_200_as_failure():
+    class Response(list):
+        status = 200
+
+    text = b'data: {"choices":[{"delta":{"content":"began"}}]}'
+    error = b'data: {"error":{"message":"Server shutting down"}}'
+    finish = b'data: {"choices":[{"finish_reason":"stop"}]}'
+    done = b'data: [DONE]'
+    for chunks in ([text, error, done], [text, done], [text, finish], [finish, done]):
+        with pytest.raises(ValueError):
+            check_continuity.completion(Response(chunks), True)
+    assert check_continuity.completion(Response([text, finish, done]), True)
+
+
+def test_install_traffic_check_does_not_hide_installer_failure(make_server):
+    s = make_server("--model", "echo")
+    assert check_continuity.run([sys.executable, "-c", "raise SystemExit(2)"], s.port, None) == 2
 
 
 def hold(server, installer=None):
@@ -73,6 +93,15 @@ def test_short_replies_do_not_wait(make_server):
         s.get("/health").raise_for_status()
         times.append(time.perf_counter() - start)
     assert sorted(times)[10] < 0.03, times
+
+
+def test_defer_when_a_rollback_would_exceed_the_client_timeout(monkeypatch):
+    monkeypatch.setenv("LLM_UPDATE_CLIENT_TIMEOUT", "42")
+    monkeypatch.setenv("LLM_UPDATE_START_SECONDS", "20")
+    with pytest.raises(ValueError, match="Insufficient"):
+        handover.timing()
+    monkeypatch.setenv("LLM_UPDATE_CLIENT_TIMEOUT", "46")
+    assert handover.timing() == (4, 46, 20)
 
 
 def test_no_request_fails_while_servers_are_replaced(make_server):
@@ -138,6 +167,43 @@ def test_without_a_server_the_installer_goes_on(tmp_path):
     (tmp_path / "logs/handover.json").write_text(json.dumps(
         {"address": "nowhere", "key": "00", "pid": 1, "name": "x", "held": True}))      # left by a crash
     assert handover.take(str(tmp_path / "logs"), "127.0.0.1", [free_port()]) is None
+
+
+@pytest.mark.parametrize("service", [False, True])
+def test_busy_upgrade_defers_and_resumes_without_stopping(make_server, monkeypatch, service):
+    from concurrent.futures import ThreadPoolExecutor
+    from tools.rollback import stopped
+    proxy = free_port()
+    extra = ["--proxy-port", proxy] if service else []
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", "--parallel", 1, *extra)
+    logs = s.dir / "logs"
+    monkeypatch.setenv("LLM_UPDATE_DRAIN_SECONDS", "0.25")
+
+    def ask(prompt, stream=False):
+        return httpx.post(s.url + "/v1/chat/completions", timeout=20,
+                          json={"messages": [{"role": "user", "content": prompt}], "stream": stream})
+
+    def until(field):
+        end = time.time() + 5
+        while not s.get("/health").json()[field]:
+            assert time.time() < end
+            time.sleep(0.05)
+
+    with ThreadPoolExecutor(2) as pool:
+        active = pool.submit(ask, "pause:3", True)
+        until("active")
+        queued = pool.submit(ask, "repeat:second")
+        until("waiting")
+        assert not handover.hold(str(logs), os.getpid(), service=service)
+        assert not stopped(s.port, logs)
+        assert s.get("/health").json()["engine_pid"] == s.health["engine_pid"]
+        reply = active.result()
+        assert reply.status_code == 200 and "started," in reply.text and "finished" in reply.text
+        assert "[DONE]" in reply.text and '"error"' not in reply.text
+        assert queued.result().json()["choices"][0]["message"]["content"].strip() == "second"
+    assert handover.hold(str(logs), os.getpid(), service=service)
+    release(s)
+    assert s.chat().status_code == 200
 
 
 def test_apps_wait_for_a_loading_model(make_server, tmp_path):

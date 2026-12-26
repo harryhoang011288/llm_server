@@ -3,9 +3,12 @@
 # Asks before deleting your data (settings, accounts, chats, models, knowledge base, backups).
 #   --yes-delete-data   delete the data too without asking
 set -uo pipefail
-DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P) || exit 1
 DATA="$DIR"
 [ -s "$DIR/data-dir.txt" ] && DATA=$(tr -d '\r\n' < "$DIR/data-dir.txt")
+[ -n "$DATA" ] || { echo "Empty data path. Check data-dir.txt." >&2; exit 1; }
+DATA=$(realpath -m -- "$DATA") || exit 1
+[ "$DIR" != / ] && [ "$DATA" != / ] || { echo "Refusing to remove files at the filesystem root." >&2; exit 1; }
 SERVER=0; [ -f "$DIR/server-mode" ] && SERVER=1
 DELETE=""; [ "${1:-}" = "--yes-delete-data" ] && DELETE=y
 if [ "$SERVER" = 1 ] && [ "$(id -u)" != 0 ]; then echo "Run it with sudo (server install)." >&2; exit 1; fi
@@ -62,11 +65,17 @@ delete_data() {
     [ -z "$left" ] || echo "$DATA also holds other files, so these were left for you to check and delete:$left"
 }
 
-if [ "$DATA" != "$DIR" ]; then
-    rm -rf "$DIR"
-else  # one folder for both: keep the data files, remove the program
-    rm -rf "$DIR/app" "$DIR/app.previous" "$DIR/rollback.py" "$DIR/venv" "$DIR"/engine* "$DIR"/.install-* "$DIR/caddy" "$DIR"/*.sh "$DIR/server-mode" "$DIR/data-dir.txt"
-fi
+# Old installations may have put data or backups underneath a program directory.
+# Remove only installed names. Protect their resolved descendants even through a link.
+if [ -n "$BACKUPS" ]; then BACKUPS=$(realpath -m -- "$BACKUPS") || exit 1; fi
+for n in app app.previous rollback.py venv engine engine.new engine.replaced caddy server-mode data-dir.txt \
+         README.md OFFICE_MCP.md run.sh stop.sh measure.sh set-password.sh uninstall.sh; do
+    p="$DIR/$n"
+    case "$DATA/" in "$p/"*) continue ;; esac
+    case "$BACKUPS/" in "$p/"*) continue ;; esac
+    rm -rf -- "$p"
+done
+if [ "$DIR" != "$DATA" ]; then rmdir -- "$DIR" 2>/dev/null || true; fi
 case "$DELETE" in
     y|Y|yes) delete_data ;;
     *) echo "Your data is kept in $DATA${BACKUPS:+ (backups: $BACKUPS)}." ;;
