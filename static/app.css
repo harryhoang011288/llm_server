@@ -733,7 +733,7 @@ dialog.alert { width: min(320px, calc(100vw - 48px)); padding: 0; border: 0; bor
 }
 @media (max-width: 420px) {
   /* Give a long match count its own line without shrinking the touch targets. */
-  #findBar { display: grid; grid-template-columns: minmax(0, 1fr) repeat(3, auto); row-gap: 0; border-radius: 20px; }
+  #findBar { display: grid; grid-template-columns: minmax(0, 1fr) repeat(3, auto); gap: 0; padding-inline: 8px 4px; border-radius: 20px; }
   #findBar > .icon { display: none; }
   #findBar input { width: 100%; padding-inline: 4px; }
   #findCount { grid-column: 1; grid-row: 2; margin: -4px 0 7px 4px; min-height: 1.2em; line-height: 1.2; text-align: left; }
