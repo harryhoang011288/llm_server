@@ -38,6 +38,8 @@ ASKS = [("en", "Export the unpaid orders to Excel", lambda r: r[4] == 1), ("en",
         ("vi", "Xóa các đơn bị hủy rồi lưu lại", lambda r: r[4] != 2), ("vi", "Lấy các đơn trên 5 triệu lưu ra file Excel", lambda r: r[5] > 5_000_000),
         ("vi", "Lưu các đơn của Phạm Thu Giang ra file Excel mới", lambda r: r[2] == "Phạm Thu Giang"), ("vi", "Lấy 3 đơn nhỏ nhất lưu ra file Excel", "low3"),
         ("vi", "Lọc các đơn từ tháng 7 trở đi và lưu ra Excel", lambda r: r[1] >= "2026-07"), ("en", "Export the orders of the first quarter to Excel", lambda r: r[1] < "2026-04"),
+        ("en", "Remove the unpaid orders from Huế and save to Excel", lambda r: not (r[4] == 1 and r[3] == "Huế")), ("vi", "Xuất các đơn đã hủy ở Hà Nội ra Excel", lambda r: r[4] == 2 and r[3] == "Hà Nội"),
+        ("en", "Export the unpaid orders over 5 million to Excel", lambda r: r[4] == 1 and r[5] > 5_000_000), ("vi", "Lọc các đơn chưa thanh toán trên 5 triệu và lưu ra Excel", lambda r: r[4] == 1 and r[5] > 5_000_000),
         ("en", "Keep the 3 smallest orders, save as Excel", "low3"), ("vi", "xuat cac don chua thanh toan ra excel", lambda r: r[4] == 1)]
 
 
