@@ -35,6 +35,9 @@ class Pending:
 
 
 def equal(a, b):
+    from office_tools._mcp_tables import Day
+    if isinstance(b, Day):
+        return a == b.value
     if isinstance(a, (float, int)) and isinstance(b, (float, int, Decimal)):
         return math.isclose(a, b, rel_tol=1e-14)
     return a == b or (a is None and b == "")
@@ -62,8 +65,9 @@ def ranking(store, args):
 
 
 def matches_ranking(rows, expected):
+    from office_tools._mcp_tables import values
     return len(rows) == len(expected) and all(
-        label == key and type(value) in (float, int) and equal(value, total)
+        values([label]) == [key] and type(value) in (float, int) and equal(value, total)
         for (label, value), (key, total) in zip(rows, expected))
 
 
@@ -122,19 +126,14 @@ def spreadsheet(buf, op, args, result, store):
             check(matches_ranking(result["rows"], expected[:10]), "ranking preview")
             return "Groups, values, ranking and preview"
         if op == "data_filter":
-            from office_tools._mcp_tables import details, index, table, matching_rows, reader
+            from office_tools._mcp_tables import details, table, matching_rows, sorted_rows
             headers, source = table(store, args["file_id"], args["sheet"])
             rows = source = details(headers, source, args["value"])[0]
             if args["column"]:
                 rows, _ = matching_rows(headers, source, args["column"], args["operation"], args["value"])
             check(len(rows) == result["matched_rows"], "matched row count")
             if args["sort_by"]:
-                pos = index(headers, args["sort_by"])
-                read, _ = reader(headers, source, args["sort_by"])
-                filled = [r for r in rows if r[pos] not in (None, "")]
-                key = read if all(read(r[pos]) is not None for r in filled) else lambda v: str(v).casefold()
-                rows = sorted(filled, key=lambda r: key(r[pos]), reverse=args["sort"] in ("desc", "descending")) + [
-                    r for r in rows if r[pos] in (None, "")]
+                rows, _ = sorted_rows(headers, rows, args["sort_by"], args["sort"] in ("desc", "descending"))
             actual = iter(sheet.values)
             check(list(next(actual)) == headers and result.get("columns", headers) == headers, "filtered headers")
             rows = rows[:args["limit"]]

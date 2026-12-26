@@ -1,12 +1,14 @@
 """Small, composable spreadsheet operations. Derived tables are ordinary downloadable XLSX files."""
 
 import csv
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from copy import copy
+from datetime import date, time, timedelta
 from threading import Lock
 from time import monotonic
 import io
 import math
+import operator
 import re
 import unicodedata
 from collections import defaultdict
@@ -19,12 +21,13 @@ from pydantic import Field
 
 from llmserver.extract import _decode_text
 from llmserver.office_mcp import OfficeError, tool
-from office_tools import _details, _numbers, _xlsx
+from office_tools import _details, _numbers, _order, _xlsx
 from office_tools._mcp_files import FileId
 
 Rows = Annotated[list[Annotated[list[str | int | float | bool | None], Field(min_length=1, max_length=100)]],
                  Field(min_length=1, max_length=500)]
 MAX_CELLS = 250000
+_ERRORS = ("#N/A", "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#NULL!")
 
 
 def require(condition, message):
@@ -32,8 +35,14 @@ def require(condition, message):
         raise OfficeError("INVALID_ARGUMENT", message)
 
 
+class Day(str):
+    """A date or time of an Excel cell. It reads as text, and a new workbook gets the real date in its own format."""
+    value, format = None, "General"
+
+
 @contextmanager
-def workbook(store, file_id, edit=False):
+def workbook(store, file_id, edit=False, results=False):
+    """`results`: formulas give the values that the file holds for them."""
     from openpyxl import load_workbook
     from openpyxl.utils import range_boundaries
 
@@ -50,7 +59,7 @@ def workbook(store, file_id, edit=False):
                     a, b, c, d = range_boundaries(merge.get("ref"))
                     budget -= (c-a+1) * (d-b+1)
                 require(budget >= 0, "Workbook too large for editing.")
-    book = load_workbook(io.BytesIO(raw), read_only=not edit, keep_links=False)
+    book = load_workbook(io.BytesIO(raw), read_only=not edit, keep_links=False, data_only=results)
     try:
         if not edit:
             for ws in book.worksheets:
@@ -70,7 +79,44 @@ def worksheet(book, sheet):
 
 
 def values(row):
-    return [v if isinstance(v, (int, float, str, type(None))) else str(v) for v in row]
+    return [v if isinstance(v, (int, float, str, type(None))) else str(v).removesuffix(" 00:00:00") for v in row]
+
+
+def saved_rows(book, ws, **bounds):
+    """The rows of a range in a workbook opened with `results`, and the formats of their numbers. A formula without a
+    result in the file becomes a text that knows its cell (`at`)."""
+    from .analyze_table import Broken
+
+    raw = book._archive.read(ws._worksheet_path)
+    marks = _xlsx.markers(book._archive, ws._worksheet_path) if re.search(rb"<(?:\w+:)?f[ >/]", raw) else {}
+    rows, formats = [], []
+    for record in ws.iter_rows(**bounds):
+        row, shown = [], []
+        for cell in record:
+            value, style = cell.value, None
+            if value is None and marks.get(getattr(cell, "coordinate", "")) == _xlsx.UNKNOWN:
+                value = Broken(_xlsx.UNKNOWN)
+                value.at = cell.coordinate
+            elif isinstance(value, (date, time, timedelta)):
+                day = Day(*values([value]))
+                day.value, day.format = value, cell.number_format
+                value = day
+            elif type(value) in (int, float) and len(rows) < 200:
+                style = cell.number_format
+            row.append(value)
+            shown.append(style)
+        rows.append(row)
+        if len(rows) <= 200:
+            formats.append(shown)
+    return rows, formats
+
+
+def missing(rows):
+    """The cell of the first formula that the file has no result for."""
+    return next((v.at for row in rows for v in row if v == _xlsx.UNKNOWN and hasattr(v, "at")), "")
+
+
+NO_RESULT = "Formula in {} has no saved result. Open the file in Excel, save it and attach it again."
 
 
 @tool
@@ -91,12 +137,25 @@ def excel_read(store, file_id: FileId, cell_range: str, sheet: str = "", arithme
     require(0 <= c-a < 30 and 0 <= d-b < 100 and c <= 16384 and d <= 1048576, "Use a smaller valid range.")
     with workbook(store, file_id) as book:
         ws = worksheet(book, sheet)
-        if arithmetic:
-            from ._excel_arithmetic import read_rows
-            rows = read_rows(ws, min_col=a, min_row=b, max_col=c, max_row=d)
-            return {"sheet": ws.title, "rows": list(rows)}
-        return {"sheet": ws.title, "rows": [values(row) for row in ws.iter_rows(
-            min_col=a, min_row=b, max_col=c, max_row=d, values_only=True)]}
+        if not arithmetic:
+            return {"sheet": ws.title, "rows": [values(row) for row in ws.iter_rows(
+                min_col=a, min_row=b, max_col=c, max_row=d, values_only=True)]}
+    title, rows = calculated(store, file_id, sheet, dict(min_col=a, min_row=b, max_col=c, max_row=d))
+    return {"sheet": title, "rows": rows}
+
+
+def calculated(store, file_id, sheet, bounds, arithmetic=True):
+    """(sheet name, the values of a range): the results of its formulas that the file holds. If it has none for one of
+    them, `arithmetic` calculates simple ones on earlier cells of their row."""
+    with workbook(store, file_id, results=True) as book:
+        ws = worksheet(book, sheet)
+        title, rows = ws.title, saved_rows(book, ws, **bounds)[0]
+    if at := missing(rows):
+        require(arithmetic, NO_RESULT.format(at))
+        from ._excel_arithmetic import read_rows
+        with workbook(store, file_id) as book:
+            rows = list(read_rows(worksheet(book, sheet), **bounds))
+    return title, rows
 
 
 def put(ws, rows, start="A1"):
@@ -105,14 +164,20 @@ def put(ws, rows, start="A1"):
     require(re.fullmatch("[A-Za-z]{1,3}[1-9][0-9]{0,6}", start), "Use one start cell like B2.")
     r, c = coordinate_to_tuple(start.upper())
     require(r+len(rows)-1 <= 1048576 and c+max(map(len, rows))-1 <= 16384, "Outside Excel limits.")
+    formats = getattr(rows[0], "formats", ())
     for i, row in enumerate(rows, r):
         for j, value in enumerate(row, c):
             cell = ws.cell(i, j)
+            if isinstance(value, Day):
+                cell.value, cell.number_format = value.value, value.format
+                continue
             if isinstance(value, str):
                 require(len(value) <= 32767, "Cell text exceeds the Excel limit.")
             cell.value = value
             if isinstance(value, str):
                 cell.data_type = "s"  # Including formulas supplied by the model or imported from CSV.
+            elif formats and formats[j - c] and type(value) in (int, float):
+                cell.number_format = formats[j - c]
 
 
 def save_book(store, book, filename, results=None):
@@ -222,41 +287,65 @@ def table(store, file_id, sheet="", *, header_row=1, cell_range="", arithmetic=F
 
 
 def _read_table(store, file_id, sheet, header_row=1, cell_range="", arithmetic=False):
+    """Without a header row or a range, the table is found: below titles, above signatures, between empty columns."""
+    from openpyxl.utils import get_column_letter
+    from .analyze_table import Area, area
     from ._excel_navigation import table_bounds
     require(type(header_row) is int and 1 <= header_row <= 1048576, "Use a positive header row.")
     ext = store.get(file_id)["name"].lower().rsplit(".", 1)[-1]
+    formats, merged, sign = [], (), ""
     if ext in ("csv", "tsv"):
         require(not sheet, "CSV and TSV files have no worksheets.")
         require(not cell_range, "Use header_row for a text table.")
         text = _decode_text(store.read(file_id, {ext}))
         sign = _numbers.separator(text) if ext == "csv" else "\t"
-        reader = csv.reader(io.StringIO(text), delimiter=sign)
-        rows = []
-        for i, row in enumerate(reader, 1):
+        rows, first = [], header_row
+        for i, row in enumerate(csv.reader(io.StringIO(text), delimiter=sign), 1):
             if i < header_row:
                 continue
             require(len(row) <= 100 and (len(rows)+1)*max(1, len(row)) <= MAX_CELLS, "Table too large.")
-            if row:
-                rows.append(row)
+            rows.append(row)
     else:
-        with workbook(store, file_id) as book:
+        with workbook(store, file_id, results=True) as book:
             ws = worksheet(book, sheet)
-            bounds = table_bounds(ws, header_row, cell_range)
-            if arithmetic:
-                from ._excel_arithmetic import read_rows
-                rows = list(read_rows(ws, **bounds, header=True))
-            else:
-                rows = []
-                for row in ws.iter_rows(**bounds):
-                    require(all(c.data_type not in ("f", "e") for c in row),
-                            "Formula or error cells found. Export values before analysis.")
-                    rows.append(values(c.value for c in row))
+            sheet, bounds = ws.title, table_bounds(ws, header_row, cell_range)
+            merged = _xlsx.merged(book._archive.read(ws._worksheet_path))
+            rows, formats = saved_rows(book, ws, **bounds)
+            first = bounds["min_row"]
+        if arithmetic and missing(rows):
+            from ._excel_arithmetic import read_rows
+            with workbook(store, file_id) as book:
+                rows = list(read_rows(worksheet(book, sheet), **bounds, header=True))
     require(rows, "Empty table.")
-    headers = _numbers.Header(str(v).strip() if v is not None else "" for v in rows[0])
+    if header_row > 1 or cell_range:
+        width = len(rows[0])
+        found = Area(0, ["" if v is None else str(v).strip() for v in rows[0]],
+                     [i for i, row in enumerate(rows) if i and any(v not in (None, "") for v in row)], list(range(width)))
+    else:
+        found = area(rows, merged)
+        require(found, "Empty table.")
+        width = len(rows[found.top])
+    names = found.names
+    bad = next((i for i, name in enumerate(names) if not name or name in names[:i]), None)
+    require(bad is None, f"First row must contain unique, nonblank headers. Row {found.top + first} is the header, and "
+                         f"column {get_column_letter(found.columns[bad or 0] + 1)} "
+                         f"{'has no name' if not names[bad or 0] else 'has the name of another one'}.")
+    require(all(len(rows[i]) == width for i in found.rows), "Table rows must match header width.")
+    data = [[rows[i][c] for c in found.columns] for i in found.rows]
+    headers = _numbers.Header(names)
     headers.likely = ext == "csv" and sign == ";"
-    require(all(headers) and len(set(headers)) == len(headers), "First row must contain unique, nonblank headers.")
-    require(all(len(row) == len(headers) for row in rows), "Table rows must match header width.")
-    return headers, [row for row in rows[1:] if any(v not in (None, "") for v in row)]
+    if formats:
+        headers.formats = [_usual_format([formats[i][c] for i in found.rows if i < len(formats)]) for c in found.columns]
+    if at := missing(data):
+        at = missing(details(headers, data)[0])  # a total row without results is left out anyway
+        require(not at, NO_RESULT.format(at))
+    return headers, data
+
+
+def _usual_format(formats):
+    """How most of the numbers in a column are shown, such as 0% or #,##0."""
+    styles = Counter(style for style in formats if style)
+    return styles.most_common(1)[0][0] if styles else None
 
 
 def _plain(name):
@@ -363,7 +452,7 @@ def data_filter(store, file_id: FileId, column: str = "",
                 sort_by: str = "", sort: Literal["ascending", "descending", "asc", "desc"] = "ascending",
                 limit: Annotated[int, Field(ge=1, le=100)] | None = None,
                 query: dict | None = None, other_file_id: FileId = ""):
-    """Filter XLSX/CSV/TSV rows by one column. Comparisons gt/lt/gte/lte are numeric. Return a new XLSX file_id."""
+    """Filter XLSX/CSV/TSV rows by one column. gt/lt/gte/lte compare numbers or dates. Return a new XLSX file_id."""
     if query is not None:
         from ._excel_analysis import transform
         return transform(store, file_id, sheet, filename, query, other_file_id)
@@ -379,14 +468,8 @@ def data_filter(store, file_id: FileId, column: str = "",
         filtered = rows
     matched = len(filtered)
     if sort_by:
-        pos = index(headers, sort_by)
-        read, note = reader(headers, rows, sort_by)
+        filtered, note = sorted_rows(headers, filtered, sort_by, sort in ("descending", "desc"))
         notes.append(note)
-        filled = [row for row in filtered if row[pos] not in (None, "")]
-        numeric = all(read(row[pos]) is not None for row in filled)
-        filled.sort(key=lambda r: read(r[pos]) if numeric else str(r[pos]).casefold(),
-                    reverse=sort in ("descending", "desc"))
-        filtered = filled + [row for row in filtered if row[pos] in (None, "")]
     if limit is not None:
         filtered = filtered[:limit]
     result = {**create(store, [headers, *filtered], filename), "matched_rows": matched, "saved_rows": len(filtered),
@@ -396,25 +479,79 @@ def data_filter(store, file_id: FileId, column: str = "",
     return result
 
 
-def matching_rows(headers, rows, column, operation, value):
-    """(the rows, a note if an amount was unclear)"""
-    import operator
+def _dates(headers, rows, pos, *more):
+    """(the date in each cell of a column or None, a note if 05/01/2026 could be 1 May). `more`: values to read like it."""
+    from .analyze_table import _DMY, _date, _read_dates
+    copies = []
+    for row in rows:
+        row, v = list(row), row[pos]
+        row[pos] = v if isinstance(v, str) and _DMY.fullmatch(v.strip()) else _date(getattr(v, "value", None) or v)
+        copies.append(row)
+    for v in more:
+        copies.append([v if i == pos else None for i in range(len(headers))])
+    notes = _read_dates(headers, copies)
+    return [_date(row[pos]) for row in copies], notes.get(pos, (False, ""))[1]
+
+
+def matches(headers, rows, column, operation, value):
+    """(for each row whether its cell fits, a note if an amount or a date could be read in two ways). Capitals and spaces
+    do not matter. A cell without a number or date, such as "N/A", is neither above nor below anything."""
     pos = index(headers, column)
-    thousands, note, limit = False, "", None
-    if operation in ("gt", "lt", "gte", "lte"):
-        thousands, note = _numbers.Dots(headers, rows).column(pos, value)
-        limit = number(value, isinstance(value, str) and _numbers.typed(value, thousands))
+    cells = [row[pos] for row in rows]
+    if operation == "contains":
+        return [_plain(value) in _plain("" if v is None else v) for v in cells], ""
+    (*days, day), unsure = _dates(headers, rows, pos, value)
+    thousands, note = _numbers.Dots(headers, rows).column(pos, value)
+    limit = number(value, isinstance(value, str) and _numbers.typed(value, thousands))
+    numbers = [None if type(v) is bool or v in (None, "") else number(v, thousands) for v in cells]
+    if day and any(days):
+        note, limit, numbers = unsure, day, days
+        if not (day.hour or day.minute or day.second):  # 5 January is the whole day
+            limit, numbers = day.date(), [d and d.date() for d in days]
+    if operation in ("eq", "ne"):
+        def code(v):    # 007 is not 7
+            return isinstance(v, str) and re.fullmatch(r"\s*0\d+\s*", v)
 
-    def matches(v):
-        if operation == "contains":
-            return str(value).casefold() in str(v if v is not None else "").casefold()
-        if operation in ("eq", "ne"):
-            return (str(v) == str(value)) == (operation == "eq")
-        n = number(v, thousands)
-        require(n is not None and limit is not None, "Comparison needs numeric values.")
-        return {"gt": operator.gt, "lt": operator.lt, "gte": operator.ge, "lte": operator.le}[operation](n, limit)
+        same = [n == limit if None not in (n, limit) and not (code(v) or code(value)) else _plain(v) == _plain(value)
+                for v, n in zip(cells, numbers)]
+        return [hit == (operation == "eq") for hit in same], note if limit is not None else ""
+    name = headers[pos]
+    require(limit is not None, "Comparison needs numeric values or dates: compare with 1000 or 2026-02-28.")
+    unread = next((v for v, n in zip(cells, numbers) if n is None and re.search(r"\d", str(v)) and v not in _ERRORS), None)
+    require(unread is None, f'Comparison needs numeric values or dates, but {name} has "{str(unread)[:60]}".')
+    require(any(n is not None for n in numbers), f"Comparison needs numeric values or dates, and {name} has none.")
+    compare = {"gt": operator.gt, "lt": operator.lt, "gte": operator.ge, "lte": operator.le}[operation]
+    return [n is not None and compare(n, limit) for n in numbers], note
 
-    return [r for r in rows if matches(r[pos])], note
+
+def matching_rows(headers, rows, column, operation, value):
+    """(the rows, a note if an amount or a date could be read in two ways)"""
+    fits, note = matches(headers, rows, column, operation, value)
+    return [row for row, fit in zip(rows, fits) if fit], note
+
+
+def sort_keys(headers, rows, column, read=None):
+    """(what to sort each row by, for _order.places: numbers, dates, words and None for an empty cell, a note as above).
+    `read` reads numbers in the caller's way."""
+    pos = index(headers, column)
+    read, note = (read, "") if read else reader(headers, rows, column)
+    days, unsure = _dates(headers, rows, pos)
+    keys = []
+    for row, day in zip(rows, days):
+        v = row[pos]
+        if v is None or isinstance(v, str) and not v.strip():
+            keys.append(None)
+        elif day:
+            keys.append((1, day))
+        else:
+            n = None if type(v) is bool else read(v)
+            keys.append((2, _order.letters(v)) if n is None else (0, n))
+    return keys, note or unsure
+
+
+def sorted_rows(headers, rows, column, descending=False):
+    keys, note = sort_keys(headers, rows, column)
+    return [rows[i] for i in _order.places(keys, descending)], note
 
 
 @tool(writes=True)
@@ -435,7 +572,7 @@ def data_aggregate(store, file_id: FileId, group_by: str, column: str,
         rows, note = matching_rows(headers, rows, filter["column"], filter["operator"], filter["value"])
         notes.append(note)
     key, metric = index(headers, group_by), index(headers, column)
-    groups = defaultdict(list)
+    groups, labels = defaultdict(list), {}
     for row in rows:
         require(row[key] not in ("", None), "Missing group label. Filter blank labels first.")
         value = row[metric]
@@ -444,13 +581,18 @@ def data_aggregate(store, file_id: FileId, group_by: str, column: str,
         n = 1 if operation == "count" else read(value)
         require(n is not None, f"Column {column} contains non-numeric values.")
         groups[str(row[key])].append(n)
+        labels[str(row[key])] = row[key]
     require(groups, "No nonblank values to aggregate.")
     reduce = {"sum": sum, "min": min, "max": max, "mean": lambda a: sum(a)/len(a), "count": len}[operation]
     results = sorted(((label, reduce(v)) for label, v in groups.items()), key=lambda r: r[1], reverse=order == "desc")
     top = [[label, int(n) if n == int(n) else float(n)] for label, n in results[:limit]]
     columns = [group_by, operation.title() + " of " + column]
     require(len(str(columns)) < 500 and all(len(label) <= 200 for label, _ in top), "Shorten headers or group labels.")
-    return {**create(store, [columns, *top], filename), "sheet": "Data", "columns": columns, "rows": top[:10],
+    saved = _numbers.Header(columns)
+    if headers.formats and operation != "count":
+        saved.formats = [None, headers.formats[metric]]
+    days = [[labels[label] if isinstance(labels[label], Day) else label, n] for label, n in top]
+    return {**create(store, [saved, *days], filename), "sheet": "Data", "columns": columns, "rows": top[:10],
             "groups": len(groups), "saved_rows": len(top), "preview_truncated": len(top) > 10, **noted(*notes)}
 
 

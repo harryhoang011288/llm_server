@@ -114,32 +114,41 @@ def validate_changes(changes):
         require(touched <= 2000 and work <= 100000, "Limit writes to 2,000 cells and ranges to 100,000 cells.")
 
 
+# Parts that openpyxl reads and writes again. What others would lose, in words a member knows.
+_KEPT = re.compile(r"\[Content_Types\]\.xml|_rels/\.rels|docProps/(app|core)\.xml|xl/(?:workbook\.xml|_rels/workbook\.xml\.rels|"
+                   r"styles\.xml|sharedStrings\.xml|theme/theme\d+\.xml|worksheets/sheet\d+\.xml)|" + _xlsx.EXTRAS)
+_LOST = (("macros or embedded objects", "vba|macro|activeX|ctrlProps|embeddings|customUI"), ("a PivotTable", "pivot|slicer|timeline"),
+         ("comments", "comment|person"), ("links to other files", "externalLink|connection|queryTable"),
+         ("tables made with Format as Table", "tables/"), ("charts or pictures", "drawing|chart|media|richData"))
+
+
 def _load(data):
     """Reject features openpyxl cannot reliably preserve on a round trip."""
     from openpyxl import load_workbook
 
+    for path, content in _xlsx.package(data).items():
+        if not _KEPT.fullmatch(path) and (content or not path.endswith("/")):  # some programs add empty folders
+            found = next((name for name, parts in _LOST if re.search(parts, path, re.I)), "content this server doesn't know")
+            require(False, f"This workbook has {found}, which an edited copy would lose. Use a copy without them.")
     parts = preserve.safe_parts(data)
     count = 0
     for path, content in parts.items():
-        require(re.fullmatch(r"(?:\[Content_Types\]\.xml|_rels/\.rels|docProps/(app|core)\.xml|"
-                             r"xl/(?:workbook\.xml|_rels/workbook\.xml\.rels|styles\.xml|sharedStrings\.xml|"
-                             r"theme/theme\d+\.xml|worksheets/sheet\d+\.xml))", path),
-                "Use a simple XLSX without links, drawings, tables or embedded objects.")
-        if path.startswith(("xl/worksheets/", "xl/workbook.", "xl/sharedStrings.")):
+        if path.startswith(("xl/worksheets/sheet", "xl/workbook.", "xl/sharedStrings.")):
             root = _xlsx.xml(content)
             for node in root.iter():
                 tag = node.tag.split("}")[-1]
-                require(tag not in {"extLst", "customSheetViews", "r", "dataValidations", "conditionalFormatting"}
-                        and not (tag == "f" and node.get("t", "normal") != "normal")
-                        and not (tag == "definedName" and node.get("name") != "_xlnm._FilterDatabase"),
-                        "Unsupported custom, styled text, named, shared or array content.")
+                # Excel for Mac keeps its page view as an extension, and every Excel its version in workbook.xml.
+                require(not (tag == "ext" and path != "xl/workbook.xml" and any(not e.tag.endswith("}PLV") for e in node))
+                        and tag != "customSheetViews" and not (tag == "f" and node.get("t", "normal") not in ("normal", "shared")),
+                        "This workbook has sparklines, rules of a newer Excel, custom views or array formulas, which an edited "
+                        "copy would lose. Use a copy without them.")
                 if tag == "c":
                     count += 1
                 if tag == "mergeCell":
                     _, (x, y, u, v) = _address(node.get("ref"))
                     count += (u-x+1)*(v-y+1)
                 require(count <= w.MAX_CELLS, "Edit at most 100,000 populated and merged cells.")
-    return load_workbook(BytesIO(data), keep_links=False)
+    return load_workbook(BytesIO(data), keep_links=False, rich_text=True)
 
 
 def _key_targets(ws, item):
@@ -282,6 +291,8 @@ def _calculations(ws, changes):
 
 def _fingerprint(book, calculated):
     """Compare the reopened values, formulas, styling and layout against in-memory intent."""
+    from openpyxl.cell.cell import MergedCell
+    from openpyxl.cell.rich_text import CellRichText
     from openpyxl.utils.cell import coordinate_to_tuple
     from openpyxl.utils.datetime import to_excel
 
@@ -303,15 +314,20 @@ def _fingerprint(book, calculated):
                 add(str(cf.sqref), rule.type, rule.operator, rule.formula,
                     color(dxf.fill.fgColor) if dxf and dxf.fill else None,
                     color(dxf.font.color) if dxf and dxf.font else None)
+        for rule in ws.data_validations.dataValidation:
+            add(str(rule.sqref), rule.type, rule.formula1, rule.formula2)
+        # A file keeps 16 digits, and no width of 0, no false and no style of the cells hidden in a merged range.
         for key, col in sorted(ws.column_dimensions.items()):
-            add(key, col.width, bool(col.hidden))
+            add(key, f"{col.width or 13:.10g}", bool(col.hidden))
         for key, row in sorted(ws.row_dimensions.items()):
             if row.height is not None:
-                add(key, row.height)
+                add(key, f"{row.height:.10g}")
         for key, cell in sorted(ws._cells.items()):
             value = cell.value
-            if value in (None, "") and not cell.has_style:
+            if value in (None, "") and not cell.has_style or isinstance(cell, MergedCell):
                 continue
+            if isinstance(value, CellRichText):
+                value = list(map(str, value))
             if isinstance(value, (date, time, timedelta)):
                 value = to_excel(value, book.epoch)
             if type(value) in (int, float):
@@ -320,7 +336,7 @@ def _fingerprint(book, calculated):
             add(key, "n" if cell.data_type == "d" else cell.data_type if value not in (None, "") else "",
                 None if value == "" else value, cell.number_format, cell.font.bold, cell.font.italic,
                 cell.font.underline, cell.font.name, cell.font.size, color(cell.font.color), cell.fill.patternType,
-                color(cell.fill.fgColor), cell.alignment.horizontal, cell.alignment.vertical, cell.alignment.wrap_text,
+                color(cell.fill.fgColor), cell.alignment.horizontal, cell.alignment.vertical, bool(cell.alignment.wrap_text),
                 cell.alignment.text_rotation, cell.alignment.indent,
                 [(side.style, color(side.color)) if side else None for side in (
                     cell.border.top, cell.border.bottom, cell.border.left, cell.border.right)])

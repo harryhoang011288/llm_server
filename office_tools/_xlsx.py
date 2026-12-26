@@ -10,6 +10,10 @@ MAIN = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 UNKNOWN = "[formula result unavailable]"
 CACHED = "[saved formula result]"
 ERROR = "[Excel error]"
+# Excel, LibreOffice and WPS add these to most files. A copy is complete without them: Excel makes the order of its
+# calculations again, the rest belongs to one printer or one document server.
+EXTRAS = (r"xl/calcChain\.xml|xl/printerSettings/\w+\.bin|docProps/(?:custom\.xml|thumbnail\.\w+)|"
+          r"customXml/(?:_rels/)?\w+\.xml(?:\.rels)?|xl/worksheets/_rels/sheet\d+\.xml\.rels")
 
 
 def xml(data):
@@ -68,18 +72,34 @@ def displayed(cell):
     return v
 
 
+def merged(raw):
+    """(left, top, right, bottom) of the merged cells of a sheet, counted from 1"""
+    from openpyxl.utils import range_boundaries
+
+    return [range_boundaries(ref.decode()) for ref in re.findall(rb'<(?:\w+:)?mergeCell\s[^>]*?ref="([A-Z\d:]+)"', raw)]
+
+
 def size(raw):
-    """The last row and column with a cell. The size written in a sheet is optional, and some programs always write A1."""
+    """The last row and column with something in a cell, not just a border. The size written in a sheet is optional, and
+    some programs always write A1."""
     from openpyxl.utils.cell import coordinate_to_tuple
 
     row = rows = columns = 0
     for node in xml(raw).iter(MAIN + "row"):
         row = int(node.get("r") or row + 1)
         cells = node.findall(MAIN + "c")
+        while cells and not len(cells[-1]):
+            cells.pop()
         if cells:
             last = cells[-1].get("r")       # the address is optional too
             rows, columns = row, max(columns, coordinate_to_tuple(last)[1] if last else len(cells))
     return rows or None, columns or None
+
+
+def _formula(node):
+    """Whether a cell holds a formula that shows something. =IF(A9="","",...) in a prepared row shows nothing: that
+    result is an empty text, not a missing one."""
+    return node.find(MAIN + "f") is not None and (node.get("t") != "str" or bool(node.findtext(MAIN + "v")))
 
 
 def markers(archive, path):
@@ -91,7 +111,7 @@ def markers(archive, path):
                 addr = node.get("r")
                 if node.get("t") == "e":
                     found[addr] = ERROR
-                elif node.find(MAIN + "f") is not None:
+                elif _formula(node):
                     found[addr] = CACHED if node.findtext(MAIN + "v") else UNKNOWN
                 if len(found) > 500_000 or None in found:
                     raise ValueError("Too many formula cells or missing address")
@@ -145,7 +165,7 @@ def describe(parts, *, max_cells=None):
             counts["populated"] += 1
             if c.find(MAIN + "f") is not None:
                 counts["formulas"] += 1
-                if not c.findtext(MAIN + "v"):
+                if _formula(c) and not c.findtext(MAIN + "v"):
                     counts["uncached"] += 1
             if c.get("t") == "e":
                 counts["errors"] += 1

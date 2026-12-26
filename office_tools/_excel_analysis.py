@@ -3,15 +3,17 @@
 from collections import Counter, defaultdict
 from datetime import datetime
 from decimal import Decimal
+from functools import partial
 from io import BytesIO
 import json
 import operator
 import re
 from statistics import median
 
-from . import _numbers
-from ._mcp_tables import MAX_CELLS, create, details, index, noted, number, require, table, workbook, worksheet
-from ._mcp_tables import values as cell_values
+from . import _numbers, _order
+from .analyze_table import _DMY
+from ._mcp_tables import (MAX_CELLS, _ERRORS, calculated, create, details, index, matches, noted, number, require,
+                          sort_keys, table, workbook, worksheet)
 
 _STATS = ("sum", "mean", "min", "max", "median", "count", "distinct")
 _RANGE_UNITS = {"unique": "unique nonblank values", "count": "nonblank cells", "distinct": "distinct nonblank values",
@@ -86,7 +88,8 @@ def _typed(value, kind, locale):
     return str(value)
 
 
-def _condition(clause, locale, columns=None):
+def _condition(clause, locale):
+    """A test for the cells of a column, for a clause that says how to read them."""
     require(isinstance(clause, dict) and {"column", "operator"} <= clause.keys()
             and clause.keys() <= {"column", "operator", "value", "type"}
             and isinstance(clause["column"], str) and clause["column"].strip(),
@@ -107,15 +110,35 @@ def _condition(clause, locale, columns=None):
         require(kind == "text", "Use contains with text.")
         needle = str(literal).casefold()
         return lambda v: v not in _BLANK and needle in str(v).casefold()
+    if "type" not in clause and kind == "number" and not locale and isinstance(literal, str) and _DMY.fullmatch(literal.strip()):
+        kind = "text"    # a date, read like its column
     wanted = locale
-    if kind == "number" and not locale:
-        text = [literal] if isinstance(literal, str) else []
-        locale = columns.style(clause["column"], *text) if columns else ""
-        # 1.200.000 and 12.5 mean the same with any file. 25.000 is read like this column.
-        if text and _numbers.typed(literal, locale == _DOTS) and _numbers.plain(literal, True):
+    if kind == "number" and not locale and isinstance(literal, str):
+        # 1.200.000 and 12.5 mean the same with any file. 25.000 is read like its column.
+        if _numbers.typed(literal, False) and _numbers.plain(literal, True):
             wanted = _DOTS
     expected = _typed(literal, kind, wanted)
-    return lambda v: v not in _BLANK and _COMPARISONS[op](_typed(v, kind, locale), expected)
+
+    def test(v):
+        # "N/A" among amounts or dates is neither above nor below anything.
+        if v in _BLANK or kind != "text" and (v in _ERRORS or isinstance(v, str) and not re.search(r"\d", v)):
+            return False
+        return _COMPARISONS[op](_typed(v, kind, locale), expected)
+    return test
+
+
+def _fits(clause, q, columns, rows):
+    """For each row whether it meets the clause. Without a type or a locale, the column shows how to read it."""
+    locale, op = q.get("locale"), clause["operator"]
+    if locale or "type" in clause and clause["type"] != "number" or op in ("blank", "nonblank"):
+        test, pos = _condition(clause, locale), index(columns.headers, clause["column"])
+        return [test(row[pos]) for row in rows]
+    fits, note = matches(columns.headers, rows, clause["column"], op, clause["value"])
+    columns.notes.append(note)
+    if op == "ne":
+        pos = index(columns.headers, clause["column"])
+        return [fit and row[pos] not in _BLANK for fit, row in zip(fits, rows)]
+    return fits
 
 
 def _validate(q, kinds):
@@ -284,9 +307,9 @@ def _source(store, file_id, sheet, q, prefix=""):
     columns = _Columns(headers, rows, q.get("locale", ""))
     columns.notes.append(left_out)
     if "filters" in q:
-        rules = [(index(headers, c["column"]), _condition(c, q.get("locale"), columns)) for c in q["filters"]]
+        fits = [_fits(clause, q, columns, rows) for clause in q["filters"]]
         match = any if q.get("match") == "any" else all
-        rows = [r for r in rows if match(test(r[pos]) for pos, test in rules)]
+        rows = [row for row, *hits in zip(rows, *fits) if match(hits)]
     return headers, rows, columns
 
 
@@ -388,17 +411,9 @@ def _duplicates(values):
 def _rectangle(store, file_id, sheet, bounds, arithmetic=False):
     """One headerless rectangle, flattened in row order. Never infer a table."""
     a, b, c, d = bounds
-    cells = []
-    with workbook(store, file_id) as book:
-        ws = worksheet(book, sheet)
-        if arithmetic:
-            from ._excel_arithmetic import read_rectangle
-            cells = read_rectangle(ws, bounds)
-        else:
-            for row in ws.iter_rows(min_col=a, min_row=b, max_col=c, max_row=d):
-                require(all(cell.data_type not in ("f", "e") for cell in row), "Choose a range without formulas or errors.")
-                cells.extend(cell_values(cell.value for cell in row))
-        title = ws.title
+    title, rows = calculated(store, file_id, sheet, dict(min_col=a, min_row=b, max_col=c, max_row=d), arithmetic)
+    cells = [value for row in rows for value in row]
+    require(not any(v in _ERRORS for v in cells), "Choose a range without formulas or errors.")
     _check_cells([cells])
     return title, cells, (c-a+1)*(d-b+1)
 
@@ -639,20 +654,18 @@ def _export_rows(store, file_id, sheet, query, other_file_id):
         columns = _Columns(headers, rows, q.get("locale", ""))  # the results have columns of their own
     require(len(headers) == len(set(headers)), "Output labels conflict. Rename the source columns.")
     if "sort_by" in q:
-        pos = index(headers, q["sort_by"])
-        nonblank = [r for r in rows if r[pos] not in _BLANK]
         kind, locale = q.get("sort_type"), q.get("locale")
         if kind in (None, "number"):
             locale = columns.style(q["sort_by"])
         if kind is None:
-            numbers = [_numeric(r[pos], locale) for r in nonblank]
-            require(None not in numbers or all(v is None for v in numbers),
-                    "Choose an explicit sort_type for a mixed column.")
-            kind = "text" if None in numbers else "number"
-        keys = ([str(r[pos]).casefold() for r in nonblank] if kind == "text" else
-                [_typed(r[pos], kind, locale) for r in nonblank])
-        order = sorted(range(len(keys)), key=keys.__getitem__, reverse=q.get("sort") == "desc")
-        rows = [nonblank[i] for i in order] + [r for r in rows if r[pos] in _BLANK]
+            keys, note = sort_keys(headers, rows, q["sort_by"], partial(_numeric, locale=locale))
+            require(len({key[0] for key in keys if key}) < 2, "Choose an explicit sort_type for a mixed column.")
+            notes = [*notes, note]
+        else:
+            pos = index(headers, q["sort_by"])
+            keys = [None if row[pos] in _BLANK else
+                    (0, _order.letters(row[pos]) if kind == "text" else _typed(row[pos], kind, locale)) for row in rows]
+        rows = [rows[i] for i in _order.places(keys, q.get("sort") == "desc")]
     matched = len(rows)
     rows = rows[:q.get("limit")]
     require(len(headers) <= 100 and (len(rows) + 1) * len(headers) <= MAX_CELLS,

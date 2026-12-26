@@ -36,14 +36,24 @@ PARAMETERS = ss.schema(
 NS = x.MAIN[1:-1]
 
 
+def without_chain(parts):
+    """Excel writes the order of its calculations into every file with formulas and makes it again if it is missing.
+    An order that names a cell without a formula damages the file, so a copy goes without it."""
+    if parts.pop("xl/calcChain.xml", None) is not None:
+        for path, tag in (("[Content_Types].xml", b"Override"), ("xl/_rels/workbook.xml.rels", b"Relationship")):
+            entry = rb"<(?:\w+:)?%s\b[^>]*calcChain[^>]*?(?:/>|>\s*</(?:\w+:)?%s>)" % (tag, tag)
+            parts[path] = re.sub(entry, b"", parts[path])
+    return parts
+
+
 def safe_parts(data):
-    parts = x.package(data)
+    parts = without_chain(x.package(data))
     for path, raw in parts.items():
         if re.search(
-            r"vba|externalLinks|macrosheet|activeX|embeddings|signature|connections|queryTable|calcChain|pivotCache|customUI|\.bin$|\.\.|\\",
+            r"vba|externalLinks|macrosheet|activeX|embeddings|signature|connections|queryTable|pivotCache|customUI|\.bin$|\.\.|\\",
             path,
             re.I,
-        ):
+        ) and not re.fullmatch(x.EXTRAS, path):
             raise ValueError("Unsupported active, signed, cached or linked package")
         if path.endswith(".rels"):
             for r in x.xml(raw):

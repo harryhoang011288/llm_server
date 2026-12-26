@@ -78,8 +78,9 @@ def separator(text):
 
 
 class Header(list):
-    """A table's first row. `likely`: see Dots."""
+    """A table's column names. `likely`: see Dots. `formats`: how Excel shows the numbers of each column."""
     likely = False
+    formats = ()
 
 
 class Dots:

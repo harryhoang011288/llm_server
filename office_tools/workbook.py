@@ -8,6 +8,7 @@ from copy import copy
 from xml.etree import ElementTree
 
 from office_tools import _numbers, spreadsheets as ss
+from office_tools._xlsx import EXTRAS
 
 FORMATS = {
     "integer": "#,##0",
@@ -215,6 +216,8 @@ def inspect_package(data):
                 r"(?:\[Content_Types\]\.xml|_rels/\.rels|docProps/(app|core)\.xml|xl/(workbook\.xml|_rels/workbook\.xml\.rels|styles\.xml|sharedStrings\.xml|theme/theme[0-9]+\.xml|worksheets/sheet[0-9]+\.xml))",
                 name,
             ):
+                if re.fullmatch(EXTRAS, name):
+                    continue
                 raise ValueError("Use a simple XLSX without macros, links, charts or embedded objects")
             part = archive.read(name)
             if b"<!DOCTYPE" in part or b"<!ENTITY" in part or b"\0" in part:
@@ -240,7 +243,7 @@ def inspect_package(data):
                         "hyperlinks",
                         "mergeCell",
                         "externalReferences",
-                    }:
+                    } and not (tag == "extLst" and name == "xl/workbook.xml"):  # only the version that saved the file
                         raise ValueError("Use unprotected values-only worksheets without advanced features")
                     if tag == "c":
                         count += 1

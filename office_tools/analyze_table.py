@@ -18,6 +18,7 @@ import itertools
 import math
 import re
 import statistics
+from typing import NamedTuple
 
 from llmserver.extract import _decode_text
 from office_tools import _details, _numbers
@@ -251,6 +252,50 @@ def _only_table(rows, lines, first=False):
         return rows, ""
     top = ends[begin] - 1 if begin < main else starts[main]
     return keep, f"Only the table in rows {lines[top]}-{lines[ends[end] - 1]} was read"
+
+
+class Area(NamedTuple):
+    top: int       # the place of its header
+    names: list    # the names of its columns, "" for one without a name
+    rows: list     # the places of the rows below
+    columns: list  # the places of its columns
+
+
+def area(rows, merged=()):
+    """Where the table of a sheet is, or None for an empty sheet. A first row that names every column is the header of
+    all rows below it. Else the sheet has titles above the header, signatures below or empty columns around the table.
+    `merged`: (left, top, right, bottom) of its merged cells, counted from 1 as in Excel."""
+    filled = [i for i, row in enumerate(rows) if _size(row)]
+    if not filled:
+        return None
+
+    def used(places):
+        found = {c for i in places for c, v in enumerate(rows[i]) if _size([v])}
+        return list(range(min(found), max(found) + 1)), found
+
+    def texts(i):
+        return [str(rows[i][c]).strip() if c < len(rows[i]) and rows[i][c] is not None else "" for c in columns]
+
+    columns, _ = used(filled)
+    names = texts(filled[0])
+    if "" not in names and len(set(names)) == len(names):
+        return Area(filled[0], names, filled[1:], columns)
+    kept = {id(row) for row in _only_table([rows[i] for i in filled], filled, first=True)[0]}
+    places = [i for i in filled if id(rows[i]) in kept]
+    top, *places = places[_header([rows[i] for i in places]):]
+    columns, found = used([top, *places])
+    joined = {c - 1 for a, b, z, d in merged if b <= top + 1 <= d and z > a for c in range(a, z + 1)}
+    columns = [c for c in columns if c in found or c not in joined]  # one name for two columns, but only one is in use
+    names = texts(top)
+    if places and "" in names and all(name or c in joined for name, c in zip(names, columns)):
+        # "Số lượng" over "Nhập" and "Xuất": the next row has the names of the columns under a merged cell.
+        group, both = "", []
+        for name, own in zip(names, texts(places[0])):
+            group = name or group
+            both.append(f"{group} / {own}" if own and own != group else name)
+        if "" not in both and not any(map(_is_number, rows[places[0]])):
+            names, places = both, places[1:]
+    return Area(top, names, places, columns)
 
 
 def _csv_table(rows):
