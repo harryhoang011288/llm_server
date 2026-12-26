@@ -280,8 +280,8 @@ class Session:
 
     def names_in(self, tables, text):
         """The people and companies of these tables that a text names, with their full names of two words or more."""
-        def plain(sql):
-            return f"REPLACE({sql} COLLATE {LOOSE},N'đ',N'd')"
+        def plain(sql):     # to a collation, these are letters of their own and not accents
+            return f"REPLACE(REPLACE(REPLACE({sql} COLLATE {LOOSE},N'đ',N'd'),N'ư',N'u'),N'ơ',N'o')"
         found = []
         for t in tables:
             for columns in people(t):

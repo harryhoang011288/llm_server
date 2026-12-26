@@ -303,21 +303,24 @@ def test_the_newest_rows_come_first(ask):
 
 def test_names_of_people_in_a_search(shop, tmp_path):
     admin(shop, "CREATE TABLE dbo.Staff(Id int IDENTITY PRIMARY KEY, FirstName nvarchar(40), LastName varchar(40) COLLATE Vietnamese_CI_AS, Title nvarchar(40))",
-          "INSERT dbo.Staff(FirstName,LastName,Title) VALUES (N'Hà',N'Lê Thu',N'Sales manager'),(N'Đức',N'Võ',N'Trưởng phòng'),(N'50%',N'[off]_now',NULL),(NULL,N'Nguyễn Văn',NULL),(N'',N'',N'')",
+          f"INSERT dbo.Staff(FirstName,LastName,Title) VALUES (N'Hà',N'Lê Thu',N'Sales manager'),(N'Đức',N'{sql_lookup.legacy('Võ')}',N'Trưởng phòng'),(N'Mỹ',N'{sql_lookup.legacy('Trương')}',NULL),(N'50%',N'[off]_now',NULL),(NULL,N'Nguyễn Văn',NULL),(N'',N'',N'')",
           "CREATE TABLE dbo.NhaCungCap(Ma int PRIMARY KEY, TenNCC nchar(60) COLLATE Latin1_General_BIN, ThanhPho nvarchar(40))",
           "INSERT dbo.NhaCungCap VALUES (1,N'Công ty Giấy Bãi Bằng',N'Phú Thọ'),(2,N'Vinamilk',N'Hồ Chí Minh')",
           "GRANT SELECT ON dbo.Staff TO reader", "GRANT SELECT ON dbo.NhaCungCap TO reader")
     database = SqlServer(str(tmp_path))
     database.save(given(shop, tables=["dbo.Staff", "dbo.NhaCungCap", "dbo.Customers", "dbo.Orders"]))
     try:
+        wrong = []
         for search, question, name in [
                 ("Lê Thu Hà salary", "", "Hà Lê Thu"), ("lương le thu ha", "", "Hà Lê Thu"), ("Hà Lê Thu", "", "Hà Lê Thu"), ("Thu Hà Lê salary", "What does Lê Thu Hà earn?", "Hà Lê Thu"),
-                ("VO DUC facebook", "", "Đức Võ"), ("công ty giấy bãi bằng địa chỉ", "", "Công ty Giấy Bãi Bằng"), ("Nguyễn Văn Ánh", "", "Nguyễn Văn Ánh"),
+                ("VO DUC facebook", "", "Đức Võ"), ("Võ Đức", "", "Đức Võ"), ("truong my", "", "Mỹ Trương"), ("Trương Mỹ sinh năm nào", "", "Mỹ Trương"), ("công ty giấy bãi bằng địa chỉ", "", "Công ty Giấy Bãi Bằng"), ("Nguyễn Văn Ánh", "", "Nguyễn Văn Ánh"),
                 ("smith and sons ltd", "", "Smith and Sons"), ("50% [off]_now", "", "50% [off]_now"), ("O'Brien '); DROP TABLE dbo.Staff --", "", None),
                 ("Vinamilk stock price", "", None), ("Nguyễn Văn Cừ street", "", None), ("weather Phú Thọ", "", None), ("giấy bãi bằng địa chỉ", "Địa chỉ Công ty Giấy Bãi Bằng?", "Công ty Giấy Bãi Bằng"), ("công ty là gì", "Địa chỉ Công ty Giấy Bãi Bằng?", None),
                 ("sales manager salary", "Lê Thu Hà", None), ("", "", None)]:
             found = database.knows(search, question)
-            assert (found and sql_server.words(found)) == (name and sql_server.words(name)), (search, found)
+            if (found and sql_server.words(found)) != (name and sql_server.words(name)):
+                wrong.append((search, name, found))
+        assert not wrong
         admin(shop, "INSERT dbo.NhaCungCap SELECT TOP (200000) 9+ROW_NUMBER() OVER(ORDER BY a.object_id),CONCAT(N'Công ty ',a.name),N'Huế' FROM sys.all_columns a CROSS JOIN sys.all_objects b")
         start = time.monotonic()
         assert database.knows("Lê Thu Hà salary", "What does Lê Thu Hà earn?") and time.monotonic() - start < lookups.NAME_SECONDS / 2
