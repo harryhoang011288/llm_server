@@ -57,6 +57,9 @@ class Journal:
             db.execute("""CREATE TABLE IF NOT EXISTS runs(
                 id TEXT PRIMARY KEY, owner TEXT, created REAL, status TEXT, request_id TEXT, signature TEXT,
                 UNIQUE(owner, request_id))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS foreground_submissions(
+                owner TEXT, nonce TEXT, created REAL, PRIMARY KEY(owner, nonce))""")
+            db.execute("CREATE INDEX IF NOT EXISTS submission_age ON foreground_submissions(created)")
             db.execute("""CREATE TABLE IF NOT EXISTS events(
                 run TEXT REFERENCES runs(id) ON DELETE CASCADE, seq INTEGER, data TEXT, PRIMARY KEY(run, seq))""")
             columns = {r[1] for r in db.execute("PRAGMA table_info(runs)")}
@@ -74,6 +77,18 @@ class Journal:
                 for rid, in db.execute("SELECT run_id FROM account.chat_turns WHERE status='active'").fetchall():
                     turns.finish(db, rid, "interrupted")
             db.execute("DELETE FROM runs WHERE created < ?", (time.time() - 86400,))
+
+    def claim_foreground(self, owner, nonce):
+        """A lost POST acknowledgement must not repeat a tool dispatch after restart."""
+        with self.lock, self.db as db:
+            now = time.time()
+            db.execute("DELETE FROM foreground_submissions WHERE created < ?", (now - 3600,))
+            return db.execute("INSERT OR IGNORE INTO foreground_submissions VALUES (?,?,?)",
+                              (owner, nonce, now)).rowcount == 1
+
+    def release_foreground(self, owner, nonce):
+        with self.lock, self.db as db:
+            db.execute("DELETE FROM foreground_submissions WHERE owner=? AND nonce=?", (owner, nonce))
 
     def previous(self, owner, request_id, signature):
         with self.lock:

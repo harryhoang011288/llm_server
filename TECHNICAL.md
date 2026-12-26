@@ -935,7 +935,8 @@ by that check do not extend the window.
 | 429 | `rate_limit_exceeded` | Wait `Retry-After` seconds for a slot in the 60-second window. |
 | 429 | `concurrency_limit_exceeded` | `Retry-After: 1`. Wait for an active request to finish. |
 | 429 | `insufficient_quota` | `X-Should-Retry: false`. Check the member and key budgets or reduce the request. |
-| 503 | `queue_full`, `model_loading`, `server_draining` | `Retry-After: 1`. Back off further if the server stays busy. |
+| 503 | `queue_full`, `model_loading`, `server_draining` | Honor the full `Retry-After` delay with jitter if time remains. |
+| 503 | `queue_timeout` | The deadline expired or the predicted wait exceeds the budget. No generation started. |
 | 503 | `model_load_failed` | `X-Should-Retry: false`. Check the model configuration and server logs. |
 
 With CORS enabled, browser apps can read these headers. Once output starts,
@@ -2060,11 +2061,26 @@ can revoke an individual key independently of its owner's sessions.
 | Queue | Up to `--max-queue` (64) waiting requests, 256 MB together; beyond that `503 Server busy`. |
 | Who asks | An account in the page, each of its app keys, and its apps without a key take turns separately (`api_generation.way_in`). |
 | Share of the queue | Nobody may have more waiting requests than places are still free. One asker gets 33 of 64, a second one about half of the rest, and so on, so there is room for the next one. |
-| Refusal | `Retry-After` is the time in which half of the queue will have moved on, from the last 32 model rounds (1 to 60 s; the OpenAI library waits no longer). The chat page sends again every few seconds for ten minutes. |
+| Refusal | `Retry-After` is the time in which half of the queue will have moved on, from the last 32 model rounds (1 to 60 s; the OpenAI library waits no longer). Web Chat honors the full delay with jitter for up to ten minutes. It reuses a foreground submission ID on reconnect. The journal blocks duplicate dispatch for an hour and clears the ID on explicit pre-generation refusals. |
 | Background work | Never holds the last place at the model when there are two or more, and has at most half of the seats (requests at work, below). |
 | Context | `-c ctx` is one pool; with parallel > 1 `--kv-unified` lets a single conversation use the full context, but simultaneous long conversations share it. A reply reserves its usual length, not `max_tokens` (below). Default 16K. Stored at 8 bits (`q8_0`, §11.1). |
 | Long chats | Server selects notes and recent complete turns from saved chats. Browser summaries remain available (§14.3). |
 | Resizing | Applying new parallel/ctx requires an idle server (`409` otherwise) and restarts the engine. |
+
+Synchronous generation accepts an optional `X-Request-Timeout-Ms` integer (1 to 86400000).
+Pass the remaining client budget. It starts at gateway arrival, so subtract upstream delays
+where possible. The scheduler reserves up to one second for response delivery and uses
+one monotonic deadline across restart pacing and initial model admission.
+`LLM_QUEUE_WAIT_SECONDS` limits initial queuing to 600 seconds by default (positive, up to 86400).
+An expired request is removed. If a heartbeat or queue update has started the stream,
+read the terminal error even with HTTP 200. The budget never kills an active reply or a
+workflow returning from a tool. Keep an independent client deadline for the full response.
+
+After eight model rounds, the scheduler compares recent upper-quartile round duration,
+occupied slots, queue depth and estimated tokens to explicit budgets. The default records
+`predicted_late` only. Test predictions on the intended workload before setting
+`LLM_QUEUE_PREDICTION=enforce` to refuse projected misses early. Remove it to return to
+observation. See `queue_refusals` and `queue_oldest_seconds` at `/api/monitor`.
 
 The scheduler tracks active workflows separately from occupied permits. Routed
 workflows prepare the first call without holding context. Each actual call uses

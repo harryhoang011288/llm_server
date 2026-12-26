@@ -56,6 +56,7 @@ class PacedClient:
                 if remaining <= 0:
                     raise TimeoutError("Expired before submission")
                 fields = {"Content-Type": "application/json", **(headers or {})}
+                fields.setdefault("X-Request-Timeout-Ms", str(max(1, min(86400000, int(remaining * 1000)))))
                 async with self.client.stream("POST", path, content=content, headers=fields, timeout=remaining) as response:
                     response.extensions["local_wait_seconds"] = timeout - remaining
                     yield response

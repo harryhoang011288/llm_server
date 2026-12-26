@@ -77,6 +77,8 @@ class Ticket:
     size: int = 0  # bytes of the request that stay in memory while it waits
     background: bool = field(init=False)
     granted: float = 0.
+    expires: float = math.inf  # client's remaining budget, including delivery
+    latest_start: float = math.inf  # only applies before the workflow starts
 
     def __post_init__(self):
         self.background = self.workload == "background"  # also in its later rounds, which are continuations
@@ -165,7 +167,8 @@ class RestartQueue:
                     return True
                 ticket.ready.clear()
                 try:
-                    await asyncio.wait_for(ticket.ready.wait(), self.deadline - time.monotonic())
+                    end = min(ticket.latest_start, self.deadline)
+                    await asyncio.wait_for(ticket.ready.wait(), end - time.monotonic())
                 except asyncio.TimeoutError:
                     return False
             return False

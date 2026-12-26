@@ -5,7 +5,7 @@ import math
 import os
 import subprocess
 import time
-from collections import deque
+from collections import Counter, deque
 
 from .admission import WORKLOADS
 from . import workers
@@ -109,6 +109,8 @@ class ResourceMonitor:
 class Measurements:
     def __init__(self):
         self.started = time.monotonic()
+        self.refusals = Counter()
+        self.predicted_late = 0
         self.counts = dict(completed=0, failed=0, timed_out=0, cancelled=0, rejected=0)
         self.samples = {name: deque(maxlen=512) for name in
                         ("queue_seconds", "ttft_seconds", "first_output_seconds", "generation_seconds", "tokens_per_second")}
@@ -159,6 +161,8 @@ class Measurements:
                 draft["next_depth"] = draft["depth"]
         return {
             "uptime_seconds": int(time.monotonic() - self.started),
+            "queue_refusals": dict(self.refusals), "predicted_late": self.predicted_late,
+            "queue_oldest_seconds": time.monotonic() - scheduler._queue[0].since if scheduler.waiting else 0,
             "active": scheduler.active, "inference_occupied": scheduler.occupied, "parked": scheduler.parked,
             "context_blocked_seconds": scheduler.context_blocked_seconds,
             "context_bypasses": scheduler.context_bypasses,
@@ -191,7 +195,10 @@ def prometheus(snapshot):
 
     for key in ("uptime_seconds", "active", "inference_occupied", "parked", "waiting", "limit", "parallel", "embedding_waiting", "cache_ratio"):
         emit(key, snapshot[key])
-    for key in ("restart_waiting", "restart_oldest_seconds"):
+    for reason, value in snapshot.get("queue_refusals", {}).items():
+        emit(f"queue_refusals_{reason}_total", value, "counter")
+    emit("predicted_late_total", snapshot.get("predicted_late"), "counter")
+    for key in ("restart_waiting", "restart_oldest_seconds", "queue_oldest_seconds"):
         emit(key, snapshot.get(key))
     for key in ("cache_hits", "measured_prompts", "cached_tokens", "measured_prompt_tokens"):
         emit(key + "_total", snapshot[key], "counter")

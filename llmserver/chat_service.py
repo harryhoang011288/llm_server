@@ -168,6 +168,7 @@ class GenerationContext:
     reserve: Callable
     usage_recorder: Callable
     way_in: str  # the page, an app key or an app without one
+    expires: float | None = None
 
 
 class GenerationService:
@@ -219,7 +220,10 @@ class GenerationService:
         backend = route.backend
         if route is router.local:
             # The chat page sends again by itself, and shows meanwhile that the model is loading.
-            await deps.require_model(wait=context.adapter != "web")
+            if context.expires is None:
+                await deps.require_model(wait=context.adapter != "web")
+            else:
+                await deps.require_model(wait=context.adapter != "web", expires=context.expires)
 
         sampling = req.model_dump(include=set(Sampling.model_fields), exclude_none=True)
         if "temperature" in req.model_fields_set:
@@ -320,6 +324,8 @@ class GenerationService:
         workload = "summary" if summary else "background" if context.background else "interactive"
         generation = Generation(route, msgs, opts, f"{user['id']} {context.way_in}", workload, record, req.plan_preview,
                                 context.scopes is None or "inference:remote" in context.scopes)
+        if context.expires is not None:
+            generation.ticket.expires = context.expires
         if receipt:
             await record({}, len(receipt))
         return Prepared(generation, endpoint, checker, mode, estimate, key, receipt)

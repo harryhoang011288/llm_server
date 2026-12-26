@@ -295,30 +295,32 @@ async function sayIfHeld(work, signal, status) {
   }
 }
 
-// Sends a chat request; if the server is restarting or loading, sends it once more when it's ready. While too many
-// others wait, it sends it again every few seconds, for at most ten minutes.
-// Safe to repeat: a turn the server already saved is refused by its revision or idempotency key.
+// Both callers reuse the original submission ID or durable run key on reconnect.
 async function sendWhenReady(send, signal, status) {
-  const end = Date.now() + 600000;
+  const end = performance.now() + 600000;
   while (true) {
-    let reply, failure;
+    signal.throwIfAborted();
+    let reply;
     try {
       reply = await sayIfHeld(send(), signal, status);
-      if (![502, 503].includes(reply.status)) return reply;
     } catch (e) {
-      if (!(e instanceof TypeError)) throw e;
-      failure = e;
+      if (!(e instanceof TypeError) || !await waitForServer(signal, status) || performance.now() >= end) throw e;
+      return send();
     }
-    if (await waitForServer(signal, status)) return send();
-    if (failure) throw failure;
-    const seconds = Math.min(10, Number(reply.headers.get("retry-after")));  // only a full line says when
-    if (!seconds || Date.now() > end) return reply;
+    if (reply.status !== 503 || reply.headers.get("x-should-retry") === "false") return reply;
+    const seconds = Number(reply.headers.get("retry-after"));
+    if (!(seconds > 0 && Number.isFinite(seconds))) return reply;
+    const delay = seconds * 1000 + Math.random() * Math.min(1000, seconds * 250);
+    if (performance.now() + delay >= end) return reply;
     status("The server is busy. Trying again in a moment…");
     await new Promise(resolve => {
-      const timer = setTimeout(resolve, seconds * 1000);
-      signal.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
+      const finish = () => { clearTimeout(timer); signal.removeEventListener("abort", finish); resolve(); };
+      const timer = setTimeout(finish, delay);
+      signal.addEventListener("abort", finish, { once: true });
     });
     signal.throwIfAborted();
+    if (performance.now() >= end) return reply;
+    await reply.body?.cancel();
   }
 }
 

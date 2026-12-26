@@ -2,6 +2,7 @@
 
 import asyncio
 import math
+import os
 import threading
 import time
 from collections import Counter, deque
@@ -33,11 +34,16 @@ EXTRA_SEATS = 16  # chats that may work on a file, a search or another step whil
 class QueueFull(Exception):
     """Nothing was started. `retry_after`: seconds in which about half of the line will have moved on."""
 
-    def __init__(self, retry_after=1, own=False):
-        super().__init__()
-        self.retry_after = retry_after
-        self.detail = ("Server busy with your other requests, try again shortly" if own
-                       else "Server busy, try again shortly")
+    def __init__(self, retry_after=1, own=False, *, reason="capacity"):
+        self.reason = "owner" if own else reason
+        self.code = "queue_timeout" if reason == "deadline" else "queue_full"
+        self.retry_after = None if reason == "deadline" else retry_after
+        self.detail = {
+            "owner": "Server busy with your other requests, try again shortly",
+            "deadline": "Queue deadline exceeded before generation",
+            "shutdown": "Server shutting down",
+        }.get(self.reason, "Server busy, try again shortly")
+        super().__init__(self.detail)
 
 
 class _Rounds:
@@ -122,6 +128,10 @@ class Scheduler:
         self.reserved = 0
         self.served = 0
         self.metrics = Measurements()
+        self.max_wait = float(os.environ.get("LLM_QUEUE_WAIT_SECONDS", "600"))
+        if not 0 < self.max_wait <= 86400:
+            raise ValueError("LLM_QUEUE_WAIT_SECONDS must be positive and at most 86400")
+        self.predict = os.environ.get("LLM_QUEUE_PREDICTION") == "enforce"
         self._queue = deque()
         self.restart = None
         self._streams = set()
@@ -335,9 +345,39 @@ class Scheduler:
             return {}
         return dict(wait_seconds=math.ceil(sum(self._holds) / len(self._holds) * position / (self.limit + self._more)))
 
+    def _refusal(self, reason):
+        self.metrics.counts["rejected"] += 1
+        self.metrics.refusals[reason] += 1
+        return QueueFull(self.retry_after(), own=reason == "owner", reason=reason)
+
+    def _set_deadline(self, ticket):
+        # The initial wait includes restart pacing. Never time out a tool's
+        # return to the model as if the request had not started.
+        now = time.monotonic()
+        ticket.latest_start = min(ticket.latest_start, now + self.max_wait)
+        if not math.isfinite(ticket.expires):
+            return
+        remaining = ticket.expires - now
+        ticket.latest_start = min(ticket.latest_start, ticket.expires - min(1, max(.05, remaining * .10)))
+        if now >= ticket.latest_start:
+            raise self._refusal("deadline")
+        if len(self._holds) < 8 or ticket.prepare:
+            return
+        # Conservative estimate in observation mode by default. Measure
+        # rounds rather than treating a parked tool as a busy model slot.
+        slots = self.limit + self._more
+        ahead = self.active - self.parked + self.waiting + len(self._returning) + self.held
+        typical = sorted(self._holds)[len(self._holds) * 3 // 4]
+        cost = max(.25, min(4., ticket.tokens / max(1, self.usual)))
+        estimated = typical * (ahead // slots + cost)
+        if ahead >= slots and estimated > ticket.latest_start - now:
+            self.metrics.predicted_late += 1
+            if self.predict:
+                raise self._refusal("deadline")
+
     def check_capacity(self, ticket):
         if self._expired or getattr(self.backend, "configuring", False):
-            raise QueueFull()
+            raise self._refusal("shutdown" if self._expired else "configuring")
         available = self._fits(ticket) and not self._returning and self.active < self.seats
         must_wait = not available or self.waiting
         full = (must_wait and self.waiting >= self.max_queue
@@ -346,11 +386,10 @@ class Scheduler:
         # requests gets about half of them, a second one a quarter, and there is always room for the next person.
         own = (must_wait and not full and ticket.owner
                and sum(t.owner == ticket.owner for t in self._queue) > self.max_queue - self.waiting)
-        if not full and must_wait and self.waiting:
-            full = sum(t.size for t in self._queue) + ticket.size > WAITING_BYTES
         if full or own:
-            self.metrics.counts["rejected"] += 1
-            raise QueueFull(self.retry_after(), bool(own))
+            raise self._refusal("owner" if own else "capacity")
+        if must_wait and sum(t.size for t in self._queue) + ticket.size > WAITING_BYTES:
+            raise self._refusal("bytes")
 
     async def stream(self, messages: List[dict], **opts):
         """Async generator of text pieces; waits for its turn first."""
@@ -384,6 +423,8 @@ class Scheduler:
         position = None
         try:
             while not self._expired:
+                if not returning and time.monotonic() >= ticket.latest_start:
+                    raise self._refusal("deadline")
                 ticket.ready.clear()
                 order = self._order()
                 winner = self._winner(order)
@@ -392,7 +433,7 @@ class Scheduler:
                 if winner is ticket and (engine or ticket.prepare):
                     if not returning:
                         if getattr(self.backend, "configuring", False):
-                            raise QueueFull()
+                            raise self._refusal("configuring")
                         self.active += 1
                         self._background_seats += ticket.background
                         self._seated[ticket.owner] += 1
@@ -431,10 +472,19 @@ class Scheduler:
                 if notify and position != self._positions[ticket]:
                     position = self._positions[ticket]
                     await notify(position)
-                await ticket.ready.wait()
+                if returning:
+                    await ticket.ready.wait()
+                else:
+                    try:
+                        await asyncio.wait_for(ticket.ready.wait(), ticket.latest_start - time.monotonic())
+                    except asyncio.TimeoutError:
+                        raise self._refusal("deadline") from None
             if returning:
                 raise RuntimeError("Server shutting down")
-            raise QueueFull()
+            self.metrics.counts["cancelled"] += 1
+            raise QueueFull(reason="shutdown")
+        except QueueFull:
+            raise
         except BaseException:
             if not returning:
                 self.metrics.counts["cancelled"] += 1
@@ -450,10 +500,12 @@ class Scheduler:
     async def slot(self, on_queue=None, ticket=None):
         ticket = ticket or Ticket()
         ticket.since = time.monotonic()
+        self._set_deadline(ticket)
         restart = self.restart if self.restart and self.restart.pacing() else None
         if restart and not await restart.enter(ticket):
-            self.metrics.counts["rejected"] += 1
-            raise QueueFull(self.retry_after())
+            if restart.closed:
+                raise self._refusal("shutdown")
+            raise self._refusal("deadline" if time.monotonic() >= ticket.latest_start else "restart")
         try:
             async with self._slot(on_queue, ticket):
                 yield
