@@ -12,11 +12,12 @@ from pydantic import Field
 from llmserver.extract import extract_text
 from llmserver.office_base import OfficeError, require, tool
 from llmserver.raw_files import MAX_FILE_BYTES, MAX_FILE_MB
+from llmserver.word_text import Numbers, parts, word_text
 from office_tools._fields import Body, Chars, FileId, Offset
 from office_tools._mcp_files import page
 from office_tools._office_print import print_pdf
 from office_tools._tables import table
-from office_tools._word import blocks, paragraphs, rewrite, save_word, word
+from office_tools._word import paragraphs, rewrite, save_word, word
 from office_tools.make_file import build_pptx, parse_markdown
 
 Title = Annotated[str, Field(min_length=1, max_length=160)]
@@ -34,8 +35,7 @@ def font_path():
 def word_read(store, file_id: FileId, offset: Offset = 0, limit: Chars = 4000):
     """Read DOCX body paragraphs and table rows in document order, paged by character offset."""
     doc = word(store, file_id)
-    text = "\n".join(" | ".join(c.text for c in b) if isinstance(b, list) else b.text for b in blocks(doc))
-    return {**page(text, offset, limit), "inline_images": len(doc.inline_shapes)}
+    return {**page(word_text(doc), offset, limit), "inline_images": len(doc.inline_shapes)}
 
 
 @tool(writes=True)
@@ -138,6 +138,7 @@ def pdf_merge(store, file_ids: Annotated[list[FileId], Field(min_length=2, max_l
 
 def render(doc):
     from docx.oxml.ns import qn
+    from docx.text.paragraph import Paragraph as WordParagraph
     from PIL import Image as Bitmap
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4
@@ -151,7 +152,7 @@ def render(doc):
     out = io.BytesIO()
     report = SimpleDocTemplate(out, pagesize=A4, title=doc.core_properties.title,
                                leftMargin=48, rightMargin=48, topMargin=48, bottomMargin=48)
-    story, rows = [], []
+    story = []
     ink = colors.HexColor("#143858")
 
     def paragraph(value, size=11, color=ink):
@@ -159,24 +160,21 @@ def render(doc):
                                leading=size*1.35, spaceAfter=8)
         return Paragraph(escape(value).replace("\n", "<br/>"), style)
 
-    def add_rows():
-        if rows:
-            grid = Table(rows, repeatRows=1, colWidths=[480/len(rows[0])]*len(rows[0]), spaceAfter=14)
-            grid.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), ink),
-                                      ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.whitesmoke, colors.white]),
-                                      ("VALIGN", (0, 0), (-1, -1), "TOP")]))
-            story.append(grid)
-
-    for b in blocks(doc):
-        if isinstance(b, list):
-            rows.append([paragraph(cell.text, 10, ink if rows else colors.white) for cell in b])
+    for element, text in parts(doc.element.body, Numbers(doc)):
+        if isinstance(text, list):
+            width = max(map(len, text), default=0)
+            if width:
+                grid = Table([[paragraph(cell, 10, ink if i else colors.white) for cell in row + [""] * (width-len(row))]
+                              for i, row in enumerate(text)], repeatRows=1, colWidths=[480/width]*width, spaceAfter=14)
+                grid.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), ink),
+                                          ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.whitesmoke, colors.white]),
+                                          ("VALIGN", (0, 0), (-1, -1), "TOP")]))
+                story.append(grid)
             continue
-        add_rows()
-        rows = []
-        if b.text:
-            size = {"Title": 23, "Heading 1": 16}.get(b.style.name, 11)
-            story.append(paragraph(b.text, size))
-        for blip in b._p.iter(qn("a:blip")):
+        if text:
+            style = WordParagraph(element, doc._body).style.name
+            story.append(paragraph(text, {"Title": 23, "Heading 1": 16, "Heading 2": 14, "Heading 3": 12}.get(style, 11)))
+        for blip in element.iter(qn("a:blip")):
             ref = blip.get(qn("r:embed"))
             if ref:
                 raw = io.BytesIO(doc.part.related_parts[ref].blob)
@@ -186,7 +184,6 @@ def render(doc):
                 raw.seek(0)
                 scale = min(480/w, 600/h)
                 story.append(Image(raw, width=w*scale, height=h*scale))
-    add_rows()
     require(story, "No report content to render.")
     report.build(story)
     return out.getvalue()

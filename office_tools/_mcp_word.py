@@ -7,6 +7,7 @@ from typing import Annotated
 from pydantic import Field
 
 from llmserver.office_base import require, tool
+from llmserver.word_text import Numbers, paragraph_text
 from ._fields import Body, FileId
 from ._mcp_archive import archive
 from ._tables import data_rows
@@ -55,8 +56,9 @@ def word_edit(store, file_id: FileId, text: Body, paragraph: int = 0, section: s
     if target:
         targets, lines = [structural_target(doc, target)], [text]
     elif section:
-        items = doc.paragraphs
-        headings = [i for i, p in enumerate(items) if p.style.name.startswith("Heading") and p.text == section]
+        items, numbers = doc.paragraphs, Numbers(doc)
+        headings = [i for i, p in enumerate(items) if section in (p.text, numbers(p._p) + p.text)
+                    and p.style.name.startswith("Heading")]
         require(len(headings) == 1, "Specify a unique, exact heading.")
         targets = []
         for p in items[headings[0]+1:]:
@@ -84,7 +86,7 @@ def word_edit(store, file_id: FileId, text: Body, paragraph: int = 0, section: s
 def word_compare(store, file_id: FileId, other_file_id: FileId):
     """Compare DOCX body and table text from original to revision. Returns a bounded unified diff."""
     def lines(fid):
-        rows = [p.text for p in paragraphs(word(store, fid))]
+        rows = [paragraph_text(p._p) for p in paragraphs(word(store, fid))]
         require(len(rows) <= 5000 and sum(map(len, rows)) <= 500000, "Compare shorter documents.")
         return rows
 

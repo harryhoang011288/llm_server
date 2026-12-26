@@ -6,6 +6,7 @@ from typing import Optional
 
 from .raw_files import MAX_FILE_BYTES, MAX_FILE_MB, TEXT_EXTS, check_zip, decode_text
 from .tokens import count_tokens, start_of
+from .word_text import word_text
 
 MAX_FILE_CHARS = 1_000_000
 
@@ -54,6 +55,7 @@ def pdf_pages(data: bytes, look=None, scans: Optional[list] = None) -> list:
     import io
     try:
         from pypdf import PdfReader
+        from pypdf.errors import FileNotDecryptedError
     except ImportError:
         raise FileError("PDF support needs: pip install pypdf")
     try:
@@ -68,6 +70,8 @@ def pdf_pages(data: bytes, look=None, scans: Optional[list] = None) -> list:
             pages.append((p.extract_text(visitor_text=visitor(i)) or "").strip())
             if scans is not None and _mostly_picture(p, pages[-1]):
                 scans.append(i)
+    except FileNotDecryptedError:
+        raise FileError("This PDF has a password. Save a copy without it and use that one")
     except Exception as e:
         raise FileError(f"Could not read PDF: {e}")
     if scans is not None:
@@ -202,6 +206,7 @@ def extract_text(filename: str, data: bytes) -> str:
 
     if ext == "pptx":
         from office_tools._mcp_ppt import presentation, slide_data
+        _check_zip("PowerPoint file", data)
         try:
             deck = presentation(data)
             return "\n".join(f"[Slide {n}]\n{info['text']}\n{info['notes']}"
@@ -209,22 +214,22 @@ def extract_text(filename: str, data: bytes) -> str:
         except Exception as exc:
             raise FileError("Could not read PowerPoint presentation.") from exc
     if ext == "docx":
-        d = open_word(data)
-        parts = [p.text for p in d.paragraphs if p.text.strip()]
-        for t in d.tables:
-            rows = [" | ".join(c.text.strip() for c in r.cells) for r in t.rows]
-            parts.append("\n".join(rows))
-        return "\n\n".join(parts)
+        try:
+            return word_text(open_word(data))
+        except FileError:
+            raise
+        except Exception as e:
+            raise FileError(f"Could not read Word file: {e}")
 
     if ext in ("xlsx", "xlsm"):
         return "\n\n".join(f"## Sheet: {title}\n" + "\n".join(["\t".join(r) for r in rows if r] + ["... (more rows not included)"] * cut)
                            for title, rows, cut in sheet_rows(data) if any(rows))
 
-    if ext in ("doc", "xls", "ppt", "zip", "exe", "dll", "png", "jpg", "jpeg", "gif"):
-        raise FileError(f".{ext} files aren't supported; try PDF, Word (.docx), Excel (.xlsx) or text")
-    if ext in TEXT_EXTS or b"\x00" not in data[:4096]:
+    if ext not in ("doc", "xls", "ppt", "zip", "exe", "dll", "gif") and (ext in TEXT_EXTS or b"\x00" not in data[:4096]):
         return decode_text(data)
-    raise FileError("This doesn't look like a text file")
+    if not ext:
+        raise FileError("This doesn't look like a text file")
+    raise FileError(f".{ext} files aren't supported; try PDF, Word (.docx), Excel (.xlsx) or text, and pictures as JPEG or PNG")
 
 
 def _shorter(line, tokens):

@@ -185,7 +185,8 @@ It also holds the names that the tests take from it. A script imports from the m
 | `tool_loop.py` | `stream_with_tools()` | Dispatches permitted server tools across rounds and returns app calls as `tool_calls`. |
 | `scheduler.py` | `Scheduler`, `QueueFull` | Weighted admission, shared context, adaptive limit, thread bridge, cancellation. |
 | `tokens.py` | `count_tokens()`, `cut_to()` | How many tokens a text has, without asking the engine. The only estimate: `estTok()` in the page counts the same way. |
-| `extract.py`, `raw_files.py` | `extract_text()`, `table_preview()`, `check_zip()`, `FileError` | PDF (pypdf), DOCX (python-docx), XLSX (openpyxl), text/code; first rows of big sheets; zip-bomb guard. Never trust the size a sheet gives (`<dimension>`): it is optional, and some programs always write `A1`. |
+| `word_text.py` | `word_text()`, `parts()`, `Numbers` | A Word file as its reader sees it: tables in their place, the numbers that Word adds ("Điều 5.", "1.2", "a)"), form fields, text boxes and tracked insertions. python-docx has none of these in `paragraphs`. Everything that reads Word files uses it. |
+| `extract.py`, `raw_files.py` | `extract_text()`, `table_preview()`, `check_zip()`, `decode_text()`, `FileError` | PDF (pypdf), DOCX (python-docx), XLSX (openpyxl), text/code in UTF-8, UTF-16 or what Windows calls ANSI (Western or Vietnamese); first rows of big sheets; zip-bomb guard. Never trust the size a sheet gives (`<dimension>`): it is optional, and some programs always write `A1`. |
 | `models.py` | `ModelManager`, `gpu_memory()`, `fit_label()`, presets, engine release picking | Hardware, VRAM/CPU presets, local models, Hugging Face search/files, resumable downloads. |
 | `accounts.py` | `Accounts`, `Auth`, `write_json()`, `update_json()` | Users, passwords, chats; identity (local/key/session), sessions, lockout; atomic settings writes. |
 | `roles.py`, `api_roles.py` | `DEFAULT_LIMITS`, `clean_limits()`, `save()`, `limits_for()` | What a member may do, and named roles that set it for several members (§5.3). |
@@ -1648,6 +1649,7 @@ deleting the current version cancels its pending replacement.
   order (page, heading, text, table) and `split()` turns that into passages of at most 900 characters. Each has a
   `heading`: the file's name and the headings above it. It is embedded and indexed together with the text and
   given to the model, so a passage from the middle of a section still says what it is about.
+  - *Word files*: `word_text.parts()`, so "Điều 5." is found although Word only draws it.
   - *Headings*: Word styles; without them, short bold lines and lines such as "Điều 5. …", "Chương II", "2.1 …"
     or capitals (`label()`). In a PDF, lines printed larger or bolder than the text. `#` in Markdown, `<h1>` to
     `<h6>`, slide titles and sheet names.
