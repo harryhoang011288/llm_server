@@ -186,6 +186,7 @@ It also holds the names that the tests take from it. A script imports from the m
 | `scheduler.py` | `Scheduler`, `QueueFull` | Weighted admission, shared context, adaptive limit, thread bridge, cancellation. |
 | `extract.py`, `raw_files.py` | `extract_text()`, `table_preview()`, `check_zip()`, `FileError` | PDF (pypdf), DOCX (python-docx), XLSX (openpyxl), text/code; first rows of big sheets; zip-bomb guard. Never trust the size a sheet gives (`<dimension>`): it is optional, and some programs always write `A1`. |
 | `models.py` | `ModelManager`, `gpu_memory()`, `fit_label()`, presets, engine release picking | Hardware, VRAM/CPU presets, local models, Hugging Face search/files, resumable downloads. |
+| `tailscale.py` | `remote_info()`, `set_sharing()` | Check the local Tailscale CLI and manage the desktop chat’s private HTTPS route. Preserve unrelated routes. |
 | `accounts.py` | `Accounts`, `Auth`, `write_json()`, `update_json()` | Users, passwords, chats; identity (local/key/session), sessions, lockout; atomic settings writes. |
 | `roles.py`, `api_roles.py` | `DEFAULT_LIMITS`, `clean_limits()`, `save()`, `limits_for()` | What a member may do, and named roles that set it for several members (§5.3). |
 | `second_step.py`, `api_second_step.py` | `matching_step()`, `start()`, `check()` | The second sign-in step (§5.4). |
@@ -2864,6 +2865,7 @@ each with its own temporary folder, and replace external systems with fakes:
 
 | Test file | Covers |
 |---|---|
+| `test_lan.py`, `test_tailscale.py` | Desktop sharing permissions, listener recovery, private Serve routes, conflict handling and admin activity logging |
 | `test_chat.py` | Streaming, usage, continue (`length`), queue 503, parallel overlap, file extraction, CORS, embeddings, engine flags, vision routing, Ollama API, settings apply |
 | `test_auth.py` | PC-only default, password migration, sessions/sign-out, lockout (slow), keys, cross-site/DNS-rebinding refusal and key apps under CORS, member permissions and limits, collection filtering, private chats, disable/password change |
 | `test_roles.py` | Named roles: their rules, an update and a rollback, only admins manage them, and each limit of a role at every way in (the page, `/v1`, Ollama, `/mcp`), also while a reply is running |
