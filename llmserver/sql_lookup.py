@@ -272,7 +272,7 @@ class Lookup:
     """One call of the tool."""
 
     def __init__(self, db, tables, args, ctx):
-        self.db, self.args, self.ctx, self.notes = db, args, ctx, []
+        self.db, self.args, self.ctx, self.notes, self.careful = db, args, ctx, [], ""
         self.dots = vietnamese(getattr(ctx, "typed_text", ""))
         if args["operation"] in ("top", "total") and args.get("by") not in (None, ""):     # the best products, not the largest line of a bill
             self.args = args = {**args, "operation": "group"}
@@ -386,6 +386,9 @@ class Lookup:
         text = dict(describe=self.describe, total=self.total, group=self.group, top=self.top, rows=self.listed)[self.args["operation"]]()
         self.file_hint()
         self.other_value()
+        if self.careful:
+            head, _, rest = text.partition("\n")
+            text = f"{head}\n{self.careful}\n{rest}"
         return text + ("\nNote: " + "; ".join(self.notes) + "." if self.notes else "")
 
     def say(self, value, column=None, limit=CELL):
@@ -471,15 +474,19 @@ class Lookup:
     def shares(self, always):
         """The rows by their status, if there is one. Asked for the overdue bills, small models forget that most are paid.
         A sum and a file get this only when somebody asks for what is owed: sales are the paid and the unpaid bills."""
-        if not always and not OWED.search(getattr(self.ctx, "typed_text", "")):
+        owed = OWED.search((getattr(self.ctx, "typed_text", "").strip().splitlines() or [""])[-1])
+        if not always and not owed:
             return
         own, used = self.source.own(), {c[0] for c in self.conditions}
         i = next((i for i in own if 2 <= len(self.source.fields[i].column.values) <= 4 and i not in used), None)
         if i is not None and self.conditions:
             rows = self.rows(f"SELECT TOP (5) k,COUNT_BIG(*) FROM (SELECT {self.select.shown(i)} AS k{self.select.body()}) q GROUP BY k ORDER BY COUNT_BIG(*) DESC")
             if len(rows) > 1:
-                self.notes.append(f"by {self.source.header[i]} these are " + ", ".join(f"{self.many(n)} {self.say(k) or '(empty)'}" for k, n in rows)
-                                  + ". If only some of them are meant, add that to where")
+                split = f"by {self.source.header[i]} these are " + ", ".join(f"{self.many(n)} {self.say(k) or '(empty)'}" for k, n in rows)
+                if owed:        # above the table: below 40 rows, the 4B didn't heed it
+                    self.careful = f"Careful, {split}. What is paid isn't overdue or owed: call again with the right one in where before you answer."
+                else:
+                    self.notes.append(split + ". If only some of them are meant, add that to where")
 
     def bare(self, func, i):
         """Says that an amount has no currency. The 4B sometimes puts a $ in front of it, more often when the note names that sign."""

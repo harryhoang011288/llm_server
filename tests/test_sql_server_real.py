@@ -374,7 +374,7 @@ def test_the_few_values_of_a_column(shop, tmp_path, monkeypatch):
     assert "by State these are 3 Late" in sql_lookup.answer(dict(operation="rows", table="Bills", where="Id < 5", limit=2), None)
     for asked, said in (("How much is overdue?", True), ("Còn nợ bao nhiêu?", True), ("How much did we sell?", False)):
         text = sql_lookup.answer(dict(operation="total", table="Bills", where="Id < 5", column="Id", function="sum"), SimpleNamespace(typed_text=asked))
-        assert ("by State these are 3 Late" in text) == said
+        assert ("Careful, by State these are 3 Late" in text) == said
     admin(shop, "DROP TABLE dbo.Bills")
 
 
