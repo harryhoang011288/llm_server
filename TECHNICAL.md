@@ -994,6 +994,7 @@ failures return 503.
 | `web_search` | bool | `false` | Extension: offer the `web_search` tool. |
 | `knowledge_base` | bool \| [str] | `false` | Extension: `true` = all allowed collections, or a list of names. |
 | `server_tools` | bool \| [str] | `false` | Extension: offer the server's tools (§9.2): `true` = all this user may use, or a list of names. |
+| `database_only` | bool | `false` | Extension: SQL mode (§9.5). Only `query_database` and `calculator`, whatever `web_search`, `knowledge_base`, `server_tools` and `office_tools` say. `403` when the tables aren't connected or this user may not ask them. |
 | `timezone` | string | — | Extension: the user's IANA time zone (`Asia/Ho_Chi_Minh`), used by `get_datetime` and the date in the tool note. Invalid names are ignored. |
 | `file_ids` | [str] | — | Extension: ids of files kept by `/v1/files/extract` (`keep=true`) that server tools may read (`ctx.files`, e.g. `analyze_table`). Only the caller's own unexpired uploads count; at most 20; unknown ids are ignored. |
 | `model` | string | — | Any local alias uses the loaded model. An explicit `remote/{id}` selects the configured peer for plain text when permitted. |
@@ -1595,6 +1596,10 @@ their columns and links; from about 3,000 characters on, only the names, and `de
   (`ToolContext.inside`). The search goes out when the latest message asks for the web (`ASKED`), and when the database gives no answer
   within `NAME_SECONDS`; it isn't asked again for `QUIET` seconds then, so that a server that is off doesn't slow down every search. For
   somebody who may not ask the database nothing is checked, since a search held back would tell them that the name is in it.
+- **SQL mode** (`database_only`, the SQL button of the message box in `app-database.js`): `prepare()` in `chat_service.py` leaves only
+  `SQL_MODE_TOOLS`, and the system message gets `SQL_MODE` in place of the usual line about tools. `Lookup.told()` keeps the statement that
+  the figures come from, with its values, and the event of the call carries it as `sql`. The page shows it under the reply, and it is saved
+  with the chat. The page keeps the button's state in the browser, and gets the tables for its first screen from `/api/tools`.
 - **The login** is checked when it is saved and before every question (`Session.writes()`): a right on the server, the database or a picked table
   that isn't on the list of harmless ones (`READING`), or a role such as `db_datawriter`, refuses it. The rest is in depth: only picked
   tables are named, the transaction is rolled back, a question ends after 20 s, on SQL Server too, and waits 5 s at most for a lock.
