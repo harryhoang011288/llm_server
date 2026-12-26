@@ -38,6 +38,13 @@ def register(app, deps):
             raise HTTPException(status_code=404, detail="The knowledge base is not enabled")
         return shared.KB
 
+    def may_edit(request, collection):
+        """The documents of a collection: for an admin, and for members whose role manages it."""
+        owner_only(request)
+        u = user_of(request)
+        if u["role"] != "admin" and collection not in u["manages"]["documents"]:
+            raise HTTPException(status_code=403, detail="Your role doesn't manage this collection. Ask an admin.")
+
     @app.get("/api/kb")
     def kb_overview(request: Request, collection: Optional[str] = None):
         k = kb()
@@ -45,8 +52,10 @@ def register(app, deps):
         if collection and collection not in allowed:
             raise HTTPException(status_code=403, detail="You don't have access to that collection")
         docs = [d for d in k.docs(collection) if d["collection"] in allowed]
-        can_edit = user_of(request)["role"] == "admin" and request.state.via != "key"
-        collections = [{**c, "folder": can_edit and c["folder"] and {"path": c["folder"], **k.folder_state.get(c["name"], {})} or None}
+        u, page = user_of(request), request.state.via != "key"
+        can_edit = page and u["role"] == "admin"
+        collections = [{**c, "can_add": can_edit or page and c["name"] in u["manages"]["documents"],
+                        "folder": can_edit and c["folder"] and {"path": c["folder"], **k.folder_state.get(c["name"], {})} or None}
                        for c in k.collections() if c["name"] in allowed]
         return {"collections": collections, "docs": docs, "can_edit": can_edit, "can_watch": can_edit and request.state.via == "local",
                 "embeddings": embedder.status if embedder else "off"}
@@ -87,11 +96,12 @@ def register(app, deps):
         owner_only(request)
         request.state.about = name
         kb().delete_collection(name)
+        deps.auth.accounts.forget_collection(name)
         return {"ok": True}
 
     @app.post("/api/kb/upload")
     async def kb_upload(request: Request, collection: str = Form(...), files: List[UploadFile] = File(...)):
-        owner_only(request)
+        may_edit(request, collection)
         added, names, errors = [], [], []
         for f in files:
             try:
@@ -105,7 +115,7 @@ def register(app, deps):
 
     @app.delete("/api/kb/docs/{did}")
     def kb_delete_doc(did: str, request: Request):
-        owner_only(request)
+        may_edit(request, kb().collection_of(did))
         try:
             request.state.about = kb().delete_doc(did)
         except ValueError as e:
@@ -114,7 +124,7 @@ def register(app, deps):
 
     @app.post("/api/kb/docs/{did}/reindex")
     def kb_reindex(did: str, request: Request):
-        owner_only(request)
+        may_edit(request, kb().collection_of(did))
         try:
             request.state.about = kb().reindex(did)
         except ValueError as e:

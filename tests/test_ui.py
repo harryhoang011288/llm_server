@@ -361,6 +361,70 @@ def test_roles_in_settings(browser, make_server):
     assert not pg.errors and not member.errors
 
 
+def test_managers_in_settings(browser, make_server):
+    """An admin starts from a ready-made role and lets another role manage it, with a collection. That member's page has
+    these two rows of the admin's, and in them only what the role manages."""
+    s = make_server("--model", "echo")
+    set_password(s, "admin-pass-1")
+    for name in ("Company", "Private"):
+        s.post("/api/kb/collections", json={"name": name, "shared": True}).raise_for_status()
+    pg = page(browser, s)
+    ready(pg)
+    setting(pg, "#usersBtn")
+    pg.click("#rolesOpen")
+    assert pg.locator("#roleStarters button").all_inner_texts() == ["Staff", "Guest"]
+    pg.click("#roleStarters button:has-text('Guest')")
+    assert pg.input_value("#roleForm [name=name]") == "Guest" and not pg.is_checked("#roleForm [name=web]")
+    pg.click("#roleForm [type=submit]")
+    pg.wait_for_selector("#rolesList .mrow:has-text('Guest')")
+    assert pg.locator("#roleStarters button").all_inner_texts() == ["Staff"]
+    pg.click("#roleAdd")
+    pg.fill("#roleForm [name=name]", "Leads")
+    pg.click("#roleForm summary:has-text('Collections this role manages')")
+    pg.check("#roleForm [data-manages=documents] label:has-text('Company') input")
+    pg.click("#roleForm summary:has-text('Members this role manages')")
+    pg.check("#roleForm [data-manages=members] label:has-text('Guest') input")
+    pg.click("#roleForm [type=submit]")
+    pg.wait_for_selector("#rolesList .mrow:has-text('manages documents · manages members')")
+    pg.click("#roleAdd")
+    assert pg.locator("#roleForm [data-manages=members] label").count() == 1         # Leads itself isn't offered
+    roles = {r["name"]: r["id"] for r in s.get("/api/roles").json()["roles"]}
+    s.post("/api/users", json={"username": "maria", "password": "maria-pass-1", "role_id": roles["Leads"]}).raise_for_status()
+
+    lead = page(browser, s, remote=True)
+    lead.fill("#user", "maria")
+    lead.fill("#pw", "maria-pass-1")
+    lead.click("#go")
+    lead.wait_for_url(s.url + "/")
+    ready(lead)
+    setting(lead, "#usersBtn")
+    lead.wait_for_selector("#usersNote:has-text('a role that you manage')")
+    assert lead.is_hidden("#rolesOpen") and lead.is_hidden("#logOpen") and lead.locator("#usersList .mrow").count() == 0
+    lead.click("#userAdd")
+    assert lead.locator("#userForm option").all_inner_texts() == ["Guest"] and lead.locator("#userForm [name=web]").count() == 0
+    lead.fill("#userForm [name=username]", "kim")
+    lead.fill("#userForm [name=password]", "kim-password-1")
+    lead.click("#userForm [type=submit]")
+    lead.click("#usersList .mrow:has-text('kim')")
+    assert lead.locator("#userForm button").all_inner_texts() == ["Save"]            # no Delete
+    lead.check("#userForm [name=disabled]")
+    lead.click("#userForm [type=submit]")
+    lead.wait_for_selector("#usersList .mrow:has-text('kim') .badge:text-is('disabled')")
+    lead.click("#usersPanel .back")
+    lead.wait_for_selector("#usersPanel", state="hidden")
+    lead.click("#kbBtn")
+    lead.wait_for_selector("#kbDrop")
+    assert lead.is_hidden("#kbNewColl") and lead.is_hidden("#kbSettings") and lead.is_hidden("#modelsBtn2")
+    lead.set_input_files("#kbFiles", {"name": "rules.txt", "mimeType": "text/plain", "buffer": b"Rule one."})
+    lead.click("#kbDocs .mrow:has-text('rules.txt') .more-btn")
+    lead.click("text=Delete…")
+    answer_question(lead, "Delete")
+    lead.wait_for_selector("#kbDocs .mrow", state="detached")
+    lead.select_option("#kbColl", "Private")
+    lead.wait_for_selector("#kbDrop", state="hidden")
+    assert not pg.errors and not lead.errors
+
+
 def test_connecting_a_sql_server(browser, make_server):
     s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", env={"PYTHONPATH": str(FAKES / "driver")})
     set_password(s, "admin-pass-1")
@@ -1087,7 +1151,8 @@ def test_every_sheet_fits_a_small_phone(browser, make_server):
             assert pg.is_visible("#usersList")
             pg.click("#rolesOpen")                           # a sheet of its own, and Back leads to Users again
             pg.click("#roleAdd")
-            pg.click("#roleForm summary")
+            for more in pg.locator("#roleForm summary:visible").all():
+                more.click()
             fits("a role")
             pg.click("#rolesPanel .back")
             assert pg.is_visible("#rolesList + section")

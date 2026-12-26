@@ -1,4 +1,4 @@
-// Your account, signing out, and the admin's users panel.
+// Your account, signing out, and the users panel, for an admin and for members whose role manages others.
 // The chat page loads these scripts in order (see index.html); they share one global scope.
 "use strict";
 async function loadMe() {
@@ -12,6 +12,8 @@ function applyPermissions() {
   hide($("modelsBtn"), !admin);
   for (const row of $("settings").querySelectorAll("[data-admin]"))
     if (row.dataset.pane !== "phone" || !admin) hide(row, !admin);      // loadPhone() shows that one
+  hide($("kbBtn"), !canManage("documents"));
+  hide($("usersBtn"), !canManage("members"));
   hide($("checkUpdate"), !admin || me?.via === "key");
   hide($("releases"), !admin);
   if (!admin && me) {
@@ -144,9 +146,14 @@ function stepOff() {
   });
 }
 
-// ---- users panel (admin)
+// ---- users panel: a member who manages others gets only their accounts, and none of the admin's rows
 let usersData = null;
 async function openUsers() {
+  for (const row of $("usersPanel").querySelectorAll("[data-admin]")) row.hidden = !isAdmin();
+  $("userAdd").hidden = !canManage("members");
+  $("usersNote").textContent = isAdmin()
+    ? "Each person signs in with their own username and password and sees only their own chats. Limits reset at midnight. On this PC you are always the admin."
+    : "These are the people with a role that you manage. An admin looks after everyone else, and deletes accounts.";
   openSheet("usersPanel");
   await renderUsers();
 }
@@ -169,6 +176,7 @@ async function deleteUser(u) {
 }
 function userForm(u) {
   const box = $("userForm"); box.innerHTML = "";
+  if (!isAdmin()) return managedForm(u);
   const isNew = !u, l = (u && u.limits && Object.keys(u.limits).length ? u.limits : usersData.default_limits);
   const f = document.createElement("form"), limits = limitFields(l, "this person");
   f.innerHTML = `
@@ -200,8 +208,11 @@ function userForm(u) {
   const showLimits = () => {
     const role = named(), note = f.querySelector(".note");
     limits.box.hidden = el("role").value !== "member";
-    note.hidden = !role;
-    note.textContent = role ? `The role ${role.name} says what this person may do. Change it under Roles, for everyone who has it.` : "";
+    // A member who manages others gave them this password, and could use it until they choose their own.
+    const early = u?.must_change && u.role !== "admin" && (el("role").value === "admin" || role && (role.manages.members.length || role.manages.documents.length));
+    note.hidden = !role && !early;
+    note.textContent = [role && `The role ${role.name} says what this person may do. Change it under Roles, for everyone who has it.`,
+      early && `${u.username} hasn't chosen a password of their own yet. Set a new one here too, so that nobody else knows it.`].filter(Boolean).join(" ");
   };
   el("role").onchange = showLimits; showLimits();
   f.onsubmit = async e => {
@@ -221,14 +232,49 @@ function userForm(u) {
   showView("usersPanel", "form", isNew ? "Add member" : u.username);
   if (isNew) el("username").focus();
 }
-// ---- what admins changed
+// The same for a member who manages others: their role gives them these fields, and the server refuses any other.
+function managedForm(u) {
+  const box = $("userForm"), f = document.createElement("form"), isNew = !u;
+  f.innerHTML = `
+    <section class="cells">
+      ${fieldRow("Username", "username", 'required maxlength="32" autocapitalize="none" autocomplete="off"')}
+      ${fieldRow(isNew ? "Password" : "New password", "password", `type="password" ${isNew ? "required" : ""} minlength="12" autocomplete="new-password" placeholder="${isNew ? "At least 12 characters" : "Leave empty to keep"}"`)}
+      <label class="row"><span>Role</span><select name="role"></select></label>
+    </section>
+    <p class="note">They choose a password of their own when they first sign in with the one you give them.</p>
+    <section class="cells">
+      ${switchRow("Disabled <small>Can't sign in.</small>", "disabled", "dis")}
+      ${switchRow("Turn off the second sign-in step <small>They lost their phone.</small>", "second_step", "stp")}
+    </section>
+    <button type="submit" class="primary wide">${isNew ? "Create" : "Save"}</button>`;
+  const el = n => f.querySelector(`[name="${n}"]`);
+  for (const r of usersData.roles) el("role").add(new Option(r.name, r.id));
+  if (u) { el("username").value = u.username; el("role").value = u.role_id; el("disabled").checked = u.disabled; }
+  f.querySelector(".dis").hidden = isNew;
+  f.querySelector(".stp").hidden = !u?.second_step;
+  f.onsubmit = async e => {
+    e.preventDefault();
+    const body = { username: el("username").value.trim(), role_id: el("role").value };
+    if (el("password").value) body.password = el("password").value;
+    if (!isNew) body.disabled = el("disabled").checked;
+    if (el("second_step").checked) body.second_step = false;
+    try {
+      await api("/app/v1/users" + (isNew ? "" : "/" + u.id), { method: isNew ? "POST" : "PATCH", body: JSON.stringify(body) });
+      showView("usersPanel", "list"); renderUsers();
+    } catch (err) { say(err.message); }
+  };
+  box.appendChild(f);
+  showView("usersPanel", "form", isNew ? "Add member" : u.username);
+  if (isNew) el("username").focus();
+}
+// ---- what admins changed, and members who manage something
 async function showLog(before) {
   const box = $("adminLog");
   let entries;
   try { entries = (await api("/api/users/log" + (before ? "?before=" + before : ""))).entries; }
   catch (e) { say(e.message); return; }
   if (!before) {
-    box.innerHTML = '<div class="cells"></div><p class="note">Changes by admins, and password changes by everyone. Kept for a year.</p>';
+    box.innerHTML = '<div class="cells"></div><p class="note">Changes by admins and by members who manage something, and password changes by everyone. Kept for a year.</p>';
     showView("usersPanel", "log");
   }
   const list = box.querySelector(".cells");
