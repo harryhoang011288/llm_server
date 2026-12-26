@@ -19,6 +19,7 @@ ACTIONS = {
     ("POST", "/api/keys"): "Created an API key", ("DELETE", "/api/keys/{kid}"): "Deleted an API key",
     ("POST", "/api/settings"): "Changed settings",
     ("PATCH", "/api/tools/{name}"): "Switched a tool", ("POST", "/api/tools/reload"): "Reloaded the tools folder",
+    ("PUT", "/api/database"): "Connected SQL Server tables", ("DELETE", "/api/database"): "Removed the SQL Server connection",
     ("POST", "/api/backups"): "Made a backup",
     ("POST", "/api/models/activate"): "Switched the model", ("POST", "/api/models/delete"): "Deleted a model",
     ("POST", "/api/downloads"): "Started a model download", ("POST", "/api/downloads/{did}/cancel"): "Cancelled a model download",
@@ -33,7 +34,7 @@ ACTIONS = {
     ("POST", "/login"): "Signed in",
 }
 # Requests of the admin area that change nothing.
-READS = {("POST", "/api/settings/check-update"), ("POST", "/api/me/second-step/new")}
+READS = {("POST", "/api/settings/check-update"), ("POST", "/api/database/check"), ("POST", "/api/me/second-step/new")}
 
 
 

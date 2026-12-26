@@ -15,7 +15,7 @@ def test_comparison_includes_second_identifier():
 
 
 def test_combining_marks_and_british_spelling():
-    tools = ToolRegistry(None, None).tools
+    tools = {t.name: t for t in ToolRegistry(None, None).for_user({"role": "admin"})}
     for text in ("Chuyển 25 mét sang cm", "Convert 15 metres to feet"):
         items = [{"role": "user", "content": unicodedata.normalize("NFD", text)}]
         assert set(shortlist(tools, items, None)) == {"convert_units"}

@@ -1,9 +1,9 @@
-"""Starter tools: calculator, get_datetime, read_url."""
+"""Starter tools: calculator, get_datetime, read_url. The one for SQL Server tables is in sql_tool.py."""
 
 import re
 from typing import List
 
-from . import state as shared
+from . import sql_tool, state as shared
 from .workers import document
 from .tools import Tool
 from .websearch import html_to_text
@@ -236,4 +236,5 @@ def builtin_tools() -> List[Tool]:
                  "type": "string", "description": "The full link, starting with http:// or https://"}},
               "required": ["url"]},
              _tool_read_url, timeout=20, max_output=6000, requires="web"),
+        sql_tool.tool(),
     ]

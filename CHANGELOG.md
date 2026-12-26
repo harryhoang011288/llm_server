@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Answer questions from the live tables of a Microsoft SQL Server, in English and Vietnamese, and save the rows as an Excel file. An admin connects it in **Settings > SQL Server** and picks the tables. It only reads: the model can't write SQL, and a login that can change data is refused. Members can ask once you allow it for each of them.
 - Recognize more conversational Office requests in English and Vietnamese. Keep named files, row conditions, cell ranges, slide destinations and ordered PDF pages with the requested action. Ask for clarification when a calculation would drop a condition.
 - Preview filtered spreadsheet rows, calculate grouped projections and match unambiguous English and Vietnamese headers in read-only answers. Conflicting tool arguments are rejected before saving.
 - Add Excel dropdowns and live row highlights, check or clean selected fields, stack up to 20 tables and preserve supported charts and tables on compatible edits.
@@ -20,7 +21,7 @@
 - Refuse a unit with a power that no unit has in **convert_units**, instead of working it out.
 - Forget only an account's own wrong passwords when it signs in. Those for other accounts from the same address still count.
 - End the session on the server too when somebody signs out. Other devices stay signed in.
-- Set access once for several people with **roles** (Settings > Users > Roles): messages and tokens per day, space for chats, web search, documents, uploads, thinking and which tools. A change counts for everyone who has the role from their next message. After the update everybody has the same access as before, and only admins manage the server.
+- Set access once for several people with **roles** (Settings > Users > Roles): messages and tokens per day, space for chats, web search, documents, uploads, thinking, SQL Server tables and which tools. A change counts for everyone who has the role from their next message. After the update everybody has the same access as before, and only admins manage the server.
 - **Changed:** `/login` takes only JSON (`Content-Type: application/json`). A script that signs in with a form has to send JSON.
 - **Changed:** a picture in an API request has to be in the request itself (`data:image/...;base64,...`), as documented. Links to pictures are refused with a 400.
 - Keep the shared key of `config.json` off the server's command line.

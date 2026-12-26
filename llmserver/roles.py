@@ -15,7 +15,7 @@ from typing import List, Optional
 from . import chat_store
 
 NUMBERS = {"messages_per_day": 100, "tokens_per_day": 200000, "chats_mb": chat_store.MEMBER_MB}     # None = no limit
-SWITCHES = {"web": True, "docs": True, "uploads": True, "thinking": True}   # with what a new member starts with
+SWITCHES = {"web": True, "docs": True, "uploads": True, "thinking": True, "database": False}   # with what a new member starts with
 LISTS = ("collections", "tools")    # None = the collections shared with members, and every tool the admin has switched on
 DEFAULT_LIMITS = {**NUMBERS, **SWITCHES, **dict.fromkeys(LISTS)}
 MAX_NAME = 40

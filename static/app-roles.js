@@ -8,7 +8,7 @@ const switchRow = (label, name, kind = "") => fieldRow(label, name, 'type="check
 // The fields for the limits l. whose: "this person" or "this role". read() gives what they hold now.
 function limitFields(l, whose) {
   const box = document.createElement("div"), numbers = ["messages_per_day", "tokens_per_day", "chats_mb"];
-  const switches = ["web", "docs", "uploads", "thinking"];
+  const switches = ["web", "docs", "uploads", "thinking", "database"];
   box.innerHTML = `
     <h3>Limits</h3>
     <section class="cells">
@@ -19,12 +19,14 @@ function limitFields(l, whose) {
     <h3>May use</h3>
     <section class="cells">
       ${switchRow("Web search", "web")}${switchRow("Docs (knowledge base)", "docs")}${switchRow("Upload files and images", "uploads")}${switchRow("Thinking", "thinking")}
+      ${switchRow("SQL Server tables <small>All that are picked in Settings.</small>", "database", "sql")}
     </section>
     <div class="colls"></div>
     <div class="tls"></div>`;
   const el = n => box.querySelector(`[name="${n}"]`);
   for (const k of numbers) el(k).value = l[k] ?? "";
   for (const k of switches) el(k).checked = !!l[k];
+  box.querySelector(".sql").hidden = !usersData.database;
   const colls = box.querySelector(".colls");
   if (usersData.collections.length) {
     colls.innerHTML = `<h3>Collections ${whose} may search</h3><div class="cells checks"></div>`;
@@ -80,7 +82,7 @@ async function renderRoles() {
     const l = r.limits, off = [["web", "web search"], ["docs", "Docs"], ["uploads", "uploads"], ["thinking", "thinking"]].filter(([k]) => !l[k]);
     box.appendChild(listRow({ picture: "people", name: r.name, open: () => roleForm(r),
       detail: [memberCount(r.members), l.messages_per_day && `${l.messages_per_day} messages a day`,
-        l.tokens_per_day && `${fmtK(l.tokens_per_day)} tokens a day`, ...off.map(([, name]) => "no " + name)].filter(Boolean).join(" · ") }));
+        l.tokens_per_day && `${fmtK(l.tokens_per_day)} tokens a day`, ...off.map(([, name]) => "no " + name), l.database && usersData.database && "SQL Server tables"].filter(Boolean).join(" · ") }));
   }
 }
 async function deleteRole(r) {

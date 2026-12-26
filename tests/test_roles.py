@@ -7,14 +7,15 @@ import time
 
 import pytest
 
-from conftest import FAKE_ENGINE, set_password
+from conftest import FAKE_ENGINE, FAKES, set_password
 from llmserver import roles
 from llmserver.accounts import Accounts
 from test_office_mcp import connect
 from test_search_models_kb import wait_indexed
+from test_sql_server import GIVEN
 
 NARROW = {"messages_per_day": 5, "tokens_per_day": 900, "chats_mb": 1, "web": False, "docs": False, "uploads": False,
-          "thinking": False, "collections": ["Company"], "tools": ["calculator"]}
+          "thinking": False, "database": False, "collections": ["Company"], "tools": ["calculator"]}
 
 
 @pytest.fixture
@@ -397,6 +398,30 @@ def test_tools(team):
     team.allow(tools=[])
     assert listed() == set() and office() == set()
     check()
+
+
+def test_sql_server_tables(make_server):
+    """Off in a new role. The switch alone decides, whatever the list of tools says."""
+    team = Team(make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", env={"PYTHONPATH": str(FAKES / "driver")}))
+    team.server.client.put("/api/database", json=GIVEN).raise_for_status()
+    question = 'tool:query_database {"operation": "total", "table": "Orders", "column": "Total"}'
+
+    def check(allowed):
+        listed = {t["name"] for t in team.page.get("/api/tools").json()["tools"]}
+        assert ("query_database" in listed) == allowed
+        for client, path in ((team.page, "/app/v1/chat/completions"), (team.app, "/v1/chat/completions")):
+            for wanted in (True, ["query_database"]):
+                offered = team.offered(client, path, question, server_tools=wanted)
+                assert ("query_database" in offered) == allowed, (path, wanted, offered)
+        assert "query_database" not in {t.name for t in team.mcp(lambda s: s.list_tools()).tools}
+    assert team.role["limits"]["database"] is False
+    check(False)
+    team.allow(database=True, tools=[])
+    check(True)
+    team.allow(database=False, tools=None)
+    check(False)
+    team.allow(tools=["query_database"])
+    check(False)
 
 
 def test_messages_per_day(team):

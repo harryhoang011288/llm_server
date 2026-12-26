@@ -5,6 +5,7 @@ import zipfile
 from copy import deepcopy
 
 from . import office_sorting
+from .office_intent import allow_writers
 from .tool_routing import _EXPORT, _FILTER, _VIEW, _latest
 from .raw_files import check_zip, decode_text
 from .table_scope import sheet_mentions, resolve
@@ -134,6 +135,11 @@ def server_spec(tool, messages, ctx, scope=None):
         return spec
     if tool.name == "calculator":
         return _calculator_spec(spec, _latest(messages))
+    if tool.requires == "database" and messages and not allow_writers(_latest(messages)):
+        # Do not tempt the model with a file when nobody asked for one.
+        fn = spec["function"]
+        fn["parameters"] = {**fn["parameters"], "properties": {k: v for k, v in fn["parameters"]["properties"].items() if k != "excel"}}
+        return spec
     if tool.name != "analyze_table":
         return spec
     files = _files(ctx)
