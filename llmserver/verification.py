@@ -113,7 +113,7 @@ class AnswerCheck:
             self.failed.add(goal)
         elif event.get("status") == "done":
             self.failed.discard(goal)
-            if event.get("outcome") in ("insufficient", "partial"):
+            if event.get("outcome") == "insufficient":
                 self.missing.add(goal)
             elif event.get("retry") or event.get("step_id"):
                 self.missing.discard(goal)

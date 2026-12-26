@@ -109,6 +109,9 @@ def test_document_deadline_blocks_export_until_resume_covers_all_parts(tmp_path,
                              call("read_document", document="Report.txt"), "Sales grew.", "Sales grew [1]."))
     first = assessment(events)["steps"][0]
     assert first["state"] == "partial" and first["coverage"]["next_part"] == 2
+    notes = assessment(events)["notes"]
+    assert "Document read incomplete. Next unread part 2 of 2." in notes
+    assert "A tool returned no usable result." not in notes
     assert not cp.graph.ready("make_file")
     again = session(tmp_path, cp.token, text=text)
     events = read(again, Script(call("read_document", document="Report.txt", from_part=2), "Sales grew.", "Sales grew [1] [2]."))
@@ -120,3 +123,23 @@ def test_document_deadline_blocks_export_until_resume_covers_all_parts(tmp_path,
     fresh = ExecutionPlan()
     session(tmp_path, cp.token, text=text).restore(fresh, {"read_document"})
     assert fresh.steps[0].coverage is None and not fresh.ready("make_file")
+
+
+def test_expired_lookup_keeps_its_goal_on_resume(tmp_path):
+    cp = session(tmp_path)
+    cp.graph = ExecutionPlan()
+    cp.graph.revise(["[web_search] Find apple prices", "[make_file] Export", "[answer] Report"])
+    first = cp.graph.bind("web_search", "apple prices")
+    first.state = "done"
+    cp.result(first, dict(kind="web", query="apple prices", step_id=first.id), "Apples cost 1")
+    cp.records[first.id]["ts"] -= 301
+    cp.save()
+    graph = ExecutionPlan()
+    session(tmp_path, cp.token).restore(graph, {"web_search", "make_file"})
+    pear = graph.bind("web_search", "pear prices")
+    pear.state = "done"
+    assert pear.id != first.id and not graph.ready("make_file")
+    retry = graph.bind("web_search", "apple prices")
+    assert retry.id == first.id
+    retry.state = "done"
+    assert graph.ready("make_file")

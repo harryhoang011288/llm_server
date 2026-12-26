@@ -36,6 +36,13 @@ def subject(text):
     return " ".join(sorted(words)) or text.strip().casefold()
 
 
+def covers(goal, key):
+    """A more specific refresh must still name every original subject term."""
+    words = set(key.split())
+    return bool(goal) and all(w in words or (len(w) > 4 and w.endswith("s") and w[:-1] in words)
+                              for w in goal.split())
+
+
 @dataclass
 class Step:
     id: str
@@ -108,18 +115,17 @@ class ExecutionPlan:
         pool = [s for s in self.steps if s.tool == name and s.state in ("pending", "insufficient", "failed", "partial")]
         key = subject(query) if name in LOOKUPS and query else ""
         if key:
-            if any(s.tool == name and s.state == "skipped" and key in (s.subject, subject(s.label)) for s in self.steps):
+            if any(s.tool == name and s.state == "skipped" and covers(s.subject or subject(s.label), key)
+                   for s in self.steps):
                 raise ToolProtocolError("That lookup was cancelled. Review the remaining steps.")
             # Prefer an actual prior query, then an exact label, then the most
             # specific untried label contained in this query. Never erase a
             # failed query just because it was first in the list.
             known = next((s for s in pool if s.subject == key), None)
-            fresh = [s for s in pool if not s.subject]
-            terms = set(key.split())
-            matches = [s for s in fresh if set(subject(s.label).split()) <= terms]
-            step = known or max(matches, key=lambda s: len(subject(s.label).split()), default=None)
-            if not step and len(fresh) == 1 and not any(s.subject for s in pool):
-                step = fresh[0]
+            matches = [s for s in pool if not s.attempts and covers(s.subject or subject(s.label), key)]
+            step = known or max(matches, key=lambda s: len((s.subject or subject(s.label)).split()), default=None)
+            if not step and len(pool) == 1 and not pool[0].subject:
+                step = pool[0]
         else:
             step = next(iter(pool), None)
         if step is None:

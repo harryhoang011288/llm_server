@@ -11,8 +11,8 @@ import time
 import uuid
 
 from . import state as shared
-from .chat_tools import about, reads
-from .plan_execution import LOCAL, Step, level
+from .chat_tools import LOOKUPS, about, reads
+from .plan_execution import LOCAL, Step, level, subject
 from .tool_contract import ToolProtocolError
 
 
@@ -154,8 +154,11 @@ class Checkpoint:
             self.cancelled.add(selected.id)
             invalid.add(selected.id)
         for s in graph.steps:
-            if s.id in self.records and not self.fresh(s):
-                invalid.add(s.id)
+            if s.id in self.records:
+                if s.tool in LOOKUPS and not s.subject:  # checkpoints saved before lookup keys
+                    s.subject = subject(self.records[s.id]["event"].get("query", ""))
+                if not self.fresh(s):
+                    invalid.add(s.id)
             if s.tool in ("answer", "verify"):
                 invalid.add(s.id)
         # A two-query web lookup shares one evidence record. Expiration or
@@ -173,8 +176,6 @@ class Checkpoint:
             if s.id in invalid or s.state != "done":
                 self.records.pop(s.id, None)
                 s.coverage = None
-                if s.id in invalid and s.id not in self.cancelled:
-                    s.subject = ""
                 if s.id in self.cancelled:
                     s.state = "skipped"
                 elif s.id in self.locked:

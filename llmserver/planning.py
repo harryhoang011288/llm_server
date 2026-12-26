@@ -219,7 +219,7 @@ class PlanOptions:
     tokens: int = None
     specialists: bool = False
     continuations: int | None = None
-    local_json: bool = False
+    local_json: bool = True
 
     def local_json_plan(self, text, offer):
         return (self.local_json and self.auto and self.mode == "standard" and self.verify

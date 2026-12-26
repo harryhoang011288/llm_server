@@ -854,7 +854,9 @@ class Reply:
         if missing:
             if report["state"] != "waiting":
                 report["state"] = "insufficient"
-            report["notes"].append("Missing results for " + ", ".join(dict.fromkeys(s.tool for s in missing)) + ".")
+            absent = dict.fromkeys(s.tool for s in missing if s.state != "partial")
+            if absent:
+                report["notes"].append("Missing results for " + ", ".join(absent) + ".")
             for step in missing:
                 if step.coverage and step.coverage.get("next_part"):
                     report["notes"].append(f"Document read incomplete. Next unread part {step.coverage['next_part']} "

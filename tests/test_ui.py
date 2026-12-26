@@ -3161,6 +3161,16 @@ def test_plan_survives_reload(browser, make_server, background):
     }""")
     assert "Needs review" in pg.locator(".taskPlan").last.inner_text()
     assert pg.evaluate("current.messages.at(-1).progress[1].state") == "insufficient"
+    pg.evaluate("""() => {
+        current.messages.push({role:"assistant", plan:["Read", "Write"], planId:"partial", runMode:"standard",
+          assessment:{state:"insufficient", notes:["Partial document"], steps:[
+            {id:"1", tool:"read_document", label:"Read", state:"partial", coverage:{next_part:2,total:7}},
+            {id:"2", tool:"answer", label:"Write", state:"insufficient"}]},
+          answer:"Partial", status:"incomplete", finish:"stop"});
+        renderMessages();
+    }""")
+    assert pg.get_by_role("button", name="Resume plan", exact=True).is_visible()
+    assert pg.locator(".taskPlan").last.locator('[data-state="partial"]').count() == 1
     for status in ("paused", "interrupted"):
         pg.evaluate("""async args => {
             const [status, background] = args;
