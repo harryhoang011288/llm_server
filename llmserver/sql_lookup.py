@@ -81,6 +81,9 @@ def quarter(value):
     return dt.datetime(year, 3 * n - 2, 1), dt.datetime(year + n // 4, 3 * n % 12 + 1, 1)
 
 
+OWED = re.compile(r"\b(?:overdue|past due|late|owed?|outstanding|quá hạn|trễ hạn|nợ|công nợ)\b", re.I)
+
+
 def vietnamese(typed):
     """Whether somebody writes in Vietnamese, and not in English about Nguyễn Văn An."""
     last = (typed.strip().splitlines() or [""])[-1]
@@ -410,15 +413,18 @@ class Lookup:
         if filled < count and func != "count":
             self.notes.append(f"{self.many(count - filled)} rows have no {self.source.header[i]}")
         what = f"{func} of {self.source.header[i]}" if i is not None else "number of rows"
-        self.shares(i)
+        self.shares(i is None)
         self.bare(func, i)
         return f"{self.head(count)}\n\n{what}: **{self.figure(func, i, value) or 'none'}**"
 
-    def shares(self, counted):
-        """The rows by their status, if there is one. Asked for the overdue bills, small models forget that most are paid."""
+    def shares(self, always):
+        """The rows by their status, if there is one. Asked for the overdue bills, small models forget that most are paid.
+        A sum and a file get this only when somebody asks for what is owed: sales are the paid and the unpaid bills."""
+        if not always and not OWED.search(getattr(self.ctx, "typed_text", "")):
+            return
         own, used = self.source.own(), {c[0] for c in self.conditions}
         i = next((i for i in own if 2 <= len(self.source.fields[i].column.values) <= 4 and i not in used), None)
-        if counted is None and i is not None and self.conditions:
+        if i is not None and self.conditions:
             rows = self.rows(f"SELECT TOP (5) k,COUNT_BIG(*) FROM (SELECT {self.select.shown(i)} AS k{self.select.body()}) q GROUP BY k ORDER BY COUNT_BIG(*) DESC")
             if len(rows) > 1:
                 self.notes.append(f"by {self.source.header[i]} these are " + ", ".join(f"{self.many(n)} {self.say(k) or '(empty)'}" for k, n in rows)
@@ -559,6 +565,7 @@ class Lookup:
         shown = rows[:min(self.limit, 5) if self.file else self.limit]
         if count > len(shown):
             self.notes.append(f"showing {len(shown)} of {self.many(count)} rows" + (", the newest first" if newest else "" if order else ", in no particular order"))
+            self.shares(not self.file)
         self.lead_on(count)
         if not chosen and len(own) < len(self.source.own()):
             self.notes.append("more columns: " + ", ".join(self.source.header[i] for i in self.source.own() if i not in own))
