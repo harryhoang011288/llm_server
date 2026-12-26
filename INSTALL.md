@@ -119,6 +119,13 @@ See the [Windows options](README.md#windows-one-file-installer-nvidia-gpu), [Lin
 
 **Moving from v1.0.0 to current source** changes the data format from 1 to 2 even though both report `app_version` 1.0.0. Check `app/DATA_FORMAT` in the installation folder. The first write converts each legacy chat. To go back, restore the verified pre-upgrade backup into a separate format 1 installation. Application rollback cannot reverse this conversion. Keep the format 2 data separately to preserve later changes.
 
+For a busy installation, pause new submissions upstream before upgrading. Wait for `/health` to
+show `status=ok`, `active=0` and `waiting=0`, including any running tools and background work.
+Keep new submissions paused until a short completion with the configured model succeeds.
+Resume gradually within your measured capacity. If the running version cannot confirm that work
+has finished, schedule a maintenance window and stop it manually after checking the queue.
+Do not automatically resubmit an interrupted stream or a tool call with an unknown result.
+
 1. The installer makes a [backup](README.md#backups) before updating; keep a copy of the whole backup folder off the machine. The server also backs up every day at 03:00 and keeps 14 (7 on a PC) by default. Model files are excluded.
 2. Download the desired release and verify it against that release's checksums. Rerun the installer in the original mode with the same program and data paths. Preserve explicit options such as forced CPU mode. The installer can update the engine as well as the app.
 3. Repeat the health and chat checks. If necessary, follow [application rollback](README.md#restoring-the-previous-application). Rollback needs a compatible previous version and does not restore data; `llm_server.py restore` does ([Backups](README.md#backups)). A first installation has no previous version to restore.

@@ -775,6 +775,9 @@ def test_packages_are_skipped_only_when_nothing_changed(tmp_path, monkeypatch, c
     if IS_WIN:
         have = have.replace("no-such-tray", "pillow")
     mod.REQUIREMENTS.write_text(have)
+    versions = {"fastapi": "1", "mcp": "1.30", "pillow": "10", "pip": "24.0"}
+    real_version = mod.importlib.metadata.version
+    monkeypatch.setattr(mod.importlib.metadata, "version", lambda name: versions[name] if name in versions else real_version(name))
     mod.CONSTRAINTS.write_text("fastapi==1\n")
     mod.install()
     assert calls == ["install"] and mod.current()
@@ -784,6 +787,8 @@ def test_packages_are_skipped_only_when_nothing_changed(tmp_path, monkeypatch, c
     mod.CONSTRAINTS.write_text("fastapi==2\n")
     assert not mod.current()                                             # the same list with a newer version
     mod.install()
+    assert not mod.current()  # installing was stubbed, the stamp alone cannot prove the version
+    versions["fastapi"] = "2"
     assert mod.current()
     mod.REQUIREMENTS.write_text(have + "httpx>=0.27\n")
     assert not mod.current()                                             # another list

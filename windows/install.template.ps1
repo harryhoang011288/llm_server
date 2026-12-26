@@ -543,6 +543,13 @@ function Test-Machine($Earlier, [string]$Device, [double]$MemoryGB, [int]$Cores)
     $portNow = $Port; $oldPort = 0; $oldProxy = 0
     if (-not $Given.ContainsKey("Port") -and $Earlier -and $Earlier.port) { $portNow = [int]$Earlier.port }
     if ($installed) { $oldPort = $Port; if ($Earlier) { $oldPort = [int]$Earlier.port; $oldProxy = [int]$Earlier.proxy_port } }
+    $worker = 8002
+    if ($env:LLM_MCP_WORKER_PORT) { $worker = [int]$env:LLM_MCP_WORKER_PORT }
+    if ($Earlier -and $null -ne $Earlier.mcp_worker_port) { $worker = [int]$Earlier.mcp_worker_port }
+    if ($worker -lt 0 -or $worker -gt 65535) { Add-Problem "The Office worker port must be between 0 and 65535." }
+    if ($worker -and ($worker -eq $portNow -or ($ServerMode -and $worker -eq $ProxyPort))) {
+        Add-Problem "Port $worker is reserved for the Office worker. Choose a different API or proxy port."
+    }
     Test-FreePort $portNow $oldPort "Stop it, or choose another port with -Port."
     if ($ServerMode) {
         Test-FreePort $ProxyPort $oldProxy "Stop it, or choose another port with -ProxyPort."
@@ -871,6 +878,8 @@ function Install-LLMServer {
     if ($earlier -and $earlier.server_mode -and -not $ServerMode) {
         throw "This is a server install. To update it, run the installer again with -ServerMode (as administrator)."
     }
+    if ($earlier -and $earlier.port -and -not $Given.ContainsKey("Port")) { $Port = [int]$earlier.port }
+    if ($earlier -and $earlier.proxy_port -and -not $Given.ContainsKey("ProxyPort")) { $ProxyPort = [int]$earlier.proxy_port }
     if ($ServerMode -and -not $Domain -and $earlier -and $earlier.domain) { $script:Domain = [string]$earlier.domain }
     if ($ServerMode -and -not $AcmeEmail -and $earlier -and $earlier.acme_email) { $script:AcmeEmail = [string]$earlier.acme_email }
     if ($ServerMode) {

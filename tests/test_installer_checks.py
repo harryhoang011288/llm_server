@@ -41,7 +41,16 @@ def web(tmp_path):
 def linux(tmp_path, *options, path=""):
     return subprocess.run(["bash", str(ROOT / "dist" / "install.sh"), "--cpu", "--install-dir", str(tmp_path / "inst"), *options],
                           capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL,
-                          env={"PATH": f"{path}/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(tmp_path)})
+                          env={"PATH": f"{path}{os.path.dirname(sys.executable)}:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(tmp_path)})
+
+
+@LINUX
+def test_check_rejects_nested_data_and_colliding_office_port(tmp_path, web):
+    r = linux(tmp_path, "--check-only", "--data-dir", str(tmp_path / "inst" / "nested"))
+    assert r.returncode and "outside the install folder" in r.stderr
+    r = linux(tmp_path, "--check-only", "--port", "8002", "--no-embeddings", "--model-url", f"http://127.0.0.1:{web}/m.gguf")
+    assert r.returncode and "reserved for the Office worker" in r.stdout
+    assert not (tmp_path / "inst").exists()
 
 
 @LINUX

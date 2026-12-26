@@ -71,7 +71,7 @@ umask 022
 
 # ------------------------------------------------------------------ options
 
-SERVER_MODE=0; DOMAIN=""; ACME_EMAIL=""; TLS_INTERNAL=0; PROXY_PORT=8001
+SERVER_MODE=0; DOMAIN=""; ACME_EMAIL=""; TLS_INTERNAL=0; PROXY_PORT=8001; PROXY_PORT_SET=0
 INSTALL_DIR=""; DATA_DIR=""; PORT=8000; CTX=""; PARALLEL=""; FORCE_CPU=0; THREADS=""
 MODEL_URL=""; MODEL_FILE=""; VISION_URLS=(); EMBED_FILE=""
 EMBED_URL="https://huggingface.co/hotchpotch/bekko-embedding-v1-a25m-GGUF/resolve/e66a79ccc629ecce20a9c54c55bf3d5a8d7a4b13/bekko-embedding-v1-a25m-Q8_0.gguf"
@@ -90,7 +90,7 @@ while [ $# -gt 0 ]; do
         --domain) need_value "$@"; DOMAIN="$2"; shift ;;
         --acme-email) need_value "$@"; ACME_EMAIL="$2"; shift ;;
         --tls-internal) TLS_INTERNAL=1 ;;
-        --proxy-port) need_value "$@"; PROXY_PORT="$2"; shift ;;
+        --proxy-port) need_value "$@"; PROXY_PORT="$2"; PROXY_PORT_SET=1; shift ;;
         --install-dir) need_value "$@"; INSTALL_DIR="$2"; shift ;;
         --data-dir) need_value "$@"; DATA_DIR="$2"; shift ;;
         --port) need_value "$@"; PORT="$2"; PORT_SET=1; shift ;;
@@ -307,6 +307,13 @@ check_machine() {
     [ -x "$INSTALL_DIR/venv/bin/python" ] || app_mb=1000
     [ "$DEVICE" = gpu ] || { engine_tmp=50; engine_mb=100; }
 
+    if [ "$usable" = 0 ]; then
+        if [ "$(id -u)" = 0 ] && command -v apt-get >/dev/null 2>&1; then
+            info "Setup will install Python 3.10+ and python3-venv (ensurepip) with apt."
+        else
+            problem "Python 3.10+ with venv and ensurepip is needed. Install python3-venv or use a complete Python in PATH."
+        fi
+    fi
     # --- Password
     if [ -n "$PASSWORD" ]; then long_enough "$PASSWORD" || problem "--password (or LLM_PASSWORD) needs at least 12 characters."
     elif [ "$SERVER_MODE" = 1 ] && ! has_password && ! has_terminal; then
@@ -332,8 +339,14 @@ check_machine() {
         old_port=$(json_get "$cfg_path" port); old_proxy=$(json_get "$cfg_path" proxy_port); old_port=${old_port:-$PORT}
         [ ! -x "$INSTALL_DIR/caddy/caddy" ] || old_web=yes
     fi
-    if [ "$PORT_SET" = 1 ] || [ ! -f "$cfg_path" ]; then f="$PORT"; else f=$(json_get "$cfg_path" port); fi
-    need_port "${f:-$PORT}" "$old_port" "Stop it, or choose another port with --port."
+    local worker
+    worker=$(json_get "$cfg_path" mcp_worker_port); worker=${worker:-${LLM_MCP_WORKER_PORT:-8002}}
+    if ! is_int "$worker" || [ "$worker" -gt 65535 ]; then
+        problem "The Office worker port must be between 0 and 65535."
+    elif [ "$worker" -ne 0 ] && { [ "$worker" -eq "$PORT" ] || { [ "$SERVER_MODE" = 1 ] && [ "$worker" -eq "$PROXY_PORT" ]; }; }; then
+        problem "Port $worker is reserved for the Office worker. Choose a different API or proxy port."
+    fi
+    need_port "$PORT" "$old_port" "Stop it, or choose another port with --port."
     if [ "$SERVER_MODE" = 1 ]; then
         need_port "$PROXY_PORT" "$old_proxy" "Stop it, or choose another port with --proxy-port."
         for d in 80 443; do [ -n "$old_web" ] || need_port "$d" "" "HTTPS (Caddy) needs it: stop that program, e.g. nginx or apache."; done
@@ -433,20 +446,29 @@ main() {
         if [ "$SERVER_MODE" = 1 ]; then INSTALL_DIR=/opt/llm-server
         else INSTALL_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/llm-server"; fi
     fi
-    INSTALL_DIR=$(abspath "$INSTALL_DIR")
+    INSTALL_DIR=$(realpath -m -- "$INSTALL_DIR")
     if [ -z "$DATA_DIR" ] && [ -s "$INSTALL_DIR/data-dir.txt" ]; then DATA_DIR=$(tr -d '\r\n' < "$INSTALL_DIR/data-dir.txt"); fi
     if [ -z "$DATA_DIR" ]; then
         if [ "$SERVER_MODE" = 1 ]; then DATA_DIR=/var/lib/llm-server; else DATA_DIR="$INSTALL_DIR"; fi
     fi
-    DATA_DIR=$(abspath "$DATA_DIR")
-    INSTALL_DIR=${INSTALL_DIR%/}; DATA_DIR=${DATA_DIR%/}
+    DATA_DIR=$(realpath -m -- "$DATA_DIR")
+    [ "$DATA_DIR" != / ] && [ "$INSTALL_DIR" != / ] || die "choose dedicated folders, outside the filesystem root."
+    if [ "$DATA_DIR" != "$INSTALL_DIR" ]; then
+        case "$DATA_DIR/" in "$INSTALL_DIR/"*) die "choose a data folder outside the install folder." ;; esac
+        case "$INSTALL_DIR/" in "$DATA_DIR/"*) die "choose an install folder outside the data folder." ;; esac
+    fi
 
-    SYS_PY=""
+    SYS_PY=""; local usable=0 candidate
     # The system's own Python first (a venv or a Python in someone's home isn't usable by the services).
     for c in /usr/bin/python3 /usr/bin/python3.13 /usr/bin/python3.12 /usr/bin/python3.11 /usr/bin/python3.10 \
              python3 python3.13 python3.12 python3.11 python3.10; do
         if command -v "$c" >/dev/null 2>&1 && "$c" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' 2>/dev/null; then
-            SYS_PY=$(command -v "$c"); break
+            candidate=$(command -v "$c")
+            if [ "$SERVER_MODE" = 1 ]; then
+                case "$(realpath "$candidate")" in /usr/bin/*|/usr/local/bin/*) ;; *) continue ;; esac
+            fi
+            [ -n "$SYS_PY" ] || SYS_PY="$candidate"
+            if "$candidate" -I -c 'import venv, ensurepip' 2>/dev/null; then SYS_PY="$candidate"; usable=1; break; fi
         fi
     done
 
@@ -456,6 +478,8 @@ main() {
         "$SYS_PY" -c 'import json, sys; sys.exit(not isinstance(json.load(open(sys.argv[1], encoding="utf-8-sig")), dict))' "$cfg_path" 2>/dev/null \
             || die "the settings file $cfg_path can't be read (a typo?). Fix it or restore it from a backup, then run this again. Nothing was changed."
         earlier_server=$(json_get "$cfg_path" server_mode); earlier_domain=$(json_get "$cfg_path" domain)
+        if [ "$PORT_SET" = 0 ]; then PORT=$(json_get "$cfg_path" port); PORT=${PORT:-8000}; fi
+        if [ "$PROXY_PORT_SET" = 0 ]; then PROXY_PORT=$(json_get "$cfg_path" proxy_port); PROXY_PORT=${PROXY_PORT:-8001}; fi
         # An update keeps the earlier HTTPS choices unless given again.
         [ "$TLS_INTERNAL" = 1 ] || [ "$(json_get "$cfg_path" tls_internal)" != "true" ] || TLS_INTERNAL=1
         [ -n "$ACME_EMAIL" ] || ACME_EMAIL=$(json_get "$cfg_path" acme_email)
@@ -514,7 +538,7 @@ main() {
             info "Installing Python's venv support from the Ubuntu archive..."
             DEBIAN_FRONTEND=noninteractive apt-get update -q >/dev/null
             DEBIAN_FRONTEND=noninteractive apt-get install -y -q python3 python3-venv >/dev/null
-            SYS_PY=$(command -v python3)
+            SYS_PY=/usr/bin/python3
             local pv; pv=$("$SYS_PY" -c 'import sys; print("%d.%d" % sys.version_info[:2])')
             "$SYS_PY" -c 'import ensurepip' 2>/dev/null || DEBIAN_FRONTEND=noninteractive apt-get install -y -q "python$pv-venv" >/dev/null
         else
@@ -550,7 +574,7 @@ main() {
 
     # --- 3b. llama.cpp engine ---------------------------------------------------------------
     if [ "$DEVICE" = cpu ]; then step "Getting the llama.cpp CPU engine"; else step "Getting the llama.cpp CUDA engine"; fi
-    local tmp; tmp=$(mktemp -d /tmp/llmserver-install.XXXXXX)
+    ENGINE_TMP=$(mktemp -d /tmp/llmserver-install.XXXXXX); local tmp="$ENGINE_TMP"
     local pick="" installed="" engine_dir="$INSTALL_DIR/engine"
     LLAMA_SERVER=$(find "$engine_dir" -name llama-server -type f -perm -u+x 2>/dev/null | head -n1 || true)
     if [ -n "$ENGINE_FILE" ]; then
@@ -778,7 +802,7 @@ main() {
         info "Admin password set."
     fi
     info "Saved $cfg_path (edit it to change settings, then restart the server)"
-    rm -rf "$tmp"
+    rm -rf "$tmp"; ENGINE_TMP=""
 
     if [ "$SERVER_MODE" = 1 ]; then install_server_parts; else install_desktop_parts; fi
     if [ "$was_up" = 1 ]; then
@@ -833,6 +857,7 @@ on_exit() {
     local rc=$?
     trap - EXIT ERR
     set +e
+    [ -z "$ENGINE_TMP" ] || rm -rf "$ENGINE_TMP"
     if [ "$rc" = 0 ] || [ -z "$STAGE" ]; then release_port; finish_log; exit "$rc"; fi
     if [ "$SWITCHED" = 0 ]; then
         rm -rf "$STAGE" "$INSTALL_DIR/engine.new"
@@ -845,7 +870,7 @@ on_exit() {
     finish_log
     exit "$rc"
 }
-STAGE=""; SWITCHED=0; UNDO=0; OLD_PORT=""; HELD=""
+ENGINE_TMP=""; STAGE=""; SWITCHED=0; UNDO=0; OLD_PORT=""; HELD=""
 trap on_exit EXIT
 trap 'echo; exit 130' INT; trap 'exit 129' HUP     # without these, on_exit sees the last command's 0 and undoes nothing
 
