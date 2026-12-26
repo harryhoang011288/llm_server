@@ -338,37 +338,27 @@ $("checkUpdate").onclick = async () => {
   }
 };
 
-// Plans are a device preference independent of the active assistant and sampling profile.
+// These features are automatic. Respect earlier opt-outs on this device.
+const planCheckpoints = store.get("llm_keep_plan", "on") !== "off";
+const specialistRoles = store.get("llm_plan_specialists", "on") !== "off";
+
 function loadPlanning() {
   const mode = $("planningMode"), review = $("reviewPlan");
   const hints = {
-    auto: "Skip simple requests and plan more complex work.",
+    auto: "Answer simple requests directly and plan more complex work.",
     fast: "Start answering immediately. Tools remain available.",
     standard: "Show a short plan and check results as they arrive.",
-    deep: "Check a draft before showing it. One correction is possible."
+    deep: "Show a draft while it’s checked. The final answer may include one correction."
   };
-  for (const id of ["planTokens", "planSeconds"]) {
-    const el = $(id);
-    el.value = store.get("llm_" + id, "");
-    el.onchange = () => {
-      if (!el.checkValidity()) { el.reportValidity(); return; }
-      store.set("llm_" + id, el.value);
-    };
-  }
   $("backgroundRuns").checked = store.get("llm_background", "off") === "on";
   $("backgroundRuns").onchange = () => store.set("llm_background", $("backgroundRuns").checked ? "on" : "off");
-  $("keepPlan").checked = store.get("llm_keep_plan", "on") !== "off";
-  $("keepPlan").onchange = () => store.set("llm_keep_plan", $("keepPlan").checked ? "on" : "off");
-  const specialists = $("planSpecialists");
-  specialists.checked = store.get("llm_plan_specialists", "on") !== "off";
-  specialists.onchange = () => store.set("llm_plan_specialists", specialists.checked ? "on" : "off");
   mode.value = store.get("llm_planning_mode", "auto");
   if (!mode.value) mode.value = "auto";
   review.checked = store.get("llm_review_plan", "off") === "on";
   const update = () => {
-    review.disabled = mode.value === "fast";
-    $("planLimits").hidden = review.disabled;
-    $("specialistSetting").hidden = review.disabled;
+    const fast = mode.value === "fast";
+    review.closest("label").hidden = fast;
+    $("planRetention").hidden = fast || !planCheckpoints;
     $("planningHint").textContent = review.checked && mode.value === "auto"
       ? "Review every request, including simple ones." : hints[mode.value];
     store.set("llm_planning_mode", mode.value);
