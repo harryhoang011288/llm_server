@@ -4,6 +4,8 @@ name: sql server
 
 on:
   workflow_dispatch:
+  push:
+    branches: [claude/sql-server-4b]
   pull_request:
     paths:
       - "llmserver/sql_*.py"
@@ -24,6 +26,7 @@ concurrency:
 jobs:
   localdb:
     name: questions to a real SQL Server (LocalDB)
+    if: github.event_name != 'push'
     runs-on: windows-2025
     timeout-minutes: 15
     steps:
@@ -39,3 +42,44 @@ jobs:
       - run: python -m pytest -q tests/test_sql_server_real.py
         env:
           PYTHONUTF8: "1"
+
+  model:
+    name: a real 4B model asks, part ${{ matrix.part }} of 4
+    if: github.event_name != 'pull_request'
+    runs-on: windows-2025
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: constraints.txt
+      - run: pip install -r requirements.txt -r requirements-dev.txt -c constraints.txt
+      - name: the engine and the model that the installer picks for a PC without a graphics card
+        shell: bash
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          mkdir model
+          python - <<'PY'
+          import hashlib, io, urllib.request, zipfile
+          from llmserver.models import engine_for_tag
+          engine = engine_for_tag(None, "windows", "cpu")
+          data = urllib.request.urlopen(engine["main"]).read()
+          assert hashlib.sha256(data).hexdigest() == engine["main_sha256"]
+          zipfile.ZipFile(io.BytesIO(data)).extractall("model/engine")
+          PY
+          curl -sSfL --retry 3 -o model/model.gguf https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf
+          ls -l model
+      - name: ask
+        shell: bash
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          python tools/benchmark_database.py --llama-server "$(find "$PWD/model/engine" -name llama-server.exe | head -1)" \
+            --model model/model.gguf --part ${{ matrix.part }}/4 --output answers.json
