@@ -66,11 +66,11 @@ _FILLER = re.compile(
 def named(request, tables, headers):
     """[(header, value)] for the values of the table that the request names, and the words that are left without them:
     "Export the unpaid orders from Huế" -> [(Status, Unpaid), (City, Huế)], ""."""
-    columns = {h: {} for h in headers if h.strip()}
+    columns, asked = {h: {} for h in headers if h.strip()}, _plain(request).casefold()
     for name, text in tables:
         found = _columns(name, text)
         for h in columns:
-            columns[h].update((v.casefold(), v) for v in found.get(_plain(h).casefold(), ()) if len(v) > 1 and _FILLER.sub("", v))
+            columns[h].update((v.casefold(), v) for v in found.get(_plain(h).casefold(), ()) if v.casefold() in asked and len(v) > 1 and _FILLER.sub("", v))
     masked, pairs = unicodedata.normalize("NFC", LITERAL.sub(lambda m: " " + m[0][1:-1] + " ", request)), []
     every = {v for values in columns.values() for v in values.values()}
 
@@ -109,10 +109,11 @@ def rows(request, tables):
 
 def quoted(request, tables):
     """The request with these marks. `tables`: [(file name, its text in the chat)]."""
-    columns = {}
+    columns, asked = {}, _plain(request).casefold()
     for name, text in tables:
         for title, values in _columns(name, text).items():
-            columns.setdefault(title, set()).update(values)
+            if title in asked:
+                columns.setdefault(title, set()).update(v for v in values if v.casefold() in asked)
     if not columns:
         return request
     request = unicodedata.normalize("NFC", request)
