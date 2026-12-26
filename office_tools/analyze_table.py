@@ -391,6 +391,14 @@ def _norm(s):
     return re.sub(r"[\W_]+", "", str(s).lower(), flags=re.UNICODE)
 
 
+def _mistyped(name, header):
+    """Whether one can be the other with a typing mistake. The column 2025 isn't 2026, and Order ID no Order date."""
+    ours, theirs = (re.findall(r"[^\W\d_]+|\d+", re.sub(r"(?<=[^\W\d_A-Z])(?=[A-Z])", " ", text)) for text in (name, header))
+    if [w for w in ours if w.isdigit()] != [w for w in theirs if w.isdigit()]:
+        return False
+    return len(ours) != len(theirs) or all(difflib.SequenceMatcher(None, a.lower(), b.lower()).ratio() >= .6 for a, b in zip(ours, theirs))
+
+
 def find_col(t: Table, name, what="column"):
     if name is None or str(name).strip() == "":
         raise ValueError(f"{what} is missing; columns: {', '.join(t.header)}")
@@ -418,7 +426,7 @@ def find_col(t: Table, name, what="column"):
         if hits:
             return unique(hits)
     lower = [h.lower() for h in t.header]
-    close = difflib.get_close_matches(name.lower(), lower, n=2, cutoff=0.75)
+    close = [h for h in difflib.get_close_matches(name.lower(), lower, n=6, cutoff=0.75) if _mistyped(name, t.header[lower.index(h)])][:2]
     if close:
         return unique([lower.index(h) for h in close])
     m = re.fullmatch(r"(?i)column\s*([a-z]{1,2}|\d+)", name)
@@ -435,14 +443,37 @@ _OPS = [("is not empty", "notempty"), ("is empty", "empty"), ("not contains", "n
         (">=", ">="), ("<=", "<="), ("!=", "!="), ("<>", "!="), ("==", "="), ("=", "="), (">", ">"), ("<", "<")]
 
 
+_NOT = {"=": "!=", "in": "nin", "contains": "ncontains", "empty": "notempty", ">": "<=", "<": ">="}
+_NOT |= {b: a for a, b in _NOT.items()}
+_QUOTED = r"""(?<![\w'"])(?:'(?:[^']|'')*'|"[^"]*")(?!\w)"""
+
+
+def ungrouped(where):
+    """(Status = 'Paid') and (Total > 5) -> Status = 'Paid' and Total > 5. The conditions all have to hold, so brackets around
+    them say nothing. Those of a list, of a name or behind a quotation mark stay."""
+    where = re.sub(r"(?i)^\s*where\s+(?=\S+\s*[=<>!(])", "", re.sub(rf"{_QUOTED}|(?<![\w'])N(?=')", lambda m: "" if m[0] == "N" else m[0], where))      # N'Huế'
+    masked = re.sub(_QUOTED, lambda m: "\x02" * len(m[0]), where)
+    opened, gone = [], set()
+    for i, c in enumerate(masked):
+        if c == "(":
+            opened.append((i, re.search(r"(?i)(?:^|\(|;|&&|\b(?:and|or|not))\s*$", masked[:i])))
+        elif c == ")" and opened:
+            start, before = opened.pop()
+            if before:
+                if re.search(r"(?i)\bnot\s*$", before[0]) and re.search(r"(?i)\s(?:and|or)\s", masked[start:i]):
+                    raise ValueError("not (... and ...) isn't supported in where; write the conditions that hold")
+                gone |= {start, i}
+    return "".join(" " if i in gone else c for i, c in enumerate(where)).strip() if gone else where
+
+
 def parse_where(t: Table, where):
     """'Region = North and Amount > 1000' -> [(col, op, value)]."""
     if not where:
         return []
     if isinstance(where, list):
-        parts = [str(p) for p in where]
+        parts = [ungrouped(str(p)) for p in where]
     else:
-        parts = re.split(r"(?i)\s+and\s+|;|&&", str(where))
+        parts = re.split(r"(?i)\s+and\s+|;|&&", ungrouped(str(where)))
     conds = []
     for part in parts:
         p = part.strip()
@@ -464,7 +495,12 @@ def parse_where(t: Table, where):
         if not hits:
             raise ValueError(f"can't read the condition {p!r}; write it like 'Region = North' or 'Amount > 1000'")
         *_, k, text, op = min(hits)
-        col = find_col(t, p[:k].strip().strip("'\"`[]"), "the column in where")
+        name = p[:k].strip()
+        if (negated := re.match(r"(?i)not\s+(?=\S)", name)) and name.strip("'\"`[]").lower() not in names:      # not Status = 'Paid'
+            if op not in _NOT:
+                raise ValueError(f"can't read the condition {p!r}; write it without not")
+            name, op = name[negated.end():], _NOT[op]
+        col = find_col(t, name.strip("'\"`[]"), "the column in where")
         val = p[k + len(text):].strip().strip("'\"`")
         conds.append((col, op, val))
     return conds

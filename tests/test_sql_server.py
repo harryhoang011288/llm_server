@@ -454,6 +454,39 @@ def test_a_select_inside_a_filter_becomes_a_linked_column(where, sent):
         assert "JOIN [dbo].[Customers]" in looked_up(operation="total", table="Orders", where=where)[2][0]
 
 
+def test_a_filter_as_sql_writes_it():
+    """N'Đã thanh toán' matched nothing, "not Paid = 1" meant paid, and a bracket became a part of the value: with 0 rows, or all of them."""
+    def filtered(where, tables=(NAMED_CUSTOMERS, ORDERS, LINES, PRODUCTS)):
+        lookup = looked_up("", list(tables), operation="total", table="Orders", function="count", where=where)[0]
+        return [(lookup.source.header[i], op, value) for i, op, value in lookup.conditions]
+    today = dt.date.today()
+    assert filtered("Customers.City = N'Hồ Chí Minh'") == filtered("(Customers.City = 'Hồ Chí Minh')") == filtered("WHERE c.City = N'Hồ Chí Minh';") == [("Customers.City", "=", "Hồ Chí Minh")]
+    assert filtered("Customers.City <> N'Huế' and Customers.TenKH in (N'An', N'Bình')") == [("Customers.City", "!=", "Huế"), ("Customers.TenKH", "in", "(N'An', N'Bình')".replace("N'", "'"))]
+    assert filtered("not Paid = 1") == filtered("NOT (Paid = 1)") == [("Paid", "!=", "1")] and filtered("not Total > 5") == [("Total", "<=", "5")]
+    assert filtered("(Total > 5) and (Customers.City = 'Huế (cũ)' and (Paid = 0))") == [("Total", ">", "5"), ("Customers.City", "=", "Huế (cũ)"), ("Paid", "=", "0")]
+    assert filtered("(OrderDate between '2026-01-01' and '2026-03-31') and Total != null") == [("OrderDate", ">=", "2026-01-01"), ("OrderDate", "<=", "2026-03-31"), ("Total", "notempty", "")]
+    assert filtered("OrderDate < GETDATE()") == filtered("OrderDate < CAST(GETDATE() AS date)") == filtered("o.OrderDate < CONVERT(date, SYSDATETIME())") == [("OrderDate", "<", str(today))]
+    assert filtered("YEAR(OrderDate) = YEAR(GETDATE()) - 1") == [("OrderDate", "=", str(today.year - 1))]
+    assert filtered("MONTH(o.OrderDate) = MONTH(GETDATE()) and YEAR(o.OrderDate) = YEAR(GETDATE())") == [("OrderDate", "=", f"{today:%Y-%m}"), ("OrderDate", "=", str(today.year))]
+    assert filtered("OrderDate >= DATEADD(day, -7, GETDATE())") == [("OrderDate", ">=", str(today - dt.timedelta(7)))]
+    assert filtered("OrderDate >= '20260301'") and filtered("Customers.TenKH = 'Size N' and Customers.City = 'N'") == [("Customers.TenKH", "=", "Size N"), ("Customers.City", "=", "N")]
+    assert sql_lookup.dated("OrderDate >= DATEADD(month, -1, 2026-03-31)") == "OrderDate >= 2026-02-28" and sql_lookup.dated("x < DATEADD(year, 1, 2024-02-29)") == "x < 2025-02-28"
+    for where, problem in (("not (Paid = 1 and Total > 5)", "write the conditions that hold"), ("Paid = 1 or Total > 5", "'or' isn't supported"), ("not Customers.City starts with 'H'", "without not")):
+        with pytest.raises(ValueError, match=problem):
+            filtered(where)
+
+
+def test_the_short_names_of_a_pasted_query():
+    """SELECT TOP 3 k.TenKH, SUM(o.Total) FROM Orders o JOIN Customers k ON ..."""
+    lookup = looked_up("", SHOP, operation="group", table="Orders AS o", by="k.TenKH", column="SUM(o.Total)", where="c.City = 'Huế'")[0]
+    assert (lookup.source.name, lookup.source.header[lookup.column("by")], lookup.args["column"]) == ("Orders", "Customers.TenKH", "o.Total")
+    source = sql_server.Source(LINES, SHOP)
+    assert source.plain("c.City = 'a.City' and sp.TenSP = J.Smith and x.Nothing = 1.5") == "Customers.City = 'a.City' and SanPham.TenSP = J.Smith and x.Nothing = 1.5"
+    assert source.plain("o.OrderId = 5") == "Orders.OrderId = 5" and source.plain("z.OrderId = 5") == "z.OrderId = 5"
+    with pytest.raises(ValueError, match="no table 'Orders of An'"):
+        looked_up(operation="rows", table="Orders of An")
+
+
 @pytest.mark.parametrize("asked,where,noted", [
     ("khach hang o can tho gom nhung ai", "City = 'Đà Nẵng'", True), ("Khách hàng ở Cần Thơ?", "City = 'Can Tho'", False), ("Which customers are in the south?", "City = 'Cần Thơ'", False),
     ("Đà Nẵng?\nSo với Cần Thơ thì sao?", "City = 'Đà Nẵng'", False), ("Which customers are in Can Tho?", "City != 'Đà Nẵng'", False)])

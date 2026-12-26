@@ -188,9 +188,21 @@ class Source:
         return next((n for n, f in enumerate(self.fields) if name and f == (target[1], name)), None)
 
     def plain(self, text):
-        """Orders.Total -> Total, for the table asked about."""
+        """Orders.Total -> Total, for the table asked about, and c.Name -> Customers.Name, as in a query that somebody pasted."""
         names = "|".join(re.escape(n) for n in {self.name, self.table.name, self.table.id})
-        return re.sub(rf"(?i)(?<![\w.\]])\[?(?:{names})\]?\.(?=[\w\[])", "", text)
+        text = re.sub(rf"(?i)(?<![\w.\]])\[?(?:{names})\]?\.(?=[\w\[])", "", text)
+        return re.sub(r"'(?:[^']|\'\')*'|(?<![\w.\]])\[?([^\W\d]\w{0,4})\]?\.\[?([^\W\d]\w*)\]?(?![\w.])", self.aliased, text)
+
+    def aliased(self, m):
+        """Customers.Name for c.Name. As it is, if that fits no column, or more than one table."""
+        if not m[1] or any(h.casefold().startswith(m[1].casefold() + ".") for h in self.header):
+            return m[0]
+        hits = [i for i, f in enumerate(self.fields) if f.column.name.casefold() == m[2].casefold()]
+        if len(hits) > 1:
+            tables = {i: self.by_id[self.fields[i].path[-1].table] if self.fields[i].path else self.table for i in hits}
+            initials = [i for i in hits if m[1].casefold() == "".join(re.findall(r"[A-Z]", tables[i].name)).casefold()]
+            hits = initials or [i for i in hits if tables[i].name.casefold().startswith(m[1].casefold())]
+        return self.header[hits[0]] if len(hits) == 1 else m[0]
 
 
 def address(text):

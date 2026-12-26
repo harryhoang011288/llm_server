@@ -64,6 +64,21 @@ def test_a_month_that_is_not_over():
     assert _question.arrange(groups, "Which month was the best?", dict(limit=1), "month")[1:] == ([groups[1]], [])
 
 
+def test_a_filter_in_the_words_of_sql():
+    assert asked("", operation="total", column="Revenue", where="not Branch = 'Huế'")[1].count("**195**") == 1
+    assert "**195**" in asked("", operation="total", column="Revenue", where="NOT (Branch = N'Huế')")[1] and "**60**" in asked(
+        "", operation="total", column="Revenue", where="(Branch = N'Huế') and (Product = 'Book')")[1]
+
+
+def test_a_column_that_is_not_there_is_no_other_one():
+    """Asked for 2026, a file with 2025 answered with that year's figures."""
+    table = SimpleNamespace(header=["Region", "2025", "Order ID", "Q1 sales", "Revenue"])
+    for name in ("2026", "Order date", "OrderDate", "Q2 sales"):
+        with pytest.raises(ValueError, match="no column"):
+            analyze_table.find_col(table, name)
+    assert [analyze_table.find_col(table, n) for n in ("Regoin", "Order IDs", "Q1 sale", "Revenu", "revenues", "orderid")] == [0, 2, 3, 4, 4, 2]
+
+
 @pytest.mark.parametrize("question,names,place", [
     ("Which product group sells best?", [["Product"], ["Product group"]], 1), ("Which product sells best?", [["Product"], ["Product group"]], 0),
     ("sản phẩm nào bán chạy nhất", [["KhachHang"], ["TenSP", "SanPham"]], 1), ("Which categories sell best?", [["tblCategories"]], 0),

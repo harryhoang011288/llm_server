@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from office_tools import _numbers
 from office_tools import _question
 from office_tools._tables import MAX_CELLS, create
-from office_tools.analyze_table import _date_span, md_table, parse_where
+from office_tools.analyze_table import _date_span, md_table, parse_where, ungrouped
 
 from . import state as shared
 from .sql_server import MOST, SHOWN, Source, folded, naming, people, quoted, short_names
@@ -50,8 +50,8 @@ def legacy(text):
 def tidy(where):
     """Writes the forms of SQL that models use like the ones that a filter knows."""
     where = re.sub(r"'(?:[^']|'')*'", lambda m: re.sub(r"(?i)\s+(and|or)\s+", "\x01\\1\x01", m[0]), where)  # 'Smith and Sons'
-    where = re.sub(r"(?i)\bis\s+not\s+null\b", "is not empty", where)
-    where = re.sub(r"(?i)\bis\s+null\b", "is empty", where)
+    where = re.sub(r"(?i)(?:\bis\s+not|(?:!=|<>))\s+null\b", " is not empty", where)
+    where = re.sub(r"(?i)(?:\bis|=)\s+null\b", " is empty", where)
     where = re.sub(r"(?i)\bnot\s+like\s+N?'%([^%_']+)%'", r"not contains '\1'", where)
     where = re.sub(r"(?i)\blike\s+N?'%([^%_']+)%'", r"contains '\1'", where)
     where = re.sub(r"(?i)\blike\s+N?'([^%_']+)%'", r"starts with '\1'", where)
@@ -67,13 +67,29 @@ PERIOD_NAMES = dict(day="day", ngay="day", week="week", tuan="week", month="mont
 
 
 def dated(where):
-    """YEAR(OrderDate) = 2026 and MONTH(OrderDate) = 3 -> OrderDate = 2026-03."""
+    """What SQL calculates from a date, as a filter knows it. YEAR(OrderDate) = 2026 and MONTH(OrderDate) = 3 -> OrderDate = 2026-03,
+    DATEADD(month, -3, GETDATE()) -> 2026-09-26."""
+    today, day = dt.date.today(), r"(\d{4}-\d\d-\d\d)"
+
+    def moved(m):
+        n, date = int(m[2]), dt.date.fromisoformat(m[3])
+        if m[1].lower() in ("day", "week"):
+            return str(date + dt.timedelta(days=n * (7 if m[1].lower() == "week" else 1)))
+        months = date.year * 12 + date.month - 1 + n * dict(month=1, quarter=3, year=12)[m[1].lower()]
+        first = dt.date(months // 12, months % 12 + 1, 1)
+        return str(min(first + dt.timedelta(days=date.day - 1), (first + dt.timedelta(days=31)).replace(day=1) - dt.timedelta(days=1)))
+    where = re.sub(r"(?i)\b(?:(?:getdate|getutcdate|sysdatetime|sysutcdatetime|current_date|curdate|now)\s*\(\s*\)|current_timestamp\b|current_date\b)", str(today), where)
+    where = re.sub(rf"(?i)\b(?:cast\s*\(\s*{day}\s+as\s+\w+(?:\(\d\))?\s*\)|convert\s*\(\s*\w+(?:\(\d+\))?\s*,\s*{day}\s*(?:,\s*\d+\s*)?\))", lambda m: m[1] or m[2], where)
+    with suppress(OverflowError, ValueError):
+        where = re.sub(rf"(?i)\bdateadd\s*\(\s*(day|week|month|quarter|year)\s*,\s*(-?\d{{1,4}})\s*,\s*{day}\s*\)", moved, where)
+    where = re.sub(rf"(?i)\byear\s*\(\s*{day}\s*\)(?:\s*([-+])\s*(\d{{1,2}})\b)?", lambda m: str(int(m[1][:4]) + int((m[2] or "+") + (m[3] or "0"))), where)
+    where = re.sub(rf"(?i)\bmonth\s*\(\s*{day}\s*\)(?!\s*[-+])", lambda m: m[1][5:7], where)
     years = {m[1].casefold(): m[2] for m in re.finditer(r"(?i)\byear\s*\(\s*([^()]+?)\s*\)\s*=\s*'?(\d{4})\b", where)}
 
     def month(m):
         year = years.get(m[1].casefold())
         if not year:
-            raise ValueError(f"write a month with its year in where, such as {m[1]} = {dt.date.today():%Y-%m}")
+            raise ValueError(f"write a month with its year in where, such as {m[1]} = {today:%Y-%m}")
         return f"{m[1]} = {year}-{int(m[2]):02}"
     where = re.sub(r"(?i)\bmonth\s*\(\s*([^()]+?)\s*\)\s*=\s*'?(\d{1,2})\b'?", month, where)
     return re.sub(r"(?i)\byear\s*\(\s*([^()]+?)\s*\)(?=\s*(?:[=<>!]|in\b))", r"\1", where)
@@ -232,7 +248,7 @@ class Select:
 
     @staticmethod
     def span(name, value):
-        found = quarter(value) or _date_span(value)
+        found = quarter(value) or _date_span(re.sub(r"(\d{4})([01]\d)([0-3]\d)", r"\1-\2-\3", value) if re.fullmatch(r"\d{8}", value) else value)
         if not found:
             raise ValueError(f"write dates for {name} as YYYY-MM-DD, or YYYY-MM for a month, YYYY-Q1 for a quarter or YYYY for a year, not {value!r}. "
                              f"One column can't be compared with another. Today is {dt.date.today()}")
@@ -326,7 +342,7 @@ class Lookup:
         if args["operation"] == "group" and (period := self.calendar(args.get("by"))):
             self.args = args = {**args, "by": period[0], "period": args.get("period") or period[1]}
         self.select = Select(source)
-        if where := self.whole(unjoined(linked(dated(str(args.get("where") or "").strip())), tables)):
+        if where := self.whole(unjoined(linked(dated(ungrouped(str(args.get("where") or "").strip()))), tables)):
             try:
                 self.conditions = parse_where(source, tidy(source.plain(where)))
             except ValueError as exc:
@@ -357,7 +373,13 @@ class Lookup:
         self.descending = self.ranked(args)
 
     def grouped(self, args):
-        """What to group by can stand under across or column: "column": "OrderDate", "period": "month", "columns": ["Total"]."""
+        """What to group by can stand under across or column: "column": "OrderDate", "period": "month", "columns": ["Total"].
+        What stands under by can be a year, or the customers to count."""
+        by = str(args.get("by") or "").strip()
+        if by and not re.search(r"[^\W\d_]{3}", by) and (quarter(by) or _date_span(by)):
+            args = {**args, "by": None, "where": f"{args['where']} and {self.whole(by)}" if args.get("where") else by}
+        elif by and args["operation"] == "group" and args.get("function") == "count_distinct" and args.get("column") in (None, "", "*") and not args.get("period"):
+            return {**args, "operation": "total", "column": by, "by": None, "across": None}
         if args.get("by") in (None, "") and args["operation"] in ("group", "total"):
             if args.get("across") not in (None, ""):
                 return {**args, "by": args["across"], "across": None}
@@ -734,7 +756,8 @@ class Lookup:
             if total is not None:       # the total of two years is not the one of the twelve months shown
                 part = sum(r[1] for r in shown if r[1] is not None)
                 return f"{text}\n\nThese {len(shown)} groups together: {self.say(part)}. All {self.many(groups)} groups together: {self.say(total)}"
-        return text + (f"\n\nAll groups together: {self.say(total)}" if total is not None else "")
+        # Small models count a list of thirteen customers as twelve.
+        return text + (f"\n\nAll groups together: {self.say(total)}" if total is not None else "") + ("" if period or groups < 4 else f"\n{self.many(groups)} different {title}")
 
     def right_quarter(self):
         """Asked for the second quarter in Vietnamese, the 4B wrote June to September, and gave that figure."""
@@ -865,6 +888,8 @@ def pick(tables, name):
     """The table that the model means."""
     names = short_names(tables)
     asked = re.sub(r"[\[\]\"`]", "", str(name or "")).strip().casefold()
+    if len(parts := asked.split()) > 1 and not any(asked in (names[t.id].casefold(), t.id.casefold()) for t in tables) and re.fullmatch(r"(?:as )?\w{1,3}", " ".join(parts[1:])):
+        asked = parts[0]        # HoaDon AS h
     exact = [t for t in tables if asked in (names[t.id].casefold(), t.id.casefold())]
     squeezed = re.sub(r"[\W_]+", "", asked)
     near = [t for t in tables if squeezed and squeezed in re.sub(r"[\W_]+", "", t.id.casefold())]
