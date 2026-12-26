@@ -119,3 +119,61 @@ class Rotation:
         self.served.move_to_end(ticket.owner)
         if len(self.served) > 1024:
             self.served.popitem(last=False)
+
+
+class RestartQueue:
+    """Pace the burst that accumulated in the listener during a switch.
+
+    Only the event loop touches the queue. Keep the usual owner rotation and
+    reserve a slot through completion so a long stream cannot cause a second burst.
+    """
+    def __init__(self, limit, capacity, byte_limit, seconds=30):
+        self.limit, self.capacity, self.byte_limit = limit, capacity, byte_limit
+        self.rotation = Rotation()
+        self.waiters = []
+        self.active = self.size = 0
+        self.opened = time.monotonic()
+        self.deadline = self.opened + seconds
+        self.closed = False
+
+    def pacing(self):
+        return not self.closed and (bool(self.waiters) or time.monotonic() < self.opened + 3)
+
+    def next(self):
+        now = time.monotonic()
+        return min(self.waiters, key=lambda t: self.rotation.rank(t, now))
+
+    def wake(self):
+        if self.waiters and self.active < self.limit:
+            self.next().ready.set()
+
+    def close(self):
+        self.closed = True
+        for ticket in self.waiters:
+            ticket.ready.set()
+
+    async def enter(self, ticket):
+        if len(self.waiters) >= self.capacity or self.size + ticket.size > self.byte_limit:
+            return False
+        self.waiters.append(ticket)
+        self.size += ticket.size
+        try:
+            while not self.closed:
+                if self.active < self.limit and self.next() is ticket:
+                    self.rotation.grant(ticket)
+                    self.active += 1
+                    return True
+                ticket.ready.clear()
+                try:
+                    await asyncio.wait_for(ticket.ready.wait(), self.deadline - time.monotonic())
+                except asyncio.TimeoutError:
+                    return False
+            return False
+        finally:
+            self.size -= ticket.size
+            self.waiters.remove(ticket)
+            self.wake()
+
+    def leave(self):
+        self.active -= 1
+        self.wake()

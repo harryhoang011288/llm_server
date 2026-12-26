@@ -1207,7 +1207,9 @@ function Install-LLMServer {
     if (Test-Path $ptr) { $oldData = [IO.Path]::GetFullPath((Get-Content $ptr -Raw).Trim()) }
     $sameKind = $old -and ($oldData -eq $DataDir) -and ([bool]$old.server_mode -eq [bool]$ServerMode)
     $logsDir = Join-Path $DataDir "logs"
-    $held = $sameKind -and (Invoke-Handover $python $stage "hold" $logsDir)
+    $samePorts = ($Port -eq $cfgPort) -and (-not $ServerMode -or ($old -and $ProxyPort -eq $old.proxy_port)) -and
+        (-not $ListenAll -or ($old -and $old.host -eq "0.0.0.0"))
+    $held = $sameKind -and $samePorts -and (Invoke-Handover $python $stage "hold" $logsDir)
     if (-not $held) {
         Invoke-Native $python @("-I", (Join-Path $stage "rollback.py"), "--wait-idle", $cfgPort, "--require-stopped", (Join-Path $oldData "logs"))
     }

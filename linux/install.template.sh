@@ -759,7 +759,11 @@ main() {
     # never permission to fall through to stop_running.
     local kind=desktop
     [ "$SERVER_MODE" = 0 ] || kind=service
-    if [ "$SERVER_MODE" = "$old_mode" ] && [ "$old_data" = "$DATA_DIR" ] && [ -x "$INSTALL_DIR/stop.sh" ]; then
+    local same_ports=1
+    [ "$PORT" = "$OLD_PORT" ] || same_ports=0
+    if [ "$SERVER_MODE" = 1 ] && [ "$PROXY_PORT" != "$(json_get "$cfg_path" proxy_port)" ]; then same_ports=0; fi
+    if [ "$LISTEN_ALL" = 1 ] && [ "$(json_get "$cfg_path" host)" != 0.0.0.0 ]; then same_ports=0; fi
+    if [ "$same_ports" = 1 ] && [ "$SERVER_MODE" = "$old_mode" ] && [ "$old_data" = "$DATA_DIR" ] && [ -x "$INSTALL_DIR/stop.sh" ]; then
         HELD="$DATA_DIR/logs"
         if "$SYS_PY" -I "$STAGE/app/llmserver/handover.py" hold "$HELD" $$ "$kind"; then was_up=1; else HELD=""; fi
     fi

@@ -13,6 +13,7 @@ Standard library only: the installer runs this file by itself.
 """
 import errno
 import json
+import math
 import os
 import secrets
 import selectors
@@ -287,6 +288,19 @@ def listen(host, port):
 
 
 # ------------------------------------------------------------------ the installer's side
+def timing():
+    """Reserve time for replacing the process and for one full rollback."""
+    timeout = float(os.environ.get("LLM_UPDATE_CLIENT_TIMEOUT", 60))
+    restart = float(os.environ.get("LLM_UPDATE_START_SECONDS", 20))
+    drain = float(os.environ.get("LLM_UPDATE_DRAIN_SECONDS", FINISH_REPLIES))
+    if not (0 < timeout <= HOLD_AT_MOST and 0 < restart and 0 <= drain and math.isfinite(drain)):
+        raise ValueError("Invalid update time limits")
+    available = timeout - 2 * restart - 2
+    if available <= 0:
+        raise ValueError("Insufficient time for a restart and rollback within the client timeout")
+    return min(available, drain), timeout, restart
+
+
 def alive(pid):
     if os.name != "nt":
         try:
@@ -328,8 +342,9 @@ def keep(logs, installer, name, service=False):
                 os.setuid(user.pw_uid)
             address = "\0llmserver-" + name
     listener = Listener(address, authkey=key, backlog=8)
-    seconds = min(60, max(0, float(os.environ.get("LLM_UPDATE_DRAIN_SECONDS", FINISH_REPLIES))))
-    note = {"address": listener.address.decode() if isinstance(listener.address, bytes) else listener.address, "key": key.hex(), "pid": os.getpid(), "name": name, "held": False,
+    seconds, timeout, restart = timing()
+    address = listener.address.decode() if isinstance(listener.address, bytes) else listener.address
+    note = {"address": address, "key": key.hex(), "pid": os.getpid(), "name": name, "held": False,
             "service": service, "seconds": seconds, "idle": False}
     write(logs, note)
 
@@ -374,6 +389,8 @@ def keep(logs, installer, name, service=False):
                     if not service:
                         kept.update(job=ask.get("job"), engines=ask.get("engines") or [])
                     note["held"], note["engines"] = True, [e["pid"] for e in kept["engines"]]
+                    note["deadline"] = time.monotonic() + timeout
+                    note["rollback_at"] = note["deadline"] - restart
                     write(logs, note)
                 say(conn, ok=True)
                 if hear(conn).get("idle") is not True:
@@ -428,6 +445,14 @@ def keep(logs, installer, name, service=False):
 def hold(logs, installer, service=False):
     """Starts the helper. True once it holds the port and running replies are done; False if the server can't
     hand it over (an older version, none running, or its model isn't working)."""
+    try:
+        timing()
+    except ValueError as exc:
+        print(f"    {exc}. Cannot switch a live installation.", flush=True)
+        return False
+    existing = read(logs)
+    if existing.get("held") and existing.get("pid") and alive(existing["pid"]):
+        return False
     group = ({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True})
     name = secrets.token_hex(8)
     helper = subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "keep", logs, str(installer), name,

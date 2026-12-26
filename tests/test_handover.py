@@ -75,6 +75,15 @@ def test_short_replies_do_not_wait(make_server):
     assert sorted(times)[10] < 0.03, times
 
 
+def test_defer_when_a_rollback_would_exceed_the_client_timeout(monkeypatch):
+    monkeypatch.setenv("LLM_UPDATE_CLIENT_TIMEOUT", "42")
+    monkeypatch.setenv("LLM_UPDATE_START_SECONDS", "20")
+    with pytest.raises(ValueError, match="Insufficient"):
+        handover.timing()
+    monkeypatch.setenv("LLM_UPDATE_CLIENT_TIMEOUT", "46")
+    assert handover.timing() == (4, 46, 20)
+
+
 def test_no_request_fails_while_servers_are_replaced(make_server):
     s = make_server("--model", "echo", name="live")
     with Visitors(s) as visitors:

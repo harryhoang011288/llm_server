@@ -118,6 +118,47 @@ def test_places_in_the_line_are_shared():
     asyncio.run(run())
 
 
+def test_restart_queue_paces_an_entire_burst_then_returns_to_normal():
+    async def run():
+        s = make()
+        s.pace_restart()
+        seen = []
+
+        async def one(i):
+            async with s.slot(ticket=Ticket("app")):
+                seen.append(i)
+                assert s.active + s.waiting <= 8
+                await asyncio.sleep(0.001)
+        await asyncio.gather(*(one(i) for i in range(84)))
+        assert sorted(seen) == list(range(84))
+        assert s.served == 84 and not (s.held or s.waiting or s.active or s.restart.size or s.restart.active)
+        s.restart.opened -= 4
+        assert not s.restart.pacing()
+    asyncio.run(run())
+
+
+def test_restart_queue_limits_bytes_wait_and_size_and_handles_cancellation():
+    async def run():
+        q = admission.RestartQueue(1, 2, 10)
+        assert await q.enter(Ticket("busy"))
+        waiting = asyncio.create_task(q.enter(Ticket("busy", size=8)))
+        await asyncio.sleep(0)
+        assert not await q.enter(Ticket("other", size=3))
+        next_person = asyncio.create_task(q.enter(Ticket("person", size=2)))
+        await asyncio.sleep(0)
+        assert not await q.enter(Ticket("too many"))
+        q.leave()
+        assert await asyncio.wait_for(next_person, 1)
+        waiting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
+        q.deadline = time.monotonic()
+        assert not await q.enter(Ticket("expired"))
+        q.leave()
+        assert not (q.waiters or q.size or q.active)
+    asyncio.run(run())
+
+
 def test_refusal_says_when_to_come_back():
     s = make(parallel=2)
     assert s.retry_after() == 1  # nothing known yet

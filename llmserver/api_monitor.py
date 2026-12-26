@@ -54,4 +54,4 @@ def register(app, deps):
                 "kv_cache": getattr(getattr(backend, "backend", None), "kv_cache", None),
                 "device": "cpu" if getattr(getattr(backend, "args", None), "gpu_layers", -1) == 0 else "gpu",
                 "active": s.active,
-                "waiting": s.waiting, "max_queue": s.max_queue, "served": s.served}
+                "waiting": s.waiting + s.held, "restart_waiting": s.held, "max_queue": s.max_queue, "served": s.served}

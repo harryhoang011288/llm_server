@@ -64,15 +64,21 @@ class Server(uvicorn.Server):
         except handover.ERRORS:
             pass  # installer closed, this process still owns the sockets
         if ok:
+            self.pace_restart()
             self.door.open()
         else:
             print("Model failed its update check. Waiting for rollback.", flush=True)
+
+    def pace_restart(self):
+        for sched in (self.state.scheduler, self.state.router.remote):
+            if sched:
+                sched.pace_restart()
 
     def idle(self):
         # A free model slot does not imply an answer has reached the client.
         # Include uploads, tools, pending delivery and durable background runs.
         return not (self.server_state.tasks or self.state.runs.tasks or any(
-            s and (s.active or s.waiting) for s in (self.state.scheduler, self.state.router.remote)))
+            s and (s.active or s.waiting or s.held) for s in (self.state.scheduler, self.state.router.remote)))
 
     def port_changed(self, given):
         """The update's helper holds the port now: visitors who are still connected come back through it."""
@@ -84,6 +90,8 @@ class Server(uvicorn.Server):
                     connection.shutdown()
                 await asyncio.sleep(0)
             asyncio.run_coroutine_threadsafe(retire(), self.door.loop).result(timeout=5)
+        elif not self.should_exit and not self.door.closed:
+            self.door.loop.call_soon_threadsafe(self.pace_restart)
         takeover.handed(given)
         close = (b"connection", b"close")
         for place, name in ((self.config, "encoded_headers"), (self.server_state, "default_headers")):

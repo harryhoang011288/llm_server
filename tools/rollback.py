@@ -350,6 +350,9 @@ def wait_healthy(port, seconds=300, data=None, restoring=False):
             except (OSError, ValueError):
                 return False
             if state.get("held") and state.get("probe") != "ready":
+                if not restoring and time.monotonic() >= state.get("rollback_at", end):
+                    print("    The new model took too long. Reserving time for rollback.", flush=True)
+                    return False
                 # During undo the old process still has to replace the failed candidate's status.
                 if state.get("probe") == "failed" and not restoring:
                     return False
