@@ -1115,11 +1115,12 @@ fetches subsequent pages when iterating `client.responses.input_items.list(id)`.
 | GET | `/api/ps` | Running model. |
 | POST | `/api/show` | Details, context length, capabilities (`completion`, `tools`, and `vision` if a projector is loaded). |
 | POST | `/api/chat` | `messages` (with optional `images` base64), `stream` (default **true**, NDJSON), `options.{temperature, top_p, num_predict}`, `format` (`"json"` or a JSON schema, sent on as `response_format`; `400` for anything else), `think`, `tools` (OpenAI-style definitions). Reasoning returned in `message.thinking`; tool calls in `message.tool_calls` as `[{"function":{"name","arguments":{…object…}}}]` (a chunk of their own when streaming, the final message otherwise). Results come back as `{"role":"tool","content":…,"tool_name"?:…}` without ids: `ollama_messages()` gives the assistant's calls ids and pairs each result with the next unanswered call (by `tool_name` when given). |
-| POST | `/api/generate` | `prompt`, `system`, `images`, `format`; `response` (+ `thinking`). Empty prompt = load request. |
+| POST | `/api/generate` | `prompt`, `system`, `images`, `format`; `response` (+ `thinking`). |
 | POST | `/api/embed` | `input` str/list → `embeddings`. |
 | POST | `/api/embeddings` | Legacy: `prompt` → `embedding`. |
 
 Bodies are parsed as JSON regardless of `Content-Type` (Ollama clients often omit it).
+Without `messages` or `prompt`, apps load a model in advance. The answer is empty with `"done_reason": "load"`.
 For both generation routes, `stream` must be a JSON boolean when supplied,
 `options.num_predict` an integer, and `images` an array of base64 strings.
 A missing or null `stream` defaults to streaming. Non-positive `num_predict`
@@ -1436,7 +1437,7 @@ Files starting with `_` or `.` are skipped. `ctx` (`ToolContext`): `user`, `role
 
 | Built-in | Parameters | What it does |
 |---|---|---|
-| `calculator` | `expression` | `calculate()`: parses with `ast` and evaluates only numbers, `+ - * / // % **` (`^` = power, `×`, `÷`, `1,234` and `15%` understood; `gcd(12,180)` keeps two numbers, and a call whose commas make sense both ways, like `max(1,200,3,400)`, is refused with a hint, as are `25.000` and `1.500.000`, which are thousands in Vietnamese; `3.125` is a decimal), parentheses, `pi/e/tau`, `abs/min/max/round` and `math` functions (sqrt, log, log10, log2, exp, trig, factorial ≤ 400, gcd, lcm, hypot…). No names, attributes, strings, lists or lambdas. Results over ~1000 digits, huge powers, 500+ characters or 300+ syntax nodes are refused. Returns `"<expr> = <result>"` (floats to 12 significant digits). |
+| `calculator` | `expression` | `calculate()`: parses with `ast` and evaluates only numbers, `+ - * / // % **` (`^` = power, `×`, `÷`, `1,234` and `15%` understood; `200 + 15%` is refused, because a phone says 230 and Excel 200.15, with the two ways to write it; `gcd(12,180)` keeps two numbers, and a call whose commas make sense both ways, like `max(1,200,3,400)`, is refused with a hint, as are `25.000` and `1.500.000`, which are thousands in Vietnamese; `3.125` is a decimal), parentheses, `pi/e/tau`, `abs/min/max/round` and `math` functions (sqrt, log, log10, log2, exp, trig, factorial ≤ 400, gcd, lcm, hypot…). No names, attributes, strings, lists or lambdas. Results over ~1000 digits, huge powers, 500+ characters or 300+ syntax nodes are refused. Returns `"<expr> = <result>"` (floats to 12 significant digits). |
 | `get_datetime` | `timezone` (optional IANA) | Day, date, time, zone and UTC offset, plus ISO 8601. Default zone: the request's `timezone`, else the server's. Uses `zoneinfo` (+ `tzdata` package on Windows, installed by both installers). |
 | `read_url` | `url` | Fetches with `safe_get()` (12 s, 3 MB), reads HTML (title + text), text/JSON/XML, and PDF (via `extract_text`); other types refused. Only links/sites the user typed (§5.7). `REQUIRES = "web"`. |
 
