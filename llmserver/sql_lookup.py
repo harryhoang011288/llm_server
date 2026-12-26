@@ -70,6 +70,15 @@ def linked(where):
     return INNER.sub(direct, where)
 
 
+def unjoined(where, tables):
+    """Without the likes of HoaDon.MaKH = KhachHang.MaKH, from a query that somebody pasted: how the tables are linked is known."""
+    known = {f"{name}.{c.name}".casefold() for t in tables for name in (t.name, t.id) for c in t.columns}
+
+    def drop(m):
+        return "" if {re.sub(r"[\[\]]", "", side).casefold() for side in (m[1], m[2])} <= known else m[0]
+    return re.sub(r"(?i)^(?:\s*and\b)+\s*|(?:\s+and)+\s*$|\band\s+(?=and\b)", "", JOIN.sub(drop, where))
+
+
 def cleaned(value):
     """A value of a filter: without control characters, which would cut the statement short."""
     text = value.replace("\x01", " ").replace("''", "'").strip()
@@ -98,6 +107,8 @@ def quarter(value):
 
 EXCEL = re.compile(r"\b(?:excel|xlsx)\b", re.I)
 COUNTED = {"count", "count(*)", "rows", "row", "number", "all", "1"}        # what models write in column to count rows
+JOIN = re.compile(r"((?:\[?\w+\]?\.){1,2}\[?\w+\]?)\s*=\s*((?:\[?\w+\]?\.){1,2}\[?\w+\]?)(?=\s+and\b|\s*$)", re.I)
+MEASURE = re.compile(r"\s*(?:sum|avg|average|count|min|max)\s*\((.*)\)\s*", re.I)      # Sum(TongTien) for a column
 OWED = re.compile(r"\b(?:overdue|past due|late|owed?|outstanding|quá hạn|trễ hạn|nợ|công nợ)\b", re.I)
 
 
@@ -274,12 +285,19 @@ class Lookup:
     def __init__(self, db, tables, args, ctx):
         self.db, self.args, self.ctx, self.notes, self.careful, self.meant = db, args, ctx, [], "", None
         self.dots = vietnamese(getattr(ctx, "typed_text", ""))
+        if m := MEASURE.fullmatch(str(args.get("across") or "")):
+            args = {**args, "across": None, "column": args.get("column") or m[1]}
+        if m := MEASURE.fullmatch(str(args.get("column") or "")):
+            args = {**args, "column": m[1]}
+        if args.get("across") and args["across"] == args.get("by"):
+            args = {**args, "across": None}
+        self.args = args
         if args["operation"] in ("top", "total") and args.get("by") not in (None, ""):     # the best products, not the largest line of a bill
             self.args = args = {**args, "operation": "group"}
         self.source = source = Source(pick(tables, args.get("table")), tables)
         self.select = Select(source)
         self.conditions = []
-        if where := self.whole(linked(str(args.get("where") or "").strip())):
+        if where := self.whole(unjoined(linked(str(args.get("where") or "").strip()), tables)):
             try:
                 self.conditions = parse_where(source, tidy(source.plain(where)))
             except ValueError as exc:

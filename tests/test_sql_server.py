@@ -506,6 +506,22 @@ def test_sql_mode_shows_what_ran(database, monkeypatch):
     assert "SQL mode" not in note and ran == [None]
 
 
+@pytest.mark.parametrize("args", [
+    dict(by="Customers.TenKH", across="Customers.TenKH", function="sum"), dict(by="Customers.TenKH", across="Sum(Total)", where="Customers.CustomerId = Orders.CustomerId", function="sum"),
+    dict(by="Customers.TenKH", column="SUM(Orders.Total)", where="[Orders].[CustomerId] = dbo.Customers.CustomerId")])
+def test_a_pasted_query_with_a_join(args):
+    lookup, _, sql = looked_up(operation="group", table="Orders", limit=3, order="desc", **args)
+    plain = looked_up(operation="group", table="Orders", limit=3, order="desc", by="Customers.TenKH", column="Total", function="sum")
+    assert sql == plain[2] and lookup.where == "" and "SUM(v)" in sql[0]
+
+
+def test_what_is_no_join_stays_in_the_filter():
+    for where, left in [("Orders.CustomerId = Customers.CustomerId and City = 'Huế'", "City = 'Huế'"), ("City = 'Huế' AND Orders.CustomerId = Customers.CustomerId", "City = 'Huế'"),
+                        ("City = 'a' and Orders.CustomerId = Customers.CustomerId and Paid = yes", "City = 'a' and Paid = yes"), ("Name = St.Gallen", "Name = St.Gallen"),
+                        ("Customers.City = 'Orders.Total'", "Customers.City = 'Orders.Total'"), ("Name = 'Smith and Sons'", "Name = 'Smith and Sons'")]:
+        assert sql_lookup.unjoined(where, [NAMED_CUSTOMERS, ORDERS]) == left
+
+
 @pytest.mark.parametrize("where,found", [("City = 'Can Tho'", "Cần Thơ"), ("City = can tho and Name contains An", "Cần Thơ"), ("City = 'Hue'", None), ("City = 'Ho Chi Minh'", None)])
 def test_a_value_without_its_accents_is_found(where, found):
     class Towns(Sent):
