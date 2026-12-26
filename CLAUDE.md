@@ -74,13 +74,13 @@ a change there (names in `llmserver/` stand without the folder):
 | Start and settings | `llm_server.py` (entry point), `cli.py`, `settings.py`, `state.py`, `paths.py`, `server.py`, `measure.py` | `test_settings.py`, `test_units.py`, `test_reading_steps.py` |
 | Addresses (each `api_*.py` has `register(app, deps)`) | `api.py` (puts the app together), `api_*.py`, `app_events.py`, `ollama.py`, `response_*.py` | `test_api_*.py`, `test_access.py`, `test_response*.py`, `test_chat.py` |
 | Accounts and limits | `accounts.py`, `roles.py`, `second_step.py`, `scopes.py`, `quota.py`, `audit.py`, `stats.py` | `test_auth.py`, `test_roles.py`, `test_role_managers.py`, `test_second_step.py`, `test_key_usage.py`, `test_quota.py` |
-| One reply and saved chats | `chat_service.py`, `generation.py`, `runs.py`, `turns.py`, `conversations.py`, `chat_*.py`, `verification.py`, `quality.py` | `test_chat*.py`, `test_generation*.py`, `test_app_runs.py`, `test_durability.py` |
+| One reply and saved chats | `chat_service.py`, `generation.py`, `runs.py`, `turns.py`, `conversations.py`, `chat_*.py`, `tokens.py`, `verification.py`, `quality.py` | `test_chat*.py`, `test_generation*.py`, `test_context_size.py`, `test_app_runs.py`, `test_durability.py` |
 | The line for the model | `scheduler.py`, `admission.py`, `overflow.py`, `routing.py`, `workers.py`, `worker_job.py` | `test_load_policy.py`, `test_fair_line.py`, `test_shared_context.py`, `test_overflow.py`, `test_long_waits.py` |
 | Chat tools | `chat_tools.py`, `lookups.py`, `tool_*.py`, `tools.py`, `builtin_tools.py`, `table_scope.py`, `office_tools/*.py` | `test_chat_tools.py`, `test_tool*.py`, `test_office_tools.py`, `test_number_styles.py` |
 | SQL Server tables | `sql_server.py` (connection, login, rights), `sql_tool.py` (what the model is offered), `sql_lookup.py` (the answer), `api_database.py` | `test_sql_server.py`; `test_sql_server_real.py` needs LocalDB (Windows) |
 | Answer plans | `planning.py`, `plan_*.py` | `test_plan_*.py`, `test_adaptive_plans.py`, `test_task_plan.py`, `test_verification.py` |
-| Web search, knowledge base | `websearch.py`, `knowledge.py`, `knowledge_mcp.py`, `library.py`, `passages.py`, `grounding.py`, `folders.py`, `scans.py`, `windows_ocr.py`, `extract.py`, `raw_files.py`, `embeddings.py` | `test_search_models_kb.py`, `test_library.py`, `test_passages.py`, `test_folders.py`, `test_scans.py`, `test_knowledge_mcp.py`, `test_throughput.py`, `test_robustness.py` |
-| Office steps and `/mcp` | `office_*.py`, `office_tools/_*.py` | `test_office_*.py`, `test_excel_*.py`, `test_workbook.py` |
+| Web search, knowledge base | `websearch.py`, `knowledge.py`, `knowledge_mcp.py`, `library.py`, `passages.py`, `grounding.py`, `folders.py`, `scans.py`, `windows_ocr.py`, `extract.py`, `word_text.py`, `raw_files.py`, `embeddings.py` | `test_search_models_kb.py`, `test_library.py`, `test_passages.py`, `test_folders.py`, `test_scans.py`, `test_reading_files.py`, `test_knowledge_mcp.py`, `test_throughput.py`, `test_robustness.py` |
+| Office steps and `/mcp` | `office_*.py`, `office_tools/_*.py` | `test_office_*.py`, `test_excel_*.py`, `test_workbook.py`, `test_word_steps.py`, `test_long_files.py`, `test_translation.py`, `test_business_steps.py` |
 | Engine and models | `backends.py`, `draft.py`, `tuning.py`, `models.py`, `takeover.py` | `test_ops.py`, `test_linux_cpu.py`, `test_draft_selfcheck.py`, `test_vision_file.py`, `test_takeover.py`, `test_tuning.py` |
 | Keeping it running | `selfcheck.py`, `monitoring.py`, `db_metrics.py`, `backups.py`, `releases.py`, `handover.py`, `windows/supervise.py` (the outer watchdog, on Linux too), `windows/tray.py` | `test_ops.py`, `test_backups.py`, `test_releases.py`, `test_handover.py`, `test_monitoring.py` |
 | Installers | `setup_info.py`, `install_settings.py`, `windows/*`, `linux/*`, `tools/packages.py`, `tools/rollback.py`, `tools/lock.py` | `test_installer_checks.py`, `test_install_settings.py`, `test_server_mode.py`, `test_linux_cpu.py`, `test_ops.py` |
@@ -203,6 +203,8 @@ and Windows Server: weekly, and when installer files change), `newest.yml` and `
   installers into `dist/`, which stays out of Git). A new module in `llmserver/` is picked up by both builds automatically.
 - **A new address is open to every member until the guard knows it.** For admins, start it with a prefix in `ADMIN_PATHS`
   (`api_guard.py`). For everybody, add it to the list in `tests/test_access.py`, which fails for an address in neither.
+- **Write to a database** inside `with self.lock, self.db:`, which commits or takes everything back. After `commit()` alone, a write
+  that fails keeps the file locked for everybody.
 - **A new change that admins can make** needs a name in `ACTIONS` (`audit.py`) for the admin log.
 - **A new limit** for members goes into `NUMBERS`, `SWITCHES` or `LISTS` (`roles.py`), into the fields in `static/app-roles.js` and the
   table in TECHNICAL.md §5.3. Check it where the server acts, from the `limits` of the account that asks: a role's limits are there too.
@@ -231,6 +233,8 @@ and Windows Server: weekly, and when installer files change), `newest.yml` and `
 - Shared objects (`KB`, `TOOLS`, `FILES`, `DATABASE`): always `from . import state as shared` and `shared.KB`, never `from .state import KB`.
 - Read numbers in tables only through `office_tools/_numbers.py`: it knows that 25.000 is 25 thousand in Vietnamese. Read dates
   only through `_dates.py`, which knows that 5/1/2026 is in January there, and sort rows with `in_order()` (`_tables.py`).
+- Read Word files only through `word_text.py`: python-docx leaves out automatic numbers, form fields and tracked insertions.
+- Estimate the tokens of a text with `count_tokens()` (`tokens.py`), not as characters divided by four: each digit is a token of its own.
 - Calculate only with `data_rows()` (`_tables.py`): it leaves out a table's own total rows, which `table()` still has.
 - The page's scripts share one global scope and load in the order of `index.html`. Code that runs while a file loads may only use
   names from files above it (`tools/check_page.js` checks).

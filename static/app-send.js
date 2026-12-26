@@ -13,7 +13,7 @@ async function changePlan(m, action, row = null) {
   // Abort frees the slot. The server commits evidence before announcing it.
   if (m._pause) await m._pause();
   if (action === "pause" || controller || m !== current?.messages.at(-1)) return;
-  await generate(null, null, {previous:m, command});
+  await generate(null, cutEarly(m) ? moreTokens() : null, {previous:m, command});
 }
 
 async function generate(cont = null, maxOverride = null, recovery = null, reconnect = null) {
@@ -58,6 +58,16 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
   };
   // The server shows some answers as a draft while it checks them. The checked text then takes its place.
   let raw = "", draft = "", t0 = 0, pieces = 0, usage = null, tps = null, failed = null, timer = null, finish = null;
+  let outdated = false;
+  const refused = async (status, detail) => {
+    // E.g. Retry on a page that still shows an older state. "Already submitted" is about this request, not the chat.
+    if (status === 409 && chat.revision && !detail.startsWith("Already submitted")) {
+      outdated = true; recovery = null;
+      await catchUp(chat);
+      return new Error("This chat changed on another device. Here is its current state.");
+    }
+    return new Error(detail);
+  };
   const apply = () => {
     const p = splitThink(raw || draft);
     if (!raw && draft) m._draft = true; else delete m._draft;
@@ -87,7 +97,9 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
     // Right after the page opened, what this account may use isn't known yet. Stop ends the wait.
     // Use the committed revision even if several saves were queued in this tab.
     const cancelled = new Promise(resolve => active.signal.addEventListener("abort", resolve));
-    await sayIfHeld(Promise.race([Promise.all([setup.known, chat._saving]), cancelled]), active.signal, waiting);
+    // The server answers from the saved chat, so a save that failed is tried again.
+    const saved = (chat._saving || Promise.resolve()).catch(() => Chats.put(chat));
+    await sayIfHeld(Promise.race([Promise.all([setup.known, saved]), cancelled]), active.signal, waiting);
     if (active.signal.aborted) return;
     let system = chatSystem(chat);
     const options = answerOptions(chat);
@@ -164,7 +176,7 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
           const result = await created.json();
           if (!created.ok) {
             if (created.status < 500) store.set(pendingKey, "");
-            throw new Error(result.detail || "Cannot start background work");
+            throw await refused(created.status, result.detail || "Cannot start background work");
           }
           return result;
         };
@@ -177,7 +189,7 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
         if (!result) return;
         durable = true;
         m.runId = m.messageId = m.backgroundRun = result.run_id;
-        chat.revision = result.revision;
+        stored(chat, result.revision);
         store.set(pendingKey, "");
       }
       r = await fetch("/app/v1/runs/" + encodeURIComponent(m.backgroundRun) + "/events",
@@ -194,7 +206,7 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
     if (!r.ok) {
       let msg = r.status + " " + r.statusText;
       try { msg = (await r.json()).detail || msg; } catch {}
-      throw new Error(msg);
+      throw await refused(r.status, msg);
     }
     const reader = r.body.getReader();
     const decoder = new TextDecoder();
@@ -217,7 +229,7 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
         if (j.status && j.type === "run." + j.status) {
           terminal = true;
           m.status = j.status;
-          if (j.revision) chat.revision = j.revision;
+          if (j.revision) stored(chat, j.revision);
           if (!["completed", "incomplete", "waiting_input"].includes(j.status))
             throw new Error(failed || "Background run " + j.status);
         }
@@ -290,7 +302,7 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
       try {
         const action = paused ? "/pause" : "/cancel";
         const stoppedRun = await api("/app/v1/runs/" + encodeURIComponent(m.backgroundRun) + action, {method: "POST"});
-        if (stoppedRun.revision) chat.revision = stoppedRun.revision;
+        if (stoppedRun.revision) stored(chat, stoppedRun.revision);
         m.status = stoppedRun.status;
         terminal = true;
       } catch (e) { failed = "Could not confirm cancellation. Reopen this chat to check progress."; }
@@ -332,11 +344,11 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
       renderMessages();
       if (raw) updateMeter(m.stats);
       if (raw && !active.signal.aborted && !failed && $("autoRead").checked && m.answer) toggleRead(m);
-      if (failed) showError(failed, !m.backgroundRun);
+      if (failed) showError(failed, !m.backgroundRun && !outdated);
       if (followReply) $("input").focus({ preventScroll: true });
     }
     setBusy(false);
-    if (!durable && !store.get(pendingKey, "")) await save(chat);
+    if (!durable && !outdated && !store.get(pendingKey, "")) await save(chat, !!failed);
   }
 }
 
@@ -346,6 +358,7 @@ function sendMessage() {
   const text = $("input").value.trim();
   if (!text && !pendingImages.length && !pendingFiles.length) return;
   if (!current) newChat();
+  keepUnsent(current.id, text);
   $("input").value = ""; saveDraft(); autoGrow();
   followLatest();
   current.messages.push({ role: "user", createdAt: Date.now(), text, images: pendingImages.slice(), files: pendingFiles.slice() });
@@ -355,7 +368,7 @@ function sendMessage() {
   const chat = current;
   const prep = controller = new AbortController();
   setBusy(true);
-  save();
+  save(chat, true);  // generate() waits for it and reports a failure
   renderMessages();
   ensureMemory(chat, prep.signal).finally(() => {
     if (controller !== prep) return;
@@ -365,15 +378,13 @@ function sendMessage() {
   });
 }
 
+// The limit ended the reply while the model was thinking or writing a file. It starts again with more room.
+const cutEarly = m => m.finish === "length" && (!m.answer || m.stage === "waiting");
+const moreTokens = () => Math.min((parseInt($("maxTokens").value) || 4096) * 2, 32768);
+
 function continueLast(m) {
   if (controller) return;
-  if (!m.answer) {
-    // Cut off while still thinking: there's no answer to continue, so try again with more room.
-    const more = Math.min((parseInt($("maxTokens").value) || 4096) * 2, 32768);
-    current.messages.pop();
-    generate(null, more);
-    return;
-  }
+  if (!m.answer || cutEarly(m)) { current.messages.pop(); generate(null, moreTokens()); return; }
   generate(m);
 }
 
@@ -408,7 +419,7 @@ function resizeImage(file, max = 1280) {
       URL.revokeObjectURL(url);
       res(c.toDataURL("image/jpeg", 0.85));
     };
-    img.onerror = () => { URL.revokeObjectURL(url); rej(new Error("Could not read image")); };
+    img.onerror = () => { URL.revokeObjectURL(url); rej(new Error(`Couldn't read ${file.name}. Try it as a JPEG or PNG picture.`)); };
     img.src = url;
   });
 }
@@ -451,19 +462,22 @@ async function addDocument(f, chip) {
     const j = await r.json().catch(() => ({}));
     if (!pendingFiles.includes(chip)) return;
     if (!r.ok) throw new Error(j.detail || r.statusText);
-    const limit = info.ctx || 8192;
+    // The instructions, the tools and the answer need room too.
+    const ctx = info.ctx || 8192, limit = Math.floor(ctx - Math.min(ctx * 0.3, 5000));
     // A big spreadsheet the server kept comes with a preview (its first rows): with analyze_table on,
     // the model gets the preview and the tool reads the whole file. Too big for the context: preview always.
-    const big = j.tokens_estimate > limit * 0.9;
+    const big = j.tokens_estimate > limit;
     // A kept document can still be read in slices or converted by the Office tools.
     if (big && !j.preview && j.id && myTools.some(t => t.source === "Office MCP")) {
-      const chars = Math.min(3000, Math.floor(limit / 3));
-      j.text = shorten(j.text, chars) + "\n[Preview only]";
-      j.tokens_estimate = chars;
+      while (j.tokens_estimate > limit) {
+        j.text = shorten(j.text, Math.floor(j.text.length * Math.min(0.95, limit / j.tokens_estimate)));
+        j.tokens_estimate = estTok(j.text);
+      }
+      j.text += "\n[Preview only]";
       j.truncated = true;
     } else if (big && !j.preview) {
-      throw new Error(`${f.name} is about ${fmtK(j.tokens_estimate)} tokens, more than the model's ` +
-                      `${fmtK(limit)} context. Try a shorter file or a section of it.`);
+      throw new Error(`${f.name} has about ${fmtK(j.tokens_estimate)} tokens. The model can take a file of up to ` +
+                      `${fmtK(limit)}. Try a shorter file or a section of it.`);
     }
     Object.assign(chip, { text: j.text, tokens: j.tokens_estimate, truncated: j.truncated, loading: false });
     if (j.id) chip.id = j.id;
@@ -481,7 +495,8 @@ function fileChip(f, onRemove) {
   c.className = "chip" + (f.loading ? " loading" : "");
   const n = document.createElement("span"); n.className = "n"; n.textContent = f.name; n.title = f.name;
   const k = document.createElement("span"); k.className = "k";
-  k.textContent = f.loading ? "reading…" : "~" + fmtK(fileTokens(f)) + " tokens" + (usesPreview(f) ? ", first rows" : "");
+  k.textContent = f.loading ? "reading…" : "~" + fmtK(fileTokens(f)) + " tokens" +
+    (usesPreview(f) ? ", first rows" : f.truncated ? ", first part" : "");
   const text = Object.assign(document.createElement("span"), { className: "txt" });
   text.append(n, k);
   c.append(icon("file"), text);
@@ -544,8 +559,11 @@ $("input").addEventListener("keydown", e => {
 });
 $("input").addEventListener("input", autoGrow);
 $("input").addEventListener("paste", e => {
-  const files = [...(e.clipboardData?.files || [])];
-  if (files.length) { e.preventDefault(); addFiles(files); }
+  const data = e.clipboardData, files = [...(data?.files || [])];
+  // Cells copied in Excel come with a picture of them. The model needs the text.
+  const copied = data?.getData("text/plain").trim() && ["text/html", "text/rtf"].some(t => data.types.includes(t));
+  if (!files.length || (copied && files.every(f => f.type.startsWith("image/")))) return;
+  e.preventDefault(); addFiles(files);
 });
 // A phone's file picker shows folders first, so offer its photos and camera as well.
 $("attachBtn").onclick = () => {
@@ -558,12 +576,16 @@ $("attachBtn").onclick = () => {
 for (const id of ["fileInput", "photoInput", "cameraInput"])
   $(id).onchange = () => { addFiles([...$(id).files]); $(id).value = ""; };
 const chatEl = $("col");
-chatEl.addEventListener("dragover", e => { e.preventDefault(); chatEl.classList.add("drag"); });
-chatEl.addEventListener("dragleave", () => chatEl.classList.remove("drag"));
-chatEl.addEventListener("drop", e => {
-  chatEl.classList.remove("drag");
-  e.preventDefault(); addFiles([...e.dataTransfer.files]);
+for (const type of ["dragover", "drop"]) document.addEventListener(type, e => {
+  // Dragged text goes into the message box as usual.
+  if (e.defaultPrevented || !e.dataTransfer?.types.includes("Files")) return;
+  const here = chatEl.contains(e.target);
+  e.preventDefault();  // beside the chat, the browser would open the file in place of this page
+  if (!here) e.dataTransfer.dropEffect = "none";
+  chatEl.classList.toggle("drag", here && type === "dragover");
+  if (here && type === "drop") addFiles([...e.dataTransfer.files]);
 });
+chatEl.addEventListener("dragleave", () => chatEl.classList.remove("drag"));
 $("viewer").onclick = () => $("viewer").close();
 $("newChat").onclick = $("headerNew").onclick = newChat;
 $("search").oninput = onSearch;

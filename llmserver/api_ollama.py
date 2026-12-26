@@ -140,9 +140,17 @@ def register(app, deps):
         return finish(result.stats, think=thinking + reason_tail, text=answer + tail,
                       tool_calls=ollama_tool_calls(result.calls))
 
+    def loaded(body, **reply):
+        """The answer to a request without a question: apps load a model in advance this way. Here it always is."""
+        if str(body.get("model", "")).startswith("remote/"):
+            raise HTTPException(404, "Remote model unavailable")
+        return {"model": backend.name, "created_at": ollama_time(), **reply, "done": True, "done_reason": "load"}
+
     @app.post("/api/chat")
     async def ollama_chat(request: Request):
         body = await json_body(request)
+        if body.get("messages") in (None, []):
+            return loaded(body, message={"role": "assistant", "content": ""})
         req = generation_request(body, body.get("messages"))
         base = {"model": backend.name}
 
@@ -171,10 +179,7 @@ def register(app, deps):
         msgs.append({"role": "user", "content": body.get("prompt"), "images": body.get("images")})
         req = generation_request(body, msgs)
         if not body.get("prompt") and not body.get("images"):
-            if (req.model or "").startswith("remote/"):
-                raise HTTPException(404, "Remote model unavailable")
-            return {"model": backend.name, "created_at": ollama_time(), "response": "", "done": True,
-                    "done_reason": "load"}
+            return loaded(body, response="")
         base = {"model": backend.name}
 
         def chunk(th, an):

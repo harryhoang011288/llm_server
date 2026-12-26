@@ -138,13 +138,10 @@ def _sheets(name, data, text, area=None, selected=None):
                         elif rows:
                             gap=True
                     note="Saved formula values may be stale. Verify in Excel." if cached else ""
-                    if not area and ambiguous:      # titles above the table, or a second table
-                        found=_area.area(every,_xlsx.merged(wb._archive.read(ws._worksheet_path)))
-                        if found.top and found.rows and "" not in found.names and not found.note:
-                            rows=[found.names]+[[every[i][c] if c<len(every[i]) else None for c in found.columns] for i in found.rows]
-                            ambiguous=False
-                    if not area and ambiguous:
-                        note="INCOMPLETE: separated tables. Select one explicit range."
+                    if not area and ambiguous:      # titles above the table, groups of its rows, or a second table
+                        found=_only_table(every,_xlsx.merged(wb._archive.read(ws._worksheet_path)))
+                        rows=found or rows
+                        note=note if found else "INCOMPLETE: separated tables. Select one explicit range."
                     if problems:
                         note="INCOMPLETE: unavailable formula result or Excel error at "+", ".join(problems[:8])+". Recalculate in Excel or narrow the range."
                     out.append((ws.title,rows,note))
@@ -152,7 +149,8 @@ def _sheets(name, data, text, area=None, selected=None):
                 wb.close()
             return out
         rows, eu = _rows_from_csv(decode_text(data))
-        return [("", rows, "eu" if eu else "")]
+        rows, note = _csv_table(rows)
+        return [("", rows, ";".join(x for x in ("eu" if eu else "", note) if x))]
     # extracted text, as the web client attaches it
     if ext in ("xlsx", "xlsm") or text.startswith("## Sheet: "):
         out = []
@@ -180,14 +178,27 @@ def _sheets(name, data, text, area=None, selected=None):
     return [("", rows, ";".join(x for x in ("eu" if eu else "", PREVIEW_ONLY if preview else "") if x))]
 
 
-def _header(rows):
-    """Index of the header row: the first row in the top 10 with mostly text cells."""
-    for i, row in enumerate(rows[:10]):
-        vals = [v for v in row if v is not None and str(v).strip() != ""]
-        if vals and sum(1 for v in vals if isinstance(v, str) and _num(v) is None) * 2 >= len(vals) \
-                and len(vals) >= max(1, len([v for v in (rows[i + 1] if i + 1 < len(rows) else []) if v not in (None, "")]) // 2):
-            return i
-    return 0
+def _only_table(rows, merged=()):
+    """The sheet's table, header first, without titles and signatures, as the Office steps find it. None if there may be two."""
+    found = _area.area(rows, merged)
+    if found and found.rows and "" not in found.names and not found.note and _area.single(rows, found):
+        return [found.names] + [[rows[i][c] if c < len(rows[i]) else None for c in found.columns] for i in found.rows]
+
+
+def _csv_table(rows):
+    """(the table of a CSV file, a note). Nobody can choose a range there, so of two different tables the first one counts."""
+    lines = [i for i, row in enumerate(rows) if any(map(str.strip, row))]
+    if len(lines) == len(rows):
+        return rows, ""
+    if table := _only_table(rows):
+        return table, ""
+    filled = [rows[i] for i in lines]
+    first = _area._only_table(filled, lines)
+    kept = {id(row) for row in first}
+    lines = [i + 1 for i in lines if id(rows[i]) in kept]
+    if first[_area.header(first)] in [row for row in filled if id(row) not in kept]:   # the same columns again
+        return filled, ""
+    return first, f"Only the table in rows {lines[0]}-{lines[-1]} was read"
 
 
 def load_table(ctx, file=None, sheet=None, area=None, header_rows=1) -> Table:
@@ -215,7 +226,7 @@ def load_table(ctx, file=None, sheet=None, area=None, header_rows=1) -> Table:
     else:
         s = sheets[0]
     rows = s[1]
-    h = 0 if area else _header(rows)
+    h = 0 if area else _area.header(rows)
     if header_rows not in (1,2,3) or h+header_rows>len(rows):
         raise ValueError("Use 1–3 header rows")
     if header_rows>1:
@@ -607,6 +618,8 @@ def md_table(header, rows):
 
 def analyze(args, ctx):
     op = str(args.get("operation") or "describe").lower().strip()
+    if op == "total" and args.get("by") not in (None, "", args.get("column")):  # small models ask for a total "by" a column
+        op = "group"
     t = load_table(ctx, args.get("file"), args.get("sheet"),args.get("range"),int(args.get("header_rows",1)))
     if t.note.startswith("INCOMPLETE"):
         return t.note + " No complete result can be reported."

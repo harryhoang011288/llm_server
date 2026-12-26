@@ -14,6 +14,7 @@ from . import (office_actions, office_cells, office_drafts, office_excel, office
 from .admission import estimate_tokens
 from .backends import text_only
 from .tool_files import FileStore
+from .plan_continuation import more_room
 from .plan_execution import ExecutionPlan, LOCAL
 from .office_metrics import measure
 from .office_inputs import EXACT_PAGE, preview_headers, real_totals, requested_rows
@@ -24,7 +25,8 @@ from .office_queries import row_comparison
 from .office_route import declared_columns, ext, prior_phrase, route
 from .office_steps import STEPS, saves
 from .planning import PlanOptions, request_text
-from .tool_contract import ToolProtocolError, arguments
+from .tokens import count_tokens, start_of
+from .tool_contract import CutOff, ToolProtocolError, arguments
 from .tool_routing import _latest
 
 # Questions about a whole file belong to normal chat, which has its text and the conversation. Office tools
@@ -38,14 +40,21 @@ _SHEETS = re.compile(r"\b(?:(?:work)?sheets|tabs|headers?|headings?|columns?|str
 _PAGES = re.compile(r"\b(?:pages?|inspect|trang)\b", re.I)
 _PHRASE = re.compile(LITERAL.pattern + r"|\b(?:the|exact) (?:word|phrase|term|string)\b(?! (?:documents?|files?))|"
                      r"\b(?:cụm từ|từ khóa|chữ)\b", re.I)
+_TERMS = re.compile(r"\b(?:payments?|penalt\w+|obligations?|deadlines?|renewals?|terminations?|liabilit\w+|confidentiality|"
+                    r"thanh toán|phạt|nghĩa vụ|thời hạn|gia hạn|chấm dứt|trách nhiệm|bảo mật)\b", re.I)
+# A file is made only on request. Otherwise a ranking, total or list of tasks is a question about the attached file.
+_SAVES = re.compile(r"\b(?:save|export|download|create|make|generate|build|prepare|produce|"
+                    r"(?:an?|new|một) (?:new |excel |word )*(?:file|workbook|spreadsheet|report)|"
+                    r"lưu|(?<!trích )xuất(?! hiện)|tải (?:về|xuống)|tạo|(?<!thành )lập|(?:file|tệp|báo cáo) (?:mới|excel|word)|"
+                    r"(?:to|as|into|ra|sang|thành|vào) (?:excel|word|file))\b", re.I)
+# These steps pick lines by keywords. The model reads the whole contract, thread or notes.
+BY_KEYWORDS = {"contract_review": _TERMS, "email_summarize_thread": _PART, "meeting_minutes": _SAVES,
+               "extract_action_items": _SAVES, "executive_report": _SAVES}
 WHOLE_FILE = {frozenset({"excel_inspect", "excel_read", "data_profile"}): _COUNT, frozenset({"excel_inspect"}): _SHEETS,
               frozenset({"pdf_inspect"}): _PAGES, frozenset({"office_search_content"}): _PHRASE,
               **{frozenset(names): _PART for names in (["word_read"], ["file_read_text"], ["ppt_read"], ["pdf_read"],
-                                                       ["pdf_read", "pdf_inspect"])}}
-# A ranking or total is saved only on request. Otherwise it is a question about the table.
-_SAVES = re.compile(r"\b(?:save|export|download|create|make|generate|build|prepare|produce|"
-                    r"(?:an?|new|một) (?:new |excel |word )*(?:file|workbook|spreadsheet|report)|"
-                    r"lưu|xuất(?! hiện)|tải (?:về|xuống)|tạo|(?<!thành )lập|(?:file|tệp|báo cáo) (?:mới|excel|word))\b", re.I)
+                                                       ["pdf_read", "pdf_inspect"])},
+              **{frozenset({name}): exact for name, exact in BY_KEYWORDS.items()}}
 
 
 def shown_files(messages):
@@ -88,8 +97,8 @@ class OfficeChat:
         """The Office steps for a chat request, or None when normal chat should answer it."""
         tools = shared.TOOLS.office_operations(user)
         files = [m for fid in dict.fromkeys(ids) if (m := shared.FILES.get(user["id"], fid))]
-        instance = cls.by_rule(user, messages, files, tools, web, helpers, uploads)
-        return cls.by_menu(user, messages, files, tools, instance) or instance
+        rule = cls.by_rule(user, messages, files, tools, web, helpers, uploads)
+        return cls.by_menu(user, messages, files, tools, rule) or rule or None
 
     @classmethod
     def by_menu(cls, user, messages, files, tools, rule):
@@ -98,7 +107,7 @@ class OfficeChat:
             return None
         text = _latest(messages)
         attached = "</file>" in str(messages[-1].get("content", ""))
-        if not files or not text or not office_menu.wants_change(text, bool(rule), attached):
+        if not files or not text or not office_menu.wants_change(text, rule is not None, attached):
             return None
         scope = office_cells.source_text(request_parts(text)[1])
         files = [f for f in files if mentions_file(scope, f["name"])] or files
@@ -118,6 +127,7 @@ class OfficeChat:
 
     @classmethod
     def by_rule(cls, user, messages, files, tools, web, helpers, uploads):
+        """The steps the wording asks for, or None. False: normal chat answers, without asking the model for an action."""
         from office_tools._mcp_files import Store
         instance = cls.from_inputs(messages, tools, files, web)
         if instance:
@@ -133,17 +143,20 @@ class OfficeChat:
                 simple_group = (analysis.get("group_by") and analysis.keys() <= {"kind", "column", "group_by", "arithmetic"}
                                 and not instance.advanced[2] and not instance.advanced[1].get("sheet")
                                 and analysis["kind"] in ("sum", "mean"))
-                if (not instance.blocked and (not instance.advanced or simple_group) and len(files) == 1
+                if (not instance.blocked and len(files) == 1
                         and "analyze_table" in helper_names and (simple_group or not allow_writers(_latest(messages)))
                         and not office_scope.PREVIEW.search(_latest(messages))
                         and not office_cells.ranges(mask_literals(instance.question))
                         and instance.chat_can(messages, helper_names, {f["id"] for f in uploads})):
-                    return None
+                    if not instance.advanced or simple_group:
+                        return None
+                    # "Tổng thực thu" names no column when the header says "Thực thu tháng 3".
+                    instance.fallback = "column" in analysis
             else:
                 instance.fallback = not instance.clarify and instance.chat_can(
                     messages, helper_names, {f["id"] for f in uploads})
             if instance.fallback and (instance.blocked or instance.only_asks()):
-                return None
+                return False if instance.requested <= BY_KEYWORDS.keys() else None
             # What goes into the new file may be in the database, and only normal chat can look there.
             if instance.fallback and not instance.files and "query_database" in helper_names:
                 return None
@@ -156,7 +169,7 @@ class OfficeChat:
             if own := STEPS[name].in_chat:
                 if own not in helpers and own != "answer":
                     return False
-                if name != "data_aggregate":
+                if not {"file_id", "file_ids"} & set(operations()[name].parameters["required"]):
                     continue
             else:
                 tool = operations()[name]
@@ -356,7 +369,7 @@ class OfficeChat:
         attached = next((p for p in parts if "</file>" in p.get("text", "")), None)
         if room < 0 and attached:
             files, end, request = attached["text"].rpartition("</file>")
-            attached["text"] = files[:4 * room] + "\n[Preview only]\n" + end + request
+            attached["text"] = start_of(files, count_tokens(files) + room) + "\n[Preview only]\n" + end + request
         parts.append({"type": "text", "text": note})
         turns = []
         for message in reversed(earlier):
@@ -446,7 +459,7 @@ class OfficeChat:
             frame.update(plan_id=cp.token, resumed=bool(cp.resume))
         return graph, frame
 
-    def select(self, backend, messages, cancel, group, opts, charge, *, planned=False):
+    def select(self, backend, messages, cancel, group, opts, charge, *, planned=None):
         if planned and group[0] in ("pdf_read", "excel_read", "pdf_inspect", "excel_inspect"):
             group = group[:1]
         names = {PUBLIC[n]: n for n in group}
@@ -470,15 +483,15 @@ class OfficeChat:
                     "function": {"name": PUBLIC[op], "arguments": "{}"}}
             return op, bound, call
         specs = [spec for spec, _ in offers.values()]
-        limit = min(opts.get("max_tokens") or 1024, 64 if bound_step else 2048)
         writing = STEPS[group[0]].in_chat and any(k in spec["function"]["parameters"]["properties"]
                                               for spec in specs for k in ("content", "slides", "rows", "body"))
-        room = ((getattr(backend, "ctx", None) or 8192) - estimate_tokens([], {"tools": specs, "max_tokens": limit})
-                if writing else None)
+        ctx = getattr(backend, "ctx", None) or 8192
+        limit = min(opts.get("max_tokens") or 1024, 64 if bound_step else max(2048, ctx // 2) if writing else 2048)
         feedback = ""
-        for _ in range(2):
+        for again in (True, False):
             calls = []
-            truncated = False
+            truncated, stats = False, {}
+            room = ctx - estimate_tokens([], {"tools": specs, "max_tokens": limit}) if writing else None
             prompt = self.prompt(group, messages, feedback, room)
             if bound_step and (feedback or group[0] in ("project_timeline", "word_apply_template", "excel_create",
                                                          "excel_write")):
@@ -487,11 +500,17 @@ class OfficeChat:
             for piece in backend.stream(prompt, cancel, tools=specs, tool_choice="required", parallel_tool_calls=False,
                                         temperature=0, max_tokens=limit, template_kwargs={"enable_thinking": False}):
                 if isinstance(piece, dict):
+                    stats.update(piece)
                     truncated |= piece.get("finish_reason") == "length"
                     calls.extend(piece.get("tool_calls") or [])
                     charge(piece)
             if cancel.is_set():
                 return None
+            if truncated and writing:
+                limit = more_room(backend, stats, limit, planned) if again else 0
+                if not limit:
+                    raise CutOff
+                continue
             try:
                 if truncated or len(calls) != 1:
                     raise ValueError("Call exactly one offered tool.")
@@ -615,11 +634,23 @@ class OfficeChat:
     def dispatch(self, name, args):
         return invoke(self.user, PUBLIC[name], encode(name, args), self.store)
 
-    def translate(self, args, backend, cancel, opts, charge):
+    def translate(self, args, event, backend, cancel, opts, charge):
+        """Fill in the translations. Yields the event with its progress and returns a note for the answer."""
         result = self.dispatch("document_translate", args)
         if not result["success"]:
             raise ValueError(result["error"]["message"])
-        office_workflows.translate_segments(result["data"]["segments"], args, backend, cancel, opts, charge)
+        parts, shown = result["data"]["segments"], perf_counter()
+        steps = office_workflows.translate_segments(parts, args, backend, cancel, opts, charge)
+        while True:
+            try:
+                done = next(steps)
+            except StopIteration as end:
+                kept = [f"“{text[:80]}”" for text in end.value]
+                return ("Not translated, because numbers or weekdays would have changed: " + ", ".join(kept[:10])
+                        + (f" and {len(kept) - 10} more." if len(kept) > 10 else ".")) if kept else ""
+            if done and perf_counter() - shown > 1:
+                shown = perf_counter()
+                yield {"search": dict(event, status="searching", progress=f"{done} of {len(parts)}")}
 
     def stream(self, backend, messages, cancel, policy, opts, add_usage):
         """Run the steps. Return the tokens spent if normal chat should answer instead, otherwise None."""
@@ -684,11 +715,11 @@ class OfficeChat:
                 break
             try:
                 with measure("step_selection"):
-                    selected = self.select(backend, messages, cancel, group, opts, charge, planned=bool(plan))
-                if selected and selected[0] == "document_translate":
-                    self.translate(selected[1], backend, cancel, opts, charge)
+                    selected = self.select(backend, messages, cancel, group, opts, charge, planned=plan)
             except ValueError as exc:
-                if hand_over():
+                if isinstance(exc, CutOff):
+                    finish = "length"  # normal chat has the same limit
+                elif hand_over():
                     return total
                 yield {"stage": "waiting"}
                 yield str(exc)
@@ -700,10 +731,16 @@ class OfficeChat:
             event = dict(tool=PUBLIC[name], mode=MODE[name], kind="tool", step_id=step.id, event_id=step.id,
                          query=STEPS[name].label, selection="bound" if call["id"] == "office_bound" else "model")
             yield {"search": dict(event, status="searching")}
+            note, refused = "", None
+            if name == "document_translate":
+                try:
+                    note = yield from self.translate(args, event, backend, cancel, opts, charge)
+                except ValueError as exc:
+                    refused = {"success": False, "error": {"message": str(exc)}}
             if cancel.is_set():
                 return
             writing = self.tools[name].writes
-            if cp:
+            if cp and not refused:
                 cp.begin(step, safe=not writing)
             start = perf_counter()
             # These two exports read the same immutable attachment independently.
@@ -725,7 +762,9 @@ class OfficeChat:
                 else:
                     result = self.dispatch(name, args)
             else:
-                result = self.dispatch(name, args)
+                result = refused or self.dispatch(name, args)
+            if note and result["success"]:
+                result["data"]["note"] = note
             step.attempts += 1
             # Approved or restored plans cannot acquire new permissions or insert steps.
             if plan and not writing and not plan.approved and not (cp and cp.resume):

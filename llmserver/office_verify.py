@@ -10,16 +10,18 @@ from zipfile import ZipFile
 from .office_base import OfficeError, check, equal
 from .office_steps import STEPS
 from .raw_files import MAX_FILE_BYTES
+from .word_text import all_paragraphs, paragraph_text
 from office_tools._excel_analysis import verify_transform
 from office_tools._excel_edits import verify_edit
-from office_tools._mcp_business import slide_paragraphs
 from office_tools._mcp_ppt import body_placeholder, load, shape_text, slide_data, verify_native_chart
-from office_tools._mcp_reports import pdf as read_pdf
+from office_tools._mcp_reports import pdf as read_pdf, report_blocks
 from office_tools._mcp_tables import matching_rows
 from office_tools._mcp_word import structural_target
-from office_tools._tables import data_rows, in_order, index, reader, table, total_row
-from office_tools._word import paragraphs, word
+from office_tools._tables import data_rows, first_data_row, in_order, index, reader, table, total_row
+from office_tools._translate import one_line, paragraphs as translated_paragraphs, texts
+from office_tools._word import blocks, paragraphs, word
 from office_tools._xlsx import values
+from office_tools.make_file import MORE, plain
 
 
 class Pending:
@@ -71,7 +73,7 @@ def _cells(sheet, store, args, result):
     saved = list(sheet.iter_rows(min_row=y, min_col=x, max_row=y+len(rows)-1, max_col=x+width-1))
     summed = total_row(rows) if args.get("totals") else None
     # The cells with a sum: whether there is one, or an empty cell where the model wrote a 0.
-    sums = {(summed[0] + 1, i): bool(parts) for i, parts in summed[2].items()} if summed else {}
+    sums = {(summed[0] + first_data_row(rows) - 1, i): bool(parts) for i, parts in summed[2].items()} if summed else {}
     for (r, c), real in sums.items():
         value = sheet.cell(y+r, x+c)
         check(value.data_type == "f" and value.value.startswith("=SUM(") if real else value.value is None, "sums in the total row")
@@ -147,21 +149,26 @@ def _workbook(raw, store, op, args, result):
 
 def _new_report(doc, store, args):
     check(doc.core_properties.title == args["title"], "document title")
-    expected = [line[3:] if line.startswith("## ") else line for line in args["content"].splitlines()
-                if line.strip()]
-    if args.get("include_heading", True):
-        expected.insert(0, args["title"])
-    if args["chart_file_id"]:
-        expected.append("")  # python-docx puts the drawing in its own paragraph.
-    check([p.text for p in doc.paragraphs] == expected, "report content")
+    title = args["title"] if args.get("include_heading", True) else ""
+    expected, actual = [title], []
+    for kind, *parts in report_blocks(title, args["content"]):
+        if kind == "table":
+            expected += [plain(cell) for row in parts[0] for cell in row]
+        elif kind != "rule":
+            text = parts[0] if kind in ("para", "code") else parts[1]
+            expected.append(text if kind == "code" else plain(text))
+    if args["data_file_id"]:
+        cols, rows = table(store, args["data_file_id"])
+        grid = [["" if v is None else str(v) for v in row] for row in [cols, *rows]]
+        check([[cell.text for cell in row.cells] for row in doc.tables[-1].rows] == grid, "report values")
+        expected += [v for row in grid for v in row]
+    for block in blocks(doc):
+        actual += [cell.text for cell in block] if isinstance(block, list) else [block.text]
+    check(" ".join(actual).split() == " ".join(expected).split(), "report content")
     if args["chart_file_id"]:
         chart = store.read(args["chart_file_id"], {"png"})
         check(doc.inline_shapes and any(rel.reltype.endswith("/image") and rel.target_part.blob == chart
                                         for rel in doc.part.rels.values()), "embedded chart")
-    if args["data_file_id"]:
-        cols, rows = table(store, args["data_file_id"])
-        actual = [[cell.text for cell in row.cells] for row in doc.tables[0].rows]
-        check(actual == [["" if v is None else str(v) for v in row] for row in [cols, *rows]], "report values")
 
 
 def _edited_text(doc, store, args):
@@ -175,14 +182,24 @@ def _edited_text(doc, store, args):
         check([p.text for p in paragraphs(doc)] == expected, "preserved document and table text")
 
 
+def _translated(source, saved, translations):
+    """The saved file has all translations in their order, and the rest of its text is still there."""
+    before, after = ("\n".join("".join(text for _, text, *_ in p) for p in translated_paragraphs(f)) for f in (source, saved))
+    at = 0
+    for text in map(one_line, translations):
+        at = after.find(text, at)
+        check(at >= 0, "translated text")
+        at += len(text)
+    check(len(after) - len(before) == sum(len(one_line(t)) for t in translations) - sum(map(len, texts(source))), "untranslated text")
+
+
 def _translated_text(doc, store, args):
-    check([p.text for p in paragraphs(doc) if p.text.strip()] == args["translations"], "translated paragraphs")
+    _translated(word(store, args["file_id"]), doc, args["translations"])
 
 
 def _replaced_text(doc, store, args):
-    source = word(store, args["file_id"])
-    check([p.text for p in paragraphs(doc)] == [p.text.replace(args["find"], args["replacement"]) for p in paragraphs(source)],
-          "replaced text")
+    saved, before = ([paragraph_text(p) for p in all_paragraphs(d)] for d in (doc, word(store, args["file_id"])))
+    check(saved == [text.replace(args["find"], args["replacement"]) for text in before], "replaced text")
 
 
 def _new_comment(doc, store, args):
@@ -215,12 +232,12 @@ def _document(raw, store, op, args, result):
 def _new_deck(slides, store, args):
     check(slides[0].shapes.title.text == args["title"], "slide title")
     if args.get("expected_slide_count"):
-        check(len(slides) == args["expected_slide_count"], "requested slide count including cover")
+        topics = [s for s in slides if not s.shapes.title.text.endswith(MORE)]  # a very long one goes on
+        check(args["expected_slide_count"] in (len(topics), len(slides)), "requested slide count including cover")
 
 
 def _translated_slides(slides, store, args):
-    saved = [p.text for s in slides for p in slide_paragraphs(s.shapes) if p.text.strip()]
-    check(saved == args["translations"], "translated slide text")
+    _translated(load(store, args["file_id"]), slides.parent, args["translations"])
 
 
 def _other_slides(slides, store, args, changed=None):

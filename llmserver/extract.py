@@ -5,12 +5,15 @@ import re
 from typing import Optional
 
 from .raw_files import MAX_FILE_BYTES, MAX_FILE_MB, TEXT_EXTS, check_zip, decode_text
+from .tokens import count_tokens, start_of
+from .word_text import word_text
 
 MAX_FILE_CHARS = 1_000_000
 
 
 MAX_ROWS = 5000    # rows read of each sheet
 PREVIEW_ROWS = 50  # rows per sheet the model sees of a spreadsheet kept for analyze_table
+PREVIEW_TOKENS = 4096  # of all sheets together
 TABLE_EXTS = ("xlsx", "xlsm", "csv", "tsv")
 PICTURE_EXTS = {"png", "jpg", "jpeg"}
 PICTURE_SIDE = 1280   # pixels on the longer side of a page the chat model reads: about 1,300 tokens for A4
@@ -52,6 +55,7 @@ def pdf_pages(data: bytes, look=None, scans: Optional[list] = None) -> list:
     import io
     try:
         from pypdf import PdfReader
+        from pypdf.errors import FileNotDecryptedError
     except ImportError:
         raise FileError("PDF support needs: pip install pypdf")
     try:
@@ -66,6 +70,8 @@ def pdf_pages(data: bytes, look=None, scans: Optional[list] = None) -> list:
             pages.append((p.extract_text(visitor_text=visitor(i)) or "").strip())
             if scans is not None and _mostly_picture(p, pages[-1]):
                 scans.append(i)
+    except FileNotDecryptedError:
+        raise FileError("This PDF has a password. Save a copy without it and use that one")
     except Exception as e:
         raise FileError(f"Could not read PDF: {e}")
     if scans is not None:
@@ -200,6 +206,7 @@ def extract_text(filename: str, data: bytes) -> str:
 
     if ext == "pptx":
         from office_tools._mcp_ppt import presentation, slide_data
+        _check_zip("PowerPoint file", data)
         try:
             deck = presentation(data)
             return "\n".join(f"[Slide {n}]\n{info['text']}\n{info['notes']}"
@@ -207,27 +214,37 @@ def extract_text(filename: str, data: bytes) -> str:
         except Exception as exc:
             raise FileError("Could not read PowerPoint presentation.") from exc
     if ext == "docx":
-        d = open_word(data)
-        parts = [p.text for p in d.paragraphs if p.text.strip()]
-        for t in d.tables:
-            rows = [" | ".join(c.text.strip() for c in r.cells) for r in t.rows]
-            parts.append("\n".join(rows))
-        return "\n\n".join(parts)
+        try:
+            return word_text(open_word(data))
+        except FileError:
+            raise
+        except Exception as e:
+            raise FileError(f"Could not read Word file: {e}")
 
     if ext in ("xlsx", "xlsm"):
         return "\n\n".join(f"## Sheet: {title}\n" + "\n".join(["\t".join(r) for r in rows if r] + ["... (more rows not included)"] * cut)
                            for title, rows, cut in sheet_rows(data) if any(rows))
 
-    if ext in ("doc", "xls", "ppt", "zip", "exe", "dll", "png", "jpg", "jpeg", "gif"):
-        raise FileError(f".{ext} files aren't supported; try PDF, Word (.docx), Excel (.xlsx) or text")
-    if ext in TEXT_EXTS or b"\x00" not in data[:4096]:
+    if ext not in ("doc", "xls", "ppt", "zip", "exe", "dll", "gif") and (ext in TEXT_EXTS or b"\x00" not in data[:4096]):
         return decode_text(data)
-    raise FileError("This doesn't look like a text file")
+    if not ext:
+        raise FileError("This doesn't look like a text file")
+    raise FileError(f".{ext} files aren't supported; try PDF, Word (.docx), Excel (.xlsx) or text, and pictures as JPEG or PNG")
 
 
-def table_preview(filename: str, text: str) -> str:
+def _shorter(line, tokens):
+    """The first cells of a very wide row."""
+    start = start_of(line, tokens)
+    if start == line:
+        return line
+    end = max(start.rfind("\t"), start.rfind(","), start.rfind(";"))
+    return (start[:end] if end > 0 else start) + " …"
+
+
+def table_preview(filename: str, text: str, tokens: int = PREVIEW_TOKENS) -> str:
     """The first rows of each sheet of a spreadsheet's text (as extract_text wrote it), with a note
-    saying how many were left out, or "" for other files and sheets that are short already.
+    saying how many were left out, or "" for other files and sheets that are short already. All sheets
+    together have about `tokens` tokens: 50 rows with 30 amounts each would fill the model's whole context.
     Used when the original is kept for analyze_table, which reads the whole file itself."""
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
     if ext not in TABLE_EXTS:
@@ -236,21 +253,31 @@ def table_preview(filename: str, text: str) -> str:
         sheets = [("## Sheet: " + part).rstrip("\n") for part in text.split("## Sheet: ")[1:]]
     else:
         sheets = [text]
-    out, cut = [], False
-    for sheet in sheets:
-        lines = sheet.split("\n")
-        head = 1 if ext in ("xlsx", "xlsm") else 0  # the "## Sheet:" line
-        body = lines[head:]
+    head = 1 if ext in ("xlsx", "xlsm") else 0  # the "## Sheet:" line
+    bodies = [sheet.split("\n")[head:] for sheet in sheets]
+    keep = PREVIEW_ROWS + 1  # the column names, then the rows
+    sizes = [count_tokens("\n".join(body[:keep])) for body in bodies]
+    out, cut = list(sheets), False
+    for left, i in zip(range(len(sheets), 0, -1), sorted(range(len(sheets)), key=sizes.__getitem__)):
+        # Small sheets come first and leave more room for the others.
+        body, room = bodies[i], max(60, tokens // left)
         capped = bool(body) and body[-1].startswith("... (more rows")
         if capped:
             body = body[:-1]
-        keep = PREVIEW_ROWS + 1  # the column names, then the rows
-        if len(body) <= keep and not capped:
-            out.append(sheet)
+        if len(body) <= keep and sizes[i] <= room and not capped:
+            tokens -= sizes[i]
             continue
-        cut = True
-        more = len(body) - keep
-        out.append("\n".join(lines[:head] + body[:keep]) +
-                   f"\n... ({'at least ' if capped else ''}{more:,} more rows not shown here. The whole file is "
-                   "attached: use the analyze_table tool for totals, averages, counts, filters and other exact answers.)")
+        cut, shown, width = True, [], room // 2
+        for line in body[:keep]:
+            line = _shorter(line, width)
+            room -= count_tokens(line)
+            if room < 0 and len(shown) > 1:
+                break
+            shown.append(line)
+        tokens -= count_tokens("\n".join(shown))
+        more = len(body) - len(shown)
+        what = f"{'at least ' if capped else ''}{more:,} more rows" if more or capped else "more columns"
+        out[i] = "\n".join(sheets[i].split("\n")[:head] + shown) + (
+            f"\n... ({what} not shown here. The whole file is attached: use the analyze_table tool for totals, "
+            "averages, counts, filters and other exact answers.)")
     return "\n\n".join(out) if cut else ""

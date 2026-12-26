@@ -184,7 +184,9 @@ It also holds the names that the tests take from it. A script imports from the m
 | `sql_server.py`, `sql_tool.py`, `sql_lookup.py`, `api_database.py` | `SqlServer`, `Session`, `QueryDatabase`, `Lookup` | Read-only questions to the tables of a SQL Server: connection, login and its rights; what the model is offered; the `SELECT` and the answer; the settings (§9.5). |
 | `tool_loop.py` | `stream_with_tools()` | Dispatches permitted server tools across rounds and returns app calls as `tool_calls`. |
 | `scheduler.py` | `Scheduler`, `QueueFull` | Weighted admission, shared context, adaptive limit, thread bridge, cancellation. |
-| `extract.py`, `raw_files.py` | `extract_text()`, `table_preview()`, `check_zip()`, `FileError` | PDF (pypdf), DOCX (python-docx), XLSX (openpyxl), text/code; first rows of big sheets; zip-bomb guard. Never trust the size a sheet gives (`<dimension>`): it is optional, and some programs always write `A1`. |
+| `tokens.py` | `count_tokens()`, `cut_to()` | How many tokens a text has, without asking the engine. The only estimate: `estTok()` in the page counts the same way. |
+| `word_text.py` | `word_text()`, `parts()`, `Numbers` | A Word file as its reader sees it: tables in their place, the numbers that Word adds ("Điều 5.", "1.2", "a)"), form fields, text boxes and tracked insertions. python-docx has none of these in `paragraphs`. Everything that reads Word files uses it. |
+| `extract.py`, `raw_files.py` | `extract_text()`, `table_preview()`, `check_zip()`, `decode_text()`, `FileError` | PDF (pypdf), DOCX (python-docx), XLSX (openpyxl), text/code in UTF-8, UTF-16 or what Windows calls ANSI (Western or Vietnamese); first rows of big sheets; zip-bomb guard. Never trust the size a sheet gives (`<dimension>`): it is optional, and some programs always write `A1`. |
 | `models.py` | `ModelManager`, `gpu_memory()`, `fit_label()`, presets, engine release picking | Hardware, VRAM/CPU presets, local models, Hugging Face search/files, resumable downloads. |
 | `accounts.py` | `Accounts`, `Auth`, `write_json()`, `update_json()` | Users, passwords, chats; identity (local/key/session), sessions, lockout; atomic settings writes. |
 | `roles.py`, `api_roles.py` | `DEFAULT_LIMITS`, `clean_limits()`, `save()`, `limits_for()` | What a member may do, and named roles that set it for several members (§5.3). |
@@ -479,8 +481,9 @@ receives an error event. Embeddings and knowledge searches reserve their estimat
 usage. Cancelled waiters and rejected requests release credit. Once inference
 starts, usage is settled on the admission day and any unused credit is released.
 
-Echo has an exact prompt counter. Other engines use a conservative UTF-8 estimate
-including template and tool overhead and a 2,048 token allowance per image.
+Echo has an exact prompt counter. Other engines use the estimate of `tokens.py` plus a quarter,
+template and tool overhead and a 2,048 token allowance per image. A prompt that the engine refuses
+because it is too long costs nothing.
 Actual model usage wins at settlement. Unusual tokenizers, vision projectors and
 engines ignoring output caps may exceed estimates. The owning gateway persists
 daily quota holds before dispatch and updates them before larger rounds. After
@@ -657,7 +660,7 @@ Server-mode permissions (set by the installer with `icacls`, inheritance removed
 = Administrators and SYSTEM full, Users and both service accounts read/execute; data folder =
 Administrators and SYSTEM full, `NT SERVICE\LLMServer` modify, nobody else; `caddy\` additionally
 `NT SERVICE\LLMCaddy` modify. A backup folder outside the data folder gets the same as the data
-folder. A first install closes both folders before it puts anything into them; the services are added at the end.
+folder. If it also holds other files, their own permissions (on Linux their owner) stay. A first install closes both folders before it puts anything into them; the services are added at the end.
 
 ### 6.2 `accounts.db`
 
@@ -878,7 +881,8 @@ that doesn't know this folder refuses to restore such a zip and changes nothing.
 replaces doesn't know the folder.
 
 SQLite files are copied with SQLite's online backup API (`Connection.backup`), so a backup taken
-while the server is writing is consistent. Models are left out (they can be downloaded again).
+while the server is writing is consistent. It copies 2,000 pages at a time, so chats can be saved in between. SQLite then
+starts the copy again, and the fourth try copies everything in one go. Writes wait up to 30 s for it. Models are left out (they can be downloaded again).
 Schedule: a thread runs one backup a day at `backup_hour` (local time, default 03:00), and one
 shortly after start if the newest is more than 26 hours old. The daily backup is refused if it would leave less
 than 1 GB free (`SPARE`; its size is taken from the newest one, plus the documents that aren't stored yet). Retention: newest `backup_keep`
@@ -953,7 +957,7 @@ a tool may already have changed a file. Inspect the result before replaying a ca
 | GET, DELETE | `/v1/responses/{id}` | Retrieve a [saved response](#saved-responses) as JSON or delete it (204). |
 | GET | `/v1/responses/{id}/input_items` | List the saved input with stable item IDs and cursor pagination. |
 | POST | `/v1/embeddings` | `{"input": str \| [str]}` → OpenAI embedding list + usage. `501` if no embedding model. |
-| POST | `/v1/files/extract` | Multipart `file` (+ optional `keep=true`) → `{name, text, chars, tokens_estimate, truncated}` (+ `id` when kept, for `file_ids`; `keep_error` if it couldn't be kept; for a kept spreadsheet longer than 50 rows a sheet also `preview` + `preview_tokens`: the first rows of each sheet with a note that `analyze_table` reads the whole file). Max 30 MiB, text capped at 1,000,000 chars; Word/Excel files that unpack to more than 200 MB (or hold a non-sheet part over 50 MB) are refused with `400`. |
+| POST | `/v1/files/extract` | Multipart `file` (+ optional `keep=true`) → `{name, text, chars, tokens_estimate, truncated}` (+ `id` when kept, for `file_ids`; `keep_error` if it couldn't be kept; for a kept spreadsheet with more than 50 rows a sheet, or with more tokens than a quarter of the context, also `preview` + `preview_tokens`: the first rows of each sheet with a note that `analyze_table` reads the whole file). The engine counts `tokens_estimate`, unless the text is more than twice as long as the context. Max 30 MiB, text capped at 1,000,000 chars; Word/Excel files that unpack to more than 200 MB (or hold a non-sheet part over 50 MB) are refused with `400`. |
 | POST | `/v1/kb/search` | `{query, collections?, k?=5 (max 20), min_similarity?}` → `{query, results:[{doc_id, name, collection, page, heading, text, scan, score}]}`. `heading`: the headings above the passage, `A > B`, or `""`. `scan`: read from a picture of the page, so check numbers. |
 
 Both model endpoints require `models:read` on scoped keys. Each entry has `id`,
@@ -1139,11 +1143,12 @@ fetches subsequent pages when iterating `client.responses.input_items.list(id)`.
 | GET | `/api/ps` | Running model. |
 | POST | `/api/show` | Details, context length, capabilities (`completion`, `tools`, and `vision` if a projector is loaded). |
 | POST | `/api/chat` | `messages` (with optional `images` base64), `stream` (default **true**, NDJSON), `options.{temperature, top_p, num_predict}`, `format` (`"json"` or a JSON schema, sent on as `response_format`; `400` for anything else), `think`, `tools` (OpenAI-style definitions). Reasoning returned in `message.thinking`; tool calls in `message.tool_calls` as `[{"function":{"name","arguments":{…object…}}}]` (a chunk of their own when streaming, the final message otherwise). Results come back as `{"role":"tool","content":…,"tool_name"?:…}` without ids: `ollama_messages()` gives the assistant's calls ids and pairs each result with the next unanswered call (by `tool_name` when given). |
-| POST | `/api/generate` | `prompt`, `system`, `images`, `format`; `response` (+ `thinking`). Empty prompt = load request. |
+| POST | `/api/generate` | `prompt`, `system`, `images`, `format`; `response` (+ `thinking`). |
 | POST | `/api/embed` | `input` str/list → `embeddings`. |
 | POST | `/api/embeddings` | Legacy: `prompt` → `embedding`. |
 
 Bodies are parsed as JSON regardless of `Content-Type` (Ollama clients often omit it).
+Without `messages` or `prompt`, apps load a model in advance. The answer is empty with `"done_reason": "load"`.
 For both generation routes, `stream` must be a JSON boolean when supplied,
 `options.num_predict` an integer, and `images` an array of base64 strings.
 A missing or null `stream` defaults to streaming. Non-positive `num_predict`
@@ -1312,13 +1317,18 @@ Each event is `data: <json>\n\n`, ending with `data: [DONE]`.
 | n | App tool calls | `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"…","type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"Hanoi\"}"}}]}}]}` (each call complete in one delta) |
 | n+1 | Finish | `{"choices":[{"delta":{},"finish_reason":"stop"}]}` (`length` if cut off, `tool_calls` after app tool calls) |
 | n+2 | Usage (unless disabled) | `{"choices":[],"usage":{"prompt_tokens":…,"completion_tokens":…,"total_tokens":…},"tokens_per_second":41.3}` |
-| err | Error | `{"error":{"message":"…"}}` |
+| err | Error | `{"error":{"message":"…","type":"…","code":"…"}}` |
 
 With explicit `"stream_options": {"include_usage": true}`, ordinary completion
 chunks include `"usage": null` before the usage chunk. A stream interrupted by
 an error can end without usage. Check for nonempty `choices` before reading a delta.
 
 Reasoning appears inline as `<think>…</think>`. With tools there can be one block per round.
+
+**Too long for the context.** The engine refuses such a prompt before it does anything. `ContextOverflow` (`backends.py`)
+holds the two sizes, and people read "This is too long for the model: 21,300 tokens, and it can read 16,384 at once…".
+Apps get HTTP 400 with the code `context_length_exceeded`, in a stream as its error and on `/v1/responses` too. Tools
+such as coding assistants look for this code and then shorten the chat by themselves.
 
 ### 8.2 Ollama NDJSON (`/api/chat`)
 
@@ -1388,11 +1398,13 @@ flowchart TD
   `{"role":"tool","tool_call_id":…,"content":…}` results. Messages keep extra fields, so these
   reach the engine unchanged. Such a request (last message `tool`) is recorded as `tool result`:
   tokens count, it isn't a new message (§5.3).
+- A call that `max_tokens` cuts off is left out, and `finish_reason` is `length`. The app can ask again with more room.
 - **Pure pass-through** (app tools only, no server tools): the messages are not changed (no system
   note). With server tools too, both lists are offered together.
 - **Limits**: at most 3 server tool rounds and `TOOL_CALLS` (10) server calls per reply; further calls
-  get a "not run" result. A result that would push the request past the engine's context is cut
-  (`_fit()`, at least 600 characters stay).
+  get a "not run" result. A result that would push the request past the engine's context is cut in the middle
+  (`_fit()`, at least 200 tokens stay). If the engine still refuses the prompt, `_fitted()` shortens the longest
+  results and asks again, up to twice. Results that an app sent itself are never cut.
 - **No calls left**: the last tool result then tells the model to answer now. Whenever a round offers
   no tools after tool results, a call written as text (`<tool_call>…</tool_call>`) is hidden, with a
   short notice if nothing else was written.
@@ -1456,7 +1468,7 @@ Files starting with `_` or `.` are skipped. `ctx` (`ToolContext`): `user`, `role
 
 | Built-in | Parameters | What it does |
 |---|---|---|
-| `calculator` | `expression` | `calculate()`: parses with `ast` and evaluates only numbers, `+ - * / // % **` (`^` = power, `×`, `÷`, `1,234` and `15%` understood; `gcd(12,180)` keeps two numbers, and a call whose commas make sense both ways, like `max(1,200,3,400)`, is refused with a hint, as are `25.000` and `1.500.000`, which are thousands in Vietnamese; `3.125` is a decimal), parentheses, `pi/e/tau`, `abs/min/max/round` and `math` functions (sqrt, log, log10, log2, exp, trig, factorial ≤ 400, gcd, lcm, hypot…). No names, attributes, strings, lists or lambdas. Results over ~1000 digits, huge powers, 500+ characters or 300+ syntax nodes are refused. Returns `"<expr> = <result>"` (floats to 12 significant digits). |
+| `calculator` | `expression` | `calculate()`: parses with `ast` and evaluates only numbers, `+ - * / // % **` (`^` = power, `×`, `÷`, `1,234` and `15%` understood; `200 + 15%` is refused, because a phone says 230 and Excel 200.15, with the two ways to write it; `gcd(12,180)` keeps two numbers, and a call whose commas make sense both ways, like `max(1,200,3,400)`, is refused with a hint, as are `25.000` and `1.500.000`, which are thousands in Vietnamese; `3.125` is a decimal), parentheses, `pi/e/tau`, `abs/min/max/round` and `math` functions (sqrt, log, log10, log2, exp, trig, factorial ≤ 400, gcd, lcm, hypot…). No names, attributes, strings, lists or lambdas. Results over ~1000 digits, huge powers, 500+ characters or 300+ syntax nodes are refused. Returns `"<expr> = <result>"` (floats to 12 significant digits). |
 | `get_datetime` | `timezone` (optional IANA) | Day, date, time, zone and UTC offset, plus ISO 8601. Default zone: the request's `timezone`, else the server's. Uses `zoneinfo` (+ `tzdata` package on Windows, installed by both installers). |
 | `read_url` | `url` | Fetches with `safe_get()` (12 s, 3 MB), reads HTML (title + text), text/JSON/XML, and PDF (via `extract_text`); other types refused. Only links/sites the user typed (§5.7). `REQUIRES = "web"`. |
 
@@ -1472,8 +1484,8 @@ problem). Each can be switched off in Manage tools and limited per member like a
 
 | Tool | File | What it does | Needs |
 |---|---|---|---|
-| `make_file` | `make_file.py` | `format` docx / xlsx / pptx, `title`, `content` (Markdown), `file_name`, `totals` (Excel). Word: headings, paragraphs, bullet/numbered lists (nested), bold/italic/code, links as "text (url)", tables, code blocks. Excel: one sheet per Markdown table (sheet named after the `##` heading above it), else CSV/TSV text; numbers, money, percents and ISO dates become real values with formats (codes with a leading zero, `+` phone numbers and numbers of 16+ digits stay text); bold header, frozen first row, filter, widths; `totals` adds a Total row of `=SUM()` for columns that are mostly numbers (not percents), and a total row that the model wrote gets real sums too. PowerPoint 16:9: title slide, one slide per `#`/`##` heading ("Slide 2:" prefixes dropped), 14 lines per slide (then "(cont.)"), tables on their own slide, `Notes: …` → speaker notes. Result to the model: "Saved X (size, summary). The user now sees a download button…". | python-docx, openpyxl, python-pptx; `ctx.save_file` |
-| `analyze_table` | `analyze_table.py` | `operation` describe / total / group / top / rows; `column`, `function` (sum, average, count, min, max, median, count_distinct), `by`, `period` (day…year for a date column), `across` (pivot, ≤12 columns), `where` (`Region = North and Amount > 1000`; `>= <= != > < = contains, not contains, starts with, in A, B, is empty`; a date covers its whole day, month or year, `> 2026-03` = after March; empty and non-number cells never match `<`/`>`; unclear dates and text compared with numbers are errors; no `or`), `order`, `limit` (≤100), `columns`, `file`, `sheet`. Header row found among the first 10 rows; column names matched loosely ("amount" → "Amount (USD)"); text numbers parsed per column (`1,234.5`, `1.234,5` or `25.000` when the table shows that style, see "What a dot marks" below, `$`, `₫`, `%`, `(5)`). Reads `ctx.files` (kept originals: whole file) or, without them, the `<file name=…>` text the web client put in the chat (Excel: first 5,000 rows per sheet, and the result says so). `range` (`B3:F90`, with its header) and `header_rows` (1 to 3) pick one table of a sheet. Formula cells without a saved result and errors block a total, saved results are called possibly stale, repeated headers are left out, and rows that look like totals ask for a smaller range. Caps: 30 MB, 500,000 rows, 5,000,000 cells. Read-only. | openpyxl |
+| `make_file` | `make_file.py` | `format` docx / xlsx / pptx, `title`, `content` (Markdown), `file_name`, `totals` (Excel). Single line breaks and `<br>` stay, as the chat page shows them (addresses, signatures); only long lines that go on in the middle of a sentence are joined. `\*` is a plain `*`, and `60*120*75` or `____` is no mark. Word (`write_blocks()`, which the Office reports use too): headings, paragraphs, bullet/numbered lists (nested by 2, 3 or 4 spaces), bold/italic/both/code, links as "text (url)", tables, code blocks; one title, also when the text starts with its own. Excel: one sheet per Markdown table (sheet named after the `##` heading above it), else CSV/TSV text; numbers, money (its format keeps the sign: `$`, `€`, `₫`), percents and ISO dates become real values with formats (codes with a leading zero, `+` phone numbers and numbers of 16+ digits stay text); bold header, frozen first row, filter, widths; `totals` adds a Total row of `=SUM()` for columns that are mostly numbers (not percents), and a total row that the model wrote gets real sums too. PowerPoint 16:9: title slide, one slide per `#`/`##` heading ("Slide 2:" prefixes dropped), up to 14 lines or rows per slide and fewer long ones (then "(cont.)"), in a size that fits the box, since PowerPoint shrinks text only when somebody edits it; tables on their own slide, `Notes: …` or `Ghi chú diễn giả: …` → speaker notes. Result to the model: "Saved X (size, summary). The user now sees a download button…". | python-docx, openpyxl, python-pptx; `ctx.save_file` |
+| `analyze_table` | `analyze_table.py` | `operation` describe / total / group / top / rows; `column`, `function` (sum, average, count, min, max, median, count_distinct), `by`, `period` (day…year for a date column), `across` (pivot, ≤12 columns), `where` (`Region = North and Amount > 1000`; `>= <= != > < = contains, not contains, starts with, in A, B, is empty`; a date covers its whole day, month or year, `> 2026-03` = after March; empty and non-number cells never match `<`/`>`; unclear dates and text compared with numbers are errors; no `or`), `order`, `limit` (≤100), `columns`, `file`, `sheet`. The table is found as in the Office steps, below titles and above signatures (`_only_table()`); column names matched loosely ("amount" → "Amount (USD)"); text numbers parsed per column (`1,234.5`, `1.234,5` or `25.000` when the table shows that style, see "What a dot marks" below, `$`, `₫`, `%`, `(5)`). Reads `ctx.files` (kept originals: whole file) or, without them, the `<file name=…>` text the web client put in the chat (Excel: first 5,000 rows per sheet, and the result says so). `range` (`B3:F90`, with its header) and `header_rows` (1 to 3) pick one table of a sheet. Formula cells without a saved result and errors block a total, saved results are called possibly stale, repeated headers and the table's own total rows are left out, and two tables on a sheet ask for a `range`. A CSV file has no ranges: its first table counts, and the result says so. A `total` with `by` is answered as a `group`, because small models mean that. Caps: 30 MB, 500,000 rows, 5,000,000 cells. Read-only. | openpyxl |
 | `convert_units` | `convert.py` | `value`, `from_unit`, `to_unit`; pint plus aliases (°C/°F, sq ft, m2, kph, mph, L/100km ↔ mpg, GB…). Takes only the powers that units have (`_plain_powers()`), because pint works out any. `Mb`/`Gb` are bits, `MB`/`GB` and all-lowercase `mb`/`gb` bytes. | pint |
 | `convert_currency` | `convert.py` | `amount`, `from_currency`, `to_currency` (codes or common names: dollar, euro, yen, dong…). Rates from open.er-api.com, then the jsDelivr currency-api as fallback (both free, no key), via `ctx.fetch` (public addresses only), cached 6 h per base currency; the answer names the rate date and source and that banks add a margin. If no feed answers, the error tells the model not to give a rate from memory. `REQUIRES = "web"`. | web access |
 
@@ -1510,7 +1522,8 @@ functions finds the data for the table tool and all Office steps:
   `_tables.py` reads a table without them and gives the note for the user. Use it for every calculation, and `table()` only to show a table.
 - `sums()` in `_details.py` makes the total row of a new file (`make_file`, `write_excel` in mode `create` with `totals`). A model
   adds up in its head and is often a bit off, so a total close to the real sum becomes a formula. One that is further off is an
-  average or something else and stays. Years, codes and unit prices beside an amount are not added up.
+  average or something else and stays. Years, codes and unit prices beside an amount are not added up. If the model left the
+  headers out (`first_data_row()`), the first row counts too.
 - Formulas are read with the results that the file holds (`saved_rows()`). openpyxl saves none, so `with_results()` in `_xlsx.py`
   writes them into files whose formulas still have the same result. Phones and mail previews show only those.
 - `fits()` in `_tables.py` is the one way to compare a column with a value, `letters()` in `_order.py` the order of words:
@@ -1558,6 +1571,25 @@ request with `office_tools`. `None` means that `stream_with_tools()` answers it 
   (`shown_files()`, so no cut documents and no files made in the chat) and with `make_file` or
   `analyze_table`. If so, and the request is a question about a whole file (`only_asks()`) or a step is
   switched off, the result is `None`. `WHOLE_FILE` lists the wording that keeps a read exact.
+- A question about one column of a spreadsheet needs no model. `office_excel_language.py` reads it as polite words, a calculation
+  and the name of the column, and whatever is neither of the first two belongs to the name. So “Tổng doanh thu trong file này là bao
+  nhiêu?” asks for the column “doanh thu”. “Tổng doanh thu của Hà Nội” names no column, and normal chat answers it with
+  `analyze_table` instead of a total that ignores Hà Nội. A new polite word goes into `_LEAD` or `_TAIL`, a word that starts a
+  condition into `_JOINED`. `names_someone()` tells “cho Minh” from “cho mình”. `answer()` in `office_excel.py` writes the result as
+  text, a list or a table.
+- `resolve()` in `table_scope.py` asks which file, sheet or column is meant, but only for a plain sum (`one_sum()`) or a request that
+  names a column. “Tổng thống Mỹ là ai?” isn't about the file that happens to be in the chat (`NOT_A_TOTAL` in `tool_routing.py`).
+- The steps in `BY_KEYWORDS` (contract review, email summary, minutes, action items, management briefing) pick lines by keywords.
+  “Check this contract for risks” or “List the action items” therefore goes to the model, which reads the whole text. These steps
+  run when the request names the terms to look for or asks for a file, and when the text is too long for the chat.
+- A file that is longer than the limit for one reply (`CutOff` in `tool_contract.py`) is written again once with twice the
+  room (`more_room()`, only with a plan), in the Office steps and in normal chat. Then the reply ends with `length`.
+- A translated file is made part by part. `_translate.py` finds the texts in a file (`texts()`) and puts the translations in their
+  places (`fill()`), so links, tabs and dotted lines stay. `translate_segments()` asks the model for each text, twice at most, and
+  `same_numbers()` compares the numbers and weekdays. Vietnamese counts the days ("thứ 2" is Monday), and small models are one
+  day late: `about()` in `_weekdays.py` adds to the request what the days in this text mean. "Thứ hai" can also be "the second",
+  and "Thứ hai, …" is "Secondly, …" in a file with a "Thứ nhất, …". A name in a language that `_weekdays.py` doesn't know counts
+  as a changed number.
 - If a step fails and nothing was saved, `OfficeChat.stream()` returns the tokens spent and the
   loop continues as normal chat. Approved and resumed plans never change to other tools.
 - `prompt()` sends the conversation when the model writes content (`conversation()` fits it into the
@@ -1695,6 +1727,7 @@ deleting the current version cancels its pending replacement.
   order (page, heading, text, table) and `split()` turns that into passages of at most 900 characters. Each has a
   `heading`: the file's name and the headings above it. It is embedded and indexed together with the text and
   given to the model, so a passage from the middle of a section still says what it is about.
+  - *Word files*: `word_text.parts()`, so "Điều 5." is found although Word only draws it.
   - *Headings*: Word styles; without them, short bold lines and lines such as "Điều 5. …", "Chương II", "2.1 …"
     or capitals (`label()`). In a PDF, lines printed larger or bolder than the text. `#` in Markdown, `<h1>` to
     `<h6>`, slide titles and sheet names.
@@ -1709,7 +1742,8 @@ deleting the current version cancels its pending replacement.
     between words, and the next passage repeats up to 150 characters. Short sections on the same page share a
     passage of up to 400 characters, with their headings in the text. Page headers and footers of a PDF are kept once.
   - Raise `LAYOUT` when passages change: documents split by an older version (`docs.layout`) are indexed again at
-    start, one after another, and stay searchable meanwhile.
+    start, one after another, and stay searchable meanwhile. So are documents that were indexed while the embedding
+    model was away (keywords only), as soon as it is back.
   - Measured on 2026-12-25 with 13 office files made for it (handbooks, price lists, contracts; English and
     Vietnamese) and 177 questions, nomic-embed v1.5: the right passage was among the five for 122 questions with
     the older splitting and for all 177 now. As PDFs: 161 and 172. 1,200 questions on Wikipedia articles: 78% and 81%.
@@ -1773,7 +1807,7 @@ deleting the current version cancels its pending replacement.
   spreadsheets, stand in the definitions. A name also fits without accents, without its ending or in part.
   - The text is put together from the passages (`flowing()`), so it includes scanned pages and needs no document worker.
   - If it fits into what is left of the context, the model gets all of it. If not, `Reply.document` has the model make
-    notes on parts of up to `PART` = 12,000 characters, for the user's request, and those take its place. Each part is a
+    notes on parts of up to `PART` = 12,000 characters (fewer when they are full of numbers), for the user's request, and those take its place. Each part is a
     round of its own in the scheduler and counts as usage. After `READ_SECONDS` = 180 seconds it stops and
     names the part to go on with.
   - Measured on 2026-12-25 with Qwen3.5 4B on 10 questions about office files, English and Vietnamese: it chose a tool that can answer each time,
@@ -1977,7 +2011,7 @@ another machine with its own storage. Do not share a SQLite folder across hosts.
 |---|---|
 | `GET /app/v1/models` | Local and configured peer capabilities, including context size when known |
 | `GET, PATCH /app/v1/conversations` | Same list filters and batch organization as `/api/chats` |
-| `GET, PUT, DELETE /app/v1/conversations/{id}` | GET and PUT return a revision. Omit it for creation and include the last revision in each subsequent PUT. A stale save returns 409. Legacy `/api/chats` writes remain unconditional and invalidate existing revisions. |
+| `GET, PUT, DELETE /app/v1/conversations/{id}` | GET and PUT return a revision. GET with `known=<revision>` leaves out the messages when that is still the current one. Omit the revision for creation and include the last revision in each subsequent PUT. A stale save returns 409. Legacy `/api/chats` writes remain unconditional and invalidate existing revisions. |
 | `POST /app/v1/chat/completions` | Send messages or a conversation ID and revision. Foreground only. Non-streaming replies expose `text`, `finish_reason` and `usage`. Preview plans separately. |
 | `POST /app/v1/runs` | Submit a background run with the same input. Saved conversations gain an assistant reply automatically. Raw messages produce a standalone journal entry. |
 | `POST /app/v1/conversations/{cid}/runs` | Append a user message and start a turn. Returns HTTP 202 and a run ID. With `background: false`, stream the response and cancel on disconnect. |
@@ -2143,7 +2177,8 @@ An asker who had no turn for 30 seconds goes first, the longest wait before the 
 last turn doesn't count. It used to: an app with 15 waiting requests then went before everybody else, since
 all of them were old. When the workflow limit is reached,
 only returning rounds are eligible. Positions are estimates that can change as requests arrive.
-The engine context counter charges estimated text (four bytes a token, but one token for each digit), tool
+The engine context counter charges estimated text (`count_tokens()` in `tokens.py`: four characters a token, but one
+token for each digit and 0.6 for each Chinese, Japanese or Korean character), tool
 schemas, 2,048 tokens per image and the reply. For the reply it counts the usual length: 1,024 tokens at first, then
 what three of the last four replies needed, at least 256 and at most `max_tokens`. A reply that gets longer reserves
 256 more at a time, and nobody else starts until there is room again. If the context runs out after all, llama.cpp
@@ -2416,9 +2451,20 @@ chat timestamps or submit message bodies. Local find uses text ranges in rendere
 message nodes (up to 1,000 matches, within individual text nodes), with a message
 outline on browsers without CSS highlights. It never edits Markdown or sends the query.
 
+**One chat open on two devices.** The page keeps what the server has of a chat (`_stored`). When a save or a reply is refused
+with `409`, or the page becomes visible or online again, `catchUp()` fetches the chat, takes over what the server has and puts
+this page's own new messages after it. `GET /app/v1/conversations/{id}?known=<revision>` answers without the messages when
+nothing changed. Retry on an outdated page shows the current state and sends nothing. A chat deleted on the other device but
+still in use here is saved as a new one. The `409` “Already submitted” is about the request, not the chat: its reply was lost in a
+restart, and the page shows these words with **Retry**.
+
+**A sent message** stays in `sessionStorage` until the server has it (`keepUnsent()`), so it is back in the message box after
+signing in again. The reply is made from the saved chat: `generate()` waits for the save and tries a failed one again.
+
 ### 14.3 Long-chat memory (client-side)
 
-Before sending, the estimated prompt size is computed (characters ÷ 3.5, +600 tokens per image).
+Before sending, the estimated prompt size is computed (`estTok()`, the same count as in `llmserver/tokens.py`, +600
+tokens per image).
 Estimates use actual file previews when applicable. Reserve 25–50% of effective context,
 based on requested reply tokens plus up to 1,536 tokens for enabled tools (one eighth of
 context at most). This is an estimate, not a tokenizer or a guarantee of available space.
@@ -2459,12 +2505,17 @@ notes and the recent unsummarized turns are unchanged.
   answer later on, the page keeps the account it knows.
 - Markdown via marked → DOMPurify (`REPLY_HTML`, §5.7) → highlight.js; links open in a new tab; code blocks get Copy.
 - Images resized to ≤1280 px JPEG (q 0.85) before upload; max 4 per message.
+- Send and Enter wait until every attachment is ready. Each file has its chip from the start (`loading`), so one that is read after
+  another chat was opened is dropped.
+- Cells copied in Excel come with a picture of them: the text is pasted, not the picture. Files can be dropped on the chat; beside
+  it nothing happens, as the browser would open the file in place of the page.
 - Reasoning shown collapsed/expanded/hidden; history sent back to the model contains answers only.
 - Read aloud: Markdown stripped, split into ≤220-character chunks for `speechSynthesis`.
 - **Voice input** (`app-voice.js`): a microphone button beside Send when the browser has `SpeechRecognition`
   (Chrome, Edge, Safari; not Firefox) and the page is a secure context (HTTPS or this PC; plain http on
   a LAN address hides it). Interim results fill the message box (appended to what was typed); press
-  again to stop; Send stops it and ignores late results. Language: Settings > Voice > Voice input language
+  again to stop; Send stops it and ignores late results. Chrome on Android marks every guess as final, with confidence 0, and
+  each one repeats the words before it: only the newest counts. Language: Settings > Voice > Voice input language
   (`llm_voiceLang`, default the device's). Chrome and Edge send the audio to Google's / Microsoft's
   speech service; nothing goes through this server.
 - **Chat menu** (`chatMenu()` in `app-messages.js`): favorite, rename, move, save and delete, from `⋯` beside a
@@ -2834,7 +2885,11 @@ each with its own temporary folder, and replace external systems with fakes:
 | `test_throughput.py` | Embedding queue: combining, splitting, two calls at once, an engine that hangs, apps that hang up; prompt cache budget; database work off the event loop |
 | `test_units.py` | Helpers imported directly, no servers (~1 s): think splitting, message shapes, file extraction, chunking, DuckDuckGo parsing, host/origin/proxy checks, session tokens, password hashing, engine required |
 | `test_office_*.py` | Office steps in the chat and tools on `/mcp`: which request means which action, permissions, file scope, the private workers, results opened again |
-| `test_excel_*.py`, `test_workbook.py`, `test_table_scope.py` | Reading, filtering and changing workbooks, in English and Vietnamese, with the saved copy checked |
+| `test_word_steps.py`, `test_long_files.py` | New Word reports from Markdown, templates and replaced words in the whole file, decks with a requested number of slides; files longer than the limit for one reply |
+| `test_business_steps.py` | Minutes, action items, timelines, payments and briefings from Vietnamese files; which contract, email and meeting requests the model answers itself |
+| `test_translation.py` | Translated Word and PowerPoint files: length, links, blanks and formatting, numbers and weekdays that became words, lines that stay as they were |
+| `test_context_size.py`, `test_reading_files.py` | Token counts of numbers and chats at the edge of the context; Word files as their reader sees them, and old Vietnamese text files |
+| `test_excel_*.py`, `test_workbook.py`, `test_table_scope.py` | Reading, filtering and changing workbooks, in English and Vietnamese, with the saved copy checked; ordinary questions about a column |
 | `test_plan_*.py`, `test_adaptive_plans.py`, `test_task_plan.py`, `test_verification.py` | Answer plans: order of steps, drafts, checks and corrections, recovery after a stop, roles |
 | `test_chat_tools.py`, `test_tool_*.py`, `test_tools_wait.py` | What the server knows about each tool, choosing, checking and repairing tool calls; many tools at once wait their turn; the tool benchmark |
 | `test_response*.py` | `/v1/responses`: streams, saved responses, history and function calls |

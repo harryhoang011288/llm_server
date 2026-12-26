@@ -12,6 +12,7 @@ from .grounding import (MUCH_CONTEXT, compact_passage, compact_sources, evidence
 from .library import NAMED, NOTES, PART, READ_SECONDS, flowing, is_table, pages, portions
 from .planning import NO_WEB, request_text
 from .sql_server import Unavailable, folded, words as named
+from .tokens import count_tokens, start_of
 from .verification import visible_answer
 from .websearch import PAGES_TEXT, plan_queries, web_search
 from .workers import apart
@@ -252,14 +253,17 @@ class ReadDocument(Lookup):
         ctx = ctx if isinstance(ctx, int) and ctx > 0 else 16_384
         room = ctx - min(reply.opts.get("max_tokens") or 512, ctx // 4) - estimate_tokens(reply.msgs, {"tools": reply.own + reply.client_tools})
         room = max(room - 300, 400) // max(1, together)   # tokens for this result
-        if len(whole) <= room * 5 // 2 and value.start == 1:
+        length = count_tokens(whole)
+        if length <= room * 9 // 10 and value.start == 1:
             return f"{title}, the whole document:\n{whole}", [source]
         if is_table(doc):
             lines = whole.split("\n")
-            top = "\n".join(lines[:30])[:room * 2]
+            top = start_of("\n".join(lines[:30]), room * 9 // 10)
             return (f"{title}, a table of about {len(lines):,} lines. Its first ones:\n{top}\n\nUse analyze_table for figures about "
                     "all rows, or for the rows that match something."), [source]
-        parts = portions(flow, min(PART, max(2000, (ctx - 1200) * 2)))
+        # Two characters a token are safe for prose, but a page of numbers has a token for each digit.
+        size = int((ctx - 1200) * min(2, 0.75 * len(whole) / length))
+        parts = portions(flow, min(PART, max(1000, size)))
         total, notes, end, n = len(parts), [], monotonic() + READ_SECONDS, value.start - 1
         if n >= total:
             return f"{title} has only {total} parts.", [source]

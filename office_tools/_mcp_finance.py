@@ -18,6 +18,23 @@ from ._mcp_review import sources
 from ._tables import create, data_rows, noted, put, save_book, table
 
 
+# The usual names of the columns in a plan, without accents. The first one that a table has counts.
+_PLAN = {
+    "task": ("task", "task name", "activity", "cong viec", "ten cong viec", "noi dung cong viec", "hang muc", "nhiem vu", "dau viec"),
+    "owner": ("owner", "assignee", "assigned to", "responsible", "nguoi phu trach", "phu trach", "nguoi thuc hien",
+              "nguoi chiu trach nhiem"),
+    "start": ("start", "start date", "begin", "bat dau", "ngay bat dau", "tu ngay"),
+    "end": ("end", "end date", "finish", "finish date", "ket thuc", "ngay ket thuc", "den ngay", "due", "due date", "deadline",
+            "han chot", "han hoan thanh", "ngay hoan thanh", "han"),
+}
+
+
+def names(headers):
+    """The headers to compare with usual names: 'Tổng tiền (VNĐ)' -> 'tong tien'"""
+    plain = (re.sub(r"\([^()]*\)|\[[^][]*\]", " ", fold(unicodedata.normalize("NFC", h))) for h in headers)
+    return [" ".join(name.split()).strip(" .:") for name in plain]
+
+
 def amount(value, currency="", thousands=None):
     """The exact number, or None for a person to check. 25.000 is 25 thousand in VND. In another currency
     `thousands` tells what its dot marks, or None if that is not known."""
@@ -100,13 +117,13 @@ def invoice_extract(store, file_ids: Annotated[list[FileId], Field(min_length=1,
 
 def ledger(store, fid, split_payments=False):
     headers, records, left_out = data_rows(store, fid)
-    columns = [" ".join(fold(unicodedata.normalize("NFC", h)).split()) for h in headers]
+    columns = names(headers)
 
     def column(options, label, optional=False):
         matches = [i for i, h in enumerate(columns) if h in options]
         if not matches and optional:
             return None
-        require(len(matches) == 1, f"Use one {label} column.")
+        require(len(matches) == 1, f"Use one {label} column. {store.get(fid)['name']} has {', '.join(headers)}.")
         return matches[0]
 
     key = column({"invoice", "invoice number", "invoice id", "receipt", "receipt id", "reference",
@@ -188,17 +205,19 @@ def project_timeline(store, file_id: FileId, filename: str = "Timeline.xlsx"):
     from openpyxl.styles import PatternFill, Font
     from openpyxl.utils import get_column_letter
     headers, records = table(store, file_id)
-    names = [h.casefold() for h in headers]
+    columns = names(headers)
+    where = {k: next((columns.index(name) for name in usual if name in columns), None) for k, usual in _PLAN.items()}
     order, notes = _dates.Order(headers, records), []
-    require({"task", "start", "end"} <= set(names) and 1 <= len(records) <= 300,
-            "Provide Task, Start, End and optionally Owner for 1–300 tasks.")
+    require(None not in (where["task"], where["start"], where["end"]) and 1 <= len(records) <= 300,
+            "Provide Task, Start, End and optionally Owner (Công việc, Bắt đầu, Kết thúc, Người phụ trách) for 1–300 tasks. "
+            f"The file has {', '.join(headers)}.")
     first_day = {}
     for k in ("start", "end"):
-        first_day[k], note = order.column(names.index(k))
+        first_day[k], note = order.column(where[k])
         notes.append(note)
     tasks = []
     for i, values in enumerate(records, 2):
-        row = dict(zip(names, values))
+        row = {k: values[at] for k, at in where.items() if at is not None}
         start, end = (_dates.read(row[k], first_day[k]) for k in ("start", "end"))
         require(start and end, f"Check the dates on row {i}. Write them like 2026-01-31.")
         start, end = start.date(), end.date()

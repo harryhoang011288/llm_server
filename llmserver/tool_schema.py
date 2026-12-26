@@ -8,12 +8,21 @@ from . import office_sorting
 from .office_intent import allow_writers
 from .tool_routing import _EXPORT, _FILTER, _VIEW, _latest
 from .raw_files import check_zip, decode_text
-from .table_scope import sheet_mentions, resolve
+from .table_scope import _TOTAL, sheet_mentions, resolve
+
+# These ask for a result per group, a comparison or an order. One total can't answer them.
+_GROUPS = re.compile(r"\b(?:by|per|each|every|across|among|between|versus|vs|than|which|who|whose|compar\w+|rank\w*|split|"
+                     r"break ?down|broken down|share|proportion|percent\w*|highest|lowest|largest|smallest|biggest|most|"
+                     r"least|best|worst|above|below|theo|từng|mỗi|các|giữa|nào|ai|hơn|so sánh|so với|xếp hạng|nhất|"
+                     r"t[ỷỉ] trọng|t[ỷỉ] lệ|phần trăm|chiếm|trên mức|dưới mức)\b|%")
+# Nobody adds up the numbers of rows or codes.
+_NUMBERING = re.compile(r"(?i)stt|tt|số thứ tự|no\.?|#|id|(?:mã|code)\b.*|.*[ _]id")
 
 
 def _metadata(file, current="", prior=""):
-    """Only inspect small originals. Never expand a whole workbook for a hint."""
-    from office_tools import analyze_table as table
+    """(sheets, columns and numeric columns of the sheet in question, column names of all sheets).
+    Only inspect small originals. Never expand a whole workbook for a hint."""
+    from office_tools import _area, analyze_table as table
 
     data = file.read()
     if file.name.lower().endswith((".xlsx", ".xlsm")):
@@ -22,35 +31,46 @@ def _metadata(file, current="", prior=""):
         check_zip(file.name, data)
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             if sum(i.file_size for i in archive.infolist()) > 4_000_000:
-                return [], [], []
+                return [], [], [], []
         book = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True, keep_links=False)
         try:
             sheets = [ws.title for ws in book.worksheets]
             selected = sheet_mentions(sheets, current) or sheet_mentions(sheets, prior)
+            tops, headers = {}, []
+            for ws in book.worksheets[:20]:
+                ws.reset_dimensions()
+                tops[ws.title] = top = list(ws.iter_rows(max_row=11, max_col=25, values_only=True))
+                headers += _names(top)
             if len(sheets) != 1 and len(selected) != 1:
-                return sheets, [], []
-            ws = book[selected[0]] if selected else book.worksheets[0]
-            ws.reset_dimensions()
-            rows = list(ws.iter_rows(max_row=11, max_col=25, values_only=True))
+                return sheets, [], [], headers
+            rows = tops.get(selected[0] if selected else sheets[0], [])
         finally:
             book.close()
     else:
         sheets = []
         rows, _ = table._rows_from_csv(decode_text(data))
-    if not rows or table._header(rows) != 0:
-        return sheets, [], []
+        headers = _names(rows[:11])
+    if not rows or _area.header(rows) != 0:
+        return sheets, [], [], headers
     header = list(rows[0])
     while header and header[-1] is None:
         header.pop()
     if (not header or len(header) > 24 or any(not isinstance(v, str) or not v.strip() for v in header)
             or any(any(v is not None for v in row[len(header):]) for row in rows[1:11])):
-        return sheets, [], []
+        return sheets, [], [], headers
     columns = [v.strip() for v in header]
     if len(set(v.casefold() for v in columns)) != len(columns):
-        return sheets, [], []
-    numeric = [name for i, name in enumerate(columns)
-               if any(table._num(row[i], eu) is not None for row in rows[1:11] if i < len(row) for eu in (False, True))]
-    return sheets, columns, numeric
+        return sheets, [], [], headers
+    numeric = [name for i, name in enumerate(columns) if not _NUMBERING.fullmatch(name)
+               and any(table._num(row[i], eu) is not None for row in rows[1:11] if i < len(row) for eu in (False, True))]
+    return sheets, columns, numeric, headers
+
+
+def _names(rows):
+    from office_tools._area import area
+
+    found = area(rows)
+    return [name for name in found.names if len(name) > 1] if found else []
 
 
 def _enum(field, names):
@@ -68,16 +88,16 @@ def _operation(text):
         text = parts[1]
     if re.search(r"\b(then|rồi|sau đó)\b", text):
         return None
-    group = re.search(r"\b(group by|nhóm theo|theo từng)\b", text)
+    group = re.search(r"\b(group by|nhóm theo|theo từng(?! cột))\b", text)
     top = re.search(r"\btop \d+\b", text)
-    total = re.search(r"\b(sum|total|average|count|tổng|trung bình|đếm)\b", text)
+    total = _TOTAL.search(text) or re.search(r"\b(count|đếm)\b", text)
     if _FILTER.search(text) and _VIEW.search(text) and not _EXPORT.search(text):
         return None if group or top or total else "rows"
     if group and not top:
         return "group"
     if top and not (total or group):
         return "top"
-    if total and not top and not re.search(r"\b(by|per|theo|each|mỗi|and|và)\b", text):
+    if total and not top and not _GROUPS.search(text) and not re.search(r"\b(and|và)\b", text):
         return "total"
     return None
 
@@ -166,8 +186,8 @@ def server_spec(tool, messages, ctx, scope=None):
         if not op and not scope.header_hint and not re.search(r"\b(pivot|top|count|đếm|period|month|year|tháng|năm)\b", text):
             if re.search(r"\b(group by|nhóm theo)\b", text):
                 op = "group"
-            elif re.search(r"\b(sum|total|average|tổng|trung bình)\b", text) and not re.search(
-                    r"\b(by|per|group|nhóm|theo từng|mỗi|then|rồi|sau đó)\b", text):
+            elif _TOTAL.search(text) and not _GROUPS.search(text) and not re.search(
+                    r"\b(group|nhóm|then|rồi|sau đó)\b", text):
                 op = "total"
         for field in ("file", "sheet", "column"):
             _enum(props[field], scope.choices.get(field, []))
@@ -204,7 +224,7 @@ def server_spec(tool, messages, ctx, scope=None):
             fn["description"] += " Use where for filters. Return matching rows without exporting a file."
     if not scope and len(files) == 1 and 0 < getattr(files[0], "size", 0) <= 512_000:
         try:
-            sheets, columns, _ = _metadata(files[0])
+            sheets, columns, _, _ = _metadata(files[0])
         except Exception:
             # Hints are optional. The actual tool reports unreadable or expired files.
             return spec

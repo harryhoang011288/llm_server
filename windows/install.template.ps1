@@ -813,9 +813,11 @@ function Install-ServerParts {
     # Caddy's certificates: also its service account (added on the folder, inherited by what's inside)
     Set-Acl2 $caddyData @("/grant", "NT SERVICE\LLMCaddy:(OI)(CI)M")
     $cfgObj = Get-Content (Join-Path $DataDir "config.json") -Raw | ConvertFrom-Json
-    if ($cfgObj.backup_dir -and -not ([string]$cfgObj.backup_dir).StartsWith($DataDir, [StringComparison]::OrdinalIgnoreCase)) {
-        Set-PrivateFolder ([string]$cfgObj.backup_dir) @("${admins}:(OI)(CI)F", "${system}:(OI)(CI)F",
-            "NT SERVICE\LLMServer:(OI)(CI)M")
+    $backups = [string]$cfgObj.backup_dir
+    if ($backups -and -not ($backups + "\").StartsWith($DataDir.TrimEnd("\") + "\", [StringComparison]::OrdinalIgnoreCase)) {
+        Set-Acl2 $backups @("/inheritance:r", "/grant:r", "${admins}:(OI)(CI)F", "${system}:(OI)(CI)F", "NT SERVICE\LLMServer:(OI)(CI)M")
+        # It may hold other files too: only the permissions of ours are set again.
+        foreach ($f in Get-ChildItem -LiteralPath $backups -Filter "llm-backup-*" -Force) { Set-Acl2 $f.FullName @("/reset", "/T", "/C") }
     }
 
     # --- Start: the server first, the rest of the setup doesn't hold it up ---

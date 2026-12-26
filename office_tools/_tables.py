@@ -339,12 +339,21 @@ def save_book(store, book, filename, results=()):
     return store.save(filename, "xlsx", raw)
 
 
+def first_data_row(rows):
+    """The sheet row where the data of a new table begins: 2 below headers, or 1 when the model left them out. Years and
+    1, 2, 3 can be headers."""
+    numbers = [v for v in rows[0] if type(v) in (int, float)]
+    counted = len(numbers) > 1 and all(b - a == 1 for a, b in zip(numbers, numbers[1:]))
+    return 2 if counted or all(type(v) is int and 1900 <= v <= 2100 for v in numbers) else 1
+
+
 def total_row(rows):
     """The sums for the last row of a new table, see _details.sums. A row is added if the table has none."""
-    data = [list(row) for row in rows[1:]]
-    dots = _numbers.Dots([str(v or "") for v in rows[0]], [row + [None] * (len(rows[0]) - len(row)) for row in data])
-    styles = [dots.column(i)[0] for i in range(len(rows[0]))]
-    return _details.sums(rows[0], data, lambda i, v: None if type(v) is bool or i >= len(styles) else number(v, styles[i]), True)
+    start = first_data_row(rows) - 1
+    header, data = rows[0] if start else [None] * len(rows[0]), [list(row) for row in rows[start:]]
+    dots = _numbers.Dots([str(v or "") for v in header], [row + [None] * (len(header) - len(row)) for row in data])
+    styles = [dots.column(i)[0] for i in range(len(header))]
+    return _details.sums(header, data, lambda i, v: None if type(v) is bool or i >= len(styles) else number(v, styles[i]), True)
 
 
 def create(store, rows, filename, sheet="Data", totals=False):
@@ -357,16 +366,19 @@ def create(store, rows, filename, sheet="Data", totals=False):
     ws = book.active
     ws.title = sheet
     put(ws, rows)
-    ws.freeze_panes = "A2"
-    ws.auto_filter.ref = ws.dimensions
+    first = first_data_row(rows)
     results, found = {}, total_row(rows) if totals else None
-    if found:
-        if found[0] == len(rows) - 2:
+    if first == 2:
+        ws.freeze_panes = "A2"
+        ws.auto_filter.ref = ws.dimensions
+        if found and found[0] == len(rows) - 2:
             ws.auto_filter.ref = re.sub(r"\d+$", str(len(rows) - 1), ws.dimensions)
-        results = _details.put_sums(ws, 2, found)
+    if found:
+        results = _details.put_sums(ws, first, found)
     for i, cell in enumerate(ws[1], 1):
-        cell.fill = PatternFill("solid", fgColor="143858")
-        cell.font = Font(color="FFFFFF", bold=True)
+        if first == 2:
+            cell.fill = PatternFill("solid", fgColor="143858")
+            cell.font = Font(color="FFFFFF", bold=True)
         ws.column_dimensions[get_column_letter(i)].width = min(42, max(16, len(str(cell.value))+4))
     return save_book(store, book, filename, [_xlsx.kept(results)])
 

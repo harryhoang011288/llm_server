@@ -88,8 +88,9 @@ exist. If a write was interrupted, check the saved files before starting over.
 
 **Which requests use these tools.** Chat runs Office steps when you ask for a new or changed
 file, a conversion, one exact part of a file (a page, slide, cell range, sheet name, row count
-or quoted phrase), a specialized review, or your saved files. Other questions get a normal
-answer. For “Summarize this document” or “Total Amount by Region” the model uses the whole
+or quoted phrase), the contract lines about terms that you name (such as penalties), or your
+saved files. Other questions get a normal answer. For “Summarize this email”, “Check this
+contract for risks”, “List the action items” or “Total Amount by Region” the model uses the whole
 attached text, the conversation and `analyze_table`. Code, ideas and short texts are answers
 too, even when they mention Excel or email. When a step is switched off or fails before it
 saves a file, normal chat answers instead if it has the tools and the text for the request.
@@ -136,6 +137,11 @@ Profiling counts missing and numeric entries per column. For a read-only answer,
 try “Show rows here where Units > 5” or “Cho mình xem các dòng có Units > 5”.
 “Show total Units by Region after a 12% increase” and “Tổng Units theo Region sau khi
 tăng 12%” return projected group totals. These questions leave the attachment unchanged.
+
+Ask for one figure in your own words: “Tổng doanh thu trong file này là bao nhiêu?”, “What is
+the average unit price?” or “What would the total be if Sales rose 10%?”. Capitals don't
+matter, but use the whole name of the column. If your question has a condition, such as “Tổng
+doanh thu của Hà Nội”, the model answers it with **analyze_table**.
 
 For a dropdown, give a range and quote each item, as in “Add a dropdown to C2:C20
 with "New", "Done".” or “Tạo danh sách thả xuống cho C2:C20 gồm "Mới", "Xong".”
@@ -428,7 +434,7 @@ The worker caches up to 16 small parsed tables for 60 seconds, with account and 
 checks on every access. Automatic plans can prepare meeting minutes and action items
 concurrently from the same attachment. They publish in order after each write intent
 is durable. Approved and resumed plans stay sequential. Translation may ask the
-model once more for missing text or changed numbers before saving a document.
+model once more for missing text or changed numbers and weekdays before saving a document.
 
 ## The tools
 
@@ -573,10 +579,10 @@ is unavailable, chat stops the workflow before writing any files.
 | `write_excel (create)`, `write_excel (update)`, `write_excel (batch)` | For a batch, use the verified edits described below. For create and update, supply a two-dimensional `rows` array. Strings stay literal. When creating a file, `totals` of `true` adds a total row with real sums, or turns the total row that `rows` ends with into one. Batch edits verify the changed copy. See the preservation limits below. |
 | `profile_data (profile)`, `profile_data (analyze)`, `query_data (filter)`, `query_data (aggregate)` | XLSX, CSV or TSV with up to 100 columns and 250,000 cells. The cells of a CSV file can be separated by `,`, `;`, a tab or a vertical bar. Formulas count with the results that Excel saved in the file. A cell with an error, or a formula without a saved result, is refused with its address. Filter and aggregate save reusable XLSX files. Rank by sum, mean, min, max or count of nonblank values in one column per group. |
 | `create_chart` | PNG horizontal bar chart of 1–20 rows. Pass the aggregation's file ID and a title. |
-| `read_file (word)`, `create_report (word)`, `fill_word_template (fill)` | Read paragraphs and tables, generate reports with an optional table and PNG, or fill `{{field}}` placeholders in body paragraphs and tables. Replacement resets inline formatting in changed paragraphs. |
+| `read_file (word)`, `create_report (word)`, `fill_word_template (fill)` | Read paragraphs and tables, generate reports from Markdown (headings, lists, tables, bold text) with an optional table and PNG, or fill the `{{field}}` placeholders of the whole file: text, tables, text boxes, headers and footers. The rest keeps its formatting, links and pictures. If values are missing, the message names their fields. |
 | `convert_file` | Reflow DOCX body text, basic tables and inline PNG/JPEG images into PDF by default. Use the optional print renderer for Excel, PowerPoint and Word page layout. Also extracts DOCX or PDF to TXT. |
 | `inspect_file (pdf)`, `read_file (pdf)`, `organize_pdf (merge)` | Check page count, read a 1-based page with character offsets, or concatenate 2–10 unencrypted PDFs in order. |
-| `create_slides` | Produce a PPTX from Markdown with `##` slide headings. |
+| `create_slides` | Produce a PPTX from Markdown with `##` slide headings. With `expected_slide_count`, a long topic gets smaller text; only one that still does not fit goes on in a slide marked `(cont.)`, which is not counted. |
 
 ### Optional Office PDF renderer
 
@@ -805,9 +811,9 @@ For read-only formula diagnostics use `profile_data` with `"mode":"analyze"` and
 
 | Tools | Behavior |
 |---|---|
-| `edit_word (edit)`, `edit_word (replace)` | Replace a 1-based body paragraph, update the paragraphs under a unique named heading (one line per existing paragraph), or replace literal text across body runs and tables. Alternatively, select one simple `target` with `text`, such as `header`, `footer` (single section) or `table:1,2,3` (table, row, column from 1). Tracked changes are unsupported. The copy keeps paragraph formatting and uses the first affected run's style for the new text. Embedded objects and fields are unsupported edit targets. |
+| `edit_word (edit)`, `edit_word (replace)` | Replace a 1-based body paragraph, update the paragraphs under a unique named heading (one line per existing paragraph), or replace literal text in the whole file, also in tables, text boxes, headers and footers. Alternatively, select one simple `target` with `text`, such as `header`, `footer` (single section) or `table:1,2,3` (table, row, column from 1). The copy keeps paragraph formatting and uses the first affected run's style for the new text. An edited paragraph cannot have tracked changes, embedded objects or fields. A replacement keeps links and pictures in place, and leaves text alone that a tracked change deleted. |
 | `compare_documents`, `edit_word (comment)` | Compare body and table text as a unified diff or add a native review comment to a nonempty numbered paragraph. Paragraph numbers include headings and exclude table cells. |
-| `fill_word_template (mail_merge)` | Merge 1–100 CSV, TSV or XLSX records into a DOCX template. Match `{{Name}}` and similar body/table fields to exact column names. The ZIP contains a numbered letter for each row. Nothing is sent. |
+| `fill_word_template (mail_merge)` | Merge 1–100 CSV, TSV or XLSX records into a DOCX template. Match `{{Name}}` and similar fields, also in headers, footers and text boxes, to exact column names. The ZIP contains a numbered letter for each row. Nothing is sent. |
 | `organize_pdf (split)`, `extract_pdf_tables` | Export up to 50 distinct pages in order as a ZIP or with `single_pdf=true` as one PDF. Optional clockwise `rotate` takes 90, 180 or 270. For ruled, selectable-text tables set `page_number` and inclusive `end_page` for up to 20 consecutive pages with identical headers. Page and table numbers start at 1. |
 | `read_file (ocr)`, `fill_pdf_form` | Recognize a PDF page, PNG or JPEG locally, or fill editable PDF text fields by their exact AcroForm names. Forms stay editable. |
 | `redact_pdf` | Remove literal, searchable phrases by covering matched characters and rendering all pages to a fresh image-only PDF. Up to 20 unrotated pages with selectable text and no interactive fields. All requested phrases must match. |
@@ -893,22 +899,26 @@ Review publication dates, excerpts and conflicting figures before relying on an 
 
 | Tool | Inputs and output |
 |---|---|
-| `process_meeting (minutes)` | Group transcript or note lines into discussion, decisions, actions and open questions in a Word draft. |
-| `process_meeting (actions)` | Export explicit actions to Excel. For best results use lines such as “Action: Mia will call by Friday, priority High”. Vietnamese assignments such as “Lan sẽ gửi báo cáo trước thứ Sáu, ưu tiên cao” retain the original names and date text. Check missing owners or dates. |
+| `process_meeting (minutes)` | Group transcript or note lines into discussion, decisions, actions and open questions in a Word draft. The headings are in Vietnamese if the notes are. |
+| `process_meeting (actions)` | Export explicit actions to Excel. For best results use lines such as “Action: Mia will call by Friday, priority High” or “Tom to send the quote by 20 August”. Vietnamese assignments such as “Lan sẽ gửi báo cáo trước thứ Sáu, ưu tiên cao” or “Minh phụ trách khách hàng, hạn 22/8” retain the original names and date text. Check missing owners or dates. |
 | `summarize_email` | Extract headers, highlights, decisions and questions from a saved conversation, such as a TXT file. |
 | `draft_email` | Create an unsent TXT draft with subject and body. Chat can use the preceding thread summary. Nothing connects to a mailbox. |
 | `review_document (contract)` | Flag common obligations, payment terms, penalties and related keywords with locations and quoted text. Have counsel review the complete contract. |
 | `extract_invoices` | Process 1–10 PDFs, PNGs or JPEGs with one invoice per file and English or Vietnamese labels. Use labelled Invoice, Vendor, Date and Total fields. Textless pages use local OCR, up to five per batch. Review all flagged rows. |
-| `reconcile_expenses` | Match two CSV, TSV or XLSX tables by Invoice or Receipt and Total or Amount. Currency values must agree. Flag duplicate, missing, ambiguous or mismatched entries. Use `split_payments=true` only with unique Payment ID or Transaction ID values. The default treats duplicate payments as ambiguous. |
-| `translate_document` | Translate short DOCX body paragraphs and table cells or PPTX slide text and table cells. Retain layout and the first run’s styling. Excludes notes, headers and images. Check translation quality and overflow. |
-| `create_project_timeline` | Create a weekly Excel Gantt chart from Task, Start, End and optional Owner. Use ISO dates. Equal start and end dates mark milestones. Limit 300 rows and 104 weeks. |
+| `reconcile_expenses` | Match two CSV, TSV or XLSX tables by Invoice or Receipt (Số hóa đơn) and Total or Amount (Số tiền). A unit in the header, as in “Tổng tiền (VNĐ)”, is fine. Currency values must agree. Flag duplicate, missing, ambiguous or mismatched entries. Use `split_payments=true` only with unique Payment ID or Transaction ID values. The default treats duplicate payments as ambiguous. |
+| `translate_document` | Translate a DOCX with its tables, headers, footers and text boxes, or the slide text and tables of a PPTX. Links, dotted lines to fill in and bold labels keep their places. Excludes footnotes, speaker notes and images. Check translation quality and overflow. |
+| `create_project_timeline` | Create a weekly Excel Gantt chart from Task, Start, End and optional Owner, or Công việc, Bắt đầu, Kết thúc and Người phụ trách. Dates such as 2026-08-15 or 15/08/2026 work. Equal start and end dates mark milestones. Limit 300 rows and 104 weeks. |
 | `create_report (executive)` | Combine up to eight documents or tables and five research excerpts into a Word briefing. Check the short previews and numeric totals. Use a single currency per input. |
 
-For translation, chat uses the active model for each distinct paragraph, with limits of
-40 paragraphs and 3,000 source characters per request. Native MCP clients first call
+For translation, chat uses the active model for each distinct paragraph, up to 40,000
+characters in 800 parts per file, and shows how many are done. A paragraph whose numbers or
+weekdays come out changed twice stays as it was, and the answer names it. The model is told that
+“thứ 2” means Monday, because small ones write Tuesday. Chat translates only a part of a
+document, such as one page, as text. Native MCP clients first call
 `translate_document` with `file_id` and `language` to obtain the ordered segments.
 Translate these in the client model, then call again with the same arguments and a
-`translations` array. The server validates segment counts and digit sequences before saving.
+`translations` array. The server checks the number of segments, their numbers and their weekdays
+before saving. “Ngày 15 tháng 8” may become “August 15”, and “14h30” may become “2:30 PM”.
 All edits create copies. Review time commitments, financial amounts and translated text.
 
 ## Test the integration

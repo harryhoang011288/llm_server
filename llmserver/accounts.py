@@ -158,7 +158,7 @@ class Accounts:
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         self.path = os.path.abspath(path)
         self.config_path = config_path
-        self.db = sqlite3.connect(path, check_same_thread=False)
+        self.db = sqlite3.connect(path, check_same_thread=False, timeout=30)  # a backup may be reading it
         self.metrics = DbMetrics()
         self.lock = threading.RLock()
         with self.lock:
@@ -281,7 +281,7 @@ class Accounts:
         if role == "admin" and role_id is not None:
             raise ValueError("An admin has no limits, and so no role")
         uid, pw_hash = uuid.uuid4().hex[:10], hash_password(password)
-        with self.lock:
+        with self.lock, self.db:
             self._in_reach(by, role_id)
             if self.by_name(username):
                 raise ValueError("That username is taken")
@@ -289,7 +289,6 @@ class Accounts:
             self.db.execute("INSERT INTO users (id, username, role, pw_hash, created, limits, role_id, must_change) "
                             "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                             (uid, username, role, pw_hash, time.time(), saved, role_id, int(by is not None)))
-            self.db.commit()
         return self.get(uid)
 
     @_locked
@@ -326,9 +325,8 @@ class Accounts:
             if saved:
                 sets.append("limits = ?"); args.append(saved)
         if sets:
-            with self.lock:
+            with self.lock, self.db:
                 self.db.execute(f"UPDATE users SET {', '.join(sets)} WHERE id = ?", (*args, uid))
-                self.db.commit()
         return self.get(uid)
 
     # ---- named roles: see roles.py
@@ -355,11 +353,10 @@ class Accounts:
         if password is not None:
             self.check_new_password(password)
         h = hash_password(password) if password else None
-        with self.lock:
+        with self.lock, self.db:
             self._in_reach(by, (self.get(uid) or {}).get("role_id"))
             self.db.execute("UPDATE users SET pw_hash = ?, must_change = ?, token_version = token_version + 1 "
                             "WHERE id = ?", (h, int(by is not None), uid))
-            self.db.commit()
         u = self.get(uid)
         if u and u["id"] == self.admin()["id"] and self.config_path:
             def change(cfg):  # setup scripts look here to see if a password exists
@@ -377,18 +374,16 @@ class Accounts:
         if u["role"] == "admin" and not [x for x in self.all() if x["role"] == "admin" and not x["disabled"]
                                          and x["id"] != uid]:
             raise ValueError("You can't delete the last admin")  # (a disabled admin can't sign in)
-        with self.lock:
+        with self.lock, self.db:
             self.db.execute("DELETE FROM chats WHERE user_id = ?", (uid,))
             self.db.execute("DELETE FROM users WHERE id = ?", (uid,))
-            self.db.commit()
 
     def set_second_step(self, uid: str, saved: Optional[dict], sign_out=False, by: Optional[str] = None):
         """Turns the second sign-in step on (what second_step.start() returned) or off (None)."""
-        with self.lock:
+        with self.lock, self.db:
             self._in_reach(by, (self.get(uid) or {}).get("role_id"))
             self.db.execute("UPDATE users SET second_step = ?, token_version = token_version + ? WHERE id = ?",
                             (json.dumps(saved) if saved else None, int(sign_out), uid))
-            self.db.commit()
 
     @_locked
     def second_step_passes(self, uid: str, given: str) -> bool:
@@ -403,9 +398,8 @@ class Accounts:
 
     def require_change(self, uid: str):
         """This user must choose a new password before doing anything else."""
-        with self.lock:
+        with self.lock, self.db:
             self.db.execute("UPDATE users SET must_change = 1 WHERE id = ?", (uid,))
-            self.db.commit()
 
     # ---- wrong-password counts per address, or per account for changing a password ("password:<user id>")
     # (kept in the database, so a restart doesn't reset them)
@@ -413,21 +407,19 @@ class Accounts:
         """Counts a sign-in as failed before its password is checked (clear_failures undoes it), so
         attempts sent at the same time can't all get past the lockout. False: locked out.
         account: the id of the account that was tried. All of them count together for the address."""
-        with self.lock:
+        with self.lock, self.db:
             now = time.time()
             if self.db.execute("SELECT COUNT(*) FROM login_failures WHERE ip = ? AND t >= ?",
                                (ip, now - LOCKOUT_SECONDS)).fetchone()[0] >= LOCKOUT_FAILURES:
                 return False
             self.db.execute("INSERT INTO login_failures (ip, t, account) VALUES (?, ?, ?)", (ip, now, account))
             self.db.execute("DELETE FROM login_failures WHERE t < ?", (now - 86400,))
-            self.db.commit()
             return True
 
     def clear_failures(self, ip: str, account: str = ""):
         """After the right password: forgets this account's wrong ones. Those for other accounts still count."""
-        with self.lock:
+        with self.lock, self.db:
             self.db.execute("DELETE FROM login_failures WHERE ip = ? AND account = ?", (ip, account))
-            self.db.commit()
 
     # ---- sessions that were signed out before they ran out
     def end_session(self, session: str, expires: float):
@@ -578,9 +570,8 @@ class Accounts:
         return revision
 
     def delete_chat(self, uid: str, cid: str):
-        with self.lock:
+        with self.lock, self.db:
             self.db.execute("DELETE FROM chats WHERE user_id = ? AND id = ?", (uid, cid))
-            self.db.commit()
 
 
 def split_host_port(value: str):

@@ -3,6 +3,8 @@
 import re
 import unicodedata
 
+from .tokens import count_tokens
+
 
 def normalize(text):
     return " ".join(unicodedata.normalize("NFC", text).casefold().split())
@@ -101,12 +103,12 @@ def evidence_budget(ctx, messages, max_tokens):
     for msg in messages:
         content = msg.get("content")
         if isinstance(content, str):
-            used += len(content)
+            used += count_tokens(content)
         elif isinstance(content, list):
-            used += sum(len(p["text"]) if isinstance(p.get("text"), str) else 1800
+            used += sum(count_tokens(p["text"]) if isinstance(p.get("text"), str) else 600
                         for p in content if isinstance(p, dict))
     # Approximate chars, leaving space for generation, templates and tools.
-    available = (ctx - min(max_tokens or 512, ctx // 2) - 384) * 3 - used
+    available = (ctx - min(max_tokens or 512, ctx // 2) - 384 - used) * 3
     return min(9000 if ctx >= MUCH_CONTEXT else 4500, max(320, min(ctx // 2, available)))
 
 

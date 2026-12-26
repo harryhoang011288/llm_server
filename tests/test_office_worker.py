@@ -209,5 +209,5 @@ def test_correct_translation_once_before_write():
             yield next(self.replies)
 
     args = {"language": "French"}
-    translate_segments(["Day 2"], args, Translator(), Event(), {}, lambda _: None)
+    list(translate_segments(["Day 2"], args, Translator(), Event(), {}, lambda _: None))
     assert args["translations"] == ["Jour 2"]

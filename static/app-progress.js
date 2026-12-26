@@ -368,7 +368,8 @@ const taskProgress = (() => {
       const status = {specialist:m.specialist, continuing:"Continuing the answer…",
         recovering:"Checking missing results", escalating:"Switching to Deep review",
         correcting:"Correcting the draft", rechecking:"Checking the correction", checking:"Checking the draft"};
-      const text = (status[m.stage] || rows[active].label);
+      const part = m.searches?.[rows[active].result]?.progress;  // such as "12 of 96"
+      const text = (status[m.stage] || rows[active].label) + (part ? " · " + part : "");
       if ($("replyStatus").textContent !== text) replyStatus(text);
     }
     if (panel.dataset.version === key) return;

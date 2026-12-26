@@ -6,6 +6,8 @@ import json
 import math
 import time
 
+from .tokens import count_tokens
+
 # A weighted rotation skips empty classes without accumulating idle credits.
 ROTATION = ("interactive", "continuation", "background", "interactive", "continuation",
             "interactive", "summary", "background", "continuation", "interactive")
@@ -14,13 +16,6 @@ BUSY = ("interactive", "continuation", "summary", "interactive", "continuation",
         "interactive", "background", "summary", "continuation", "interactive")
 WORKLOADS = tuple(dict.fromkeys(ROTATION))
 AGING_SECONDS = 30
-
-
-def tokens_in(value):
-    """About how many tokens a JSON value has: one for four bytes, but one for each digit."""
-    raw = json.dumps(value, ensure_ascii=False).encode()
-    digits = sum(map(raw.count, b"0123456789"))
-    return digits + (len(raw) - digits) // 4
 
 
 def has_picture(messages):
@@ -38,11 +33,11 @@ def estimate_tokens(messages, options):
         if isinstance(content, list):
             size += 2048 * sum(p.get("type") == "image_url" for p in content)
             message = {**message, "content": [p for p in content if p.get("type") != "image_url"]}
-        size += 6 + tokens_in(message)
+        size += 6 + count_tokens(json.dumps(message, ensure_ascii=False))
     tools = options.get("tools") or options.get("client_tools") or []
     if tools or options.get("server_tools"):
         schemas = [*tools, *(t.spec() for t in options.get("server_tools") or [])]
-        size += tokens_in(schemas)
+        size += count_tokens(json.dumps(schemas, ensure_ascii=False))
     return size + max(0, options.get("max_tokens") or 0)
 
 

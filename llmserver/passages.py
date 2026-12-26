@@ -8,8 +8,9 @@ from itertools import groupby
 
 from .extract import FileError, MAX_ROWS, PICTURE_EXTS, extract_text, open_word, pdf_pages, sheet_rows
 from .raw_files import TEXT_EXTS, decode_text
+from .word_text import Numbers, parts
 
-LAYOUT = 1       # raise it when passages change: documents split by an older version are indexed again at start
+LAYOUT = 2       # raise it when passages change: documents split by an older version are indexed again at start
 SIZE = 900       # characters in a passage
 OVERLAP = 150    # repeated from the passage before
 JOIN = 400       # short sections next to each other share a passage up to this size
@@ -84,7 +85,7 @@ def _lines(text, look=None):
 
 # ---------------------------------------------------------------- what a file is made of
 def _word(data):
-    from docx.table import Table
+    from docx.text.paragraph import Paragraph
     d = open_word(data)
     letterhead = dict.fromkeys(p.text.strip() for s in d.sections for p in s.header.paragraphs if p.text.strip())
     if letterhead:
@@ -99,30 +100,23 @@ def _word(data):
             style = style.base_style
         return None
 
-    items = list(d.iter_inner_content())
-    styled = any(outline(p) for p in items if not isinstance(p, Table) and p.text.strip())
+    items = [(Paragraph(p, d._body), text if isinstance(text, list) else text.strip())
+             for p, text in parts(d.element.body, Numbers(d))]
+    styled = any(outline(p) for p, text in items if text and isinstance(text, str))
     held = []
-    for i, p in enumerate(items):
-        if isinstance(p, Table):
-            rows = []
-            for row in p.rows:
-                cells, seen = [], None
-                for c in row.cells:   # a merged cell comes once per column
-                    cells.append("" if c._tc is seen else " ".join(c.text.split()))
-                    seen = c._tc
-                rows.append(cells)
+    for i, (p, text) in enumerate(items):
+        if isinstance(text, list):
             if held:
                 yield "text", "\n\n".join(held)
                 held = []
-            yield "table", rows
+            yield "table", [[" ".join(cell.split()) for cell in row] for row in text]
             continue
-        text = p.text.strip()
         if not text:
             continue
         level = outline(p)
         found = (level, text) if level is not None else None
         if found is None and not styled:
-            after = items[i + 1].text.strip() if i + 1 < len(items) and not isinstance(items[i + 1], Table) else ""
+            after = next((x for _, x in items[i + 1:i + 2] if isinstance(x, str)), "")
             found = "\n" not in text and label(text, after)
             runs = [r for r in p.runs if r.text.strip()]
             if not found and runs and all(r.bold for r in runs) and len(text) <= HEADING and text[-1] not in ".,;" \
