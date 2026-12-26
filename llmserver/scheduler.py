@@ -138,6 +138,7 @@ class Scheduler:
         self._streams = set()
         self._positions = {}
         self._expired = False
+        self.interactive_pressure = False
         self._blocked_at = None
         self._blocked_time = 0.
         self._protected = None
@@ -263,6 +264,10 @@ class Scheduler:
             # Prefer another class over a second concurrent summary. Never
             # idle a slot for this, or demote aged or protected requests.
             candidates.sort(key=lambda t: t.workload == "summary" and now - t.since < AGING_SECONDS)
+        if busy and any(t.workload == "interactive" for t in candidates):
+            # Yield at the start of a burst. After one second normal rotation
+            # applies, even if more interactive requests keep arriving.
+            candidates.sort(key=lambda t: t.workload in ("summary", "background") and now - t.since < 1)
         # After a bypass the original winner owns the next eligible grant,
         # even when rotation has moved on to another workload.
         if self._protected in candidates:
@@ -301,6 +306,8 @@ class Scheduler:
         return self._blocked_time + (time.monotonic() - self._blocked_at if self._blocked_at is not None else 0.)
 
     def _wake(self):
+        # The indexing thread only reads this flag, never the changing queues.
+        self.interactive_pressure = self.busy and any(t.workload == "interactive" for t in self._queue)
         order = self._order()
         if order and self.occupied < self.limit and not self._fits(order[0]) and not self._held_back(order[0]):
             if self._blocked_at is None:

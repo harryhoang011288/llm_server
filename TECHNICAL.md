@@ -2097,6 +2097,20 @@ occupied slots, queue depth and estimated tokens to explicit budgets. The defaul
 `LLM_QUEUE_PREDICTION=enforce` to refuse projected misses early. Remove it to return to
 observation. See `queue_refusals` and `queue_oldest_seconds` at `/api/monitor`.
 
+Set per-workload budgets with `LLM_BACKGROUND_PROMPT_TOKENS` and
+`LLM_BACKGROUND_MAX_TOKENS`. Substitute `INTERACTIVE` or `SUMMARY` for the other
+classes. Zero or unset keeps the existing model, quota and summary limits.
+The first rejects oversized estimated inputs (messages plus tool schemas) with
+HTTP 413 before reserving quota. The second caps the requested generation length.
+Tool results and subsequent rounds still use the engine context and quota checks.
+
+The client total deadline includes local waiting and delivery. Set proxy read
+inactivity above the streaming heartbeat (`LLM_ALIVE_SECONDS`, default 10 s)
+with margin for jitter. JSON clients can see silence for the whole request.
+The engine separately enforces `first_token_timeout` and `idle_timeout` between
+outputs (CPU 600/120 s, GPU 180/60 s). Change these only after measuring
+healthy pauses. A proxy heartbeat cannot reset either engine timer.
+
 The scheduler tracks active workflows separately from occupied permits. Routed
 workflows prepare the first call without holding context. Each actual call uses
 the selected schemas, final messages and quota-adjusted output cap. Plain calls
@@ -2106,7 +2120,10 @@ finish without a model permit. A full output buffer (32,768 pieces) still limits
 The rotation gives four turns to interactive work, three to internal tool continuations,
 two to background runs and one to summaries. When queued and returning requests
 total at least `max(4, 2 × effective slot limit)`, one background turn moves to
-summaries. If a summary is already running under this load, other eligible work
+summaries. With interactive requests waiting under this load, new summaries
+and background requests yield for up to one second. Document indexing delays
+starting the next document by up to two seconds. Active replies continue.
+If a summary is already running under this load, other eligible work
 usually runs ahead of a second summary. Empty classes are skipped. Each class
 prefers the asker served least recently, preserving arrival order within one asker.
 An asker who had no turn for 30 seconds goes first, the longest wait before the others. Time before the
@@ -2135,6 +2152,15 @@ workflow has no reliable size and cannot take this turn. After that grant the
 original winner has priority until it runs or leaves the queue. The workflow
 thread cap and adaptive permit limit still apply. The monitor reports
 `context_bypasses` and Prometheus exports `llm_server_context_bypasses_total`.
+
+Start single-host comparisons with `--parallel 1` and `--parallel 2`, keeping
+the context, model, traffic and thread count fixed. For example, add
+`--cpu --threads 2 --users 8 --spread 0 --soak-minutes 1` to the load command
+and use a fresh output path per test. `--chat-only` checks fixed short streams
+and records answers for comparison. Use the mixed workload to assess quality.
+Compare first-text and completion p95/p99, throughput, memory, queue times,
+errors and drain after every wave. Keep one slot if the extra slot worsens
+latency or memory pressure. Reduce submissions if queues grow between waves.
 
 For a repeatable GPU comparison, run `tools/load_peak.py` with the same model,
 context, queue and workload at each of `--parallel 2`, `--parallel 3` and

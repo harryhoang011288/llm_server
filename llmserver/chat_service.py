@@ -1,6 +1,7 @@
 """Common request policy and plan construction. No protocol framing or HTTP streaming."""
 import asyncio
 import json
+import os
 from dataclasses import dataclass
 from typing import List, Literal, Optional, Union
 
@@ -8,6 +9,7 @@ from typing import Callable
 from pydantic import BaseModel, Field, field_validator
 
 from . import state as shared
+from .admission import estimate_tokens
 from .generation import Generation, GenerationError
 from .plan_runtime import Strategies, task_type
 from .plan_roles import label_target
@@ -171,12 +173,22 @@ class GenerationContext:
     expires: float | None = None
 
 
+def workload_limit(workload, suffix):
+    name = f"LLM_{workload.upper()}_{suffix}"
+    limit = int(os.environ.get(name, "0"))
+    if limit < 0:
+        raise ValueError(f"{name} must be nonnegative")
+    return limit
+
+
 class GenerationService:
     def __init__(self, router, deps):
         self.router = router
         self.deps = deps
         self.strategies = Strategies()
         self.plans = PlanStore(deps.usage_db.path)
+        self.limits = {kind: (workload_limit(kind, "PROMPT_TOKENS"), workload_limit(kind, "MAX_TOKENS"))
+                       for kind in ("summary", "background", "interactive")}
 
     async def prepare(self, req: ChatRequest, context: GenerationContext) -> Prepared:
         deps = self.deps
@@ -317,11 +329,16 @@ class GenerationService:
                     checker = None  # Worker checks the draft against the actual tool outcomes.
             else:
                 opts["task_plan"] = True
+        workload = "summary" if summary else "background" if context.background else "interactive"
+        prompt_limit, reply_limit = self.limits[workload]
+        if prompt_limit and estimate_tokens(msgs, {**opts, "max_tokens": 0}) > prompt_limit:
+            raise GenerationError(413, f"Estimated {workload} prompt exceeds {prompt_limit} tokens")
+        if reply_limit:
+            opts["max_tokens"] = min(opts["max_tokens"] or reply_limit, reply_limit)
         await context.reserve(backend, msgs, opts)
         if opts.get("quota"):
             opts["quota"].endpoint = endpoint
         record = context.usage_recorder(endpoint, msgs, backend.name)
-        workload = "summary" if summary else "background" if context.background else "interactive"
         generation = Generation(route, msgs, opts, f"{user['id']} {context.way_in}", workload, record, req.plan_preview,
                                 context.scopes is None or "inference:remote" in context.scopes)
         if context.expires is not None:

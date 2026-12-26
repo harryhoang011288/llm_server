@@ -75,6 +75,42 @@ def test_summary_pressure_and_aging():
     assert s._winner(s._order()) is notes[1]
 
 
+def test_fresh_background_work_briefly_yields_to_interactive_peak():
+    s = Scheduler(SimpleNamespace(ctx=8192), 64, 1)
+    jobs = [Ticket(str(i), "background") for i in range(3)]
+    chat = Ticket("human")
+    s.rotation.cursor = 6
+    s._queue.extend([*jobs, chat])
+    s._wake()
+    assert s.interactive_pressure and s._winner(s._order()) is chat
+    jobs[0].since -= 2
+    assert s._winner(s._order()) is jobs[0]
+    s._queue.remove(chat)
+    s._wake()
+    assert not s.interactive_pressure
+
+
+def test_workload_limits_apply_before_reservation(make_server):
+    from conftest import FAKE_ENGINE
+
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf",
+                    env={"LLM_BACKGROUND_PROMPT_TOKENS": "80", "LLM_BACKGROUND_MAX_TOKENS": "2",
+                         "LLM_SUMMARY_MAX_TOKENS": "3"})
+    path = "/app/v1/runs"
+    body = {"messages": [{"role": "user", "content": "hello " * 100}], "max_tokens": 35}
+    rejected = s.post(path, json=body)
+    assert rejected.status_code == 413 and "background" in rejected.text
+    assert not s.engine_requests()
+    assert s.post("/v1/chat/completions", json=body).status_code == 200
+    body["messages"][0]["content"] = "short"
+    created = s.post(path, json=body)
+    assert created.status_code == 202
+    events = s.get(path + "/" + created.json()["run_id"] + "/events").text
+    assert "run.incomplete" in events and '"finish_reason": "length"' in events
+    assert s.post("/v1/chat/completions", json=body, headers={"X-Purpose": "summary"}).status_code == 200
+    assert [r["max_tokens"] for r in s.engine_requests()] == [35, 2, 3]
+
+
 def test_engine_timings():
     s = Scheduler(SimpleNamespace(ctx=4000), 64, 2)
     s.metrics.output({"_engine_ms": (250, 500)}, "summary")

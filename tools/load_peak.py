@@ -32,7 +32,7 @@ def percentile(values, pct=95):
     return round(sorted(values)[math.ceil(len(values) * pct / 100) - 1], 2)
 
 
-def fixtures(server, count):
+def fixtures(server, count, chat_only=False):
     from docx import Document
     from llmserver.accounts import Accounts
 
@@ -50,6 +50,8 @@ def fixtures(server, count):
         accounts.db.close()
     keys = [server.post("/api/keys", json={"name": f"load{i}", "user": f"u{i}"}).raise_for_status().json()["key"]
             for i in range(count)]
+    if chat_only:
+        return keys, None
     server.post("/api/kb/collections", json={"name": "peak"}).raise_for_status()
     server.post("/api/kb/upload", data={"collection": "peak"},
                 files={"files": ("notes.txt", b"The Cedar delivery reference is CT73921.")}).raise_for_status()
@@ -85,7 +87,10 @@ def request(client, headers, kind, index, doc, row, turn=0):
         return "AB4598" in r.json()["text"], None
 
     body = dict(temperature=0, chat_template_kwargs={"enable_thinking": False}, max_tokens=64, stream=True)
-    if kind == "chat":
+    if kind == "plain":
+        path = "/v1/chat/completions"
+        body.update(messages=[dict(role="user", content="Once upon a time, a little boy")], max_tokens=16)
+    elif kind == "chat":
         path = f"/app/v1/conversations/peak-{index}/runs"
         expected = str(1000 + index + 1000 * turn)
         body.update(background=False, message=f"Reply with just the number {expected}.")
@@ -130,11 +135,16 @@ def request(client, headers, kind, index, doc, row, turn=0):
             text = event.get("text") if event.get("type") == "text.delta" else None
             for choice in event.get("choices", []):
                 text = choice.get("delta", {}).get("content") or text
+                if kind == "plain" and choice.get("finish_reason") in ("stop", "length"):
+                    terminal = True
             if text:
                 first = first or time.perf_counter()
                 parts.append(text)
-    if not done or not first or (kind == "chat" and not terminal):
+    if not done or not first or (kind in ("plain", "chat") and not terminal):
         raise ValueError("incomplete stream")
+    if kind == "plain":
+        row["answer"] = "".join(parts)
+        return bool(row["answer"].strip()), first
     return expected in "".join(parts).lower().replace(",", "") and (kind != "calculator" or tool), first
 
 
@@ -145,7 +155,7 @@ def stage(client, keys, doc, users, spread, offset, turn=0):
 
     def worker(i):
         nonlocal active, peak
-        kind = MIX[(offset + i + turn) % len(MIX)]
+        kind = "plain" if doc is None else MIX[(offset + i + turn) % len(MIX)]
         barrier.wait()
         if spread:
             time.sleep(spread * i / users)
@@ -176,10 +186,12 @@ def stage(client, keys, doc, users, spread, offset, turn=0):
         cases = [f.result() for f in futures]
         elapsed = time.perf_counter() - start
     completed = [c for c in cases if "error" not in c]
+    durations = [c["ms"] for c in completed]
+    first = [c["first_ms"] for c in completed if c["first_ms"]]
     return dict(users=users, peak=peak, spread=spread, completed=len(completed),
                 correct=sum(c["correct"] for c in completed), errors=users - len(completed),
-                rps=round(len(completed) / elapsed, 3), p95_ms=percentile([c["ms"] for c in completed]),
-                first_p95_ms=percentile([c["first_ms"] for c in completed if c["first_ms"]]), cases=cases)
+                rps=round(len(completed) / elapsed, 3), p95_ms=percentile(durations), p99_ms=percentile(durations, 99),
+                first_p95_ms=percentile(first), first_p99_ms=percentile(first, 99), cases=cases)
 
 
 def drained(monitor):
@@ -217,6 +229,12 @@ def soak(server, client, keys, doc, args):
 
 def engine_options(args):
     options = ["--parallel", args.parallel, "--ctx", args.ctx, "--max-queue", args.queue]
+    if getattr(args, "cpu", False):
+        options.extend(["--device", "cpu"])
+    if getattr(args, "threads", None) is not None:
+        if args.threads < 1:
+            raise ValueError("Use at least one CPU thread")
+        options.extend(["--threads", args.threads])
     if args.batch_size is not None or args.ubatch_size is not None:
         if not (args.batch_size and args.ubatch_size and 1 <= args.ubatch_size <= args.batch_size <= args.ctx):
             raise ValueError("Require 1 <= ubatch-size <= batch-size <= ctx")
@@ -230,6 +248,10 @@ def main():
     parser.add_argument("--llama-server", required=True)
     parser.add_argument("--expect-overload", action="store_true",
                         help="Require explicit queue refusals and validate every accepted request")
+    parser.add_argument("--chat-only", action="store_true",
+                        help="Use fixed short prompts, record answers and check stream integrity only")
+    parser.add_argument("--cpu", action="store_true", help="Disable GPU offload")
+    parser.add_argument("--threads", type=int, help="Pin the engine CPU thread count")
     parser.add_argument("--queue", type=int, default=64)
     parser.add_argument("--parallel", type=int, choices=(1, 2, 3, 4, 6, 8), default=2)
     parser.add_argument("--ctx", type=int, default=16384)
@@ -269,9 +291,9 @@ def main():
                 count = 10 * args.users[0]
             if count > 997:
                 parser.error("Use at most 997 total requests")
-            keys, doc = fixtures(server, count + 1)
+            keys, doc = fixtures(server, count + 1, args.chat_only)
             with httpx.Client(base_url=server.url, timeout=180, trust_env=False) as client:
-                if not request(client, {"X-API-Key": keys[-1]}, "chat", 99999, doc, {})[0]:
+                if not request(client, {"X-API-Key": keys[-1]}, "plain" if args.chat_only else "chat", 99999, doc, {})[0]:
                     raise RuntimeError("Warmup failed")
                 offset = 0
                 if args.soak_minutes:
