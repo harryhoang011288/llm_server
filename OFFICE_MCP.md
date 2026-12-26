@@ -576,7 +576,7 @@ is unavailable, chat stops the workflow before writing any files.
 | `read_file (word)`, `create_report (word)`, `fill_word_template (fill)` | Read paragraphs and tables, generate reports from Markdown (headings, lists, tables, bold text) with an optional table and PNG, or fill the `{{field}}` placeholders of the whole file: text, tables, text boxes, headers and footers. The rest keeps its formatting, links and pictures. If values are missing, the message names their fields. |
 | `convert_file` | Reflow DOCX body text, basic tables and inline PNG/JPEG images into PDF by default. Use the optional print renderer for Excel, PowerPoint and Word page layout. Also extracts DOCX or PDF to TXT. |
 | `inspect_file (pdf)`, `read_file (pdf)`, `organize_pdf (merge)` | Check page count, read a 1-based page with character offsets, or concatenate 2–10 unencrypted PDFs in order. |
-| `create_slides` | Produce a PPTX from Markdown with `##` slide headings. |
+| `create_slides` | Produce a PPTX from Markdown with `##` slide headings. With `expected_slide_count`, a long topic gets smaller text; only one that still does not fit goes on in a slide marked `(cont.)`, which is not counted. |
 
 ### Optional Office PDF renderer
 

@@ -21,7 +21,7 @@ from office_tools._mcp_word import structural_target
 from office_tools._tables import data_rows, first_data_row, in_order, index, reader, table, total_row
 from office_tools._word import blocks, paragraphs, word
 from office_tools._xlsx import values
-from office_tools.make_file import plain
+from office_tools.make_file import MORE, plain
 
 
 class Pending:
@@ -221,7 +221,8 @@ def _document(raw, store, op, args, result):
 def _new_deck(slides, store, args):
     check(slides[0].shapes.title.text == args["title"], "slide title")
     if args.get("expected_slide_count"):
-        check(len(slides) == args["expected_slide_count"], "requested slide count including cover")
+        topics = [s for s in slides if not s.shapes.title.text.endswith(MORE)]  # a very long one goes on
+        check(args["expected_slide_count"] in (len(topics), len(slides)), "requested slide count including cover")
 
 
 def _translated_slides(slides, store, args):

@@ -213,6 +213,6 @@ def ppt_create(store, title: Title, content: Body, filename: str = "Presentation
         if heading in {title.strip().casefold(), "title slide", "cover slide", "title page"}:
             # The renderer uses leading text as the cover subtitle.
             blocks.pop(0)
-    blob = build_pptx(title, blocks)
+    blob = build_pptx(title, blocks, dense=bool(expected_slide_count))
     count = len(Presentation(io.BytesIO(blob)).slides)
     return {**store.save(filename, "pptx", blob), "slide_count": count}

@@ -1,4 +1,4 @@
-"""Word files of the Office steps: a new one shows the model's Markdown, and an edited one keeps all the rest."""
+"""Word files of the Office steps: a new one shows the model's Markdown, and an edited one keeps all the rest. Decks."""
 from io import BytesIO
 from zipfile import ZipFile
 
@@ -7,6 +7,7 @@ from docx.oxml import parse_xml
 from docx.oxml.ns import nsdecls, qn
 from docx.shared import Pt
 from PIL import Image
+from pptx import Presentation
 import pytest
 
 from llmserver.office_pool import PUBLIC
@@ -126,3 +127,22 @@ def test_the_chat_names_a_missing_field(server):  # noqa: F811
     answer, events = server.stream(prompt, office_file_ids=[source], **CHAT)
     # Before, the user got a letter with {{number}} in its header.
     assert "Supply a value for mail, sum, code, number." in answer and not done(events)
+
+
+ROWS = "| a | b |\n|---|---|\n" + "\n".join(f"| {i} | {i} |" for i in range(20))
+
+
+@pytest.mark.parametrize("body, slides", [
+    ("\n".join(f"- Point {i} about solar panels" for i in range(18)), ["Costs"]),   # smaller text instead of two slides
+    (ROWS, ["Costs"]),
+    ("All prices:\n\n" + ROWS, ["Costs", "Costs (cont.)"]),                       # text and a table need two
+    ("\n".join(f"- Point {i}" for i in range(70)), ["Costs"] + ["Costs (cont.)"] * 3),
+])
+def test_a_deck_with_a_requested_number_of_slides(body, slides):
+    """One long slide more made the whole deck fail."""
+    deck = dict(title="Solar", content=f"## Costs\n{body}\n\n## Summary\nThe end.")
+    saved = Presentation(BytesIO(step(Files(), "ppt_create", expected_slide_count=3, **deck)[1]))
+    assert [s.shapes.title.text for s in saved.slides] == ["Solar", *slides, "Summary"]
+    with pytest.raises(ValueError, match="requested slide count"):
+        step(Files(), "ppt_create", expected_slide_count=9, **deck)
+    step(Files(), "ppt_create", title="Solar", content="## Costs\n- 1\n\n## Costs (cont.)\n- 2", expected_slide_count=3)  # its own
