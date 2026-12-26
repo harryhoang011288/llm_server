@@ -134,6 +134,7 @@ def together(filters, text):
     """"all" or "any" for several conditions, None if only a mix of both says what the text means: paid, and from one of two cities."""
     columns = [f["column"] for f in filters]
     same = [f["column"] for f in filters if f["operator"] == "eq"]
+    text = re.sub("|".join(_OPS.values()), " ", text, flags=re.I)       # "greater than or equal to"
     several, either = len(set(same)) < len(same), len(_EITHER.findall(text)) + len(_BOTH_KINDS.findall(text))
     amount = lambda f: float(re.sub(r"[^\d.-]|\.(?=\d{3}(?:\.|$))", "", str(f["value"])) or 0)
     apart = any(low["column"] == high["column"] and low["operator"] in ("lt", "lte") and high["operator"] in ("gt", "gte") and amount(low) <= amount(high)

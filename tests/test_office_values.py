@@ -90,7 +90,8 @@ def test_what_is_not_a_condition(request_):
 @pytest.mark.parametrize("request_,together", [
     ("Export the Đã hủy orders or the ones over 5 million to Excel", "any"), ("Remove the orders under 1 million and over 9 million, save to Excel", "any"), ("Lọc các đơn dưới 1 triệu hoặc trên 9 triệu ra Excel", "any"),
     ("Remove the Đã hủy orders and the orders from Huế, save to Excel", "any"), ("Export the orders from Huế or Hà Nội to Excel", "any"), ("Export the orders over 1 million and under 9 million to Excel", "all"),
-    ("Export the Đã hủy orders from Huế over 5 million to Excel", "all"), ("Export the Đã hủy orders from Huế or Hà Nội to Excel", None), ("Lọc các đơn ở Huế và Hà Nội trên 5 triệu ra Excel", None), ("Export the orders of Lê Hà and Trần Văn An from Huế to Excel", None)])
+    ("Export the Đã hủy orders from Huế over 5 million to Excel", "all"), ("Export the Đã hủy orders greater than or equal to 5 million to Excel", "all"),
+    ("Export the orders greater than or equal to 5 million to Excel", "all"), ("Export the Đã hủy orders from Huế or Hà Nội to Excel", None), ("Lọc các đơn ở Huế và Hà Nội trên 5 triệu ra Excel", None), ("Export the orders of Lê Hà and Trần Văn An from Huế to Excel", None)])
 def test_and_or(request_, together):
     """The 4B wrote both conditions for "the unpaid orders or the ones over 5 million", and the file had 7 of the 44 rows."""
     step = rows(scaled(request_, [("a.xlsx", XLSX)]), [("a.xlsx", XLSX)])

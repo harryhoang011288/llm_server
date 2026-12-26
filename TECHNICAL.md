@@ -3256,6 +3256,8 @@ questions. An answer is right when it holds the known figures and names, and non
 | 7 | 32 of 34 | The web searched for the employee before the tables. Once the database didn't answer; a connection is tried twice since then |
 | 8, names looked up first | 33 of 36 | The largest single line for the product that sold most, overdue bills with the paid ones, a comparison of quarters given up after a wrong filter |
 | 9, in SQL mode | 34 of 36 | Overdue bills with the paid ones, no customers in “can tho” because of the missing accents |
+| 10, the 13 hardest on five machines | 60 of 65 | The comparison of quarters three times: wrong months, a date added up, given up after an error. The product that sold least twice |
+| 11, in SQL mode, four of them on seven machines | 25 of 28 | The same comparison given up twice after an error; the server puts the months right since then. A database that was still opening, now waited for |
 
 - **Names and the web:** in rounds 1, 3, 6 and 7 the web was searched for the employee whose salary was asked. Since names are looked up first
   and the model is told where people are, no answer of round 8 did, nor any of 24 more about an employee's or a customer's details.
@@ -3265,6 +3267,8 @@ questions. An answer is right when it holds the known figures and names, and non
 - **Rounds:** the temperature is 0.7, so the same questions go another way each time: expect a wrong answer now and then, and check
   a figure that matters. Questions that a round didn't reach aren't counted.
 - **Time:** one to four minutes for an answer on this processor, about two and a half on average.
+- **Rows of an attached workbook:** in 43 requests for some rows of a table of 60, such as “Remove the cancelled orders and save to Excel”, 35 files
+  were right. Of the others, two had wrong rows (“or” read as “and”, put right since then) and six requests got no file. Most took less than a second.
 - **Not measured:** a 9B model, more than five tables at once, and tables with names that say nothing.
 
 ---
