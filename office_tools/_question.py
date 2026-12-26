@@ -9,6 +9,10 @@ from llmserver.office_sorting import folded
 FEW = 5     # So few groups are themselves the answer to a question for the highest or the lowest
 _RATE = re.compile(r"price|\brate|percent|pct|discount|margin|\bper\b|%|\bgia\b|don gia|ty le|ty suat|thue|\bvat\b|diem|score|rating|grade|\bage\b|tuoi|"
                   r"temperature|nhiet do|speed|height|weight|chieu cao|can nang")
+_QUANTITY = re.compile(r"quantity|\bqty\b|\bunits?\b|\bcount\b|pieces|stock|so luong|\bsl\b|ton kho")
+_MONEY = re.compile(r"\b(?:revenue|sales|turnover|income|earn\w*|spen[dt]\w*|money|value|worth|doanh (?:thu|so)|so tien|bao nhieu tien|tien|tri gia)\b")
+_UNITS = re.compile(r"\b(?:quantity|units?|pieces|how many .{0,40}\bs(?:old|ell)|so luong|(?:bao nhieu|may) (?:cai|chiec|san pham|don vi))\b")
+_COUNTS = re.compile(r"\b(?:how many|number of|count|so (?:don|hoa don|khach|lan)|bao nhieu (?!tien)\w+|may (?:don|hoa don|khach))\b")
 _HIGH = re.compile(r"\b(?:strongest|busiest|peak|(?:chay|manh|khoe|kha) nhat)\b")
 _LOW = re.compile(r"\b(?:weakest|slowest|quietest|poorest|(?:yeu|cham|e|te) nhat)\b")
 _FROM_OLD = re.compile(r"\b(?:oldest|earliest|(?:cu|som|lau) nhat)\b")
@@ -23,6 +27,21 @@ _PEOPLE = re.compile(r"customer|client|buyer|employee|staff|sales ?(?:person|rep
 _SOLD, _BOUGHT = re.compile(r"\b(?:sold|sells?|earn\w*|ban)\b"), re.compile(r"\b(?:bought|buys?|spen[dt]s?|paid|pays?|ow(?:es|ed)|ordered|mua|chi|no|dat)\b")
 _SELLER, _BUYER = re.compile("employee|staff|sales|seller|agent|nhan vien"), re.compile("customer|client|buyer|member|khach")
 _PREFIXES = {"tbl", "tb", "dm", "dbo", "name", "ten", "ma", "id", "code", "no"}
+
+
+def amount(question, names):
+    """The place of the column that the question means when the call names none: Amount for the revenue, Quantity for the units sold.
+    None if more than one is left. `names`: the columns with amounts."""
+    text, plain = folded(question), [_spaced(name) for name in names]
+    quantity = [i for i, name in enumerate(plain) if _QUANTITY.search(name)]
+    money = [i for i, name in enumerate(plain) if i not in quantity and not _RATE.search(name)]
+    found = quantity if _UNITS.search(text) else money if _MONEY.search(text) else []
+    return found[0] if len(found) == 1 else None
+
+
+def counts(question):
+    """Whether it asks how many there are."""
+    return bool(_COUNTS.search(folded(question)))
 
 
 def last(ctx):

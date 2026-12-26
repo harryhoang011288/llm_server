@@ -326,6 +326,19 @@ def test_the_amount_can_stand_in_the_wrong_place(args):
     assert "SUM(v)" in looked_up(operation="group", table="Orders", by="CustomerId", **args)[2][0]
 
 
+@pytest.mark.parametrize("asked, function, column", [
+    ("So sánh doanh thu quý 2 và quý 3", "sum", "ThanhTien"), ("Revenue by order?", None, "ThanhTien"), ("Doanh thu là bao nhiêu?", None, "ThanhTien"), ("How many units did we sell?", "sum", "SoLuong"),
+    ("Bán được số lượng bao nhiêu?", "sum", "SoLuong"), ("How many orders brought in money?", None, None), ("Có bao nhiêu đơn có doanh thu?", None, None), ("Total?", "sum", "")])
+def test_the_question_names_the_amount(asked, function, column):
+    """The 4B left the column out and gave up after "name the amount in column"."""
+    lines = Table("dbo", "ChiTiet", (Column("MaCT", "int", key=True), Column("MaHD", "int", key=True), Column("SoLuong", "int"), Column("DonGia", "money"), Column("ThanhTien", "money")))
+    if column == "":
+        with pytest.raises(ValueError, match="name the amount in column"):
+            looked_up(asked, [lines], operation="group", table="ChiTiet", by="MaHD", function=function)
+    else:
+        assert looked_up(asked, [lines], operation="group", table="ChiTiet", by="MaHD", function=function)[0].args["column"] == column
+
+
 def test_a_period_is_not_dropped():
     for operation in ("top", "total", "rows"):
         with pytest.raises(ValueError, match="put it in where, such as \"OrderDate = 20"):
