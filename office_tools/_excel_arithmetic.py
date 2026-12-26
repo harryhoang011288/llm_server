@@ -4,9 +4,9 @@ from decimal import localcontext
 import operator
 import re
 
-from llmserver.office_base import require
+from llmserver.office_base import OfficeError, require
 from ._numbers import number
-from ._xlsx import values
+from ._xlsx import Broken, values
 
 CELL = r"[A-Za-z]{1,3}[1-9][0-9]{0,5}"
 BINARY = re.compile(rf"=({CELL})\s*([+\-*/])\s*({CELL})")
@@ -42,7 +42,8 @@ def _compute(row, row_index, column, computed, exclude):
 
 
 def read_rows(ws, *, min_row, min_col, max_row, max_col, header=False, exclude=None):
-    """Read just the requested values and any dependencies to the left of the selection."""
+    """Read just the requested values and any dependencies to the left of the selection. In a table with a `header`,
+    another formula such as the sum of a total row stays without a result."""
     require(1 <= min_col <= max_col <= 100 and 1 <= min_row <= max_row <= 1048576
             and max_row - min_row < 1000 + int(header), "Use the first 100 columns and up to 1,000 data rows.")
     rows = ws.iter_rows(min_col=1, min_row=min_row, max_col=max_col, max_row=max_row)
@@ -54,10 +55,15 @@ def read_rows(ws, *, min_row, min_col, max_row, max_col, header=False, exclude=N
             if cell.data_type == "f":
                 require(not header or i != min_row, "Use literal headers.")
                 # Preserve integers across chained calculations within the accepted numeric range.
-                with localcontext() as ctx:
-                    ctx.prec = 110
-                    n = _compute(row, i, j, computed, exclude)
-                selected.append(int(n) if n == int(n) else float(n))
+                try:
+                    with localcontext() as ctx:
+                        ctx.prec = 110
+                        n = _compute(row, i, j, computed, exclude)
+                    selected.append(int(n) if n == int(n) else float(n))
+                except OfficeError as e:
+                    if not header:
+                        raise
+                    selected.append(Broken(cell.coordinate, str(e)))
             else:
                 selected.append(cell.value)
         yield values(selected)

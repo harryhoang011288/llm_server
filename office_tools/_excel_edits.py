@@ -28,6 +28,10 @@ _FIELDS = {
 }
 
 
+_LOOKS = {"style", "chart", "dashboard", "mark_cells", "hide_columns", "rename_sheet", *rules.KINDS}
+_LOST = {"extLst": "sparklines, slicers or newer formatting rules", "customSheetViews": "custom views"}
+
+
 def _literal(value):
     if isinstance(value, str):
         require(len(value) <= 32000 and not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", value),
@@ -140,10 +144,15 @@ def _load(data, parts, changes):
                 if tag in ("dataValidations", "conditionalFormatting"):
                     require(changes[0]["kind"] not in ("sort_rows", "remove_rows", "rename_sheet"),
                             "Do not move rows or rename sheets containing validation or conditional rules.")
-                require(tag not in {"extLst", "customSheetViews", "r"}
-                        and not (tag == "f" and node.get("t", "normal") != "normal")
-                        and not (tag == "definedName" and node.get("name") != "_xlnm._FilterDatabase"),
-                        "Unsupported custom, styled text, named, shared or array content.")
+                lost = _LOST.get(tag)
+                if tag == "extLst" and (path == "xl/workbook.xml" or all("/mac/excel/" in ext.get("uri", "") for ext in node)):
+                    lost = ""       # Excel adds these to every file
+                if tag == "f" and node.get("t", "normal") not in ("normal", "shared"):
+                    lost = "formulas over several cells"
+                if tag == "definedName" and not node.get("name", "").startswith("_xlnm.") and (
+                        changes[0]["kind"] in ("remove_rows", "add_row", "rename_sheet")):
+                    lost = "names for its cells"
+                require(not lost, f"This workbook has {lost}, which this change would lose or break. Use a copy without them.")
                 if tag == "c":
                     count += 1
                 if tag == "mergeCell":
@@ -151,7 +160,7 @@ def _load(data, parts, changes):
                     count += (u-x+1)*(v-y+1)
                 require(count <= _xlsx.MAX_CELLS, "Edit at most 100,000 populated and merged cells.")
     require(validations + conditions <= 2000, "Use at most 2,000 validation and formatting rules.")
-    book = load_workbook(BytesIO(data), keep_links=False)
+    book = load_workbook(BytesIO(data), keep_links=False, rich_text=True)
     # openpyxl can otherwise warn and silently discard unsupported conditional rules.
     require(validations == sum(len(s.data_validations.dataValidation) for s in book)
             and conditions == sum(len(cf.rules) for s in book for cf in s.conditional_formatting),
@@ -160,18 +169,19 @@ def _load(data, parts, changes):
 
 
 def _key_targets(ws, item):
-    header = [cell.value for cell in ws[1]]
-    require(all(type(h) is str and h.strip() for h in header) and len(set(header)) == len(header) and
-            {item["key"], *item["values"]} <= set(header), "Select unique, exact first-row headers.")
-    col = header.index(item["key"])+1
+    found, _ = rows_.find(ws)
+    header = dict(zip(found.names, (c+1 for c in found.columns))) if found else {}
+    require(len(header) == len(found.names) and "" not in header and
+            {item["key"], *item["values"]} <= header.keys(), "Select unique, exact headers of the table.")
+    col, top = header[item["key"]], found.top+1
     hits = []
     for (row, c), cell in ws._cells.items():
-        if row > 1 and col == c and cell.value == item["value"] and cell.data_type not in ("f", "e") and (
+        if row > top and col == c and cell.value == item["value"] and cell.data_type not in ("f", "e") and (
                 isinstance(cell.value, bool) == isinstance(item["value"], bool)):
             hits.append(row)
     require(len(hits) == 1, "The key must match exactly one row.")
     for key, value in item["values"].items():
-        yield ws.cell(hits[0], header.index(key)+1), value
+        yield ws.cell(hits[0], header[key]), value
 
 
 def _targets(ws, item):
@@ -213,7 +223,21 @@ def _value(value):
     return str(value)[:100]
 
 
-def _apply(book, sheet, changes, previewing, retained):
+def _saved_results(data):
+    """A function that gives {(row, column): the result that the file holds} for the formulas of a sheet."""
+    def results(ws):
+        from openpyxl import load_workbook
+
+        formulas = [at for at, cell in ws._cells.items() if cell.data_type == "f"]
+        if not formulas:
+            return {}
+        with closing(load_workbook(BytesIO(data), keep_links=False, data_only=True)) as book:
+            saved = book[ws.title]._cells
+            return {at: saved[at].value for at in formulas if at in saved and saved[at].value is not None}
+    return results
+
+
+def _apply(book, sheet, changes, previewing, retained, results):
     from openpyxl.workbook.properties import CalcProperties
 
     ws = worksheet(book, sheet)
@@ -225,7 +249,7 @@ def _apply(book, sheet, changes, previewing, retained):
     records = []
     samples = []
     if changes[0]["kind"] in rows_.KINDS:
-        info = rows_.apply(ws, changes[0])
+        info = rows_.apply(ws, changes[0], results(ws))
         result = {"note": info.pop("note")}
         records, changes = [{"kind": changes[0]["kind"], **info}], []
     else:
@@ -305,6 +329,8 @@ def _calculations(ws, changes):
 
 def _fingerprint(book, calculated, retained):
     """Compare the reopened values, formulas, styling and layout against in-memory intent."""
+    from openpyxl.cell.cell import MergedCell
+    from openpyxl.cell.rich_text import CellRichText
     from openpyxl.utils.cell import coordinate_to_tuple
     from openpyxl.utils.datetime import to_excel
 
@@ -329,23 +355,25 @@ def _fingerprint(book, calculated, retained):
                     color(dxf.fill.fgColor) if dxf and dxf.fill else None,
                     color(dxf.font.color) if dxf and dxf.font else None)
         for key, col in sorted(ws.column_dimensions.items()):
-            add(key, col.width, bool(col.hidden))
+            add(key, f"{col.width or 13:.10g}", bool(col.hidden))
         for key, row in sorted(ws.row_dimensions.items()):
             if row.height is not None:
-                add(key, row.height)
+                add(key, f"{row.height:.10g}")
         for key, cell in sorted(ws._cells.items()):
             value = cell.value
-            if value in (None, "") and not cell.has_style:
+            if value in (None, "") and not cell.has_style or isinstance(cell, MergedCell):
                 continue
+            if isinstance(value, CellRichText):
+                value = [str(part) for part in value]
             if isinstance(value, (date, time, timedelta)):
                 value = to_excel(value, book.epoch)
             if type(value) in (int, float):
                 require(math.isfinite(value), "Invalid numeric cell.")
                 value = format(value, ".15g")
             add(key, "n" if cell.data_type == "d" else cell.data_type if value not in (None, "") else "",
-                None if value == "" else value, cell.number_format, cell.font.bold, cell.font.italic,
+                None if value == "" else value, cell.number_format.casefold(), cell.font.bold, cell.font.italic,
                 cell.font.underline, cell.font.name, cell.font.size, color(cell.font.color), cell.fill.patternType,
-                color(cell.fill.fgColor), cell.alignment.horizontal, cell.alignment.vertical, cell.alignment.wrap_text,
+                color(cell.fill.fgColor), cell.alignment.horizontal or "general", cell.alignment.vertical or "bottom", bool(cell.alignment.wrap_text),
                 cell.alignment.text_rotation, cell.alignment.indent,
                 [(side.style, color(side.color)) if side else None for side in (
                     cell.border.top, cell.border.bottom, cell.border.left, cell.border.right)])
@@ -367,16 +395,19 @@ def _prepare(store, file_id, sheet, changes, filename=None):
         parts = keep.safe_parts(data)
         retained = keep.inspect(parts, changes)
         with closing(_load(data, parts, changes)) as book:
-            result = _apply(book, sheet, changes, filename is None, retained)
+            result = _apply(book, sheet, changes, filename is None, retained, _saved_results(data))
+            # A change of the looks leaves every result as it is.
+            steady = all(c["kind"] in _LOOKS for c in changes)
+            saved = _xlsx.saved_results(parts) if steady and any(c.data_type == "f" for s in book for c in s._cells.values()) else ()
             if retained:
-                raw = keep.restore(book, parts, retained)
+                raw = keep.restore(book, parts, retained, saved)
                 note = "Existing charts and tables retain their ranges. Refresh chart data in Excel."
                 result["note"] = (result.get("note", "") + " " + note).strip()
                 if filename is not None:
                     result["_retained"] = retained
                     result.update(store.save(filename, "xlsx", raw))
             elif filename is not None:
-                result.update(save_book(store, book, filename))
+                result.update(save_book(store, book, filename, *([saved] if any(saved) else [])))
             return result
     except OfficeError:
         raise
@@ -398,7 +429,7 @@ def verify_edit(raw, args, result):
     retained = result.pop("_retained", None)
     if retained:
         check(keep.signature(_xlsx.package(raw)) == retained, "original charts, drawings and tables")
-    with closing(load_workbook(BytesIO(raw), keep_links=False)) as book:
+    with closing(load_workbook(BytesIO(raw), keep_links=False, rich_text=True)) as book:
         # A renamed sheet has its new name in the saved file.
         ws = worksheet(book, result["sheet"])
         calculated = _calculations(ws, args["changes"])

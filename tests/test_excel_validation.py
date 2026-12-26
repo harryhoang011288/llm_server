@@ -173,7 +173,7 @@ def test_corrupt_chart_stops_publication(book, monkeypatch):
     def corrupt(*args):
         parts = _xlsx.package(save(*args))
         parts["xl/charts/chart1.xml"] = parts["xl/charts/chart1.xml"].replace(b"$B$4", b"$B$3")
-        return keep.pack(parts)
+        return _xlsx.pack(parts)
     monkeypatch.setattr(keep, "restore", corrupt)
     result = store.run([dict(kind="set", cell="B2", value=50)])
     assert result["error"]["code"] == "VERIFICATION_FAILED" and not store.outputs

@@ -46,7 +46,8 @@ def test_formula_status():
 def test_selected_region():
     raw = sample([["Region", "Units"], ["N", 2], ["Region", "Units"], ["S", 3], ["Grand Total", 5]])
     args = dict(operation="total", column="Units")
-    assert "INCOMPLETE" in at.run(args, Upload(raw))
+    out = at.run(args, Upload(raw))
+    assert "**5**" in out and "Left out the total row" in out
     assert "**5**" in at.run(dict(**args, range="A1:B4"), Upload(raw))
     raw = sample([["Order", "Q1", None], ["ID", "Net", "Tax"], ["001", 15, 3]])
     assert "**15**" in at.run(dict(operation="total", column="Q1 / Net", range="A1:C3", header_rows=2), Upload(raw))
@@ -77,11 +78,11 @@ SHEET, LINK = "xl/worksheets/sheet1.xml", b'<Relationships><Relationship TargetM
 
 
 @pytest.mark.parametrize("path,replace,error", [
-    ("xl/vbaProject.bin", lambda b: b"macro", "active, signed, cached or linked"),
-    ("xl/externalLinks/externalLink1.xml", lambda b: b"<a/>", "active, signed, cached or linked"),
-    ("xl/worksheets/_rels/sheet1.xml.rels", lambda b: LINK, "External relationships"),
+    ("xl/vbaProject.bin", lambda b: b"macro", "macros, links to other files"),
+    ("xl/externalLinks/externalLink1.xml", lambda b: b"<a/>", "macros, links to other files"),
+    ("xl/worksheets/_rels/sheet1.xml.rels", lambda b: LINK, "links to web pages"),
     (SHEET, lambda b: b"<!DOCTYPE sheet>" + b, "Unsupported XML"),
-    (SHEET, lambda b: b.replace(b"</sheetData>", b"</sheetData><sheetProtection/>"), "Protected or linked"),
+    (SHEET, lambda b: b.replace(b"</sheetData>", b"</sheetData><sheetProtection/>"), "is protected"),
     (SHEET, lambda b: b.replace(b"<f>1+1</f>", b'<f>WEBSERVICE("https://x.example")</f>'), "Active formula"),
 ])
 def test_unsafe_workbooks_are_not_edited(path, replace, error):

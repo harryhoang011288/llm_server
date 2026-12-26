@@ -5,7 +5,7 @@ api_usage     whose request it is, daily limits, what was used
 api_requests  the files, tools and pictures a request names
 api_engines   waiting for a model that loads, embeddings
 api_monitor   /health, the Monitor page's numbers, /metrics
-The other endpoints live in api_<area>.py modules (accounts, kb, admin, database, ollama, files, chat). Each has
+The other endpoints live in api_<area>.py modules (accounts, roles, kb, admin, database, ollama, files, chat). Each has
 register(app, deps), where deps holds the shared objects and helpers put together here."""
 
 import asyncio
@@ -160,7 +160,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
               backups: Optional["Backups"] = None, embed_batch_ms: float = 4, adaptive_gpu: bool = False, peer=None):
     from fastapi import FastAPI
     from fastapi.staticfiles import StaticFiles
-    from . import api_accounts, api_admin, api_chat, api_database, api_files, api_kb, api_monitor, api_ollama, api_requests, api_responses, api_second_step
+    from . import api_accounts, api_admin, api_chat, api_database, api_files, api_kb, api_monitor, api_ollama, api_requests, api_responses, api_roles, api_second_step
     from .api_engines import Engines
     from .api_guard import add_guard
     from .api_usage import Usage
@@ -204,7 +204,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
     deps.readers = [FolderWatch(shared.KB)] if shared.KB else []
     if shared.KB and getattr(args, "read_scans", True):
         deps.readers.append(ScanReader(shared.KB, backend, scheduler))
-    for area in (api_monitor, api_accounts, api_second_step, api_kb, api_admin, api_database, api_ollama, api_files, api_chat, api_responses):
+    for area in (api_monitor, api_accounts, api_roles, api_second_step, api_kb, api_admin, api_database, api_ollama, api_files, api_chat, api_responses):
         area.register(app, deps)
     app.add_route("/mcp", OfficeEndpoint(deps), methods=["POST"])
     return app

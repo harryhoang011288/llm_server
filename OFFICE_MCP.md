@@ -371,7 +371,7 @@ dedicated account for untrusted data. A small model may stop early or choose inc
 ## Access and files
 
 - In Settings → Tools the admin can disable individual entries marked **Office MCP**.
-  Members need uploads and the corresponding tool names allowed in their account limits.
+  Members need uploads and the corresponding tool names allowed in their account limits or their role.
   These tools are separate from the custom Python plugins in the data folder. They start enabled for unrestricted
   accounts. Their names are reserved when loading custom plugins.
 - To supply an input externally, POST multipart `file` and `keep=true` to `/v1/files/extract`.
@@ -570,8 +570,8 @@ is unavailable, chat stops the workflow before writing any files.
 |---|---|
 | `find_files (list)`, `find_files (search)`, `inspect_file (metadata)`, `read_file (text)` | Newest files first, case-insensitive filename search, metadata and character paging with `next_offset`. |
 | `inspect_file (excel)`, `read_file (excel)` | Sheet names, dimensions, first headers and A1 ranges up to 100 rows by 30 columns. Formulas are shown as text. |
-| `write_excel (create)`, `write_excel (update)`, `write_excel (batch)` | For a batch, use the verified edits described below. For create and update, supply a two-dimensional `rows` array. Strings stay literal. Batch edits verify the changed copy. See the preservation limits below. |
-| `profile_data (profile)`, `profile_data (analyze)`, `query_data (filter)`, `query_data (aggregate)` | XLSX, CSV or TSV with up to 100 columns and 250,000 cells. The cells of a CSV file can be separated by `,`, `;`, a tab or a vertical bar. Numeric analysis rejects errors and, by default, formulas. Filter and aggregate save reusable XLSX files. Rank by sum, mean, min, max or count of nonblank values in one column per group. |
+| `write_excel (create)`, `write_excel (update)`, `write_excel (batch)` | For a batch, use the verified edits described below. For create and update, supply a two-dimensional `rows` array. Strings stay literal. When creating a file, `totals` of `true` adds a total row with real sums, or turns the total row that `rows` ends with into one. Batch edits verify the changed copy. See the preservation limits below. |
+| `profile_data (profile)`, `profile_data (analyze)`, `query_data (filter)`, `query_data (aggregate)` | XLSX, CSV or TSV with up to 100 columns and 250,000 cells. The cells of a CSV file can be separated by `,`, `;`, a tab or a vertical bar. Formulas count with the results that Excel saved in the file. A cell with an error, or a formula without a saved result, is refused with its address. Filter and aggregate save reusable XLSX files. Rank by sum, mean, min, max or count of nonblank values in one column per group. |
 | `create_chart` | PNG horizontal bar chart of 1–20 rows. Pass the aggregation's file ID and a title. |
 | `read_file (word)`, `create_report (word)`, `fill_word_template (fill)` | Read paragraphs and tables, generate reports with an optional table and PNG, or fill `{{field}}` placeholders in body paragraphs and tables. Replacement resets inline formatting in changed paragraphs. |
 | `convert_file` | Reflow DOCX body text, basic tables and inline PNG/JPEG images into PDF by default. Use the optional print renderer for Excel, PowerPoint and Word page layout. Also extracts DOCX or PDF to TXT. |
@@ -597,12 +597,22 @@ an embedded workbook. It runs without network access or the user's home director
 stops if isolation is unavailable. Check fonts, page breaks and print areas before sharing.
 The built-in DOCX reflow path remains available without LibreOffice.
 
+### Reports with a title, a total row and signatures
+
+Every step finds the table by itself when no `header_row` or `cell_range` is given: below titles, above signatures and
+between empty columns. If the first row names every column, all rows below belong to the table. A total row, such as
+"Tổng cộng" or a last row that holds the sum of the others, is left out of sums, groups, filters and charts, and a `note` says
+so. A filter for the total itself returns it. Real dates, and formats such as `#,##0 ₫` or `15%`, are kept in new files.
+A filter with `eq`, `ne` or `contains` ignores capitals and extra spaces. An empty cell or a text such as "N/A" is neither above nor
+below a number.
+
 ### Navigate an Excel workbook
 
 Start with `inspect_file` in mode `excel`. It returns dimensions and the first 30 headers
 (up to 100 characters each) for up to 50 worksheets. To see full headers and suggested
 regions and merges on one sheet, add `detail`. A header row other than the first also
 requires `excel_read` access. Use a 1-based row and a zero-based column offset.
+If the table starts below a title, `header_row` gives the row of the headers.
 Follow `next_offset` until it is null. The page limit is 1–100 columns.
 
 ```json
@@ -734,7 +744,7 @@ After reviewing it, send the same `changes` to `write_excel` with explicit mode 
 {"mode":"batch","file_id":"sample_id","sheet":"Sales","filename":"Updated.xlsx","changes":[{"kind":"set","cell":"B2","value":125},{"kind":"formula","cell":"D2","formula":"=SUM(B2:B6)"}]}
 ```
 
-Use 1–50 changes on one visible worksheet of a simple XLSX. Select `sheet` explicitly if there are several. Use local A1 references up to column IV and row 100,000. The limits are 100,000 populated and merged input cells, 2,000 cell writes and 100,000 cells across formatting, chart and replacement ranges. The batch stops on ambiguous keys, repeated write destinations, existing formula or merged-cell targets, unsupported workbook features or failed verification. Keep external links, protection, embedded objects, named expressions and shared or array formulas out of the workbook. Compatible existing charts, tables, validation and conditional formatting can survive nonstructural edits. The worker checks the retained chart and table parts before saving. Existing ranges stay fixed. Row movement, sheet renaming and edits that would invalidate those objects are refused. Excel may need to refresh charts or recalculate formulas when the file opens.
+Use 1–50 changes on one visible worksheet of a simple XLSX. Select `sheet` explicitly if there are several. Use local A1 references up to column IV and row 100,000. The limits are 100,000 populated and merged input cells, 2,000 cell writes and 100,000 cells across formatting, chart and replacement ranges. The batch stops on ambiguous keys, repeated write destinations, existing formula or merged-cell targets, unsupported workbook features or failed verification. Files as Excel and LibreOffice save them can be edited. Links to web pages or other files, protection, embedded objects, sparklines, slicers and array formulas would get lost, so a workbook with them is refused with the reason. A change of the looks (`style`, `chart`, `dashboard`, `mark_cells`, `hide_columns`, `rename_sheet`, rules) keeps the saved results of all formulas. After other changes, Excel calculates them when it opens the file, and a preview on a phone shows them empty until then. Compatible existing charts, tables, validation and conditional formatting can survive nonstructural edits. The worker checks the retained chart and table parts before saving. Existing ranges stay fixed. Row movement, sheet renaming and edits that would invalidate those objects are refused. Excel may need to refresh charts or recalculate formulas when the file opens.
 
 Use `validation` for an explicit list, numeric bounds or ISO date bounds. Use
 `highlight_rows` for a live condition on whole data rows. Combine up to eight tests
@@ -755,6 +765,7 @@ with `match` set to `all` or `any`. For example, pass these changes to `write_ex
 | `chart` | A two-column `range` with headers, labels and 1–500 literal numeric values. Optional `headers` such as `["Region","Sales"]` must match the first row in label and metric order. Text labels keep leading zeros. Store the metric as numbers. Choose `type` of `bar`, `column`, `line` or `pie`, with optional `anchor` and `title`. |
 | `remove_rows` | `rows` of `empty` or `duplicate`. The first of the repeated rows stays. |
 | `sort_rows` | Sort all rows below the header by the exact header `column`. `descending` of `true` puts the largest or newest first. Dates and amounts typed as text, such as `03/02/2026` or `1,200`, sort as dates and numbers. |
+| `add_row` | One row of `values` below the last row of data and above a total, whose sums then include it. Values are read like their column: `25.000` becomes 25000 beside Vietnamese amounts, and `05/03/2026` a real date beside real dates. A formula column continues by itself, with or without a value for it. |
 | `add_column` | Add a column `name` at the right that combines the headers `left` and `right` with an `operator` of `+`, `-`, `*` or `/`, as a formula in each row. |
 | `mark_cells` | Fill the cells that match `operator` (`gt`, `gte`, `lt`, `lte`, `eq`, `ne` or `contains`) and `value` with a `color` name. Give an exact header as `column`, or `""` for the whole table. |
 | `hide_columns` | `columns` by letter or exact header. `show` of `true` shows them again. |
@@ -776,9 +787,9 @@ Options include `bold`, `italic`, `font_size`, `wrap`, `alignment`, `border_mode
 `width` and `freeze_at`. Use six RGB hex digits for `fill_color`, `font_color` and
 `negative_fill`. The last adds a conditional rule that updates when the values change.
 
-The six kinds from `remove_rows` to `rename_sheet` move or rename parts of the sheet, so each must be the only
-change in its batch. Rows keep their formatting and height when they move, and a total row at the end stays last. A change
-that would leave a formula pointing at the wrong cells is refused.
+The seven kinds from `remove_rows` to `rename_sheet` move or rename parts of the sheet, so each must be the only
+change in its batch. Rows keep their formatting and height when they move. Titles above the table, and a total row and
+signatures below it, stay where they belong. A change that would leave a formula pointing at the wrong cells is refused.
 
 Data edits run first. Formulas and charts use the final data. A single arithmetic operation between numeric cells can be `=B2+C2`, `=B2-C2`, `=B2*C2` or `=B2/C2`. Division by zero and expressions with multiple operations are rejected. Use simple formulas such as `=SUM(B2:B6)`, `=IF(B2>=100,"Yes","No")`, `=SUMIFS(B2:B6,A2:A6,"East")`, `=COUNTIFS(B2:B6,">=100")` and `=XLOOKUP(D2,A2:A6,B2:B6)`. `MIN`, `MAX`, `COUNT` and `AVERAGE` also accept a single numeric range. Use populated inputs on the same sheet, at most 5,000 cells per formula. Conditional sums and counts accept up to four matching ranges and literal criteria without wildcards. `IF` compares a numeric cell with a number. `XLOOKUP` searches one column for the lookup cell's value and returns the first match from an equal-length column. Nested expressions, arbitrary functions and external references are rejected. The worker checks these supported operations locally. Excel calculates the workbook's displayed results on opening.
 

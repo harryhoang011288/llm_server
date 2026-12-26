@@ -101,7 +101,7 @@ The default program folder is `/opt/llm-server`. Omitting `--data-dir` on a new 
 1. Wait for the model to load. On the host, run `Invoke-RestMethod http://127.0.0.1:8000/health` in PowerShell or `curl -fsS http://127.0.0.1:8000/health` on Ubuntu. Expect `status` to be `ok` and `app_version` to be `1.0.0`. Substitute your configured port if different.
 2. Open local chat on a desktop. For server mode, open your HTTPS address from another device, check that the certificate is valid and sign in as **admin**.
 3. Send a short message and confirm that a reply streams. Run **Settings → Self-check** to inspect the model, engine, storage and backups.
-4. For a shared installation, add members under **Settings → Users**. For Excel workflows, enable the desired [office tools](README.md#tools), grant member access and attach a sample workbook. Current web chat offers permitted tools automatically. On v1.0.0, turn on **Tools** in chat.
+4. For a shared installation, add members under **Settings → Users**, with a [role](README.md#users-and-limits) if several need the same access. For Excel workflows, enable the desired [office tools](README.md#tools), grant member access and attach a sample workbook. Current web chat offers permitted tools automatically. On v1.0.0, turn on **Tools** in chat.
 
 ## Troubleshooting
 

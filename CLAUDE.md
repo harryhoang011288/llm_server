@@ -44,7 +44,7 @@ server: `accounts.db` lives next to it.
   `convert_units` (pint), `convert_currency` (free rates feed, needs web).
 - **Web search** (Brave with a key, else DuckDuckGo) and **knowledge base** (embeddings + FTS5, RRF),
   both as tools the model chooses to call; cited as [n].
-- **Accounts**: the PC is admin without login; members with passwords, private chats, daily limits.
+- **Accounts**: the PC is admin without login; members with passwords, private chats, daily limits of their own or from a named role.
 - **APIs**: OpenAI-compatible `/v1/*`, Ollama-compatible `/api/*`; per-app keys owned by a user.
 - **Server mode**: Windows services via WinSW (or systemd on Linux) + Caddy HTTPS, proxy port 8001,
   VRAM/RAM presets, separate data folder, daily backups, 12-char passwords, persisted lockouts.
@@ -73,7 +73,7 @@ a change there (names in `llmserver/` stand without the folder):
 |---|---|---|
 | Start and settings | `llm_server.py` (entry point), `cli.py`, `settings.py`, `state.py`, `paths.py`, `server.py`, `measure.py` | `test_settings.py`, `test_units.py`, `test_reading_steps.py` |
 | Addresses (each `api_*.py` has `register(app, deps)`) | `api.py` (puts the app together), `api_*.py`, `app_events.py`, `ollama.py`, `response_*.py` | `test_api_*.py`, `test_access.py`, `test_response*.py`, `test_chat.py` |
-| Accounts and limits | `accounts.py`, `second_step.py`, `scopes.py`, `quota.py`, `audit.py`, `stats.py` | `test_auth.py`, `test_second_step.py`, `test_key_usage.py`, `test_quota.py` |
+| Accounts and limits | `accounts.py`, `roles.py`, `second_step.py`, `scopes.py`, `quota.py`, `audit.py`, `stats.py` | `test_auth.py`, `test_roles.py`, `test_second_step.py`, `test_key_usage.py`, `test_quota.py` |
 | One reply and saved chats | `chat_service.py`, `generation.py`, `runs.py`, `turns.py`, `conversations.py`, `chat_*.py`, `verification.py`, `quality.py` | `test_chat*.py`, `test_generation*.py`, `test_app_runs.py`, `test_durability.py` |
 | The line for the model | `scheduler.py`, `admission.py`, `overflow.py`, `routing.py`, `workers.py`, `worker_job.py` | `test_load_policy.py`, `test_fair_line.py`, `test_shared_context.py`, `test_overflow.py`, `test_long_waits.py` |
 | Chat tools | `chat_tools.py`, `lookups.py`, `tool_*.py`, `tools.py`, `builtin_tools.py`, `table_scope.py`, `office_tools/*.py` | `test_chat_tools.py`, `test_tool*.py`, `test_office_tools.py`, `test_number_styles.py` |
@@ -186,7 +186,7 @@ and Windows Server: weekly, and when installer files change), `newest.yml` and `
   prompt cache capped (`prompt_cache_mb`).
 - **The service worker caches nothing** (no stale app.js/app.css after an update, no private data on
   phones); it only adds an offline page for page loads.
-- **Limits are enforced server-side**; knowledge-base edits are admin-only; keys never manage keys/users.
+- **Limits are enforced server-side**; knowledge-base edits are admin-only; keys never manage keys/users. A named role holds limits, never admin rights.
 - **Chats on the server per account**; offline-capable (vendored JS, DuckDuckGo needs no key).
 - **No Docker**; Linux CUDA uses the official prebuilt ubuntu-cuda tarballs + cudart.
 - **A failed web search drops the web tool** for the next round (small models otherwise invent news).
@@ -204,6 +204,9 @@ and Windows Server: weekly, and when installer files change), `newest.yml` and `
 - **A new address is open to every member until the guard knows it.** For admins, start it with a prefix in `ADMIN_PATHS`
   (`api_guard.py`). For everybody, add it to the list in `tests/test_access.py`, which fails for an address in neither.
 - **A new change that admins can make** needs a name in `ACTIONS` (`audit.py`) for the admin log.
+- **A new limit** for members goes into `NUMBERS`, `SWITCHES` or `LISTS` (`roles.py`), into the fields in `static/app-roles.js` and the
+  table in TECHNICAL.md §5.3. Check it where the server acts, from the `limits` of the account that asks: a role's limits are there too.
+  `tests/test_roles.py` tries each limit at every way in.
 - **A new setting** is one line in `SETTINGS` (`settings.py`); use `args.<name>`. The command line, `config.json`, the supervisor
   and, with `page=True`, the Settings page read that line. Describe it in TECHNICAL.md §16.
 - **A new Office step** is a function with `@tool` in `office_tools/_mcp_*.py`, whose signature and docstring apps see, and a row in
@@ -226,6 +229,7 @@ and Windows Server: weekly, and when installer files change), `newest.yml` and `
 - Shared objects (`KB`, `TOOLS`, `FILES`, `DATABASE`): always `from . import state as shared` and `shared.KB`, never `from .state import KB`.
 - Read numbers in tables only through `office_tools/_numbers.py`: it knows that 25.000 is 25 thousand in Vietnamese. Read dates
   only through `_dates.py`, which knows that 5/1/2026 is in January there, and sort rows with `in_order()` (`_tables.py`).
+- Calculate only with `data_rows()` (`_tables.py`): it leaves out a table's own total rows, which `table()` still has.
 - The page's scripts share one global scope and load in the order of `index.html`. Code that runs while a file loads may only use
   names from files above it (`tools/check_page.js` checks).
 - Ollama endpoints parse JSON without requiring a Content-Type (clients omit it).

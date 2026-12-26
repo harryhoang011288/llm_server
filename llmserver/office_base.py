@@ -29,6 +29,8 @@ def check(ok, detail):
 
 
 def equal(a, b):
+    if hasattr(b, "moment"):    # a date of an Excel cell, see _tables.Day
+        b = b.moment
     if isinstance(a, (float, int)) and isinstance(b, (float, int, Decimal)):
         return math.isclose(a, b, rel_tol=1e-14)
     return a == b or (a is None and b == "")

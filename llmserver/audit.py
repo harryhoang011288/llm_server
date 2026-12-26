@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS admin_log(
 ACTIONS = {
     ("POST", "/api/users"): "Added an account", ("PATCH", "/api/users/{uid}"): "Changed an account",
     ("DELETE", "/api/users/{uid}"): "Deleted an account",
+    ("POST", "/api/roles"): "Added a role", ("PATCH", "/api/roles/{rid}"): "Changed a role", ("DELETE", "/api/roles/{rid}"): "Deleted a role",
     ("POST", "/api/keys"): "Created an API key", ("DELETE", "/api/keys/{kid}"): "Deleted an API key",
     ("POST", "/api/settings"): "Changed settings",
     ("PATCH", "/api/tools/{name}"): "Switched a tool", ("POST", "/api/tools/reload"): "Reloaded the tools folder",
