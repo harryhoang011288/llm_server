@@ -81,6 +81,12 @@ def quarter(value):
     return dt.datetime(year, 3 * n - 2, 1), dt.datetime(year + n // 4, 3 * n % 12 + 1, 1)
 
 
+def vietnamese(typed):
+    """Whether somebody writes in Vietnamese, and not in English about Nguyễn Văn An."""
+    last = (typed.strip().splitlines() or [""])[-1]
+    return bool(_numbers.VIETNAMESE.search(typed)) and not re.search(r"\b(?:the|what|which|who|when|how|show|is|are|was|did|and|of|for|by|from|with)\b", last, re.I)
+
+
 class Select:
     """One SELECT over a table and the linked tables that it needs."""
 
@@ -247,6 +253,7 @@ class Lookup:
 
     def __init__(self, db, tables, args, ctx):
         self.db, self.args, self.ctx, self.notes = db, args, ctx, []
+        self.dots = vietnamese(getattr(ctx, "typed_text", ""))
         self.source = source = Source(pick(tables, args.get("table")), tables)
         self.select = Select(source)
         self.conditions = []
@@ -333,10 +340,19 @@ class Lookup:
         text = dict(describe=self.describe, total=self.total, group=self.group, top=self.top, rows=self.listed)[self.args["operation"]]()
         return text + ("\nNote: " + "; ".join(self.notes) + "." if self.notes else "")
 
+    def say(self, value, column=None, limit=CELL):
+        """A value as the model reads it. A Vietnamese question gets 344.568.000: the 4B copies that, but made
+        344,568,000 a thousand times larger when it changed the commas itself."""
+        text = text_of(value, column, limit)
+        return text.translate(_numbers.SWAP) if self.dots and isinstance(value, (int, float, Decimal)) else text
+
+    def many(self, count):
+        return f"{count:,}".translate(_numbers.SWAP) if self.dots else f"{count:,}"
+
     def head(self, count):
         if count and hasattr(self.ctx, "inside"):
             self.ctx.inside.update(self.names())
-        return f"{self.source.name}{self.where}: {count:,} row{'' if count == 1 else 's'}"
+        return f"{self.source.name}{self.where}: {self.many(count)} row{'' if count == 1 else 's'}"
 
     def names(self):
         """The people and things that the filter names. They don't go to a search engine (lookups.WebSearch)."""
@@ -351,7 +367,7 @@ class Lookup:
             if op in ("=", "in", "contains", "starts") and self.source.fields[i].column.kind == "text":
                 select = Select(self.source)
                 sql = select.value(i)
-                found = [text_of(v, limit=60) for v, in self.rows(
+                found = [self.say(v, limit=60) for v, in self.rows(
                     f"SELECT DISTINCT TOP ({SAMPLE}) CAST(LEFT({sql},60) AS nvarchar(60)){select.body()}"
                     f"{' AND ' if select.where else ' WHERE '}{sql} IS NOT NULL", ())]
                 asked = folded(cleaned(value))
@@ -370,9 +386,9 @@ class Lookup:
         for n, i in enumerate(shown):
             column, values = source.fields[i].column, [r[n] for r in rows if r[n] not in (None, "")]
             if column.kind in ("number", "date") and values:
-                example = f"{text_of(min(values), column)} to {text_of(max(values), column)}"
+                example = f"{self.say(min(values), column)} to {self.say(max(values), column)}"
             else:
-                example = ", ".join(v for v, _ in Counter(text_of(v, column, 40) for v in values).most_common(6))
+                example = ", ".join(v for v, _ in Counter(self.say(v, column, 40) for v in values).most_common(6))
             out.append([source.header[i], column.kind, example])
         if source.linked:
             self.notes.append("columns of " + ", ".join(source.linked) + f" can be used too, such as {source.linked[0]}."
@@ -390,7 +406,7 @@ class Lookup:
         if not count:
             return self.nothing()
         if filled < count and func != "count":
-            self.notes.append(f"{count - filled:,} rows have no {self.source.header[i]}")
+            self.notes.append(f"{self.many(count - filled)} rows have no {self.source.header[i]}")
         what = f"{func} of {self.source.header[i]}" if i is not None else "number of rows"
         self.shares(i)
         return f"{self.head(count)}\n\n{what}: **{self.figure(func, i, value) or 'none'}**"
@@ -402,12 +418,12 @@ class Lookup:
         if counted is None and i is not None and self.conditions:
             rows = self.rows(f"SELECT TOP (5) k,COUNT_BIG(*) FROM (SELECT {self.select.shown(i)} AS k{self.select.body()}) q GROUP BY k ORDER BY COUNT_BIG(*) DESC")
             if len(rows) > 1:
-                self.notes.append(f"by {self.source.header[i]} these are " + ", ".join(f"{n:,} {text_of(k) or '(empty)'}" for k, n in rows)
+                self.notes.append(f"by {self.source.header[i]} these are " + ", ".join(f"{self.many(n)} {self.say(k) or '(empty)'}" for k, n in rows)
                                   + ". If only some of them are meant, add that to where")
 
     def figure(self, func, i, value):
         column = self.source.fields[i].column if i is not None and func in ("min", "max") else None
-        return text_of(value, column)
+        return self.say(value, column)
 
     def group(self):
         func, i = self.args.get("function") or ("sum" if self.args.get("column") else "count"), self.column("column")
@@ -425,7 +441,7 @@ class Lookup:
         key_column = None if period or named is not None else self.source.fields[by].column
 
         def name(v):
-            return text_of(v, key_column and key_column._replace(key=True)) or "(empty)"
+            return self.say(v, key_column and key_column._replace(key=True)) or "(empty)"
         if across is not None:
             return self.pivot(keys, across, inner, outer, func, i, title, name, period)
         # By time, the newest periods in their order. Otherwise the largest first, or the smallest.
@@ -446,10 +462,13 @@ class Lookup:
         # How many rows is said once, and not for the lines of bills: small models take 370 lines for 370 bills.
         lines = any(self.source.by_id[link.table].links for link in self.source.table.links)
         width = 2 if i is None or lines and func != "average" else 3
-        text = f"{self.head(count)}\n\n" + md_table([title, what, counted][:width], [[name(r[0]), self.figure(func, i, r[1]), f"{r[2]:,}"][:width] for r in shown])
+        text = f"{self.head(count)}\n\n" + md_table([title, what, counted][:width], [[name(r[0]), self.figure(func, i, r[1]), self.many(r[2])][:width] for r in shown])
         if groups > len(shown):
-            self.notes.append(f"showing {len(shown)} of {groups:,} groups")
-        return text + (f"\n\nAll groups together: {text_of(total)}" if total is not None else "")
+            self.notes.append(f"showing {len(shown)} of {self.many(groups)} groups")
+            if total is not None:       # the total of two years is not the one of the twelve months shown
+                part = sum(r[1] for r in shown if r[1] is not None)
+                return f"{text}\n\nThese {len(shown)} groups together: {self.say(part)}. All {self.many(groups)} groups together: {self.say(total)}"
+        return text + (f"\n\nAll groups together: {self.say(total)}" if total is not None else "")
 
     def cut_off(self, by, period):
         """Says so when the filter leaves out a part of the first or the last month, quarter or year."""
@@ -478,10 +497,10 @@ class Lookup:
         if len(rows) == IN_FILE:
             raise ValueError("too many groups. Filter them in where")
         column, time = None if named is not None else self.source.fields[across].column, bool(period) and self.args.get("order") != "desc"
-        heads, lines, count = [text_of(a, column) or "(empty)" for a in found], {}, 0
+        heads, lines, count = [self.say(a, column) or "(empty)" for a in found], {}, 0
         for k, a, together, value, n in rows:
             line = lines.setdefault(name(k), {})
-            line["All" if together else text_of(a, column) or "(empty)"] = value
+            line["All" if together else self.say(a, column) or "(empty)"] = value
             count += n if together else 0
         order = sorted(lines.items(), key=lambda x: (x[1]["All"] is not None, x[1]["All"] or 0), reverse=self.descending) \
             if not time else list(lines.items())
@@ -490,7 +509,7 @@ class Lookup:
         if self.file:
             self.save(columns, [[k, *(cell_of(line.get(h)) for h in columns[1:])] for k, line in order], len(order))
         if len(order) > len(shown):
-            self.notes.append(f"showing {len(shown)} of {len(order):,} groups")
+            self.notes.append(f"showing {len(shown)} of {self.many(len(order))} groups")
         what = f"{func} of {self.source.header[i]}" if i is not None else "number of rows"
         return f"{self.head(count)}\n\n" + md_table(columns, [[k, *(self.figure(func, i, line.get(h)) for h in columns[1:])] for k, line in shown]) + f"\n\n(values: {what})"
 
@@ -527,14 +546,14 @@ class Lookup:
         if self.file:
             self.save(header, [[cell_of(v, c) for v, c in zip(r, columns)] for r in rows], count)
             if any(isinstance(v, str) and len(v) == LONG for r in rows for v in r):
-                self.notes.append(f"texts longer than {LONG:,} characters are cut in the file")
+                self.notes.append(f"texts longer than {self.many(LONG)} characters are cut in the file")
         shown = rows[:min(self.limit, 5) if self.file else self.limit]
         if count > len(shown):
-            self.notes.append(f"showing {len(shown)} of {count:,} rows" + (", the newest first" if newest else "" if order else ", in no particular order"))
+            self.notes.append(f"showing {len(shown)} of {self.many(count)} rows" + (", the newest first" if newest else "" if order else ", in no particular order"))
         self.lead_on(count)
         if not chosen and len(own) < len(self.source.own()):
             self.notes.append("more columns: " + ", ".join(self.source.header[i] for i in self.source.own() if i not in own))
-        return f"{self.head(count)}\n\n" + md_table(header, [[text_of(v, c) for v, c in zip(r, columns)] for r in shown])
+        return f"{self.head(count)}\n\n" + md_table(header, [[self.say(v, c) for v, c in zip(r, columns)] for r in shown])
 
     def lead_on(self, count):
         """Where to go from a customer to the orders. Small models stop at the first table otherwise."""
@@ -552,7 +571,7 @@ class Lookup:
             return self.ctx.save_file(filename, data, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
         name = re.sub(r"[^\w -]+", " ", self.source.name).strip()[:60] or "Data"
         made = create(SimpleNamespace(save=keep), [header, *rows], f"{name} {self.ctx.now():%Y-%m-%d}.xlsx")
-        self.notes.append(f"saved {made['name']} with {'all ' if len(rows) == count else f'the first {len(rows):,} of '}{count:,} rows. The user sees "
+        self.notes.append(f"saved {made['name']} with {'all ' if len(rows) == count else f'the first {self.many(len(rows))} of '}{self.many(count)} rows. The user sees "
                           "a download button for it under your reply, so say in a sentence that it's ready and don't call make_file")
 
 

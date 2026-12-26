@@ -5,6 +5,7 @@ import json
 import os
 import threading
 import zipfile
+from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
@@ -292,6 +293,15 @@ def test_a_year_alone_is_a_filter_on_the_date():
         looked_up(operation="total", table="Customers", where="2026")
 
 
+@pytest.mark.parametrize("asked,dots", [
+    ("Doanh thu theo từng tháng trong năm 2026", True), ("Tổng số hóa đơn?\nCòn tháng 10 thì sao?", True), ("Total sales by month", False), ("", False),
+    ("When did Lê Thị Bình last order?", False), ("Khách hàng Lê Thị Bình đã mua bao nhiêu?", True)])
+def test_a_vietnamese_question_gets_vietnamese_numbers(asked, dots):
+    lookup = sql_lookup.Lookup(Sent(), [CUSTOMERS, ORDERS], dict(operation="total", table="Orders"), ToolContext(None, None, asked))
+    said = [lookup.say(v) for v in (344_568_000, Decimal("38325735.7143"), 2026, "1,5 kg", True)] + [lookup.many(1045)]
+    assert said == (["344.568.000", "38.325.735,7143", "2026", "1,5 kg", "yes", "1.045"] if dots else ["344,568,000", "38,325,735.7143", "2026", "1,5 kg", "yes", "1,045"])
+
+
 def test_an_amount_is_not_guessed():
     two = ORDERS._replace(columns=(*ORDERS.columns, Column("Fee", "money")))
     with pytest.raises(ValueError, match='such as "column": "Total". Amounts: Total, Fee'):
@@ -410,4 +420,5 @@ def test_the_benchmark_knows_a_right_answer():
                          ("Hanoi has 14", ["Hà Nội", 14]), ("On December 11, 2026", [day]), ("ngày 11/12/2026", [day])]:
         assert benchmark_database.holds(text, needed) == []
     assert benchmark_database.holds("7,000,000 in Huế on 2026-12-01", [7_722_006_000, "Hà Nội", day]) == ["7722006000", "Hà Nội", "2026-12-11"]
+    assert benchmark_database.holds("16,096,809,000 in all", [("not", 16_096_809_000)]) and not benchmark_database.holds("7,722,006,000", [("not", 16_096_809_000)])
     assert len(benchmark_database.questions()) == 32

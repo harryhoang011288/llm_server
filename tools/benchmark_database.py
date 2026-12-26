@@ -151,13 +151,15 @@ def questions():
     hanoi = [c for c in CUSTOMERS.values() if c[1] == "Hà Nội"]
     few = [PRODUCTS[i][1] for i, n in enumerate(SHOP["stock"]) if n < 10]
     count_hcm = sum(CUSTOMERS[o[1]][1] == "Hồ Chí Minh" for o in ORDERS)
+    monthly = [months[m] for m in range(1, 13)] + [("not", total())]       # not the total of both years
+    lines = [sum(ORDERS[line[1] - 1001][3].month in quarter for line in SHOP["lines"] if ORDERS[line[1] - 1001][3].year == YEAR) for quarter in ((4, 5, 6), (7, 8, 9))]
     en, vi = "English", "Vietnamese"
     return [
         (en, ["How many customers do we have?"], [[len(CUSTOMERS)]]),
         (en, [f"What is the total of all orders in {YEAR}?", "And the year before?"], [[total(YEAR)], [total(YEAR - 1)]]),
         (en, ["How many orders are still unpaid, and how much money is that?"], [[len(unpaid), sum(o[5] for o in unpaid)]]),
         (en, ["Show me the 5 largest orders this year"], [[o[0] for o in big_this]]),
-        (en, [f"Total sales by month in {YEAR}"], [[months[m] for m in range(1, 13)]]),
+        (en, [f"Total sales by month in {YEAR}"], [monthly]),
         (en, ["Which city has the most customers?"], [largest(towns) + [max(towns.values())]]),
         (en, ["Who are our top 3 customers by total sales?"], [best]),
         (en, ["Which product did we sell the most units of?"], [[top[0], max(units.values())]]),
@@ -173,7 +175,7 @@ def questions():
         (vi, [f"Tổng doanh thu tháng 11 năm {YEAR} là bao nhiêu?", "Còn tháng 10 thì sao?"], [[total(YEAR, 11)], [total(YEAR, 10)]]),
         (vi, ["Có bao nhiêu hóa đơn chưa thanh toán?"], [[len(unpaid)]]),
         (vi, ["Cho tôi xem 5 hóa đơn có giá trị cao nhất"], [[o[0] for o in big]]),
-        (vi, [f"Doanh thu theo từng tháng trong năm {YEAR}"], [[months[m] for m in range(1, 13)]]),
+        (vi, [f"Doanh thu theo từng tháng trong năm {YEAR}"], [monthly]),
         (vi, ["3 khách hàng mua nhiều nhất tính theo doanh thu là ai?"], [best]),
         (vi, ["Ở Đà Nẵng có bao nhiêu khách hàng?"], [[towns["Đà Nẵng"]]]),
         (vi, ["Sản phẩm nào bán chạy nhất theo số lượng?"], [[top[1], max(units.values())]]),
@@ -183,7 +185,7 @@ def questions():
         (vi, [f"Khách hàng {someone} đã mua hết bao nhiêu tiền trong năm {YEAR}?"], [[total(YEAR, customer=someone)]]),
         (vi, ["Có bao nhiêu hóa đơn đã quá hạn thanh toán?"], [[len(late)]]),
         (vi, ["Xuất danh sách khách hàng ở Hà Nội ra Excel"], [[]], len(hanoi)),
-        (vi, [f"So sánh doanh thu quý 2 và quý 3 năm {YEAR}"], [[total(YEAR, months=(4, 5, 6)), total(YEAR, months=(7, 8, 9))]]),
+        (vi, [f"So sánh doanh thu quý 2 và quý 3 năm {YEAR}"], [[total(YEAR, months=(4, 5, 6)), total(YEAR, months=(7, 8, 9)), *(("not", n) for n in lines)]]),
         (vi, ["khach hang o can tho gom nhung ai"], [[name for name, town in CUSTOMERS.values() if town == "Cần Thơ"]]),
     ]
 
@@ -214,10 +216,12 @@ def figures(text):
 
 
 def holds(answer, needed):
-    """What is missing in the answer."""
+    """What is missing in the answer, or should not be in it."""
     found, text, missing = figures(answer), folded(answer), []
     for need in needed:
-        if isinstance(need, dt.date):
+        if isinstance(need, tuple):
+            good = holds(answer, [need[1]])
+        elif isinstance(need, dt.date):
             ways = [need.isoformat(), f"{need.day}/{need.month}/{need.year}", f"{need:%d/%m/%Y}", f"{need:%B} {need.day}", f"{need.day} {need:%B}",
                     f"{need.month}/{need.day}/{need.year}", f"ngày {need.day} tháng {need.month}", f"{need:%b} {need.day}"]
             good = any(folded(w) in text for w in ways)

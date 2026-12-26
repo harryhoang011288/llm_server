@@ -301,6 +301,11 @@ def test_the_newest_rows_come_first(ask):
     assert "number of rows: **1**" in ask(operation="total", table="Orders", where="2025") and "**2**" in ask(operation="total", table="Orders", where="2026-01")
 
 
+def test_groups_that_are_not_shown(ask):
+    text = ask(operation="group", table="Orders", by="OrderDate", period="month", column="Total", limit=2)
+    assert "These 2 groups together: 2,500,000. All 4 groups together: 1,234,567,892,624,466.88" in text and "showing 2 of 4 groups" in text
+
+
 def test_quarters(ask):
     assert "**2**" in ask(operation="total", table="Orders", where="OrderDate = 2026-Q1 and Status = Đã giao") and "**1**" in ask(
         operation="total", table="Orders", where="OrderDate in (quý 4 2025)")
