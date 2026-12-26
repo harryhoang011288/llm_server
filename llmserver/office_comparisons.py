@@ -39,13 +39,17 @@ def groups(found):
 _ROW = r"(?:rows?|records?|orders?|entries|lines?|items?|transactions?|sales|trips?|products?|customers?)"
 _ROW_VI = r"(?:dòng|hàng|đơn hàng|đơn|bản ghi|giao dịch|sản phẩm|khách hàng|chuyến)"
 _ANY, _ANY_VI = r"(?:(?:all|any|every|the|those|these|of) ){0,3}", r"(?:(?:hết|đi|ra|tất cả|mọi|các|những) ){0,3}"
-_DROP = r"(?:filter|leave|take|weed) out|exclude|remove|delete|drop|skip|omit|discard|get rid of"
+_DROP = r"(?:filter|leave|take|weed|strip|cut|throw|clean) out|exclude|eliminate|remove|delete|drop|skip|omit|discard|ignore|get rid of|(?:take|throw) away"
 _DROP_VI = (r"(?:lọc và )?(?:(?:lọc|loại|gạt|xo[áa]|xóa) bỏ|loại trừ|loại|bỏ (?:qua|đi|ra)|bỏ|xóa|xoá)|ngoại trừ|trừ|"
             r"không (?:lấy|gồm|bao gồm|tính|kể)")
+_THAT, _THAT_VI = r"(?:where|with|whose|that have|having|in which|for which|for)", r"(?:có|với|mà|của)"
+# "Drop the rows where" and "skip the last column" ask for a change. "Drop the report" and "skip the chart" call one off.
+PARTS = rf"(?:{_ANY}(?:\w+ )?(?:rows?|columns?|records?|entries|lines?|duplicates?|blanks?|pages?|slides?|sheets?|tabs?)|{_ANY}{_ROW} {_THAT})\b"
+# Taking something out of a table, in words that mean nothing else there.
+TAKES_OUT = rf"{_DROP}|(?:lọc|loại|gạt|xóa|xoá) bỏ|loại trừ|xóa|xoá|bỏ (?:qua|đi|ra|các|những|hết)"
 _BUT = (r"(?:but|except|excluding|leaving out|omitting|skipping|without(?! \w+ing\b)|other than|apart from|not including|minus)"
         r"(?: for)?")
 _BUT_VI = r"(?:ngoại trừ|loại trừ|trừ(?: ra)?|không (?:lấy|gồm|bao gồm|tính|kể)|bỏ qua|loại bỏ|loại|bỏ|ngoài)"
-_THAT, _THAT_VI = r"(?:where|with|whose|that have|having|in which|for which|for)", r"(?:có|với|mà|của)"
 _POLITE = r"(?:(?:please|can you|could you|hãy|vui lòng|giúp (?:mình|tôi)|nhờ bạn|bạn) ){0,2}"
 _ALL = rf"(?:{_ROW}|everything|all),? {_BUT}"
 _LEAVE_OUT = (

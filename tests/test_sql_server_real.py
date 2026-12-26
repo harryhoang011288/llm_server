@@ -308,6 +308,15 @@ def test_two_people_with_one_name(shop, ask):
         admin(shop, "DROP TABLE dbo.Sold", "DROP TABLE dbo.Buyers")
 
 
+def test_an_order_counts_once_whatever_its_lines(ask):
+    """Order 10248 has two lines, so its total was added up twice."""
+    first = cells(ask(operation="group", table="Order Lines", by="Orders.OrderDate", period="month", column="Orders.Total", where="Orders.OrderDate = 2026"))
+    assert first[1:3] == [["2026-01", "1,234,567,890,124,456.88", "2"], ["2026-02", "2,500,000", "1"]]
+    with pytest.raises(ValueError, match="several rows of Order Lines share one"):
+        ask(operation="total", table="Order Lines", column="Orders.Total", where="Qty > 0")
+    assert "sum of Orders.Total: **2,500,000**" in ask(operation="total", table="Order Lines", column="Orders.Total", where="Qty = 5")      # here it is only counted once
+
+
 def test_the_weakest_and_the_newest_month(ask):
     def months(asked, **args):
         return [r[0] for r in cells(ask(asked, operation="group", table="Orders", by="OrderDate", period="month", column="Total", **args))[1:]]

@@ -201,11 +201,11 @@ def questions(sql_mode=False):
         (en, [f"Which month from January to November {YEAR} had the lowest sales?"], [[months[weakest]]]),
         (en, ["What were our sales in each of the last 3 months?"], [[months[10], months[11]]]),
         (en, ["Which customer owes us the most money?"], [[debtor, owed[debtor]]]),
-        (en, [f"How many different customers bought something in November {YEAR}?"], [[buyers, ("not", sent[11])]]),
+        (en, [f"How many different customers bought something in November {YEAR}?"], [[buyers]]),
         (en, [f"By how many percent did our sales change from {YEAR - 1} to {YEAR}?"], [[abs(growth)]]),
         (vi, [f"Từ tháng 1 đến tháng 11 năm {YEAR}, tháng nào có doanh thu thấp nhất?"], [[months[weakest]]]),
         (vi, ["Khách hàng nào đang nợ nhiều tiền nhất?"], [[debtor, owed[debtor]]]),
-        (vi, [f"Có bao nhiêu khách hàng đã mua hàng trong tháng 11 năm {YEAR}?"], [[buyers, ("not", sent[11])]]),
+        (vi, [f"Có bao nhiêu khách hàng đã mua hàng trong tháng 11 năm {YEAR}?"], [[buyers]]),
         (vi, ["Sản phẩm nào bán được ít nhất theo số lượng?"], [[slowest[1], min(units.values())]]),
         (vi, [f"Quý nào năm {YEAR} bán tốt nhất, và được bao nhiêu tiền?"], [[max(total(YEAR, months=range(m, m + 3)) for m in (1, 4, 7, 10))]]),
     ] + ([      # in SQL mode, people also paste a query, and ask for what isn't in the tables

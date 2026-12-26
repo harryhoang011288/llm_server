@@ -401,6 +401,43 @@ def test_a_group_with_nothing_to_group_by_is_a_total():
     assert lookup.args["operation"] == "total" and "sum of Total: **none**" in text
 
 
+@pytest.mark.parametrize("args", [
+    dict(operation="group", column="OrderDate", period="quarter", function="sum", columns=["Total"]), dict(operation="total", column="Total", period="quarter", across="OrderDate"),
+    dict(operation="group", column="Total", period="quarter", across="OrderDate"), dict(operation="group", column="Total", by="quarter")])
+def test_a_date_can_stand_in_the_wrong_place(args):
+    """The 4B asked for the second and the third quarter in all of these ways."""
+    kept = looked_up(table="Orders", **args)[0].args
+    assert (kept["operation"], kept["by"], kept["period"], kept["column"], kept.get("across")) == ("group", "OrderDate", "quarter", "Total", None)
+
+
+@pytest.mark.parametrize("asked,where,wrong", [
+    ("So sánh quý 2 và quý 3 năm 2026", "OrderDate >= 2026-06-01 and OrderDate <= 2026-09-30", True), ("Compare Q2 and Q3", "OrderDate >= 2026-10-01 and OrderDate <= 2026-12-31", True),
+    ("Compare quarters 2 and 3", "OrderDate >= 2026-07-01 and OrderDate < 2026-10-01", False),
+    ("Q2 against the previous quarter", "OrderDate >= 2026-01-01 and OrderDate <= 2026-03-31", False), ("Quý 2 và quý 3", "OrderDate >= 2026-04-01 and OrderDate <= 2026-09-30", False),
+    ("Summer sales", "OrderDate >= 2026-06-01 and OrderDate <= 2026-08-31", False), ("Quarter 2", "OrderDate = 2026-Q2", False)])
+def test_a_quarter_has_its_own_months(asked, where, wrong):
+    if wrong:
+        with pytest.raises(ValueError, match="quarter 2 is April to June, written OrderDate = 2026-Q2"):
+            looked_up(asked, operation="total", table="Orders", column="Total", where=where)
+    else:
+        assert looked_up(asked, operation="total", table="Orders", column="Total", where=where)[2]
+
+
+def test_a_bill_counts_once_whatever_its_lines():
+    """The total of an order, added up for its lines, was counted once for each line: August had four times its revenue."""
+    def said(**args):
+        db = Sent()
+        db.rows = lambda sql, params=(), rows=db.rows: [(9, 4)] if ",COUNT_BIG(DISTINCT t" in sql else rows(sql, params)
+        return sql_lookup.Lookup(db, SHOP, dict(table="OrderLines", **args), None).run(), db.sql
+    text, sql = said(operation="group", by="OrderDate", period="month", column="Total", where="OrderDate = 2026")
+    assert "FROM [dbo].[Orders] AS t0 WHERE" in sql[0] and "OrderLines" not in sql[0] + text
+    assert "Orders: " in said(operation="total", column="Orders.Total", function="average")[0]
+    with pytest.raises(ValueError, match="Total belongs to Orders, and several rows of OrderLines share one, .* Use a column of OrderLines: Quantity, Price"):
+        said(operation="group", by="SanPham.TenSP", column="Orders.Total")
+    assert "a row of SanPham counts once for each of its OrderLines" in said(operation="total", column="SanPham.DonGia", function="average", where="OrderDate = 2026")[0]
+    assert "OrderLines" in said(operation="total", column="Quantity")[0]
+
+
 def test_an_amount_has_no_currency():
     assert "write only the number" in looked_up(operation="total", table="Orders", column="Total")[1]
     assert "currency" not in looked_up(operation="total", table="Orders", column="OrderDate", function="max")[1] + looked_up(operation="total", table="Orders")[1]

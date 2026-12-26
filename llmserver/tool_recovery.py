@@ -39,7 +39,8 @@ def total_hint(args, messages, ctx):
 
 
 class Recovery:
-    """State belongs to one invocation. Never repeat a dispatched call."""
+    """State belongs to one invocation. Never repeat a dispatched call. The second failure of a tool closes it. A changed call that
+    works doesn't: one wrong name must not keep a comparison from its second figure."""
 
     def __init__(self):
         self.closed = set()
@@ -49,9 +50,6 @@ class Recovery:
     def start(self, name, raw, args, invalid, rnd):
         if name in self.closed or self.failed.get(name) == rnd:
             raise RuntimeError("This tool is unavailable after an earlier failure")
-        if name in self.failed and not (isinstance(args, dict) and args.get("operation") == "describe" and not invalid):
-            # Only one changed attempt, even if a batch contains several calls. Looking up the columns first isn't that attempt.
-            self.closed.add(name)
         if invalid:
             try:
                 args = json.loads(raw)

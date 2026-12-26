@@ -141,6 +141,23 @@ def book(store, made):
         return load_workbook(io.BytesIO(file.read()))
 
 
+@pytest.mark.parametrize("name,data", [("Sales.xlsx", None), ("Sales.csv", b"Department,Revenue\nNorth,10\nSouth,20\nNorth,30\n")])
+@pytest.mark.parametrize("prompt", ["Remove the North orders and save the others to Excel", "Exclude anything from North and export to Excel", "Bỏ các đơn North rồi lưu ra Excel"])
+def test_rows_that_should_go_are_not_the_ones_that_stay(ask, worker, name, data, prompt):
+    """The rules know no column here. The model had to type the remaining rows into a new workbook, or to turn the comparison round itself."""
+    from openpyxl import Workbook
+    if not data:
+        book_, made = Workbook(), io.BytesIO()
+        for row in (["Department", "Revenue"], ["North", 10], ["South", 20], ["North", 30]):
+            book_.active.append(row)
+        book_.save(made)
+        data = made.getvalue()
+    model = Model("drop_rows", column="Department", comparison="equal", value="North")
+    done = ask(prompt, model, (name, data))
+    assert [[str(v) for v in row] for row in book(worker[0], done.files[0]).active.values] == [["Department", "Revenue"], ["South", "20"]]
+    assert "drop_rows: remove or leave out" in model.asked[0][0][0]["content"] and "value: North" in done.text
+
+
 def test_the_model_sorts_with_the_real_headers(ask, worker):
     model = Model("sort_rows", column="Revenue")
     done = ask("Biggest revenue goes first", model, ("Sales.xlsx", sales()))

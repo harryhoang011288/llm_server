@@ -59,7 +59,7 @@ def test_repair(first):
     feedback = json.loads(script.history[1][-1]["content"])
     assert feedback["retry"] and "column" in feedback["hint"]
     assert script.history[2][-1]["content"] == "total=42"
-    assert not script.offers[-1]
+    assert script.offers[-1] == ["analyze_table"]       # a comparison may need a second figure
 
 
 def test_duplicate_and_second_failure():
@@ -72,10 +72,13 @@ def test_duplicate_and_second_failure():
     assert run(Script([GOOD, GOOD]), name="make_file") == [{"column": "Amount"}]
 
 
-def test_looking_up_the_columns_is_not_the_second_attempt():
-    """After a wrong name the 4B looked at the columns, and then could not ask for the figure any more."""
-    script = Script([BAD], ['{"column":"Amount","operation":"describe"}'], [GOOD])
-    assert run(script) == [{"column": "bad"}, {"column": "Amount", "operation": "describe"}, {"column": "Amount"}] and script.offers[2]
+def test_a_changed_call_that_works_keeps_the_tool():
+    """After one wrong name the 4B looked at the columns, or asked for the first of two figures, and then could not go on."""
+    look, second = '{"column":"Amount","operation":"describe"}', '{"column":"Amount","where":"Year = 2026"}'
+    for then in (look, second):
+        script = Script([BAD], [then], [GOOD])
+        assert run(script) == [{"column": "bad"}, json.loads(then), {"column": "Amount"}] and script.offers[2] and not script.offers[-1]
+    assert run(Script([BAD], [second, GOOD])) == [{"column": "bad"}, json.loads(second), {"column": "Amount"}]
     assert run(Script([BAD], ['{"column":"bad","operation":"describe"}'], [GOOD]))[-1]["operation"] == "describe"
 
 

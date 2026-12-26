@@ -48,7 +48,7 @@ HEADER, COLUMN = "header", "column"     # become the file's real headers, and th
 # The same actions as people type them without accents, which a small model does not always recognise.
 VIETNAMESE = {
     "remove_empty_rows": "xoa dong trong", "remove_duplicate_rows": "xoa dong trung", "sort_rows": "sap xep",
-    "keep_rows": "loc", "color_cells": "to mau o", "add_calculated_column": "them cot tinh toan",
+    "keep_rows": "loc", "drop_rows": "xoa, bo cac dong co", "color_cells": "to mau o", "add_calculated_column": "them cot tinh toan",
     "add_row": "them dong", "replace_value": "doi chu trong o", "number_format": "dinh dang so, tien, ngay",
     "freeze_header": "co dinh dong dau", "hide_columns": "an cot", "show_columns": "hien lai cot",
     "rename_sheet": "doi ten sheet", "make_chart": "ve bieu do", "replace_words": "thay chu",
@@ -69,6 +69,11 @@ ACTIONS = {
     "keep_rows": Action("filter: save only the rows where a column matches a value", XLSX | {"csv", "tsv"}, "data_filter",
                         {"column": HEADER, "comparison": {"type": "string", "enum": list(COMPARE)}, "value": _text("The value to compare with")},
                         lambda a: {"column": a["column"], "operation": COMPARE[a["comparison"]], "value": a["value"]}),
+    # Its own action, because small models forget to turn the comparison round, and then save the rows that should go.
+    "drop_rows": Action("remove or leave out the rows where a column matches a value, and save the others", XLSX | {"csv", "tsv"}, "data_filter",
+                        {"column": HEADER, "comparison": {"type": "string", "enum": list(COMPARE)}, "value": _text("The value of the rows to remove")},
+                        lambda a: {"query": {"kind": "filter", "exclude": True, "filters": [
+                            {"column": a["column"], "operator": COMPARE[a["comparison"]], "value": a["value"]}]}}),
     "color_cells": Action("color or highlight the cells that match a value", XLSX, "excel_batch",
                           {"column": {"optional": HEADER}, "comparison": {"type": "string", "enum": list(COMPARE)},
                            "value": _text("The value to compare with"), "color": {"type": "string", "enum": list(COLORS)}},
@@ -119,7 +124,7 @@ ACTIONS = {
 # Words for a change. Accents tell Vietnamese words apart (nối is join, nói is say; to is also an English word),
 # so words typed without them count only in phrases that leave no doubt.
 _EDIT = (
-    r"get rid of|remove|delete|drop|take (?:out|away)|cut|clean(?: up)?|sort|in order of|arrange|re-?order|"
+    r"get rid of|remove|delete|drop|take (?:out|away)|exclude|omit|discard|(?:leave|filter|throw|strip) out|skip|cut|clean(?: up)?|sort|in order of|arrange|re-?order|"
     r"rename|retitle|call (?:the|this|it|sheet)|hide|unhide|colou?r|highlight|shade|mark|paint|flag|add(?! up)|insert|append|"
     r"change|replace|swap|convert|format|merge|join|combine|stick|glue|staple|split|separate|"
     r"(?:should|must) (?:be|stay|look|say|read|have|start|end|not)|black out|blank out|redact|censor|anonymi[sz]e|annotate|translate|zip|compress|bundle|freeze|scan(?:ned)?|"
