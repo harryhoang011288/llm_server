@@ -254,6 +254,8 @@ class Lookup:
     def __init__(self, db, tables, args, ctx):
         self.db, self.args, self.ctx, self.notes = db, args, ctx, []
         self.dots = vietnamese(getattr(ctx, "typed_text", ""))
+        if args["operation"] in ("top", "total") and args.get("by") not in (None, ""):     # the best products, not the largest line of a bill
+            self.args = args = {**args, "operation": "group"}
         self.source = source = Source(pick(tables, args.get("table")), tables)
         self.select = Select(source)
         self.conditions = []
@@ -409,6 +411,7 @@ class Lookup:
             self.notes.append(f"{self.many(count - filled)} rows have no {self.source.header[i]}")
         what = f"{func} of {self.source.header[i]}" if i is not None else "number of rows"
         self.shares(i)
+        self.bare(func, i)
         return f"{self.head(count)}\n\n{what}: **{self.figure(func, i, value) or 'none'}**"
 
     def shares(self, counted):
@@ -420,6 +423,11 @@ class Lookup:
             if len(rows) > 1:
                 self.notes.append(f"by {self.source.header[i]} these are " + ", ".join(f"{self.many(n)} {self.say(k) or '(empty)'}" for k, n in rows)
                                   + ". If only some of them are meant, add that to where")
+
+    def bare(self, func, i):
+        """Says that an amount has no currency. The 4B puts a $ in front of it otherwise."""
+        if func in ("sum", "average", "min", "max") and self.source.fields[i].column.type in ("decimal", "numeric", "money", "smallmoney"):
+            self.notes.append("amounts of money have no currency here, so write them without a sign such as $")
 
     def figure(self, func, i, value):
         column = self.source.fields[i].column if i is not None and func in ("min", "max") else None
@@ -459,6 +467,7 @@ class Lookup:
         if self.file:
             self.save([title, what, counted], [[name(r[0]), cell_of(r[1]), r[2]] for r in rows], groups)
         self.cut_off(by, period)
+        self.bare(func, i)
         # How many rows is said once, and not for the lines of bills: small models take 370 lines for 370 bills.
         lines = any(self.source.by_id[link.table].links for link in self.source.table.links)
         width = 2 if i is None or lines and func != "average" else 3

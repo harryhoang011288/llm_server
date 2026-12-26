@@ -286,6 +286,17 @@ def test_a_period_is_not_dropped():
     assert looked_up(operation="top", table="Orders", column="Total", period="year", where="OrderDate = 2026")
 
 
+@pytest.mark.parametrize("operation", ["top", "total"])
+def test_the_best_of_a_group_is_a_group(operation):
+    """Asked for the product that sells best, the 4B wrote top with by, and got the largest single line."""
+    assert "GROUP BY k ORDER BY f DESC" in looked_up(operation=operation, table="Orders", by="CustomerId", column="Total", limit=1)[2][0]
+
+
+def test_an_amount_has_no_currency():
+    assert "without a sign such as $" in looked_up(operation="total", table="Orders", column="Total")[1]
+    assert "sign" not in looked_up(operation="total", table="Orders", column="OrderDate", function="max")[1] + looked_up(operation="total", table="Orders")[1]
+
+
 def test_a_year_alone_is_a_filter_on_the_date():
     lookup = looked_up(operation="total", table="Orders", where="2026")[0]
     assert [(lookup.source.header[c[0]], c[1]) for c in lookup.conditions][0][0] == "OrderDate"
