@@ -1,15 +1,15 @@
 # llm_server
 
-**[Installation guide](INSTALL.md)** · [Changes](CHANGELOG.md) · [Technical reference](TECHNICAL.md) · [Download v1.0.0](https://github.com/harryhoang011288/llm_server/releases/tag/v1.0.0)
+**[Installation guide](INSTALL.md)** · [Changes](CHANGELOG.md) · [Technical reference](TECHNICAL.md) · [Download v1.1.0](https://github.com/harryhoang011288/llm_server/releases/tag/v1.1.0)
 
-> **Which build are you using?** This guide covers current source. The [v1.0.0 guide](https://github.com/harryhoang011288/llm_server/blob/v1.0.0/README.md) matches the published installers. Both builds report version 1.0.0. Current source includes Office MCP and answer plans and uses **data format 2**. [Back up before upgrading](INSTALL.md#updates-and-recovery).
+> **Upgrading from [v1.0.0](https://github.com/harryhoang011288/llm_server/blob/v1.0.0/README.md)?** [Back up first](INSTALL.md#updates-and-recovery). Version 1.1.0 uses **data format 2**. The first write converts each legacy chat. Returning to format 1 requires a pre-upgrade backup.
 
 A self-hosted LLM server for a machine with an NVIDIA GPU, or just a CPU. The main target is a
 **cloud GPU VM running Windows Server**, reached by everyone at a public HTTPS address; it also
 installs on a **Windows 10/11 PC** (built and tuned for an 8 GB RTX 3070) and on **Linux**
 (Ubuntu 22.04/24.04, as a server with systemd services or for one user). Without an NVIDIA GPU it
 runs on the processor (**CPU mode**, slower). It runs the official llama.cpp server as its engine
-and installs from a single script. The examples below use the v1.0.0 release filenames.
+and installs from a single script. The examples below use the v1.1.0 release filenames.
 [Verify the download](INSTALL.md#download-and-verify) before running it.
 
 - **OpenAI- and Ollama-compatible API** with streaming, images, embeddings, per-app keys
@@ -35,7 +35,7 @@ and installs from a single script. The examples below use the v1.0.0 release fil
   certificates, a separate data disk, daily backups, and model settings picked from the GPU's memory
   (or, in CPU mode, from RAM and cores)
 
-> **Status:** v1.0.0 released. On Linux, the installer, the real llama.cpp CPU engine, Caddy HTTPS,
+> **Test coverage** — On Linux, the installer, the real llama.cpp CPU engine, Caddy HTTPS,
 > the real Qwen3.5 4B with its vision file and the real embedding model, accounts, knowledge base,
 > tool calls, backups and restore have been run end to end (in a container without systemd or a GPU). GitHub Actions also tested CPU installations and upgrades on Windows Server and Ubuntu with systemd. Windows desktop, NVIDIA hardware and production certificates still need field validation.
 > Report problems with the files in the `logs` folder (`%LOCALAPPDATA%\LLMServer\logs` on a PC,
@@ -186,8 +186,8 @@ no-login admin access.
    for certificate checks and the redirect to HTTPS), and **Remote Desktop (3389) only from your
    own IP**. Keep ports 8000, 8001 and 8002 closed to external traffic. The installer doesn't change the
    cloud firewall.
-4. **Install.** Copy `llm-server-v1.0.0.ps1` to the VM, open PowerShell **as administrator**, and run:
-   `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\llm-server-v1.0.0.ps1 -ServerMode -Domain chat.example.com -DataDir D:\LLMData`
+4. **Install.** Copy `llm-server-v1.1.0.ps1` to the VM, open PowerShell **as administrator**, and run:
+   `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\llm-server-v1.1.0.ps1 -ServerMode -Domain chat.example.com -DataDir D:\LLMData`
    It asks you to choose the **admin password** (at least 12 characters).
 5. **First sign-in.** Open `https://chat.example.com` and sign in as **admin**. The first visit
    can take a minute while the certificate is issued. Add people under **Settings > Users** and
@@ -260,7 +260,7 @@ Models panel shows RAM instead of GPU memory, and "fits" means "fits in RAM".
 
 ## Linux (Ubuntu 22.04 / 24.04)
 
-The release file is `llm-server-v1.0.0.sh`; the [newest build](https://github.com/harryhoang011288/llm_server/releases/tag/newest) of main is `install.sh`. It uses the system's
+The release file is `llm-server-v1.1.0.sh`; the [newest build](https://github.com/harryhoang011288/llm_server/releases/tag/newest) of main is `install.sh`. It uses the system's
 Python (3.10+; it installs `python3-venv` itself in server mode), the official llama.cpp build
 for Linux (the CUDA 12 or 13 build with an NVIDIA driver, chosen by the driver version, else the
 CPU build), and the same model presets. There's no tray icon on Linux.
@@ -268,7 +268,7 @@ CPU build), and the same model presets. There's no tray icon on Linux.
 **For your own account** (no root needed):
 
 ```bash
-bash ./llm-server-v1.0.0.sh                       # installs to ~/.local/share/llm-server, chat at http://127.0.0.1:8000
+bash ./llm-server-v1.1.0.sh                       # installs to ~/.local/share/llm-server, chat at http://127.0.0.1:8000
 ```
 
 It creates a systemd **user** service `llm-server` that starts when you log in (to keep it running
@@ -283,7 +283,7 @@ background; `run.sh`, `stop.sh`, `set-password.sh`, `measure.sh` and `uninstall.
 3. Cloud firewall: allow inbound **TCP 80 and 443**, and **SSH (22) only from your own IP**.
    The installer opens 80/443 in `ufw` if ufw is on.
 4. Install:
-   `sudo bash ./llm-server-v1.0.0.sh --server-mode --domain chat.example.com --data-dir /srv/llm-data`
+   `sudo bash ./llm-server-v1.1.0.sh --server-mode --domain chat.example.com --data-dir /srv/llm-data`
    It asks for the **admin password** (12+ characters; or pass `--password`, or set `LLM_PASSWORD`).
 5. Open `https://chat.example.com` and sign in as **admin**.
 
@@ -308,7 +308,7 @@ Linux installer options: `--install-dir`, `--data-dir`, `--port`, `--ctx`, `--pa
 `--engine-tag bNNNN`, `--engine-file <llama.cpp .tar.gz>`; server mode: `--server-mode`, `--domain`,
 `--acme-email`, `--tls-internal` (Caddy's own certificate authority, for testing or a private network),
 `--proxy-port`, `--caddy-version`, `--caddy-file`, `--no-systemd`. `--check-only` only checks the machine (disk space,
-ports, downloads, folders) and changes nothing; every other run keeps a log in `<data>/logs/install.log`. `bash ./llm-server-v1.0.0.sh --help` lists them.
+ports, downloads, folders) and changes nothing; every other run keeps a log in `<data>/logs/install.log`. `bash ./llm-server-v1.1.0.sh --help` lists them.
 The installers use a tested llama.cpp release and check its download. `--engine-tag` (Windows:
 `-EngineTag`) chooses another release, which is not checked; an engine that is already newer is kept.
 Caddy's latest release comes from GitHub's API or, if that is rate limited, the "latest release"
@@ -319,9 +319,9 @@ In a container without systemd, server mode writes the units but starts the same
 
 ## Windows one-file installer (NVIDIA GPU)
 
-This is PC mode. The release file is `llm-server-v1.0.0.ps1`; the [newest build](https://github.com/harryhoang011288/llm_server/releases/tag/newest) of main is `install.ps1`. It installs Python if needed, the server, the llama.cpp CUDA or CPU engine and a model picked for your hardware. It also adds shortcuts, starts the server at login, and includes an uninstaller. It doesn't need admin rights.
+This is PC mode. The release file is `llm-server-v1.1.0.ps1`; the [newest build](https://github.com/harryhoang011288/llm_server/releases/tag/newest) of main is `install.ps1`. It installs Python if needed, the server, the llama.cpp CUDA or CPU engine and a model picked for your hardware. It also adds shortcuts, starts the server at login, and includes an uninstaller. It doesn't need admin rights.
 
-1. Right-click `llm-server-v1.0.0.ps1` and choose **Run with PowerShell**. From a terminal, you can instead run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\llm-server-v1.0.0.ps1`.
+1. Right-click `llm-server-v1.1.0.ps1` and choose **Run with PowerShell**. From a terminal, you can instead run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\llm-server-v1.1.0.ps1`.
 2. Wait for the downloads: about 0.4 GB for the engine and 5–6 GB for the model.
 3. The chat page opens at http://127.0.0.1:8000. Later, open it with the **LLM Chat** desktop shortcut.
 

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Source** | Current main after [v1.0.0](CHANGELOG.md). Both report `VERSION` 1.0.0. Main uses `DATA_FORMAT` 2 and the tag uses 1. See [upgrade and recovery](INSTALL.md#updates-and-recovery). |
+| **Source** | [v1.1.0](CHANGELOG.md) uses `DATA_FORMAT` 2. The v1.0.0 release used format 1. See [upgrade and recovery](INSTALL.md#updates-and-recovery). |
 | **Target** | Main: Windows Server cloud GPU VM at a public HTTPS address (server mode). Also: Windows 10/11 PC with an NVIDIA GPU (PC mode, tuned for an 8 GB RTX 3070); Linux (Ubuntu 22.04/24.04) server or desktop; CPU-only machines on both systems |
 | **Language** | Python 3.10+, vanilla JavaScript, Windows PowerShell 5.1, bash 5 |
 | **Verification** | [Section 20](#20-known-limitations) says what hasn't been tried on real hardware. Sections 22 and 24–26 hold measurements. The workflows under `.github/workflows/` install both systems for real. |

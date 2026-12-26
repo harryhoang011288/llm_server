@@ -1,6 +1,6 @@
 # LLM Server installation guide
 
-Install **v1.0.0** from the [GitHub release](https://github.com/harryhoang011288/llm_server/releases/tag/v1.0.0). Choose desktop mode for your own account or server mode for a shared HTTPS site. Both support CPU-only and NVIDIA systems.
+Install **v1.1.0** from the [GitHub release](https://github.com/harryhoang011288/llm_server/releases/tag/v1.1.0). Choose desktop mode for your own account or server mode for a shared HTTPS site. Both support CPU-only and NVIDIA systems.
 
 | Target | Run as | First visit |
 | --- | --- | --- |
@@ -9,7 +9,7 @@ Install **v1.0.0** from the [GitHub release](https://github.com/harryhoang011288
 | [Windows Server 2019, 2022 or 2025](#windows-server) | Administrator | Your HTTPS domain |
 | [Ubuntu server](#ubuntu-server) | Root via sudo | Your HTTPS domain |
 
-For everything merged since, download [install.ps1](https://github.com/harryhoang011288/llm_server/releases/download/newest/install.ps1) (Windows) or [install.sh](https://github.com/harryhoang011288/llm_server/releases/download/newest/install.sh) (Linux) from the [newest build](https://github.com/harryhoang011288/llm_server/releases/tag/newest), and use that name in place of the release filename below. GitHub replaces it after each merge whose checks pass, with its own [SHA256SUMS](https://github.com/harryhoang011288/llm_server/releases/download/newest/SHA256SUMS). See [changes since v1.0.0](CHANGELOG.md#unreleased).
+For everything merged since, download [install.ps1](https://github.com/harryhoang011288/llm_server/releases/download/newest/install.ps1) (Windows) or [install.sh](https://github.com/harryhoang011288/llm_server/releases/download/newest/install.sh) (Linux) from the [newest build](https://github.com/harryhoang011288/llm_server/releases/tag/newest), and use that name in place of the release filename below. GitHub replaces it after each merge whose checks pass, with its own [SHA256SUMS](https://github.com/harryhoang011288/llm_server/releases/download/newest/SHA256SUMS). See [changes since v1.1.0](CHANGELOG.md#unreleased).
 
 Already installed? Read [Updates and recovery](#updates-and-recovery) before running an installer.
 
@@ -17,30 +17,30 @@ Already installed? Read [Updates and recovery](#updates-and-recovery) before run
 
 Download **one** installer and open a terminal in the folder where you saved it. No GitHub account or repository checkout is needed.
 
-- [Windows x64 installer](https://github.com/harryhoang011288/llm_server/releases/download/v1.0.0/llm-server-v1.0.0.ps1)
-- [Linux installer](https://github.com/harryhoang011288/llm_server/releases/download/v1.0.0/llm-server-v1.0.0.sh)
-- [SHA256SUMS for both files](https://github.com/harryhoang011288/llm_server/releases/download/v1.0.0/SHA256SUMS)
+- [Windows x64 installer](https://github.com/harryhoang011288/llm_server/releases/download/v1.1.0/llm-server-v1.1.0.ps1)
+- [Linux installer](https://github.com/harryhoang011288/llm_server/releases/download/v1.1.0/llm-server-v1.1.0.sh)
+- [SHA256SUMS for both files](https://github.com/harryhoang011288/llm_server/releases/download/v1.1.0/SHA256SUMS)
 
-Verify the downloaded file on the machine where you will run it. **Stop if verification fails.** These hashes apply only to the published v1.0.0 assets.
+Verify the downloaded file on the machine where you will run it. **Stop if verification fails.** These hashes apply only to the published v1.1.0 assets.
 
 **Windows PowerShell 5.1**
 
 ```powershell
-$expected = '71442c9067a381249b1d5c49edd7cf6fb74003bcfddb936f7f7dc2d3f76ccfd2'
-$actual = (Get-FileHash -Algorithm SHA256 -LiteralPath .\llm-server-v1.0.0.ps1).Hash
+$expected = '289613fae9a313e5d3fbe41dc5d988fbd02b19fcb395f262f680669e36e2390c'
+$actual = (Get-FileHash -Algorithm SHA256 -LiteralPath .\llm-server-v1.1.0.ps1).Hash
 if ($actual -ne $expected) { throw 'Installer checksum mismatch. Stop and download again.' }
 ```
 
 **Ubuntu**
 
 ```bash
-echo 'e8191452fa67f07c5cc0cefe00e8a16a9f803ee8a4dc12fe265ff35afd529911  llm-server-v1.0.0.sh' | sha256sum -c -
+echo 'd5605b86061100268b05938315ba9305582e406ee083f0dd9b6ac165f97e8c09  llm-server-v1.1.0.sh' | sha256sum -c -
 ```
 
 ## Before you run the script
 
-- Allow internet access for the engine, Python packages and model downloads. Reserve space for several gigabytes of model files plus logs and backups. Larger presets need more space. The newest build checks the disk space, ports, folders and downloads first and changes nothing if something is wrong. Add `-CheckOnly` (Windows) or `--check-only` (Linux) to run only these checks.
-- For NVIDIA acceleration, run `nvidia-smi` first. The v1.0.0 installers check for driver major version 528 or newer on Windows and 525 or newer on Linux. With no NVIDIA tools, the installers select CPU mode. To force CPU mode, append `-Cpu` on Windows or `--cpu` on Linux.
+- Allow internet access for the engine, Python packages and model downloads. Reserve space for several gigabytes of model files plus logs and backups. Larger presets need more space. The installer checks the disk space, ports, folders and downloads first and changes nothing if something is wrong. Add `-CheckOnly` (Windows) or `--check-only` (Linux) to run only these checks.
+- For NVIDIA acceleration, run `nvidia-smi` first. The v1.1.0 installers check for driver major version 528 or newer on Windows and 525 or newer on Linux. With no NVIDIA tools, the installers select CPU mode. To force CPU mode, append `-Cpu` on Windows or `--cpu` on Linux.
 - On Ubuntu, use Python 3.10+ with virtual environment support. If prerequisites are missing, run the following once. Server mode can install Python and venv through apt.
 
 ```bash
@@ -53,17 +53,19 @@ sudo apt-get install -y python3 python3-venv curl tar coreutils
 Run in a regular PowerShell window. The installer sets up Python if needed, the engine, a model, the tray app and shortcuts.
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\llm-server-v1.0.0.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\llm-server-v1.1.0.ps1
 ```
 
 Open [local chat](http://127.0.0.1:8000) or use **LLM Chat** in the Start menu. The default installation and data folder is `%LOCALAPPDATA%\LLMServer`. Continue to [Verify the installation](#verify-the-installation).
+
+To share a desktop installation, set an admin password first. Open **Settings → Connect an app** on the server PC. Use **Allow home network access** for HTTP on a trusted LAN, or **Allow Tailscale access** for private HTTPS. [Tailscale setup](README.md#phone-access-tailscale--password) includes a QR code for your phone. You can keep LAN access off while using Tailscale.
 
 ## Ubuntu desktop
 
 Run as your own user, without sudo.
 
 ```bash
-bash ./llm-server-v1.0.0.sh
+bash ./llm-server-v1.1.0.sh
 ```
 
 Open [local chat](http://127.0.0.1:8000). The default folder is `~/.local/share/llm-server` or `$XDG_DATA_HOME/llm-server` when set. Check the user service with `systemctl --user status llm-server`. Without systemd, use `run.sh` and `stop.sh` in the installation folder. Continue to [Verify the installation](#verify-the-installation).
@@ -79,7 +81,7 @@ Use a persistent data directory outside the program folder. Replace the example 
 Open PowerShell **as Administrator** in the download folder. Confirm that the example drive is persistent. Some VMs use D: for temporary storage.
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\llm-server-v1.0.0.ps1 -ServerMode -Domain chat.example.com -DataDir 'D:\LLMData'
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\llm-server-v1.1.0.ps1 -ServerMode -Domain chat.example.com -DataDir 'D:\LLMData'
 Get-Service LLMServer, LLMCaddy
 ```
 
@@ -90,7 +92,7 @@ The default program folder is `%SystemDrive%\LLMServer`. Omitting `-DataDir` on 
 Use Ubuntu 22.04 or 24.04 with systemd for automatic startup and service recovery.
 
 ```bash
-sudo bash ./llm-server-v1.0.0.sh --server-mode --domain chat.example.com --data-dir /srv/llm-data
+sudo bash ./llm-server-v1.1.0.sh --server-mode --domain chat.example.com --data-dir /srv/llm-data
 systemctl status llm-server llm-caddy
 ```
 
@@ -98,16 +100,16 @@ The default program folder is `/opt/llm-server`. Omitting `--data-dir` on a new 
 
 ## Verify the installation
 
-1. Wait for the model to load. On the host, run `Invoke-RestMethod http://127.0.0.1:8000/health` in PowerShell or `curl -fsS http://127.0.0.1:8000/health` on Ubuntu. Expect `status` to be `ok` and `app_version` to be `1.0.0`. Substitute your configured port if different.
+1. Wait for the model to load. On the host, run `Invoke-RestMethod http://127.0.0.1:8000/health` in PowerShell or `curl -fsS http://127.0.0.1:8000/health` on Ubuntu. Expect `status` to be `ok` and `app_version` to be `1.1.0`. Substitute your configured port if different.
 2. Open local chat on a desktop. For server mode, open your HTTPS address from another device, check that the certificate is valid and sign in as **admin**.
 3. Send a short message and confirm that a reply streams. Run **Settings → Self-check** to inspect the model, engine, storage and backups.
-4. For a shared installation, add members under **Settings → Users**, with a [role](README.md#users-and-limits) if several need the same access. For Excel workflows, enable the desired [office tools](README.md#tools), grant member access and attach a sample workbook. Current web chat offers permitted tools automatically. On v1.0.0, turn on **Tools** in chat.
+4. For a shared installation, add members under **Settings → Users**, with a [role](README.md#users-and-limits) if several need the same access. For Excel workflows, enable the desired [office tools](README.md#tools), grant member access and attach a sample workbook. Web chat offers permitted tools automatically.
 
 ## Troubleshooting
 
 | Symptom | What to check |
 | --- | --- |
-| The installer stops with an error | Read `logs/install.log` in the data folder. If it stopped at the first checks, its last line names the log. (Newest build, not v1.0.0.) |
+| The installer stops with an error | Read `logs/install.log` in the data folder. If it stopped at the first checks, its last line names the log. |
 | Ubuntu reports missing venv or ensurepip | Install the prerequisites above. If using a different Python version, install its matching venv package. |
 | Model fails to load or memory runs low | Check **Self-check** and the data folder's `logs`. Choose a smaller model or reduce context and parallelism. On first install, `-NoVision -NoDraft` or `--no-vision --no-draft` skips optional downloads. |
 | Local chat fails | Check the service or tray, configured port and logs. On Ubuntu server use `sudo journalctl -u llm-server -u llm-caddy -n 100`. |
@@ -117,7 +119,7 @@ See the [Windows options](README.md#windows-one-file-installer-nvidia-gpu), [Lin
 
 ## Updates and recovery
 
-**Moving from v1.0.0 to current source** changes the data format from 1 to 2 even though both report `app_version` 1.0.0. Check `app/DATA_FORMAT` in the installation folder. The first write converts each legacy chat. To go back, restore the verified pre-upgrade backup into a separate format 1 installation. Application rollback cannot reverse this conversion. Keep the format 2 data separately to preserve later changes.
+**Before upgrading from the v1.0.0 release, back up your data and configuration.** Version 1.1.0 uses format 2. Some development builds already use format 2 and report version 1.0.0. Check `app/DATA_FORMAT` in the installation folder. The first write converts each legacy chat. To go back, restore the verified pre-upgrade backup into a separate format 1 installation. Application rollback cannot reverse this conversion. Keep the format 2 data separately to preserve later changes.
 
 For a busy installation, pause new submissions upstream before upgrading. Wait for `/health` to
 show `status=ok`, `active=0` and `waiting=0`, including any running tools and background work.
