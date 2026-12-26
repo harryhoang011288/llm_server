@@ -142,13 +142,17 @@ def _fit(content, ctx, messages, tools, max_tokens, waiting):
 
 def _fitted(backend, prompt, cancel, sent, policy, **opts):
     """Streams a reply. If the prompt is too long, it runs again with shorter tool results, the longest first.
-    Results the app itself `sent` stay as they are. A tool call that reaches the limit runs again once with more room."""
-    spent = {}
+    Results the app itself `sent` stay as they are. A tool call that reaches the limit runs again once with more room.
+    What the model says before its call is shown only the first time."""
+    spent, shown, held = {}, False, None
     for attempt in range(3):
         calls, stats = None, {}
         try:
             for piece in backend.stream(prompt, cancel, **opts):
-                if isinstance(piece, str):
+                if isinstance(piece, str) and held is not None:
+                    held.append(piece)
+                elif isinstance(piece, str):
+                    shown = True
                     yield piece
                 elif piece.get("tool_calls"):
                     calls = piece
@@ -158,7 +162,10 @@ def _fitted(backend, prompt, cancel, sent, policy, **opts):
             if (calls and stats.get("finish_reason") == "length" and not cancel.is_set() and attempt < 2
                     and (room := more_room(backend, stats, opts.get("max_tokens") or 512, policy))):
                 opts["max_tokens"], policy = room, None
+                held = [] if shown else None
                 continue
+            if held and not calls:  # it answers in the chat instead
+                yield "\n\n" + "".join(held)
             if calls:
                 yield calls
             if stats:

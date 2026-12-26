@@ -1,12 +1,15 @@
 """A file that is longer than the limit for one reply. The engine stops in the middle of the tool call then."""
 import io
 import json
+import threading
+from types import SimpleNamespace
 
 import docx
 import pytest
 
 from conftest import FAKE_ENGINE
 from llmserver.tool_contract import CutOff
+from llmserver.tool_loop import _fitted
 from test_office_chat import done
 from test_office_split import PAGE
 
@@ -58,3 +61,16 @@ def test_an_app_learns_that_its_call_was_cut(server):
         {"role": "user", "content": "tool:save_note " + CALL}]))
     assert r.status_code == 200
     assert r.json()["choices"][0]["finish_reason"] == "length" and "tool_calls" not in r.json()["choices"][0]["message"]
+
+
+@pytest.mark.parametrize("second, text", [
+    (["I'll write ", "the file.", {"tool_calls": [{"id": "2"}]}], "I'll write the file."),
+    (["It is too long for a file."], "I'll write the file.\n\nIt is too long for a file.")])
+def test_what_comes_before_the_call_is_shown_once(second, text):
+    """The model starts its reply from the beginning when a cut call runs again, so the chat showed that sentence twice."""
+    tries = [["I'll write the file.", {"tool_calls": [{"id": "1"}]}, {"finish_reason": "length"}],
+             [*second, {"finish_reason": "stop"}]]
+    engine = SimpleNamespace(ctx=16384, stream=lambda prompt, cancel, **opts: iter(tries.pop(0)))
+    out = list(_fitted(engine, [], threading.Event(), set(), SimpleNamespace(continuations=2), max_tokens=512))
+    assert "".join(p for p in out if isinstance(p, str)) == text and not tries
+    assert [p["tool_calls"] for p in out if isinstance(p, dict) and "tool_calls" in p] == [p["tool_calls"] for p in second if "tool_calls" in p]
