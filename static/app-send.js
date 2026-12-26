@@ -23,13 +23,18 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
   const review = !reconnect && !recovery && !cont && planning !== "fast" && $("reviewPlan").checked;
   const m = cont || { role: "assistant", createdAt: Date.now(), answer: "", reasoning: null, stats: null };
   const base = cont ? { answer: m.answer, completion: (m.stats && m.stats.completion) || 0 } : null;
+  // Retry and plan recovery replace a turn. Keep the answer if the new request never gets going.
+  const last = chat.messages.at(-1);
+  const previous = !cont && !reconnect && last?.role === "assistant" ? last : null;
+  if (last?.role === "user") delete last._planCancelled;
+  if (previous && reading?.message === previous) stopReading();
   if (reconnect) {
     m.runId = m.messageId = m.backgroundRun = reconnect;
-    m.approved = chat.messages.at(-1).approved;
-    m.useSpecialists = chat.messages.at(-1).useSpecialists;
+    m.approved = last.approved;
+    m.useSpecialists = last.useSpecialists;
     chat.messages[chat.messages.length - 1] = m;
-  } else if (recovery) {
-    m.approved = recovery.previous.approved;
+  } else if (previous) {
+    if (recovery) m.approved = previous.approved;
     chat.messages[chat.messages.length - 1] = m;
   } else if (!cont) chat.messages.push(m);
   if (cont) taskProgress.answering(m);
@@ -76,7 +81,10 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
     }
     if (chat === current && controller === active) {
       respectScroll();
-      $("messages").lastElementChild?._update?.(true, p.thinking);
+      // Upload errors for the next message can appear below the live reply.
+      let reply = $("messages").lastElementChild;
+      while (reply?.classList.contains("error")) reply = reply.previousElementSibling;
+      reply?._update?.(true, p.thinking);
       scrollDown();
       followedTop = viewport.scrollTop;
     }
@@ -140,7 +148,7 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
       replyStatus("Waiting for approval");
       const edited = await taskProgress.review(preview, active.signal);
       if (!edited || active.signal.aborted || controller !== active || chat !== current) {
-        if (chat === current && controller === active) replyStatus("Plan cancelled");
+        if (!edited && !active.signal.aborted && last?.role === "user") last._planCancelled = true;
         return;
       }
       request.approved_plan = edited;
@@ -321,7 +329,7 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
         total: (usage && usage.total_tokens) || null,
       };
     }
-    if (!durable && recovery && !m.planId && !raw) chat.messages[chat.messages.indexOf(m)] = recovery.previous;
+    if (!durable && previous && !m.planId && !raw) chat.messages[chat.messages.indexOf(m)] = previous;
     else if (!durable && !raw && !base && !m.progress && !m.backgroundRun) chat.messages.splice(chat.messages.indexOf(m), 1);  // drop an empty reply
     if (controller !== active) { if (!durable) await save(chat); return; }
     controller = null;
@@ -332,12 +340,16 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
       renderMessages();
       if (raw) updateMeter(m.stats);
       if (raw && !active.signal.aborted && !failed && $("autoRead").checked && m.answer) toggleRead(m);
-      if (failed) showError(failed, !m.backgroundRun);
-      if (followReply) $("input").focus({ preventScroll: true });
+      if (failed) showError(failed, !m.runId);
+      if (followReply && [document.body, $("send")].includes(document.activeElement)) $("input").focus({ preventScroll: true });
     }
     setBusy(false);
     if (!durable && !store.get(pendingKey, "")) await save(chat);
   }
+}
+
+function suggestedTitle(message) {
+  return shorten((message.text || message.files?.[0]?.name || "Image").replace(/\s+/g, " "), 48);
 }
 
 function sendMessage() {
@@ -346,12 +358,24 @@ function sendMessage() {
   const text = $("input").value.trim();
   if (!text && !pendingImages.length && !pendingFiles.length) return;
   if (!current) newChat();
-  $("input").value = ""; saveDraft(); autoGrow();
+  const message = { role: "user", createdAt: Date.now(), text, images: pendingImages, files: pendingFiles };
+  // Follow changes to the first question only while the chat still has its automatic title.
+  if (!current.messages.length || (messageEdit?.index === 0 && current.title === suggestedTitle(current.messages[0])))
+    current.title = suggestedTitle(message);
+  if (messageEdit) {
+    const i = messageEdit.index;
+    if (reading && current.messages.indexOf(reading.message) >= i) stopReading();
+    current.messages.splice(i);
+    if (current.memory && current.memory.upto >= i) delete current.memory;
+    endEdit();
+  } else {
+    $("input").value = ""; saveDraft();
+    pendingImages = []; pendingFiles = [];
+  }
+  autoGrow();
+  renderAttachments();
   followLatest();
-  current.messages.push({ role: "user", createdAt: Date.now(), text, images: pendingImages.slice(), files: pendingFiles.slice() });
-  if (current.title === "New chat")
-    current.title = shorten((text || (pendingFiles[0] && pendingFiles[0].name) || "Image").replace(/\s+/g, " "), 48);
-  pendingImages = []; pendingFiles = []; renderAttachments();
+  current.messages.push(message);
   const chat = current;
   const prep = controller = new AbortController();
   setBusy(true);
@@ -370,7 +394,6 @@ function continueLast(m) {
   if (!m.answer) {
     // Cut off while still thinking: there's no answer to continue, so try again with more room.
     const more = Math.min((parseInt($("maxTokens").value) || 4096) * 2, 32768);
-    current.messages.pop();
     generate(null, more);
     return;
   }
@@ -378,23 +401,48 @@ function continueLast(m) {
 }
 
 function retry() {
-  if (controller) return;
-  if (current.messages.length && current.messages[current.messages.length - 1].role === "assistant") current.messages.pop();
+  if (controller || messageEdit) return;
   generate();
 }
 
 function editLast() {
-  if (controller) return;
+  if (controller || messageEdit) return;
   const i = lastIndex("user");
   if (i < 0) return;
+  if (pendingFiles.some(f => f.loading)) return say("Wait for the attachments to finish loading before editing.");
+  cancelListening();
+  saveDraft();
+  messageEdit = { index: i, draft: $("input").value, images: pendingImages, files: pendingFiles };
   const m = current.messages[i];
-  current.messages.splice(i);
-  if (current.memory && current.memory.upto >= i) delete current.memory;  // summary covered edited part
-  $("input").value = m.text; autoGrow(); saveDraft();
+  $("editBar").hidden = false;
+  $("input").setAttribute("aria-describedby", "editLabel");
+  $("send").title = "Resend edited message (Enter)";
+  $("input").value = m.text; autoGrow();
   pendingImages = (m.images || []).slice(); pendingFiles = (m.files || []).slice(); renderAttachments();
-  renderMessages(); save();
+  renderMessages();
   $("input").focus();
 }
+
+function endEdit() {
+  if (!messageEdit) return;
+  $("editBar").hidden = true;
+  $("input").removeAttribute("aria-describedby");
+  $("input").value = messageEdit.draft;
+  pendingImages = messageEdit.images;
+  pendingFiles = messageEdit.files;
+  messageEdit = null;
+}
+
+function cancelEdit() {
+  cancelListening();
+  endEdit();
+  autoGrow();
+  renderAttachments();
+  setBusy(false);
+  renderMessages();
+  $("input").focus();
+}
+$("cancelEdit").onclick = cancelEdit;
 
 function resizeImage(file, max = 1280) {
   return new Promise((res, rej) => {

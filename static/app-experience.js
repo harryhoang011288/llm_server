@@ -62,7 +62,7 @@ function saveDraft() {
   const key = draftKey(current && (current.messages.length ? current.id : "new"));
   if (!key) return;
   try {
-    const text = $("input").value;
+    const text = messageEdit?.draft ?? $("input").value;
     if (text) sessionStorage.setItem(key, text);
     else sessionStorage.removeItem(key);
   } catch {} // Storage may be disabled.
@@ -123,10 +123,17 @@ function codeActions(code) {
 document.addEventListener("keydown", e => {
   if (e.defaultPrevented || e.isComposing || e.repeat || e.altKey || menu || document.querySelector("dialog[open]")) return;
   const key = e.key.toLowerCase();
+  if (key === "escape" && e.target === $("search")) {
+    if (e.target.value) return; // native search clear
+    if (narrow.matches) closeSidebar(); else $("input").focus();
+    e.preventDefault();
+    return;
+  }
   if (key === "escape" && !$("docsPop").hidden) {
     $("docsPop").hidden = true;
     $("docs").focus();
   } else if (key === "escape" && $("sidebar").classList.contains("open")) closeSidebar();
+  else if (key === "escape" && messageEdit) cancelEdit();
   else if (key === "escape" && controller) controller.abort();
   else if ((e.ctrlKey || e.metaKey) && key === ",") openSettings();
   else if ((e.ctrlKey || e.metaKey) && e.shiftKey && key === "o") newChat();

@@ -21,6 +21,7 @@ const taskProgress = (() => {
     return icon;
   }
   const history = new WeakMap();
+  const expandedSteps = new WeakSet();
   const running = row => row.state === "active" || row.state === "retrying";
   const available = row => running(row) || row.state === "pending";
   const local = tool => ["answer", "prepare", "verify"].includes(tool);
@@ -35,6 +36,8 @@ const taskProgress = (() => {
       add.disabled = !tools.length || rows.children.length >= 8;
       for (const [i, row] of Array.from(rows.children).entries()) {
         row.querySelector("input").setAttribute("aria-label", "Step " + (i + 1));
+        row.querySelector("select")?.setAttribute("aria-label", "Allowed tool for step " + (i + 1));
+        row.querySelector("button")?.setAttribute("aria-label", "Remove tool from step " + (i + 1));
       }
     };
     function insert(label, tool, before = null) {
@@ -45,6 +48,12 @@ const taskProgress = (() => {
       title.placeholder = "Describe this step";
       title.maxLength = 120;
       title.required = true;
+      // Enter in a label must not implicitly approve the plan and start tool calls.
+      title.onkeydown = e => {
+        if (e.key !== "Enter" || e.isComposing) return;
+        e.preventDefault();
+        if (title.reportValidity()) (row.nextElementSibling?.querySelector("input") || $("approvePlan")).focus();
+      };
       title.oninput = () => title.setCustomValidity(!title.value.trim() || title.value.includes("<")
         ? "Enter a plain text label." : "");
       if (local(tool)) {
@@ -53,15 +62,18 @@ const taskProgress = (() => {
         row.append(type, title);
       } else {
         const select = document.createElement("select");
-        select.setAttribute("aria-label", "Allowed tool");
         for (const name of tools) select.add(new Option(human(name), name));
         select.value = tool;
         select.onchange = () => { row.dataset.tool = select.value; };
         const remove = document.createElement("button");
         remove.type = "button";
         remove.textContent = "×";
-        remove.setAttribute("aria-label", "Remove tool");
-        remove.onclick = () => { row.remove(); refresh(); };
+        remove.onclick = () => {
+          const next = row.nextElementSibling || row.previousElementSibling;
+          row.remove();
+          refresh();
+          (next?.querySelector("input") || add).focus();
+        };
         row.append(select, title, remove);
       }
       rows.insertBefore(row, before);
@@ -255,7 +267,7 @@ const taskProgress = (() => {
     }
   }
 
-  function details(m, row) {
+  function details(m, row, label) {
     const event = m.searches?.[row.result];
     const box = document.createElement("details"), title = document.createElement("summary");
     const lines = [];
@@ -320,14 +332,14 @@ const taskProgress = (() => {
     } else if (row.tool === "answer" && m.finish && m.answer) lines.push(shorten(m.answer, 320));
     else if (row.tool === "prepare" && row.state === "done") lines.push("Request reviewed. Work started.");
     const controls = [];
-    if (m.planId && row.id && m === current?.messages.at(-1) && (m._pause || !controller)
+    if (m.planId && row.id && !messageEdit && m === current?.messages.at(-1) && (m._pause || !controller)
         && m.progress.findLast(r => r.id === row.id) === row) {
       const add = (text, action) => controls.push(btn(text, () => changePlan(m, action, row)));
       if (running(row) && m._pause) add("Pause here", "pause");
       if (!local(row.tool) && available(row)) add("Cancel step", "cancel");
     }
     if (!lines.length && !controls.length) return null;
-    title.textContent = row.label;
+    title.append(label);
     box.append(title);
     for (const line of lines) {
       const p = document.createElement("div");
@@ -352,6 +364,26 @@ const taskProgress = (() => {
     return row.state || "pending";
   }
 
+  // A step can move when the server revises the plan. Follow its identity, not its list position.
+  function rememberFocus(root) {
+    const active = document.activeElement;
+    const panel = active?.closest(".taskPlan");
+    const step = panel && active.closest("details")?._step;
+    if (!step || !root.contains(active)) return;
+    return () => {
+      const panels = Array.from(document.querySelectorAll(".taskPlan"));
+      const updated = panels.find(p => p._step === panel._step);
+      if (!updated) return;
+      const group = Array.from(updated.querySelectorAll("details")).find(d => d._step === step) || updated;
+      const target = Array.from(group.querySelectorAll("a, button")).find(el =>
+        (el.href && el.href === active.href) || (el.tagName === "BUTTON" && el.textContent === active.textContent));
+      (target || group.firstElementChild).focus({preventScroll:true});
+    };
+  }
+
+  const stepStatus = {failed:"Failed", insufficient:"Insufficient evidence", paused:"Paused", skipped:"Skipped",
+    stopped:"Stopped", waiting:"Waiting for input"};
+
   function update(panel, m, streaming) {
     if (!m.plans?.length) return;
     // A chat saved midstream may be opened after a server or browser restart.
@@ -372,24 +404,31 @@ const taskProgress = (() => {
       if ($("replyStatus").textContent !== text) replyStatus(text);
     }
     if (panel.dataset.version === key) return;
+    const refocus = rememberFocus(panel);
     const first = panel.hidden;
     panel.hidden = false;
-    // Collapse once on completion. A manual review survives subsequent redraws.
+    // Collapse once on completion unless someone is reviewing a step or an earlier plan.
     const done = states.filter(state => state === "done").length;
     const complete = rows.length > 0 && done === rows.length;
     const previous = history.get(m);
     if (first || previous?.complete !== complete) {
-      const expanded = !complete && (streaming || (m === current?.messages.at(-1) && !!m.progress));
+      const expanded = complete ? previous?.open && [...rows, ...m.plans].some(row => expandedSteps.has(row))
+        : streaming || (m === current?.messages.at(-1) && !!m.progress);
       panel.open = previous?.complete === complete ? previous.open : expanded;
       history.set(m, {complete, open: panel.open});
     }
     // Native toggle events can arrive after a chat redraw has detached this panel.
     // Observe the open attribute before the next paint, keeping the current completion state.
     if (first) {
-      new MutationObserver(() => {
-        const saved = history.get(m);
-        if (panel.isConnected && saved) saved.open = panel.open;
-      }).observe(panel, {attributes: true, attributeFilter: ["open"]});
+      panel._step = m;
+      new MutationObserver(changes => {
+        for (const {target} of changes) {
+          if (!target.isConnected) continue;
+          if (target === panel) history.get(m).open = panel.open;
+          else if (target.open) expandedSteps.add(target._step);
+          else expandedSteps.delete(target._step);
+        }
+      }).observe(panel, {attributes: true, attributeFilter: ["open"], subtree: true});
     }
     panel.dataset.version = key;
     const title = document.createElement("summary");
@@ -418,12 +457,17 @@ const taskProgress = (() => {
       const badge = indicator(states[index]);
       const label = document.createElement("span");
       label.textContent = row.label;
-      const box = details(m, row);
-      if (box) box.open = !!panel.querySelector(":scope > ol > li:nth-child(" + (index + 1) + ") details[open]");
+      const status = stepStatus[states[index]];
+      if (status) label.append(Object.assign(document.createElement("span"), {className:"stepStatus", textContent:status}));
+      const box = details(m, row, label);
+      if (box) {
+        box._step = row;
+        box.open = expandedSteps.has(row);
+      }
       item.append(badge, box || label);
       item.dataset.state = states[index];
-      const status = states[index] === "done" ? "Done" : running(row) ? "In progress" : "Not done";
-      item.setAttribute("aria-label", row.label + ", " + status);
+      const description = status || (states[index] === "done" ? "Done" : running(row) ? "In progress" : "Not done");
+      item.setAttribute("aria-label", row.label + ", " + description);
       list.appendChild(item);
     }
     if (m.planId && m._pause && m === current?.messages.at(-1)) {
@@ -450,6 +494,8 @@ const taskProgress = (() => {
     // Keep an expanded revision open while later steps stream in.
     for (let i = panel.children.length - 2; i < version; i++) {
       const earlier = document.createElement("details");
+      earlier._step = m.plans[i];
+      earlier.open = expandedSteps.has(earlier._step);
       const heading = document.createElement("summary");
       heading.textContent = i ? "Revision " + i : "Original plan";
       const old = document.createElement("ol");
@@ -461,7 +507,8 @@ const taskProgress = (() => {
       earlier.append(heading, old);
       panel.appendChild(earlier);
     }
+    refocus?.();
   }
-  return {revise, toolEvent, answering, finish, update, review, stage, specialize};
+  return {revise, toolEvent, answering, finish, update, review, stage, specialize, rememberFocus};
 })();
 

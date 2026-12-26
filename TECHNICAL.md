@@ -2441,6 +2441,7 @@ SF Symbols. The rules that keep new parts in line:
 | Data | Where |
 |---|---|
 | Chats | Server (`/app/v1/conversations`), saved after each message/reply; saves per chat are serialized with a promise chain; client-only fields start with `_`. |
+| Unsent text | The tab's `sessionStorage` uses a key per account and chat. Editing the last message preserves the ordinary draft. Pending attachments and the edit itself stay in memory until you send, cancel or leave the chat. |
 | Preferences (toggles, voice, assistants, settings fields) | `localStorage` (wrapped in try/catch). |
 | Legacy chats (IndexedDB `llm-chat`) | Imported once into the signed-in account, then the database is deleted. |
 
@@ -2494,7 +2495,8 @@ notes and the recent unsummarized turns are unchanged.
 - Markdown via marked → DOMPurify (`REPLY_HTML`, §5.7) → highlight.js; links open in a new tab; code blocks get Copy.
 - Images resized to ≤1280 px JPEG (q 0.85) before upload; max 4 per message.
 - Reasoning shown collapsed/expanded/hidden; history sent back to the model contains answers only.
-- Read aloud: Markdown stripped, split into ≤220-character chunks for `speechSynthesis`.
+- Read aloud strips Markdown and splits text into ≤220-character chunks for `speechSynthesis`.
+  Leaving the chat or replacing the spoken answer stops playback.
 - **Voice input** (`app-voice.js`): a microphone button beside Send when the browser has `SpeechRecognition`
   (Chrome, Edge, Safari; not Firefox) and the page is a secure context (HTTPS or this PC; plain http on
   a LAN address hides it). Interim results fill the message box (appended to what was typed); press
