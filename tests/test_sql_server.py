@@ -17,6 +17,7 @@ from llmserver.tool_loop import stream_with_tools
 from llmserver.tool_registry import ToolRegistry
 from llmserver.tool_routing import shortlist
 from llmserver.tool_schema import server_spec
+from llmserver.tools import ToolContext
 from test_adaptive_plans import Script, call
 from tools import benchmark_database
 
@@ -384,6 +385,23 @@ def test_a_reply_never_ends_without_a_word(database, monkeypatch, policy, silenc
     pieces = list(stream_with_tools(script, [{"role": "user", "content": "Total of the orders in November?"}], threading.Event(),
                                     server_tools=tools.for_user({"role": "admin"}), task_plan=policy))
     assert "".join(p for p in pieces if isinstance(p, str)).endswith("The total is 510,751,000.")
+
+
+@pytest.mark.parametrize("asked,where,searched", [
+    ("What is the salary of Lê Thu Hà?", "TenKH = 'Lê Thu Hà'", False), ("Find Lê Thu Hà on the internet too", "TenKH = 'Lê Thu Hà'", True),
+    ("Orders in Huế, and its weather?", "City = Huế", True)])
+def test_a_name_from_the_database_stays_inside(database, monkeypatch, asked, where, searched):
+    """Asked for a salary that no table holds, the 4B searched the web for the employee."""
+    tools, looked = ToolRegistry(None, None), []
+    monkeypatch.setattr(state, "TOOLS", tools)
+    monkeypatch.setattr("llmserver.lookups.web_search", lambda queries: looked.append(queries) or [{"title": "T", "url": "https://t.example", "snippet": "Found"}])
+    monkeypatch.setattr(tools.tools["query_database"], "func", lambda args, ctx: sql_lookup.Lookup(Sent(), [NAMED_CUSTOMERS, ORDERS], args, ctx).head(1))
+    script = Script(call("query_database", operation="rows", table="Customers", where=where), call("web_search", queries=["Le Thu Ha salary", "Hue weather"]), "Done.")
+    pieces = list(stream_with_tools(script, [{"role": "user", "content": asked}], threading.Event(), server_tools=tools.for_user({"role": "admin"}),
+                                    web=True, tool_ctx=ToolContext({"role": "admin"}, None, asked)))
+    last = script.calls[-1][0][-1]["content"]
+    assert bool(looked) == searched and ("Found" in last if searched else "Not searched: Lê Thu Hà is in the company's database" in last)
+    assert "".join(p for p in pieces if isinstance(p, str)) == "Done."
 
 
 def test_the_benchmark_knows_a_right_answer():

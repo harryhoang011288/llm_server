@@ -278,7 +278,7 @@ def test_a_group_of_a_linked_table(ask):
     assert ["Trần Thị B", "2,500,000", "1"] in rows and ["(empty)", "10", "1"] in rows
     # Order lines > Orders > Customers. A line is never counted twice.
     rows = cells(ask(operation="group", table="Order Lines", by="Customers.City", column="Qty"))
-    assert rows[1:] == [["Hà Nội", "4,000,000,000", "2"], ["Đà Nẵng", "5", "1"]]
+    assert rows[1:] == [["Hà Nội", "4,000,000,000"], ["Đà Nẵng", "5"]]       # two lines are not two orders
 
 
 def test_numbers_come_with_names(ask):

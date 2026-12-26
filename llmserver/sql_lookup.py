@@ -16,7 +16,7 @@ from office_tools._tables import MAX_CELLS, create
 from office_tools.analyze_table import _date_span, md_table, parse_where
 
 from . import state as shared
-from .sql_server import MOST, SHOWN, Source, folded, quoted, short_names
+from .sql_server import MOST, SHOWN, Source, folded, naming, quoted, short_names
 
 IN_FILE = 50_000          # rows in an Excel file
 SAMPLE = 500              # rows and values looked at for examples
@@ -334,7 +334,16 @@ class Lookup:
         return text + ("\nNote: " + "; ".join(self.notes) + "." if self.notes else "")
 
     def head(self, count):
+        if count and hasattr(self.ctx, "inside"):
+            self.ctx.inside.update(self.names())
         return f"{self.source.name}{self.where}: {count:,} row{'' if count == 1 else 's'}"
+
+    def names(self):
+        """The people and things that the filter names. They don't go to a search engine (lookups.WebSearch)."""
+        for i, op, value in self.conditions:
+            path, column = self.source.fields[i]
+            if op in ("=", "contains", "starts") and naming(self.source.by_id[path[-1].table] if path else self.source.table) == column:
+                yield cleaned(value)
 
     def nothing(self):
         """No row fits. Shows how the values are really written."""
@@ -408,7 +417,7 @@ class Lookup:
         if not period and self.source.fields[by].column.kind == "date":
             period = "day"
         inner, outer = self.select.measure(func, i)
-        counted = f"rows of {self.source.name}"      # 370 lines of bills are not 370 bills
+        counted = f"rows of {self.source.name}"
         what = f"{func} of {self.source.header[i]}" if i is not None else counted
         title = self.source.header[by] + (f" ({period})" if period else "")
         label, named = (self.select.period(by, period), None) if period else self.label(by)
@@ -434,7 +443,9 @@ class Lookup:
         if self.file:
             self.save([title, what, counted], [[name(r[0]), cell_of(r[1]), r[2]] for r in rows], groups)
         self.cut_off(by, period)
-        width = 3 if i is not None else 2       # how many rows is said once
+        # How many rows is said once, and not for the lines of bills: small models take 370 lines for 370 bills.
+        lines = any(self.source.by_id[link.table].links for link in self.source.table.links)
+        width = 2 if i is None or lines and func != "average" else 3
         text = f"{self.head(count)}\n\n" + md_table([title, what, counted][:width], [[name(r[0]), self.figure(func, i, r[1]), f"{r[2]:,}"][:width] for r in shown])
         if groups > len(shown):
             self.notes.append(f"showing {len(shown)} of {groups:,} groups")
