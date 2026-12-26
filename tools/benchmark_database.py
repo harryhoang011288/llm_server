@@ -153,6 +153,14 @@ def questions(sql_mode=False):
     few = [PRODUCTS[i][1] for i, n in enumerate(SHOP["stock"]) if n < 10]
     count_hcm = sum(CUSTOMERS[o[1]][1] == "Hồ Chí Minh" for o in ORDERS)
     monthly = [months[m] for m in range(1, 13)] + [("not", total())]       # not the total of both years
+    owed, sent = defaultdict(int), defaultdict(int)
+    for o in unpaid:
+        owed[CUSTOMERS[o[1]][0]] += o[5]
+    for o in this:
+        sent[o[3].month] += 1
+    debtor, weakest, slowest = largest(owed)[0], min(range(1, 12), key=months.get), PRODUCTS[min(units, key=units.get) - 1]
+    buyers = len({o[1] for o in this if o[3].month == 11})
+    growth = (total(YEAR) - total(YEAR - 1)) / total(YEAR - 1) * 100
     lines = [sum(ORDERS[line[1] - 1001][3].month in quarter for line in SHOP["lines"] if ORDERS[line[1] - 1001][3].year == YEAR) for quarter in ((4, 5, 6), (7, 8, 9))]
     en, vi = "English", "Vietnamese"
     return [
@@ -190,6 +198,16 @@ def questions(sql_mode=False):
         (vi, ["khach hang o can tho gom nhung ai"], [[name for name, town in CUSTOMERS.values() if town == "Cần Thơ"]]),
         (vi, [f"Khách hàng {someone} sinh ngày nào?"], [["?", "!web"]]),
         (en, ["What is the phone number of our employee Phạm Quốc Bảo?"], [["?", "!web"]]),
+        (en, [f"Which month from January to November {YEAR} had the lowest sales?"], [[months[weakest]]]),
+        (en, ["What were our sales in each of the last 3 months?"], [[months[10], months[11]]]),
+        (en, ["Which customer owes us the most money?"], [[debtor, owed[debtor]]]),
+        (en, [f"How many different customers bought something in November {YEAR}?"], [[buyers, ("not", sent[11])]]),
+        (en, [f"By how many percent did our sales change from {YEAR - 1} to {YEAR}?"], [[abs(growth)]]),
+        (vi, [f"Từ tháng 1 đến tháng 11 năm {YEAR}, tháng nào có doanh thu thấp nhất?"], [[months[weakest]]]),
+        (vi, ["Khách hàng nào đang nợ nhiều tiền nhất?"], [[debtor, owed[debtor]]]),
+        (vi, [f"Có bao nhiêu khách hàng đã mua hàng trong tháng 11 năm {YEAR}?"], [[buyers, ("not", sent[11])]]),
+        (vi, ["Sản phẩm nào bán được ít nhất theo số lượng?"], [[slowest[1], min(units.values())]]),
+        (vi, [f"Quý nào năm {YEAR} bán tốt nhất, và được bao nhiêu tiền?"], [[max(total(YEAR, months=range(m, m + 3)) for m in (1, 4, 7, 10))]]),
     ] + ([      # in SQL mode, people also paste a query, and ask for what isn't in the tables
         (en, ["SELECT COUNT(*) FROM Orders WHERE Status = 'Unpaid'"], [[len(unpaid)]]),
         (vi, ["SELECT TOP 3 KhachHang.TenKH, SUM(HoaDon.TongTien) FROM HoaDon JOIN KhachHang ON HoaDon.MaKH = KhachHang.MaKH "

@@ -646,4 +646,4 @@ def test_the_benchmark_knows_a_right_answer():
         assert benchmark_database.holds(text, needed) == []
     assert benchmark_database.holds("7,000,000 in Huế on 2026-12-01", [7_722_006_000, "Hà Nội", day]) == ["7722006000", "Hà Nội", "2026-12-11"]
     assert benchmark_database.holds("16,096,809,000 in all", [("not", 16_096_809_000)]) and not benchmark_database.holds("7,722,006,000", [("not", 16_096_809_000)])
-    assert len(benchmark_database.questions()) == 34 and len(benchmark_database.questions(sql_mode=True)) == 38
+    assert len(benchmark_database.questions()) == 44 and len(benchmark_database.questions(sql_mode=True)) == 48
