@@ -47,6 +47,9 @@ _THAT, _THAT_VI = r"(?:where|with|whose|that have|having|in which|for which|for)
 PARTS = rf"(?:{_ANY}(?:\w+ )?(?:rows?|columns?|records?|entries|lines?|duplicates?|blanks?|pages?|slides?|sheets?|tabs?)|{_ANY}{_ROW} {_THAT})\b"
 # Taking something out of a table, in words that mean nothing else there.
 TAKES_OUT = rf"{_DROP}|(?:lọc|loại|gạt|xóa|xoá) bỏ|loại trừ|xóa|xoá|bỏ (?:qua|đi|ra|các|những|hết)"
+# "Export the unpaid orders" is about rows that are there. "Create a table with two rows" makes new ones.
+PICKS_ROWS = (rf"(?:export|save|keep|extract|only|just|pull|copy) (?:[\w-]+ ){{0,5}}{_ROW}|"
+              rf"(?:xuất|lưu|lọc|giữ|chỉ|lấy|tách|trích) (?:[\w-]+ ){{0,4}}{_ROW_VI}")
 _BUT = (r"(?:but|except|excluding|leaving out|omitting|skipping|without(?! \w+ing\b)|other than|apart from|not including|minus)"
         r"(?: for)?")
 _BUT_VI = r"(?:ngoại trừ|loại trừ|trừ(?: ra)?|không (?:lấy|gồm|bao gồm|tính|kể)|bỏ qua|loại bỏ|loại|bỏ|ngoài)"

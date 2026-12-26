@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 
 from . import office_actions, office_cells, office_excel, office_excel_router, office_queries, office_scope, office_semantics, office_workflows
-from .office_comparisons import TAKES_OUT
+from .office_comparisons import PICKS_ROWS, TAKES_OUT
 from .raw_files import TEXT_EXTS
 from .office_intent import ANALYZE_ONLY, LITERAL, action_text, cell_edit, mask_literals, request_parts, selection_text
 from .office_mcp import operations
@@ -385,8 +385,9 @@ def basic_actions(extensions, has, quoted_types, *, inserting=False):
         return [("data_profile",)] + ([("excel_create",)] if create and has(r"export|save|xuất|lưu") else [])
     if (new_file and has(r"excel|xlsx|workbook|spreadsheet|bảng tính")
             or has(r"(?:start|set up) (?:a )?(?:new|fresh) (?:excel|xlsx|workbook|spreadsheet|bảng tính)")):
-        # "Remove the cancelled orders and save to Excel" is about the attached rows. The model would have to type the others again.
-        return [] if table and has(TAKES_OUT) else [("excel_create",)]
+        # "Export the unpaid orders to Excel" is about the attached rows, and the model would have to type them all again.
+        rows = table and (has(TAKES_OUT) or has(PICKS_ROWS) and not has(r"create|make|generate|build|headers?|with (?:the )?columns|tạo|lập|làm|soạn"))
+        return [] if rows else [("excel_create",)]
     # Only a matching quoted filename is a read reference. Local scope alone
     # must never authorize using a different attachment or merging old PDFs.
     reference = reference or bool(extensions & quoted_types)

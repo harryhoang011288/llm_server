@@ -48,7 +48,7 @@ HEADER, COLUMN = "header", "column"     # become the file's real headers, and th
 # The same actions as people type them without accents, which a small model does not always recognise.
 VIETNAMESE = {
     "remove_empty_rows": "xoa dong trong", "remove_duplicate_rows": "xoa dong trung", "sort_rows": "sap xep",
-    "keep_rows": "loc", "drop_rows": "xoa, bo cac dong co", "color_cells": "to mau o", "add_calculated_column": "them cot tinh toan",
+    "keep_rows": "loc", "drop_rows": "xoa, bo cac dong co", "top_rows": "lay may dong cao nhat, thap nhat", "color_cells": "to mau o", "add_calculated_column": "them cot tinh toan",
     "add_row": "them dong", "replace_value": "doi chu trong o", "number_format": "dinh dang so, tien, ngay",
     "freeze_header": "co dinh dong dau", "hide_columns": "an cot", "show_columns": "hien lai cot",
     "rename_sheet": "doi ten sheet", "make_chart": "ve bieu do", "replace_words": "thay chu",
@@ -74,6 +74,10 @@ ACTIONS = {
                         {"column": HEADER, "comparison": {"type": "string", "enum": list(COMPARE)}, "value": _text("The value of the rows to remove")},
                         lambda a: {"query": {"kind": "filter", "exclude": True, "filters": [
                             {"column": a["column"], "operator": COMPARE[a["comparison"]], "value": a["value"]}]}}),
+    "top_rows": Action("save only the few rows with the highest or lowest values in a column, such as the 10 largest", XLSX | {"csv", "tsv"}, "data_filter",
+                       {"column": HEADER, "descending": {**FLAG, "description": "true for the highest, largest or newest"},
+                        "count": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "How many rows to keep"}},
+                       lambda a: {"sort_by": a["column"], "sort": "desc" if a["descending"] else "asc", "limit": a["count"]}),
     "color_cells": Action("color or highlight the cells that match a value", XLSX, "excel_batch",
                           {"column": {"optional": HEADER}, "comparison": {"type": "string", "enum": list(COMPARE)},
                            "value": _text("The value to compare with"), "color": {"type": "string", "enum": list(COLORS)}},
