@@ -512,6 +512,10 @@ class Reply:
     def choose_checks(self):
         """How the draft of a planned reply is checked, and by which roles."""
         policy = self.policy
+        if (policy and policy.infer_json_object and policy.automatic_output(self.own or self.client_tools)
+                and not self.thinking and not self.office and not self.opts.get("response_format")
+                and (fmt := requirements(self.question_text).writer_format())):
+            self.opts["response_format"] = fmt
         check = self.check = (AnswerCheck(set_bullets(self.question_text, self.bullets),
                                           self.calculator, self.opts.get("response_format"))
                               if policy and policy.verify and not self.preview else None)

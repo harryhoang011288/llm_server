@@ -12,6 +12,7 @@ Expand the last step for details. **Needs review** on a completed plan means the
 
 - For English or Vietnamese requests, specify bullet counts with digits. Ranges and minimum or maximum counts are not treated as exact totals. For named sections, list the headings after `Sections:` or `Các mục:`. The reviewer looks for headings or labels at the start of a line.
 - For structured data, try `Return JSON only with keys id (string), qty (integer).` or `Chỉ trả về JSON với khóa id (chuỗi), qty (số nguyên).` Keys are case-sensitive. Use `with only the keys` to exclude other fields. The check covers up to 12 simple top-level fields. More complex descriptions get a syntax check. The server flags duplicate keys and non-JSON numbers.
+- For a specific value, end with a direct instruction such as `Return JSON only with key shipped set to false.` or `Chỉ trả về JSON với khóa price có giá trị null.` The check compares a single explicit null, boolean or integer of up to 18 digits. It distinguishes `null` from `"null"` and `false` from `0`. Values inferred from the surrounding text still need human review.
 - For two to twelve short, listed requirements, the reviewer prefers words unique to each part. This can still miss paraphrases or give credit for a mere mention. The checks cannot establish factual correctness.
 
 ## What runs
@@ -40,15 +41,24 @@ The benchmark sends 112 English and Vietnamese prompts in each mode (448 request
 
 When Auto selects Standard with verification enabled and no tools, the server builds the labels locally for an explicit JSON request. Preview, approval, resume and explicit modes keep their existing paths. Set `LLM_LOCAL_JSON_PLANS=0` before starting the server to restore the model planner.
 
-Run the paired CPU comparison from the repository root. The first run isolates every prompt from feedback. The second gives each variant its own rolling history. Both alternate the order of the variants, fix the seed on every model call and disable prompt caching.
+For a direct final instruction that names the fields of one object, the local engine can constrain the answer as it writes. Give each field a simple scalar type to constrain both keys and types. With untyped or nested fields the engine uses JSON object mode. The reviewer still checks the result. It can escalate and attempt a correction if a check fails.
+
+This applies to the same verified Auto requests with thinking off. The writer skips inference for ambiguous instructions, such as a request for a list of records. Any explicit API `response_format` takes precedence, including `{"type":"text"}`. The planner switch above only changes how labels are produced.
+
+Run the paired CPU comparison from the repository root. By default it compares planner labels using the same writer. Add `--writer` to compare generation with and without native constraints while keeping local labels enabled. The first run isolates every prompt from feedback. The second gives each variant its own rolling history. Both alternate the order of the variants, fix the seed on every model call and disable prompt caching.
 
 ```sh
 python -m tools.compare_json_plans --engine /path/to/llama-server --model /path/to/model.gguf --output isolated.json
 python -m tools.compare_json_plans --engine /path/to/llama-server --model /path/to/model.gguf --learned --output learned.json
-python -m pytest -q tests/test_plan_final.py tests/test_plan_goals.py tests/test_plan_workflows.py
+python -m tools.compare_json_plans --engine /path/to/llama-server --model /path/to/model.gguf --writer --output writer.json
+python -m pytest -q tests/test_plan_final.py tests/test_plan_goals.py tests/test_plan_workflows.py tests/test_plan_json_writer.py
 ```
 
 The offline workflow tests use scripted engines and synthetic evidence for English and Vietnamese scenarios, including conflicting citations, long continuations and interrupted writes. The CPU comparison uses independent exact answer keys. Require one fewer call per eligible Standard case, lower median time to final text, no higher p95 for final text or total time and no accuracy loss in either language.
+
+For `--writer`, require more correct answers, no loss of a previously correct answer, no extra calls on any prompt and the same latency targets. Use `--writer --learned` to include routing history. An improvement in early answers can keep later requests on Standard.
+
+#### Local labels before writer constraints
 
 On one AMD EPYC 7763 CPU allocation with four threads, llama.cpp b13528 and Qwen2.5-0.5B-Instruct Q4_K_M (embedded template, 4,096 context, seed 42), the 18 prompts gave these times to first final text. Each variant scored 7/9 in English and 6/9 in Vietnamese. All paired answers were identical. With only 18 prompts p95 is the slowest observation.
 
@@ -58,6 +68,17 @@ On one AMD EPYC 7763 CPU allocation with four threads, llama.cpp b13528 and Qwen
 | Learned | 15 | 3.96 s / 6.33 s | 2.35 s / 4.66 s |
 
 Every eligible case used two calls instead of three. All 18 isolated requests escalated to Deep review and the model left unresolved checks even on independently correct answers. With learning enabled, three requests started in Deep and kept all three calls. These timings exclude the gateway and queue. Repeat the comparison on your deployment model and hardware.
+
+#### Native JSON constraints
+
+A second paired run compared commit `0e70590` with the constrained writer on the same CPU and model configuration. Both used local labels. On the same 18 prompts, exact matches rose from 7/9 to 9/9 in English and from 6/9 to 9/9 in Vietnamese. Every constrained request passed the local review in one model call, including with routing history enabled.
+
+| History | Earlier final median / p95 | Constrained final median / p95 | Earlier draft median / p95 | Constrained draft median / p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Isolated | 2.03 s / 2.80 s | 0.56 s / 0.84 s | 240 ms / 347 ms | 309 ms / 477 ms |
+| Learned | 2.10 s / 4.70 s | 0.51 s / 0.75 s | 280 ms / 2,303 ms | 300 ms / 435 ms |
+
+The web draft started a little later at the median. Avoiding a second model call brought the checked answer forward. These are times to first visible text for each stage, measured without the gateway or queue. A valid schema can still contain an incorrect name, number or identifier.
 
 ## Long answers
 

@@ -339,7 +339,8 @@ class GenerationService:
                                                     strategies=self.strategies, key=key, scores=scores,
                                                     seconds=req.plan_seconds, tokens=req.plan_tokens,
                                                     specialists=req.plan_specialists, continuations=req.plan_continuations,
-                                                    local_json=self.local_json)
+                                                    local_json=self.local_json,
+                                                    infer_json_object=route is router.local and req.response_format is None)
                     checker = None  # Worker checks the draft against the actual tool outcomes.
             else:
                 opts["task_plan"] = True
