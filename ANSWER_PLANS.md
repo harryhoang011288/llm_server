@@ -222,3 +222,7 @@ python tools/benchmark_plans.py --role-cases --modes auto --output roles.json
 ```
 
 Use `--specialists --modes auto` for the existing 112 prompts with selective roles enabled. Both suites use normal inference capacity and usage counters. No external search is involved.
+
+## Four-domain holdout
+
+The [separate holdout](tools/plan_holdout/README.md) exercises 250 advanced spreadsheet tasks, 250 conversations, 250 live two-fact web calculations and 250 long-form writing tasks. It uses the same On runner. Run `python -m tools.plan_holdout --export inputs.jsonl` for the prompts, histories, attachments, keys and rubrics. Keep this evaluation separate from the earlier challenge because task difficulty, tool requirements and grading differ.

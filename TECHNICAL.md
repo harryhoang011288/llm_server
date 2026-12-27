@@ -1357,6 +1357,9 @@ in `tools/plan_challenge` uses the same first-turn On policy and dispatch counte
 as `tools/benchmark_plan_on.py`. It defers grading until after the timed request.
 The challenge compares input fingerprints and matches tool evidence, operand
 order for dependent calculations, typed output and numbered passages.
+The [four-domain holdout](tools/plan_holdout/README.md) supplies its own inventory
+and scorer to the same runner. It checks for overlap with both previous suites,
+records live tool events and requires a separate review of open-ended answers.
 
 To review a plan, first send the same request with `stream: false` and `plan_preview: true`.
 This bounded generation runs no tools and counts against the extra request and token limits.
