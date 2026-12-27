@@ -1347,6 +1347,10 @@ def test_stop_while_queued(browser, make_server):
         pg.wait_for_selector("#send:has-text('Send')")
         assert pg.locator("#replyStatus").is_hidden()
         assert pg.locator(".msg.assistant").count() == 0
+    pg.wait_for_function("!current._dirty")
+    pg.reload()
+    ready(pg)
+    assert pg.locator(".msg.user").count() == 1 and pg.locator(".msg.assistant").count() == 0
     assert not pg.errors
 
 
@@ -2483,6 +2487,9 @@ def test_retry_partial_answer_replaces_it_and_stop_restores_it(browser, make_ser
     pg.evaluate("delete window.emitStep")
     pg.click('.assistant [aria-label="Retry"]')
     pg.wait_for_function("!!window.emitStep")
+    emit({"type": "plan.updated", "plan": ["Write"], "plan_tools": ["answer"], "plan_id": "unused"})
+    emit({"type": "run.queued", "queue_position": 1})
+    pg.wait_for_selector("#replyStatus:has-text('Queue position 1')")
     pg.click("#send")
     pg.wait_for_selector("#send.primary")
     assert pg.locator(".assistant .md").all_inner_texts() == ["Complete story"]
