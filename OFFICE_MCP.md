@@ -132,6 +132,12 @@ thành 2,5 triệu”, needs no model either (`office_change.py`), nor does a ne
 of another one, “Add a VAT column that is 10% of Amount”. The name or number of the row has to
 stand in one row only.
 
+Pages and slides can also go: `organize_pdf (split)` takes `save`, which is `these` for the listed
+pages, `others` to remove them, or `all` to keep every page and rotate only the listed ones. Page
+-1 is the last, and an empty list takes all pages. `delete` of `edit_slides (edit)` lists slides
+to take out with their notes. `edit_word (edit)` adds a text at the end with `target=end`. For
+`extract_pdf_tables`, `page_number` 0 looks for the table in the first 50 pages.
+
 ### Selecting spreadsheet actions
 
 A range in a reply request is a source. “Put the readings from B2:D2 on one line”
@@ -822,10 +828,10 @@ For read-only formula diagnostics use `profile_data` with `"mode":"analyze"` and
 
 | Tools | Behavior |
 |---|---|
-| `edit_word (edit)`, `edit_word (replace)` | Replace a 1-based body paragraph, update the paragraphs under a unique named heading (one line per existing paragraph), or replace literal text across body runs and tables. Alternatively, select one simple `target` with `text`, such as `end` to add text at the end, `header`, `footer` (single section) or `table:1,2,3` (table, row, column from 1). Tracked changes are unsupported. The copy keeps paragraph formatting and uses the first affected run's style for the new text. Embedded objects and fields are unsupported edit targets. |
+| `edit_word (edit)`, `edit_word (replace)` | Replace a 1-based body paragraph, update the paragraphs under a unique named heading (one line per existing paragraph), or replace literal text across body runs and tables. Alternatively, select one simple `target` with `text`, such as `header`, `footer` (single section) or `table:1,2,3` (table, row, column from 1). Tracked changes are unsupported. The copy keeps paragraph formatting and uses the first affected run's style for the new text. Embedded objects and fields are unsupported edit targets. |
 | `compare_documents`, `edit_word (comment)` | Compare body and table text as a unified diff or add a native review comment to a nonempty numbered paragraph. Paragraph numbers include headings and exclude table cells. |
 | `fill_word_template (mail_merge)` | Merge 1–100 CSV, TSV or XLSX records into a DOCX template. Match `{{Name}}` and similar body/table fields to exact column names. The ZIP contains a numbered letter for each row. Nothing is sent. |
-| `organize_pdf (split)`, `extract_pdf_tables` | Export up to 50 distinct pages in order as a ZIP or with `single_pdf=true` as one PDF. An empty list of `pages` takes all of them. Optional clockwise `rotate` takes 90, 180 or 270. `save` is `these` for the listed pages, `others` to remove them, or `all` to keep every page and rotate only the listed ones. Page -1 is the last. For ruled, selectable-text tables set `page_number` and inclusive `end_page` for up to 20 consecutive pages with identical headers. Page and table numbers start at 1. `page_number` 0 looks for the table in the first 50 pages. |
+| `organize_pdf (split)`, `extract_pdf_tables` | Export up to 50 distinct pages in order as a ZIP or with `single_pdf=true` as one PDF. Optional clockwise `rotate` takes 90, 180 or 270. For ruled, selectable-text tables set `page_number` and inclusive `end_page` for up to 20 consecutive pages with identical headers. Page and table numbers start at 1. |
 | `read_file (ocr)`, `fill_pdf_form` | Recognize a PDF page, PNG or JPEG locally, or fill editable PDF text fields by their exact AcroForm names. Forms stay editable. |
 | `redact_pdf` | Remove literal, searchable phrases, also where one goes on in the next line, by covering matched characters and rendering all pages to a fresh image-only PDF. Up to 20 unrotated pages with selectable text and no interactive fields. All requested phrases must match. |
 | `read_file (slides)`, `edit_slides (edit)`, `edit_slides (notes)` | Read slide text, tables, the numbers of charts, SmartArt and notes, edit a title, a single body placeholder and notes together, or set `move_to` to the final slide number. `delete` takes the numbers of slides to take out, with their notes. Notes require notes permission. Slide numbers start at 1. |
