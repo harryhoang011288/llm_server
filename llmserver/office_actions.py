@@ -129,11 +129,11 @@ def named_pages(text):
 def _angle(text):
     """(quarter turns clockwise in degrees, the text without them)."""
     found = re.search(r"(?:\bby )?\b(90|180|270)\b ?(?:°|degrees?\b|độ\b)", text) or re.search(r"\b(?:rotate|xoay|by) (?:them |it |các trang )?(?:by )?(90|180|270)\b", text)
-    turned = re.sub(r"\b(?:to the |sang |bên |về |theo |in (?:the |a )?)*(?:counter-?clockwise|anti-?clockwise|clockwise|right|left|phải|trái|(?:ngược )?chiều kim đồng hồ|ngược chiều|upside down|lộn ngược)\b", " ",
+    turned = re.sub(r"\b(?:to the |sang |bên |về |theo |in (?:the |a )?)*(?:counter-?clockwise|anti-?clockwise|clockwise|right|left|phải|trái|(?:ngược )?chiều kim đồng hồ|ngược chiều|upside down|(?:lộn|bị|đang) ngược)\b", " ",
                     text[:found.start()] + " " + text[found.end():] if found else text)
     if not found and turned == text:
         raise ValueError("Say how far to rotate the pages, such as 90 degrees clockwise.")
-    angle = int(found[1]) if found else 180 if re.search("upside down|lộn ngược", text) else 90
+    angle = int(found[1]) if found else 180 if re.search("upside down|(?:lộn|bị|đang) ngược", text) else 90
     return 360 - angle if _LEFT.search(text) else angle, turned
 
 

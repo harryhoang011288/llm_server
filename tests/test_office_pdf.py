@@ -166,7 +166,7 @@ def test_pages_that_should_go(request_, chosen, save):
 
 
 @pytest.mark.parametrize("request_, chosen, save, angle", [
-    ("Xoay trang 1 sang phải", [1], "all", 90), ("Rotate page 2 90 degrees", [2], "all", 90), ("Rotate the last page to the left", [-1], "all", 270), ("Xoay file PDF này 180 độ", [], "all", 180),
+    ("Xoay trang 1 sang phải", [1], "all", 90), ("Rotate page 2 90 degrees", [2], "all", 90), ("Rotate the last page to the left", [-1], "all", 270), ("Xoay file PDF này 180 độ", [], "all", 180), ("Trang 1 bị ngược, xoay lại 180 độ", [1], "all", 180),
     ("Rotate all pages 90 degrees clockwise", [], "all", 90), ("Rotate this PDF by 90 degrees counterclockwise", [], "all", 270), ("Extract page 2 and rotate it 90 degrees", [2], None, 90)])
 def test_pages_to_rotate(request_, chosen, save, angle):
     """Many of these had no answer, and those with one saved the rotated page alone."""
