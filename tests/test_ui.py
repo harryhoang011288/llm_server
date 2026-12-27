@@ -1807,7 +1807,7 @@ def test_chat_title_changes_only_after_save_and_updates_search(browser, make_ser
     send(pg, "Original")
     pg.wait_for_function("!current._dirty")
     path = "**/app/v1/conversations/*"
-    pg.route(path, lambda r: r.fulfill(status=409, json={"detail": "Rename failed"}), times=1)
+    pg.route(path, lambda r: r.fulfill(status=500, json={"detail": "Rename failed"}), times=1)
 
     def rename(title):
         choose(pg, pg.locator("#chatTitle"), "Rename")
@@ -3075,8 +3075,11 @@ def test_a_file_that_was_too_long_starts_again_with_more_room(browser, make_serv
     s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
     pg = page(browser, s, width=375)
     ready(pg)
+    pg.evaluate("keep => localStorage.setItem('llm_keep_plan', keep ? 'on' : 'off')", keep_plan)
+    pg.reload()
+    ready(pg)
     pg.wait_for_function("!!current")
-    pg.evaluate("keep => { $('maxTokens').value = 304; $('keepPlan').checked = keep; }", keep_plan)
+    pg.evaluate("$('maxTokens').value = 304")
     send(pg, WORD["Office step"])
     pg.wait_for_selector(".msg.assistant:last-child .actions button:text-is('Retry')")
     last = pg.locator(".msg.assistant").last
@@ -3087,7 +3090,7 @@ def test_a_file_that_was_too_long_starts_again_with_more_room(browser, make_serv
     assert not pg.errors
 
 
-@pytest.mark.parametrize("planning, words", [("standard", " · 2 of 4"), ("fast", "copy… 2 of 4")])
+@pytest.mark.parametrize("planning, words", [("on", " · 2 of 4"), ("off", "copy… 2 of 4")])
 def test_a_translation_shows_how_far_it_is(browser, make_server, planning, words):
     """A long file takes minutes."""
     import json
@@ -3375,6 +3378,34 @@ def test_background_lost_receipt_then_next_message(browser, make_server):
 def asked(pg):
     """The messages of the open chat: questions as they are, "-" for a reply."""
     return pg.evaluate("current.messages.map(m => m.role === 'user' ? m.text : m.answer ? '-' : '')")
+
+
+def test_canvas_on_an_older_page_loses_no_message(browser, make_server):
+    """Its edit was made from the older messages. The first try fetches the newer ones, and the next one saves."""
+    s = make_server("--model", "echo")
+    pc, phone = page(browser, s), page(browser, s, width=390)
+    ready(pc)
+    send(pc, "one")
+    pc.wait_for_function("!current._dirty")
+    phone.reload()
+    ready(phone)
+    phone.evaluate("openChat(chats[0])")
+    phone.wait_for_function("current && current.messages.length")
+    answer_menu(pc, "Open in Canvas")
+    send(phone, "two")
+    phone.wait_for_function("!current._dirty")
+    pc.fill("#canvasText", "My version")
+    pc.click("#canvasSave")
+    pc.wait_for_selector("#canvasStatus.failed:has-text('Couldn’t save')")
+    pc.wait_for_selector("#canvasSave:enabled")
+    pc.click("#canvasSave")
+    pc.wait_for_selector("#canvasStatus:text-is('Saved')")
+    pc.click("#canvasClose")
+    send(pc, "three")                                       # saves the page's whole copy of the chat
+    pc.wait_for_function("!current._dirty")
+    saved = s.get("/app/v1/conversations/" + pc.evaluate("current.id")).json()["messages"]
+    assert len(saved) == 6 and saved[1]["canvas"]["text"] == "My version"
+    assert not pc.errors and not phone.errors
 
 
 def test_a_chat_goes_on_on_another_device(browser, make_server):
