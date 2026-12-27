@@ -115,12 +115,16 @@ and sheets from the file's real ones. The reply says which action it chose. Ques
 refusals such as “don't change the file” and requests for a text to read skip the menu.
 It costs one short extra answer from the model, and every change goes into a new copy.
 
-A request that names its rows by values of the attached table and by amounts, such as
-“Export the unpaid orders from Huế over 5 million”, needs no model (`office_values.rows()`).
-An amount without a column goes to the only column that holds amounts, and “5 triệu” and
-“5 million” become 5000000 unless a header has its own unit, such as “(million)”. The reply
-lists the conditions. A mix such as “the paid orders from Huế or Hà Nội” takes two requests. With any other word the model fills in up to four conditions. Each value
-that the request takes from the table and each amount has to be among them.
+A request that names its rows by values of the attached table, by amounts, by dates or as
+“the 5 largest” needs no model (`office_asked.rows()`): “Export the unpaid orders from Huế or
+Hà Nội between 2 and 5 million since June, sorted by Amount”. Vietnamese without accents works
+too. An amount without a column goes to the only column that holds amounts, and a date to the
+only column with dates. “5 triệu” and “5 million” become 5000000 unless a header has its own
+unit, such as “(million)”. A month without a year is of the year in that column, if there is
+only one. The reply lists the conditions. A mix that one filter can't do, such as “paid over 5
+million and unpaid over 1 million”, takes two requests. With any other word the model fills in
+up to four conditions. Each value that the request takes from the table and each amount has to
+be among them.
 
 ### Selecting spreadsheet actions
 
@@ -659,7 +663,7 @@ Pass an `analysis` object to `profile_data` with `mode` set to `analyze` for a r
 - Use `kind` of `sum`, `mean`, `median`, `min`, `max`, `count`, `distinct`, `growth` or `percentage` with one exact `column`. Group any of these with `group_by`, an array of up to four headers. Counts and statistics exclude blanks. Growth uses the first and last nonblank values in source order. Percentage divides the sum of the chosen column by the sum of `total_column`. Both report percent units and reject a zero denominator.
 - `duplicates` returns repeated nonblank values and frequencies for one `column`. `lookup` returns the selected column for matching rows and requires filters. `profile` summarizes all columns or one selected `column`. Large previews are truncated.
 - Both `analysis` and `query` support a 1-based `header_row` or an A1 `cell_range` including its header. Use `locale` of `vi` for 1.234,50 and DD/MM/YYYY, or `en` for 1,234.50 and MM/DD/YYYY. Without a locale write dates in a filter as `2026-01-31`. Each text column then shows whether `25.000` means 25 thousand and whether `5/1/2026` is in January or in May, and a `note` in the result says how an unclear one was read. Numeric JSON values and numeric Excel cells are already numbers. Numeric magnitudes use decimal exponents from −100 to 100. Input and output table text is limited to 10 million characters.
-- Use up to eight `filters` with `match` set to `all` (AND, default) or `any` (OR). Set `exclude` to `true` to leave out the matching rows and keep all others, blank ones included. Each has `column`, `operator` and `value`. By default `eq`, `ne` and `contains` compare text, and `lt`, `lte`, `gt`, `gte` compare numbers. Choose `type` of `number` or `date` for typed comparisons. Use `blank` or `nonblank` without a value for missing data.
+- Use up to eight `filters` with `match` set to `all` (AND, default) or `any` (OR). Set `exclude` to `true` to leave out the matching rows and keep all others, blank ones included. Each has `column`, `operator` and `value`. By default `eq`, `ne` and `contains` compare text, and `lt`, `lte`, `gt`, `gte` compare numbers. `in` and `not_in` take a list of up to 50 texts as `value`. Choose `type` of `number` or `date` for typed comparisons. Use `blank` or `nonblank` without a value for missing data.
 
 For a raw XLSX range without a header, select one A1 rectangle up to 100 rows by 30 columns. This example treats every cell of B2:C8 as data.
 

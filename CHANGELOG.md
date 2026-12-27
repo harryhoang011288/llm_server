@@ -22,6 +22,10 @@
 - Keep both conditions of a request like “Filter the paid orders over 5000”. The file had the unpaid ones over 5000 as well, like the file for “Export the paid orders sorted by amount”. For a chart or a PDF of some rows, the server asks you to save those rows first.
 - Tell “or” from “and” between conditions, as in “the unpaid orders or the ones over 5 million”.
 - Read “5 triệu”, “500k” and “5 million” in filters of Excel and CSV files. The request came back with “Write the amount with all its digits”.
+- Save the right rows for “the unpaid orders of An” when a customer's name is also an ordinary word. The name was taken for “an”, and the file had everybody's unpaid orders.
+- Take amounts between two values, dates, “except”, an order and the largest or newest rows in requests such as “Export the unpaid orders from Huế or Hà Nội between 2 and 5 million since June, sorted by Amount”. Many of them ended without a file.
+- Understand these requests in Vietnamese typed without accents, such as “loc cac don chua thanh toan tren 5 trieu ra excel”.
+- Ask which column is meant by “customers with more than 3 orders” or “đơn trên 30 ngày”. The file could have every row with an amount over 3.
 - Hand a request such as “Give me a file with the 5 lowest prices” to the chat. The answer was “Specify the exact Excel action and target”.
 - Answer “So sánh doanh thu quý 2 và quý 3” when the model writes the quarter in the wrong field, or makes the same mistake for both. The reply was “I wanted to use another tool, but this reply can't make more calls”.
 - Finish a comparison after one failed question to the tables. One try was left after an error, so the figure of the second quarter was missing.

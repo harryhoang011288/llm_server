@@ -54,9 +54,15 @@ def _rows(args, **more):
     conditions = args["conditions"]
     columns = [c["column"] for c in conditions]
     either = len(columns) > 1 and len(set(columns)) == 1 and all(c["comparison"] in ("equal", "contains") for c in conditions)
-    if len(set(columns)) > 1 and any(columns.count(c["column"]) > 1 and c["comparison"] in ("equal", "contains") for c in conditions):
-        raise ValueError("Ask for this in two steps: first the rows with one of several values, then the other condition.")
-    filters = [{"column": c["column"], "operator": COMPARE[c["comparison"]], "value": _amount(c["value"]) if c["comparison"] in ("greater", "at least", "less", "at most") else c["value"]} for c in conditions]
+    if not either and len(set(columns)) > 1:
+        same = {c["column"]: [x["value"] for x in conditions if x["column"] == c["column"] and x["comparison"] == "equal"] for c in conditions}
+        listed = [{"column": h, "operator": "in", "value": list(dict.fromkeys(values))} for h, values in same.items() if len(values) > 1]
+        conditions = [c for c in conditions if c["comparison"] != "equal" or len(same[c["column"]]) < 2]
+        if any(columns.count(c["column"]) > 1 and c["comparison"] == "contains" for c in conditions):
+            raise ValueError("Ask for this in two steps: first the rows with one of several values, then the other condition.")
+    else:
+        listed = []
+    filters = [{"column": c["column"], "operator": COMPARE[c["comparison"]], "value": _amount(c["value"]) if c["comparison"] in ("greater", "at least", "less", "at most") else c["value"]} for c in conditions] + listed
     return {"query": {"kind": "filter", "filters": filters, "match": "any" if either else "all", **more}}
 
 

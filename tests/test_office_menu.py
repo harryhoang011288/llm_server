@@ -177,7 +177,7 @@ def test_several_conditions_are_never_half_done(ask, worker):
     where = lambda column, comparison, value: dict(column=column, comparison=comparison, value=value)
     done = ask(text + "Export the unpaid orders over 5 million from Huế to Excel", Model("none"), ("Orders.xlsx", made.getvalue()))
     assert [list(row) for row in book(worker[0], done.files[0]).active.values] == [table[0], table[2]]
-    assert done.text.endswith("Kept the rows where Status is Unpaid and City is Huế and Amount is over 5000000.")
+    assert done.text.endswith("Kept the rows where Status is Unpaid and Amount is over 5000000 and City is Huế.")
     prompt = text + "Export the unpaid orders over 5 million from Huế to Excel for Mai"        # nobody in the table: the model has a look
     good = Model("none", conditions=[where("Status", "equal", "Unpaid"), where("City", "equal", "Huế"), where("Amount", "greater", "5 million")])
     done = ask(prompt, good, ("Orders.xlsx", made.getvalue()))
@@ -190,10 +190,14 @@ def test_several_conditions_are_never_half_done(ask, worker):
 
 
 @pytest.mark.parametrize("prompt,expected,said", [
-    ("Export the paid orders to Excel sorted by Amount", [2, 7], "Kept the rows where Status is Paid."), ("Sort the unpaid orders by Amount and save to Excel", [5, 9], "Kept the rows where Status is Unpaid."),
-    ("Lọc đơn ở Huế sắp xếp theo Amount giảm dần rồi lưu ra Excel", [9, 7, 5], "Kept the rows where City is Huế."),
-    ("Remove the paid orders and sort by Amount, save to Excel", [5, 9], "Kept the rows where Status is not Paid."), ("Sort by Amount and save to Excel", [2, 5, 7, 9], "Created Filtered.xlsx."),
-    ("Export the paid orders from Huế sorted by Amount to Excel", None, "Ask for this in two steps: first the rows to keep, then their order."),
+    ("Export the paid orders to Excel sorted by Amount", [2, 7], "Kept the rows where Status is Paid, sorted by Amount, lowest first."),
+    ("Sort the unpaid orders by Amount and save to Excel", [5, 9], "Kept the rows where Status is Unpaid, sorted by Amount, lowest first."),
+    ("Lọc đơn ở Huế sắp xếp theo Amount giảm dần rồi lưu ra Excel", [9, 7, 5], "Kept the rows where City is Huế, sorted by Amount, highest first."),
+    ("Remove the paid orders and sort by Amount, save to Excel", [5, 9], "Left out the rows where Status is Paid, sorted by Amount, lowest first."), ("Sort by Amount and save to Excel", [2, 5, 7, 9], "Created Filtered.xlsx."),
+    ("Export the paid orders from Huế sorted by Amount to Excel", [7], "Kept the rows where Status is Paid and City is Huế, sorted by Amount, lowest first."),
+    ("Export the orders from Huế or Vinh over 4 except the unpaid ones to Excel", [7], "Kept the rows where City is Huế or Vinh and Amount is over 4 and Status isn't Unpaid."),
+    ("Export the paid orders sorted by Amount for Mai to Excel", [2, 7], "Kept the rows where Status is Paid."),
+    ("Export the paid orders from Huế sorted by Amount for Mai to Excel", None, "Ask for this in two steps: first the rows to keep, then their order."),
     ("Filter the rows where Amount is over 5 and calculate the total, save to Excel", None, "Ask for this in two steps: first the rows to keep, then their total."),
     ("Export the paid orders to PDF", None, "Ask for this in two steps: first save the rows you want"), ("Draw a chart of the paid orders in Excel", None, "Ask for this in two steps: first save the rows you want")])
 def test_the_rows_of_a_sorted_file_a_chart_or_a_pdf(ask, worker, prompt, expected, said):
@@ -222,7 +226,7 @@ def test_a_rank_needs_a_word_for_it():
         assert ("top_rows" in office_menu.offered([{"name": "Orders.xlsx"}], ALL, prompt)) == offered
 
 
-@pytest.mark.parametrize("prompt", ["Give me a file with the 2 lowest Revenue", "Cho tôi file 2 dòng có Revenue thấp nhất"])
+@pytest.mark.parametrize("prompt", ["Give me a file with the 2 lowest Revenue", "Cho tôi file 2 dòng có Revenue thấp nhất, kèm lời khuyên"])
 def test_a_request_without_a_rule_is_not_refused(worker, monkeypatch, prompt):
     """The answer was "Specify the exact Excel action and target", though the chat has tools for it."""
     store = worker[0]
