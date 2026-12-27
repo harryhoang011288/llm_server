@@ -25,25 +25,13 @@ def rows(lang):
 
 
 ASKS = [("en", "Export the unpaid orders of An to Excel", lambda r: r[4] == 1 and r[2].endswith(" An")),
-        ("vi", "Lọc các đơn từ tháng 3 đến tháng 5 và lưu ra Excel", lambda r: "2026-03" <= r[1] < "2026-06"),
-        ("vi", "Lọc các đơn trong quý 2 chưa thanh toán rồi lưu ra Excel", lambda r: "2026-04" <= r[1] < "2026-07" and r[4] == 1),
-        ("vi", "loc cac don da huy o Hue luu ra excel", lambda r: r[4] == 2 and r[3] == "Huế"),
-        ("en", "Give me a spreadsheet of all orders except those from Huế, largest amount first", lambda r: r[3] != "Huế"),
-        ("en", "Save the orders from March and April to Excel", lambda r: "2026-03" <= r[1] < "2026-05"),
-        ("vi", "Xuất ra Excel các đơn có số tiền từ 2 đến 5 triệu", lambda r: 2_000_000 <= r[5] <= 5_000_000),
-        ("vi", "Cho mình file Excel các đơn của Trần Văn An hoặc Nguyễn Văn An", lambda r: r[2] in ("Trần Văn An", "Nguyễn Văn An")),
-        ("vi", "Tạo file Excel chỉ gồm đơn ở Huế, sắp xếp theo ngày mới nhất trước", lambda r: r[3] == "Huế"),
-        ("en", "I need the 10 most recent orders as an Excel file", "new10"),
-        ("en", "Export every order that isn't cancelled and is below 3 million", lambda r: r[4] != 2 and r[5] < 3_000_000),
-        ("vi", "Tách riêng các đơn chưa thanh toán ra một file Excel mới giúp em", lambda r: r[4] == 1),
-        ("vi", "Mình cần danh sách đơn trên 8 triệu, xuất Excel nhé", lambda r: r[5] > 8_000_000),
-        ("en", "Who hasn't paid yet? Put them in an Excel file", lambda r: r[4] == 1),
-        ("vi", "Bỏ các đơn dưới 1 triệu đi rồi lưu lại file Excel", lambda r: r[5] >= 1_000_000),
-        ("en", "Export the orders of Lê Đức Huy in the second half of the year to Excel", lambda r: r[2] == "Lê Đức Huy" and r[1] >= "2026-07"),
-        ("en", "Make an Excel file with the paid orders from Hà Nội and the unpaid orders from Huế", lambda r: (r[4], r[3]) in ((0, "Hà Nội"), (1, "Huế"))),
-        ("vi", "Lưu các đơn tháng 12 ra Excel", lambda r: r[1] >= "2026-12"),
-        ("vi", "Xuất đơn chưa thanh toán của khách Võ Gia Hân ra Excel", lambda r: r[4] == 1 and r[2] == "Võ Gia Hân"),
-        ("en", "Export the orders dated 2026 with an amount of at least 9,000,000 to Excel", lambda r: r[5] >= 9_000_000)]
+        ("vi", "Cho anh xin danh sách khách còn nợ, file Excel nhé", lambda r: r[4] == 1),
+        ("vi", "Lọc giúp mình mấy đơn của chị Giang trong tháng 6", lambda r: r[2] == "Phạm Thu Giang" and "2026-06" <= r[1] < "2026-07"),
+        ("en", "Which orders are still open? Export them", None),
+        ("vi", "Xuất các đơn không phải của Hà Nội ra Excel", lambda r: r[3] != "Hà Nội"),
+        ("en", "Pull the cancelled orders into a separate spreadsheet", lambda r: r[4] == 2),
+        ("vi", "Tạo file gồm 5 khách có tổng tiền cao nhất", None),
+        ("en", "Export orders with an amount under a million that were paid", lambda r: r[5] < 1_000_000 and r[4] == 0)]
 
 
 def doc(text):
@@ -103,19 +91,18 @@ def words(name, data):
 
 
 CONTRACT = ["ACME ký hợp đồng với bà Trần Thị Hoa ngày 5 tháng 3 năm 2026.", "ACME giao hàng trong vòng 10 ngày.", "Thanh toán trong vòng 30 ngày kể từ ngày nhận hàng."]
-OTHERS = [("Hợp đồng.docx", "Thay ACME bằng Contoso trong hợp đồng", lambda t: "ACME" not in t and t.count("Contoso") == 2),
-          ("Hợp đồng.docx", "Change the company name from ACME to Contoso", lambda t: "ACME" not in t and t.count("Contoso") == 2),
-          ("Hợp đồng.docx", "Đổi thời hạn thanh toán từ 30 ngày thành 45 ngày", lambda t: "45 ngày" in t and "30 ngày" not in t),
-          ("Hợp đồng.docx", "Thêm vào cuối hợp đồng câu: Hợp đồng có hiệu lực từ ngày ký.", lambda t: t.rstrip().endswith("Hợp đồng có hiệu lực từ ngày ký.")),
-          ("Hợp đồng.docx", "Thêm nhận xét vào đoạn về thanh toán: Cần hỏi lại kế toán", lambda t: "ACME" in t),
-          ("Report.pdf", "Xóa trang 3", lambda t: "[4 pages" in t and "number 3" not in t), ("Report.pdf", "Remove page 3 from the PDF", lambda t: "[4 pages" in t and "number 3" not in t),
-          ("Report.pdf", "Delete the last page", lambda t: "[4 pages" in t and "number 5" not in t), ("Report.pdf", "Che số điện thoại 0901234567 trong file", lambda t: "0901" not in t),
-          ("Report.pdf", "Black out the phone number", lambda t: "0901" not in t), ("Report.pdf", "Xoay trang 1 sang phải", lambda t: "[90" in t),
-          ("Report.pdf", "Chuyển bảng trong PDF sang Excel", lambda t: "Chair\t120" in t), ("Slides.pptx", "Xóa slide 4", lambda t: "Contact" not in t),
-          ("Slides.pptx", "Đổi tiêu đề slide 2 thành Kế hoạch 2027", lambda t: "Kế hoạch 2027" in t and "Three goals" in t), ("Slides.pptx", "Add a slide about our prices: Basic 10, Pro 20", lambda t: t.count("---") == 4),
-          ("Orders.xlsx", "Tính tổng số tiền theo thành phố rồi lưu ra Excel", lambda t: len(t.split("\n")) in (5, 6) and "Huế" in t), ("Orders.xlsx", "Vẽ biểu đồ cột tổng số tiền theo thành phố", lambda t: "bytes" in t or "Huế" in t),
-          ("Orders.xlsx", "Thêm cột VAT bằng 10% của Số tiền", lambda t: "VAT" in t), ("Orders.xlsx", "Sắp xếp theo số tiền giảm dần và lưu lại", lambda t: [int(x.split("\t")[5]) for x in t.split("\n")[1:]] == sorted((r[5] for r in ROWS), reverse=True)),
-          ("Orders.xlsx", "Đổi trạng thái đơn D003 thành Đã hủy", lambda t: "Đã hủy" in next(x for x in t.split("\n") if x.startswith("D003")))]
+FORM = "0901234567"
+OTHERS = [("Report.pdf", "Xóa trang 3", lambda t: "[4 pages" in t and "number 3" not in t), ("Report.pdf", "Bỏ trang cuối đi giúp mình", lambda t: "[4 pages" in t and "number 5" not in t),
+          ("Report.pdf", "I don't need page 2, please take it out", lambda t: "[4 pages" in t and "number 2" not in t), ("Report.pdf", "Trang 1 bị ngược, xoay lại 180 độ", lambda t: "[5 pages, turned [180, 0" in t),
+          ("Report.pdf", "Che giúp mình số điện thoại trong file", lambda t: "0901" not in t), ("Report.pdf", "Give me only pages 2 and 4", lambda t: "[2 pages" in t),
+          ("Hợp đồng.docx", "Dịch hợp đồng này sang tiếng Anh", lambda t: "2026" in t and "ngày" not in t and "30" in t), ("Hợp đồng.docx", "Translate this contract into English", lambda t: "2026" in t and "ngày" not in t),
+          ("Hợp đồng.docx", "Thêm vào cuối hợp đồng một câu về bảo mật thông tin", lambda t: "30 ngày" in t and len(t.split("\n")) >= 5), ("Hợp đồng.docx", "Thêm vào cuối hợp đồng câu: Hợp đồng có hiệu lực từ ngày ký.", lambda t: t.rstrip().endswith("từ ngày ký.")),
+          ("Hợp đồng.docx", "Sửa tên bà Hoa thành Trần Thị Hòa", lambda t: "Trần Thị Hòa" in t and "Hoa" not in t), ("Hợp đồng.docx", "Xóa đoạn cuối", None),
+          ("Slides.pptx", "Xóa slide 4", lambda t: "Contact" not in t and "Prices" in t), ("Slides.pptx", "Add a slide about our prices: Basic 10, Pro 20", None), ("Slides.pptx", "Dịch slide sang tiếng Việt", lambda t: "Welcome" not in t),
+          ("Slides.pptx", "Viết ghi chú cho slide 3: nhắc khách về giảm giá", lambda t: "Prices" in t),
+          ("Orders.xlsx", "Thêm cột VAT bằng 10% của Số tiền", lambda t: "VAT" in t and "*0.1" in t), ("Orders.xlsx", "Đổi trạng thái đơn D003 thành Đã hủy", lambda t: "Đã hủy" in next(x for x in t.split("\n") if x.startswith("D003"))),
+          ("Orders.xlsx", "Thêm cột Ghi chú để trống", None), ("Orders.xlsx", "Tô vàng các đơn chưa thanh toán", None), ("Orders.xlsx", "Đơn D005 khách trả rồi, cập nhật giúp mình", None),
+          ("Orders.xlsx", "Tính tổng tiền theo khách hàng, lưu ra Excel", lambda t: "Võ Gia Hân" in t and len(t.split("\n")) in (7, 8)), ("Orders.xlsx", "Tách mỗi thành phố thành một sheet", None), ("Orders.xlsx", "Xóa cột Ngày", None)]
 
 
 def main():
@@ -147,7 +134,9 @@ def main():
             text = '<file name="Orders.xlsx">\n## Sheet: Sheet\n' + "\n".join("\t".join(map(str, r)) for r in [head, *table]) + "\n</file>\n\n" + ask
             messages, start = [{"role": "user", "content": text}], time.time()
             office = OfficeChat.for_request({"id": "u"}, messages, [saved["id"]], False, [SimpleNamespace(name=n) for n in ("make_file", "analyze_table")], [saved])
-            if wanted == "top5":
+            if not wanted:
+                expected = set()
+            elif wanted == "top5":
                 expected = {r[0] for r in sorted(ROWS, key=lambda r: -r[5])[:5]}
             elif wanted == "new10":
                 expected = {r[0] for r in sorted(ROWS, key=lambda r: r[1])[-10:]}
@@ -166,9 +155,9 @@ def main():
                 continue
             with open(store.get("u", files[0]["id"])["path"], "rb") as f:
                 got = {str(r[0]) for r in load_workbook(io.BytesIO(f.read())).active.iter_rows(values_only=True) if r and r[0] and str(r[0]).startswith("D")}
-            right = got == expected
-            good += right
-            print(f"{'RIGHT ' if right else 'WRONG '} {time.time() - start:4.0f} s {how} {ask} -> {len(got)} rows, {len(expected)} expected, {len(got - expected)} too many. {said[:240]}", flush=True)
+            right = got == expected if wanted else None
+            good += bool(right)
+            print(f"{'LOOK  ' if right is None else 'RIGHT ' if right else 'WRONG '} {time.time() - start:4.0f} s {how} {ask} -> {len(got)} rows, {len(expected)} expected, {len(got - expected)} too many. {said[:240]}", flush=True)
         from llmserver.extract import extract_text
         for name, ask, fits in others:
             if name == "Orders.xlsx":
@@ -193,9 +182,9 @@ def main():
                 continue
             with open(store.get("u", files[-1]["id"])["path"], "rb") as f:
                 got = words(files[-1]["name"], f.read())
-            right = fits(got)
-            good += right
-            print(f"{'RIGHT ' if right else 'WRONG '} {time.time() - start:4.0f} s {how} {name}: {ask} -> {files[-1]['name']}: {got[:400]!r} said {said[:240]}", flush=True)
+            right = fits(got) if fits else None
+            good += bool(right)
+            print(f"{'LOOK  ' if right is None else 'RIGHT ' if right else 'WRONG '} {time.time() - start:4.0f} s {how} {name}: {ask} -> {files[-1]['name']}: {got[:400]!r} said {said[:240]}", flush=True)
     finally:
         backend.close()
         state.OFFICE_WORKER.close()
