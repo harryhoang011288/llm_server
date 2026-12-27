@@ -2,7 +2,6 @@
 import csv
 import io
 import re
-from collections import Counter
 from decimal import Decimal, InvalidOperation
 from functools import cached_property
 from itertools import islice
@@ -29,20 +28,6 @@ _KIND = re.compile(rf"(?!(?:{_CODE})$)" + r"""[-+]?(?:
 UNCLEAR = re.compile(r"[-+]?[1-9]\d{0,2}\.\d{3}")
 ENGLISH = re.compile(r"[-+]?(?:\d{1,3}(?:[,\s]\d{3})+|\d+)(?:\.\d+)?")
 SWAP = str.maketrans(".,", ",.")
-
-
-# How a translation can write a small number. "Thứ 2" is Monday. "Năm" alone is mostly a year.
-_SAID = {1: "one|first|january|jan|sunday|một|nhất|giêng", 2: "two|both|second|twice|february|feb|monday|hai|nhì", 3: "three|third|march|mar|tuesday|ba", 4: "four|fourth|april|apr|wednesday|bốn|tư",
-         5: "five|fifth|may|thursday|tháng năm|thứ năm", 6: "six|sixth|june|jun|friday|sáu", 7: "seven|seventh|july|jul|saturday|bảy", 8: "eight|eighth|august|aug|tám",
-         9: "nine|ninth|september|sept?|chín", 10: "ten|tenth|october|oct|mười", 11: "eleven|eleventh|november|nov|mười một", 12: "twelve|twelfth|december|dec|mười hai|chạp"}
-_NAMED = re.compile(r"(?<!\w)(?:tháng|thứ|quý|month)\s+0?(\d\d?)(?!\w)|\d[/.-]0?(\d\d?)[/.-]\d", re.I)       # in French, say, a word that isn't above
-
-
-def kept(text, translation):
-    """Whether a translation has the numbers of the text: "ngày 5 tháng 3" is also "March 5"."""
-    was, now = (Counter(n.lstrip("0") or "0" for n in re.findall(r"\d+", re.sub(r"(?<=\d)[.,\s](?=\d{3}(?!\d))", "", t))) for t in (text, translation))
-    here, there = ({str(n) for n, words in _SAID.items() if re.search(rf"(?<!\w)(?:{words})(?!\w)", t, re.I)} for t in (text, translation))
-    return set(was - now) <= there | {n for pair in _NAMED.findall(text) for n in pair if n} and set(now - was) <= here
 
 
 def dong(text):

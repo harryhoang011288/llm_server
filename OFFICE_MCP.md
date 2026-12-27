@@ -918,15 +918,14 @@ Review publication dates, excerpts and conflicting figures before relying on an 
 | `extract_invoices` | Process 1–10 PDFs, PNGs or JPEGs with one invoice per file and English or Vietnamese labels. Use labelled Invoice, Vendor, Date and Total fields. Textless pages use local OCR, up to five per batch. Review all flagged rows. |
 | `reconcile_expenses` | Match two CSV, TSV or XLSX tables by Invoice or Receipt and Total or Amount. Currency values must agree. Flag duplicate, missing, ambiguous or mismatched entries. Use `split_payments=true` only with unique Payment ID or Transaction ID values. The default treats duplicate payments as ambiguous. |
 | `translate_document` | Translate short DOCX body paragraphs and table cells or PPTX slide text and table cells. Retain layout and the first run’s styling. Excludes notes, headers and images. Check translation quality and overflow. |
-| `create_project_timeline` | Create a weekly Excel Gantt chart from Task, Start, End and optional Owner, or Công việc, Bắt đầu, Kết thúc and Người phụ trách. Use ISO dates. Equal start and end dates mark milestones. Limit 300 rows and 104 weeks. |
+| `create_project_timeline` | Create a weekly Excel Gantt chart from Task, Start, End and optional Owner. Use ISO dates. Equal start and end dates mark milestones. Limit 300 rows and 104 weeks. |
 | `create_report (executive)` | Combine up to eight documents or tables and five research excerpts into a Word briefing. Check the short previews and numeric totals. Use a single currency per input. |
 
 For translation, chat uses the active model for each distinct paragraph, with limits of
 40 paragraphs and 3,000 source characters per request. Native MCP clients first call
 `translate_document` with `file_id` and `language` to obtain the ordered segments.
 Translate these in the client model, then call again with the same arguments and a
-`translations` array. The server checks the number of segments, and that each has the numbers of its paragraph, before saving.
-“Ngày 5 tháng 3” may become “March 5”.
+`translations` array. The server validates segment counts and digit sequences before saving.
 All edits create copies. Review time commitments, financial amounts and translated text.
 
 ## Test the integration

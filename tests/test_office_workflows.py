@@ -2,36 +2,15 @@
 import asyncio
 import os
 import shutil
-from threading import Event
 
 import pytest
 from docx import Document
 from openpyxl import load_workbook
 
 from conftest import FAKE_ENGINE
-from llmserver.office_workflows import translate_segments
 from test_office_chat import CHAT, done
 from test_office_mcp import WORKFLOWS, call, connect, download, upload
 from workflow_examples import corpus, fixtures
-
-
-@pytest.mark.parametrize("text, translation, fine", [
-    ("Ký ngày 5 tháng 3 năm 2026.", "Signed on March 5, 2026.", True), ("Ký ngày 05/03/2026.", "Signé le 5 mars 2026.", True), ("Họp vào thứ 2, quý 3", "Meeting on Monday, third quarter", True),
-    ("2 bên giữ hai (02) bản, giá 1.500.000 đồng", "Both parties keep two (2) copies at 1,500,000 VND", True), ("Due on 1 May 2026", "Đến hạn ngày 1 tháng 5 năm 2026", True),
-    ("Thanh toán trong 30 ngày", "Payment within 45 days", False), ("Điều 12", "Article 11", False), ("Giá 5.000.000 đồng", "Price 500,000 VND", False), ("Phạt 8% giá 200", "A penalty of 8%", False)])
-def test_a_translation_keeps_the_numbers(text, translation, fine):
-    """A contract with "ngày 5 tháng 3 năm 2026" ended in "Translation missing or changed numbers", because March 5 has no 3."""
-    args = dict(language="English")
-
-    class Model:
-        def stream(self, *_, **__):
-            yield translation
-    if fine:
-        translate_segments([text], args, Model(), Event(), {}, lambda _: None)
-        assert args["translations"] == [translation]
-    else:
-        with pytest.raises(ValueError, match="changed numbers"):
-            translate_segments([text], args, Model(), Event(), {}, lambda _: None)
 
 
 def test_workflow_catalog(make_server):
