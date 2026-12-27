@@ -609,7 +609,7 @@ def _match(cell, op, val, ctype, number):
             return {"=": a == b, "!=": a != b, ">": a > b, "<": a < b, ">=": a >= b, "<=": a <= b}[op]
     if ctype in ("number", "date") and op in _ORDER:
         return False                        # "n/a" in a number or date column
-    sl, vl = s.lower(), val.lower()
+    sl, vl = (" ".join(x.lower().split()) for x in (s, val))
     return {"=": sl == vl, "!=": sl != vl, ">": sl > vl, "<": sl < vl, ">=": sl >= vl, "<=": sl <= vl}[op]
 
 

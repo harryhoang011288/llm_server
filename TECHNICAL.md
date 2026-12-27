@@ -2919,6 +2919,8 @@ each with its own temporary folder, and replace external systems with fakes:
 | `test_real_excel.py` | Edits of workbooks as Excel and LibreOffice save them, and the saved results of their formulas |
 | `test_typed_tables.py` | Dates and amounts that a table holds as text: the same totals, groups, filters and order in the table tool and the Office steps |
 | `test_office_comparisons.py`, `test_office_sorting.py`, `test_office_values.py` | Every way to say a comparison, an order or rows to leave out, in both languages; values of several words |
+| `test_office_pdf.py`, `test_office_slides.py`, `test_office_odd_files.py` | PDF forms with Vietnamese values, what a redacted copy really hides, tables and pages without a number; charts and SmartArt; charts with billions, merged cells, scans |
+| `test_loose_accents.py` | Files in which a Vietnamese letter and its accent are two characters |
 | `test_office_asked.py` | Rows named by values, amounts, dates and order, read without the model: ranges, “or”, “except”, Vietnamese without accents, and what is left to the model |
 | `test_install_settings.py` | What an update keeps in `config.json`: the rules, and each installer's own step |
 | `test_docs.py` | The areas in CLAUDE.md, sections and links in the documents, and that every file says what it is |

@@ -214,7 +214,7 @@ def test_one_name_in_several_spellings():
     assert re.findall(r"^\| (.+?) \| (\d+) \| (\d) \|$", text, re.M) == [("Hà Nội", "111", "3"), ("Huế", "75", "2"), ("(empty)", "2", "1")]
     assert re.findall(r"^\| (.+?) \| (.*?) \| (.*?) \| (\d+) \|$", ask(csv, operation="group", by="City", across="Zone", column="Sales"), re.M) == [
         ("Hà Nội", "", "111", "111"), ("Huế", "75", "", "75"), ("(empty)", "", "2", "2")]
-    assert "**2**" in ask(csv, operation="total", function="count_distinct", column="City")
+    assert "**2**" in ask(csv, operation="total", function="count_distinct", column="City") and "**111**" in ask(csv, operation="total", column="Sales", where="City = hà nội")
     assert saved(csv, "data_aggregate", group_by="City", column="Sales")[1] == [["Hà Nội", "111"], ["Huế", "75"], ["(empty)", "2"]]
     assert saved(csv, query=dict(kind="aggregate", group_by=["City"], column="Sales"))[1] == [["Hà Nội", "111"], ["Huế", "75"], ["(empty)", "2"]]
     assert saved(csv, query=dict(kind="pivot", group_by=["City"], pivot_by="Zone", column="Sales"))[1][0][:2] == ["Hà Nội", "111"]
