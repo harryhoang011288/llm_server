@@ -42,7 +42,8 @@ class DocumentNumber:
         values = {}
         for n, passage in sources.items():
             if re.search(r"\b(?:correction|corrected|supersedes|instead|except|however|not|never|obsolete|"
-                         r"replaced|outdated|previously|ignore|disregard|đính chính|bỏ qua|không)\b", passage, re.I):
+                         r"replaced|outdated|previously|ignore|disregard|increased|decreased|changed|updated|now|"
+                         r"đính chính|bỏ qua|không|đã đổi|hiện tại|đã tăng|đã giảm)\b", passage, re.I):
                 return None
             for sentence in re.split(r"(?<=[.!?])\s+|\n+", passage):
                 sentence = normalize(sentence)
@@ -145,6 +146,10 @@ def _regular_hours(name, sources, day, location):
                 continue
             if re.search(r"\b(?:changes?|seasonal)\b", passage):
                 continue
+            # Do not certify only the morning interval of a split schedule.
+            if re.match(r"[\s,.]*(?:and |then |also )*(?:from )?(?:{})(?:\s+(?:to|until)\s+|\s*[-–]\s*)(?:{})".format(
+                    _CLOCK, _CLOCK), passage[match.end():]):
+                return None
             if (re.search(r"\b(?:closed|except|previously|temporary|temporarily|not)\b", passage)
                     or weekday.search(passage)):
                 return None  # An exception or a more involved timetable.

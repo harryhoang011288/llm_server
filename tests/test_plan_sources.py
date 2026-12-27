@@ -57,6 +57,7 @@ def test_fallback_only_after_real_empty_search(manuals):
 
 
 @pytest.mark.parametrize("text", ["Edge22 capacity is 11.5.", "Edge22 capacity is 19 GB.",
+                                  "Edge22 capacity is 10. It was increased to 20.",
                                   "Edge22 capacity is 27. This was corrected.",
                                   "Incorrect. Edge22 capacity is not 38.", "Edge22 capacity is 10–20.",
                                   "Edge220 capacity is 12.", "Edge22 backup capacity is 12."])
@@ -111,6 +112,7 @@ def test_regular_hours_preserve_source_order_and_subjects(monkeypatch):
 
 
 @pytest.mark.parametrize("passage", ["The gift shop is open daily from 9am to 5pm.",
+                                      "North Hall is open daily from 9am to 12pm and from 2pm to 5pm.",
                                       "North Hall is not open daily from 8am to 5pm.",
                                       "North Hall is open daily from 8am to 5pm except Mondays.",
                                       "North Hall is open daily from 8am to 5pm and until 9pm on Mondays.",

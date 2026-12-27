@@ -1,7 +1,10 @@
 """Continue one planned answer without replaying tools."""
+import re
+
 import httpx
 
 from .admission import estimate_tokens
+from .plan_requirements import long_form
 
 
 def _visible(text):
@@ -44,7 +47,29 @@ def _repeating(recent):
     return False
 
 
-def extend_answer(backend, cancel, prompt, opts, draft, stats, hold, charge, attempts):
+def _short_prose(question):
+    """Avoid guessing progress for structured output, deliberate repetition or long writing."""
+    return (0 < len(question) <= 360 and not long_form(question) and not re.search(
+        r"```|\b(?:repeat|copy|verbatim|translate|transcribe|poem|lyrics|story|list|table|rows?|csv|json|"
+        r"code|script|program|html|xml|examples|template|detailed|step by step|lặp lại|sao chép|nguyên văn|"
+        r"dịch|thơ|truyện|danh sách|bảng|mã|ví dụ|chi tiết|từng bước)\b", question, re.I))
+
+
+def _stalled(prefix):
+    """Catch loops crossing segment boundaries, including a growing run of repeated words."""
+    # Limit work even when the caller has a very large context. Keep numbers, names and order.
+    tail = prefix[-2400:]
+    if "```" in tail or "|" in tail:
+        return False
+    words = re.findall(r"\w+", tail.casefold())[-192:]
+    if len(words) < 96 or set(words[-36:]).difference(words[:-36]):
+        return False
+    phrases = list(zip(words, words[1:], words[2:], words[3:], words[4:]))
+    # At least half of the last 92 phrases recur and almost the entire last block is old.
+    return len(set(phrases[-92:])) <= 46 and len(set(phrases[-36:]).difference(phrases[:-36])) <= 2
+
+
+def extend_answer(backend, cancel, prompt, opts, draft, stats, hold, charge, attempts, question):
     """Keep the original tool transcript and just one growing assistant prefix.
 
     Each call goes through the same scheduler, quota and plan budget. Validate
@@ -57,9 +82,12 @@ def extend_answer(backend, cancel, prompt, opts, draft, stats, hold, charge, att
     if not prefix.strip():
         prefix = ""  # The first pass spent its entire allowance on thinking.
     options = {**opts, "template_kwargs": {**(opts.get("template_kwargs") or {}), "enable_thinking": False}}
+    short = _short_prose(question)
     recent = []
     for attempt in attempts:
         if cancel.is_set() or getattr(backend, "remaining", None) == 0:
+            break
+        if short and _stalled(prefix):
             break
         messages = [*prompt, {"role": "assistant", "content": prefix}] if prefix else prompt
         limit = _allowance(backend, messages, stats, opts.get("max_tokens") or 512, prefix)

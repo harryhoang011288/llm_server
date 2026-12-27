@@ -8,7 +8,7 @@ from .backends import text_only
 from .chat_tools import LOOKUPS, about
 from .office_intent import action_text
 from .plan_evidence import conversion_args
-from .plan_requirements import requirements, routing_text, set_bullets, web_intent
+from .plan_requirements import long_form, requirements, routing_text, set_bullets, web_intent
 from .plan_comparison import Adjustment, adjustment, comparison
 from .plan_output import exact_output
 from .plan_roles import label_target
@@ -112,9 +112,7 @@ def choose_mode(messages, mode, files=False, review=False):
         return mode
     text = routing_text(request_text(messages))
     simple = "standard" if review else "fast"
-    if re.search(r"\b(?:long[- ]form|long (?:answer|article|story|essay|report)|detailed (?:guide|tutorial|report)|"
-                 r"bài viết dài|hướng dẫn chi tiết|(?:\d{3,}|\d{1,3}(?:[,.]\d{3})+)[ -]?(?:words?|từ)|"
-                 r"(?:[2-9]|\d{2,})[ -]?(?:paragraphs?|chapters?|đoạn văn|chương))\b", text):
+    if long_form(text):
         simple = "standard"
     if re.match(r"^(?:please |hãy )?(?:translate|rewrite|rephrase|paraphrase|dịch|viết lại)\b", text):
         if not re.search(r"\b(and then|then|also|sau đó|rồi|export|xuất)\b", text):

@@ -26,6 +26,9 @@ Expand the last step for details. **Needs review** on a completed plan means the
 - Up to three independent, validated reads from the same turn can overlap. The allowlist covers web and document searches, the built-in calculator, unit converter and clock. Writes, unknown plugins and client tools stay out of the pool. Source numbers and tool messages follow request order. Setting `parallel_tool_calls=false` retains the single-call contract.
 - For a first request such as `Calculate (91 - 13) * 3` or `Đổi 3 km sang mét. Chỉ trả lời bằng chữ số.`, the server can send the exact inputs to an enabled built-in tool. The plan shows the calculation, result and check. A successful calculation or conversion can finish without a model call. Ambiguous units, exchange rates and requests for explanations still use the usual routing.
 - If you supply a short code and ask for an exact copy, the server can return it directly, preserving case and punctuation. For example, `Reply with exactly the code Sky-123 and nothing else.` returns `Sky-123`.
+- For a single request with a clear output format, a plan can copy a supplied value, sort or filter labels, compare counts or assemble typed JSON locally. Ties, ambiguous quantities and extra instructions can require the writer. If you request a conversion followed by an addition or subtraction in the same unit, the calculator receives the checked conversion result.
+- For simple totals, grouped totals, rankings and single-row lookups, the plan can select the attachment and columns from your instructions and return checked results from the spreadsheet tool. A missing column can lead to a clarification. A preview alone cannot establish the result.
+- A narrow request for a numeric setting in your documents can return the values and source numbers directly. If you specify a fallback such as `UNKNOWN`, a search with no matching evidence can return it. A web lookup for regular hours can cite hours stated in the results. Check the location and dates, especially for holidays and venues with multiple branches.
 - For a self-contained request such as `Return JSON only with key ready set to false.`, the writer can answer without seeing unrelated tool definitions. Adding a lookup or using a custom assistant keeps the usual tool selection.
 - Explicit web exclusions in English and Vietnamese apply to planning, tools and review. You can still request citations from documents.
 - Search retries keep the step ID when the query terms match after removing common search instructions. A changed subject leaves the original lookup unresolved. Whole-document reads report covered part ranges and the next unread part. Partial reads and table previews keep dependent exports blocked. Choose **Resume plan** to continue a partial read using fresh coverage. A search whose results have expired keeps its subject when it runs again.
@@ -64,6 +67,8 @@ The 200 cases cover the 126 paired reference and role prompts, 42 everyday reque
 The runner warms the local CPU engine, then calls the server's tool loop with the On policy, verification enabled and no prior feedback. It measures the whole turn including retries and continuations, excluding model startup, indexing, HTTP and UI overhead. Each row records an answer, plan events, the model call count, dispatched tool calls and tool attempts including rejected requests. One web call may contain several searches.
 
 Score `passed: null` rows against their rubric and the recorded evidence. Check current facts against independent sources. A clarification may be correct without a completed plan. A server assessment of `done` does not guarantee accuracy. The command exits unsuccessfully on execution errors. Review quality results separately.
+
+For repeatable timing comparisons, add `--record-web search.json` to the live web command. Use `--replay-web search.json` with a different output file for each subsequent run. This replaces the search provider response for the same case and exact queries. Planning, dispatch, citation checks and other tools still run. A new query fails the replay. Keep the capture local since it contains search queries and page excerpts. Time fresh searches separately. To compare revisions, keep the model, seed, threads, time budget and input order fixed and alternate which revision runs first over at least three pairs.
 
 ### Tool-free JSON requests
 
@@ -117,6 +122,8 @@ During a continuation the chat shows **Continuing the answer…**. The server se
 For streaming API requests, use `task_plan: true` with `planning_mode: "on"`. Omit `plan_continuations` or send `null` for automatic completion. A positive integer caps extra calls across the plan. Zero disables them. Each call respects `max_tokens` or `max_completion_tokens`. Use `plan_tokens` for a single limit across the entire plan. All calls count toward usage, time and quota limits.
 
 Direct replies, client tool calls and engine-enforced JSON formats skip automatic continuation. The server stops if the draft no longer fits the context, the model stalls or repeats a cycle, or a budget prevents further writing. An unfinished answer keeps its `length` finish reason. You can stop generation at any time.
+
+For short prose, a repeated passage can also stop generation when recent phrases add no new words or numbers. This check is a heuristic. Requests for long writing, deliberate repetition, translation, lists or code keep the usual continuation rules.
 
 ## Recovery and limits
 

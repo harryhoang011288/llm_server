@@ -35,6 +35,7 @@ def test_local_projection_without_generation(prompt, answer):
     "A=1, a=2. Return only A.", "East=4, West=2 kg. Return only East.",
     "East=4, West=2. Return only North.", "5 boxes hold 6 apples each. Return only the total number of oranges.",
     "Send A to Paris then London. Copy only the destination.", "Lấy 4 trừ 2. Chỉ ghi lý do.",
+    "Record KG-15 was sent to Paris yesterday. Return only the destination.",
     'Return only JSON with key id (string) for the ID "003".',
     "Record B6 has no size. Return only the price or N/A.",
 ])

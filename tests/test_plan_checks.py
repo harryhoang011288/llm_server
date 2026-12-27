@@ -44,3 +44,5 @@ def test_latest_identifier_and_empty_aggregate():
     assert completion_issue(question, "TD1", set(), [], {})
     assert not completion_issue(question, "TD2", set(), [], {})
     assert completion_issue("Sum sales", "0", {"analyze_table"}, [1], {}, ["sum: **no numbers in that column**"])
+    retry = ["sum of Cost where City = BOS: **no numbers in that column**", "sum of Cost: **300**"]
+    assert not completion_issue("Sum Cost", "300", {"analyze_table"}, [1], {}, retry)

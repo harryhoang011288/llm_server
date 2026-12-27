@@ -55,7 +55,9 @@ def completion_issue(question, answer, completed, tables, sources, results=()):
         return "A percentage change cannot use a zero baseline."
     aggregate = re.search(r"\b(?:sum|total|tổng|amount|average|giá trị|trung bình)\b", question, re.I)
     if tables and aggregate:
-        if "analyze_table" in completed and any("**no numbers in that column**" in s for s in results):
+        if ("analyze_table" in completed and any("**no numbers in that column**" in s for s in results)
+                and not any(re.search(r"(?m)^(?:sum|avg|average|mean|min|max) of .+: \*\*[-+\d]", s)
+                            for s in results)):
             return "The selected rows supplied no numeric values for this calculation."
         if (re.search(r"\.(?:csv|xlsx?)\b", question, re.I) and re.search(r"\d", answer)
                 and "analyze_table" not in completed and not sources):

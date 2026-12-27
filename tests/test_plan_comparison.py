@@ -1,11 +1,14 @@
 """Verify closed comparisons on new inputs and the dependency between conversion and arithmetic."""
 import json
+import threading
 
 import pytest
 
 from llmserver.plan_comparison import adjustment, comparison
+from llmserver.planning import PlanOptions
 from llmserver.plan_roles import label_target
-from test_adaptive_plans import Script
+from llmserver.tool_loop import stream_with_tools
+from test_adaptive_plans import Script, messages
 from tools import benchmark_plan_on as bench
 
 
@@ -59,3 +62,13 @@ def test_second_job_uses_verified_conversion():
     assert not offset.expression("1.5 kg = 1,500 m")
     assert not offset.expression("2 kg = 2,000 g")
     assert not offset.answer("1.5 kg = 1,500 g", "1500 - 25 = 1500")
+
+
+def test_small_output_budget_keeps_the_final_measurement():
+    engine = Script()
+    tools = bench.ToolRegistry(None, None).tools
+    frames = list(stream_with_tools(engine, messages("Convert 1 km to m, then add 5 m."), threading.Event(),
+                                    server_tools=[tools["convert_units"], tools["calculator"]],
+                                    task_plan=PlanOptions("standard", auto=True), max_tokens=15))
+    assert not engine.calls and "".join(e for e in frames if isinstance(e, str)) == "1005 m"
+    assert frames[-2]["assessment"]["state"] == "done"

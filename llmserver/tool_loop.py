@@ -465,6 +465,7 @@ class Reply:
         messages, ctx = self.messages, self.ctx
         self.routing_messages = messages
         self.direct = self.standalone()
+        self.adjusted = ""
         if self.direct:
             name = self.direct.tool
             self.web = False
@@ -874,7 +875,7 @@ class Reply:
         if (policy and self.stats.get("finish_reason") == "length" and not self.client_tools
                 and not self.opts.get("response_format") and policy.continuations != 0):
             self.stats = yield from extend_answer(self.backend, self.cancel, prompt, self.opts, draft, self.stats, hold,
-                                                  self.charge, self.continuations)
+                                                  self.charge, self.continuations, self.question_text)
             if self.cancel.is_set():
                 return STOP
         fallback = (self.stats.get("finish_reason", "stop") == "stop" and self.silent()
@@ -953,7 +954,16 @@ class Reply:
             if self.graph.missing() or "calculator" not in self.check.completed_tools:
                 return AGAIN
             self.recovery.closed.add("calculator")
-            return (yield from self.local_answer(self.direct.offset.answer(result, self.check.results[-1])))
+            answer = self.direct.offset.answer(result, self.check.results[-1])
+            if not answer:
+                return AGAIN
+            self.adjusted = answer.rsplit(" = ", 1)[-1]
+            if len(answer.encode()) > (self.opts.get("max_tokens") or 4096):
+                # The intermediate quantity is already verified. Prefer the final measurement
+                # over sending the writer a conversion that omits the requested adjustment.
+                self.check.units = [self.adjusted]
+                answer = self.adjusted
+            return (yield from self.local_answer(answer))
         if self.graph.missing() or not self.check.results:
             return AGAIN
         self.recovery.closed.add(name)
@@ -1026,6 +1036,8 @@ class Reply:
                                      self.ctx.files, check.sources, check.results)
             if self.table and self.table.answer() != visible_answer(text).strip():
                 issue = "The answer could not be verified against the selected rows."
+            if self.direct and self.direct.offset and not local and visible_answer(text).strip() != self.adjusted:
+                issue = "The final measurement could not be verified against the requested adjustment."
             if issue:
                 report["state"] = "insufficient"
                 report["notes"].append(issue)

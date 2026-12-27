@@ -39,7 +39,8 @@ def extract(data, field):
         if re.fullmatch(r"identifier|id|record id|mã bản ghi", field, re.I):
             return shipment[1]
         if re.fullmatch(r"destination(?:, including accents)?|địa điểm nhận(?:, giữ nguyên dấu)?", field, re.I):
-            if not re.search(r"\b(?:and|or|then|if|và|hoặc|rồi|nếu|sau đó)\b", shipment[2], re.I):
+            if (all(word[0].isupper() for word in shipment[2].split())
+                    and not re.search(r"\b(?:and|or|then|if|và|hoặc|rồi|nếu|sau đó)\b", shipment[2], re.I)):
                 return shipment[2]
     return quantity(data, field)
 

@@ -1331,6 +1331,24 @@ examples. The public labels contain counts instead of copied field values. Corre
 are compared by individual field, section or part so a new omission blocks replacement.
 See [output checks](ANSWER_PLANS.md#checking-the-requested-output) for the supported formats.
 
+For automatic plans, `plan_output.py`, `plan_comparison.py` and `plan_roles.py`
+handle bounded instructions with explicit values. A conversion with an offset
+requires two sequential, validated tool calls. `plan_checks.py` checks completion
+after any repair, including missing table evidence and inconsistent labels.
+The planner still emits actions and verification for locally rendered answers.
+
+`plan_tables.py` binds named attachments to a read-only `analyze_table` call
+using the resolved scope and real headers. The analyzer can attach typed values
+to its string result for local verification. Unclear or incomplete results
+go back to the writer. `plan_sources.py` handles numeric document lookups and
+regular venue schedules using numbered passages. An unresolved branch, missing
+fact or request for clarification stays visible in the final assessment.
+
+`plan_continuation.py` checks a bounded suffix of short prose for repeated
+five-word sequences before asking the writer to continue. It preserves the
+partial text, usage and length finish reason. The existing segment-cycle,
+context, cancellation and budget checks still apply to long answers.
+
 To review a plan, first send the same request with `stream: false` and `plan_preview: true`.
 This bounded generation runs no tools and counts against the extra request and token limits.
 It returns `plan`, `plan_tools`, `available`, `mode` and usage. Send a new streaming request
