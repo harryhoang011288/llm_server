@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Search the web with an index of your own. **Settings → Tools and web search → Web search → Build your own web index** has the server visit the most visited websites and those that you add, and answers from their pages first. DuckDuckGo, or Brave with a key, is asked when the index finds too little, and you can switch that off. Each result says who found it. Nothing changes until you start it.
 - Find Settings by task under Chat, Tools and data, Server, and Activity and support. Empty groups and unavailable voice and image controls stay hidden.
 - **Apps and devices** brings together network sharing, the phone QR code, app addresses and API keys. Settings checks Tailscale only when you open this panel.
 - **General** now holds Voice, local OCR for attachments and keyboard shortcuts. Expand **Other shortcuts** to see the fixed keys.
