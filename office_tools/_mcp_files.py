@@ -3,9 +3,9 @@
 from pathlib import Path
 
 from llmserver.office_base import OfficeError, tool
-from llmserver.accents import composed, composed_office
 from llmserver.raw_files import TEXT_EXTS, decode_text
 from llmserver.tool_files import FileStore
+from ._accents import composed_office
 from ._fields import Chars, FileId, Offset, PageSize
 from ._mcp_ppt import load
 
@@ -85,4 +85,4 @@ def file_info(store, file_id: FileId):
 @tool
 def file_read_text(store, file_id: FileId, offset: Offset = 0, limit: Chars = 4000):
     """Read plain text, Markdown, CSV or source files by character offset. Use next_offset for more."""
-    return page(composed(decode_text(store.read(file_id, TEXT_EXTS))), offset, limit)
+    return page(decode_text(store.read(file_id, TEXT_EXTS)), offset, limit)

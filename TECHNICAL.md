@@ -182,10 +182,10 @@ It also holds the names that the tests take from it. A script imports from the m
 | `chat_tools.py` | `TOOLS`, `about()`, `LOOKUPS` | What plans, checks, retries, saved plans and the registry know about each chat tool, one row a tool. |
 | `lookups.py` | `WebSearch`, `SearchDocuments`, `ReadDocument` | The server's tools that find sources: definition, call, what the model reads, numbered sources, errors. |
 | `sql_server.py`, `sql_tool.py`, `sql_lookup.py`, `api_database.py` | `SqlServer`, `Session`, `QueryDatabase`, `Lookup` | Read-only questions to the tables of a SQL Server: connection, login and its rights; what the model is offered; the `SELECT` and the answer; the settings (§9.5). |
+| `accents.py` | `composed()` | Vietnamese letters whose accents are characters of their own, in texts and file names, as single letters. `office_tools/_accents.py` does it for Office files. |
 | `tool_loop.py` | `stream_with_tools()` | Dispatches permitted server tools across rounds and returns app calls as `tool_calls`. |
 | `scheduler.py` | `Scheduler`, `QueueFull` | Weighted admission, shared context, adaptive limit, thread bridge, cancellation. |
 | `extract.py`, `raw_files.py` | `extract_text()`, `table_preview()`, `check_zip()`, `FileError` | PDF (pypdf), DOCX (python-docx), XLSX (openpyxl), text/code; first rows of big sheets; zip-bomb guard. Never trust the size a sheet gives (`<dimension>`): it is optional, and some programs always write `A1`. |
-| `accents.py` | `composed()`, `composed_office()` | Vietnamese letters whose accents are characters of their own, in texts, file names and Office files, as single letters. |
 | `models.py` | `ModelManager`, `gpu_memory()`, `fit_label()`, presets, engine release picking | Hardware, VRAM/CPU presets, local models, Hugging Face search/files, resumable downloads. |
 | `tailscale.py` | `remote_info()`, `set_sharing()` | Check the local Tailscale CLI and manage the desktop chat’s private HTTPS route. Preserve unrelated routes. |
 | `accounts.py` | `Accounts`, `Auth`, `write_json()`, `update_json()` | Users, passwords, chats; identity (local/key/session), sessions, lockout; atomic settings writes. |

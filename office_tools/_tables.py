@@ -12,7 +12,6 @@ from threading import Lock
 from time import monotonic
 
 from llmserver.office_base import OfficeError, require
-from llmserver.accents import composed
 from llmserver.raw_files import decode_text
 from . import _dates, _details, _numbers, _xlsx
 from ._area import Area, area
@@ -142,7 +141,7 @@ def _read_table(store, file_id, sheet, header_row=1, cell_range="", arithmetic=F
     if ext in ("csv", "tsv"):
         require(not sheet, "CSV and TSV files have no worksheets.")
         require(not cell_range, "Use header_row for a text table.")
-        text = composed(decode_text(store.read(file_id, {ext})))
+        text = decode_text(store.read(file_id, {ext}))
         sign = _numbers.separator(text) if ext == "csv" else "\t"
         rows = []
         for i, row in enumerate(csv.reader(io.StringIO(text), delimiter=sign), 1):

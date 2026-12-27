@@ -19,9 +19,9 @@ import math
 import re
 import statistics
 
-from llmserver.accents import composed, composed_office
 from llmserver.raw_files import MAX_FILE_BYTES, MAX_FILE_MB, check_zip, decode_text
 from office_tools import _area, _dates, _details, _numbers, _question, _xlsx
+from office_tools._accents import composed_office
 from office_tools._order import groups as same_names, letters
 
 MAX_ROWS = 500_000
@@ -152,7 +152,7 @@ def _sheets(name, data, text, area=None, selected=None):
             finally:
                 wb.close()
             return out
-        rows, eu = _rows_from_csv(composed(decode_text(data)))
+        rows, eu = _rows_from_csv(decode_text(data))
         return [("", rows, "eu" if eu else "")]
     # extracted text, as the web client attaches it
     if ext in ("xlsx", "xlsm") or text.startswith("## Sheet: "):
