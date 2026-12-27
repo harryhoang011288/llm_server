@@ -1,12 +1,17 @@
 """Bounded slide reading, editing and master/layout transfer."""
+import datetime as dt
 import io
 import re
+from contextlib import suppress
 from pathlib import PurePosixPath
+from xml.etree import ElementTree
 
 from llmserver.office_base import check, equal, require, tool
 from ._fields import Body, FileId
 from ._tables import data_rows, reader
 from ._xlsx import package
+
+_DRAWING = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
 
 
 def presentation(raw):
@@ -33,6 +38,29 @@ def slide_at(deck, slide):
     return deck.slides[slide-1]
 
 
+def chart_text(chart):
+    """The title and the numbers of a chart, one line for each category."""
+    if chart.has_title and chart.chart_title.has_text_frame:
+        yield chart.chart_title.text_frame.text
+    for plot in chart.plots:
+        series, across = list(plot.series), plot._element.xpath("(.//c:ser)[1]/c:xVal//c:v")
+        names = [v.text for v in across] if across else [str(c) for c in plot.categories]
+        if any("y" in f.text.lower() for f in plot._element.xpath("(.//c:ser)[1]/c:cat//c:formatCode")):
+            names = [str((dt.datetime(1899, 12, 30) + dt.timedelta(days=float(n))).date()) for n in names]
+        yield " | ".join(["", *(s.name for s in series)]).strip()
+        values = [list(s.values) for s in series]
+        for i in range(min(max(map(len, [names, *values])), 200)):
+            yield " | ".join([names[i] if i < len(names) else str(i+1), *("" if i >= len(v) or v[i] is None else f"{v[i]:.15g}" for v in values)])
+
+
+def diagram_text(shape):
+    """The texts of a SmartArt drawing. They are in a part of their own."""
+    for ids in shape._element.xpath(".//*[local-name()='relIds']"):
+        part = shape.part.related_part(ids.get("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}dm"))
+        for paragraph in ElementTree.fromstring(part.blob).iter(f"{_DRAWING}p"):
+            yield "".join(t.text or "" for t in paragraph.iter(f"{_DRAWING}t"))
+
+
 def shape_text(shapes):
     for shape in shapes:
         if shape.has_text_frame:
@@ -42,6 +70,9 @@ def shape_text(shapes):
                 yield " | ".join(c.text for c in row.cells)
         elif hasattr(shape, "shapes"):
             yield from shape_text(shape.shapes)
+        else:
+            with suppress(AttributeError, KeyError, TypeError, ValueError, ElementTree.ParseError):     # a chart of a kind that python-pptx doesn't know
+                yield from filter(None, list(chart_text(shape.chart) if shape.has_chart else diagram_text(shape)))
 
 
 def slide_data(slide):

@@ -15,7 +15,7 @@ from office_tools._excel_arithmetic import read_rows
 from office_tools._excel_edits import audit, edit, preview
 from office_tools._excel_navigation import inspect_sheets
 from office_tools._fields import FileId
-from office_tools._mcp_reports import font_path
+from office_tools._mcp_reports import font_path, office_font
 from office_tools._numbers import number
 from office_tools._tables import Day, create, data_rows, fits, in_order, index, noted, put, reader, save_book, workbook, worksheet
 from office_tools._xlsx import values
@@ -185,6 +185,7 @@ def chart_create(store, file_id: FileId, title: str, label_column: str = "", val
     scale = (hi-lo) or 1
     image = Image.new("RGB", (1280, 140+70*len(rows)), "white")
     draw = ImageDraw.Draw(image)
+    office_font(title + "".join(str(row[x]) for row in rows))
     font = ImageFont.truetype(font_path(), 28)
     heading = ImageFont.truetype(font_path(), 38)
     require(len(title) < 150 and draw.textlength(title, font=heading) < 1200, "Use a shorter chart title.")
