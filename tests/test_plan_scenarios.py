@@ -87,8 +87,8 @@ def test_array_contract_rejects_wrong_order_or_prose(cases):
         assert not bench.grade(case, text, [])
 
 
-def test_truncated_answer_matching_the_key_still_fails(cases, catalog):
-    case = cases["en-lookup-0"]
+def test_truncated_answer_matching_the_key_still_fails(catalog):
+    case = bench.Case("translate", "language", "en", "Translate hello into French.", "Bonjour")
     engine = Segments(("length", case.expected))
     engine.name = "test"
     row = bench.measure(case, bench.CountCalls(engine, 42), catalog, continuations=0)

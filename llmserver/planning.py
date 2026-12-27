@@ -9,6 +9,7 @@ from .chat_tools import LOOKUPS, about
 from .office_intent import action_text
 from .plan_evidence import conversion_args
 from .plan_requirements import requirements, routing_text, set_bullets, web_intent
+from .plan_output import exact_output
 from .plan_roles import label_target
 from .verification import arithmetic, arithmetic_expression, percentage_target
 
@@ -214,11 +215,11 @@ _COPY = re.compile(
 
 @dataclass(frozen=True)
 class LocalPlan:
-    """A writer-only request, an exact copy or one literal call to a bundled calculation tool."""
+    """A writer-only request, a deterministic answer or a literal call to a bundled tool."""
     tool: str = ""
     args: dict | None = None
-    code: str = ""
     answer: str = ""
+    copy_code: bool = False
 
 
 @dataclass
@@ -262,10 +263,12 @@ class PlanOptions:
                 return LocalPlan("calculator", {"expression": expr})
         if "convert_units" in tools and (args := conversion_args(text)):
             return LocalPlan("convert_units", args)
+        if value := exact_output(text, self.local_json and self.infer_json_object):
+            return LocalPlan(answer=value)
         if match := _COPY.fullmatch(text):
             # A code is supplied verbatim. Avoid treating an ordinary noun as a value to copy.
             if match[1].isupper() or any(ch.isdigit() for ch in match[1]):
-                return LocalPlan(code=match[1])
+                return LocalPlan(answer=match[1], copy_code=True)
         if (self.local_json and self.infer_json_object and requirements(text).literal_only
                 or percentage_target(text) or self.specialists and label_target(text)):
             return LocalPlan()
@@ -309,7 +312,7 @@ class PlanOptions:
                               r"(?:pptx|powerpoint|docx|xlsx|excel file|slide deck|word document|trình chiếu)\b",
                               action_text(text))):
                 actions.append("[make_file] " + ("Tạo tệp để tải xuống" if vi else "Create the downloadable file"))
-        if direct and direct.code:
+        if direct and direct.copy_code:
             answer = "Sao chép mã" if vi else "Copy the requested code"
             verify = "Kiểm tra từng ký tự" if vi else "Check every character"
         if direct and direct.tool == "convert_units" and not gap and "convert_units" in tools:

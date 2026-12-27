@@ -59,7 +59,7 @@ do
 done
 ```
 
-The 200 cases cover the 126 paired reference and role prompts, 42 everyday requests, 13 CSV and workbook tasks, 10 document lookups and 9 web scenarios. Only the web suite enables live internet search. It includes ambiguous venues and explicit requests to avoid search. All files and document collections are synthetic. To rerun a subset, add `--only filtered group` to the tables command. To bound extra answer segments, add `--continuations 1` and record that change when comparing results.
+The 200 cases cover the 126 paired reference and role prompts, 42 everyday requests, 13 CSV and workbook tasks, 10 document lookups and 9 web scenarios. Only the web suite enables live internet search. It includes ambiguous venues and explicit requests to avoid search. All files and document collections are synthetic. To rerun a subset, add `--only filtered group` to the tables command. To bound extra answer segments, add `--continuations 1` and record that change when comparing results. Use `--seconds 1200` for a 20-minute plan budget per request. A budget stop counts as a failure.
 
 The runner warms the local CPU engine, then calls the server's tool loop with the On policy, verification enabled and no prior feedback. It measures the whole turn including retries and continuations, excluding model startup, indexing, HTTP and UI overhead. Each row records an answer, plan events, the model call count, dispatched tool calls and tool attempts including rejected requests. One web call may contain several searches.
 

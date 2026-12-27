@@ -538,6 +538,8 @@ class Reply:
         check = self.check = (AnswerCheck(set_bullets(self.question_text, self.bullets),
                                           self.calculator, self.opts.get("response_format"))
                               if policy and policy.verify and not self.preview else None)
+        if check and policy.automatic_output(self.own or self.client_tools) and not self.opts.get("response_format"):
+            check.normalize_bullets = plain_turn(self.messages) and not self.thinking
         self.roles = None
         if (policy and policy.specialists and not self.preview and not self.client_tools
                 and self.tool_choice in (None, "auto", "none")):
@@ -653,8 +655,6 @@ class Reply:
                 return (yield from self.compute(schemas))
             if self.direct.answer:
                 return (yield from self.local_answer(self.direct.answer))
-            if self.direct.code:
-                return (yield from self.local_answer(self.direct.code))
         if self.graph and offer and not self.steady:  # a long chat keeps its list: _dispatch turns down a step that must wait
             if ready := self.ready(offer):
                 kw["tools"] = ready

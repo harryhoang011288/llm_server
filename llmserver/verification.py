@@ -8,6 +8,7 @@ import httpx
 
 from .builtin_tools import calculate
 from .office_intent import action_text
+from .plan_output import numbered_bullets
 from .plan_evidence import converted_answer, evidence_report
 from .plan_requirements import format_validator, requirements, strict_json, web_intent
 from .tool_routing import _latest
@@ -98,6 +99,7 @@ class AnswerCheck:
         self.unit_number = None
         self.sources = {}
         self.files = []
+        self.normalize_bullets = False
         self.completed_tools = set()
         self.failed = set()
         self.missing = set()
@@ -163,8 +165,12 @@ class AnswerCheck:
                 facts.setdefault(key.strip().casefold(), {})[number] = value
         return [values for values in facts.values() if len(set(values.values())) > 1]
 
+    def bullet_repair(self, text):
+        if self.normalize_bullets and self.requirements.bullets and len(text) <= 12000:
+            return numbered_bullets(visible_answer(text), self.requirements.bullets)
+
     def needs_review(self, text):
-        return any(not n.startswith(("Calculator result:", "Calculation mismatch.", "Percentage mismatch.", "Ranking mismatch.")) for n in self.report(text))
+        return any(not n.startswith(("Calculator result:", "Calculation mismatch.", "Percentage mismatch.", "Ranking mismatch.")) for n in self.report(self.bullet_repair(text) or text))
 
     def report(self, draft=None):
         if (draft is None and self.remaining < 0) or (draft is not None and len(draft) > 48000):
@@ -335,7 +341,7 @@ def check_answer(check, backend, cancel, draft, deep, messages, budget, charge, 
     if check.response_format and check.validate is None:
         repair = False
     if repair and visible and len(visible) <= 12000 and not cancel.is_set():
-        clean = visible
+        clean = check.bullet_repair(visible) or visible
         if check.expected is not None and any(n.startswith("Calculation mismatch.") for n in warnings):
             clean = check.expected
         elif check.ranking and any(n.startswith("Ranking mismatch.") for n in warnings):

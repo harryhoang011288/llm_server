@@ -222,7 +222,7 @@ def index_documents(kb, case):
         raise RuntimeError("Document indexing failed")
 
 
-def measure(case, backend, catalog, continuations=None):
+def measure(case, backend, catalog, continuations=None, seconds=None):
     """Run one independent request including planning, dispatch, recovery and final verification."""
     messages = [dict(role=role, content=s) for role, s in case.history]
     messages.append(dict(role="user", content=case.prompt))
@@ -233,7 +233,7 @@ def measure(case, backend, catalog, continuations=None):
     mode = choose_mode(messages, "auto", files=bool(ctx.files))
     # Same first-turn policy as planning_mode="on", without historical recommendations.
     policy = PlanOptions("standard" if mode == "fast" else mode, auto=True, verify=True,
-                         local_simple=mode == "fast", continuations=continuations)
+                         local_simple=mode == "fast", continuations=continuations, seconds=seconds)
     text, plans, events, stages = [], [], [], []
     assessment, finish, error = {}, None, None
     # Count jobs that reach dispatch separately from rejected or duplicate attempts.
@@ -283,7 +283,10 @@ def main():
     p.add_argument("--threads", type=int, default=4)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--continuations", type=int, help="Limit extra answer segments per request (server default if omitted)")
+    p.add_argument("--seconds", type=int, help="Per-request plan time budget in seconds (default unlimited)")
     args = p.parse_args()
+    if args.seconds is not None and not 1 <= args.seconds <= 1800:
+        p.error("--seconds must be between 1 and 1800")
     if args.continuations is not None and args.continuations < 0:
         p.error("--continuations must be non-negative")
     selected = [c for c in SUITES[args.suite]() if not args.only or c.name in args.only]
@@ -299,14 +302,14 @@ def main():
                                max_tokens=8, seed=args.seed, temperature=0))
             data = dict(model=engine.name, build=engine._build(), threads=args.threads, seed=args.seed,
                         planning_mode="on", context=engine.ctx, suite=args.suite,
-                        continuations=args.continuations, rows=[])
+                        continuations=args.continuations, seconds=args.seconds, rows=[])
             for case in selected:
                 if case.documents:
                     if kb is None:
                         kb = KnowledgeBase(folder, None)
                     index_documents(kb, case)
                 with patch.object(state, "KB", kb):
-                    row = measure(case, CountCalls(engine, args.seed), catalog, args.continuations)
+                    row = measure(case, CountCalls(engine, args.seed), catalog, args.continuations, args.seconds)
                 data["rows"].append(row)
                 print(case.name, row["passed"], row["metrics"]["total_ms"], row["model_calls"], row["tool_calls"],
                       row["error"] or repr(row["answer"][:100]), flush=True)

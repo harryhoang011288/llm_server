@@ -53,11 +53,11 @@ def completion_issue(question, answer, completed, tables, sources, results=()):
         return "No clock or source supports the reported time."
     if undefined_change(question) and re.search(r"\d\s*%", answer):
         return "A percentage change cannot use a zero baseline."
-    if tables and re.search(r"\b(?:sum|total|tổng|amount|average|giá trị|trung bình)\b", question, re.I):
+    aggregate = re.search(r"\b(?:sum|total|tổng|amount|average|giá trị|trung bình)\b", question, re.I)
+    if tables and aggregate:
         if "analyze_table" in completed and any("**no numbers in that column**" in s for s in results):
             return "The selected rows supplied no numeric values for this calculation."
-    if (tables and re.search(r"\.(?:csv|xlsx?)\b", question, re.I) and re.search(r"\d", answer)
-            and re.search(r"\b(?:sum|total|tổng|amount|average|giá trị|trung bình)\b", question, re.I)):
-        if "analyze_table" not in completed and not sources:
+        if (re.search(r"\.(?:csv|xlsx?)\b", question, re.I) and re.search(r"\d", answer)
+                and "analyze_table" not in completed and not sources):
             return "No table result supports the reported value."
     return None
