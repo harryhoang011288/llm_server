@@ -18,16 +18,18 @@ from ._tables import create
 
 # PDFium must never be called simultaneously on different worker threads.
 _pdfium = threading.Lock()
-Pages = Annotated[list[int], Field(min_length=1, max_length=50)]
+Pages = Annotated[list[int], Field(max_length=50)]
 Terms = Annotated[list[Annotated[str, Field(min_length=1, max_length=150)]], Field(min_length=1, max_length=30)]
 
 
 @tool(writes=True)
 def pdf_split(store, file_id: FileId, pages: Pages, filename: str = "Pages.zip", single_pdf: bool = False,
               rotate: Annotated[int, Field(ge=0, le=270, multiple_of=90)] = 0):
-    """Export up to 50 distinct 1-based pages in order as a ZIP or one PDF. Rotate clockwise by quarter turns."""
+    """Export up to 50 distinct 1-based pages in order as a ZIP or one PDF, or all pages for []. Rotate clockwise by quarter turns."""
     from pypdf import PdfWriter
     reader = pdf(store, file_id)
+    require(pages or len(reader.pages) <= 50, f"The PDF has {len(reader.pages)} pages. Choose up to 50 of them, such as pages 1-50.")
+    pages = pages or list(range(1, len(reader.pages)+1))
     require(len(set(pages)) == len(pages) and all(1 <= n <= len(reader.pages) for n in pages),
             f"Choose distinct pages from 1 to {len(reader.pages)}.")
 
@@ -50,12 +52,15 @@ def pdf_split(store, file_id: FileId, pages: Pages, filename: str = "Pages.zip",
 @tool(writes=True)
 def pdf_extract_tables(store, file_id: FileId, page_number: int = 1, table_number: int = 1,
                        filename: str = "Table.xlsx", end_page: int | None = None):
-    """Export a ruled text table to Excel. For up to 20 consecutive pages, require matching repeated headers."""
+    """Export a ruled text table to Excel. page_number 0 looks for it. For up to 20 consecutive pages, require matching repeated headers."""
     import pdfplumber
-    raw = store.read(file_id, {"pdf"})
+    raw, count, found = store.read(file_id, {"pdf"}), len(pdf(store, file_id).pages), {}
+    if page_number == 0:
+        require(table_number >= 1 and end_page is None, "Choose a page for this table.")
+        page_number, table_number = _table_page(raw, min(count, 50), table_number)
+        found = {"page": page_number, "note": f"The table is on page {page_number} of {count}."} if count > 1 else {}
     last = page_number if end_page is None else end_page
-    require(1 <= page_number <= last <= len(pdf(store, file_id).pages) and last-page_number < 20,
-            "Choose 1–20 existing consecutive pages in ascending order.")
+    require(1 <= page_number <= last <= count and last-page_number < 20, "Choose 1–20 existing consecutive pages in ascending order.")
     rows = []
     with pdfplumber.open(io.BytesIO(raw), pages=list(range(page_number, last+1))) as doc:
         require(len(doc.pages) == last-page_number+1, "Could not read every requested page.")
@@ -78,7 +83,22 @@ def pdf_extract_tables(store, file_id: FileId, page_number: int = 1, table_numbe
                 require(rows[0][:-1] == header, f"Table headers differ on page {n}. Export this page separately.")
                 require(len(rows)+len(data)-1 <= 2000, "Extract up to 2000 rows including the header.")
                 rows.extend([*r, n] for r in data[1:])
-    return {**create(store, rows, filename), "row_count": len(rows)}
+    return {**create(store, rows, filename), "row_count": len(rows), **found}
+
+
+def _table_page(raw, count, number):
+    """(page, its place there) of a table counted from the start of the PDF."""
+    import pdfplumber
+    seen = 0
+    with pdfplumber.open(io.BytesIO(raw), pages=list(range(1, count+1))) as doc:
+        for n, page in enumerate(doc.pages, 1):
+            here = len(page.extract_tables()) if 4 <= len(page.edges) < 3000 else 0
+            if number <= seen + here:
+                return n, number - seen
+            seen += here
+            page.close()
+    require(seen, f"No table with lines on the first {count} pages." if count > 1 else "No table with lines on this page.")
+    require(False, f"Found only {seen} table{'s' * (seen > 1)} with lines on the first {count} pages.")
 
 
 def render(page):
@@ -158,7 +178,7 @@ def recognize_page(store, file_id, page_number, language="auto"):
         text, language, confidence = _tesseract(raw, language)
     text = text.strip()
     require(text, "No text recognized on this page.")
-    return {"text": text[:6000], "page": page_number, "truncated": len(text) > 6000,
+    return {"text": text[:6000], "page": page_number, "pages": len(pdf(store, file_id).pages) if is_pdf else 1, "truncated": len(text) > 6000,
             "language": language, "mean_word_confidence": confidence}
 
 

@@ -4,11 +4,12 @@ import unicodedata
 
 import pytest
 
+from llmserver.office_actions import readout
 from llmserver.office_base import OfficeError
 from llmserver.tool_files import FileStore
 from office_tools import _mcp_reports
 from office_tools._mcp_files import Store
-from office_tools._mcp_pdf import pdf_fill_form, pdf_redact
+from office_tools._mcp_pdf import pdf_extract_tables, pdf_fill_form, pdf_redact, pdf_split
 
 
 @pytest.fixture
@@ -100,3 +101,71 @@ def test_a_redacted_text_that_goes_on_in_the_next_line(store, term, matches, hid
         assert ink(image, *area) > .6 * 4 * (area[2]-area[0]) * (area[3]-area[1]), area
     for area in visible:
         assert 0 < ink(image, *area) < .4 * 4 * (area[2]-area[0]) * (area[3]-area[1]), area
+
+
+def pages(store, count, tables=(), name="Report.pdf"):
+    """A PDF whose pages say their number. `tables`: the pages with a table that has lines."""
+    from reportlab.pdfgen.canvas import Canvas
+    out = io.BytesIO()
+    canvas = Canvas(out, pagesize=(400, 300))
+    for n in range(1, count+1):
+        canvas.drawString(20, 280, f"This is page {n}")
+        if n in tables:
+            canvas.grid([30, 150, 270], [100, 130, 160])
+            for x, y, text in ((40, 140, "Item"), (160, 140, "Qty"), (40, 110, f"Pens {n}"), (160, 110, "12")):
+                canvas.drawString(x, y, text)
+        canvas.showPage()
+    canvas.save()
+    return store.files.save("owner", name, out.getvalue(), kind="upload")["id"]
+
+
+def test_a_table_is_found_without_its_page(store):
+    """"Extract the table from this PDF" looked at the first page only."""
+    from openpyxl import load_workbook
+    file_id = pages(store, 5, (3, 4))
+    for number, page in ((1, 3), (2, 4)):
+        saved = pdf_extract_tables(store, file_id, page_number=0, table_number=number)
+        assert saved["page"] == page and saved["note"] == f"The table is on page {page} of 5."
+        assert list(load_workbook(io.BytesIO(store.read(saved["file_id"], {"xlsx"}))).active.values)[1] == (f"Pens {page}", "12")
+    with pytest.raises(OfficeError, match="Found only 2 tables"):
+        pdf_extract_tables(store, file_id, page_number=0, table_number=3)
+    with pytest.raises(OfficeError, match="No table with lines on the first 2 pages"):
+        pdf_extract_tables(store, pages(store, 2), page_number=0)
+    with pytest.raises(OfficeError, match="Found 0 ruled tables on page 1"):
+        pdf_extract_tables(store, file_id)
+    chat = plan("Trích xuất bảng trong file PDF này ra Excel")
+    assert chat.spec("pdf_extract_tables")[1]["page_number"] == 0
+
+
+def plan(request, name="Report.pdf"):
+    from llmserver.office_chat import OfficeChat
+    from llmserver.office_mcp import operations
+    return OfficeChat.from_inputs([{"role": "user", "content": request}], operations(), [{"name": name, "id": "a"}], False)
+
+
+@pytest.mark.parametrize("request_, chosen, one", [
+    ("Tách từng trang thành file riêng", [], False), ("Split this PDF into single pages", [], False), ("Split every page into its own file", [], False),
+    ("Tách trang 1 đến 3 thành file mới", [1, 2, 3], True), ("Lấy trang 2 ra một file riêng", [2], True), ("Save page 4 as a separate PDF", [4], True),
+    ("Tách trang 1-3 ra từng file riêng", [1, 2, 3], False), ("Split pages 2 and 3 into separate files", [2, 3], False)])
+def test_which_pages_and_how_many_files(request_, chosen, one):
+    """A single page came as a ZIP, and for "each page" the answer was "Specify one ordered page list"."""
+    _, bound = plan(request_).spec("pdf_split")
+    assert (bound["pages"], bound["single_pdf"]) == (chosen, one)
+
+
+def test_all_pages(store):
+    import zipfile
+    from llmserver.office_verify import run
+    file_id = pages(store, 3)
+    saved = run(pdf_split, store, dict(file_id=file_id, pages=[], filename="Pages.zip", single_pdf=False, rotate=0), True)
+    raw = store.read(saved["file_id"], {"zip"})
+    assert zipfile.ZipFile(io.BytesIO(raw)).namelist() == ["Page-001.pdf", "Page-002.pdf", "Page-003.pdf"]
+    with pytest.raises(OfficeError, match="The PDF has 51 pages"):
+        pdf_split(store, pages(store, 51), [])
+
+
+def test_reading_a_scan_names_the_page():
+    """Asked for the text of a scan with five pages, the answer had the first one and said nothing about the others."""
+    result = dict(text="Hợp đồng", page=1, pages=5, truncated=False)
+    assert readout("pdf_ocr", result) == "Page 1 of 5\n\nHợp đồng\n\nCheck OCR against the original. For another page, ask for example: OCR page 2."
+    assert readout("pdf_ocr", {**result, "pages": 1}) == "Hợp đồng\n\nCheck OCR against the original."

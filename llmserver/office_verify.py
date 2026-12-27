@@ -284,16 +284,21 @@ def _deck(raw, store, op, args, result):
     return f"{len(slides)} slides and requested elements"
 
 
+def _chosen(store, args):
+    """The numbers of the pages to split off. None in the arguments are all of them."""
+    return args["pages"] or list(range(1, len(read_pdf(store, args["file_id"]).pages)+1))
+
+
 def _selected_pages(store, args, pages):
     source = read_pdf(store, args["file_id"])
-    for page, n in zip(pages, args["pages"], strict=True):
+    for page, n in zip(pages, _chosen(store, args), strict=True):
         before = source.pages[n-1]
         check(page.rotation % 360 == (before.rotation + args.get("rotate", 0)) % 360 and
               page.extract_text() == before.extract_text(), "selected page content and rotation")
 
 
 def _split(pdf, store, args):
-    check(len(pdf.pages) == len(args["pages"]), "selected page count")
+    check(len(pdf.pages) == len(_chosen(store, args)), "selected page count")
     _selected_pages(store, args, pdf.pages)
 
 
@@ -348,7 +353,7 @@ def _chart(raw, store, op, args, result):
 def _split_files(package, store, args):
     from pypdf import PdfReader
     names = package.namelist()
-    check(names == [f"Page-{n:03}.pdf" for n in args["pages"]], "split PDF pages")
+    check(names == [f"Page-{n:03}.pdf" for n in _chosen(store, args)], "split PDF pages")
 
     def selected():
         for name in names:
